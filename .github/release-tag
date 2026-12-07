@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+"""Read the product version from the reviewed native manifest and its Cargo export."""
+import re
+import tomllib
+from pathlib import Path
+
+def package(path):
+    with Path(path).open("rb") as manifest:
+        return tomllib.load(manifest)["package"]
+
+native = package("subrosa.toml")
+export = package("Cargo.toml")
+version = native["version"]
+if native["name"] != "subrosa" or (export["name"], export["version"]) != ("subrosa", version):
+    raise SystemExit("the native package name or version differs from its Cargo export")
+if not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?", version):
+    raise SystemExit("the product version cannot name a release tag")
+print(f"subrosa-v{version}")

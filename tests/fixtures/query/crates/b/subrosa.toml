@@ -1,0 +1,11 @@
+[package]
+name = "b"
+
+[deps]
+log = { git = "https://example.com/log", tag = "v1" }
+
+[features]
+fast = []
+
+[cfg]
+loom = []

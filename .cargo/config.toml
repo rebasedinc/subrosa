@@ -1,0 +1,3 @@
+[alias]
+# The one command front door. `--locked`: building xtask never rewrites Cargo.lock.
+xtask = "run --quiet --locked --package xtask --"

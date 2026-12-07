@@ -1,0 +1,372 @@
+//! The machine-backed child jobservers of a root. The actions of a root share one pool of spare machine slots, as the
+//! children of Cargo share its jobserver ([`Lender`]). A child takes a slot only when it needs one, so no idle
+//! action keeps a slot from a child that waits. An action with counted cores, and each action of a nested root, keeps
+//! a pool of its own.
+
+use std::{
+    borrow::Cow,
+    ffi::OsString,
+    io,
+    mem::DropGuard,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+};
+
+use super::{Backing, Held, Mutex, Token, host};
+use crate::sys::rt::{Acquisition, Claims, Context, machine, until};
+
+/// The lender of a root while an action uses it, and the count of those actions.
+pub(super) type Shared = Arc<Mutex<Option<(Arc<Lender>, usize)>>>;
+
+/// The child jobserver of one action: its custody scope, and the pool that its children take tokens from.
+#[derive(Debug)]
+pub(super) struct Children {
+    pool: host::Pool,
+    flags: String,
+    scope: machine::Scope,
+    _parent: Backing,
+    /// The lender whose pool this is, with its place in the root.
+    lender: Option<(Arc<Lender>, Shared)>,
+    /// Whether the action left the lender.
+    left: AtomicBool,
+}
+
+impl Children {
+    fn new(context: &Context, parent: Backing, exclusive: bool, count: usize) -> io::Result<Arc<Self>> {
+        let client = context
+            .tokens
+            .machine()
+            .cloned()
+            .ok_or_else(|| io::Error::other("machine admission is not initialized"))?;
+        let count = count.max(1);
+        let fixed = match &parent {
+            Backing::Machine(lease) => lease.cores().saturating_sub(1).min(count - 1),
+            Backing::Inherited(..) => 0,
+        };
+        let scope = machine::Scope::new(&client, exclusive)?;
+        let (pool, flags, lender) = if fixed > 0 || matches!(&parent, Backing::Inherited(..)) {
+            let (pool, flags) = host::Pool::child(&scope.dir, scope.name(), (fixed, count))?;
+            (pool, flags, None)
+        } else {
+            let shared = Arc::clone(&context.tokens.lender);
+            let (lender, pool, flags) = Lender::join(context, &client, &shared, count)?;
+            (pool, flags, Some((lender, shared)))
+        };
+        Ok(Arc::new(Self {
+            pool,
+            flags,
+            scope,
+            _parent: parent,
+            lender,
+            left: AtomicBool::new(false),
+        }))
+    }
+
+    /// Ends the account. The last action of a lender stops it, which gives each of its slots back. Returns that
+    /// lender, whose end the caller can wait for.
+    pub(super) fn stop(&self) -> Option<Arc<Lender>> {
+        let Some((lender, shared)) = &self.lender else {
+            self.pool.cancel();
+            return None;
+        };
+        if self.left.swap(true, Ordering::AcqRel) {
+            return None;
+        }
+        let mut shared = shared.lock();
+        let (_, users) = shared
+            .as_mut()
+            .expect("a lender stays in its root while an action uses it");
+        *users -= 1;
+        (*users == 0).then(|| {
+            *shared = None;
+            lender.stop();
+            Arc::clone(lender)
+        })
+    }
+}
+
+/// The pool of spare machine slots that the actions of one root lend to their children. It borrows each slot that is
+/// spare, and the child that needs a token takes it. A machine recall takes each token back as it returns. A child that dies
+/// with a token keeps its slot until the last action leaves the lender, which then gives each slot back.
+#[derive(Debug)]
+pub(super) struct Lender {
+    pool: host::Pool,
+    dir: std::path::PathBuf,
+    stopped: AtomicBool,
+    events: Arc<machine::Spares>,
+    /// Local requests that still wait for quota. A machine recall takes every loan.
+    waiters: AtomicUsize,
+    finished: AtomicBool,
+    done: tokio::sync::Notify,
+}
+
+impl Lender {
+    /// Takes a place in the lender of `shared` for one action, and starts it for the first one. Gives the pool and the
+    /// value of `MAKEFLAGS` for the children of that action.
+    fn join(
+        context: &Context,
+        client: &Arc<machine::Client>,
+        shared: &Shared,
+        count: usize,
+    ) -> io::Result<(Arc<Self>, host::Pool, String)> {
+        let mut shared = shared.lock();
+        if let Some((lender, users)) = shared.as_mut() {
+            let (pool, flags) = lender.pool.share()?;
+            *users += 1;
+            return Ok((Arc::clone(lender), pool, flags));
+        }
+        let events = client.listen()?;
+        let dir = client.scope()?;
+        let name = dir.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+        let (pool, flags) = host::Pool::child(&dir, name, (0, count))?;
+        let lender = Arc::new(Self {
+            pool: pool.clone(),
+            dir,
+            stopped: AtomicBool::new(false),
+            events,
+            waiters: AtomicUsize::new(0),
+            finished: AtomicBool::new(false),
+            done: tokio::sync::Notify::new(),
+        });
+        *shared = Some((Arc::clone(&lender), 1));
+        drop(shared);
+        let (serving, runtime, client) = (Arc::clone(&lender), context.clone(), Arc::clone(client));
+        let running = runtime.jobs.start();
+        drop(context.handle.spawn(async move {
+            serving.serve(&runtime, &client).await;
+            drop(running);
+        }));
+        Ok((lender, pool, flags))
+    }
+
+    pub(super) fn available(&self) {
+        self.events.available.store(true, Ordering::Release);
+        self.events.wake.notify_one();
+    }
+
+    /// Recalls loans while this request waits. Completion and cancellation both end the recall.
+    pub(super) fn waiter(self: &Arc<Self>) -> impl Drop + use<> {
+        self.waiters.fetch_add(1, Ordering::AcqRel);
+        self.events.wake.notify_one();
+        DropGuard::new(Arc::clone(self), |lender| {
+            if lender.waiters.fetch_sub(1, Ordering::AcqRel) == 1 {
+                lender.events.available.store(true, Ordering::Release);
+                lender.events.wake.notify_waiters();
+            }
+        })
+    }
+
+    fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+        self.pool.cancel();
+        self.events.wake.notify_waiters();
+    }
+
+    async fn joined(&self) {
+        let mut done = std::pin::pin!(self.done.notified());
+        done.as_mut().enable();
+        if !self.finished.load(Ordering::Acquire) {
+            done.await;
+        }
+    }
+
+    async fn stopping(&self, local: bool) {
+        loop {
+            let mut wake = std::pin::pin!(self.events.wake.notified());
+            wake.as_mut().enable();
+            if self.stopped.load(Ordering::Acquire) || local && self.waiters.load(Ordering::Acquire) == 0 {
+                return;
+            }
+            wake.await;
+        }
+    }
+
+    async fn returned(&self, runtime: &Context, local: bool) -> io::Result<()> {
+        #[cfg(windows)]
+        self.pool.reset()?;
+        let pool = self.pool.clone();
+        let waits = Claims::new(1);
+        let work = waits
+            .work(
+                runtime,
+                move || {
+                    // Cancellation returns a byte that the native wait already took.
+                    let taken = |pool| DropGuard::new(pool, |pool: host::Pool| pool.give());
+                    Ok(if pool.take_idle() {
+                        Acquisition::Ready(taken(pool))
+                    } else {
+                        Acquisition::Wait(move |cancel: &AtomicBool| {
+                            pool.wait(cancel)?;
+                            Ok(taken(pool))
+                        })
+                    })
+                },
+                async {
+                    self.stopping(local).await;
+                    // The Windows semaphore waits on this event. Unix interrupts the read in its native helper.
+                    #[cfg(windows)]
+                    self.pool.cancel();
+                },
+            )
+            .expect("one child pool has one return wait");
+        work.await.map(|claim| drop(DropGuard::dismiss(claim.into_inner())))
+    }
+
+    async fn serve(self: Arc<Self>, runtime: &Context, client: &machine::Client) {
+        let mut loans = Vec::new();
+        loop {
+            let mut wake = std::pin::pin!(self.events.wake.notified());
+            wake.as_mut().enable();
+            if self.stopped.load(Ordering::Acquire) {
+                break;
+            }
+            let machine = self.events.recall.swap(false, Ordering::AcqRel);
+            while !loans.is_empty() && (machine || self.waiters.load(Ordering::Acquire) > 0) {
+                match self.returned(runtime, !machine).await {
+                    Ok(()) => drop(loans.pop()),
+                    Err(error) => {
+                        if error.kind() != io::ErrorKind::Interrupted {
+                            client.stop();
+                        }
+                        break;
+                    }
+                }
+            }
+            if self.events.available.swap(false, Ordering::AcqRel) {
+                while !self.stopped.load(Ordering::Acquire) && !self.events.recall.load(Ordering::Acquire) {
+                    // The last action stops the lender. The stop drops the request, and the drop cancels it. So the
+                    // end waits for no answer of the service.
+                    match until(self.stopping(false), runtime.tokens.optional()).await {
+                        Ok(Ok(Some(token))) => {
+                            if self.stopped.load(Ordering::Acquire)
+                                || self.events.recall.load(Ordering::Acquire)
+                                || self.waiters.load(Ordering::Acquire) > 0
+                            {
+                                drop(token);
+                                break;
+                            }
+                            loans.push(token);
+                            self.pool.give();
+                        }
+                        Ok(Ok(None)) | Err(()) => break,
+                        Ok(Err(_)) => {
+                            client.stop();
+                            break;
+                        }
+                    }
+                }
+            }
+            if self.stopped.load(Ordering::Acquire) {
+                break;
+            }
+            wake.await;
+        }
+        // The process owner of the last action stops the lender only after its tree cleanup, or while unwinding.
+        drop(loans);
+        self.pool.remove();
+        // A directory that stays holds no pool.
+        drop(std::fs::remove_dir_all(&self.dir));
+        self.finished.store(true, Ordering::Release);
+        self.done.notify_waiters();
+    }
+}
+
+impl Token {
+    /// Once the last process that the owner pays for ends, stops its child account, waits for the lender that the stop
+    /// ended, and waits for custody quiescence. A process of a grant that ends beside others of its grant leaves both to
+    /// the last one.
+    pub(crate) async fn finish_process(&self) -> io::Result<()> {
+        let child = {
+            let mut paying = self.owner.paying.lock();
+            paying.processes = paying.processes.saturating_sub(1);
+            if paying.processes > 0 {
+                return Ok(());
+            }
+            paying.account.take()
+        };
+        if let Some(lender) = child.and_then(|child| child.stop()) {
+            lender.joined().await;
+        }
+        if let Some(client) = self.owner.root.machine() {
+            client.quiesce().await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn environment<'e>(
+        &self,
+        context: &Context,
+        environment: &'e [(OsString, OsString)],
+    ) -> io::Result<Cow<'e, [(OsString, OsString)]>> {
+        let mut paying = self.owner.paying.lock();
+        paying.processes += 1;
+        let Some(parent) = &self.owner.admission else {
+            return Ok(Cow::Borrowed(environment));
+        };
+        if paying.account.is_none() {
+            let count = match &paying.held {
+                Held::Served(server) | Held::LocalGrant(server, _) => server.count,
+                Held::Grant(tokens) => tokens.len(),
+                Held::Permit(..) => self.owner.root.count(),
+            };
+            let exclusive =
+                self.owner.reservation.is_some() || matches!(parent, Backing::Inherited(parent, _) if parent.exclusive);
+            let child = Children::new(context, parent.clone(), exclusive, count)?;
+            paying.account = Some(child);
+        }
+        let child = paying.account.as_ref().expect("the child account is initialized");
+        let variable = crate::format::trace::JOBSERVER_VARIABLE;
+        let mut result = environment.to_vec();
+        result.retain(|(name, _)| name != "MAKEFLAGS" && name != "CARGO_MAKEFLAGS" && name != variable);
+        result.push(("MAKEFLAGS".into(), child.flags.clone().into()));
+        result.push(("CARGO_MAKEFLAGS".into(), child.flags.clone().into()));
+        result.push((variable.into(), child.scope.dir.clone().into_os_string()));
+        // A nested subrosa joins the admission root of its caller, where its scope is.
+        result.retain(|(name, _)| name != machine::ROOT);
+        if let Some(root) = machine::chosen_root() {
+            result.push((machine::ROOT.into(), root.into_os_string()));
+        }
+        let mut skip = result
+            .iter()
+            .find(|(name, _)| name == "SUBROSA_TRACE_SKIP")
+            .map_or_else(OsString::new, |(_, value)| value.clone());
+        if !skip.is_empty() {
+            skip.push("\n");
+        }
+        if let Some(client) = self.owner.root.machine() {
+            #[cfg(windows)]
+            {
+                let path = crate::sys::fs::slashed_bytes(client.directory());
+                skip.push(String::from_utf8_lossy(&path).as_ref());
+            }
+            #[cfg(not(windows))]
+            skip.push(client.directory());
+        }
+        result.retain(|(name, _)| name != "SUBROSA_TRACE_SKIP");
+        result.push(("SUBROSA_TRACE_SKIP".into(), skip));
+        Ok(Cow::Owned(result))
+    }
+
+    /// Prepares the jobserver descriptors and the scope name of the child. Its hook allocates nothing.
+    #[cfg(unix)]
+    pub(crate) fn inherit(&self) -> Option<impl FnMut() -> io::Result<()> + use<>> {
+        let held = self.owner.paying.lock();
+        let child = held.account.as_ref()?;
+        let descriptors = child.pool.inherit();
+        let mut name = child.scope.name_child();
+        Some(move || {
+            descriptors()?;
+            name()
+        })
+    }
+
+    /// Records the process `id` of a child that runs under the child scope of this token.
+    pub(crate) fn started(&self, id: u32) -> io::Result<()> {
+        match &self.owner.paying.lock().account {
+            Some(child) => child.scope.started(id),
+            None => Ok(()),
+        }
+    }
+}

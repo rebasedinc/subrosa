@@ -1,0 +1,20 @@
+{
+  "candidate": "df72a7c05ae0ea106bef9d2433dfc27df69a82a0",
+  "completed_single_pairs": {
+    "edit": 3,
+    "build": 3,
+    "test": 3,
+    "worktree": 3,
+    "release": 3,
+    "replay": 2
+  },
+  "returned_commands": 17,
+  "failed_commands": 0,
+  "started_without_outcome": [
+    {
+      "workflow": "replay",
+      "trial": 3
+    }
+  ],
+  "binary": "33f623964b3839cacbc6224e66cc7f377ba9a932f2952c82cc6789b225d7fe22"
+}

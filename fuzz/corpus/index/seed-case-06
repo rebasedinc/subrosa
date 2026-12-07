@@ -1,0 +1,1 @@
+{"name":"a","vers":"1.0.0","deps":[{"name":"b","req":"^1","features":["f"],"optional":true,"default_features":false,"target":null,"kind":null,"registry":null,"package":null,"public":true,"artifact":null,"bindep_target":null,"lib":false,"other":0}],"cksum":"00"}

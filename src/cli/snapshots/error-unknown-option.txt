@@ -1,0 +1,2 @@
+error[SR0002]: unknown option `--frobnicate` for `sr explain`
+  = help: run `sr explain --help` for the options it accepts

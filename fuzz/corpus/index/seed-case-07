@@ -1,0 +1,1 @@
+{"name":"a","vers":"1.0.0","deps":[{"name":"c","req":"1","package":"b","kind":"build","target":"cfg(unix)","registry":"https://github.com/rust-lang/crates.io-index"}],"cksum":"00"}

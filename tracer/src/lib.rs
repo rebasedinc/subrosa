@@ -1,0 +1,101 @@
+//! The tracer of subrosa (observed execution).
+//!
+//! Each build of `sr` compiles this crate into a dynamic library for the host of `sr` (`build.rs`), which `sr` carries and
+//! loads into each process of an action. Unix uses `LD_PRELOAD` or `DYLD_INSERT_LIBRARIES`. Windows loads the DLL before the main thread resumes,
+//! except into subrosa itself: a process of subrosa (`SUBROSA_TRACE_OWN`) loads the DLL at its start, and no process writes into its
+//! memory. A child gets the library and its variables
+//! again, also when its parent changes its environment.
+//!
+//! Each program image writes one record: the file `<prefix><token>`, where `SUBROSA_TRACE` gives the prefix. The token of
+//! the first image is `0`, and the token of the child `n` of the image `t` is `t.n`. On Windows, a process of subrosa takes
+//! the token `p<ID>-<creation time>` instead, which it reads itself. An image whose record exists already
+//! got its token from an image that started it through no call of this library. It takes the name `<token>~<pid>`, and
+//! the record of `<token>` names it. The image maps its record into its memory, so a kill loses no event that it wrote
+//! (`record.rs`). A record is a header, then a sequence of events, each in a frame of its own. The flags of the header
+//! also say whether the image read the realtime clock and whether it requested system entropy that it did not serve,
+//! which no event repeats. A test run serves each request for system entropy from the stream of its seed
+//! (`entropy.rs`).
+//! Each event is a tag byte, then fields that each end with a NUL byte:
+//!
+//! | Tag | Fields | Event |
+//! | --- | --- | --- |
+//! | `H` | name, program | The image starts |
+//! | `R` | path | It opened the path to read |
+//! | `o` | index, size, change time, open time, path | It opened the path to read, and the open gave the identity of its file. Each number has 8 bytes and no NUL byte |
+//! | `L` | path | It listed the directory |
+//! | `S` | path | It examined the path, which exists |
+//! | `m` | operation, length, result, path | It received native file metadata or an error |
+//! | `g` | API, class, status, capacity, flags, path | The image could not validate this Windows metadata reply |
+//! | `v` | operation, length, result, path | It received metadata from an open the validator cannot repeat |
+//! | `A` | path | It looked for the path, which does not exist |
+//! | `D` | path | It looked for the path, which the host does not let it reach |
+//! | `U` | path | It looked for the path, which exists, and its rights refused the process |
+//! | `W` | path | It wrote, created, renamed, or removed the path |
+//! | `V` | path | The host refused its write of the path: the rights of the path, or a write rule (Unix) |
+//! | `K` | path | It gave the file of the path another name (a hard link): it read the path and moved its change time |
+//! | `E` | name | It read the variable |
+//! | `N` | address | It made a socket that can reach past the tree (`socket`), used one with the address, or looked up a name |
+//! | `Q` | name | It searched `PATH` for the program `name` |
+//! | `P` | token, directory, program, count, arguments | It started the child `token` in `directory`. A fork has no program |
+//! | `X` | token, directory, program, count, arguments | It became another program, the image `token` |
+//! | `F` | token | The start of the image `token` failed |
+//! | `C` | name | An image took the record `name` with the token of this image |
+//! | `G` | prefix | It started a child under the trace of another subrosa, whose records have the prefix |
+//! | `O` | prefix | That subrosa gave what the child did, in the events before this one |
+//! | `Z` | | The image ended |
+//! | `-` | path | No event: a call that could write the path changed nothing, and the host did not refuse it |
+//!
+//! Each path is absolute. A path under a prefix of `SUBROSA_TRACE_SKIP` (one on each line) is not recorded.
+//! Bit 7 of the operation of `m` and `v` marks a reply that code which the image loaded after its start received, as
+//! a proc macro that rustc loads does (`metadata::LATER`).
+//!
+//! A socket that can stay inside the tree of the run has events of fixed fields with no NUL byte: `I` (it made a socket
+//! of the internet), `Y` (the socket listens), `J` (it connected), `T` (an accept gave it), `B` (it closes), and `M` (the
+//! process of the peer of a Unix stream socket). `src/format/trace.rs` gives their fields (`socket.rs`).
+//!
+//! A subrosa that this library traces, such as one that a test case starts, traces its own runs, so this library does
+//! not enter them. It reads the records of each run, then gives its observations to this library through the exported
+//! function `sr_observe`, which writes them into the record of that subrosa and closes the `G` of the run with `O`
+//! (`record.rs`). A `G` that no `O` closes keeps the result of the run of this trace.
+//!
+//! On Unix, a static program, a macOS SIP program, or a set-user-ID program can load no tracer.
+//! Such programs write no record. subrosa keys their identity instead. On Linux, subrosa starts in place of a static program or a
+//! Go program, and writes its record (see `unix::supervised`). Windows fails the action if injection fails.
+
+// subrosa runs the tracer only as a library in other processes, so it has no unit test: its tests build through subrosa.
+#![no_std]
+#![cfg(all(
+    any(target_os = "linux", target_os = "macos", windows),
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    not(test)
+))]
+#![expect(
+    unsafe_code,
+    reason = "the tracer takes the place of C library calls in each process of an action"
+)]
+#![expect(
+    clippy::missing_safety_doc,
+    reason = "each function that takes the place of a C function keeps the contract of that function"
+)]
+
+/// The portable compression function of BLAKE3: a copy of the text `rscrypto::hashes::expert::BLAKE3_PORTABLE_SOURCE`,
+/// which a test of subrosa keeps equal to that text. So the copy keeps the format of rscrypto.
+#[rustfmt::skip]
+#[expect(dead_code, reason = "the text holds each flag of BLAKE3, and the stream of a test run takes four")]
+mod blake3;
+#[cfg(windows)]
+mod case;
+#[cfg(target_os = "linux")]
+mod elf;
+mod entropy;
+#[cfg(windows)]
+mod inject;
+pub mod metadata;
+mod record;
+mod socket;
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+mod wtf8;

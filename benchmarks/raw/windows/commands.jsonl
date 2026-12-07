@@ -1,0 +1,12 @@
+{"name":"check","command":["cargo","xtask","lab","quick","check"],"exit":0,"trial":1,"seconds":683.182}
+{"name":"build","command":["cargo","xtask","lab","quick","build"],"exit":0,"trial":1,"seconds":66.819}
+{"name":"edit","command":["cargo","xtask","lab","quick","edit"],"exit":0,"trial":1,"seconds":70.653}
+{"name":"test","command":["cargo","xtask","lab","quick","test"],"exit":0,"trial":1,"seconds":63.178}
+{"name":"doc","command":["cargo","xtask","lab","quick","doc"],"exit":0,"trial":1,"seconds":93.292}
+{"name":"worktree","command":["cargo","xtask","lab","quick","worktree"],"exit":0,"trial":1,"seconds":139.364}
+{"name":"since","command":["cargo","xtask","lab","quick","since"],"exit":0,"trial":1,"seconds":54.751}
+{"name":"coverage","command":["cargo","xtask","lab","quick","coverage"],"exit":0,"trial":1,"seconds":53.238}
+{"name":"lock","command":["cargo","xtask","lab","quick","lock"],"exit":0,"trial":1,"seconds":7.459}
+{"name":"replay","command":["cargo","xtask","lab","quick","replay"],"exit":0,"trial":1,"seconds":165.34}
+{"name":"release","command":["cargo","xtask","lab","quick","release"],"exit":0,"trial":1,"seconds":64.07}
+{"name":"agents","command":["cargo","xtask","lab","quick","agents"],"exit":0,"trial":1,"seconds":162.054}

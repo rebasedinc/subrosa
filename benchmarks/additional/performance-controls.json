@@ -1,0 +1,393 @@
+{
+  "revision": "3530ef3a32b8cc5a63eb60fef1498a561a46b0d8",
+  "ripgrep": "e89fff89ac9af12e8d4ce9d5fd07beb408ca730f",
+  "windows": {
+    "platform": "x86_64-pc-windows-msvc",
+    "program_sha256": "c3eefb6df56b08bf67a4e7de6cd1c504f2edc8a31cd3452336d2ea444322fd10",
+    "unit": "ms",
+    "alternating_order": true,
+    "samples": {
+      "warm-cargo": [
+        129.697,
+        121.569,
+        129.079,
+        124.354,
+        129.408,
+        122.331,
+        127.768,
+        121.638,
+        128.346,
+        122.988,
+        127.243,
+        121.405
+      ],
+      "warm-sr": [
+        66.858,
+        55.931,
+        46.795,
+        47.539,
+        47.095,
+        47.509,
+        47.041,
+        46.924,
+        47.259,
+        47.536,
+        47.977,
+        49.286
+      ],
+      "start-cargo": [
+        11.419,
+        9.72,
+        9.896,
+        10.012,
+        9.794,
+        9.842,
+        9.895,
+        9.615,
+        9.997,
+        10.169,
+        10.249,
+        9.803
+      ],
+      "start-sr": [
+        8.721,
+        6.92,
+        7.072,
+        8.691,
+        7.206,
+        7.169,
+        7.057,
+        7.175,
+        7.19,
+        7.097,
+        7.145,
+        6.96
+      ]
+    },
+    "warm_trace": {
+      "label": "trace-warm",
+      "events": 3928,
+      "largest": [
+        {
+          "cat": "job",
+          "name": "native",
+          "ms": 11.567,
+          "args": {}
+        },
+        {
+          "cat": "job",
+          "name": "native",
+          "ms": 11.051,
+          "args": {}
+        },
+        {
+          "cat": "job",
+          "name": "native",
+          "ms": 9.803,
+          "args": {}
+        },
+        {
+          "cat": "job",
+          "name": "native",
+          "ms": 9.319,
+          "args": {}
+        },
+        {
+          "cat": "job",
+          "name": "stat",
+          "ms": 2.785,
+          "args": {}
+        },
+        {
+          "cat": "job",
+          "name": "stat",
+          "ms": 2.594,
+          "args": {}
+        },
+        {
+          "cat": "job",
+          "name": "state",
+          "ms": 1.333,
+          "args": {}
+        },
+        {
+          "cat": "admission",
+          "name": "register",
+          "ms": 1.297,
+          "args": {
+            "service": 4132,
+            "cores": 8,
+            "memory_ceiling": 12579800064
+          }
+        },
+        {
+          "cat": "job",
+          "name": "compute",
+          "ms": 0.655,
+          "args": {}
+        },
+        {
+          "cat": "job",
+          "name": "stat",
+          "ms": 0.573,
+          "args": {}
+        },
+        {
+          "cat": "job",
+          "name": "state",
+          "ms": 0.56,
+          "args": {}
+        },
+        {
+          "cat": "job",
+          "name": "state read",
+          "ms": 0.553,
+          "args": {}
+        },
+        {
+          "cat": "job",
+          "name": "state",
+          "ms": 0.374,
+          "args": {}
+        },
+        {
+          "cat": "job",
+          "name": "state",
+          "ms": 0.368,
+          "args": {}
+        },
+        {
+          "cat": "job",
+          "name": "state",
+          "ms": 0.305,
+          "args": {}
+        },
+        {
+          "cat": "job",
+          "name": "stat",
+          "ms": 0.219,
+          "args": {}
+        }
+      ],
+      "processes": []
+    },
+    "admission_control": {
+      "method": "Alternate tools and reverse the order of measurement modes on each trial. Keep the pinned ripgrep checkout, compiler, outputs, and Subrosa store for all warm builds. Change SUBROSA_ADMISSION only for the new-admission samples. Direct samples time the child process from Python. Capture samples use cargo xtask lab capture.",
+      "unit": "ms",
+      "trial_count": 5,
+      "raw": [
+        {
+          "tool": "sr",
+          "mode": "direct",
+          "trial": 0,
+          "ms": 76.74
+        },
+        {
+          "tool": "sr",
+          "mode": "capture",
+          "trial": 0,
+          "ms": 56.123
+        },
+        {
+          "tool": "sr",
+          "mode": "new-admission",
+          "trial": 0,
+          "ms": 200.775
+        },
+        {
+          "tool": "cargo",
+          "mode": "capture",
+          "trial": 0,
+          "ms": 309.8
+        },
+        {
+          "tool": "cargo",
+          "mode": "direct",
+          "trial": 0,
+          "ms": 264.689
+        },
+        {
+          "tool": "cargo",
+          "mode": "direct",
+          "trial": 1,
+          "ms": 219.336
+        },
+        {
+          "tool": "cargo",
+          "mode": "capture",
+          "trial": 1,
+          "ms": 194.741
+        },
+        {
+          "tool": "sr",
+          "mode": "new-admission",
+          "trial": 1,
+          "ms": 128.968
+        },
+        {
+          "tool": "sr",
+          "mode": "capture",
+          "trial": 1,
+          "ms": 61.476
+        },
+        {
+          "tool": "sr",
+          "mode": "direct",
+          "trial": 1,
+          "ms": 47.58
+        },
+        {
+          "tool": "sr",
+          "mode": "direct",
+          "trial": 2,
+          "ms": 46.724
+        },
+        {
+          "tool": "sr",
+          "mode": "capture",
+          "trial": 2,
+          "ms": 49.615
+        },
+        {
+          "tool": "sr",
+          "mode": "new-admission",
+          "trial": 2,
+          "ms": 134.766
+        },
+        {
+          "tool": "cargo",
+          "mode": "capture",
+          "trial": 2,
+          "ms": 137.858
+        },
+        {
+          "tool": "cargo",
+          "mode": "direct",
+          "trial": 2,
+          "ms": 137.045
+        },
+        {
+          "tool": "cargo",
+          "mode": "direct",
+          "trial": 3,
+          "ms": 125.195
+        },
+        {
+          "tool": "cargo",
+          "mode": "capture",
+          "trial": 3,
+          "ms": 117.403
+        },
+        {
+          "tool": "sr",
+          "mode": "new-admission",
+          "trial": 3,
+          "ms": 123.442
+        },
+        {
+          "tool": "sr",
+          "mode": "capture",
+          "trial": 3,
+          "ms": 49.938
+        },
+        {
+          "tool": "sr",
+          "mode": "direct",
+          "trial": 3,
+          "ms": 48.273
+        },
+        {
+          "tool": "sr",
+          "mode": "direct",
+          "trial": 4,
+          "ms": 49.922
+        },
+        {
+          "tool": "sr",
+          "mode": "capture",
+          "trial": 4,
+          "ms": 52.772
+        },
+        {
+          "tool": "sr",
+          "mode": "new-admission",
+          "trial": 4,
+          "ms": 135.823
+        },
+        {
+          "tool": "cargo",
+          "mode": "capture",
+          "trial": 4,
+          "ms": 130.392
+        },
+        {
+          "tool": "cargo",
+          "mode": "direct",
+          "trial": 4,
+          "ms": 123.285
+        }
+      ],
+      "median_ms": {
+        "sr-direct": 48.273,
+        "sr-capture": 52.772,
+        "sr-new-admission": 134.766,
+        "cargo-capture": 137.858,
+        "cargo-direct": 137.045
+      }
+    }
+  },
+  "linux_arm64": {
+    "unit": "s",
+    "tool": "stock rustc from nightly-2026-11-25",
+    "controls": [
+      {
+        "change": "original flags",
+        "seconds": 0.3721,
+        "seed_objects": 256,
+        "reused_seed_inodes": 255,
+        "objects_in_new_session": 256,
+        "output": "ripgrep 15.2.0"
+      },
+      {
+        "change": "changed library paths",
+        "seconds": 0.3757,
+        "seed_objects": 256,
+        "reused_seed_inodes": 255,
+        "objects_in_new_session": 256,
+        "output": "ripgrep 15.2.0"
+      },
+      {
+        "change": "changed build output remap",
+        "seconds": 1.6414,
+        "seed_objects": 256,
+        "reused_seed_inodes": 124,
+        "objects_in_new_session": 256,
+        "output": "ripgrep 15.2.0"
+      },
+      {
+        "change": "changed OUT_DIR",
+        "seconds": 0.3817,
+        "seed_objects": 256,
+        "reused_seed_inodes": 255,
+        "objects_in_new_session": 256,
+        "output": "ripgrep 15.2.0"
+      },
+      {
+        "change": "changed manifest directory",
+        "seconds": 0.3832,
+        "seed_objects": 256,
+        "reused_seed_inodes": 255,
+        "objects_in_new_session": 256,
+        "output": "ripgrep 15.2.0"
+      },
+      {
+        "change": "all changes",
+        "seconds": 1.6389,
+        "seed_objects": 256,
+        "reused_seed_inodes": 124,
+        "objects_in_new_session": 256,
+        "output": "ripgrep 15.2.0"
+      }
+    ]
+  }
+}

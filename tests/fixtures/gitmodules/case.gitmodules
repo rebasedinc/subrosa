@@ -1,0 +1,3 @@
+[Submodule 	 "Mixed Case"]
+	PATH = lib/Mixed
+	Url = ../mixed.git

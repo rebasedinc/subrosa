@@ -1,0 +1,21 @@
+[workspace]
+members = ["m"]
+
+[test]
+timeout = 60
+slow = 10
+retries = 1
+
+[test.groups.db]
+tests = ["package:db", "test:*::postgres_*"]
+threads = 1
+
+[test.groups.heavy]
+tests = ["crate:rsa test:wycheproof_*", "kind:bench !test:quick"]
+cores = "all"
+slow = 30
+
+[test.groups."two words"]
+tests = ["kind:doctest"]
+cores = 4
+retries = 0

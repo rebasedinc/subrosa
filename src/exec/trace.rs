@@ -1,0 +1,2070 @@
+//! Observed execution: subrosa carries the tracer and runs action processes under it. Their records describe what each
+//! process does. The observed set of a run is its trace.
+
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    ffi::{OsStr, OsString},
+    io::{self, Read, Seek},
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Instant,
+};
+
+use super::{
+    Shared,
+    action::{Exec, Failed},
+    store_error,
+};
+use crate::sys::rt;
+use crate::{
+    diagnostic::Diagnostic,
+    digest::{B3, Domain, Encoder},
+    engine::inputs::DENIED,
+    format::{
+        native,
+        trace::{self, Event},
+    },
+    model::hash::{FastMap, FastSet},
+    store::{self, Look, Observed, Operation, Purity, Recorded, Store},
+    sys::fs::{self, At},
+    toolchain::{DEVELOPER_DIR, XCRUN, asks_sdk},
+};
+
+/// The rule by which Windows compares names, which the tracer follows too.
+#[path = "../../tracer/src/case.rs"]
+mod case;
+
+/// The tracer library of the host of `sr`, which `build.rs` compiles from `tracer/src/` with the toolchain that builds
+/// `sr`. So each toolchain of a project gets the same library, and none compiles it. Empty on a host that the tracer
+/// does not support.
+pub(super) const LIBRARY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/tracer"));
+
+/// The host whose processes [`LIBRARY`] enters: the target of its compile (`build.rs`).
+pub(super) const SERVED: &str = env!("SUBROSA_TRACER_HOST");
+
+/// Whether the tracer runs on this host.
+pub(crate) const TRACED: bool = !LIBRARY.is_empty();
+
+/// The variables that name the temporary directory: each traced run gets that of its operation, which stays out of each
+/// observed set.
+const TEMPORARY: [&str; 3] = ["TMPDIR", "TEMP", "TMP"];
+
+/// The variable of the key of the entropy of a test run (`tracer/src/entropy.rs`). Its value is the entropy of the run,
+/// which the seed of a reused pass names, so it stays out of each observed set.
+const ENTROPY: &str = "SUBROSA_TRACE_ENTROPY";
+
+/// The entropy of a test run: the seed of the run, and the name of its case. Each request of
+/// the run for system entropy takes the bytes of the stream of its process under the key of both. So one seed repeats
+/// each stream of a run, and two cases with one seed get two streams.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Seed<'n> {
+    /// The seed: a new one from the entropy of the host for each run, or the one that the user gives.
+    pub(super) seed: u64,
+    /// The name of the case, which no other case of the operation has, in each run with the seed: such as
+    /// `Tested::case`.
+    pub(super) case: &'n str,
+}
+
+/// Where the tracer of a build is. A build whose plan traces takes it before its first action, so no action waits for
+/// it.
+#[derive(Debug, Default)]
+pub(super) enum Tracing {
+    /// No build of the plan has traced.
+    #[default]
+    Unneeded,
+    /// It is ready, or the host has none.
+    Ready(Option<Arc<Tracer>>),
+    /// The operation has no library for the build, and the build reported why once.
+    Failed,
+}
+
+/// The tracer of a build: its library in the store, what each trace leaves out, and where it must enter each program.
+#[derive(Debug)]
+pub(super) struct Tracer {
+    library: PathBuf,
+    /// The prefixes of the paths that each trace leaves out, one on each line, as `SUBROSA_TRACE_SKIP`.
+    prefixes: String,
+    /// The names that a path can hold inside it and still stay out: each line of `prefixes` that names the store, and
+    /// the `lib/rustlib/` of each line that names the sysroot.
+    embedded: Vec<String>,
+    /// The developer directory of Xcode on macOS. The tracer enters each tool program. A missing record therefore
+    /// leaves a gap. Later Xcode versions can refuse the tracer through library validation.
+    entered: Option<PathBuf>,
+    /// Whether the run of a build script that asks the `xcrun` of the host about the SDK of macOS keys the answer
+    /// ([`Look::Sdk`]): the host has the tools of Xcode, and the run gets the `DEVELOPER_DIR` that selects them. An
+    /// entry of the root `[env]` can give the run another one, whose SDK no key holds.
+    sdk: bool,
+    /// The directories of the `PATH` that each action gets, as [`dir_key`] spells them.
+    path: FastSet<Vec<u8>>,
+    /// The byte admission of the runtime, which each read of a record takes from.
+    budget: rt::Budget,
+}
+
+impl Tracer {
+    pub(super) fn library(&self) -> &Path {
+        &self.library
+    }
+
+    /// The variables of an observed process with the temporary directory `temporary`. The
+    /// trace leaves out each path of the store, but it holds each write below `source`, the private copy of the package
+    /// of a run of a build script, and each write that the host refused. It leaves out each path below `skip` too. A
+    /// test run gives its `seed`, so the tracer serves each request of the run for system entropy from it.
+    pub(super) fn env(
+        &self,
+        temporary: &Path,
+        (source, skip): (Option<&Path>, Option<&Path>),
+        seed: Option<Seed<'_>>,
+    ) -> Vec<(OsString, OsString)> {
+        let mut skipped = self.prefixes.clone();
+        for line in skip.iter().flat_map(|dir| sources(dir)) {
+            skipped.push('\n');
+            skipped.push_str(&line);
+        }
+        let mut env = vec![("SUBROSA_TRACE_SKIP".into(), skipped.into())];
+        if let Some(source) = source {
+            env.push(("SUBROSA_TRACE_SOURCE".into(), sources(source).join("\n").into()));
+        }
+        env.extend(temporaries(temporary));
+        if let Some(Seed { seed, case }) = seed {
+            let key = B3::record(Domain::Entropy, &[&seed.to_le_bytes(), case.as_bytes()].concat());
+            env.push((ENTROPY.into(), key.hex().digits(64).into()));
+        }
+        // The subrosa binary supervises programs the tracer cannot enter. Other library callers lack that supervisor.
+        #[cfg(target_os = "linux")]
+        if let Some(sr) = crate::sys::process::program() {
+            env.push((
+                crate::sys::process::supervise::SUPERVISOR.into(),
+                sr.as_os_str().to_owned(),
+            ));
+        }
+        // No process enters subrosa: each process of subrosa that a traced process starts loads the tracer itself.
+        // The tracer compares this name, in the spelling of a record, with the program of each process that it starts.
+        // It is the program of `$CARGO` and of the MSVC linker (`Symbol::Cargo`). Another program that uses this
+        // library, such as a test harness, loads no tracer itself, so it gets none.
+        #[cfg(windows)]
+        if let (Some(_), Ok(sr)) = (crate::sys::process::program(), std::env::current_exe())
+            && let Some(sr) = sr.to_str()
+        {
+            let sr = sr.replace('\\', "/");
+            env.push((
+                "SUBROSA_TRACE_OWN".into(),
+                sr.strip_prefix("//?/").unwrap_or(&sr).into(),
+            ));
+        }
+        env
+    }
+
+    /// Whether a trace excludes `path`: a `SUBROSA_TRACE_SKIP` prefix matches it or names it, or the path embeds a name of
+    /// `embedded`.
+    /// ld64 looks below its SDK for the order file of each output, and for each absolute `-L` directory. rustc gives the
+    /// linker the `lib/rustlib/<target>/lib` of the sysroot when a native library, such as `libLLVM.dylib` of
+    /// `llvm-tools`, is there. Such a name changes with the output directory or with the place of the toolchain, which
+    /// the identity of the toolchain keys, so it is no input.
+    fn skips(&self, path: &Path) -> bool {
+        let path = fs::slashed_bytes(path);
+        // The directory of a prefix is out too: a listing of `/proc` gives the processes of the host, and one of the
+        // store or the private directory of the machine admission gives their entries of the moment.
+        let dir = [path.as_ref(), b"/"].concat();
+        (self.prefixes.lines())
+            .any(|prefix| after(&path, prefix.as_bytes()).is_some() || after(&dir, prefix.as_bytes()) == Some(b""))
+            || (self.embedded.iter())
+                .any(|name| (0..path.len()).any(|at| after(&path[at..], name.as_bytes()).is_some()))
+    }
+
+    /// Whether `path` is a directory on the way to a prefix that the trace leaves out, or that prefix. The prefixes are
+    /// those of the tracer and `skipped`, those of the doc directory of a local step of `sr doc`. The store and the
+    /// sysroot exist while subrosa runs, and the doc directory exists before a local step starts. So the kind of each
+    /// such directory keys nothing. A linker that creates its output examines each of them, and rustdoc examines its
+    /// output directory.
+    fn leads_to_skipped(&self, path: &Path, skipped: &[String]) -> bool {
+        let path = fs::slashed_bytes(path);
+        let path = path.strip_suffix(b"/").unwrap_or(&path);
+        (self.prefixes.lines().chain(skipped.iter().map(String::as_str)))
+            .any(|prefix| after(prefix.as_bytes(), path).is_some_and(|rest| rest.starts_with(b"/")))
+    }
+
+    /// The program that a process searched `PATH` for when it examined `path`: its file name, when its directory is one
+    /// of `PATH`. A search of a shell, and each search on Windows, examines each directory of `PATH` in turn.
+    fn searched(&self, path: &Path) -> Option<OsString> {
+        let name = path.file_name()?;
+        self.path.contains(&dir_key(path.parent()?)).then(|| name.to_owned())
+    }
+}
+
+/// The bytes of the directory `dir` with no `/` at its end, so that two spellings of one directory of `PATH` are equal.
+/// On Windows, each character takes its uppercase ([`case`]).
+fn dir_key(dir: &Path) -> Vec<u8> {
+    let bytes = fs::slashed_bytes(dir);
+    let key = bytes.strip_suffix(b"/").unwrap_or(&bytes);
+    match cfg!(windows) {
+        true => String::from_utf8_lossy(key)
+            .chars()
+            .map(case::upper)
+            .collect::<String>()
+            .into_bytes(),
+        false => key.to_vec(),
+    }
+}
+
+/// The traced name `path` after the prefix `prefix`, or `None` when it does not start with it. Windows compares names
+/// by the rule of [`case`], and Unix compares each byte.
+fn after<'p>(path: &'p [u8], prefix: &[u8]) -> Option<&'p [u8]> {
+    match cfg!(windows) {
+        true => case::strip_prefix(path, prefix),
+        false => path.strip_prefix(prefix),
+    }
+}
+
+impl Exec<'_> {
+    /// The tracer of the runs of the build (see [`tracer`]).
+    pub(super) async fn take_tracer(&self, runtime: &rt::Context) -> Result<Tracer, Failed> {
+        let entered = self.xcode.as_ref().map(|xcode| xcode.developer.clone());
+        let toolchain = (self.sysroot.clone(), self.toolchain_host.clone());
+        let mut tracer = tracer(runtime, Arc::clone(&self.shared), toolchain, (entered, &self.host)).await?;
+        tracer.sdk = self.xcode.is_some() && self.given(DEVELOPER_DIR).is_none();
+        Ok(tracer)
+    }
+}
+
+/// The tracer of a run in the store operation `shared`: its library in the store ([`library`]), what each trace leaves
+/// out, the developer directory of Xcode that it must enter, and the directories of the `PATH` of `host`. It owns what
+/// it needs.
+///
+/// # Errors
+///
+/// SR5014 when the library does not serve `toolchain_host`, and SR5002 when the store fails.
+pub(super) fn tracer<'r>(
+    runtime: &'r rt::Context,
+    shared: Arc<Shared>,
+    (sysroot, toolchain_host): (PathBuf, String),
+    (entered, host): (Option<PathBuf>, &[(OsString, OsString)]),
+) -> impl Future<Output = Result<Tracer, Failed>> + use<'r> {
+    let path = (host.iter().find(|(name, _)| name.to_str().is_some_and(is_path)))
+        .map(|(_, value)| std::env::split_paths(value).map(|dir| dir_key(&normal(&dir))).collect())
+        .unwrap_or_default();
+    async move {
+        let library = library(runtime, &shared, &toolchain_host).await?;
+        let store = shared.store.path("");
+        let (prefixes, embedded) = runtime.blocking(0, move || prefixes(&store, &sysroot)).await;
+        Ok(Tracer {
+            library,
+            prefixes,
+            embedded,
+            entered,
+            sdk: false,
+            path,
+            budget: runtime.buffers().clone(),
+        })
+    }
+}
+
+/// The tracer library in the store of `shared`, for a toolchain of the host `toolchain_host`. The store gives the
+/// library that an earlier operation wrote. Else the operation of the command writes [`LIBRARY`] now, as an action
+/// whose key is the digest of its bytes. So each toolchain and each operation of a store share one library.
+///
+/// # Errors
+///
+/// SR5014 when the library does not serve `toolchain_host`, and SR5002 when the store fails.
+async fn library(runtime: &rt::Context, shared: &Arc<Shared>, toolchain_host: &str) -> Result<PathBuf, Failed> {
+    if toolchain_host != SERVED {
+        return Err(vec![unserved(toolchain_host)]);
+    }
+    let (store, library) = (&shared.store, file());
+    let mut e = Encoder::new(Domain::Invocation);
+    e.str("tracer");
+    e.digest(&B3::of(LIBRARY));
+    let invocation = e.finish();
+    let key = store::key(&invocation, &Observed::default().digest());
+    let claims = rt::Claims::new(1);
+    let claimed = store.clone();
+    let claim = claims
+        .take(runtime, move || claimed.open_claim(&invocation), std::future::pending())
+        .expect("one tracer write has claim capacity")
+        .await
+        .map_err(|error| vec![store_error(&error)])?;
+    let (found, name) = (store.clone(), library.clone());
+    let kept = runtime.blocking(0, move || {
+        let recorded = found.result(&key)?;
+        recorded.artifacts.iter().find(|(artifact, _)| *artifact == name)?;
+        let path = found.path(&recorded.dir).join(&name);
+        if path.is_file() {
+            return Some(path);
+        }
+        // A record whose library is gone goes, because the record of a key that exists wins.
+        found.forget(&key);
+        None
+    });
+    if let Some(path) = kept.await {
+        return Ok(path);
+    }
+    let begun = Arc::clone(shared);
+    let begun = runtime.blocking(0, move || begun.operation()).await;
+    let operation = begun.map_err(|error| vec![store_error(&error)])?;
+    let mut written = Vec::new();
+    let wrote = write(runtime, store, &operation, (invocation, key), &mut written).await;
+    // The claim kept each peer of the invocation out until the record.
+    drop(claim);
+    // Its records are durable at the end of the operation, whose flush covers them.
+    (shared.written.lock()).append(&mut written);
+    wrote.map(|dir| store.path(&dir).join(library))
+}
+
+/// The trace of a probe of this subrosa under the tracer of an outer run ([`probing`]): its tracer, its records, and the
+/// new directory that holds them and the library.
+pub(crate) struct Probing {
+    tracer: Tracer,
+    prefix: PathBuf,
+    dir: PathBuf,
+}
+
+/// Under the tracer of an outer run, the trace of a probe (`inputs::probe`): the probe runs under a trace of its own,
+/// with the library of this subrosa in a new directory below the temporary directory, so that tracer does not enter it,
+/// and this subrosa gives that tracer what the probe did ([`Probing::give`]). `None` with no outer tracer, or when the
+/// directory or the library cannot be written: the probe then runs in the run of that tracer, as before.
+pub(crate) fn probing(budget: &rt::Budget) -> Option<Probing> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if !TRACED || !crate::sys::tracer::traced() {
+        return None;
+    }
+    let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("sr-probe-{}-{number}", fs::operation_id()));
+    std::fs::create_dir(&dir).ok()?;
+    let library = dir.join(file());
+    if std::fs::write(&library, LIBRARY).is_err() {
+        // A directory that takes no library holds nothing of the probe.
+        drop(std::fs::remove_dir_all(&dir));
+        return None;
+    }
+    let (prefixes, embedded) = prefixes(&dir, &dir);
+    let tracer = Tracer {
+        library,
+        prefixes,
+        embedded,
+        entered: None,
+        sdk: false,
+        path: FastSet::default(),
+        budget: budget.clone(),
+    };
+    Some(Probing {
+        tracer,
+        prefix: dir.join("probe-"),
+        dir,
+    })
+}
+
+impl Probing {
+    /// Configure the probe to record its own inputs.
+    pub(crate) fn configure(&self, spec: &mut crate::sys::process::ProcessSpec) {
+        spec.observe(self.tracer.library(), &self.prefix);
+        spec.env.extend(self.tracer.env(&self.dir, (None, None), None));
+    }
+
+    /// Reads the records of the probe, which gives the tracer of the outer run what it did ([`delegate`]), with no
+    /// clock and no entropy: subrosa keys a probe by its program. Then removes its directory.
+    pub(crate) fn give(self) {
+        read(
+            &self.tracer,
+            &self.prefix,
+            (&self.dir, None),
+            &[],
+            (None, None, None),
+            Scope::Action,
+        );
+        // A directory that stays is below the temporary directory, which its owner removes.
+        drop(std::fs::remove_dir_all(&self.dir));
+    }
+}
+
+/// The file name of the library of the tracer on this host.
+fn file() -> String {
+    format!(
+        "{}sr_tracer{}",
+        std::env::consts::DLL_PREFIX,
+        std::env::consts::DLL_SUFFIX
+    )
+}
+
+/// SR5014: the library does not serve the host `toolchain_host` of the toolchain.
+fn unserved(toolchain_host: &str) -> Diagnostic {
+    let note =
+        format!("the toolchain runs on `{toolchain_host}`, and this `sr` traces only the processes of `{SERVED}`");
+    Diagnostic::error(
+        "SR5014",
+        "the tracer of subrosa does not serve the host of the toolchain",
+    )
+    .note(note)
+    .help(format!("select a toolchain of `{SERVED}`"))
+}
+
+/// Writes [`LIBRARY`] into the store `store` in `operation`, as the result of the key `key` of `invocation`. Gives the
+/// output directory of the record that the key has. Each record that it writes goes into `written`.
+async fn write(
+    runtime: &rt::Context,
+    store: &Store,
+    operation: &Arc<Operation>,
+    (invocation, key): (B3, B3),
+    written: &mut Vec<PathBuf>,
+) -> Result<String, Failed> {
+    let library = file();
+    let started = Instant::now();
+    // The file starts in the private directory of the operation, so an interrupt leaves no output directory.
+    let private = operation.file("tracer");
+    let (shared, tokens, operation) = (store.clone(), runtime.tokens().clone(), Arc::clone(operation));
+    let budget = runtime.buffers().clone();
+    let publish = move || {
+        let store = shared;
+        std::fs::write(&private, LIBRARY).at(&private)?;
+        let dir = store.create_out(&key)?;
+        let path = store.path(&dir).join(library);
+        std::fs::rename(&private, &path).at(&path)?;
+        let sealed = operation.seal(&store, &dir, (&tokens, &budget), (None, None), (false, None))?;
+        let recorded = Recorded {
+            dir,
+            tree: sealed.tree,
+            artifacts: sealed.files,
+            shared: Vec::new(),
+            consumed: Vec::new(),
+            runs: Vec::new(),
+            observed: Observed::default(),
+            diagnostics: Vec::new(),
+            found: None,
+            duration: crate::sys::rt::elapsed(started),
+            front: 0,
+            purity: Purity::Tracked,
+            operation: operation.id().to_owned(),
+        };
+        let (winner, record) = operation.record(&store, (&key, &invocation), recorded)?;
+        let mut written = sealed.written;
+        written.push(record);
+        Ok::<_, io::Error>((winner, written))
+    };
+    let published = runtime.blocking(LIBRARY.len(), publish).await;
+    let (winner, records) = published.map_err(|error| vec![store_error(&error)])?;
+    written.extend(records);
+    Ok(winner.dir)
+}
+
+/// The prefixes that each trace leaves out: the store, the private directory, the temporary directory of each run, the
+/// keyed sysroot, the kernel filesystems of Unix, and the private directory of the machine admission, each also by its
+/// real path. Gives the lines, and the names that a path can embed and stay out ([`Tracer::skips`]): those of the
+/// store, and the `lib/rustlib/` of the sysroot. A sysroot such as `/usr` is too short a name to embed, so only its
+/// `lib/rustlib/` is one.
+fn prefixes(store: &Path, sysroot: &Path) -> (String, Vec<String>) {
+    let mut lines = Vec::new();
+    spelled(store, &mut lines);
+    let stores = lines.len();
+    spelled(sysroot, &mut lines);
+    let embedded = (lines[..stores].iter().cloned())
+        .chain(lines[stores..].iter().map(|line| format!("{line}lib/rustlib/")))
+        .collect();
+    if cfg!(unix) {
+        for path in ["/dev", "/proc", "/sys"] {
+            spelled(Path::new(path), &mut lines);
+        }
+    }
+    // The machine admission of subrosa decides when an action starts, never what it gives: its private directory,
+    // with its sockets, its locks, and its ledger, is no input. The prefix is the root of the namespace of each boot, so
+    // a listing of the namespace stays out too. A namespace that does not open names no prefix.
+    let admission = (crate::sys::rt::process_namespace().ok())
+        .map(|dir| dir.parent().map_or_else(|| dir.clone(), Path::to_path_buf));
+    if let Some(root) = &admission {
+        spelled(root, &mut lines);
+    }
+    #[cfg(windows)]
+    for path in [store, sysroot].into_iter().chain(admission.as_deref()) {
+        native(path, &mut lines);
+    }
+    (lines.join("\n"), embedded)
+}
+
+/// The lines of `SUBROSA_TRACE_SOURCE` for the private copy `dir` of a package, or of `SUBROSA_TRACE_SKIP` for the doc
+/// directory: each prefix that names it in a record of the tracer.
+fn sources(dir: &Path) -> Vec<String> {
+    let mut lines = Vec::new();
+    spelled(dir, &mut lines);
+    #[cfg(windows)]
+    native(dir, &mut lines);
+    lines
+}
+
+/// Adds the prefix of each path below the directory `path` to `lines`, once. The prefix is the directory as subrosa
+/// names it, then its real path. Each has `/` for each separator and a `/` at its end.
+fn spelled(path: &Path, lines: &mut Vec<String>) {
+    let real = crate::sys::fs::real(path).ok();
+    for path in std::iter::once(path).chain(real.as_deref()) {
+        let path = path.display().to_string();
+        #[cfg(windows)]
+        let path = path.replace('\\', "/");
+        let line = format!("{}/", path.trim_end_matches('/'));
+        if !lines.contains(&line) {
+            lines.push(line);
+        }
+    }
+}
+
+/// Adds the prefix of the directory `path` with the NT name of its volume, and the prefix of its 8.3 short name, to
+/// `lines`. A tool can name a file so: the feature probes of aws-lc-sys under `cl.exe` name each object below the
+/// output directory of the run by its short name. A field of the tracer holds at most 4095 bytes, and a native prefix
+/// is optional, so a prefix that does not fit stays out.
+#[cfg(windows)]
+fn native(path: &Path, lines: &mut Vec<String>) {
+    let real = crate::sys::fs::real(path).ok();
+    let short = real.as_deref().and_then(|real| crate::sys::fs::short_path(real).ok());
+    for path in (crate::sys::fs::device_path(path).ok().into_iter()).chain(short) {
+        let path = path.to_string_lossy().replace('\\', "/");
+        let line = format!("{}/", path.trim_end_matches('/'));
+        let size = lines.iter().map(|line| line.len() + 1).sum::<usize>() + line.len();
+        if size < 4096 && !lines.contains(&line) {
+            lines.push(line);
+        }
+    }
+}
+
+/// Run activity from process records: observed paths with observation kinds, read variables, and
+/// purity.
+#[derive(Debug)]
+pub(super) struct Trace {
+    /// Each path, relative to the root with `/` or absolute, and how a process observed it, sorted.
+    pub(super) paths: Vec<(OsString, Look)>,
+    /// Each path outside the store and the sysroot that a process wrote, created, renamed, or removed, relative to the
+    /// root with `/` or absolute.
+    pub(super) written: Vec<OsString>,
+    /// Each input that a process linked, which is a name of `paths`.
+    pub(super) linked: Vec<OsString>,
+    /// Each variable that a process read.
+    pub(super) variables: FastSet<String>,
+    pub(super) purity: Purity,
+    /// Whether a process wrote below the private copy of the package of the run.
+    pub(super) source: bool,
+    /// Whether an image of the run read the realtime clock, and whether one requested system entropy.
+    pub(super) clock: bool,
+    pub(super) entropy: bool,
+    /// What the images of the run asked of where they run.
+    pub(super) asked: Asked,
+    /// Each path of `paths` whose kind a process examined, by what it found ([`Found`]).
+    found: [FastSet<OsString>; 3],
+    /// A changed native input. Two conflicting replies take precedence over a later sample.
+    moved: Option<(OsString, fs::Change)>,
+    /// Whether a writer of the run changed an entry of a directory with no sample of the directory.
+    unsampled: bool,
+    /// The state that each lookup keys for a later build.
+    metadata: BTreeMap<trace::Call, FastMap<OsString, B3>>,
+    /// What the open of each read gave of its file, by the name of its path ([`Opens`]).
+    pub(super) opens: Opens,
+    /// Whether a process of the run of a build script asked the `xcrun` of the host for the path or the version of the
+    /// SDK of macOS ([`Look::Sdk`]).
+    pub(super) sdk: bool,
+}
+
+/// The identity of each file that a run opened to read, by the name of its path: the file, its size, and its change
+/// time at the open, and the time of the earliest open. A path is here only when each read of it by the run gave the
+/// same file, size, and change time. So a new stat with these three, whose change time comes before the open, shows
+/// that the file did not change after the run opened it ([`crate::engine::Cx::changed`]).
+pub(super) type Opens = FastMap<OsString, trace::Held>;
+
+/// What two reads of one path show of its file together: the identity of both with the earlier open time when they
+/// agree, and none when a read has none or the two differ.
+fn agreed(one: Option<trace::Held>, other: Option<trace::Held>) -> Option<trace::Held> {
+    let (one, other) = (one?, other?);
+    ((one.index, one.size, one.changed) == (other.index, other.size, other.changed)).then_some(trace::Held {
+        at: one.at.min(other.at),
+        ..one
+    })
+}
+
+/// What the images of a run asked of where they run. A process can take the path of its worktree from its working
+/// directory, from the resolved path of a name or of a descriptor, or from its whole environment, with no read of a
+/// file ([`trace::ENVIRON`], [`trace::PLACE`], [`trace::LOADED`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Asked {
+    /// An image read its whole environment. Always on Linux, whose C library gives it in a variable that no hook sees.
+    pub(super) environ: bool,
+    /// An image asked for its working directory, or for the resolved path of a name or of a descriptor.
+    pub(super) place: bool,
+    /// Code that an image loaded after its start, as a proc macro of rustc, did either one or read a variable by name,
+    /// or can read the environment with no call that the tracer sees. A compile keys no variable that names a path of
+    /// the worktree, so such a read binds it too.
+    pub(super) loaded: bool,
+}
+
+impl Asked {
+    fn of(record: &trace::Record<'_>) -> Self {
+        Self {
+            environ: record.environ,
+            place: record.place,
+            loaded: record.loaded,
+        }
+    }
+
+    fn and(self, other: Self) -> Self {
+        Self {
+            environ: self.environ || other.environ,
+            place: self.place || other.place,
+            loaded: self.loaded || other.loaded,
+        }
+    }
+
+    /// The flags of a record that asked so.
+    fn flags(self) -> u32 {
+        (u32::from(self.environ) * trace::ENVIRON)
+            | (u32::from(self.place) * trace::PLACE)
+            | (u32::from(self.loaded) * trace::LOADED)
+    }
+}
+
+/// What a lookup of a path found: the classes that the stat of subrosa gives again.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Found {
+    Entry,
+    Absent,
+    Denied,
+}
+
+impl Found {
+    /// What the reply `value` to a metadata lookup found at its path. Fields show an entry. A failure holds the native
+    /// error, which takes the class that the stat of subrosa gives it again. `None` for a status of Windows with no
+    /// class, which is transient.
+    fn of(value: &[u8]) -> Option<Self> {
+        let Ok(error) = <[u8; 4]>::try_from(value) else {
+            return Some(Self::Entry);
+        };
+        let error = i32::from_le_bytes(error);
+        #[cfg(windows)]
+        let tag = trace::metadata::nt::looked(error);
+        #[cfg(not(windows))]
+        let tag = match io::Error::from_raw_os_error(error) {
+            error if crate::engine::inputs::nameless(&error) => b'A',
+            error if crate::engine::inputs::denied(&error) => b'D',
+            _ => b'S',
+        };
+        Some(match tag {
+            b'S' => Self::Entry,
+            b'A' => Self::Absent,
+            b'D' => Self::Denied,
+            _ => return None,
+        })
+    }
+}
+
+impl Trace {
+    /// An input for which the process received conflicting replies during this action.
+    pub(super) fn conflicting(&self) -> Option<&OsStr> {
+        match &self.moved {
+            Some((name, fs::Change::Conflicting)) => Some(name),
+            _ => None,
+        }
+    }
+
+    /// The state that the lookup `call` of `name` keys, which the trace validated after the process returned.
+    pub(super) fn metadata(&self, name: &OsStr, call: trace::Call) -> Option<B3> {
+        self.metadata.get(&call)?.get(name).copied()
+    }
+
+    /// The first examined path in `paths` whose class differs now from the observation ([`Found`]). It changes during
+    /// execution. A stat after the run cannot show that change. A directory query gives its directory ([`directory`]).
+    pub(super) fn drifted<'p>(&'p self, paths: &'p [(OsString, Look, Option<B3>)]) -> Option<&'p OsStr> {
+        if let Some((name, _)) = &self.moved {
+            return Some(name);
+        }
+        let denied = B3::of(&DENIED.to_le_bytes());
+        // A process got another answer than the stat gives now: it did not find a path that exists now, or it found
+        // one that does not, or the host let it reach a path that it refuses now, or the reverse.
+        let changed = |(name, look, digest): &&(OsString, Look, Option<B3>)| {
+            if let Look::Metadata(call) = look {
+                return self.metadata(name, *call) != *digest || digest.is_none();
+            }
+            if *look == Look::Served {
+                return digest.is_none();
+            }
+            let now = match digest {
+                None => Found::Absent,
+                Some(digest) if *digest == denied => Found::Denied,
+                Some(_) => Found::Entry,
+            };
+            *look == Look::Kind
+                && [Found::Entry, Found::Absent, Found::Denied]
+                    .into_iter()
+                    .any(|found| found != now && self.found[found as usize].contains(name))
+        };
+        paths.iter().find(changed).map(|(name, look, _)| match look {
+            Look::Metadata(trace::Call::Listing) => directory(name),
+            _ => name.as_os_str(),
+        })
+    }
+}
+
+/// A test delegates its clock and entropy. A draft also checks captured replies against its unchanged inputs.
+pub(super) enum Scope<'a> {
+    Action,
+    /// A compile, or a check of rustfmt. Its compiler states each input in dep-info, and the trace adds the bytes, the
+    /// kinds, and the listings that the tools of the toolchain read. So a native metadata reply that the tools received
+    /// keys only the kind of its path, as for a compile with no trace. A proc macro gets each field of a reply, so a
+    /// reply that code which the compiler loaded received ([`trace::LATER`]) keys as for an action. A reply of the root
+    /// or of a directory above it keeps only the kind: its fields tell where the worktree is, which no input of the
+    /// macro holds, so a second worktree shares the result.
+    Compile,
+    Test,
+    /// A draft: its view, its write rule (the directories that it writes, and those that the kernel keeps), the
+    /// refusal that the read finds, and whether the action is a compile ([`Scope::Compile`]).
+    Candidate(
+        &'a crate::engine::inputs::Candidate,
+        (&'a [PathBuf], &'a [PathBuf]),
+        &'a mut Option<Diagnostic>,
+        bool,
+        #[cfg(windows)] Option<&'a crate::sys::process::DraftSource>,
+    ),
+}
+
+impl Scope<'_> {
+    /// Whether the action is a compile, whose tools key only the kind of a path from a metadata reply.
+    fn compiles(&self) -> bool {
+        matches!(self, Self::Compile | Self::Candidate(_, _, _, true, ..))
+    }
+}
+
+/// Reads run records with `prefix`, from process `0` through each process start recorded there. Each path of `needed`
+/// must be in the trace: a path that the trace misses is a gap of the tracer, so the run is not tracked. `source` and
+/// `skip` are those that the tracer received ([`Tracer::env`]).
+pub(super) fn read(
+    tracer: &Tracer,
+    prefix: &Path,
+    place: Place<'_>,
+    needed: &[PathBuf],
+    (source, skip, served): (Option<&Path>, Option<&Path>, Option<&Path>),
+    mut scope: Scope<'_>,
+) -> Trace {
+    // Under the trace of an outer subrosa, this subrosa gives that tracer what the run did ([`delegate`]).
+    let mut seen = Seen {
+        delegated: crate::sys::tracer::traced().then(Vec::new),
+        ..Seen::default()
+    };
+    let (sources, skipped) = (
+        source.map(sources).unwrap_or_default(),
+        skip.map(sources).unwrap_or_default(),
+    );
+    let killed = killed(prefix);
+    // The checkout of the root, or the root alone: the tree that a second writer of the project changes.
+    let checkout = fs::slashed_bytes(place.1.unwrap_or(place.0)).into_owned();
+    let root = fs::slashed_bytes(place.0).into_owned();
+    // Whether `path` is the root or a directory above it.
+    let above =
+        |path: &[u8]| after(&root, path).is_some_and(|rest| rest.is_empty() || rest[0] == b'/' || path.ends_with(b"/"));
+    #[cfg(windows)]
+    let draft = match &scope {
+        Scope::Candidate(_, _, _, _, source) => *source,
+        _ => None,
+    };
+    // Each start of a run of another subrosa by the name of its program and its prefix, each prefix whose run that
+    // subrosa gave, and each image that became the program of such a run with no end in its record.
+    let (mut opened, mut closed, mut handed) = (Vec::new(), Vec::new(), Vec::new());
+    let mut pending = vec![(b"0".to_vec(), None)];
+    while let Some((token, start)) = pending.pop() {
+        let Some(token_name) = native::name(&token) else {
+            seen.missed("a record of its trace does not read".to_owned());
+            continue;
+        };
+        let mut path = prefix.as_os_str().to_owned();
+        path.push(&*token_name);
+        let bytes = match record(Path::new(&path), &tracer.budget) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                seen.no_record(&token, start, tracer, &scope);
+                continue;
+            }
+            Err(error) => {
+                seen.missed(format!("its trace does not read: {error}"));
+                continue;
+            }
+        };
+        let Some(record) = trace::parse(&bytes) else {
+            seen.missed("a record of its trace does not read".to_owned());
+            continue;
+        };
+        // A reason names a program by its file name, and a path as an observed set names it.
+        let program = (native::name(record.program).as_deref().map(Path::new))
+            .and_then(|program| Some(program.file_name()?.to_string_lossy().into_owned()))
+            .unwrap_or_default();
+        // A record that can hold a reply of a proc macro with no mark keys each reply as for an action.
+        let compile = scope.compiles() && !record.unattributed;
+        if record.unverified && !compile {
+            seen.impure.get_or_insert_with(|| {
+                let Some((query, raw)) = record.refusal else {
+                    return format!("`{program}` received native file metadata that its trace cannot validate");
+                };
+                let path = native::name(raw).filter(|name| !name.is_empty());
+                let path = path.as_deref().map(Path::new).map(|path| name(place, path));
+                let target = path.map_or_else(String::new, |path| format!(" for `{}`", path.display()));
+                format!(
+                    "`{program}` received metadata that Subrosa cannot validate from {:?}{target} (class {}, status 0x{:08x}, capacity {}, flags 0x{:x})",
+                    query.api, query.class, query.status, query.capacity, query.flags
+                )
+            });
+        }
+        if record.missed {
+            seen.missed(format!("the record of `{program}` misses an event"));
+        }
+        seen.unsampled |= record.unsampled;
+        let parent = start.as_ref().map(|(parent, ..)| parent.as_str());
+        let clock = record.clock && !linker(&record, parent, tracer.entered.as_deref());
+        (seen.clock, seen.entropy) = (seen.clock || clock, seen.entropy || record.entropy);
+        seen.asked = seen.asked.and(Asked::of(&record));
+        seen.sockets.begin(record.process);
+        // The tree killed a process that ran past the linger after its first process ended. Its record
+        // holds each event up to the kill, so the kill ends it. An image whose last event starts a run of another
+        // subrosa became the program of that run, as the start helper of a nested subrosa does, once that subrosa gives
+        // the run.
+        let (ended, failed) = record.starts();
+        if !ended && !killed.contains(&record.process) {
+            match record.events.last() {
+                Some(Event::Foreign(prefix)) => handed.push((program.clone(), prefix.to_vec())),
+                _ => seen.missed(format!("`{program}` ended before its record")),
+            }
+        }
+        // Self-named image records indicate starts through unobserved C-library calls, such as `/bin/sh` inside
+        // `system`. No start event names the program, so its own record does.
+        if token.contains(&b'~') && !record.program.is_empty() {
+            seen.path(record.program, Look::Content);
+        }
+        // The tracer of this subrosa saw no start of the image, so the program of each image is an input of its run.
+        if let Some(events) = seen.delegated.as_mut().filter(|_| !record.program.is_empty()) {
+            put(events, b'R', record.program);
+        }
+
+        // Each directory of a listing of the record, and its listings that no digest of their query covers
+        // ([`trace::Call::Listing`]). The digest of a query keys only the entries that it returned. A listing of a
+        // query that did not end keys each entry of the directory.
+        let mut listings = FastMap::<&[u8], isize>::default();
+        for event in record.events {
+            match event {
+                Event::Read(path) => seen.read(path, None),
+                Event::Held(held, path) => seen.read(path, Some(held)),
+                Event::Listed(path) if !compile => *listings.entry(path).or_default() += 1,
+                Event::Listed(path) if seen.first(b'L', path) => seen.path(path, Look::Entries),
+                Event::Metadata(call, validation, later, value, path) => {
+                    #[cfg(windows)]
+                    if token != b"0" && draft.is_some_and(|source| source.names(path)) {
+                        seen.missed("a child queried the projected source outside its compiler".to_owned());
+                    }
+                    if call == trace::Call::Listing {
+                        // A compile keys the entries of the directory, as its tools take them (`L`).
+                        if compile {
+                            continue;
+                        }
+                        let dir = path
+                            .iter()
+                            .rposition(|&byte| byte == b'/')
+                            .map_or(path, |at| &path[..at]);
+                        *listings.entry(dir).or_default() -= 1;
+                    }
+                    if compile && (!later || above(path)) {
+                        // A compiler takes the kind of the path from a reply, and no other field. A sample of the
+                        // tracer is no reply.
+                        if matches!(validation, trace::Validation::Repeat | trace::Validation::Compare) {
+                            match Found::of(value) {
+                                // Windows gives the fields of each entry in the reply of a listing. The key of the
+                                // entries of the directory holds the kind of each of them.
+                                #[cfg(windows)]
+                                Some(Found::Entry) if seen.listed(path) => {}
+                                Some(found) if seen.first(b"SAD"[found as usize], path) => seen.kind(path, found),
+                                Some(_) => {}
+                                None => seen.missed(format!("a lookup of `{program}` gave a status with no class")),
+                            }
+                        }
+                        continue;
+                    }
+                    let project = after(path, &checkout).is_some_and(|rest| matches!(rest, [] | [b'/', ..]));
+                    let state = (fs::seen(call, value, project), fs::entry(value));
+                    let further = |seen: &mut Seen| {
+                        let states = seen.varied.entry(call).or_default().entry(path.to_vec()).or_default();
+                        !states.contains(&state) && {
+                            states.push(state);
+                            true
+                        }
+                    };
+                    let forward = match (validation, seen.metadata.entry(call).or_default().get_mut(path)) {
+                        (trace::Validation::After, _) => seen.made.insert((call, state.0)),
+                        (trace::Validation::Before, _) => further(&mut seen),
+                        (_, Some(first)) => {
+                            let (policy, varies) = (first.observe(validation), first.state != state.0);
+                            policy | (varies && further(&mut seen))
+                        }
+                        (_, None) => {
+                            let replies = seen.metadata.entry(call).or_default();
+                            replies.insert(path.to_vec(), fs::Reply::of(call, validation, value, project));
+                            true
+                        }
+                    };
+                    if forward && let Some(events) = &mut seen.delegated {
+                        let operation = call as u8 | if later { trace::LATER } else { 0 };
+                        events.extend_from_slice(&[validation as u8, operation]);
+                        if call.directory_page() {
+                            let len = u32::try_from(value.len()).expect("a validated directory page fits in 64 KiB");
+                            events.extend_from_slice(&len.to_le_bytes());
+                        } else {
+                            events.push(u8::try_from(value.len()).expect("fixed metadata fits in 188 bytes"));
+                        }
+                        events.extend_from_slice(value);
+                        events.extend_from_slice(path);
+                        events.push(0);
+                    }
+                }
+                #[cfg(windows)]
+                Event::Projected {
+                    volume,
+                    id,
+                    changed,
+                    path,
+                } if token == b"0"
+                    && draft.is_some_and(|source| source.matches(record.process, path, volume, id, changed)) =>
+                {
+                    seen.projected = Some(path.as_bytes().to_vec());
+                }
+                Event::Projected { path, .. } => {
+                    seen.missed(format!("its draft did not validate the handle of `{path}`"))
+                }
+                Event::Examined(path) if seen.first(b'S', path) => seen.kind(path, Found::Entry),
+                Event::Absent(path) if seen.first(b'A', path) => seen.kind(path, Found::Absent),
+                Event::Denied(path) if seen.first(b'D', path) => seen.kind(path, Found::Denied),
+                Event::Refused(path) if seen.first(b'U', path) => seen.path(path, Look::Rights),
+                Event::Listed(_) | Event::Examined(_) | Event::Absent(_) | Event::Denied(_) | Event::Refused(_) => {}
+                // A hard link reads the file, and it moves the change time of the file. So the file is an input, and
+                // the late-read check takes its modification time in place of its change time.
+                Event::Linked(path) => {
+                    if seen.first(b'R', path) {
+                        seen.path(path, Look::Content);
+                    }
+                    if let Some(path) = seen.exact(path) {
+                        seen.linked.insert(path);
+                    }
+                }
+                // The tracer records no path under a prefix of `SUBROSA_TRACE_SKIP`, so each write is outside the store,
+                // or below the private copy of the package of the run. Such a write is no effect of a result: the run
+                // keeps its copy.
+                Event::Written(path) if sources.iter().any(|source| after(path, source.as_bytes()).is_some()) => {
+                    seen.source = true;
+                }
+                // A write of a skipped directory itself, such as the open of an unnamed file with `O_TMPFILE` in the
+                // private temporary directory of a test case, makes no entry outside it.
+                Event::Written(path)
+                    if (skipped.iter()).any(|dir| after(path, dir.trim_end_matches('/').as_bytes()) == Some(b"")) => {}
+                Event::RefusedWrite(path) => {
+                    if seen.first(b'V', path)
+                        && let Some(events) = &mut seen.delegated
+                    {
+                        put(events, b'V', path);
+                    }
+                    // A generator can handle a failed write. Its exit status cannot establish a verdict for the draft.
+                    if let Scope::Candidate(_, (writes, keeps), refused, ..) = &mut scope
+                        && refused.is_none()
+                        && let Some(path) = seen.exact(path)
+                        && !super::action::refused(std::slice::from_ref(&path), writes, keeps).is_empty()
+                    {
+                        **refused = Some(
+                            Diagnostic::error(
+                                "SR5038",
+                                format!("the private check could not write `{}`", path.display()),
+                            )
+                            .help("write generated files to `OUT_DIR` or check the saved workspace"),
+                        );
+                    }
+                }
+                Event::Written(path) => {
+                    if let Some(written) = seen.exact(path) {
+                        seen.local(format!("`{program}` wrote `{}`", name(place, &written).display()));
+                        seen.written.insert(written);
+                    }
+                }
+                // No action gets a variable whose name is not UTF-8 (`Variables`), so a read of one finds it unset in
+                // each run, and keys nothing. The jobserver and the admission root of a nested subrosa name where its
+                // CPU comes from, not an input.
+                Event::Variable(name)
+                    if name != trace::JOBSERVER_VARIABLE.as_bytes()
+                        && name != crate::sys::rt::ADMISSION_ROOT.as_bytes() =>
+                {
+                    if let Ok(name) = std::str::from_utf8(name)
+                        && !seen.variables.contains(name)
+                    {
+                        seen.variables.insert(name.to_owned());
+                    }
+                }
+                Event::Variable(_) => {}
+                Event::Searched(name) => {
+                    if let Some(name) = seen.native(name) {
+                        seen.searched.push(name.into_owned());
+                    }
+                }
+                // A socket can reach past the tree, also before a connect names its address.
+                Event::Socket(b"socket") => seen.local(format!("`{program}` opened a socket")),
+                Event::Socket(address) => {
+                    let address = String::from_utf8_lossy(address);
+                    seen.local(format!("`{program}` connected to `{address}`"));
+                }
+                Event::Opened(socket) => {
+                    seen.sockets.open(&program, socket);
+                }
+                Event::Listened(socket) => seen.sockets.listen(socket),
+                Event::Joined(joined) => seen.sockets.join(&program, &joined),
+                Event::Closed(socket, time) => seen.sockets.close(socket, time),
+                Event::Peer(process, start) => seen.sockets.peers.push((program.clone(), (process, start))),
+                Event::Start(start) if !failed.contains(start.token) => {
+                    seen.started = true;
+                    // A program below a directory that the trace leaves out is no input: the private temporary
+                    // directory of a test case holds only what the run made, as each binary that rustdoc links for
+                    // its doctests.
+                    let made = (skipped.iter()).any(|dir| after(start.program, dir.as_bytes()).is_some());
+                    if !start.program.is_empty() && !made {
+                        seen.path(start.program, Look::Content);
+                    }
+                    let parent = program.clone();
+                    pending.push((
+                        start.token.to_vec(),
+                        Some((
+                            parent,
+                            start.dir.to_vec(),
+                            start.program.to_vec(),
+                            start.args.iter().map(|arg| arg.to_vec()).collect(),
+                        )),
+                    ));
+                }
+                Event::Took(name) => pending.push((name.to_vec(), None)),
+                // A start that failed can still have run the compatibility check ([`compatibility`]).
+                Event::Start(_) => seen.started = true,
+                // A process started a run of another subrosa, which gives what that run did in the events before its
+                // `O`, in the record of the process of that subrosa.
+                Event::Foreign(prefix) => opened.push((program.clone(), prefix.to_vec())),
+                Event::Observed(prefix) => closed.push(prefix.to_vec()),
+                Event::Failed(_) | Event::End => {}
+            }
+        }
+        for (dir, open) in listings {
+            if open > 0 && seen.first(b'L', dir) {
+                seen.path(dir, Look::Entries);
+            }
+        }
+    }
+    if let Some(reason) = seen.sockets.reach() {
+        seen.local(reason);
+    }
+    for (program, prefix) in &handed {
+        if !closed.contains(prefix) {
+            seen.missed(format!("`{program}` ended before its record"));
+        }
+    }
+    // A prefix names one run of another subrosa, whose records that subrosa read whole: its `O` closes each `G` of the
+    // prefix. A start can show twice, as when the C library calls one hooked function inside another.
+    for (program, prefix) in opened {
+        if !closed.contains(&prefix) {
+            seen.missed(format!(
+                "`{program}` started a run of another subrosa, which gave none of it"
+            ));
+        }
+    }
+    let case = matches!(scope, Scope::Test);
+    let (trace, delegated) = seen.finish(tracer, place, needed, (&skipped, served), scope);
+    if let Some(events) = delegated {
+        delegate(prefix, &trace, &events, case);
+    }
+    trace
+}
+
+/// Whether `record` is a link whose read of the time of day reaches no output. Its output holds no time: two links of
+/// equal inputs give equal bytes.
+///
+/// On Linux, that is the linker of the host, `/usr/bin/ld` or `/usr/bin/ld.bfd`, that `collect2` of GCC (`parent`)
+/// started. GNU ld reads the time of day once in each link. The ELF file that it writes holds no time. The linker of
+/// another target, such as the PE linker of MinGW, has another path.
+///
+/// On macOS, that is a link of the tools of Xcode in the developer directory `developer`: its `ld`, or its `clang`
+/// that `rustc` (`parent`) started as its linker and that read no file outside the directory. `ld` reads the time in a
+/// static initializer of libLTO and for an event of CoreAnalytics, and `clang` reads it in a static initializer. A
+/// link driver starts `ld` and writes no file. A Mach-O file that `ld` writes holds no time. A `clang` that compiles a
+/// source reads it, and can expand `__DATE__` from the time.
+fn linker(record: &trace::Record<'_>, parent: Option<&str>, developer: Option<&Path>) -> bool {
+    if parent == Some("collect2") && matches!(record.program, b"/usr/bin/ld" | b"/usr/bin/ld.bfd") {
+        return true;
+    }
+    let Some(developer) = developer.map(|dir| native::bytes(dir.as_os_str())) else {
+        return false;
+    };
+    let inside = |path: &[u8]| after(path, &developer).is_some_and(|rest| rest.first() == Some(&b'/'));
+    let name = record.program.rsplit(|&byte| byte == b'/').next().unwrap_or_default();
+    let read_outside = || {
+        (record.events.iter()).any(|event| matches!(event, Event::Read(path) | Event::Held(_, path) if !inside(path)))
+    };
+    inside(record.program)
+        && match name {
+            b"ld" => true,
+            b"clang" | b"clang++" => parent == Some("rustc") && !read_outside(),
+            _ => false,
+        }
+}
+
+/// Gives the tracer of this subrosa what the run with records at `prefix` did, as `events` in the form of a record, so
+/// the record of this subrosa holds it, and its `G` of the run gets its `O` (`sr_observe` of the tracer). So the run of
+/// an outer subrosa that started this one can keep its result. A partial trace retains metadata replies and write refusals.
+/// The run of a test `case` gives its clock and its entropy, which keep
+/// its own pass from reuse too. An action gives neither: subrosa reuses it by its inputs.
+fn delegate(prefix: &Path, trace: &Trace, events: &[u8], case: bool) {
+    let flags = match (trace.purity == Purity::Tracked, case) {
+        (false, _) => trace::UNVERIFIED,
+        (true, true) => (u32::from(trace.clock) * trace::CLOCK) | (u32::from(trace.entropy) * trace::ENTROPY),
+        (true, false) => 0,
+    } | (u32::from(trace.unsampled) * trace::UNSAMPLED)
+        | trace.asked.flags();
+    let prefix = native::bytes(prefix.as_os_str());
+    crate::sys::tracer::observe(trace::OBSERVATION, &prefix, events, flags);
+}
+
+/// Adds to `events` the event `tag` of `field`, in the form of a record.
+fn put(events: &mut Vec<u8>, tag: u8, field: &[u8]) {
+    events.push(tag);
+    events.extend_from_slice(field);
+    events.push(0);
+}
+
+/// Each process that the tree of the run with records at `prefix` killed at the end of its linger, by its ID and its
+/// start time ([`trace::KILLED`]). None when the tree killed none, or when the file does not read.
+fn killed(prefix: &Path) -> FastSet<(u32, u64)> {
+    let mut path = prefix.as_os_str().to_owned();
+    path.push(trace::KILLED);
+    let mut bytes = Vec::new();
+    let read = std::fs::File::open(&path).and_then(|file| file.take(1 << 20).read_to_end(&mut bytes));
+    (read.ok().and_then(|_| trace::processes(&bytes)).into_iter().flatten()).collect()
+}
+
+/// Each path that a process of the run with records at `prefix` wrote, and that the host refused (`V`), as the process
+/// named it, at most [`REFUSED`]. A record that does not read names none: the paths only explain a failure.
+pub(super) fn refused(prefix: &Path, budget: &rt::Budget) -> Vec<PathBuf> {
+    let (Some(dir), Some(name)) = (prefix.parent(), prefix.file_name()) else {
+        return Vec::new();
+    };
+    let mut paths = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if !entry
+            .file_name()
+            .as_encoded_bytes()
+            .starts_with(name.as_encoded_bytes())
+        {
+            continue;
+        }
+        let Ok(bytes) = record(&entry.path(), budget) else {
+            continue;
+        };
+        let events = trace::parse(&bytes).map(|record| record.events).unwrap_or_default();
+        for event in events {
+            if let Event::RefusedWrite(path) = event
+                && let Some(path) = native::name(path).map(|path| PathBuf::from(&*path))
+                && paths.len() < REFUSED
+                && !paths.contains(&path)
+            {
+                paths.push(path);
+            }
+        }
+    }
+    paths
+}
+
+/// The most paths that [`refused`] gives.
+pub(super) const REFUSED: usize = 16;
+
+/// The bytes of the record at `path`, which `budget` admits: its header, and each byte up to its length
+/// ([`trace::length`]), which the bound of a record caps. A record past the free bytes of `budget` does not read. On
+/// Windows the file then takes that length: the job of its process is empty, and Windows refuses a new length while a
+/// process that left the job still maps the record. On Unix a process that left its group can still map its record,
+/// and a shorter file would end it at its next event, so the sparse file keeps its size there.
+fn record(path: &Path, budget: &rt::Budget) -> io::Result<rt::Bytes> {
+    let mut file = std::fs::File::options().read(true).write(cfg!(windows)).open(path)?;
+    let mut header = [0; trace::HEADER];
+    file.read_exact(&mut header)?;
+    let length = trace::length(&header).ok_or_else(|| io::Error::other("its header is not that of a record"))?;
+    file.seek(io::SeekFrom::Start(0))?;
+    let bytes = budget.read((&file).take(length as u64), length as u64)?;
+    // A record that keeps its size keeps the disk of its pages until its operation ends, and it reads as whole. While
+    // a process that left the job maps the record, the new length fails, and the record keeps its size.
+    #[cfg(windows)]
+    drop(file.set_len(length as u64));
+    Ok(bytes)
+}
+
+/// Start information for a missing record: the parent program, start directory, child program, and arguments.
+type Started = (String, Vec<u8>, Vec<u8>, Vec<Vec<u8>>);
+
+/// A state of a path that a run saw ([`fs::seen`]), and whether it holds an entry ([`fs::entry`]).
+type Viewed = (B3, bool);
+
+/// The events of each record of a run, merged.
+#[derive(Debug, Default)]
+struct Seen {
+    /// Each event of a path, by its tag and its bytes. The processes of a run observe the same paths many times: each
+    /// compile of a C build script looks for each header in each directory. A repeat costs one lookup.
+    events: FastSet<Vec<u8>>,
+    /// The key of the event that [`Seen::first`] looks up, which keeps its capacity.
+    key: Vec<u8>,
+    paths: Vec<(PathBuf, Look)>,
+    /// What the reads of each path show of its file together ([`agreed`]), by the bytes of the path in the record.
+    held: FastMap<Vec<u8>, Option<trace::Held>>,
+    found: [FastSet<PathBuf>; 3],
+    metadata: BTreeMap<trace::Call, FastMap<Vec<u8>, fs::Reply>>,
+    /// Each other state of a lookup that the run saw, by a later reply or by a sample before a write.
+    varied: BTreeMap<trace::Call, FastMap<Vec<u8>, Vec<Viewed>>>,
+    /// Each state of a directory that a process of the run made: the sample after it changed an entry.
+    made: FastSet<(trace::Call, B3)>,
+    unsampled: bool,
+    /// The single unchanged input whose root compiler completed its protected read.
+    #[cfg(windows)]
+    projected: Option<Vec<u8>>,
+    /// The name of each program that a process searched `PATH` for.
+    searched: Vec<OsString>,
+    written: FastSet<PathBuf>,
+    /// Each path that a process linked: an input whose change time the run moved.
+    linked: FastSet<PathBuf>,
+    variables: FastSet<String>,
+    /// Each program that ran with no record: its directory, its path, and the bytes of its arguments.
+    untraced: Vec<(PathBuf, PathBuf, Vec<Vec<u8>>)>,
+    /// Whether one of them is the `xcrun` of the host, which the run of a build script asked about the SDK of macOS.
+    sdk: bool,
+    /// The first effect that keeps the result in its workspace, and the first that keeps no result.
+    local: Option<String>,
+    impure: Option<String>,
+    /// A record, event, or path is missing. The draft cannot check every input that the process observed.
+    incomplete: Option<String>,
+    source: bool,
+    clock: bool,
+    entropy: bool,
+    asked: Asked,
+    /// Whether a process started a program, or tried to.
+    started: bool,
+    /// The events of the run for the tracer of this subrosa, when one traces it ([`delegate`]).
+    delegated: Option<Vec<u8>>,
+    /// The sockets of the run that can stay inside its tree.
+    sockets: Sockets,
+}
+
+/// The sockets of a run that can stay inside its tree: each socket of the internet, and the peer of each Unix stream
+/// socket. A socket of the internet stays inside when it listened, or when each connection of it has a mirror: a
+/// connection of the trace with the reversed pair of addresses, which was open at a time when it was open too. A pair of
+/// addresses is that of one connection at a time, so the mirror is its peer. A listener exchanges no data, and each
+/// socket that an accept gives has its own connection. Each other socket of the internet can reach past the tree: an
+/// unconnected datagram socket takes a datagram from each sender, a failed connect depends on what holds the address,
+/// and a call that the tracer does not see, such as `connectx` of macOS, connects a socket with no event. A Unix stream
+/// socket stays inside when its peer is the process of a record of the trace.
+#[derive(Debug, Default)]
+struct Sockets {
+    /// Each socket of the internet: the program of its image, whether it listened, and its last connection.
+    each: Vec<Socket>,
+    /// Each connection, in the order of the records.
+    joins: Vec<Join>,
+    /// The socket of each descriptor in the record that the reader reads.
+    live: FastMap<u64, usize>,
+    /// The peer process of each Unix stream socket, by its ID and its start time, with the program of its image.
+    peers: Vec<(String, (u32, u64))>,
+    /// The process of each record of the run.
+    processes: FastSet<(u32, u64)>,
+}
+
+/// A socket of the internet.
+#[derive(Debug)]
+struct Socket {
+    program: String,
+    listened: bool,
+    /// Its last connection in [`Sockets::joins`].
+    last: Option<usize>,
+}
+
+/// A connection of a socket of the internet: its socket, its addresses, and its times of the monotonic clock of the
+/// host. It is open from `from` up to `to`: the next connect of its socket, or its close. With no `to`, the record
+/// shows it open at `from` alone.
+#[derive(Debug)]
+struct Join {
+    socket: usize,
+    local: SocketAddr,
+    remote: SocketAddr,
+    from: u64,
+    to: Option<u64>,
+}
+
+impl Sockets {
+    /// The reader starts the record of the process `process`: no descriptor of it names a socket yet.
+    fn begin(&mut self, process: (u32, u64)) {
+        self.live.clear();
+        self.processes.insert(process);
+    }
+
+    /// The image of `program` made a socket with the descriptor `socket`, and gives its index. A socket that the
+    /// descriptor named before, with no close in the record, keeps no end.
+    fn open(&mut self, program: &str, socket: u64) -> usize {
+        let at = self.each.len();
+        self.live.insert(socket, at);
+        self.each.push(Socket {
+            program: program.to_owned(),
+            listened: false,
+            last: None,
+        });
+        at
+    }
+
+    /// The socket of the descriptor `socket` listens.
+    fn listen(&mut self, socket: u64) {
+        if let Some(&at) = self.live.get(&socket) {
+            self.each[at].listened = true;
+        }
+    }
+
+    /// A socket of the image of `program` connected, or an accept gave it: `joined`. An accept makes a socket, and so
+    /// does a connect of a descriptor that names no socket of the record, such as one that the image got from its
+    /// parent. A connect ends the connection before it, as a datagram socket connects again.
+    fn join(&mut self, program: &str, joined: &trace::Joined) {
+        let at = match self.live.get(&joined.socket) {
+            Some(&at) if !joined.accepted => at,
+            _ => self.open(program, joined.socket),
+        };
+        if let Some(last) = self.each[at].last.replace(self.joins.len()) {
+            self.joins[last].to.get_or_insert(joined.time);
+        }
+        self.joins.push(Join {
+            socket: at,
+            local: canonical(joined.local),
+            remote: canonical(joined.remote),
+            from: joined.time,
+            to: None,
+        });
+    }
+
+    /// The socket of the descriptor `socket` closes at `time`.
+    fn close(&mut self, socket: u64, time: u64) {
+        if let Some(at) = self.live.remove(&socket)
+            && let Some(last) = self.each[at].last
+        {
+            self.joins[last].to.get_or_insert(time);
+        }
+    }
+
+    /// Why a socket of the run can reach past its tree, or `None` when each stays inside it. Two connections were open
+    /// at one time when the later start comes before the earlier end. Two readings of one value of the clock have no
+    /// order, so they prove nothing.
+    fn reach(&self) -> Option<String> {
+        if let Some((program, _)) = self.peers.iter().find(|(_, peer)| !self.processes.contains(peer)) {
+            return Some(format!(
+                "`{program}` connected to a Unix socket of a process outside its tree"
+            ));
+        }
+        let mut pairs: FastMap<(SocketAddr, SocketAddr), Vec<&Join>> = FastMap::default();
+        for join in &self.joins {
+            pairs.entry((join.local, join.remote)).or_default().push(join);
+        }
+        let mirrored = |join: &Join| {
+            let mirrors = pairs.get(&(join.remote, join.local)).map_or(&[][..], Vec::as_slice);
+            (join.to.into_iter()).any(|to| {
+                (mirrors.iter()).any(|mirror| mirror.to.is_some_and(|end| join.from.max(mirror.from) < to.min(end)))
+            })
+        };
+        if let Some(join) = self.joins.iter().find(|join| !mirrored(join)) {
+            let program = &self.each[join.socket].program;
+            return Some(format!("`{program}` connected to `{}` outside its tree", join.remote));
+        }
+        (self.each.iter())
+            .find(|socket| !socket.listened && socket.last.is_none())
+            .map(|socket| format!("`{}` opened a socket", socket.program))
+    }
+}
+
+/// The one form of the address `address`: an IPv4 address that IPv6 maps is that IPv4 address. So the two ends of one
+/// connection compare when one of them is a socket of IPv6 that takes IPv4 too.
+fn canonical(address: SocketAddr) -> SocketAddr {
+    match address {
+        SocketAddr::V6(v6) => v6
+            .ip()
+            .to_ipv4_mapped()
+            .map_or(address, |v4| SocketAddr::from((v4, v6.port()))),
+        SocketAddr::V4(_) => address,
+    }
+}
+
+impl Seen {
+    /// Whether the event `tag` of `path` is new in the run.
+    fn first(&mut self, tag: u8, path: &[u8]) -> bool {
+        self.key.clear();
+        self.key.push(tag);
+        self.key.extend_from_slice(path);
+        !self.events.contains(self.key.as_slice()) && self.events.insert(self.key.clone())
+    }
+
+    /// Whether a process of the run listed the directory of `path` before this event.
+    #[cfg(windows)]
+    fn listed(&mut self, path: &[u8]) -> bool {
+        let dir = path
+            .iter()
+            .rposition(|&byte| byte == b'/')
+            .map_or(path, |at| &path[..at]);
+        self.key.clear();
+        self.key.push(b'L');
+        self.key.extend_from_slice(dir);
+        self.events.contains(self.key.as_slice())
+    }
+
+    /// A process examined the kind of `path`, and found `found`.
+    fn kind(&mut self, path: &[u8], found: Found) {
+        let Some(path) = self.exact(path) else {
+            return;
+        };
+        self.found[found as usize].insert(path.clone());
+        self.paths.push((path, Look::Kind));
+    }
+
+    /// A process opened the path that the bytes `path` of a record name to read, and the open gave `held` of its file,
+    /// or no identity.
+    fn read(&mut self, path: &[u8], held: Option<trace::Held>) {
+        match self.held.get_mut(path) {
+            Some(known) => *known = agreed(*known, held),
+            None => {
+                self.held.insert(path.to_vec(), held);
+            }
+        }
+        if self.first(b'R', path) {
+            self.path(path, Look::Content);
+        }
+    }
+
+    /// A process observed the path that the bytes `path` of a record name, as `look`.
+    fn path(&mut self, path: &[u8], look: Look) {
+        if let Some(path) = self.exact(path) {
+            self.paths.push((path, look));
+        }
+    }
+
+    /// The result of the run serves its workspace only, for `reason`. The first reason stays.
+    fn local(&mut self, reason: String) {
+        self.local.get_or_insert(reason);
+    }
+
+    /// The trace lacks an observation. A draft refuses its verdict even if an earlier observation already prevented reuse.
+    fn missed(&mut self, reason: String) {
+        if self.impure.is_none() {
+            self.impure = Some(reason.clone());
+        }
+        self.incomplete.get_or_insert(reason);
+    }
+
+    /// The native name whose form is the bytes `bytes` of a record. An observed set keeps each
+    /// name exactly. Bytes that are no such form, which no tracer writes, make the run impure.
+    fn native<'b>(&mut self, bytes: &'b [u8]) -> Option<Cow<'b, OsStr>> {
+        let name = native::name(bytes);
+        if name.is_none() {
+            let name = String::from_utf8_lossy(bytes);
+            self.missed(format!("its trace names `{name}`, which is no name of this host"));
+        }
+        name
+    }
+
+    /// The path that the bytes `bytes` of a record name ([`exact`]), or `None` with the run impure ([`Seen::native`]).
+    fn exact(&mut self, bytes: &[u8]) -> Option<PathBuf> {
+        self.native(bytes).map(|name| exact(&name))
+    }
+
+    /// The record of the start `start` does not exist. Programs without a loaded tracer library write no record.
+    /// These include macOS SIP programs, set-user-ID programs, and unsupervised static programs. A
+    /// fork, and the first process of the run when subrosa started a program that the tracer could not enter, are other
+    /// cases. A program of the developer directory of `tracer` must write one. The `xcrun` of the host that a build
+    /// script asks about the SDK of macOS leaves no gap: the key of the run holds its answer ([`Tracer::sdk`]).
+    fn no_record(&mut self, token: &[u8], start: Option<Started>, tracer: &Tracer, scope: &Scope<'_>) {
+        self.unsampled = true;
+        let Some((parent, dir, program, args)) = start else {
+            return self.missed("its first process wrote no record".to_owned());
+        };
+        if program.is_empty() {
+            return self.missed(format!("a fork of `{parent}` ended before its record"));
+        }
+        let path = |name: Cow<'_, OsStr>| PathBuf::from(name.into_owned());
+        let (Some(dir), Some(program)) = (self.native(&dir).map(path), self.native(&program).map(path)) else {
+            return;
+        };
+        let name = program.file_name().unwrap_or_default().to_string_lossy();
+        let own = token.starts_with(b"p");
+        let asked = tracer.sdk && program == Path::new(XCRUN) && args.get(1..).is_some_and(asks_sdk);
+        if !own && (tracer.entered.as_deref()).is_some_and(|entered| program.starts_with(entered)) {
+            self.missed(format!("`{name}` of the developer directory wrote no record"));
+        } else if !own && asked && matches!(scope, Scope::Action) {
+            self.sdk = true;
+            self.untraced.push((dir, program, args));
+        } else if own
+            || matches!(scope, Scope::Action)
+            || program.file_stem().is_some_and(|stem| stem.eq_ignore_ascii_case("git"))
+        {
+            self.missed(format!("`{name}` wrote no record"));
+        } else {
+            self.untraced.push((dir, program, args));
+        }
+    }
+
+    /// The trace: each path once, as a name, sorted. A path that a process wrote is no input. A path that it linked is
+    /// an input. An examined-only path keys its kind. Read or listed paths take those
+    /// stronger observations instead. Ancestor directories of the store, the sysroot, or a prefix of `skipped` stay
+    /// out. A build script that starts a program without a record must run again. A compiler keys existing file arguments.
+    /// With [`Seen::delegated`], it also gives the events of the trace, each path absolute.
+    fn finish(
+        mut self,
+        tracer: &Tracer,
+        place: Place<'_>,
+        needed: &[PathBuf],
+        (skipped, served): (&[String], Option<&Path>),
+        mut scope: Scope<'_>,
+    ) -> (Trace, Option<Vec<u8>>) {
+        for (dir, _, args) in &self.untraced {
+            for arg in args {
+                for file in named(dir, arg) {
+                    if file.is_file() {
+                        self.paths.push((file, Look::Content));
+                    }
+                }
+            }
+        }
+        // Two spellings of one name agree as two reads of one path do.
+        let mut opens = FastMap::<OsString, Option<trace::Held>>::default();
+        for (bytes, held) in std::mem::take(&mut self.held) {
+            if let Some(path) = self.exact(&bytes) {
+                let name = name(place, &normal(&path));
+                let held = opens.get(&name).map_or(held, |known| agreed(*known, held));
+                opens.insert(name, held);
+            }
+        }
+        let served = served.map(normal);
+        let read: FastSet<PathBuf> = (self.paths.iter())
+            .filter(|(_, look)| *look != Look::Kind)
+            .map(|(path, _)| normal(path))
+            .collect();
+        if let Some(missed) = needed.iter().find(|path| {
+            if tracer.skips(path) || read.contains(&normal(path)) {
+                return false;
+            }
+            // rustc writes the requested workspace path into dep-info when it reads a generated Cargo file.
+            let generated = path.strip_prefix(place.0).ok().and_then(|relative| {
+                let name = fs::slashed(relative);
+                let physical = served.as_ref()?.join(crate::view::cargo::flat(&name)?);
+                (read.contains(&physical) && crate::view::cargo::logical(&physical).as_deref() == Some(&name))
+                    .then_some(())
+            });
+            generated.is_none()
+        }) {
+            self.missed(format!(
+                "its trace misses `{}`, which rustc read",
+                name(place, &normal(missed)).display()
+            ));
+        }
+        let (mut paths, mut found) = (BTreeSet::new(), <[FastSet<OsString>; 3]>::default());
+        let compatibility = compatibility().filter(|_| self.started);
+        let checked = |path: &Path| {
+            let path = path.to_str().unwrap_or_default().as_bytes();
+            (compatibility.iter().flatten())
+                .any(|file| file.to_str().and_then(|file| case::strip_prefix(path, file.as_bytes())) == Some(b""))
+        };
+        for file in compatibility.iter().flatten().filter(|file| !tracer.skips(file)) {
+            paths.insert((name(place, file), Look::Content));
+            if let Some(events) = &mut self.delegated {
+                put(events, b'R', &native::bytes(file.as_os_str()));
+            }
+        }
+        for (path, look) in std::mem::take(&mut self.paths) {
+            let path = normal(&path);
+            let kind = look == Look::Kind;
+            if served.as_ref().is_some_and(|dir| path.parent() == Some(dir))
+                && (look == Look::Content || kind && self.found[Found::Entry as usize].contains(&path))
+            {
+                if let Some(logical) = crate::view::cargo::logical(&path) {
+                    paths.insert((logical.into(), Look::Served));
+                    if let Some(events) = &mut self.delegated {
+                        put(events, if kind { b'S' } else { b'R' }, &fs::slashed_bytes(&path));
+                    }
+                } else {
+                    self.missed(format!("its Cargo view does not identify `{}`", path.display()));
+                }
+                continue;
+            }
+            // The root, and each directory above it, is a directory while a command runs in the root.
+            if tracer.skips(&path)
+                || checked(&path)
+                || self.written.contains(&path)
+                || (kind
+                    && (read.contains(&path) || tracer.leads_to_skipped(&path, skipped) || place.0.starts_with(&path)))
+            {
+                continue;
+            }
+            let logical = name(place, &path);
+            if kind {
+                self.searched.extend(tracer.searched(&path));
+                for (seen, kept) in self.found.iter().zip(&mut found) {
+                    if seen.contains(&path) {
+                        kept.insert(logical.clone());
+                    }
+                }
+            }
+            if let Some(events) = &mut self.delegated {
+                let bytes = native::bytes(path.as_os_str());
+                let tags: &[u8] = match look {
+                    Look::Content => b"R",
+                    Look::Entries => b"L",
+                    Look::Rights => b"U",
+                    _ => b"SAD",
+                };
+                // A path whose kind a process examined takes the tag of each class that a process found.
+                for (at, &tag) in tags.iter().enumerate() {
+                    if !kind || self.found[at].contains(&path) {
+                        put(events, tag, &bytes);
+                    }
+                }
+            }
+            if paths.insert((logical, look))
+                && cfg!(windows)
+                && look == Look::Content
+                && scope.compiles()
+                && let Ok(stored) = fs::real(&path)
+                && stored != path
+                && !read.contains(&stored)
+                && case::strip_prefix(
+                    stored.as_os_str().as_encoded_bytes(),
+                    path.as_os_str().as_encoded_bytes(),
+                ) == Some(b"")
+            {
+                // A handle can report the stored spelling when the compiler opened another spelling.
+                // Keep both names. A case-sensitive directory can give each name its own file.
+                let spelling = name(place, &stored);
+                found[Found::Entry as usize].insert(spelling.clone());
+                paths.insert((spelling, Look::Kind));
+                if let Some(events) = &mut self.delegated {
+                    put(events, b'S', &fs::slashed_bytes(&stored));
+                }
+            }
+        }
+        // A native lookup can see an absent file which another process then creates. Preserve that drift even for
+        // an uncacheable action. Each state that the run saw of a directory must be the state before the run, or one
+        // that the tracer sampled after a write of the run to an entry. So no other writer hides behind that write.
+        let mut moved = None;
+        let mut metadata = BTreeMap::<_, FastMap<_, _>>::new();
+        let outputs = place.0.join("target");
+        for (call, replies) in std::mem::take(&mut self.metadata) {
+            for (raw, reply) in replies {
+                let Some(native) = self.native(&raw) else { continue };
+                let path: Cow<'_, Path> = if cfg!(windows) {
+                    Cow::Owned(exact(&native))
+                } else {
+                    Cow::Borrowed(Path::new(&*native))
+                };
+                let further = (self.varied.get(&call).and_then(|paths| paths.get(&raw))).map_or(&[][..], Vec::as_slice);
+                let steady = further.iter().all(|(state, _)| *state == reply.state);
+                #[cfg(windows)]
+                let from_reader = call == trace::Call::File
+                    && self.projected.as_deref() == Some(raw.as_slice())
+                    && reply.same_execution()
+                    && steady;
+                #[cfg(not(windows))]
+                let from_reader = false;
+                // A draft takes a listing as it takes the listing of a directory (`L`).
+                if let Scope::Candidate(view, _, refused, ..) = &mut scope
+                    && refused.is_none()
+                    && !from_reader
+                    && call != trace::Call::Listing
+                    && let Some(saved) = view.mismatch(&path, call, reply.repeatable().filter(|_| steady))
+                {
+                    **refused = Some(
+                        Diagnostic::error(
+                            "SR5038",
+                            format!(
+                                "the draft cannot reproduce native file metadata for `{}`",
+                                saved.display()
+                            ),
+                        )
+                        .help("save the document and check the workspace"),
+                    );
+                }
+                let retained = || {
+                    let mut name = name(place, &path);
+                    if cfg!(unix) && (raw.ends_with(b"/") || raw.ends_with(b"/.")) {
+                        name.push("/.");
+                    }
+                    name
+                };
+                // A path that the run wrote is no input, as for its bytes: a write of its own moved each field. A path
+                // that the trace leaves out is none either, and a path of the output tree is no source: a run can
+                // wait there for a file that another action makes. A directory query keys its entries there, as a
+                // listing (`L`) does. Its search name names no program.
+                let listing = call == trace::Call::Listing;
+                if self.written.contains(path.as_ref()) || tracer.skips(&path) || (!listing && built(&outputs, &path)) {
+                    continue;
+                }
+                if !listing {
+                    self.searched.extend(tracer.searched(&path));
+                }
+                // A writer with no sample can have made each state: a program with no record, a supervised program,
+                // or a removal that Windows makes at the close of a handle. Its run agrees with clean Cargo there.
+                let made = |state| self.unsampled || self.made.contains(&(call, state));
+                let change = match reply.settle(&path, call, further, made) {
+                    Ok(_) if self.impure.is_some() => continue,
+                    // Only such a writer moves a field with no event of a write, so the path is a write of the run.
+                    Ok(None) => {
+                        self.local(format!("a program with no record changed `{}`", retained().display()));
+                        self.written.insert(path.into_owned());
+                        continue;
+                    }
+                    Ok(Some(keyed)) => {
+                        let prior = metadata.entry(call).or_default().insert(retained(), keyed);
+                        if prior.is_none_or(|prior| prior == keyed) {
+                            continue;
+                        }
+                        fs::Change::Other
+                    }
+                    Err(change) => change,
+                };
+                // A change of the entries of a directory query is a change of its directory.
+                let listed = listing.then(|| path.parent()).flatten();
+                let changed = listed.unwrap_or(&path);
+                self.impure
+                    .get_or_insert_with(|| format!("native metadata changed at `{}`", changed.display()));
+                if moved.as_ref().is_none_or(|(_, previous)| change > *previous) && change >= fs::Change::Other {
+                    moved = Some((listed.map_or_else(retained, |dir| name(place, dir)), change));
+                }
+            }
+        }
+        if self.impure.is_none() {
+            // A build script that read the bytes of a file keys them. A reply of its metadata then keys its kind, as a
+            // reply of a compile does, and not its times or its identity: a rewrite with equal bytes moves them, as a
+            // checkout rewrites the `HEAD` of git (owner, 2026-12-05). A path that the run only examined keeps each
+            // field of each reply. A proc macro and a test keep each field: their contracts key the time of a file.
+            let read: FastSet<OsString> = match scope {
+                Scope::Action => (paths.iter())
+                    .filter(|(_, look)| *look == Look::Content)
+                    .map(|(name, _)| name.clone())
+                    .collect(),
+                _ => FastSet::default(),
+            };
+            for (&call, observed) in &mut metadata {
+                if call != trace::Call::Listing {
+                    observed.retain(|name, _| {
+                        if !read.contains(name) {
+                            return true;
+                        }
+                        found[Found::Entry as usize].insert(name.clone());
+                        paths.insert((name.clone(), Look::Kind));
+                        false
+                    });
+                }
+                paths.extend(observed.keys().map(|name| (name.clone(), Look::Metadata(call))));
+            }
+        } else {
+            metadata.clear();
+        }
+        if let Some(events) = &mut self.delegated {
+            for program in &self.searched {
+                put(events, b'Q', &native::bytes(program));
+            }
+            for path in self.written.iter().filter(|path| !tracer.skips(path)) {
+                put(events, b'W', &native::bytes(path.as_os_str()));
+            }
+            for path in self.linked.iter().filter(|path| !tracer.skips(path)) {
+                put(events, b'K', &native::bytes(path.as_os_str()));
+            }
+            for variable in &self.variables {
+                put(events, b'E', variable.as_bytes());
+            }
+        }
+        paths.extend(self.searched.drain(..).map(|program| (program, Look::Search)));
+        #[cfg(windows)]
+        if matches!(scope, Scope::Candidate(_, _, _, _, Some(_))) && self.projected.is_none() {
+            self.missed("the compiler did not finish its protected source read".to_owned());
+        }
+        let bound = !self.untraced.is_empty();
+        if let Scope::Candidate(view, _, refused, ..) = &mut scope
+            && view.document.is_some()
+            && refused.is_none()
+            && let Some(reason) = self.incomplete.take().or_else(|| {
+                self.untraced
+                    .first()
+                    .map(|(_, program, _)| format!("the process `{}` ran without a trace", program.display()))
+            })
+        {
+            **refused = Some(
+                Diagnostic::error("SR5038", "the editor check has an incomplete trace")
+                    .note(reason)
+                    .help("save the document and check the workspace"),
+            );
+        }
+        let purity = match (self.impure, self.local, bound) {
+            (Some(reason), ..) => Purity::Impure(reason),
+            (None, Some(reason), _) => Purity::Local(reason),
+            (None, None, true) => Purity::ToolBound,
+            (None, None, false) => Purity::Tracked,
+        };
+        let written = (self.written.iter())
+            .filter(|path| !tracer.skips(path))
+            .map(|path| name(place, path))
+            .collect();
+        // A linked path that a process also wrote is no input.
+        let linked = (self.linked.iter())
+            .filter(|path| !tracer.skips(path) && !self.written.contains(*path))
+            .map(|path| name(place, path))
+            .collect();
+        let trace = Trace {
+            paths: paths.into_iter().collect(),
+            written,
+            linked,
+            variables: self.variables,
+            purity,
+            source: self.source,
+            clock: self.clock,
+            entropy: self.entropy,
+            asked: self.asked,
+            found,
+            metadata,
+            moved,
+            unsampled: self.unsampled,
+            opens: (opens.into_iter())
+                .filter_map(|(name, held)| Some((name, held?)))
+                .collect(),
+            sdk: self.sdk,
+        };
+        (trace, self.delegated)
+    }
+}
+
+/// The directory of the name `name` of a directory query ([`trace::Call::Listing`]): its name with no search name, or
+/// `.` for the root.
+fn directory(name: &OsStr) -> &OsStr {
+    match Path::new(name).parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.as_os_str(),
+        _ => OsStr::new("."),
+    }
+}
+
+/// Whether `path` is in the output tree `outputs` of the workspace. A name with `..` takes the real path of its
+/// directory first, since a link can come before the `..`.
+fn built(outputs: &Path, path: &Path) -> bool {
+    let climbs = path.components().any(|part| part == std::path::Component::ParentDir);
+    match (climbs, path.parent(), path.file_name()) {
+        (true, Some(dir), Some(file)) => fs::real(dir).is_ok_and(|dir| dir.join(file).starts_with(outputs)),
+        _ => path.starts_with(outputs),
+    }
+}
+
+/// Paths potentially named by the bytes of program argument `arg`, relative to start directory `dir`. Considers the
+/// whole argument, the bytes after `=`, and short-option values such as `-I<dir>`.
+fn named(dir: &Path, arg: &[u8]) -> Vec<PathBuf> {
+    let mut names = vec![arg];
+    if let Some(at) = arg.iter().position(|&byte| byte == b'=') {
+        names.push(&arg[at + 1..]);
+    }
+    if let Some(value) = arg.strip_prefix(b"-").and_then(|rest| rest.get(1..)) {
+        names.push(value);
+    }
+    (names.into_iter())
+        .filter(|name| !name.is_empty())
+        .filter_map(|name| Some(dir.join(&*native::name(name)?)))
+        .collect()
+}
+
+/// `path` with no `.` component and no repeated separator, in the one form of its name. On Unix `..` stays, since a
+/// symlink can come before it. Windows resolves `..` by name before it opens a path, so a traced name never holds it.
+/// A dep-info name then matches its traced read. On Windows an absolute path takes the form of a drive name, so each
+/// form of one file gives one name: `C:\dir\f`, with its letter in upper case, or `\\server\share\f`. A record names
+/// them `C:/dir/f` and `//server/share/f`, and rustc can write their verbatim forms into dep-info. A path that keeps
+/// the verbatim form ([`exact`]) takes it again.
+fn normal(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut normal = PathBuf::new();
+    for component in path.components() {
+        match component {
+            #[cfg(windows)]
+            Component::Prefix(prefix) => normal.push(drive(prefix.kind(), prefix.as_os_str())),
+            Component::ParentDir
+                if cfg!(windows) && matches!(normal.components().next_back(), Some(Component::Normal(_))) =>
+            {
+                normal.pop();
+            }
+            component => normal.push(component),
+        }
+    }
+    #[cfg(windows)]
+    if normal.is_absolute() && kept(&normal) {
+        return fs::verbatim(&normal);
+    }
+    normal
+}
+
+/// The one form of the prefix of a Windows path ([`normal`]): `C:` for a disk and `\\server\share` for a share, also
+/// from their verbatim forms `\\?\C:` and `\\?\UNC\server\share`. Each other prefix keeps its text.
+#[cfg(windows)]
+fn drive(kind: std::path::Prefix<'_>, text: &std::ffi::OsStr) -> OsString {
+    use std::path::Prefix;
+    match kind {
+        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+            OsString::from(format!("{}:", char::from(letter.to_ascii_uppercase())))
+        }
+        Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
+            let mut unc = OsString::from(r"\\");
+            unc.push(server);
+            unc.push(r"\");
+            unc.push(share);
+            unc
+        }
+        _ => text.to_owned(),
+    }
+}
+
+/// Whether a read of `path` by the Win32 rules names another file, so its name keeps the form `\\?\` ([`exact`]): its
+/// last part ends with a space or a dot, or another part ends with a dot.
+#[cfg(windows)]
+fn kept(path: &Path) -> bool {
+    let mut parts = (path.components().rev()).filter_map(|component| match component {
+        std::path::Component::Normal(part) => Some(part.to_string_lossy()),
+        _ => None,
+    });
+    let last = parts.next().unwrap_or_default();
+    last.ends_with([' ', '.']) || parts.any(|part| part.ends_with('.'))
+}
+
+/// The real path of the root of a project, and the top of its checkout ([`crate::sys::fs::checkout`]). They name each
+/// path of an observed set ([`name`]).
+pub(super) type Place<'p> = (&'p Path, Option<&'p Path>);
+
+/// The part of `path` that its name holds, after the count of `..` that comes before it ([`name`]).
+fn held<'p>((root, top): Place<'_>, path: &'p Path) -> (usize, &'p Path) {
+    if let Ok(below) = path.strip_prefix(root) {
+        return (0, below);
+    }
+    if !top.is_some_and(|top| path.starts_with(top)) {
+        return (0, path);
+    }
+    // The root and the path share each directory from the top down to the nearest one that holds both.
+    let shared = (root.components().zip(path.components()))
+        .take_while(|(of_root, of_path)| of_root == of_path)
+        .count();
+    let mut rest = path.components();
+    rest.by_ref().take(shared).for_each(drop);
+    (root.components().count() - shared, rest.as_path())
+}
+
+/// Keeps an absolute dependency fixed when another worktree reuses the result.
+/// A relative dependency follows the directory that the producer used.
+pub(super) fn dependency(place: Place<'_>, dir: &Path, path: &Path) -> OsString {
+    if path.is_absolute() {
+        normal(path).into_os_string()
+    } else {
+        name(place, &dir.join(path))
+    }
+}
+
+/// The name of `path` in an observed set. A path below the root is relative to it, with `/`, and
+/// the root itself is `.`. A path outside the root and below the top of the checkout of the root is relative to the
+/// root too: `..` for each directory from the root up to the nearest one that holds the path, then the rest. So each
+/// checkout of a repository names its own file, and a second checkout never checks the file of the first. Each other
+/// path is absolute: a file of the machine, which each checkout shares. With no checkout, each path outside the root
+/// is absolute. A trace and each relative producer dependency take their names here.
+pub(super) fn name(place: Place<'_>, path: &Path) -> OsString {
+    let path = normal(path);
+    let (up, rest) = held(place, &path);
+    if rest.is_absolute() {
+        return rest.as_os_str().to_owned();
+    }
+    let mut name = OsString::new();
+    for part in std::iter::repeat_n(OsStr::new(".."), up).chain(rest.iter()) {
+        if !name.is_empty() {
+            name.push("/");
+        }
+        name.push(part);
+    }
+    if name.is_empty() {
+        name.push(".");
+    }
+    name
+}
+
+/// The path of the observed name `name` of the project at `root`: the inverse of [`name`]. A relative name joins the
+/// root part by part, so each part has the separator of the host before it, as each entry of a listing has. The
+/// engine keys a path by its bytes: a name that kept its `/` on Windows gave a second node for its file.
+pub(super) fn path(root: &Path, name: &OsStr) -> PathBuf {
+    let name = Path::new(name);
+    if name.is_absolute() {
+        return name.to_path_buf();
+    }
+    let mut path = root.to_path_buf();
+    path.extend(name.components());
+    path
+}
+
+/// The path of a file that a process looked up or ran, from the native name of its record, in the one form of its
+/// name ([`normal`]). Windows applied the Win32 rules of the call before the lookup, so the name is exact. A second
+/// read by those rules removes each space and each dot at the end of the last component, and the dot at the end of
+/// each other component. Such a read can find another file: `sub /` names no directory, but `sub ` reads as `sub`. On
+/// Windows, such a name thus takes the form `\\?\`, which keeps each character. It is absolute, also below the root.
+fn exact(name: &OsStr) -> PathBuf {
+    normal(Path::new(name))
+}
+
+/// The files that the application compatibility check of Windows reads when a process starts a program that the shim
+/// cache of the host lacks. CreateProcess runs the check in the process that starts the program, so its record holds
+/// these reads only on a miss of the cache, which is state of the host. So each observed set with a start holds them,
+/// in this spelling, and a change of the database keys each start again (lead, 2026-11-18). A record that spells them
+/// otherwise names the same files: the rule of `case` compares them. `None` on another host, and with no `SystemRoot`.
+fn compatibility() -> Option<[PathBuf; 3]> {
+    let root = std::env::var_os("SystemRoot").filter(|_| cfg!(windows))?;
+    let root = Path::new(&root);
+    Some(
+        [
+            r"System32\apphelp.dll",
+            r"AppPatch\sysmain.sdb",
+            r"AppPatch\MergeSdbFilesSource\sysMerge.sdb",
+        ]
+        .map(|file| normal(&root.join(file))),
+    )
+}
+
+/// Each variable that names the temporary directory, with the directory `dir`.
+pub(super) fn temporaries(dir: &Path) -> impl Iterator<Item = (OsString, OsString)> {
+    TEMPORARY
+        .map(|name| (name.into(), dir.as_os_str().to_owned()))
+        .into_iter()
+}
+
+/// Whether the variable `name` names the temporary directory, which each traced run gets of its own.
+pub(super) fn temporary(name: &str) -> bool {
+    TEMPORARY
+        .iter()
+        .any(|temporary| *temporary == name || (cfg!(windows) && temporary.eq_ignore_ascii_case(name)))
+}
+
+/// Whether a trace keys the value of the variable `name`, when a process read it. It keys no variable of the temporary
+/// directory, the key of the entropy of a test run, the admission root of a nested subrosa, or `PATH`, whose searches
+/// key their resolution instead.
+pub(super) fn keyed(name: &str) -> bool {
+    #[cfg(windows)]
+    if [
+        super::link::MSVC_LINKER,
+        super::link::MSVC_OUT,
+        super::link::MSVC_STORE,
+        crate::sys::process::PDB_ENDPOINT,
+    ]
+    .iter()
+    .any(|private| private.eq_ignore_ascii_case(name))
+    {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    if [
+        super::link::MAC_LINKER,
+        super::link::MAC_OUT,
+        super::link::MAC_RELATIVE_OUT,
+        super::link::MAC_ARGUMENTS,
+    ]
+    .contains(&name)
+    {
+        return false;
+    }
+    let private = |variable: &str| name == variable || cfg!(windows) && variable.eq_ignore_ascii_case(name);
+    !temporary(name) && !is_path(name) && !private(ENTROPY) && !private(crate::sys::rt::ADMISSION_ROOT)
+}
+
+fn is_path(name: &str) -> bool {
+    name == "PATH" || (cfg!(windows) && name.eq_ignore_ascii_case("PATH"))
+}
+
+#[cfg(test)]
+mod tests;

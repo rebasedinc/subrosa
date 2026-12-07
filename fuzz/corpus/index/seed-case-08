@@ -1,0 +1,1 @@
+{"name":"a","vers":"1.0.0","deps":[{"name":"b","req":"1","artifact":["bin"]},{"name":"c","req":"1","lib":true},{"name":"d","req":"1","bindep_target":"x86_64-unknown-linux-gnu"}],"cksum":"00","v":3}

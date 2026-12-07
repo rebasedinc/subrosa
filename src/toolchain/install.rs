@@ -1,0 +1,851 @@
+//! Toolchain installation. Installs requested components from dist once per store. Creates sysroots for
+//! component sets without rustup.
+//!
+//! ```text
+//! toolchains-v1/
+//!   manifests/<name>              each channel manifest that a lock pins, by its SHA-256
+//!   files/<2 hex>/<62 hex>[-x]    each file once, by the BLAKE3 of its bytes; -x marks an executable
+//!   components/<id>               the record of one component, and <id>.lock, its crash-released lock
+//!   sysroots/<32 hex>/            a view: the sysroot of one set of components of one channel manifest
+//!   rates/                        the notes of the rate of the link to each dist, and of the decode of xz
+//! ```
+//!
+//! A component installs once. The lock holder downloads the archive and checks manifest SHA-256 as bytes arrive.
+//! Decoding uses a CPU token, as compilation does. The writer of `source::archive` writes the files of the component
+//! under its rules, and each file then goes to `files/` under its BLAKE3. An equal file there keeps its place. The
+//! record of the component comes last, after the checksum holds, so a failed install leaves only files that their
+//! names describe. A view links each file of the records of its set, in a directory that one rename publishes, and it
+//! never changes. It also holds in `lib/rustlib` the files that rustup writes there (`rustup_files`).
+
+use std::{
+    fs, io,
+    io::Read,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use super::{
+    Archive, Component, Origin, Selection,
+    discover::{self, Located},
+};
+use crate::model::hash::FastSet;
+use crate::{
+    diagnostic::Diagnostic,
+    digest::{B3, Sha256},
+    engine::{Cx, Failure, Query, inputs::Written},
+    format::{
+        lock,
+        tar::{self, Event},
+    },
+    source::{
+        Location, Origins,
+        archive::{self, Body, Failed, Reading, Refused, Source},
+    },
+    store::{Node, Store},
+    sys::{fs::At, net::client::Net, rt},
+};
+
+/// The dist that the channel manifests of the Rust project name in the URL of each archive. A dist at another URL or in
+/// a directory is a mirror of it.
+const RUST_DIST: &str = "https://static.rust-lang.org/dist";
+
+/// The least download whose rate the store notes: the rate of a shorter transfer hides that of its link.
+const NOTED: u64 = 8 << 20;
+
+/// The rate at which a host with no note of its own decodes xz input, in bytes each second: an M1 Pro.
+const DECODE: f64 = 23e6;
+
+/// The bytes of the gzip archive of a component for each byte of its xz archive.
+const RATIO: f64 = 1.6;
+
+/// A path of the sysroot of a component, as its record holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Item {
+    /// A file, by the BLAKE3 of its bytes, executable when the flag holds.
+    File(bool, B3),
+    /// A symbolic link to its target.
+    Link(String),
+}
+
+/// The record of one component: each path of its sysroot with its item, sorted by path.
+pub(crate) type Record = Vec<(String, Item)>;
+
+/// An installed component set's sysroot, keyed by the SHA-256 of its channel manifest and by sorted component IDs. The
+/// store holds that manifest, because the set comes from it. The first requester creates its
+/// view in `sysroots/`. Missing components install concurrently. The engine computes one query at a time, so each
+/// install uses an [`install`] job instead of a query. One process makes each view, under its crash-released lock,
+/// and each other one waits for it. A new set makes a new view. A warm run checks its recorded file stamps.
+#[derive(Debug)]
+pub(crate) struct Sysroot;
+
+impl Query for Sysroot {
+    const NAME: &'static str = "Sysroot";
+    type Key = (Sha256, Vec<Component>);
+    type Value = PathBuf;
+
+    async fn compute(cx: &mut Cx<'_>, (manifest, components): &Self::Key) -> Result<PathBuf, Failure> {
+        let (store, net, dist) = installer(cx).await?;
+        let (view, paths) = view(cx.runtime(), (&net, &store, &dist), (*manifest, components)).await?;
+        for path in paths {
+            cx.get::<Written>(&path).await?;
+        }
+        Ok(view)
+    }
+}
+
+/// The view of `components`, sorted by ID, of the channel manifest whose SHA-256 is `manifest`, in `store` (see
+/// [`Sysroot`]). Each component that the store lacks installs at once from `dist`, and one process makes the view under
+/// its crash-released lock.
+///
+/// # Errors
+///
+/// Each error of an install, and SR5002 for a store that fails or lacks the manifest.
+pub(crate) async fn view(
+    runtime: &rt::Context,
+    (net, store, dist): (&Net, &Store, &Location),
+    (manifest, components): (Sha256, &[Component]),
+) -> Result<(PathBuf, Vec<PathBuf>), Failure> {
+    let view = held(store, manifest, components);
+    let sysroots = store.toolchains("sysroots");
+    let failed = |error: io::Error| vec![stored(&error)];
+    fs::create_dir_all(&sysroots).at(&sysroots).map_err(failed)?;
+    let lock = archive::exclusive(runtime, &view, |_| false)
+        .await
+        .at(&view)
+        .map_err(failed)?;
+    let bytes = store.manifest(&manifest).ok_or_else(|| {
+        failed(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("the channel manifest {manifest} is missing"),
+        ))
+    })?;
+    let ids: Vec<_> = components.iter().map(Component::id).collect();
+    if let Some(lock) = &lock {
+        crate::store::name_components(lock, &ids).at(&view).map_err(failed)?;
+    }
+    let parent = store.toolchains("components");
+    let downloads = ids.iter().filter(|id| !parent.join(id).is_file()).count();
+    let installs = components
+        .iter()
+        .map(|component| install(runtime, (net, store, dist), (component, downloads)));
+    let mut records = Vec::with_capacity(components.len());
+    for (component, record) in components.iter().zip(rt::all(installs.collect()).await) {
+        records.push((component.clone(), record.map_err(|error| vec![error])?));
+    }
+    let (store, dir) = (store.clone(), view.clone());
+    let paths = runtime
+        .blocking(0, move || {
+            let mut paths: Vec<_> = ids.iter().map(|id| parent.join(id)).collect();
+            let mut complete = dir.is_dir();
+            for (_, record) in &records {
+                paths.extend(blobs(&store, record).map(|(path, ..)| path));
+            }
+            placements(&records, |name, item| {
+                let path = dir.join(name);
+                if complete {
+                    complete = match item {
+                        Item::File(executable, digest) => matches_file(&store, &path, *executable, digest)?,
+                        Item::Link(link) => fs::read_link(&path).is_ok_and(|target| target == Path::new(link)),
+                    };
+                }
+                paths.push(path);
+                Ok(())
+            })?;
+            rustup_files(&dir.join("lib/rustlib"), (&bytes, &records), |path, expected| {
+                if complete {
+                    complete = match fs::File::open(path) {
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                        result => {
+                            let file = result.at(path)?;
+                            let mut bytes = Vec::with_capacity(expected.len());
+                            file.take((expected.len() as u64).saturating_add(1))
+                                .read_to_end(&mut bytes)
+                                .at(path)?;
+                            bytes == expected
+                        }
+                    };
+                }
+                paths.push(path.to_owned());
+                Ok(())
+            })?;
+            if !complete {
+                build(&store, &dir, (&bytes, &records))?;
+            }
+            paths.sort_unstable();
+            paths.dedup();
+            Ok(paths)
+        })
+        .await
+        .map_err(failed)?;
+    Ok((view, paths))
+}
+
+/// The view directory for ID-sorted `components` of the channel manifest whose SHA-256 is `manifest` in `store`, held
+/// against each sweep. Uses `sysroots/` and the first 32 hex digits of the BLAKE3 of the IDs and that SHA-256, one on
+/// each line.
+pub(crate) fn held(store: &Store, manifest: Sha256, components: &[Component]) -> PathBuf {
+    let ids: Vec<String> = (components.iter().map(Component::id))
+        .chain([manifest.to_string()])
+        .collect();
+    let view = (store.toolchains("sysroots")).join(B3::of(ids.join("\n").as_bytes()).hex().digits(32));
+    store.hold(&view);
+    view
+}
+
+/// Each item of `store` that the views `views` hold: each component that the lock of a view names,
+/// or each component for a lock with no record, and each file of such a component. A component whose record does not
+/// read holds nothing: its next install writes it again.
+pub(crate) fn held_by(store: &Store, views: &[PathBuf]) -> Vec<PathBuf> {
+    let components = store.toolchains("components");
+    let mut ids = FastSet::default();
+    for view in views {
+        match crate::store::components_of(view) {
+            Some(named) => ids.extend(named),
+            None => ids.extend(
+                (fs::read_dir(&components).into_iter().flatten().flatten())
+                    .filter_map(|entry| entry.file_name().into_string().ok())
+                    .filter(|name| !name.ends_with(".lock")),
+            ),
+        }
+    }
+    let (files, mut held) = (store.toolchains("files"), Vec::new());
+    for id in ids {
+        let Some(record) = store.component(&id).as_deref().and_then(read) else {
+            continue;
+        };
+        held.push(components.join(&id));
+        for (_, item) in record {
+            if let Item::File(executable, digest) = item {
+                held.push(files.join(file(&digest, executable)));
+            }
+        }
+    }
+    held
+}
+
+/// The components of an install, each for the host: `rustc`, `rust-std`, and then the tools that an install gives where
+/// the channel manifest offers each.
+pub(super) const COMPONENTS: [&str; 5] = ["rustc", "rust-std", "cargo", "rustfmt", "clippy"];
+
+/// Components installed for a selection, with their dist, sorted by ID: those of [`COMPONENTS`]. Each view of a build
+/// holds the three tools, so a build script or a test that runs one of them runs that of the lock, as under rustup.
+/// `None` when the lock records no toolchain, a machine key names a local toolchain for the selection, or rustup holds it.
+#[derive(Debug)]
+pub(crate) struct Install;
+
+impl Query for Install {
+    const NAME: &'static str = "Install";
+    type Key = Selection;
+    type Value = Option<(Location, Vec<Component>)>;
+
+    async fn compute(cx: &mut Cx<'_>, selection: &Selection) -> Result<Self::Value, Failure> {
+        let Some(pin) = &selection.pin else {
+            return Ok(None);
+        };
+        if super::has_local(cx, selection).await? || discover::rustup(cx, selection).await?.is_some() {
+            return Ok(None);
+        }
+        let name = discover::named(pin);
+        let Some(host) = host() else {
+            let message = format!("subrosa installs no toolchain on this host, and `subrosa.lock` records `{name}`");
+            return Err(vec![Diagnostic::error("SR2001", message)]);
+        };
+        let wanted = COMPONENTS.map(|component| (component, host.as_str()));
+        let published = published(cx, pin, &wanted).await?;
+        let [rustc, std, tools @ ..] = <[_; 5]>::try_from(published).unwrap_or_default();
+        let Some(rustc) = rustc else {
+            return Err(vec![lacks(&name, "rustc", &host)]);
+        };
+        let Some(std) = std else {
+            return Err(vec![lacks(&name, "rust-std", &host)]);
+        };
+        let mut set: Vec<Component> = [rustc, std].into_iter().chain(tools.into_iter().flatten()).collect();
+        set.sort_by_cached_key(Component::id);
+        let (_, _, dist) = installer(cx).await?;
+        Ok(Some((dist, set)))
+    }
+}
+
+/// The toolchain that subrosa installs for `selection`: the view of the components of [`Install`], with those
+/// components. `None` when subrosa installs none for it.
+///
+/// # Errors
+///
+/// SR2001 means a missing host or `rustc` in the channel manifest. SR2003 means missing `rust-std`. Also returns
+/// manifest and install errors.
+pub(super) async fn toolchain(
+    cx: &mut Cx<'_>,
+    selection: &Selection,
+) -> Result<Option<(Located, Vec<Component>)>, Failure> {
+    let (Some(pin), Some((_, set))) = (&selection.pin, (*cx.get::<Install>(selection).await?).clone()) else {
+        return Ok(None);
+    };
+    let view = (*cx.get::<Sysroot>(&(pin.manifest, set.clone())).await?).clone();
+    let located = Located {
+        origin: Origin::Installed(discover::named(pin)),
+        rustc: view.join("bin").join(discover::RUSTC),
+        sysroot: view,
+        manifest: false,
+        components: false,
+    };
+    Ok(Some((located, set)))
+}
+
+/// SR2001 for a component that the channel manifest of the toolchain `name` lacks for `target`, or SR2003 for a
+/// standard library that it lacks.
+pub(super) fn lacks(name: &str, component: &str, target: &str) -> Diagnostic {
+    match component {
+        "rust-std" => Diagnostic::error(
+            "SR2003",
+            format!("the toolchain `{name}` has no standard library for `{target}`"),
+        )
+        .note("its channel manifest holds no `rust-std` for the target"),
+        _ => Diagnostic::error(
+            "SR2001",
+            format!("the toolchain `{name}` has no `{component}` for `{target}`"),
+        )
+        .note(format!("its channel manifest holds no `{component}` for the target")),
+    }
+}
+
+/// Requested package-target pairs in `wanted` from the channel manifest pinned by lock record `pin`. Uses the store,
+/// otherwise dist. Manifest bytes must match the record's SHA-256. `None` for each that it lacks.
+///
+/// # Errors
+///
+/// SR2004 for a manifest of other bytes, or one that does not read, and each error of the read of the dist.
+pub(super) async fn published(
+    cx: &mut Cx<'_>,
+    pin: &lock::Toolchain,
+    wanted: &[(&str, &str)],
+) -> Result<Vec<Option<Component>>, Failure> {
+    let digest = pin.manifest;
+    let bytes = match super::channel::held(cx, digest).await {
+        Some(bytes) => bytes,
+        None => {
+            let Some(dist) = crate::resolve::dist(cx).await? else {
+                return Err(installer(cx).await.err().unwrap_or_default());
+            };
+            // The dist keeps the manifest of each date, of each name of its channel.
+            let path = super::manifest(&pin.channel).unwrap_or_default();
+            let path = match path.contains('/') {
+                true => path,
+                false => format!("{}/{path}", pin.date),
+            };
+            super::channel::verified(cx, &dist, &path, (digest, "`subrosa.lock` records")).await?
+        }
+    };
+    let unreadable = |why: String| {
+        vec![Diagnostic::error(
+            "SR2004",
+            format!("the channel manifest {digest} does not read: {why}"),
+        )]
+    };
+    let document = crate::format::toml::parse(&bytes).map_err(|error| unreadable(error.message()))?;
+    (wanted.iter())
+        .map(|&(name, target)| super::component(&document, name, target).map_err(unreadable))
+        .collect()
+}
+
+/// The host triple of each toolchain that subrosa installs: the triple that this subrosa runs
+/// on, as rustup detects it. `None` on a host of no dist. A host that runs a bundle names itself so too.
+pub(crate) fn host() -> Option<String> {
+    // The triple names the base of the instruction set of the architecture of the host.
+    let arch = match std::env::consts::ARCH {
+        "riscv64" => "riscv64gc",
+        "powerpc64" if cfg!(target_endian = "little") => "powerpc64le",
+        arch => arch,
+    };
+    match std::env::consts::OS {
+        "macos" => Some(format!("{arch}-apple-darwin")),
+        "windows" => Some(format!("{arch}-pc-windows-msvc")),
+        "linux" => Some(format!("{arch}-unknown-linux-gnu")),
+        _ => None,
+    }
+}
+
+/// What an install reads: the store, the client of the network, and the dist.
+///
+/// # Errors
+///
+/// SR5001 with no store, and SR2001 with no dist.
+async fn installer(cx: &mut Cx<'_>) -> Result<(Store, Arc<Net>, Location), Failure> {
+    let dist = crate::resolve::dist(cx).await?;
+    let net = cx.lent::<Origins>().map(|origins| Arc::clone(&origins.net));
+    let Some(store) = cx.store().map(|store| Store::new(store.to_path_buf())) else {
+        let error = Diagnostic::error(
+            "SR5001",
+            "subrosa installs a toolchain into the store, and the key `store` names none",
+        );
+        return Err(vec![error]);
+    };
+    match (net, dist) {
+        (Some(net), Some(dist)) => Ok((store, net, dist)),
+        _ => Err(vec![
+            Diagnostic::error(
+                "SR2001",
+                "subrosa installs a toolchain from a dist, and the key `dist` names none",
+            )
+            .help("set the machine key `dist` to `https://static.rust-lang.org/dist`, or to a mirror of it"),
+        ]),
+    }
+}
+
+/// SR5002: a file effect of the toolchains of the store failed.
+fn stored(error: &io::Error) -> Diagnostic {
+    Diagnostic::error("SR5002", format!("the store failed: {error}"))
+}
+
+/// The stored `component` record, installed from `dist` if absent. Installs once per store, regardless of process
+/// count ([`archive::exclusive`]). `downloads` counts the installs at once, which share the link. Each decode runs on
+/// a token of `runtime`.
+///
+/// # Errors
+///
+/// SR7001 to SR7004 for a failed request, SR2004 for an archive that does not verify or unpack, and SR5002 for a store
+/// that fails.
+pub(crate) async fn install(
+    runtime: &rt::Context,
+    (net, store, dist): (&Net, &Store, &Location),
+    (component, downloads): (&Component, usize),
+) -> Result<Record, Diagnostic> {
+    let id = component.id();
+    let parent = store.toolchains("components");
+    let path = parent.join(&id);
+    store.hold(&path);
+    let verified = || {
+        let (store, id) = (store.clone(), id.clone());
+        runtime.blocking(0, move || verified_record(&store, &id))
+    };
+    if let Some(record) = verified().await.map_err(|error| stored(&error))? {
+        return Ok(record);
+    }
+    fs::create_dir_all(&parent)
+        .at(&parent)
+        .map_err(|error| stored(&error))?;
+    let lock = archive::exclusive(runtime, &path, |_| false)
+        .await
+        .at(&path)
+        .map_err(|error| stored(&error))?;
+    if let Some(record) = verified().await.map_err(|error| stored(&error))? {
+        return Ok(record);
+    }
+    let (rates, origin) = (store.toolchains("rates"), origin(dist));
+    let xz = (component.archives.xz.as_ref()).filter(|_| prefers_xz(&rates, &origin, downloads));
+    let archive = xz.unwrap_or(&component.archives.gzip);
+    let (source, shown) = located(dist, &archive.url);
+    let unpacked = unpack(runtime, (net, store), (&source, archive, xz.is_some()), &id).await;
+    let (name, target) = (&component.name, &component.target);
+    let (record, flow) = unpacked.map_err(|failed| {
+        let mut refusal = false;
+        let error = failed.diagnostic(&shown, |refused| {
+            refusal = true;
+            Diagnostic::error(
+                "SR2004",
+                format!("the archive of `{name}` for `{target}` is refused: {refused}"),
+            )
+            .note(format!(
+                "subrosa downloaded it from `{shown}`, and wrote no record of it"
+            ))
+        });
+        match refusal {
+            true => error,
+            false => error.note(format!(
+                "subrosa installs the component `{name}` for `{target}` from it"
+            )),
+        }
+    })?;
+    let owned = store.clone();
+    let commit = runtime.blocking(0, move || -> io::Result<Record> {
+        let mut files: Vec<_> = blobs(&owned, &record).map(|(path, ..)| path).collect();
+        files.sort_unstable();
+        files.dedup();
+        crate::sys::fs::flush(owned.root(), &files)?;
+        owned.write_component(&id, |bytes| written(&record, bytes)).at(&path)?;
+        crate::sys::fs::flush(owned.root(), std::slice::from_ref(&path))?;
+        Ok(record)
+    });
+    let record = commit.await.map_err(|error| stored(&error))?;
+    drop(lock);
+    let archive::Flow {
+        received,
+        waited,
+        decoding,
+    } = flow;
+    if received >= NOTED {
+        // The waits for bytes give the rate of the link. xz decoding can be slower than the network, leaving arriving
+        // bytes in client buffers. Whole-install timing then measures decoding throughput, which would select xz for
+        // every link.
+        let link = received as f64 * downloads as f64 / waited.as_secs_f64();
+        note(&rates, &format!("link {origin}"), link);
+        if xz.is_some() {
+            note(&rates, "xz", received as f64 / decoding.as_secs_f64());
+        }
+    }
+    Ok(record)
+}
+
+/// Where the archive at `url` of a channel manifest is in the dist `dist`, and how a diagnostic names it. The URL of the
+/// Rust dist names the path of the archive in each mirror, as rustup reads a mirror.
+fn located(dist: &Location, url: &str) -> (Source, String) {
+    match (dist, url.strip_prefix(RUST_DIST)) {
+        (Location::Url(base), Some(rest)) => (Source::Url(format!("{base}{rest}")), format!("{base}{rest}")),
+        (Location::Dir(dir), Some(rest)) => {
+            let path = dir.join(rest.trim_start_matches('/'));
+            let shown = path.display().to_string();
+            (Source::File(path), shown)
+        }
+        (_, None) => (Source::Url(url.to_owned()), url.to_owned()),
+    }
+}
+
+/// Streams the archive at `source` through its readers and the writer of its component into `files/` of `store`, each
+/// decode on a token of `runtime`. The record of the component, and the flow of its bytes after the head of the
+/// response.
+async fn unpack(
+    runtime: &rt::Context,
+    (net, store): (&Net, &Store),
+    (source, archive, xz): (&Source, &Archive, bool),
+    id: &str,
+) -> Result<(Record, archive::Flow), Failed> {
+    let mut body = Body::open(net, source, None).await?;
+    let state = (
+        Reading::new(archive.hash, xz),
+        Extract::new(runtime.buffers().clone(), store, id, body.length()),
+    );
+    let feed = |(reading, extract): &mut (Reading, Extract), batch: archive::Batch| {
+        batch.consume(|bytes| reading.feed(bytes, &mut |event| extract.write(event)))
+    };
+    let finish = |(reading, extract): (Reading, Extract)| reading.finish().and_then(|()| extract.finish());
+    archive::stream(runtime, &mut body, state, (feed, finish), archive::Bound::Cpu).await
+}
+
+/// The writer of one archive of a component. An entry `<archive>/<component>/<path>` goes to the writer
+/// of `source::archive` as `<path>` of the sysroot, under the rules of a contained path. Each other entry is skipped:
+/// the files at the top of the archive, such as `install.sh` and the licenses, and the `manifest.in` of the component.
+#[derive(Debug)]
+struct Extract {
+    budget: rt::Budget,
+    /// The store, which holds each file of the component once.
+    store: Store,
+    /// `files/` of the store, which holds the temporary directory of the writer.
+    files: PathBuf,
+    id: String,
+    /// The length of the archive, which bounds its entries.
+    length: Option<u64>,
+    /// The top directory of the archive, as its first entry names it.
+    top: Option<String>,
+    /// The writer, once an entry names the directory of the component.
+    writer: Option<archive::Writer>,
+    /// Whether the entry in progress is skipped, so its bytes go nowhere.
+    skipped: bool,
+}
+
+impl Extract {
+    fn new(budget: rt::Budget, store: &Store, id: &str, length: Option<u64>) -> Self {
+        Self {
+            budget,
+            store: store.clone(),
+            files: store.toolchains("files"),
+            id: id.to_owned(),
+            length,
+            top: None,
+            writer: None,
+            skipped: false,
+        }
+    }
+
+    fn write(&mut self, event: Event<'_>) -> Result<(), Refused> {
+        if let Event::Entry(entry) = &event {
+            let refuse = |rule| Refused::Entry {
+                path: String::from_utf8_lossy(entry.path).into_owned(),
+                rule,
+            };
+            let path = std::str::from_utf8(entry.path).map_err(|_| refuse("has a name that is not UTF-8"))?;
+            let (top, rest) = path.split_once('/').unwrap_or((path, ""));
+            if *self.top.get_or_insert_with(|| top.to_owned()) != top {
+                return Err(refuse("is outside the directory of its archive"));
+            }
+            let component = rest.split_once('/').filter(|&(_, inner)| inner != "manifest.in");
+            self.skipped = component.is_none();
+            if let (None, Some((component, _))) = (&self.writer, component) {
+                let prefix = format!("{top}/{component}/");
+                let writer = archive::Writer::new(
+                    self.budget.clone(),
+                    &self.files,
+                    &self.id,
+                    prefix,
+                    archive::bound(self.length),
+                );
+                self.writer = Some(writer.map_err(Refused::Io)?);
+            }
+        }
+        // The bytes of a skipped entry go nowhere, and the next entry that the writer takes ends its file in progress.
+        match (&mut self.writer, self.skipped) {
+            (Some(writer), false) => writer.write(event),
+            _ => Ok(()),
+        }
+    }
+
+    /// Ends the writer, and moves each file of the component to `files/` under its digest, where no equal file is. The
+    /// record of the component.
+    fn finish(self) -> Result<Record, Refused> {
+        let Some(writer) = self.writer else {
+            return Err(Refused::Tar(tar::Error {
+                rule: "the archive holds no component",
+            }));
+        };
+        let (mut made, mut record) = (FastSet::default(), Vec::new());
+        writer.take(|path, node, at| {
+            let item = match *node {
+                Node::File(executable, length, digest) => {
+                    let name = file(&digest, executable);
+                    let dir = name.split('/').next().unwrap_or_default();
+                    if made.insert(dir.to_owned()) {
+                        fs::create_dir_all(self.files.join(dir)).map_err(Refused::Io)?;
+                    }
+                    let target = self.files.join(&name);
+                    self.store.hold(&target);
+                    if !matches_file(&self.store, &target, executable, &digest).map_err(Refused::Io)? {
+                        let missing = !target.try_exists().map_err(Refused::Io)?;
+                        if let Err(error) = crate::sys::fs::rename_over(at, &target)
+                            && !matches_file(&self.store, &target, executable, &digest).map_err(Refused::Io)?
+                        {
+                            return Err(Refused::Io(error));
+                        }
+                        if missing {
+                            self.store.grew(crate::store::Class::Toolchains, length);
+                        }
+                    }
+                    Item::File(executable, digest)
+                }
+                _ => Item::Link(fs::read_link(at).map_err(Refused::Io)?.display().to_string()),
+            };
+            record.push((path.to_owned(), item));
+            Ok(())
+        })?;
+        record.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(record)
+    }
+}
+
+/// The stored files that a component record names.
+fn blobs<'a>(store: &Store, record: &'a Record) -> impl Iterator<Item = (PathBuf, bool, &'a B3)> {
+    let files = store.toolchains("files");
+    record.iter().filter_map(move |(_, item)| match item {
+        Item::File(executable, digest) => Some((files.join(file(digest, *executable)), *executable, digest)),
+        Item::Link(_) => None,
+    })
+}
+
+/// Checks a file against its recorded digest. An unchanged file can use the existing stat-bound digest note.
+fn matches_file(store: &Store, path: &Path, executable: bool, digest: &B3) -> io::Result<bool> {
+    let meta = match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        result => result.at(path)?,
+    };
+    if !meta.is_file() || !meta.permissions().readonly() || cfg!(unix) && crate::store::executable(&meta) != executable
+    {
+        return Ok(false);
+    }
+    #[cfg(unix)]
+    let meta = crate::sys::fs::Metadata::of(&meta);
+    #[cfg(not(unix))]
+    let meta = crate::sys::fs::metadata(path).at(path)?;
+    let notes = store.root().join(crate::sys::fs::DIGEST_NOTES).join("toolchain");
+    Ok(crate::sys::fs::noted_this_boot(path, &notes, meta.tuple).at(path)? == *digest)
+}
+
+/// A component is ready only when the record reads and each file has its recorded digest.
+fn verified_record(store: &Store, id: &str) -> io::Result<Option<Record>> {
+    let Some(record) = store.component(id).as_deref().and_then(read) else {
+        return Ok(None);
+    };
+    let files: Vec<_> = blobs(store, &record).collect();
+    store.hold_each(files.iter().map(|(path, ..)| path.as_path()));
+    for (path, executable, digest) in files {
+        if !matches_file(store, &path, executable, digest)? {
+            return Ok(None);
+        }
+    }
+    Ok(Some(record))
+}
+
+/// The path of the file of `digest` in `files/`: `<2 hex>/<62 hex>`, with `-x` for an executable.
+fn file(digest: &B3, executable: bool) -> String {
+    let hex = digest.hex();
+    let (dir, name) = hex.digits(64).split_at(2);
+    format!("{dir}/{name}{}", if executable { "-x" } else { "" })
+}
+
+/// Appends the body of the record of `record` to `bytes`: a line `f <b3> <path>`, `x <b3> <path>`, or `l <target>
+/// <path>` for each path.
+fn written(record: &Record, bytes: &mut Vec<u8>) {
+    for (path, item) in record {
+        let hex;
+        let (kind, field) = match item {
+            Item::File(executable, digest) => {
+                hex = digest.hex();
+                (if *executable { "x" } else { "f" }, hex.digits(64))
+            }
+            Item::Link(target) => ("l", target.as_str()),
+        };
+        for part in [kind, " ", field, " ", path, "\n"] {
+            bytes.extend_from_slice(part.as_bytes());
+        }
+    }
+}
+
+fn read(body: &[u8]) -> Option<Record> {
+    let lines = std::str::from_utf8(body).ok()?.lines();
+    (lines.map(|line| {
+        let (kind, rest) = line.split_once(' ')?;
+        let (field, path) = rest.split_once(' ')?;
+        let digest = || format!("b3:{field}").parse().ok();
+        let item = match kind {
+            "f" => Item::File(false, digest()?),
+            "x" => Item::File(true, digest()?),
+            "l" => Item::Link(field.to_owned()),
+            _ => return None,
+        };
+        Some((path.to_owned(), item))
+    }))
+    .collect()
+}
+
+/// Makes the view `view` of the components of `records`: each directory, and a link of each file, in a temporary
+/// directory that one rename publishes. Without `llvm-tools`, also links rustc's `lib/libLLVM*` at
+/// `lib/rustlib/<host>/lib`, matching llvm-tools bytes. `rust-objcopy` and macOS `rust-lld` search there. A path that
+/// two components hold keeps the file of the first.
+fn build(store: &Store, view: &Path, (manifest, records): (&[u8], &[(Component, Record)])) -> io::Result<()> {
+    let name = view.file_name().unwrap_or_default().display();
+    let staging = view.with_file_name(format!(".{name}.installing"));
+    let files = store.toolchains("files");
+    let mut made = FastSet::default();
+    crate::sys::fs::publish_directory(view, &staging, |temporary| {
+        fs::create_dir(temporary).at(temporary)?;
+        let mut data = Vec::new();
+        placements(records, |path, item| {
+            let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
+            if made.insert(parent.to_owned()) {
+                let dir = temporary.join(parent);
+                fs::create_dir_all(&dir).at(&dir)?;
+            }
+            let target = temporary.join(path);
+            match item {
+                Item::File(executable, digest) => {
+                    let source = files.join(file(digest, *executable));
+                    crate::sys::fs::place(&source, &target).at(&target)?;
+                    data.push(target);
+                    Ok(())
+                }
+                Item::Link(link) => archive::symlink(link, &target).at(&target),
+            }
+        })?;
+        let rustlib = temporary.join("lib/rustlib");
+        fs::create_dir_all(&rustlib).at(&rustlib)?;
+        rustup_files(&rustlib, (manifest, records), |path, bytes| {
+            fs::write(path, bytes).at(path)?;
+            data.push(path.to_owned());
+            Ok(())
+        })?;
+        data.sort_unstable();
+        crate::sys::fs::flush(store.root(), &data)
+    })
+}
+
+/// Visits the first component that supplies each sysroot path, including the LLVM library beside the target tools.
+fn placements(records: &[(Component, Record)], mut place: impl FnMut(&str, &Item) -> io::Result<()>) -> io::Result<()> {
+    let llvm = records
+        .iter()
+        .any(|(component, _)| component.name.starts_with("llvm-tools"));
+    let mut placed = FastSet::default();
+    for (component, record) in records {
+        let host = (!llvm && component.name == "rustc").then(|| format!("lib/rustlib/{}/lib/", component.target));
+        for (path, item) in record {
+            let alias = path
+                .strip_prefix("lib/")
+                .filter(|name| name.starts_with("libLLVM") && !name.contains('/'))
+                .and_then(|name| Some(format!("{}{name}", host.as_ref()?)));
+            for path in std::iter::once(path.as_str()).chain(alias.as_deref()) {
+                if placed.insert(path.to_owned()) {
+                    place(path, item)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Visits each file that rustup writes into `rustlib` for the components of `records` from the channel manifest
+/// `manifest`: `manifest-<component>` with a `file:` line for each path of the component, `components` with the name
+/// of each component, `rust-installer-version`, and `multirust-channel-manifest.toml`. Oracle: the files that rustup
+/// wrote for `nightly-2026-10-15`. The name of a component is `<name>-<target>`, or `<name>` with no target.
+fn rustup_files(
+    rustlib: &Path,
+    (manifest, records): (&[u8], &[(Component, Record)]),
+    mut visit: impl FnMut(&Path, &[u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut names = String::new();
+    for (component, record) in records {
+        let name = match component.target.as_str() {
+            "*" => component.name.clone(),
+            target => format!("{}-{target}", component.name),
+        };
+        let files: String = (record.iter())
+            .flat_map(|(path, _)| ["file:", path.as_str(), "\n"])
+            .collect();
+        let listed = rustlib.join(format!("manifest-{name}"));
+        visit(&listed, files.as_bytes())?;
+        names.push_str(&name);
+        names.push('\n');
+    }
+    let written = [
+        ("components", names.as_bytes()),
+        ("rust-installer-version", b"3"),
+        (super::MANIFEST, manifest),
+    ];
+    for (name, bytes) in written {
+        let path = rustlib.join(name);
+        visit(&path, bytes)?;
+    }
+    Ok(())
+}
+
+/// The dist origin used to key link-rate notes. Uses URL scheme and host, or a directory.
+fn origin(dist: &Location) -> String {
+    match dist {
+        Location::Url(url) => {
+            let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+            format!("{scheme}://{}", rest.split('/').next().unwrap_or(rest))
+        }
+        Location::Dir(dir) => dir.display().to_string(),
+    }
+}
+
+/// Whether an install takes the xz archive of a component. With no note of
+/// the rate of the link to the dist at `origin`, it does. Otherwise, does so while the rate shared by `downloads`
+/// stays below 1.6 times host xz decoding throughput. Uses the throughput note, otherwise 23 MB/s.
+fn prefers_xz(rates: &Path, origin: &str, downloads: usize) -> bool {
+    let Some(link) = noted(rates, &format!("link {origin}")) else {
+        return true;
+    };
+    link / (downloads.max(1) as f64) < RATIO * noted(rates, "xz").unwrap_or(DECODE)
+}
+
+/// The rate of the note `key` in `rates`, in bytes each second.
+fn noted(rates: &Path, key: &str) -> Option<f64> {
+    let bytes: [u8; 8] = crate::sys::fs::fetched(rates, key, usize::MAX)?.try_into().ok()?;
+    Some(f64::from_le_bytes(bytes)).filter(|rate| rate.is_finite() && *rate > 0.0)
+}
+
+/// Notes the rate `rate`, in bytes each second, as the note `key` in `rates`. A note that cannot be written costs one
+/// download in another format later.
+fn note(rates: &Path, key: &str, rate: f64) {
+    if rate.is_finite() && rate > 0.0 {
+        crate::sys::fs::note_fetched(rates, key, &rate.to_le_bytes());
+    }
+}
+
+#[cfg(test)]
+mod tests;

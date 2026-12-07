@@ -1,0 +1,18 @@
+# Toolchain fixtures
+
+`make.py` wrote each file on 2026-10-23 with the `tarfile` and the zlib of Python 3 and xz-utils 5.8.4
+(`python3 -I make.py .`), the archives of `rustc` again on 2026-10-27, and those of `rust-src` on 2026-10-28. The
+archives hold four components in the
+layout of the Rust dist. Each holds its top directory `<package>-1.99.1-<target>/`, the directory of its component
+with its files and its `manifest.in`, and the files at the top that rustup reads (`install.sh`, `components`).
+
+- `rustc.tar.gz`, `rustc.tar.xz`: `bin/rustc` (a script that prints the `rustc -vV` of 1.99.1, and each target’s cfg facts, crate name, and split debug layouts), a `lib/libLLVM*`, a `lib/librustc_driver*`, a `gcc-ld/ld.lld`, and a license.
+- `rust-std-a.tar.gz`, `rust-std-a.tar.xz`: a standard library of the target `a`, and the same license at the same path.
+- `rust-std-b.tar.gz`, `rust-std-b.tar.xz`: a standard library of the target `b`.
+- `rust-src.tar.gz`, `rust-src.tar.xz`: the roots of `core` and `std` below `lib/rustlib/src/rust/library`, the
+  component of the target `*`.
+- `broken.tar.gz`: the tar of `rust-std-a` with one bit of the checksum of its second file header changed.
+
+Each `.tar.gz` is zlib at level 6, and each `.tar.xz` is `xz -c -T1 -6 -C none`, as the dist writes it. `cases.txt`
+holds each file that a sysroot takes from an archive: the archive, `x` for an executable or `f`, the SHA-256 of its
+bytes, and its path in the sysroot.

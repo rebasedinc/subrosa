@@ -1,0 +1,17 @@
+{"name": "worktree", "exit": 124, "command": ["cargo", "xtask", "lab", "worktree", "--runs", "5"]}
+{"name": "agents-3", "exit": 0, "command": ["cargo", "xtask", "lab", "agents", "--runs", "3", "--clients", "5", "ripgrep"]}
+{"name": "micro", "command": ["cargo", "xtask", "bench", "micro"], "exit": 124, "seconds": 160.002}
+{"name": "cargo-semver", "command": ["cargo", "xtask", "bench", "cargo", "--project", "semver"], "exit": 0, "seconds": 6.084}
+{"name": "cargo-image", "command": ["cargo", "xtask", "bench", "cargo", "--project", "image"], "exit": 0, "seconds": 10.655}
+{"name": "cargo-serde_json", "command": ["cargo", "xtask", "bench", "cargo", "--project", "serde_json"], "exit": 0, "seconds": 4.384}
+{"name": "cargo-ripgrep", "command": ["cargo", "xtask", "bench", "cargo", "--project", "ripgrep"], "exit": 0, "seconds": 4.735}
+{"name": "cargo-tokio", "command": ["cargo", "xtask", "bench", "cargo", "--project", "tokio"], "exit": 0, "seconds": 15.521}
+{"name": "cargo-bevy", "command": ["cargo", "xtask", "bench", "cargo", "--project", "bevy"], "exit": 0, "seconds": 6.982}
+{"name": "cargo-wasmtime", "command": ["cargo", "xtask", "bench", "cargo", "--project", "wasmtime"], "exit": 0, "seconds": 6.182}
+{"name": "cargo-ws-100-f4-k3", "command": ["cargo", "xtask", "bench", "cargo", "--project", "ws-100-f4-k3"], "exit": 0, "seconds": 1.421}
+{"name": "cargo-ws-1000-f4-k3", "command": ["cargo", "xtask", "bench", "cargo", "--project", "ws-1000-f4-k3"], "exit": 0, "seconds": 21.016}
+{"name": "cargo-ws-10000-f4-k3", "command": ["cargo", "xtask", "bench", "cargo", "--project", "ws-10000-f4-k3"], "exit": 0, "seconds": 11.899}
+{"name": "cargo-uv", "command": ["cargo", "xtask", "bench", "cargo", "--project", "uv"], "exit": 0, "seconds": 12.902}
+{"name": "cargo-zed", "command": ["cargo", "xtask", "bench", "cargo", "--project", "zed"], "exit": 0, "seconds": 161.662}
+{"name": "cargo-iggy", "command": ["cargo", "xtask", "bench", "cargo", "--project", "iggy"], "exit": 0, "seconds": 13.153}
+{"name": "disk", "command": ["cargo", "xtask", "lab", "disk", "--worktrees", "2"], "exit": 0, "seconds": 71.095}

@@ -1,0 +1,4 @@
+error[SR0001]: unknown command `explian`
+  = note: no program `sr-explian` is on `PATH`
+  = help: did you mean `explain`?
+  = help: run `sr --help` to list commands

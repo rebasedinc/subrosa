@@ -1,0 +1,1 @@
+{"name":"a","vers":"1.0.0","deps":[],"cksum":"00","features":{"g":["x"],"f":[]},"features2":{"f":["dep:y"],"h":["z?/w"]}}

@@ -1,0 +1,6 @@
+── build the release subrosa
+   ok in 0.19s
+sr: subrosa 0.1.0
+kept fixture: C:\Users\ADMINI~1\AppData\Local\Temp\sr-tests\bfe33460\8112d26d\0
+error: reserve C:\Users\Administrator\.cache/subrosa-bench\ripgrep.wt-6452: Cannot create a file when that file already exists. (os error 183)
+error: lab edit failed

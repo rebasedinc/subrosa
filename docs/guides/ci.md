@@ -1,0 +1,313 @@
+# CI
+
+Run the required checks in GitHub Actions or another CI, and keep the store in the CI cache.
+
+## Required checks
+
+`sr ci` runs each check that the root `[policy] required` names. With no `required`, it runs `check` and `test`.
+
+```toml
+[policy]
+required = ["check", "test", "fmt"]
+```
+
+| Value | What `sr ci` runs |
+| --- | --- |
+| `check` | `sr check` of each member. |
+| `test` | `sr test` of each member. |
+| `fuzz` | `sr test kind:fuzz`, which replays the corpus of each fuzz crate. |
+| `features` | `sr check --all-contexts`: each feature context that `[policy] features` of a package names. |
+| `msrv` | `sr check --msrv`: each package that states `rust-version`, with that exact rustc. |
+| `fmt` | `sr fmt --check`, which changes no file. |
+| `supply-chain` | No check in v0.1. Remove `supply-chain` from `[policy] required`, or run cargo-deny on the Cargo files that `sr export` writes. |
+
+`sr ci` runs the checks in the order of this table. When git tracks a file that `sr export` writes, `sr ci` also
+checks that the file equals its export.
+
+A check that has nothing to check is missing, and `sr ci` fails with SR5030. `fuzz` is missing when no fuzz crate has
+an input, and `msrv` when no member states `rust-version`. `supply-chain` is always missing in v0.1.
+
+The output names each check, its result, and its elapsed time. Counts show what compiled or what subrosa reused.
+For a failed test, the diagnostic names the test and gives the command that runs it again.
+
+## Incremental state
+
+A build for CI writes no incremental state, because no edit follows it. This applies to each command while the
+variable `CI` is `true`. Most CI hosts set it. On a developer host, each command keeps incremental state for each
+workspace member, so `sr ci` reuses the results of `sr check` and `sr test`.
+Use `sr why rebuild <crate>` after a build to see why its actions ran.
+
+## GitHub Actions
+
+The action of the subrosa repository runs `sr ci` in one step after `actions/checkout`.
+
+```yaml
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  ci:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: "rebasedinc/subrosa@FULL_COMMIT_OF_A_RELEASE"
+```
+
+Pin the action to the full commit of a release of `sr`. The tag `subrosa-v<version>` names that commit, and the
+installer prints it as the revision. The action installs that release with no token, and it checks that the release
+states that commit. A tag or a branch names no commit, so the step fails unless the input `version` names a release.
+
+| Input | Default | Value |
+| --- | --- | --- |
+| `run` | `ci` | The arguments of `sr`, as words separated by spaces. No word is a glob, and a quote groups no words. |
+| `version` | The release of the commit of the action | The version of the release of `sr`, such as `0.1.0`. |
+| `submit-dependencies` | `false` | When `true`, a push to the default branch submits the dependencies to GitHub. See [Dependency submission](#dependency-submission). |
+
+The action runs `sr` in the root of the checkout, so the root of the project is the root of the repository. It runs
+on the hosts of the release: Linux x86_64 and AArch64 with glibc 2.39 or later, such as `ubuntu-24.04`, macOS on Apple
+silicon, and Windows x86_64.
+
+The steps of the action:
+
+| Step | What it does |
+| --- | --- |
+| Install sr | Runs the installer of the commit of the action, which verifies the signed SHA-256 digest and the version. With no input `version`, it also verifies the revision. Prints one line. |
+| Restore the store | Restores the newest store of the same OS and architecture, of the same `run` when one exists. A failed restore warns, and `sr` starts with an empty store. |
+| Run sr | Runs `sr` with the words of `run`. |
+| Submit the dependencies | With `submit-dependencies: true`, on a push to the default branch only: submits the snapshot of the locks to GitHub. |
+| Collect the store | On a push to the default branch only: `sr store gc --ci`. Prints one line. |
+| Save the store | On a push to the default branch only: saves the store with a key for the commit. |
+
+A pull request saves no store. Each entry of a pull request takes the cache quota of the repository, and GitHub then
+removes the older stores of the default branch. The key of a store also names the words of `run`, so two jobs of one
+commit save two stores.
+
+The check rows have the same format locally and in GitHub Actions:
+
+```console
+$ sr ci
+check        passed      1ms  1 unit reused
+test         passed     33ms  2 units reused · 1 test passed (1 reused from this machine)
+fmt          passed    424µs  1 crate root checked
+ci           passed     45ms  3 checks
+```
+
+In GitHub Actions, an annotation links to its source location when one is available. The log keeps diagnostics
+beyond the annotation limit. The job summary lists the checks and diagnostics. Expand **Test output** in the log to see what a
+failed test wrote. SR5077 gives the command that runs the test again. SR5003 gives the command that compiles the
+failed check again. A check that takes five seconds gives a plain progress line. Later updates show changes
+in its completed work.
+
+## Keep the store in the CI cache
+
+The action keeps the store. On another CI system, do the same steps:
+
+1. Put the store on the volume of the checkout, with the variable `SUBROSA_STORE`. Each final file in `target/` then
+   takes no new blocks ([Final files](reference/support.md#final-files-in-target)).
+2. Restore the newest store of the same OS and architecture.
+3. Run `sr ci`.
+4. On a push to the default branch only, run `sr store gc --ci`.
+5. On a push to the default branch only, save the store with a new key for the commit.
+
+`sr store gc --ci` keeps each output and record. It removes blobs and sources by their age and the budget, because a
+CI cache can fetch them again. A cache never replaces the value of a key, so a key that stays the same keeps the
+first store that it saved.
+
+## Shards
+
+Commit the lock before you plan. Keep the plan and records outside the checkout so that they do not change its
+inputs. This example uses a workspace with one crate root and `required = ["fmt"]`.
+
+1. Create a temporary directory and write the plan as JSON.
+
+   ```console
+   $ ci_dir=$(mktemp -d)
+   $ sr --format json ci --plan --shards 2 > "$ci_dir/plan.json"
+   ```
+
+2. Run each shard of the plan, and write its record.
+
+   ```console
+   $ sr ci --partition 1/2 --plan-file "$ci_dir/plan.json" --record "$ci_dir/record-1.json"
+   fmt          passed    105ms  1 crate root checked
+   shard 1/1 · 1 ran
+   ```
+
+   The plan of this small project holds one shard, so shard 2 holds no item. A shard holds at least the work that pays
+   for the start of a CI job, and each test binary whole.
+
+   ```console
+   $ sr ci --partition 2/2 --plan-file "$ci_dir/plan.json" --record "$ci_dir/record-2.json"
+   shard 2 · no work
+   ```
+
+3. Check that the records cover each assignment of the plan.
+
+   ```console
+   $ sr ci verify "$ci_dir/plan.json" "$ci_dir/record-1.json" "$ci_dir/record-2.json"
+   1 of 1 assignment verified
+   ```
+
+4. Weigh the next plan with a record of an earlier run. Each item then weighs the work that it recorded.
+
+   ```console
+   $ sr ci --plan --shards 2 --weights "$ci_dir/record-1.json"
+   Shard 1 of 1: 1 item · weight 1µs
+   Planned ci · 1 item on 1 shard
+   ```
+
+In GitHub Actions, one job writes the plan, one job runs each shard with the action, and one job verifies the
+records. The jobs of the plan and of the check need `sr` and no store, so they run the installer of
+[Install](install.md) in place of the action. Give the installer the version of the release that the action is pinned
+to. A job of another release stops with
+[SR5036](reference/codes.md#sr5036-a-plan-is-of-another-source-or-release). The record of a shard goes up also when
+the shard fails.
+
+```yaml
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          curl -fsSL https://github.com/rebasedinc/subrosa/releases/latest/download/install.sh | sh -s -- 0.1.0
+          "$HOME/.local/bin/sr" --format json ci --plan --shards 2 > "$RUNNER_TEMP/plan.json"
+      - uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
+        with:
+          name: plan
+          path: ${{ runner.temp }}/plan.json
+  shard:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333" # v8.0.2
+        with:
+          name: plan
+          path: ${{ runner.temp }}
+      - uses: "rebasedinc/subrosa@FULL_COMMIT_OF_A_RELEASE"
+        with:
+          run: ci --partition ${{ matrix.shard }}/2 --plan-file ${{ runner.temp }}/plan.json --record ${{ runner.temp }}/record-${{ matrix.shard }}.json
+      - if: ${{ !cancelled() }}
+        uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
+        with:
+          name: record-${{ matrix.shard }}
+          path: ${{ runner.temp }}/record-${{ matrix.shard }}.json
+  verify:
+    needs: shard
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333" # v8.0.2
+        with:
+          merge-multiple: true
+          path: ${{ runner.temp }}
+      - run: |
+          curl -fsSL https://github.com/rebasedinc/subrosa/releases/latest/download/install.sh | sh -s -- 0.1.0
+          "$HOME/.local/bin/sr" ci verify "$RUNNER_TEMP/plan.json" "$RUNNER_TEMP/record-1.json" "$RUNNER_TEMP/record-2.json"
+```
+
+Each shard saves its own store on a push to the default branch, because the words of `run` differ.
+
+## Affected work
+
+`sr build`, `sr check`, and `sr test` take `--since <revision>`. Each one then selects only the work that the changes
+since that commit can affect. `<revision>...` takes the merge base of the revision and `HEAD`, as a pull request
+needs.
+
+In this workspace of two members, the branch changes only `parser`:
+
+```console
+$ sr check --since main...
+Selected 1 of 2 units since `main...` (sha1:8ae36fd0a2edd3731d982d71a60cb7bb51892ec6)
+check        passed    456ms  1 unit compiled
+```
+
+Preview the affected units with `sr check --since HEAD --plan`. The preview prints the selection and starts no build action.
+
+When a revision names no commit, the command selects each unit and names the cause. `sr test --since` keeps each
+test on each change, because no test run records what it read. Each test whose inputs did not change still takes its
+earlier result, so it costs no run.
+
+## Verify reuse on a schedule
+
+`sr test` reuses the pass of a test while each input that its trace observed keeps its value. A test can reach an
+input that the trace does not see, such as a socket that a system call instruction opens. Then a reused pass can hide
+a failure. [Support and limits](reference/support.md) names such inputs.
+
+`sr test --verify-reuse` runs each test whose recorded pass would stand for its run in a fresh process. The fresh run
+takes the seed of the pass and no result from the store. Each fresh run that passes keeps the record of its pass.
+
+This output comes from the tests of the crate `semver`:
+
+```console
+$ sr test --verify-reuse
+Verified 38 reused passes · 0 differed
+test         passed    357ms  72 units reused · 38 tests passed
+```
+
+When a fresh run fails, the test runs once more. Each difference fails the command with
+[SR5076](reference/codes.md#sr5076-a-reused-pass-that-a-fresh-run-did-not-repeat), and the record of the pass grants no
+later reuse. When the second run passes, SR5076 names the test as flaky. Otherwise, report the test to subrosa with
+both outputs. SR5076 names each file of the output below `target/<profile>/verify-reuse/`.
+
+A verification costs a run of each test that it verifies. Run it on a schedule, apart from the jobs of each push. Give
+the job the steps that check out the repository, install `sr`, and restore the store. Then run
+`sr test --verify-reuse`. The job verifies only the passes that the restored store holds.
+
+```yaml
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+```
+
+## Dependency submission
+
+GitHub takes the dependencies of a commit as a snapshot, through its
+[dependency submission API](https://docs.github.com/en/rest/dependency-graph/dependency-submission#create-a-snapshot-of-dependencies-for-a-repository).
+`sr query inventory github` writes the snapshot, with one manifest for each native lock. A manifest holds each locked
+package that has a package URL. A member and a path package have none.
+
+To submit the snapshot of each push to the default branch, set the input `submit-dependencies` of the action. The
+permission `contents: write` lets the token of the job submit.
+
+```yaml
+jobs:
+  ci:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: "rebasedinc/subrosa@FULL_COMMIT_OF_A_RELEASE"
+        with:
+          submit-dependencies: true
+```
+
+The step runs `sr query inventory github --locked` after `sr`, with the store of the job. `--locked` fails the step
+when a lock needs a change. In GitHub Actions, the snapshot names the commit, its ref, and the job from the variables
+of the run: `GITHUB_SHA`, `GITHUB_REF`, `GITHUB_RUN_ID`, `GITHUB_WORKFLOW`, and `GITHUB_JOB`. GitHub answers a snapshot
+that it takes with status 201. For an error status, the step prints the answer of GitHub and fails.
+
+Outside the action, write the snapshot with the same variables set, and send it to the same API.
+
+## Next
+
+- [Agents](agent-workflows.md)
+- [Other tools](reference/tools.md)

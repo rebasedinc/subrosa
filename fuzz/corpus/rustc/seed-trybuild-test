@@ -1,0 +1,14 @@
+#![cfg(feature = "x")]
+use std::path::Path;
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn compile_fail_full() {
+    let t = trybuild::TestCases::new();
+    #[cfg(feature = "full")]
+    t.pass("tests/pass/run.rs");
+    t.compile_fail("tests/fail/*.rs");
+    drop(t);
+}
+
+mod m {}

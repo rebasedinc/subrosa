@@ -1,0 +1,151 @@
+name: Native release archives
+
+on:
+  workflow_call:
+    inputs:
+      sha:
+        type: string
+        required: true
+      dry_run:
+        type: boolean
+        required: true
+
+permissions: {}
+
+jobs:
+  # A rehearsal can build a branch. A release requires a tag. Both require the exact commit.
+  check:
+    name: Check the release revision
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the release revision
+        shell: bash
+        env:
+          SHA: ${{ inputs.sha }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          test "$GITHUB_SHA" = "$SHA"
+          tag=$(.github/release-tag)
+          if [[ "$DRY_RUN" != true ]]; then test "$GITHUB_REF" = "refs/tags/$tag"; fi
+
+  # The release of each host, built on that host from the tag. A build
+  # script runs here, so this job holds no token that signs.
+  build:
+    name: build ${{ matrix.target }}
+    needs: check
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+          - target: x86_64-pc-windows-msvc
+            runner: windows-2025
+          - target: aarch64-apple-darwin
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/rust
+        with:
+          host-triple: ${{ matrix.target }}
+
+      - name: cargo xtask dist build
+        shell: bash
+        run: cargo xtask dist build
+
+      - name: Verify the archive revision and checksum
+        shell: bash
+        working-directory: target/dist/release
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          case "$TARGET" in
+            *-windows-*) archive="subrosa-$TARGET.zip" ;;
+            *) archive="subrosa-$TARGET.tar.gz" ;;
+          esac
+          test "$(cat "$archive.revision")" = "$GITHUB_SHA"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            shasum -a 256 -c "$archive.sha256"
+          else
+            sha256sum --check --strict "$archive.sha256"
+          fi
+          version=$(cd "$GITHUB_WORKSPACE" && .github/release-tag)
+          version=${version%$'\r'}
+          dir=$(mktemp -d)
+          if [[ "$TARGET" == *-windows-* ]]; then
+            python3 -m zipfile -e "$archive" "$dir"
+            binary="$dir/subrosa-$TARGET/sr.exe"
+          else
+            tar -xzf "$archive" -C "$dir"
+            binary="$dir/subrosa-$TARGET/sr"
+          fi
+          test "$(cat "$dir/subrosa-$TARGET/RELEASE")" = "${version#subrosa-v} $GITHUB_SHA"
+          cmp "$dir/subrosa-$TARGET/LICENSE" "$GITHUB_WORKSPACE/LICENSE"
+          actual=$(PATH='' "$binary" --version)
+          test "${actual%$'\r'}" = "subrosa ${version#subrosa-v} ($GITHUB_SHA)"
+
+      - uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
+        with:
+          name: release-${{ matrix.target }}
+          path: target/dist/release/subrosa-${{ matrix.target }}.*
+          if-no-files-found: error
+
+  bundle:
+    name: Verify the four archives and installers
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      # The installers of the tag, which the release serves as `install.sh` and `install.ps1`.
+      - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: installer
+
+      - name: Check each archive and write sha256.sum
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          export LC_ALL=C
+          mkdir publish
+          # The archive of each host of the matrix, by its exact name, built from the commit of the tag.
+          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-apple-darwin; do
+            case $target in
+              *-windows-*) archive=subrosa-$target.zip ;;
+              *) archive=subrosa-$target.tar.gz ;;
+            esac
+            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "release-$target" --dir "release/$target"
+            if [ "$(cat "release/$target/$archive.revision")" != "$GITHUB_SHA" ]; then
+              echo "::error::$archive is built from $(cat "release/$target/$archive.revision"), not $GITHUB_SHA"
+              exit 1
+            fi
+            (cd "release/$target" && sha256sum --check --strict -- "$archive.sha256")
+            cp "release/$target/$archive" "release/$target/$archive.sha256" publish/
+          done
+          (cd publish && cat -- *.sha256 > sha256.sum && sha256sum --check --strict sha256.sum && cat sha256.sum)
+          cp installer/install.sh installer/install.ps1 publish/
+
+      - uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
+        with:
+          name: release-bundle
+          path: publish/*
+          if-no-files-found: error

@@ -1,0 +1,15 @@
+€[package]
+name = "bad"
+version = "x.y"
+edition = 2021
+publish = "yes"
+
+[lib]
+proc-macro = "true"
+
+[dependencies]
+a = 5
+b = { version = "1", features = "x" }
+
+[target.'cfg(unix'.dependencies]
+c = "1"

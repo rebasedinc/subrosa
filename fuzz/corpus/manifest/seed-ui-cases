@@ -1,0 +1,12 @@
+	[package]
+name = "m"
+
+[features]
+full = []
+
+[crates.ui]
+kind = "ui"
+fail = ["tests/ui/*.rs"]
+pass = ["tests/pass/*.rs"]
+requires = ["full"]
+edition = "2021"

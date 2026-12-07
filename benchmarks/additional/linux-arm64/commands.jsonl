@@ -1,0 +1,17 @@
+{"name": "micro", "command": ["cargo", "xtask", "bench", "micro"], "exit": 0}
+{"name": "agents-3", "command": ["cargo", "xtask", "lab", "agents", "--runs", "3", "--clients", "5", "ripgrep"], "exit": 0}
+{"name": "disk", "command": ["cargo", "xtask", "lab", "disk", "--worktrees", "2"], "exit": 0}
+{"name": "cargo-semver", "command": ["cargo", "xtask", "bench", "cargo", "--project", "semver"], "exit": 0}
+{"name": "cargo-image", "command": ["cargo", "xtask", "bench", "cargo", "--project", "image"], "exit": 0}
+{"name": "cargo-serde_json", "command": ["cargo", "xtask", "bench", "cargo", "--project", "serde_json"], "exit": 0}
+{"name": "cargo-ripgrep", "command": ["cargo", "xtask", "bench", "cargo", "--project", "ripgrep"], "exit": 0}
+{"name": "cargo-tokio", "command": ["cargo", "xtask", "bench", "cargo", "--project", "tokio"], "exit": 0}
+{"name": "cargo-bevy", "command": ["cargo", "xtask", "bench", "cargo", "--project", "bevy"], "exit": 0}
+{"name": "cargo-wasmtime", "command": ["cargo", "xtask", "bench", "cargo", "--project", "wasmtime"], "exit": 0}
+{"name": "cargo-ws-100-f4-k3", "command": ["cargo", "xtask", "bench", "cargo", "--project", "ws-100-f4-k3"], "exit": 0}
+{"name": "cargo-ws-1000-f4-k3", "command": ["cargo", "xtask", "bench", "cargo", "--project", "ws-1000-f4-k3"], "exit": 0}
+{"name": "cargo-ws-10000-f4-k3", "command": ["cargo", "xtask", "bench", "cargo", "--project", "ws-10000-f4-k3"], "exit": 0}
+{"name": "observer", "command": ["cargo", "xtask", "lab", "observer", "--runs", "5", "ripgrep"], "exit": 0}
+{"name": "check", "command": ["cargo", "xtask", "lab", "check", "--runs", "5", "ripgrep"], "exit": 0}
+{"name": "worktree", "command": ["cargo", "xtask", "lab", "worktree", "--runs", "5"], "exit": 0}
+{"name": "test", "command": ["cargo", "xtask", "lab", "test", "--runs", "5", "semver"], "exit": 124}

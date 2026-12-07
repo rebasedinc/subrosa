@@ -1,0 +1,2 @@
+error[SR0007]: `SR9999` is not a subrosa diagnostic code
+  = help: codes look like `SR0002` and appear in brackets after `error`

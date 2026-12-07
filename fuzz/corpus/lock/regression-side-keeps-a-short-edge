@@ -1,0 +1,19 @@
+version = "1.0"
+
+[options]
+duplicatej = "deny "1.0"
+
+[options]
+duplicates = "deny-public"
+min-publish-age = "1 week"
+
+[package."al/p9999=9999999ha 1"]
+<<<<<<< ours
+version = "1.0.0"
+||||||| base
+version = "0.9.0"
+=======
+version = "1.1.0"
+>>>>>>> theirscccccccccum = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+targets = ["x86_64-unknown-linux-gnu"]
+deps = ["serde_d.2"]

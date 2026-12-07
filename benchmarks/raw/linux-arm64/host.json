@@ -1,0 +1,11 @@
+{
+  "os": "linux",
+  "arch": "aarch64",
+  "kernel": "Linux 7.0.0-1018-aws",
+  "cpu": "",
+  "cores": "6",
+  "memory": "MemTotal:       129538224 kB",
+  "rustc_wrapper": "disabled for every measured command (RUSTC_WRAPPER and RUSTC_WORKSPACE_WRAPPER set empty)",
+  "rustc": "rustc 1.102.0-nightly (739adecd4 2026-11-24)\nbinary: rustc\ncommit-hash: 739adecd444342128b4ef32cbbd8352856cb1651\ncommit-date: 2026-11-24\nhost: aarch64-unknown-linux-gnu\nrelease: 1.102.0-nightly\nLLVM version: 23.1.6",
+  "cargo": "cargo 1.102.0-nightly (ae8f06eb4 2026-11-21)"
+}

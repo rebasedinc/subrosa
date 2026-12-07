@@ -1,0 +1,30 @@
+--- a/crates/bevy_color/src/srgba.rs
++++ b/crates/bevy_color/src/srgba.rs
+@@ -126,6 +126,9 @@
+     /// ```
+     pub fn hex<T: AsRef<str>>(hex: T) -> Result<Self, HexColorError> {
+         let hex = hex.as_ref();
++        if hex.trim() != hex {
++            return Err(HexColorError::Whitespace);
++        }
+         let hex = hex.strip_prefix('#').unwrap_or(hex);
+
+         match hex.len() {
+@@ -439,6 +442,9 @@
+     /// Invalid character.
+     #[error("Invalid hex char")]
+     Char(char),
++    /// Leading or trailing whitespace.
++    #[error("Unexpected whitespace around hex string")]
++    Whitespace,
+ }
+
+ #[cfg(test)]
+@@ -498,6 +504,7 @@
+     #[test]
+     fn hex_color() {
+         assert_eq!(Srgba::hex("FFF"), Ok(Srgba::WHITE));
++        assert_eq!(Srgba::hex(" FFF "), Err(HexColorError::Whitespace));
+         assert_eq!(Srgba::hex("FFFF"), Ok(Srgba::WHITE));
+         assert_eq!(Srgba::hex("FFFFFF"), Ok(Srgba::WHITE));
+         assert_eq!(Srgba::hex("FFFFFFFF"), Ok(Srgba::WHITE));

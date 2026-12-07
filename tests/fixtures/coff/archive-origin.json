@@ -1,0 +1,28 @@
+{
+  "archive_sha256": "82d8eaa0327f1e71161526ef38ff55843b06a0dd17bfacede3f44434f67f0a98",
+  "fragments": [
+    {
+      "member": "fixtures/pt8phases.2wlr9hkn/clean/out/b4e145eb559dac7d332446893372dece/libheavy-86561c77e646f20a.rlib",
+      "sha256": "80c8f4063360f92d474b34051d8e18a6f848f281acebef38cf7f103037fd9609"
+    },
+    {
+      "member": "fixtures/pt8phases.2wlr9hkn/private-cleanup/out/b4e145eb559dac7d332446893372dece/libheavy-86561c77e646f20a.rlib",
+      "sha256": "c8da750fe42ed3753eb01e295892e7f7dab978bcb20da3e00fbd33cc9358acd3"
+    }
+  ],
+  "oracle": "Hand-assembled Microsoft COFF archive, pinned rustc rmeta-link layout, independent Python CodeView and JamCRC transform",
+  "files": {
+    "archive-left.rlib": {
+      "bytes": 5234,
+      "sha256": "daf23681abec467a7f8e109e7bb642dc31a7c33aa9bb529e11f468d49972ee3b"
+    },
+    "archive-right.rlib": {
+      "bytes": 5234,
+      "sha256": "da52347f756504839cb6955bc5aee1a4d7cf4479cc541cb8a5ca6014a40e12e5"
+    },
+    "archive-stable.rlib": {
+      "bytes": 5234,
+      "sha256": "0ad526a1b6f69c47e39669a84d79423241d379ccaa5219a9ee46bd06508fc5b9"
+    }
+  }
+}

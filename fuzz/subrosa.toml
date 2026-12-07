@@ -1,0 +1,196 @@
+[package]
+name = "subrosa-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = []
+
+# `sr import` takes the package as the domain `fuzz` of the root, and each
+# `[[bin]]` as a `fuzz` crate, which `sr fuzz` and `sr test kind:fuzz` run.
+[package.metadata]
+cargo-fuzz = true
+
+# Cargo.toml: workspace
+# A standalone workspace: libFuzzer and the oracle never enter subrosa's
+# lockfile.
+
+[deps]
+cargo-platform = "=0.3.3"
+libfuzzer-sys = "=0.4.13"
+semver = "=1.0.28"
+subrosa = true
+
+[crates.cfg]
+kind = "fuzz"
+path = "fuzz_targets/cfg.rs"
+
+[crates.ci_plan]
+kind = "fuzz"
+path = "fuzz_targets/ci_plan.rs"
+
+[crates.claim]
+kind = "fuzz"
+path = "fuzz_targets/claim.rs"
+
+[crates.coff]
+kind = "fuzz"
+path = "fuzz_targets/coff.rs"
+
+[crates.deflate]
+kind = "fuzz"
+path = "fuzz_targets/deflate.rs"
+
+[crates.depinfo]
+kind = "fuzz"
+path = "fuzz_targets/depinfo.rs"
+
+[crates.directives]
+kind = "fuzz"
+path = "fuzz_targets/directives.rs"
+
+[crates.edits]
+kind = "fuzz"
+path = "fuzz_targets/edits.rs"
+
+[crates.events]
+kind = "fuzz"
+path = "fuzz_targets/events.rs"
+
+[crates.evidence]
+kind = "fuzz"
+path = "fuzz_targets/evidence.rs"
+
+[crates.gzip]
+kind = "fuzz"
+path = "fuzz_targets/gzip.rs"
+
+[crates.h1]
+kind = "fuzz"
+path = "fuzz_targets/h1.rs"
+
+[crates.h2]
+kind = "fuzz"
+path = "fuzz_targets/h2.rs"
+
+[crates.hpack]
+kind = "fuzz"
+path = "fuzz_targets/hpack.rs"
+
+[crates.history]
+kind = "fuzz"
+path = "fuzz_targets/history.rs"
+
+[crates.index]
+kind = "fuzz"
+path = "fuzz_targets/index.rs"
+
+[crates.log]
+kind = "fuzz"
+path = "fuzz_targets/log.rs"
+
+[crates.json]
+kind = "fuzz"
+path = "fuzz_targets/json.rs"
+
+[crates.lock]
+kind = "fuzz"
+path = "fuzz_targets/lock.rs"
+
+[crates.manifest]
+kind = "fuzz"
+path = "fuzz_targets/manifest.rs"
+
+[crates.nextest]
+kind = "fuzz"
+path = "fuzz_targets/nextest.rs"
+
+[crates.panic]
+kind = "fuzz"
+path = "fuzz_targets/panic.rs"
+
+[crates.render]
+kind = "fuzz"
+path = "fuzz_targets/render.rs"
+
+[crates.response]
+kind = "fuzz"
+path = "fuzz_targets/response.rs"
+
+[crates.rustc]
+kind = "fuzz"
+path = "fuzz_targets/rustc.rs"
+
+[crates.selector]
+kind = "fuzz"
+path = "fuzz_targets/selector.rs"
+
+[crates.semver]
+kind = "fuzz"
+path = "fuzz_targets/semver.rs"
+
+[crates.semver_differential]
+kind = "fuzz"
+path = "fuzz_targets/semver_differential.rs"
+
+[crates.slot]
+kind = "fuzz"
+path = "fuzz_targets/slot.rs"
+
+[crates.socks]
+kind = "fuzz"
+path = "fuzz_targets/socks.rs"
+
+[crates.state]
+kind = "fuzz"
+path = "fuzz_targets/state.rs"
+
+[crates.trace]
+kind = "fuzz"
+path = "fuzz_targets/trace.rs"
+
+[crates.url]
+kind = "fuzz"
+path = "fuzz_targets/url.rs"
+
+[crates.vcs]
+kind = "fuzz"
+path = "fuzz_targets/vcs.rs"
+
+[crates.tar]
+kind = "fuzz"
+path = "fuzz_targets/tar.rs"
+
+[crates.toml]
+kind = "fuzz"
+path = "fuzz_targets/toml.rs"
+
+[crates.toml_edit]
+kind = "fuzz"
+path = "fuzz_targets/toml_edit.rs"
+
+[crates.xz]
+kind = "fuzz"
+path = "fuzz_targets/xz.rs"
+
+[crates.admission]
+kind = "fuzz"
+path = "fuzz_targets/admission.rs"
+
+[crates.zip]
+kind = "fuzz"
+path = "fuzz_targets/zip.rs"
+
+[cfg]
+fuzzing = []
+
+[lints]
+workspace = false
+unexpected_cfgs = "deny"
+
+# A target is test code: it drops the result of the code under test, whose
+# property is that it ends, and it panics when an invariant breaks.
+[lints.clippy]
+let_underscore_must_use = "allow"
+panic = "allow"
+unused_result_ok = "allow"
+unwrap_used = "allow"

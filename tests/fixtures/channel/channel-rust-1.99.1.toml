@@ -1,0 +1,70 @@
+manifest-version = "2"
+date = "2026-10-15"
+
+[pkg.clippy-preview]
+version = "0.1.99"
+git_commit_hash = "58cf8f9c35b355199727627d07ae34a4e2846d67"
+
+[pkg.clippy-preview.target.aarch64-apple-darwin]
+available = true
+url = "https://static.rust-lang.org/dist/2026-10-15/clippy-1.99.1-aarch64-apple-darwin.tar.gz"
+hash = "bf568a9d158bdb25fed5b8512475133b77bb856bf62ed7653819c4ec133680cc"
+xz_url = "https://static.rust-lang.org/dist/2026-10-15/clippy-1.99.1-aarch64-apple-darwin.tar.xz"
+xz_hash = "c463f31831196702fc544900a0dc4c1837905327507fbec751fe46e59ca098bf"
+
+[pkg.enzyme-preview]
+version = "1.99.1 (58cf8f9c3 2026-10-13)"
+git_commit_hash = "58cf8f9c35b355199727627d07ae34a4e2846d67"
+
+[pkg.enzyme-preview.target.aarch64-apple-darwin]
+available = false
+
+[pkg.rust-src]
+version = "1.99.1 (58cf8f9c3 2026-10-13)"
+git_commit_hash = "58cf8f9c35b355199727627d07ae34a4e2846d67"
+
+[pkg.rust-src.target."*"]
+available = true
+url = "https://static.rust-lang.org/dist/2026-10-15/rust-src-1.99.1.tar.gz"
+hash = "b0d6d3a7e46a97adfe6488f8b60c04c019566b8363eeb6ffb32c6cf63609071d"
+xz_url = "https://static.rust-lang.org/dist/2026-10-15/rust-src-1.99.1.tar.xz"
+xz_hash = "e485a88c45db546b73571df7bebfcb4454ba4fb552c492e25fc5b00eeb5bf22d"
+
+[pkg.rust-std]
+version = "1.99.1 (58cf8f9c3 2026-10-13)"
+git_commit_hash = "58cf8f9c35b355199727627d07ae34a4e2846d67"
+
+[pkg.rust-std.target.aarch64-apple-darwin]
+available = true
+url = "https://static.rust-lang.org/dist/2026-10-15/rust-std-1.99.1-aarch64-apple-darwin.tar.gz"
+hash = "c124006d63885ba1029aca49efd59e93be6b2b171c379318ff94a00ef5eba664"
+xz_url = "https://static.rust-lang.org/dist/2026-10-15/rust-std-1.99.1-aarch64-apple-darwin.tar.xz"
+xz_hash = "fe79d6ab5a0321de26463999d8c112b8ad3eafbcbcf822d66a2300b45dde1031"
+
+[pkg.rust-std.target.x86_64-unknown-linux-gnu]
+available = true
+url = "https://static.rust-lang.org/dist/2026-10-15/rust-std-1.99.1-x86_64-unknown-linux-gnu.tar.gz"
+hash = "d1290c05994a59c029e562cb75be1bddc6fb11a4c501e1b7b0f61d119c6cbb12"
+xz_url = "https://static.rust-lang.org/dist/2026-10-15/rust-std-1.99.1-x86_64-unknown-linux-gnu.tar.xz"
+xz_hash = "109b074225bf5b9ea3820890876bfdf4ed161adbfaf94b2b4b5984c85ee5d958"
+
+[pkg.rustc]
+version = "1.99.1 (58cf8f9c3 2026-10-13)"
+git_commit_hash = "58cf8f9c35b355199727627d07ae34a4e2846d67"
+
+[pkg.rustc.target.aarch64-apple-darwin]
+available = true
+url = "https://static.rust-lang.org/dist/2026-10-15/rustc-1.99.1-aarch64-apple-darwin.tar.gz"
+hash = "cc998c1dc8df006106472357aa87838b2da3f7b25446b98a94cfd58796cb0610"
+xz_url = "https://static.rust-lang.org/dist/2026-10-15/rustc-1.99.1-aarch64-apple-darwin.tar.xz"
+xz_hash = "23948a0a9c162fd2952defb3fb0462c44e8fcfd1a4ab8a274a1e1bdb2cf810a3"
+
+[pkg.rustc.target.x86_64-unknown-linux-gnu]
+available = true
+url = "https://static.rust-lang.org/dist/2026-10-15/rustc-1.99.1-x86_64-unknown-linux-gnu.tar.gz"
+hash = "85e7c0e6f21636f714e2a42966011364a6cc56b6548126d32144d6ba90904966"
+xz_url = "https://static.rust-lang.org/dist/2026-10-15/rustc-1.99.1-x86_64-unknown-linux-gnu.tar.xz"
+xz_hash = "2ff05ff9c08a90861e7f6e4065b40a8b87463b4576186fd613871c3e37f2091f"
+
+[renames.clippy]
+to = "clippy-preview"

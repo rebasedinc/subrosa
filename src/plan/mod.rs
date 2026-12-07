@@ -1,0 +1,61 @@
+//! Planning. Determines requested units, their codegen settings, and their
+//! actions.
+
+mod actions;
+mod contexts;
+mod docs;
+mod fetch;
+mod persist;
+pub(crate) mod profile;
+mod units;
+
+pub(crate) use actions::Lowered;
+pub use actions::{Artifact, Contract, Key, Need};
+pub(crate) use contexts::{Compiler, unread_edition};
+pub use contexts::{
+    Context, Features, Promise, borrowed, contexts, feature_requests, features, minimums, promises, unused_feature,
+};
+pub(crate) use docs::collisions;
+pub(crate) use fetch::{Fetched, Locked, locked, sources};
+pub use profile::Codegen;
+pub(crate) use units::link_name;
+pub use units::{Cause, Docs, Input, Kept, Listed, Place, ReplacedTest, Request, Role, Unit, Units};
+pub(crate) use units::{DomainFeatures, FeatureNames, KeptIds, Lto, Plan, doctests};
+
+/// Each node after its dependencies, or the nodes of a cycle in path order.
+pub(crate) fn dependency_order<E>(inputs: &[Vec<E>], target: impl Fn(&E) -> usize) -> Result<Vec<usize>, Vec<usize>> {
+    // 0: not seen, 1: on the path, 2: placed.
+    let mut state = vec![0u8; inputs.len()];
+    let mut order = Vec::with_capacity(inputs.len());
+    let mut path = Vec::new();
+    for start in 0..inputs.len() {
+        if state[start] != 0 {
+            continue;
+        }
+        path.push((start, 0));
+        state[start] = 1;
+        while let Some(top) = path.last_mut() {
+            let slot = top.0;
+            if let Some(edge) = inputs[slot].get(top.1) {
+                let input = target(edge);
+                top.1 += 1;
+                match state[input] {
+                    0 => {
+                        state[input] = 1;
+                        path.push((input, 0));
+                    }
+                    1 => {
+                        let from = path.iter().position(|&(slot, _)| slot == input).unwrap_or_default();
+                        return Err(path[from..].iter().map(|&(slot, _)| slot).collect());
+                    }
+                    _ => {}
+                }
+            } else {
+                state[slot] = 2;
+                order.push(slot);
+                path.pop();
+            }
+        }
+    }
+    Ok(order)
+}

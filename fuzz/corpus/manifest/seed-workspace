@@ -1,0 +1,7 @@
+[workspace]
+members = ["crates/*"]
+edition = "2021"
+
+[workspace.deps]
+serde = "1.0.219"
+rand = "0.9"

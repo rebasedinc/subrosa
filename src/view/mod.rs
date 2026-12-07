@@ -1,0 +1,1054 @@
+//! The views of a project (overview §12.2) as JSON records: the declared view, and the resolved view of the query
+//! [`Facts`]. `sr query` prints them, and subrosa as `$CARGO` answers from the resolved view.
+
+pub mod cargo;
+pub(crate) mod read;
+pub mod skeleton;
+
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
+
+use crate::{
+    digest::B3,
+    engine::{
+        Cx, Failure, Query, Value,
+        inputs::{FileDigest, PathKind},
+    },
+    format::{
+        json::{Writer, line},
+        lock::Lock,
+    },
+    model::{Interner, Sym, hash::FastMap},
+    project::{
+        self, Crate, Dep, DepClass, Dependency, Domain, FeaturePolicy, GitRef, Load, Outline, Package, Requirement,
+        Resolve, Root, Source, Target,
+    },
+    resolve::{Bound, Owner, Replayed, Request, ResolveRequest, Solved, identity_of},
+    source::{
+        Acquired,
+        archive::{self, Entry, Refused},
+    },
+    store::{self, Look, Node},
+    sys::fs::slashed,
+    toolchain::{Basis, Origin, Toolchain},
+};
+
+/// The schema of each view.
+pub const SCHEMA: u32 = 1;
+
+/// What the declared view leaves out: the solution (`--view resolved`), and the facts of the compiler.
+pub const MISSING: &[&str] = &["resolution", "compiler-facts"];
+
+/// What the resolved view leaves out when the store lacks the tree of a record of a registry or of git.
+const UNSOURCED: &[&str] = &["sources", "compiler-facts"];
+
+/// What the resolved view leaves out when the store holds the tree of each record of a registry.
+const SOURCED: &[&str] = &["compiler-facts"];
+
+/// The project's resolved view as JSON Lines. Matches `sr query --view resolved --format json`, which
+/// subrosa `$CARGO` reads. It reads the lock of each domain as a plan reads it, through `Replayed`, so a current lock
+/// replays with no index read.
+#[derive(Debug)]
+pub struct Facts;
+
+impl Query for Facts {
+    const NAME: &'static str = "Facts";
+    type Key = Root;
+    type Value = String;
+
+    async fn compute(cx: &mut Cx<'_>, root: &Root) -> Result<String, Failure> {
+        sourced(cx, root, true).await
+    }
+}
+
+/// The resolved view of a project with the trees of the store, as [`Facts`] gives it, but with no `toolchain` record.
+/// `sr export` renders the export and its lines from it. The export takes the locked release,
+/// so it needs no installed toolchain.
+#[derive(Debug)]
+pub struct Sourced;
+
+impl Query for Sourced {
+    const NAME: &'static str = "Sourced";
+    type Key = Root;
+    type Value = String;
+
+    async fn compute(cx: &mut Cx<'_>, root: &Root) -> Result<String, Failure> {
+        sourced(cx, root, false).await
+    }
+}
+
+/// The resolved view of the project at `root` with the trees of the store, and with the `toolchain` record when
+/// `toolchain` holds.
+async fn sourced(cx: &mut Cx<'_>, root: &Root, toolchain: bool) -> Result<String, Failure> {
+    let mut records = Records::read(cx, root, toolchain).await?;
+    let (trees, sourced) = records.trees(cx).await?;
+    if !toolchain {
+        // The resolve of the export also binds each edge of a record to a member, which no native lock holds: a root
+        // `[patch]` gives a member in place of a registry package, or a path package names a member. So the export takes
+        // that resolve whatever the store holds, and two stores give one export.
+        let dirs: Vec<&std::path::Path> = records.packages.iter().map(|package| package.dir.as_path()).collect();
+        let patched = (records.outline.settings.patches.iter()).any(
+            |patch| matches!(&patch.source, project::Source::Path(dir) if dirs.contains(&std::path::Path::new(dir))),
+        );
+        let named = (records.paths.iter())
+            .any(|(_, package)| (package.deps.iter()).any(|dep| matches!(dep.target, project::Target::Member(_))));
+        let needs = {
+            let names = cx.names().read();
+            !sourced
+                || patched
+                || named
+                || (trees.iter().chain(&records.paths).map(|(_, package)| package))
+                    .chain(&records.packages)
+                    .any(|package| crate::resolve::cargo::needs(&package.deps, &package.features, &names))
+        };
+        if needs {
+            for (domain, lock) in records.locks.iter_mut().enumerate() {
+                *lock = cx.get::<crate::resolve::CargoLock>(&(root.clone(), domain)).await?;
+            }
+        }
+    }
+    Ok(records.view(cx, &trees, if sourced { SOURCED } else { UNSOURCED }))
+}
+
+/// Completes the view for Cargo metadata after a script requests a missing locked tree.
+pub(crate) async fn complete(cx: &mut Cx<'_>, root: &Root, store: &Path) -> Result<Value<String>, Failure> {
+    let records = Records::read(cx, root, true).await?;
+    let dirs = records.tree_dirs();
+    store::Store::new(store.to_path_buf()).hold_each(dirs.iter().map(Path::new));
+    let mut missing = Vec::new();
+    for dir in dirs {
+        let path = store.join(dir).join("Cargo.toml");
+        if !cx.available_file(&path).await? {
+            missing.push(path);
+        }
+    }
+    if !missing.is_empty() {
+        let mut errors = Vec::new();
+        crate::plan::sources(cx, root, &records.outline, &mut errors).await?;
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+        for path in missing {
+            cx.renew::<PathKind>(&path).await?;
+            cx.renew::<FileDigest>(&path).await?;
+        }
+    }
+    cx.get::<Facts>(root).await
+}
+
+/// The path and content digest of each exported file, in path order.
+/// Export uses registry metadata when the store lacks a source tree. It needs no compiler.
+/// SR3014 means that the project has no Cargo form.
+#[derive(Debug)]
+pub struct Export;
+
+impl Query for Export {
+    const NAME: &'static str = "Export";
+    type Key = Root;
+    type Value = Vec<(String, B3)>;
+
+    async fn compute(cx: &mut Cx<'_>, root: &Root) -> Result<Vec<(String, B3)>, Failure> {
+        let files = exported(cx, root, cargo::export::files).await??;
+        let digest = |(path, text): (String, String)| (path, cargo::export::digest(text.as_bytes()));
+        Ok(files.into_iter().map(digest).collect())
+    }
+}
+
+/// Renders the same resolved Cargo view for an export and for its drift check. Neither operation needs a compiler.
+///
+/// # Errors
+///
+/// The errors of an input that the view reads, and SR9001 when the view does not read.
+pub(crate) async fn exported<T>(
+    cx: &mut Cx<'_>,
+    root: &Root,
+    render: impl FnOnce(&read::View, &cargo::export::Inputs<'_>) -> T,
+) -> Result<T, Failure> {
+    let records = Records::read(cx, root, false).await?;
+    let view = read::read(&cx.get::<Sourced>(root).await?).ok_or_else(read::unread)?;
+    let test = cx.get::<project::TestTable>(root).await?;
+    let profiles = cargo::export::profiles(cx.names(), &records.outline.settings).map_err(crate::engine::resource)?;
+    let held = cx.read(&root.dir.join("Cargo.lock")).await?;
+    let held = held.map_or_else(cargo::HeldLock::default, |bytes| cargo::held(&bytes));
+    let locks = records.locks.iter().map(|lock| &**lock);
+    Ok(render(
+        &view,
+        &cargo::export::Inputs::of(&cx.names().read(), &records.outline, &test, (&profiles, &held), locks),
+    ))
+}
+
+/// What the resolved view reads of a project, but the trees of the store: its outline, its toolchain unless the view
+/// leaves it out, its real root, the Cargo form of its `members`, each first-party package, the lock and the request of
+/// each domain, and each path package of a solution by the directory of its record.
+struct Records {
+    outline: Value<Outline>,
+    toolchain: Option<Value<Toolchain>>,
+    real: PathBuf,
+    /// The `members` and `exclude` of the root `Cargo.toml`, and each `!` entry with no Cargo form
+    /// ([`project::CargoForm`]). None for a lone package.
+    form: Option<Value<project::Membership>>,
+    /// The root `[workspace.metadata]` as JSON ([`project::WorkspaceMetadata`]).
+    metadata: Option<String>,
+    packages: Vec<Value<Package>>,
+    locks: Vec<Value<Lock>>,
+    requests: Vec<Value<ResolveRequest>>,
+    paths: Vec<(String, Value<Package>)>,
+}
+
+impl Records {
+    /// The records of the project at `root`, with its toolchain when `toolchain` holds. Each lock replays through
+    /// `Replayed`, as a plan reads it.
+    async fn read(cx: &mut Cx<'_>, root: &Root, toolchain: bool) -> Result<Self, Failure> {
+        let outline = cx.get::<Load>(root).await?;
+        let toolchain = match toolchain {
+            true => Some(project::toolchain(cx, root).await?),
+            false => None,
+        };
+        let real = project::real(cx, root).await?;
+        let (form, metadata) = match root.workspace {
+            true => (
+                Some(cx.get::<project::CargoForm>(&root.dir).await?),
+                (*cx.get::<project::WorkspaceMetadata>(&root.dir).await?).clone(),
+            ),
+            false => (None, None),
+        };
+        let mut packages = Vec::with_capacity(outline.packages.len());
+        for dir in outline.packages.iter() {
+            packages.push(cx.get::<Resolve>(&(root.clone(), dir.to_path_buf())).await?);
+        }
+        let (mut locks, mut requests) = (Vec::new(), Vec::new());
+        for domain in 0..outline.domains.len() {
+            locks.push(cx.get::<Replayed>(&(root.clone(), domain)).await?);
+            requests.push(cx.get::<Request>(&(root.clone(), domain)).await?);
+        }
+        let mut dirs: Vec<String> = (locks.iter().flat_map(|lock| &lock.packages))
+            .filter_map(|record| match identity_of(&record.identity)?.2 {
+                Source::Path(dir) => Some(dir),
+                _ => None,
+            })
+            .collect();
+        dirs.sort();
+        dirs.dedup();
+        let mut paths = Vec::with_capacity(dirs.len());
+        for dir in dirs {
+            let key = (
+                root.dir.clone(),
+                PathBuf::from(project::inside(cx, &root.dir, &dir).await?),
+            );
+            paths.push((dir, cx.get::<Dependency>(&key).await?));
+        }
+        Ok(Self {
+            outline,
+            toolchain,
+            real,
+            form,
+            metadata,
+            packages,
+            locks,
+            requests,
+            paths,
+        })
+    }
+
+    /// Store directories for every locked registry or Git package, in order, without duplicates.
+    fn tree_dirs(&self) -> Vec<String> {
+        let mut trees: Vec<String> = (self.locks.iter().flat_map(|lock| &lock.packages))
+            .filter_map(store::locked_source)
+            .map(|(_, tree)| tree)
+            .collect();
+        trees.sort();
+        trees.dedup();
+        trees
+    }
+
+    /// The package of the tree of each record of a registry or of git that the store holds, once, by its directory in
+    /// the store, with the `[package.metadata]` of its manifest. Then whether the store holds each such
+    /// tree: a tree that it lacks leaves `sources` missing.
+    async fn trees(&self, cx: &mut Cx<'_>) -> Result<(Vec<(String, Value<Package>)>, bool), Failure> {
+        let trees = self.tree_dirs();
+        let Some(root) = cx.store() else {
+            return Ok((Vec::new(), trees.is_empty()));
+        };
+        let store = store::Store::new(root.to_path_buf());
+        let mut stored = Vec::with_capacity(trees.len());
+        let mut sourced = true;
+        for batch in trees.chunks(crate::sys::rt::INPUT_BATCH) {
+            store.hold_each(batch.iter().map(Path::new));
+            let manifest = |dir: &String| store.root().join(dir).join("Cargo.toml");
+            let reads = cx.start_ahead(batch.iter().map(manifest), std::iter::empty()).await?;
+            cx.finish_ahead(reads).await?;
+            for dir in batch {
+                if cx.available_file(&manifest(dir)).await? {
+                    stored.push((dir.clone(), cx.get::<Acquired>(dir).await?));
+                } else {
+                    sourced = false;
+                }
+            }
+        }
+        Ok((stored, sourced))
+    }
+
+    /// The text of the resolved view of these records, with the packages of `trees`, and `missing` in its `view`
+    /// record.
+    fn view(&self, cx: &Cx<'_>, trees: &[(String, Value<Package>)], missing: &[&str]) -> String {
+        let names = cx.names().read();
+        let resolution = Resolution {
+            toolchain: self.toolchain.as_deref(),
+            registries: &self.outline.settings.registries,
+            form: self.form.as_deref(),
+            default_members: self.outline.settings.default_members.as_deref(),
+            metadata: self.metadata.as_deref(),
+            packages: &self.packages,
+            paths: &self.paths,
+            trees,
+            store: cx.store(),
+            locks: &self.locks,
+            requests: &self.requests,
+            missing,
+        };
+        resolved(
+            &names,
+            &self.real,
+            &self.outline.domains,
+            &self.outline.package_domains,
+            &resolution,
+        )
+    }
+}
+
+/// Publishes view directory `tree` from `facts`. Includes facts and generated Cargo files under
+/// `cargo/`, using flat names ([`cargo::flat`]). The writer of the trees of the store makes each file read-only, and
+/// one rename publishes the directory. When another operation publishes it first, its tree stays, with the same
+/// bytes. The writer takes the rules of this host alone, so each member that the host holds publishes. `last` names
+/// the last view of the workspace that this build of subrosa published. Its files are this render of its facts. Equal file
+/// bytes use no new blocks. macOS clones the previous view directory in one call. Other hosts use hard links. Gives each
+/// file that the publication wrote, for the flush of its operation ([`archive::Writer::publish`]).
+///
+/// # Errors
+///
+/// A write fails.
+pub(crate) fn publish(
+    budget: crate::sys::rt::Budget,
+    tree: &Path,
+    facts: &str,
+    last: &Path,
+) -> io::Result<Vec<PathBuf>> {
+    let refused = |refused| match refused {
+        Refused::Io(error) => error,
+        refused => io::Error::other(refused.to_string()),
+    };
+    let (Some(parent), Some(name)) = (tree.parent(), tree.file_name().and_then(|name| name.to_str())) else {
+        return Err(io::Error::other("a view has no directory of its own"));
+    };
+    let before = std::fs::read_to_string(last).ok().map(|name| parent.join(name));
+    let kept: FastMap<String, String> = (before.as_ref())
+        .and_then(|dir| std::fs::read_to_string(dir.join("facts")).ok())
+        .and_then(|facts| Some(cargo::served(&read::read(&facts)?).into_iter().collect()))
+        .unwrap_or_default();
+    let files = cargo::served(&read::shared(facts).unwrap_or_default());
+    let mut writer = archive::Writer::new(budget, parent, name, String::new(), u64::MAX)?.local();
+    // On macOS one clone takes `cargo/` of the last view, with no file that changed or went.
+    #[cfg(target_os = "macos")]
+    let cloned = before.as_ref().is_some_and(|dir| {
+        let now: FastMap<&str, &str> = files
+            .iter()
+            .map(|(name, text)| (name.as_str(), text.as_str()))
+            .collect();
+        let gone: Vec<String> = (kept.iter())
+            .filter(|(name, text)| now.get(name.as_str()) != Some(&text.as_str()))
+            .filter_map(|(name, _)| cargo::flat(name))
+            .collect();
+        writer.cloned("cargo", &dir.join("cargo"), &gone).is_ok()
+    });
+    #[cfg(not(target_os = "macos"))]
+    let cloned = false;
+    for (name, text) in &files {
+        let Some(flat) = cargo::flat(name) else {
+            continue;
+        };
+        let same = kept.get(name) == Some(text);
+        if cloned && same {
+            continue;
+        }
+        let path = format!("cargo/{flat}");
+        // A file of the last view that cannot be placed is written.
+        let source = (before.as_ref()).filter(|_| same);
+        let placed = source.is_some_and(|dir| {
+            let source = &dir.join(&path);
+            (writer.entry(Entry::Placed {
+                path: path.as_bytes(),
+                source,
+                node: Node::File(false, text.len() as u64, B3::of(text.as_bytes())),
+            }))
+            .is_ok()
+        });
+        if !placed {
+            written(&mut writer, &path, text).map_err(refused)?;
+        }
+    }
+    written(&mut writer, "facts", facts).map_err(refused)?;
+    let mut published = Vec::new();
+    writer
+        .publish(tree, |_| (), |(), files| published = files)
+        .map_err(refused)?;
+    // A name that cannot be written costs the next view its links.
+    let pointer = last
+        .file_name()
+        .and_then(|pointer| pointer.to_str())
+        .unwrap_or_default();
+    drop(crate::sys::fs::write_whole(parent, pointer, name.as_bytes()));
+    Ok(published)
+}
+
+/// Writes the read-only file `path` of the bytes of `text` through `writer`.
+fn written(writer: &mut archive::Writer, path: &str, text: &str) -> Result<(), Refused> {
+    let file = Entry::File {
+        path: path.as_bytes(),
+        size: text.len() as u64,
+        executable: false,
+    };
+    writer.entry(file).and_then(|()| writer.data(text.as_bytes()))
+}
+
+/// Digest of a build-time subrosa answer, keyed by root, kind, and name. Uses [`cargo::Ask::text`]'s
+/// canonical query with [`Look::Answer`], or a served Cargo path with [`Look::Served`]. Digests Cargo query answers
+/// with a fixed root replacing the real root, permitting reuse across worktrees. Otherwise, digests the served file.
+/// `None` when subrosa has no such answer now.
+#[derive(Debug)]
+pub(crate) struct Answer;
+
+impl Query for Answer {
+    const NAME: &'static str = "Answer";
+    type Key = (Root, Look, String);
+    type Value = Option<B3>;
+
+    async fn compute(cx: &mut Cx<'_>, (root, look, name): &(Root, Look, String)) -> Result<Option<B3>, Failure> {
+        if *look == Look::Answer && name == cargo::VERSION {
+            let toolchain = project::toolchain(cx, root).await?;
+            return Ok(Some(B3::of(cargo::version(&toolchain.release).as_bytes())));
+        }
+        let facts = cx.get::<Facts>(root).await?;
+        let Some(view) = read::shared(&facts) else {
+            return Ok(None);
+        };
+        let answer = match look {
+            Look::Served => cargo::file(&view, name),
+            _ => cargo::Ask::of(name, &view).and_then(|ask| cargo::answer(&view, &ask, Path::new("/")).ok()),
+        };
+        Ok(answer.map(|text| B3::of(text.as_bytes())))
+    }
+}
+
+/// Resolved-view data beside domains.
+struct Resolution<'a> {
+    toolchain: Option<&'a Toolchain>,
+    /// The root `[registries]`.
+    registries: &'a [(String, String)],
+    /// The Cargo form of the `members` of a workspace ([`project::CargoForm`]).
+    form: Option<&'a project::Membership>,
+    /// The package names selected at the workspace root.
+    default_members: Option<&'a [String]>,
+    /// The root `[workspace.metadata]` as JSON.
+    metadata: Option<&'a str>,
+    packages: &'a [Value<Package>],
+    /// Each path package of a solution, by the directory of its record.
+    paths: &'a [(String, Value<Package>)],
+    /// Each tree of the store that a record names, by its directory in the store.
+    trees: &'a [(String, Value<Package>)],
+    store: Option<&'a Path>,
+    locks: &'a [Value<Lock>],
+    /// The request of each domain, which binds each edge of a lock with it ([`Solved::bind`]).
+    requests: &'a [Value<ResolveRequest>],
+    missing: &'a [&'a str],
+}
+
+/// Resolved-view text starts with `view`, whose identity digests all following lines. Then lists toolchain,
+/// registries, packages, domains, and each lock's member and record entries.
+fn resolved(n: &Interner, root: &Path, domains: &[Domain], of: &[usize], resolution: &Resolution<'_>) -> String {
+    let mut body = Vec::new();
+    let mut w = Writer::new();
+    // A write into memory does not fail.
+    let mut put = |fill: &mut dyn FnMut(&mut Writer)| line(&mut body, &mut w, |w| fill(w)).unwrap_or_default();
+    if let Some(held) = resolution.toolchain {
+        put(&mut |w| toolchain(w, held));
+    }
+    for (name, index) in resolution.registries {
+        put(&mut |w| {
+            w.key("type");
+            w.string("registry");
+            w.key("name");
+            w.string(name);
+            w.key("index");
+            w.string(index);
+        });
+    }
+    if let Some((members, exclude, unexcluded)) = resolution.form {
+        put(&mut |w| {
+            w.key("type");
+            w.string("workspace");
+            w.key("members");
+            w.strings(members);
+            if let Some(names) = resolution.default_members {
+                w.key("default_members");
+                w.strings(names);
+            }
+            w.key("exclude");
+            w.strings(exclude);
+            w.key("unexcluded");
+            w.strings(unexcluded);
+            if let Some(metadata) = resolution.metadata {
+                w.key("metadata");
+                w.raw(metadata);
+            }
+        });
+    }
+    for (package, &domain) in resolution.packages.iter().zip(of) {
+        put(&mut |w| self::package(w, n, (domains, domain), package, None, &|_| true));
+    }
+    for (_, package) in resolution.paths {
+        put(&mut |w| self::package(w, n, (&[], 0), package, None, &|_| true));
+    }
+    for (_, package) in resolution.trees {
+        put(&mut |w| {
+            self::package(w, n, (&[], 0), package, None, &|_| true);
+            w.key("tree");
+            w.bool(true);
+        });
+    }
+    for domain in domains {
+        put(&mut |w| self::domain(w, n, domain));
+    }
+    let solutions = domains.iter().zip(resolution.locks).zip(resolution.requests);
+    for (at, ((domain, lock), request)) in solutions.enumerate() {
+        let solved = Solved::new(lock.clone(), request.clone());
+        for member in &lock.members {
+            let package = (resolution.packages.iter().zip(of))
+                .find(|(package, of)| **of == at && n.text(package.name) == member.name)
+                .map(|(package, _)| &**package);
+            put(&mut |w| {
+                w.key("type");
+                w.string("member");
+                w.key("domain");
+                w.string(&domain.name);
+                w.key("name");
+                w.string(&member.name);
+                w.key("deps");
+                w.strings(&member.deps);
+                if let Some(package) = package {
+                    binds(w, n, &solved, Owner::Member(&member.name), package);
+                }
+            });
+        }
+        for record in &lock.packages {
+            let Some((name, _, source)) = identity_of(&record.identity) else {
+                continue;
+            };
+            let owner = match &source {
+                Source::Path(dir) => resolution.paths.iter().find(|(held, _)| held == dir),
+                _ => store::locked_source(record)
+                    .and_then(|(_, dir)| resolution.trees.iter().find(|(held, _)| *held == dir)),
+            };
+            put(&mut |w| {
+                w.key("type");
+                w.string("record");
+                w.key("domain");
+                w.string(&domain.name);
+                w.key("id");
+                w.string(&record.identity);
+                w.key("name");
+                w.string(&name);
+                w.key("version");
+                w.display(&record.version);
+                w.key("source");
+                source_value(w, &source);
+                w.key("checksum");
+                optional(w, record.checksum.map(|checksum| checksum.to_string()).as_deref());
+                if let Some(revision) = &record.revision {
+                    w.key("revision");
+                    w.string(revision);
+                }
+                w.key("deps");
+                w.strings(&record.deps);
+                if let Some((_, package)) = owner {
+                    binds(w, n, &solved, Owner::Record(&record.identity), package);
+                }
+            });
+        }
+    }
+    let mut text = Vec::with_capacity(body.len() + 256);
+    line(&mut text, &mut w, |w| {
+        header(w, "resolved", &B3::of(&body), root, None, resolution.missing);
+        w.key("store");
+        optional(w, resolution.store.map(|store| store.display().to_string()).as_deref());
+    })
+    .unwrap_or_default();
+    text.extend(body);
+    String::from_utf8(text).unwrap_or_default()
+}
+
+/// The `binds` of `package`, the package of the dependent `owner`: for each of its dependencies, in order, the record or
+/// the member that `solved` binds, else `null`. subrosa as `$CARGO` reads each edge there, so it binds no edge itself.
+fn binds(w: &mut Writer, n: &Interner, solved: &Solved, owner: Owner<'_>, package: &Package) {
+    w.key("binds");
+    w.array_start();
+    for dep in &package.deps {
+        let (key, value) = match (solved.bind(owner, dep, n), &dep.target) {
+            (Bound::Record(record, _), _) => ("record", record.identity.as_str()),
+            (Bound::Member, Target::External(written)) => ("member", n.text(written.name)),
+            _ => {
+                w.null();
+                continue;
+            }
+        };
+        w.object_start();
+        w.key(key);
+        w.string(value);
+        w.object_end();
+    }
+    w.array_end();
+}
+
+/// The members of the `view` record: the view, its identity, the root, the target of a scope, and what the view
+/// leaves out.
+pub(crate) fn header(w: &mut Writer, view: &str, identity: &B3, root: &Path, target: Option<&str>, missing: &[&str]) {
+    w.key("type");
+    w.string("view");
+    w.key("schema");
+    w.u64(SCHEMA.into());
+    w.key("view");
+    w.string(view);
+    w.key("identity");
+    w.b3(identity);
+    w.key("root");
+    w.display(root.display());
+    if let Some(target) = target {
+        w.key("target");
+        w.string(target);
+    }
+    w.key("missing");
+    w.array_start();
+    for missing in missing {
+        w.string(missing);
+    }
+    w.array_end();
+}
+
+/// The fields of a package record (`--field`).
+pub(crate) const FIELDS: &[&str] = &[
+    "dir",
+    "domain",
+    "version",
+    "publish",
+    "edition",
+    "rust-version",
+    "license",
+    "description",
+    "repository",
+    "homepage",
+    "documentation",
+    "keywords",
+    "categories",
+    "readme",
+    "license-file",
+    "metadata",
+    "links",
+    "default-run",
+    "crates",
+    "deps",
+    "features",
+    "feature-groups",
+    "cfgs",
+    "lints",
+    "workspace-lints",
+    "feature-policy",
+    "replaced",
+];
+
+/// The members of the record of `package`, of the domain `domain` of `domains`: each of [`FIELDS`], or only `field`.
+/// Each dependency that `admits` refuses is left out.
+pub(crate) fn package(
+    w: &mut Writer,
+    n: &Interner,
+    (domains, domain): (&[Domain], usize),
+    package: &Package,
+    field: Option<&str>,
+    admits: &dyn Fn(&Dep) -> bool,
+) {
+    w.key("type");
+    w.string("package");
+    w.key("name");
+    w.string(n.text(package.name));
+    for &name in FIELDS {
+        if field.is_none_or(|wanted| wanted == name) {
+            w.key(name);
+            field_value(w, n, (domains, domain), package, name, admits);
+        }
+    }
+}
+
+pub(crate) fn krate(w: &mut Writer, n: &Interner, package: &Package, krate: &Crate) {
+    w.key("type");
+    w.string("crate");
+    w.key("package");
+    w.string(n.text(package.name));
+    crate_members(w, n, krate);
+}
+
+pub(crate) fn domain(w: &mut Writer, n: &Interner, domain: &Domain) {
+    w.key("type");
+    w.string("domain");
+    w.key("name");
+    w.string(&domain.name);
+    w.key("requirements");
+    w.array_start();
+    for requirement in &domain.requirements {
+        requirement_value(w, n, requirement);
+    }
+    w.array_end();
+}
+
+/// The members of the record of `toolchain`. Installed toolchains use identities without view paths.
+/// Different component sets can replace those views.
+pub(crate) fn toolchain(w: &mut Writer, toolchain: &Toolchain) {
+    let (origin, name) = origin(toolchain);
+    let identity = &toolchain.identity;
+    let local = match &identity.basis {
+        Basis::Local { binary, manifest } => Some((binary, manifest)),
+        Basis::Installed(_) => None,
+    };
+    w.key("type");
+    w.string("toolchain");
+    w.key("origin");
+    w.string(origin);
+    w.key("name");
+    optional(w, name);
+    for (key, path) in [("rustc", &toolchain.rustc), ("sysroot", &toolchain.sysroot)] {
+        w.key(key);
+        optional(w, local.map(|_| path.display().to_string()).as_deref());
+    }
+    w.key("identity");
+    w.b3(&identity.digest());
+    w.key("release");
+    w.display(&toolchain.release);
+    for (key, field) in [
+        ("commit-hash", "commit-hash"),
+        ("commit-date", "commit-date"),
+        ("llvm", "LLVM version"),
+    ] {
+        w.key(key);
+        optional(w, identity.field(field));
+    }
+    w.key("host");
+    w.string(&toolchain.host);
+    w.key("binary");
+    optional(w, local.map(|(binary, _)| binary.to_string()).as_deref());
+    w.key("manifest");
+    optional(
+        w,
+        local
+            .and_then(|(_, manifest)| manifest.map(|digest| digest.to_string()))
+            .as_deref(),
+    );
+    for (key, has) in [("capabilities", true), ("missing", false)] {
+        w.key(key);
+        w.array_start();
+        capabilities(toolchain, has).for_each(|name| w.string(name));
+        w.array_end();
+    }
+}
+
+/// Where `toolchain` comes from, and its name: that of a local toolchain, or of the toolchain of the lock that subrosa
+/// installed.
+pub(crate) fn origin(toolchain: &Toolchain) -> (&'static str, Option<&str>) {
+    match &toolchain.origin {
+        Origin::Local(name) => ("local", Some(name.as_str())),
+        Origin::Installed(name) => ("installed", Some(name.as_str())),
+    }
+}
+
+/// The capabilities of `toolchain` that it has, or with `has` false, those that it lacks.
+pub(crate) fn capabilities(toolchain: &Toolchain, has: bool) -> impl Iterator<Item = &'static str> {
+    (toolchain.capabilities.each()).filter_map(move |(name, can)| (can == has).then_some(name))
+}
+
+/// The kind and value of a git reference: `rev`, `tag`, or `branch`.
+pub(crate) fn git_ref(reference: &GitRef) -> (&'static str, &str) {
+    match reference {
+        GitRef::Rev(value) => ("rev", value),
+        GitRef::Tag(value) => ("tag", value),
+        GitRef::Branch(value) => ("branch", value),
+    }
+}
+
+pub(crate) fn optional(w: &mut Writer, value: Option<&str>) {
+    match value {
+        Some(value) => w.string(value),
+        None => w.null(),
+    }
+}
+
+fn symbols(w: &mut Writer, n: &Interner, values: &[Sym]) {
+    w.array_start();
+    for &value in values {
+        w.string(n.text(value));
+    }
+    w.array_end();
+}
+
+fn class(class: DepClass) -> &'static str {
+    match class {
+        DepClass::Normal => "normal",
+        DepClass::Test => "test",
+        DepClass::Build => "build",
+    }
+}
+
+fn field_value(
+    w: &mut Writer,
+    n: &Interner,
+    (domains, domain): (&[Domain], usize),
+    package: &Package,
+    field: &str,
+    admits: &dyn Fn(&Dep) -> bool,
+) {
+    match field {
+        "dir" => w.string(&slashed(&package.dir)),
+        "domain" => optional(w, domains.get(domain).map(|domain| domain.name.as_str())),
+        "version" => optional(w, package.version.as_ref().map(ToString::to_string).as_deref()),
+        "publish" => match &package.publish {
+            Some(publish) => w.strings(publish),
+            None => w.null(),
+        },
+        "edition" => w.string(package.edition.as_str()),
+        "rust-version" => optional(w, package.rust_version.as_deref()),
+        "license" => optional(w, package.license.as_deref()),
+        "description" => optional(w, package.description.as_deref()),
+        "repository" => optional(w, package.repository.as_deref()),
+        "homepage" => optional(w, package.homepage.as_deref()),
+        "documentation" => optional(w, package.documentation.as_deref()),
+        "keywords" => w.strings(&package.keywords),
+        "categories" => w.strings(&package.categories),
+        "readme" => optional(w, package.readme.as_deref()),
+        "license-file" => optional(w, package.license_file.as_deref()),
+        "metadata" => match &package.metadata {
+            Some(metadata) => w.raw(metadata),
+            None => w.null(),
+        },
+        "links" => optional(w, package.links.map(|links| n.text(links))),
+        "default-run" => optional(w, package.default_run.map(|bin| n.text(bin))),
+        "crates" => {
+            w.array_start();
+            for krate in &package.crates {
+                w.object_start();
+                crate_members(w, n, krate);
+                w.object_end();
+            }
+            w.array_end();
+        }
+        "deps" => {
+            w.array_start();
+            for dep in package.deps.iter().filter(|dep| admits(dep)) {
+                dep_value(w, n, package, dep);
+            }
+            w.array_end();
+        }
+        "features" => {
+            w.array_start();
+            for feature in &package.features {
+                w.object_start();
+                w.key("name");
+                w.string(n.text(feature.name));
+                w.key("enables");
+                symbols(w, n, &feature.enables);
+                w.object_end();
+            }
+            w.array_end();
+        }
+        "feature-groups" => {
+            w.array_start();
+            for (name, features) in &package.feature_groups {
+                w.object_start();
+                w.key("name");
+                w.string(n.text(*name));
+                w.key("features");
+                symbols(w, n, features);
+                w.object_end();
+            }
+            w.array_end();
+        }
+        "cfgs" => {
+            w.array_start();
+            for cfg in &package.cfgs {
+                w.object_start();
+                w.key("name");
+                w.string(n.text(cfg.name));
+                w.key("values");
+                symbols(w, n, &cfg.values);
+                w.object_end();
+            }
+            w.array_end();
+        }
+        "lints" => {
+            w.array_start();
+            for lint in &package.lints {
+                w.object_start();
+                w.key("tool");
+                optional(w, lint.tool);
+                w.key("name");
+                w.string(&lint.name);
+                w.key("level");
+                w.string(lint.level);
+                w.key("priority");
+                w.i64(lint.priority);
+                w.object_end();
+            }
+            w.array_end();
+        }
+        // Whether the lints of the root cover it: no `[lints] workspace = false`.
+        "workspace-lints" => w.bool(!package.apart),
+        "feature-policy" => match &package.feature_policy {
+            None => w.null(),
+            Some(FeaturePolicy::Mode(mode)) => w.string(mode),
+            Some(FeaturePolicy::List(names)) => w.strings(names),
+        },
+        // The `ui` crate of each test that one replaces.
+        _ => {
+            w.array_start();
+            package
+                .replaced
+                .iter()
+                .for_each(|replaced| w.string(n.text(replaced.ui)));
+            w.array_end();
+        }
+    }
+}
+
+fn crate_members(w: &mut Writer, n: &Interner, krate: &Crate) {
+    w.key("name");
+    w.string(n.text(krate.name));
+    w.key("kind");
+    w.string(krate.kind.as_str());
+    if !krate.crate_types.0.is_empty() {
+        w.key("crate-types");
+        w.array_start();
+        krate.crate_types.0.iter().for_each(|word| w.string(word));
+        w.array_end();
+    }
+    w.key("path");
+    w.string(n.text(krate.path));
+    w.key("edition");
+    w.string(krate.edition.as_str());
+    w.key("discovered");
+    w.bool(krate.discovered);
+    w.key("harness");
+    w.bool(krate.harness);
+    w.key("requires");
+    symbols(w, n, &krate.requires);
+    w.key("test");
+    w.bool(krate.test);
+    w.key("doctest");
+    w.bool(krate.doctest);
+    w.key("doc");
+    w.bool(krate.doc);
+    w.key("set");
+    optional(w, krate.set.map(|set| n.text(set)));
+}
+
+fn dep_value(w: &mut Writer, n: &Interner, package: &Package, dep: &Dep) {
+    w.object_start();
+    w.key("name");
+    w.string(n.text(dep.name));
+    w.key("class");
+    w.string(class(dep.class));
+    w.key("crate");
+    optional(
+        w,
+        dep.krate
+            .and_then(|index| package.crates.get(index as usize))
+            .map(|krate| n.text(krate.name)),
+    );
+    w.key("target");
+    w.object_start();
+    match &dep.target {
+        Target::Crate(index) => {
+            w.key("crate");
+            optional(w, package.crates.get(*index).map(|krate| n.text(krate.name)));
+        }
+        Target::Member(name) => {
+            w.key("member");
+            w.string(n.text(*name));
+        }
+        Target::External(requirement) => {
+            w.key("external");
+            requirement_value(w, n, requirement);
+        }
+    }
+    w.object_end();
+    w.key("features");
+    symbols(w, n, &dep.spec().features);
+    w.key("default-features");
+    w.bool(dep.spec().default_features);
+    w.key("optional");
+    w.bool(dep.spec().optional);
+    w.key("public");
+    w.bool(dep.spec().public);
+    w.key("when");
+    optional(w, dep.spec().when.as_ref().map(ToString::to_string).as_deref());
+    w.key("cfg");
+    symbols(w, n, &dep.spec().cfg);
+    // The keys of an artifact need are one object, so its `target` is no second key of the dependency.
+    if let Some(artifact) = &dep.spec().artifact {
+        w.key("artifact");
+        w.object_start();
+        w.key("kinds");
+        w.array_start();
+        for &(kind, name) in &artifact.kinds {
+            match name {
+                Some(name) => w.display(format_args!("{}:{}", kind.as_str(), n.text(name))),
+                None => w.string(kind.as_str()),
+            }
+        }
+        w.array_end();
+        w.key("target");
+        optional(w, artifact.target.map(|target| n.text(target)));
+        w.key("lib");
+        w.bool(artifact.lib);
+        w.object_end();
+    }
+    w.object_end();
+}
+
+fn requirement_value(w: &mut Writer, n: &Interner, requirement: &Requirement) {
+    w.object_start();
+    w.key("name");
+    w.string(n.text(requirement.name));
+    w.key("version");
+    optional(w, requirement.version.as_ref().map(ToString::to_string).as_deref());
+    w.key("source");
+    source_value(w, &requirement.source);
+    w.object_end();
+}
+
+fn source_value(w: &mut Writer, source: &Source) {
+    w.object_start();
+    match source {
+        Source::Registry(name) => {
+            w.key("registry");
+            w.string(name);
+        }
+        Source::Git { url, reference } => {
+            w.key("git");
+            w.string(url);
+            let (what, value) = git_ref(reference);
+            w.key(what);
+            w.string(value);
+        }
+        Source::Path(path) => {
+            w.key("path");
+            w.string(path);
+        }
+    }
+    w.object_end();
+}

@@ -1,0 +1,953 @@
+//! Toolchains: discovery, identity, and capabilities. Each fact is an engine query over inputs with
+//! stamps, so a cold plan runs `rustc -vV` once and a warm plan runs nothing.
+
+mod capability;
+mod channel;
+mod discover;
+mod facts;
+mod install;
+pub(crate) mod lower;
+
+use std::{
+    ffi::OsStr,
+    path::{Path, PathBuf},
+};
+
+pub use capability::Capabilities;
+pub use channel::{Archive, Archives, Component, component, manifest};
+pub(crate) use channel::{current, published};
+pub use discover::named as locked_rustup_name;
+pub(crate) use discover::{RUSTC, has_local, on_path, trial as rustup_trial};
+pub(crate) use facts::ArtifactName;
+pub use facts::{Facts, Sanitizer, Target};
+pub(crate) use install::{Install, Sysroot, held, held_by, host};
+pub use lower::{Arg, Found, Lowering, Mode, Part, Sink, Symbol};
+
+use crate::{
+    diagnostic::Diagnostic,
+    digest::{self, B3, Domain, Encoder, Sha256},
+    engine::{
+        Cx, Failure, Query, Value,
+        inputs::{self, Digest, DirEntries, EnvOs, PathKind, Probe, RealPath, kind_value, probe},
+    },
+    format::{
+        lock,
+        semver::Version,
+        state::{Decoder, Persist, Writer},
+    },
+    source::Location,
+    store::Store,
+    sys::{fs::EntryKind, net::client::Net, rt},
+};
+
+/// The distribution manifest of a rustup toolchain, in `lib/rustlib`. It holds the digest of each component archive.
+/// The channel manifest that rustup writes into `lib/rustlib` of each sysroot that it installs from a dist.
+pub(crate) const MANIFEST: &str = "multirust-channel-manifest.toml";
+
+/// Where a toolchain comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// A local toolchain of this name: the sysroot that the machine key `toolchains.<name>` names, or that rustup
+    /// installed from a dist as the toolchain `<name>-<host>`. subrosa reads it and never writes it.
+    Local(String),
+    /// subrosa installed the toolchain of this name that `subrosa.lock` records.
+    Installed(String),
+}
+
+/// One toolchain: where it is, what it is, and what it can do.
+#[derive(Clone, Debug)]
+pub struct Toolchain {
+    /// How discovery found it.
+    pub origin: Origin,
+    /// The absolute path of `rustc`.
+    pub rustc: PathBuf,
+    /// The sysroot: the directory that holds `bin` and `lib/rustlib`.
+    pub sysroot: PathBuf,
+    /// What it is.
+    pub identity: Identity,
+    /// The `release:` line of the identity. Its prerelease names the channel.
+    pub release: Version,
+    /// The `host:` line of the identity.
+    pub host: String,
+    /// What it can do.
+    pub capabilities: Capabilities,
+    /// The components of its sysroot that subrosa installed, sorted by ID. Empty for another toolchain.
+    pub installed: Vec<Component>,
+    /// The SHA-256 of the channel manifest of `installed`, which keys each view of them. `None` for another toolchain.
+    pub manifest: Option<Sha256>,
+}
+
+impl Toolchain {
+    /// Whether it uses the nightly or development channel, which accepts `#![feature]`.
+    #[must_use]
+    pub fn nightly(&self) -> bool {
+        ["nightly", "dev"]
+            .iter()
+            .any(|channel| self.release.pre.as_str().starts_with(channel))
+    }
+}
+
+/// Whether the predicate `atom` of rustversion holds for a compiler of `release`, as rustversion 1.0.23 decides it:
+/// `stable`, `beta`, or `nightly` (also a development compiler), `stable(<release>)` of one stable
+/// release, `since(<release>)` from a release on, of any channel, and `before(<release>)` before it. A release is
+/// `1.<minor>`, or `1.<minor>.<patch>` for one patch. A date is `<year>-<month>-<day>`, which `date` gives for a
+/// nightly: the `commit-date` of `rustc -vV`, which `rustc --version` names too. `nightly(<date>)` holds on a nightly of
+/// that date. `since(<date>)` holds on a nightly of that date or later, and on a development compiler, which is a
+/// nightly with no date. `before(<date>)` holds on a stable or beta compiler, and on an earlier nightly. `None` for
+/// another form.
+#[must_use]
+pub fn rustversion(atom: &str, release: &Version, date: Option<&str>) -> Option<bool> {
+    let pre = release.pre.as_str();
+    let channel = match pre.split('.').next().unwrap_or_default() {
+        "" => "stable",
+        "beta" => "beta",
+        _ => "nightly",
+    };
+    // A date, as rustversion reads it: a year below 3000, a month to 12, and a day to 31.
+    let day = |text: &str| -> Option<(u64, u64, u64)> {
+        let mut parts = text.split('-').map(str::parse::<u64>);
+        let parsed = (parts.next()?.ok()?, parts.next()?.ok()?, parts.next()?.ok()?);
+        (parts.next().is_none() && parsed.0 < 3000 && parsed.1 <= 12 && parsed.2 <= 31).then_some(parsed)
+    };
+    let nightly = date
+        .filter(|_| channel == "nightly" && !pre.starts_with("dev"))
+        .and_then(day);
+    // `1.<minor>` or `1.<minor>.<patch>`: the minor and the patch.
+    let bound = |text: &str| -> Option<(u64, Option<u64>)> {
+        let (minor, patch) = match text.strip_prefix("1.")?.split_once('.') {
+            Some((minor, patch)) => (minor, Some(patch.parse().ok()?)),
+            None => (text.strip_prefix("1.")?, None),
+        };
+        Some((minor.parse().ok()?, patch))
+    };
+    let since = |(minor, patch): (u64, Option<u64>)| (release.minor, release.patch) >= (minor, patch.unwrap_or(0));
+    let argument = |name: &str| atom.strip_prefix(name)?.strip_prefix('(')?.strip_suffix(')');
+    match atom {
+        "stable" | "beta" | "nightly" => Some(atom == channel),
+        _ => {
+            if let Some(stable) = argument("stable") {
+                let (minor, patch) = bound(stable)?;
+                return Some(
+                    channel == "stable" && release.minor == minor && patch.is_none_or(|patch| release.patch == patch),
+                );
+            }
+            if let Some(date) = argument("nightly") {
+                return day(date).map(|date| nightly == Some(date));
+            }
+            let dated = |text: &str| {
+                let date = day(text)?;
+                Some(match (channel, nightly) {
+                    ("nightly", Some(nightly)) => nightly >= date,
+                    ("nightly", None) => true,
+                    _ => false,
+                })
+            };
+            if let Some(release) = argument("since") {
+                return bound(release).map(since).or_else(|| dated(release));
+            }
+            let before = argument("before")?;
+            bound(before)
+                .map(|bound| !since(bound))
+                .or_else(|| dated(before).map(|since| !since))
+        }
+    }
+}
+
+/// Project toolchain selection. Uses root `[toolchain] channel`, defaulting to `stable`, and the lock
+/// record.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Selection {
+    /// `[toolchain] channel`.
+    pub channel: Option<String>,
+    /// The record of the build toolchain in `subrosa.lock`. subrosa installs the toolchain that it names,
+    /// unless a machine key names a local toolchain for it, or rustup holds it.
+    pub pin: Option<lock::Toolchain>,
+    /// The targets of the root `[toolchain]` `targets` and `std`, and the target of a request
+    /// (`plan::Request::selection`), sorted. A sysroot of rustup serves the selection only with the standard library of
+    /// each.
+    pub std: Vec<String>,
+    /// The root `[toolchain]` `components`, sorted, which a sysroot of rustup must hold too.
+    pub components: Vec<String>,
+    /// The sysroot that rustup installed for the release that rustup selects for a trial (overview §3.3, "Trial"),
+    /// which the trial takes with no lock record. `None` for a native root.
+    pub rustup: Option<PathBuf>,
+}
+
+/// The toolchain of a selection, with the facts of its host and of one target.
+#[derive(Debug)]
+pub(crate) struct Platform {
+    pub(crate) toolchain: Value<Toolchain>,
+    pub(crate) host: Value<Facts>,
+    pub(crate) target: Value<Facts>,
+}
+
+/// The platform of `selection` for `target`, the host when `None`. The target takes the facts of `sanitizer`, and the
+/// host none.
+pub(crate) async fn platform(
+    cx: &mut Cx<'_>,
+    selection: Selection,
+    (target, sanitizer): (Option<&str>, Option<Sanitizer>),
+) -> Result<Platform, Failure> {
+    let toolchain = cx.get::<Find>(&selection).await?;
+    let host = cx
+        .get::<Target>(&(selection.clone(), toolchain.host.clone(), None))
+        .await?;
+    let triple = target.unwrap_or(&toolchain.host).to_owned();
+    let target = cx.get::<Target>(&(selection, triple, sanitizer)).await?;
+    Ok(Platform {
+        toolchain,
+        host,
+        target,
+    })
+}
+
+/// The `rustc` and the sysroot of a build of `toolchain` for targets of the facts `targets`, with the installed `tools`.
+/// The view of an installed toolchain holds the standard library of each target, `tools`, and each component of
+/// [`Install`] other than the standard library of the host. For another toolchain, its own.
+///
+/// # Errors
+///
+/// The failure of the view.
+pub(crate) async fn paths<'f>(
+    cx: &mut Cx<'_>,
+    toolchain: &Toolchain,
+    targets: impl Iterator<Item = &'f Facts>,
+    tools: &[Component],
+) -> Result<(PathBuf, PathBuf), Failure> {
+    let Some(manifest) = toolchain.manifest else {
+        return Ok((toolchain.rustc.clone(), toolchain.sysroot.clone()));
+    };
+    let installed = toolchain
+        .installed
+        .iter()
+        .filter(|component| component.name != "rust-std");
+    let libraries = targets.filter_map(|facts| facts.library.clone());
+    let mut set: Vec<Component> = (installed.cloned().chain(libraries))
+        .chain(tools.iter().cloned())
+        .collect();
+    set.sort_by_cached_key(Component::id);
+    set.dedup();
+    let view = (*cx.get::<Sysroot>(&(manifest, set)).await?).clone();
+    Ok((
+        view.join("bin").join(toolchain.rustc.file_name().unwrap_or_default()),
+        view,
+    ))
+}
+
+/// A part of a toolchain beside `rustc`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Tool {
+    /// The file or directory in a local sysroot.
+    Local(PathBuf),
+    /// The component that subrosa installs from the channel manifest of the lock. The view of a build that takes it holds
+    /// `rustc` too, because each tool links the library of `rustc`.
+    Installed(Component),
+}
+
+/// The part `path` of `toolchain`, which `selection` selects: `path` below a local sysroot, else the component
+/// `component` of `target` in the channel manifest of the lock.
+///
+/// # Errors
+///
+/// SR2005 for a toolchain that has none. Its help for a sysroot that rustup installed, which holds the channel manifest
+/// of rustup, gives the command of rustup that adds the component.
+pub(crate) async fn tool(
+    cx: &mut Cx<'_>,
+    (selection, toolchain): (&Selection, &Toolchain),
+    (component, target, path): (&str, &str, &Path),
+) -> Result<Tool, Failure> {
+    let no = |name: &str, help: String| {
+        let message = format!("the toolchain `{name}` has no `{component}`");
+        vec![Diagnostic::error("SR2005", message).help(help)]
+    };
+    let (true, Some(pin)) = (
+        toolchain.installed.iter().any(|installed| installed.name == "rustc"),
+        &selection.pin,
+    ) else {
+        let path = toolchain.sysroot.join(path);
+        if cx.get::<inputs::PathKind>(&path).await?.is_some() {
+            return Ok(Tool::Local(path));
+        }
+        let name = toolchain.sysroot.display().to_string();
+        let rustup = toolchain.sysroot.join("lib").join("rustlib").join(MANIFEST);
+        let help = match (
+            cx.get::<inputs::PathKind>(&rustup).await?.is_some(),
+            toolchain.sysroot.file_name(),
+        ) {
+            (true, Some(dir)) => format!("run `rustup component add {component} --toolchain {}`", dir.display()),
+            _ => format!("install its `{component}` component"),
+        };
+        return Err(no(&name, help));
+    };
+    let published = install::published(cx, pin, &[(component, target)]).await?;
+    match published.into_iter().next() {
+        Some(Some(installed)) => Ok(Tool::Installed(installed)),
+        _ => Err(no(
+            &discover::named(pin),
+            format!("install its `{component}` component"),
+        )),
+    }
+}
+
+/// The `rustfmt` of `toolchain`, which `selection` selects: that of its sysroot, which holds the `rustfmt` of
+/// [`Install`] for a toolchain that subrosa installs.
+///
+/// # Errors
+///
+/// SR2005 for a toolchain that has none, and each error of the read of the channel manifest.
+pub(crate) async fn rustfmt(cx: &mut Cx<'_>, selection: &Selection, toolchain: &Toolchain) -> Result<PathBuf, Failure> {
+    let path = Path::new("bin").join(format!("rustfmt{}", std::env::consts::EXE_SUFFIX));
+    match tool(cx, (selection, toolchain), ("rustfmt", &toolchain.host, &path)).await? {
+        Tool::Local(path) => Ok(path),
+        Tool::Installed(_) => Ok(toolchain.sysroot.join(path)),
+    }
+}
+
+/// The components that the root `[toolchain]` of `settings` adds to each view of installed `toolchain`, which
+/// `selection` selects: the `rust-std` of each target of `std`, and each component of `components`, for
+/// the host, else for no target (`rust-src`). None for a toolchain that subrosa did not install.
+///
+/// # Errors
+///
+/// SR2003 for a target whose standard library the manifest lacks, SR2001 for another component that it lacks, and each
+/// error of the read of the manifest.
+pub(crate) async fn declared(
+    cx: &mut Cx<'_>,
+    (selection, toolchain): (&Selection, &Toolchain),
+    settings: Option<&crate::project::Toolchain>,
+) -> Result<Vec<Component>, Failure> {
+    let (Some(pin), Origin::Installed(name), Some(settings)) = (&selection.pin, &toolchain.origin, settings) else {
+        return Ok(Vec::new());
+    };
+    let host = toolchain.host.as_str();
+    let mut wanted: Vec<(&str, &str)> = (settings.std.iter())
+        .map(|target| ("rust-std", target.as_str()))
+        .collect();
+    for component in &settings.components {
+        wanted.extend([(component.as_str(), host), (component.as_str(), "*")]);
+    }
+    let mut published = install::published(cx, pin, &wanted).await?.into_iter();
+    let mut found = Vec::with_capacity(settings.std.len() + settings.components.len());
+    for target in &settings.std {
+        let library = published.next().flatten();
+        found.push(library.ok_or_else(|| vec![install::lacks(name, "rust-std", target)])?);
+    }
+    for component in &settings.components {
+        // Each component has two slots. Prefer its host archive and consume both.
+        let host_archive = published.next().flatten();
+        let untargeted = published.next().flatten();
+        found.push(
+            host_archive
+                .or(untargeted)
+                .ok_or_else(|| vec![install::lacks(name, component, host)])?,
+        );
+    }
+    Ok(found)
+}
+
+/// The note and the help of a failed run whose standard error `stderr` shows that rustc found no standard library of a
+/// target (E0463: "the `<target>` target may not be installed") that the view `sysroot` lacks. For a toolchain that
+/// subrosa installs, `std` holds the targets of the root `[toolchain] std`, and the help gives the line that adds each
+/// such target to them. For another toolchain, `std` is `None`, and the help names the sysroot.
+pub(crate) fn lacked_std(
+    stderr: impl std::io::Read,
+    sysroot: &Path,
+    std: Option<&[String]>,
+) -> Option<(String, String)> {
+    use std::io::BufRead as _;
+    let mut lacked: Vec<String> = Vec::new();
+    for line in std::io::BufReader::new(stderr).lines().map_while(Result::ok) {
+        let named = (line.split_once("the `")).and_then(|(_, rest)| rest.split_once("` target may not be installed"));
+        let Some((target, _)) = named else { continue };
+        if !lacked.iter().any(|known| known == target) && !sysroot.join("lib/rustlib").join(target).is_dir() {
+            lacked.push(target.to_owned());
+        }
+    }
+    if lacked.is_empty() {
+        return None;
+    }
+    let named: Vec<String> = lacked.iter().map(|target| format!("`{target}`")).collect();
+    let named = named.join(", ");
+    let note = format!("rustc found no standard library of {named}, and the toolchain of the build holds none");
+    let help = match std {
+        Some(std) => {
+            let listed: Vec<String> = (std.iter().chain(&lacked))
+                .map(|target| format!("\"{target}\""))
+                .collect();
+            format!(
+                "set `std = [{}]` in `[toolchain]` of the root `subrosa.toml`",
+                listed.join(", ")
+            )
+        }
+        None => format!(
+            "install the standard library of {named} in the sysroot `{}`",
+            sysroot.display()
+        ),
+    };
+    Some((note, help))
+}
+
+/// Stored components of installed `toolchain` for `selection`, needed by host builds, by builds for the `targets` of
+/// the root `[toolchain]` of `settings`, and by its declared components ([`declared`]). Includes each component of
+/// [`Install`] and each standard library from the lock-pinned manifest. Runs no `rustc` (`sr fetch`). Gives their
+/// count: none for a toolchain that subrosa did not install.
+///
+/// # Errors
+///
+/// SR2003 for a target whose standard library the manifest lacks, and each error of [`declared`] and of the install.
+pub(crate) async fn acquire(
+    cx: &mut Cx<'_>,
+    toolchain: &Toolchain,
+    selection: &Selection,
+    settings: &crate::project::Settings,
+) -> Result<usize, Failure> {
+    let (Some(pin), Origin::Installed(name)) = (&selection.pin, &toolchain.origin) else {
+        return Ok(0);
+    };
+    let mut set = toolchain.installed.clone();
+    set.extend(declared(cx, (selection, toolchain), settings.toolchain.as_ref()).await?);
+    let targets = settings
+        .toolchain
+        .as_ref()
+        .map_or(&[][..], |settings| &settings.targets);
+    let default = settings
+        .default_target
+        .as_ref()
+        .filter(|target| !targets.contains(target));
+    let wanted: Vec<_> = targets
+        .iter()
+        .chain(default)
+        .filter(|target| **target != toolchain.host)
+        .map(|target| ("rust-std", target.as_str()))
+        .collect();
+    if !wanted.is_empty() {
+        let libraries = install::published(cx, pin, &wanted).await?;
+        for ((component, target), library) in wanted.into_iter().zip(libraries) {
+            set.push(library.ok_or_else(|| vec![install::lacks(name, component, target)])?);
+        }
+    }
+    set.sort_by_cached_key(Component::id);
+    set.dedup();
+    let count = set.len();
+    cx.get::<Sysroot>(&(pin.manifest, set)).await?;
+    Ok(count)
+}
+
+/// The install of the toolchain that an operation starts beside its plan. While it runs, `Find` waits for its end,
+/// and the plan starts with a walk that needs no fact of the toolchain. It ends when its sender drops.
+#[derive(Debug)]
+pub(crate) struct Installing(pub(crate) Option<rt::Receiver<()>>);
+
+/// Installs `components` of the channel manifest of its SHA-256 from `dist` into `store` alongside planning. Probes toolchain identity and host
+/// facts, recording outputs in the store. `Find` and `Target` then reuse the stored outputs. On macOS, the new
+/// compiler's first run overlaps planning.
+///
+/// # Errors
+///
+/// Each error of the install, and SR2002 for a probe that fails.
+pub(crate) async fn prepare(
+    runtime: &rt::Context,
+    (net, store, dist): (&Net, &Store, &Location),
+    components: (Sha256, &[Component]),
+) -> Result<(), Failure> {
+    let (view, _) = install::view(runtime, (net, store, dist), components).await?;
+    let rustc = view.join("bin").join(discover::RUSTC);
+    let noted = crate::sys::fs::metadata(&rustc)
+        .ok()
+        .map(|metadata| (store.root().to_path_buf(), metadata.tuple));
+    let verbose = probe(runtime, &rustc, &["-vV".into()], noted.clone()).await?;
+    let host = (verbose.lines())
+        .find_map(|line| line.strip_prefix("host: "))
+        .unwrap_or_default();
+    probe(runtime, &rustc, &facts::arguments(host), noted).await?;
+    Ok(())
+}
+
+/// Xcode tools on macOS. Includes `clang`, `clang++`, and `ar` behind SIP programs `/usr/bin/cc`,
+/// `/usr/bin/c++`, and `/usr/bin/ar`, plus macOS SDK and developer directory. subrosa passes their paths to links and
+/// build scripts so the tracer enters them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Xcode {
+    pub(crate) clang: PathBuf,
+    pub(crate) clangxx: PathBuf,
+    pub(crate) ar: PathBuf,
+    pub(crate) sdk: PathBuf,
+    pub(crate) developer: PathBuf,
+    /// The `DEVELOPER_DIR` of the user, which selects `developer`. A build script gets it, so its `xcrun` selects the
+    /// same directory, as under Cargo.
+    pub(crate) selected: Option<PathBuf>,
+}
+
+/// The tools of Xcode, as `xcrun` finds them: `None` on another host, with no developer directory, or with no tool or no
+/// SDK of macOS there. Each fact comes from the files of the developer directory, which a traced run reads too, so no
+/// program starts: `/usr/bin/xcrun`, `/usr/bin/env`, and `/bin/sh` are SIP programs, which load no tracer. Each tool is
+/// that of the default toolchain of Xcode, else that of the Command Line Tools ([`DEVELOPER_TOOLS`]).
+pub(crate) async fn xcode(cx: &mut Cx<'_>) -> Result<Option<Xcode>, Failure> {
+    if !cfg!(target_os = "macos") {
+        return Ok(None);
+    }
+    let Some(developer) = developer(cx).await? else {
+        return Ok(None);
+    };
+    let mut tools = Vec::with_capacity(3);
+    for tool in ["clang", "clang++", "ar"] {
+        let mut found = None;
+        for dir in DEVELOPER_TOOLS {
+            let path = developer.join(dir).join(tool);
+            if *cx.get::<PathKind>(&path).await? == Some(kind_value(EntryKind::File)) {
+                found = Some(path);
+                break;
+            }
+        }
+        let Some(path) = found else {
+            return Ok(None);
+        };
+        tools.push(path);
+    }
+    let Some((sdk, _)) = sdk(cx, &developer).await? else {
+        return Ok(None);
+    };
+    let selected = (*cx.get::<EnvOs>(&DEVELOPER_DIR.to_owned()).await?).clone();
+    let [clang, clangxx, ar] = <[PathBuf; 3]>::try_from(tools).unwrap_or_default();
+    Ok(Some(Xcode {
+        clang,
+        clangxx,
+        ar,
+        sdk,
+        developer,
+        selected: selected.map(PathBuf::from),
+    }))
+}
+
+/// The variable that selects the developer directory, as `xcrun` reads it.
+pub(crate) const DEVELOPER_DIR: &str = "DEVELOPER_DIR";
+
+/// The `xcrun` of the host, a SIP program: it loads no tracer, so no record holds what it read.
+pub(crate) const XCRUN: &str = "/usr/bin/xcrun";
+
+/// The name of the SDK of macOS, as `xcrun --sdk` takes it.
+pub(crate) const MACOSX: &str = "macosx";
+
+/// Whether [`XCRUN`] with the arguments `args` after its name only prints the path or the version of the SDK of macOS.
+/// `--sdk` names the SDK, so `SDKROOT` and `TOOLCHAINS` do not change the answer. Each other query, and each tool
+/// that `xcrun` runs, gives `false`.
+pub(crate) fn asks_sdk(args: &[Vec<u8>]) -> bool {
+    let query = |arg: &[u8]| matches!(arg, b"--show-sdk-path" | b"--show-sdk-version");
+    let sdk = |args: &[Vec<u8>]| *args == [b"--sdk".as_slice(), MACOSX.as_bytes()];
+    match args {
+        [first, rest @ ..] if query(first) => sdk(rest),
+        [rest @ .., last] => query(last) && sdk(rest),
+        [] => false,
+    }
+}
+
+/// The digest of what [`XCRUN`] answers about the SDK `name` ([`asks_sdk`]): the path and the version of the SDK of
+/// macOS in the developer directory that `DEVELOPER_DIR`, else `xcode-select`, selects. `None` for another name, and
+/// with no such SDK. The answer comes from the files that `xcrun` reads for it, so no program starts.
+pub(crate) async fn sdk_answer(cx: &mut Cx<'_>, name: &OsStr) -> Result<Option<B3>, Failure> {
+    if !cfg!(target_os = "macos") || name != MACOSX {
+        return Ok(None);
+    }
+    let Some(developer) = developer(cx).await? else {
+        return Ok(None);
+    };
+    let sdk = sdk(cx, &developer).await?;
+    Ok(sdk.map(|(path, version)| B3::of(&[path.as_os_str().as_encoded_bytes(), b"\0", version.as_bytes()].concat())))
+}
+
+/// The directories of the tools of a developer directory, in the order in which `xcrun` searches them: the default
+/// toolchain of Xcode, then those of the Command Line Tools.
+const DEVELOPER_TOOLS: [&str; 2] = ["Toolchains/XcodeDefault.xctoolchain/usr/bin", "usr/bin"];
+
+/// The developer directory, as `xcrun` selects it: `DEVELOPER_DIR`, where an app bundle names its
+/// `Contents/Developer`; else the selection of `xcode-select`, the link `/var/db/xcode_select_link`; else Xcode in
+/// `/Applications`, else the Command Line Tools. `None` with none of them.
+async fn developer(cx: &mut Cx<'_>) -> Result<Option<PathBuf>, Failure> {
+    let dir = Some(kind_value(EntryKind::Dir));
+    if let Some(given) = (*cx.get::<EnvOs>(&DEVELOPER_DIR.to_owned()).await?).clone() {
+        let given = PathBuf::from(given);
+        let bundled = given.join("Contents/Developer");
+        return Ok(Some(match *cx.get::<PathKind>(&bundled).await? == dir {
+            true => bundled,
+            false => given,
+        }));
+    }
+    let link = PathBuf::from("/var/db/xcode_select_link");
+    if let Some(selected) = (*cx.get::<RealPath>(&link).await?).clone() {
+        return Ok(Some(selected));
+    }
+    for default in [
+        "/Applications/Xcode.app/Contents/Developer",
+        "/Library/Developer/CommandLineTools",
+    ] {
+        let default = PathBuf::from(default);
+        if *cx.get::<PathKind>(&default).await? == dir {
+            return Ok(Some(default));
+        }
+    }
+    Ok(None)
+}
+
+/// The SDK of macOS in `developer`, as `xcrun --show-sdk-path --sdk macosx` names it, with its version, as `xcrun
+/// --show-sdk-version --sdk macosx` prints it: the SDK `MacOSX.sdk` of the platform of Xcode, else of the Command
+/// Line Tools, by the name of its version (`MacOSX<version>.sdk`) when that name is there. The version is the
+/// `Version` of its `SDKSettings.json`.
+async fn sdk(cx: &mut Cx<'_>, developer: &Path) -> Result<Option<(PathBuf, String)>, Failure> {
+    for dir in ["Platforms/MacOSX.platform/Developer/SDKs", "SDKs"] {
+        let dir = developer.join(dir);
+        let default = dir.join("MacOSX.sdk");
+        let Some(settings) = cx.take(&default.join("SDKSettings.json")).await? else {
+            continue;
+        };
+        let Some(version) = sdk_version(&settings) else {
+            continue;
+        };
+        let named = dir.join(format!("MacOSX{version}.sdk"));
+        let found = *cx.get::<PathKind>(&named).await? == Some(kind_value(EntryKind::Dir));
+        return Ok(Some((if found { named } else { default }, version)));
+    }
+    Ok(None)
+}
+
+/// The value of the key `Version` of the object of the SDK settings `settings`, when it is a string.
+fn sdk_version(settings: &[u8]) -> Option<String> {
+    use crate::format::json::{Event, Reader};
+    let mut reader = Reader::new(settings).ok()?;
+    if reader.next_event().ok()? != Some(Event::ObjectStart) {
+        return None;
+    }
+    while let Ok(Some(Event::Key(key))) = reader.next_event() {
+        if key.is("Version") {
+            return reader.next_string();
+        }
+        reader.skip_value().ok()?;
+    }
+    None
+}
+
+/// What a toolchain is: equal identities mean equal compilers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Identity {
+    /// The output of `rustc -vV`.
+    pub verbose: String,
+    /// What else it rests on.
+    pub basis: Basis,
+}
+
+/// What the identity of a toolchain rests on, beside the output of `rustc -vV`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Basis {
+    /// subrosa installed it: the SHA-256 of the gzip archive of its `rustc`, which its channel manifest names.
+    Installed(Sha256),
+    /// A local toolchain: the digest of its `rustc` binary, and of its distribution manifest. With no
+    /// manifest, the identity says nothing about the compiler libraries, so only this machine can trust it.
+    Local {
+        /// The digest of the `rustc` binary.
+        binary: B3,
+        /// The digest of the distribution manifest.
+        manifest: Option<B3>,
+    },
+}
+
+impl Identity {
+    /// The value of the line `name: value` of `rustc -vV`.
+    #[must_use]
+    pub fn field(&self, name: &str) -> Option<&str> {
+        (self.verbose.lines()).find_map(|line| line.strip_prefix(name)?.strip_prefix(": "))
+    }
+
+    /// The digest of the identity, for a key: equal digests mean equal compilers. Installed toolchain keys use host,
+    /// commit, and `rustc` archive identity. They include no view paths or files.
+    pub(crate) fn digest(&self) -> B3 {
+        match &self.basis {
+            Basis::Installed(archive) => {
+                let mut e = Encoder::new(Domain::Toolchain);
+                e.str(self.field("host").unwrap_or_default());
+                e.str(self.field("commit-hash").unwrap_or_default());
+                e.bytes(archive.as_bytes());
+                e.finish()
+            }
+            Basis::Local { binary, manifest } => {
+                let mut e = Encoder::new(Domain::Fingerprint);
+                e.str(&self.verbose);
+                e.digest(binary);
+                e.option(manifest.as_ref(), |e, manifest| e.digest(manifest));
+                e.finish()
+            }
+        }
+    }
+}
+
+/// Whether Cargo uses development line tables and accepts nightly configuration for this import.
+#[derive(Debug)]
+pub(crate) struct CargoDefaults;
+
+impl Query for CargoDefaults {
+    const NAME: &'static str = "CargoDefaults";
+    type Key = (crate::project::Root, Option<String>, Option<PathBuf>);
+    type Value = (bool, bool);
+
+    async fn compute(cx: &mut Cx<'_>, (root, channel, rustup): &Self::Key) -> Result<Self::Value, Failure> {
+        // Cargo changed its default during the 1.102 nightly cycle (rust-lang/cargo#17518).
+        let defaults = |release: &Version, date: &str, since: &str| {
+            let pre = release.pre.as_str();
+            let line_tables = match (release.major, release.minor).cmp(&(1, 102)) {
+                std::cmp::Ordering::Equal => !pre.starts_with("nightly") || date >= since,
+                order => order.is_gt(),
+            };
+            (line_tables, pre.starts_with("nightly") || pre.starts_with("dev"))
+        };
+        // A source toolchain file can name an arbitrary local path. Read its distribution manifest as data.
+        let selection = Selection {
+            channel: channel.clone(),
+            ..Selection::default()
+        };
+        let local = discover::local(cx, &selection).await?;
+        if local.is_none()
+            && let Some(sysroot) = rustup
+            && let Some(bytes) = cx.take(&sysroot.join("lib/rustlib").join(MANIFEST)).await?
+            && let Some((release, date)) = channel::cargo_release(&bytes)
+        {
+            return Ok(defaults(&release, &date, "2026-11-14"));
+        }
+        let pin = match &local {
+            Some(_) => None,
+            None => crate::resolve::pinned(cx, root, channel.as_deref()).await?,
+        };
+        let selection = Selection { pin, ..selection };
+        let local = match local {
+            None if selection.pin.is_some() => discover::local(cx, &selection).await?,
+            local => local,
+        };
+        if let Some(local) = local {
+            let cargo = local
+                .sysroot
+                .join("bin")
+                .join(format!("cargo{}", std::env::consts::EXE_SUFFIX));
+            let (program, since) = if cx.get::<PathKind>(&cargo).await?.is_some() {
+                (cargo, "2026-11-14")
+            } else {
+                (local.rustc, "2026-11-17")
+            };
+            let verbose = cx.get::<Probe>(&(program.clone(), vec!["-vV".into()])).await?;
+            let field = |name: &str| verbose.lines().find_map(|line| line.strip_prefix(name));
+            let release = field("release: ")
+                .and_then(|text| Version::parse(text).ok())
+                .ok_or_else(|| {
+                    vec![Diagnostic::error(
+                        "SR2002",
+                        format!("cannot probe `{} -vV`: it names no release", program.display()),
+                    )]
+                })?;
+            return Ok(defaults(&release, field("commit-date: ").unwrap_or(""), since));
+        }
+        if let Some(pin) = selection.pin {
+            return Ok(defaults(&pin.release, &pin.date, "2026-11-18"));
+        }
+        let name = channel.as_deref().unwrap_or("stable");
+        Ok(match name.strip_prefix("nightly-") {
+            Some(date) => (lock::is_date(date) && date >= "2026-11-18", lock::is_date(date)),
+            None if name == "nightly" => (false, true),
+            None => Version::parse(name)
+                .or_else(|_| Version::parse(&format!("{name}.0")))
+                .map_or((false, false), |release| defaults(&release, "", "")),
+        })
+    }
+}
+
+/// The toolchain of a selection.
+#[derive(Debug)]
+pub struct Find;
+
+impl Query for Find {
+    const NAME: &'static str = "Toolchain";
+    type Key = Selection;
+    type Value = Toolchain;
+
+    async fn compute(cx: &mut Cx<'_>, selection: &Selection) -> Result<Toolchain, Failure> {
+        // The install of the operation leaves each component, the view, and the probes in the store at its end.
+        if let Some(mut ended) = cx.lent::<Installing>().and_then(|installing| installing.0.take()) {
+            ended.next().await;
+        }
+        let (located, installed) = match install::toolchain(cx, selection).await? {
+            Some(installed) => installed,
+            None => match discover::local_or_rustup(cx, selection).await? {
+                Some(located) => (located, Vec::new()),
+                None => {
+                    let channel = selection.channel.as_deref().unwrap_or("stable");
+                    let error = Diagnostic::error("SR2001", format!("no toolchain for `{channel}`"))
+                        .note("`subrosa.lock` records no build toolchain, and no machine key names a local toolchain")
+                        .help(format!(
+                            "set the machine key `dist`, or name a sysroot with the machine key `toolchains.{channel}`"
+                        ));
+                    return Err(vec![error]);
+                }
+            },
+        };
+        let verbose = (*cx.get::<Probe>(&(located.rustc.clone(), vec!["-vV".into()])).await?).clone();
+        let rustlib = located.sysroot.join("lib").join("rustlib");
+        let components = match located.components {
+            true => cx.take(&rustlib.join("components")).await?,
+            false => None,
+        };
+        let unreadable = |reason: &str| {
+            vec![Diagnostic::error(
+                "SR2002",
+                format!("cannot probe `{} -vV`: {reason}", located.rustc.display()),
+            )]
+        };
+        let basis = match installed.iter().find(|component| component.name == "rustc") {
+            Some(rustc) => Basis::Installed(rustc.archives.gzip.hash),
+            None => {
+                let binary = *cx.get::<Digest>(&located.rustc).await?;
+                let manifest = match located.manifest {
+                    true => *cx.get::<Digest>(&rustlib.join(MANIFEST)).await?,
+                    false => None,
+                };
+                let binary = binary.ok_or_else(|| unreadable("the binary does not exist"))?;
+                Basis::Local { binary, manifest }
+            }
+        };
+        let identity = Identity { verbose, basis };
+        let release = identity
+            .field("release")
+            .and_then(|release| Version::parse(release).ok());
+        let release = release.ok_or_else(|| unreadable("it names no release"))?;
+        let host = identity
+            .field("host")
+            .ok_or_else(|| unreadable("it names no host"))?
+            .to_owned();
+        // rustc writes `unknown` when it was built without a commit.
+        let date = identity.field("commit-date").filter(|&date| date != "unknown");
+        let components = components.as_deref().map(|bytes| String::from_utf8_lossy(bytes));
+        let gcc_ld = rustlib.join(&host).join("bin").join("gcc-ld");
+        let listed = cx.get::<DirEntries>(&gcc_ld).await?;
+        let wrappers: Vec<&str> = (listed.as_ref().as_ref()).map_or_else(Vec::new, |entries| {
+            entries.into_iter().filter_map(|entry| entry.name.to_str()).collect()
+        });
+        let found = (components.as_deref().unwrap_or_default(), wrappers.as_slice());
+        let capabilities = Capabilities::of(&release, date, &host, found);
+        Ok(Toolchain {
+            origin: located.origin,
+            rustc: located.rustc,
+            sysroot: located.sysroot,
+            identity,
+            release,
+            host,
+            capabilities,
+            manifest: selection
+                .pin
+                .as_ref()
+                .map(|pin| pin.manifest)
+                .filter(|_| !installed.is_empty()),
+            installed,
+        })
+    }
+}
+
+impl Persist for Selection {
+    fn encode(&self, e: &mut Writer<'_, impl digest::Sink>) {
+        self.channel.encode(e);
+        e.option(self.pin.as_ref(), |e, pin| {
+            pin.channel.encode(e);
+            pin.release.encode(e);
+            pin.date.encode(e);
+            pin.commit.encode(e);
+            pin.manifest.encode(e);
+        });
+        self.std.encode(e);
+        self.components.encode(e);
+        self.rustup.encode(e);
+    }
+
+    fn decode(d: &mut Decoder<'_>) -> Option<Self> {
+        let channel = Persist::decode(d)?;
+        let pin = d.option(|d| {
+            Some(lock::Toolchain {
+                channel: String::decode(d)?,
+                release: Version::decode(d)?,
+                date: String::decode(d)?,
+                commit: String::decode(d)?,
+                manifest: Persist::decode(d)?,
+            })
+        })?;
+        Some(Self {
+            channel,
+            pin,
+            std: Persist::decode(d)?,
+            components: Persist::decode(d)?,
+            rustup: Persist::decode(d)?,
+        })
+    }
+}
+
+impl Persist for Origin {
+    fn encode(&self, e: &mut Writer<'_, impl digest::Sink>) {
+        let (tag, name) = match self {
+            Self::Local(name) => (0, name),
+            Self::Installed(name) => (1, name),
+        };
+        e.tag(tag);
+        name.encode(e);
+    }
+
+    fn decode(d: &mut Decoder<'_>) -> Option<Self> {
+        match d.u8()? {
+            0 => Some(Self::Local(String::decode(d)?)),
+            1 => Some(Self::Installed(String::decode(d)?)),
+            _ => None,
+        }
+    }
+}
+
+impl Persist for Toolchain {
+    fn encode(&self, e: &mut Writer<'_, impl digest::Sink>) {
+        self.origin.encode(e);
+        self.rustc.encode(e);
+        self.sysroot.encode(e);
+        self.identity.verbose.encode(e);
+        match &self.identity.basis {
+            Basis::Installed(archive) => {
+                e.tag(0);
+                archive.encode(e);
+            }
+            Basis::Local { binary, manifest } => {
+                e.tag(1);
+                binary.encode(e);
+                manifest.encode(e);
+            }
+        }
+        self.release.encode(e);
+        self.host.encode(e);
+        self.capabilities.encode(e);
+        self.installed.encode(e);
+        self.manifest.encode(e);
+    }
+
+    fn decode(d: &mut Decoder<'_>) -> Option<Self> {
+        Some(Self {
+            origin: Origin::decode(d)?,
+            rustc: PathBuf::decode(d)?,
+            sysroot: PathBuf::decode(d)?,
+            identity: Identity {
+                verbose: String::decode(d)?,
+                basis: match d.u8()? {
+                    0 => Basis::Installed(Sha256::decode(d)?),
+                    1 => Basis::Local {
+                        binary: B3::decode(d)?,
+                        manifest: Persist::decode(d)?,
+                    },
+                    _ => return None,
+                },
+            },
+            release: Version::decode(d)?,
+            host: String::decode(d)?,
+            capabilities: Capabilities::decode(d)?,
+            installed: Persist::decode(d)?,
+            manifest: Persist::decode(d)?,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

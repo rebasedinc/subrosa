@@ -1,0 +1,11 @@
+dddddddddddddddddddddddddddddddddddddddd commit 3
+abc
+eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee blob 42
+[submodule "y"]
+	path = y
+	url = ../y.git
+
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa blob 5
+hello
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb blob 1
+x

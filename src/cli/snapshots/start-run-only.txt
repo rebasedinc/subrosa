@@ -1,0 +1,7 @@
+subrosa 0.1.0
+
+Test bundles
+  sr test --run-bundle <file>   Run the tests in a bundle
+  sr ci verify <plan> <record>  Check shard results against a plan
+
+Run `sr --help` to list commands.

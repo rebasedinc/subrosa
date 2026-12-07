@@ -1,0 +1,32 @@
+# cargo-nextest: the test runner for `cargo xtask ci` (doctests run separately
+# with `cargo test --doc`). The version is pinned in xtask/src/toolchain.rs.
+nextest-version = { required = "0.9.150", recommended = "0.9.150" }
+
+[test-groups]
+machine-lease = { max-threads = 1 }
+
+[profile.default]
+retries = 0
+flaky-result = "fail"
+success-output = "never"
+failure-output = "immediate-final"
+fail-fast = true
+
+# The tests that stop or kill the admission service of the user, which each other test shares, take the machine lease
+# of the fixtures alone (`tests/support/scratch.rs`). Each waits for the end of each other fixture test, so one at a
+# time waits with a test thread, and the others wait for the group with none.
+[[profile.default.overrides]]
+filter = 'test(=sr_bench_runs_each_bench_alone_after_the_build) | test(=a_nested_sr_without_its_variable_uses_the_reservation_of_its_caller) | test(=a_wait_for_the_machine_names_its_holder_and_outlives_the_service) | test(=a_bench_that_waits_for_the_machine_stops_no_other_command) | test(=a_client_that_took_over_admission_and_died_gives_back_its_row_and_its_slots) | test(=a_command_whose_service_ends_before_its_welcome_reaches_the_next_one) | test(=a_command_whose_service_ends_during_its_flush_handoff_reaches_the_next_one) | test(=a_service_answers_a_flush_handoff_that_it_holds_or_whose_mark_is_gone)'
+test-group = 'machine-lease'
+
+# The merge gate: the same test semantics, reporting every failure.
+[profile.ci]
+inherits = "default"
+fail-fast = false
+
+[profile.ci.junit]
+path = "junit.xml"
+store-success-output = false
+store-failure-output = true
+report-skipped = "none"
+flaky-fail-status = "failure"

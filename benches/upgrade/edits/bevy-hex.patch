@@ -1,0 +1,11 @@
+--- a/crates/bevy_color/src/srgba.rs
++++ b/crates/bevy_color/src/srgba.rs
+@@ -125,7 +125,7 @@
+     /// assert_eq!(Srgba::hex("#FFFFFF").unwrap(), Srgba::new(1.0, 1.0, 1.0, 1.0));
+     /// ```
+     pub fn hex<T: AsRef<str>>(hex: T) -> Result<Self, HexColorError> {
+-        let hex = hex.as_ref();
++        let hex = hex.as_ref().trim();
+         let hex = hex.strip_prefix('#').unwrap_or(hex);
+
+         match hex.len() {

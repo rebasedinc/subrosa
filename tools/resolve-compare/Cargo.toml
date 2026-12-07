@@ -1,0 +1,21 @@
+[package]
+name = "resolve-compare"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+description = "The pinned Cargo as the oracle of index lines (tests/fixtures/index) and of the resolver (the campaign)."
+
+# A standalone workspace: Cargo and its closure never enter the lockfile of subrosa.
+[workspace]
+
+[dependencies]
+# The pinned Cargo (`cargo -V` of rust-toolchain.toml: 3960fa69b): the oracle of index lines and of the resolver.
+# Its C libraries build from source, so a host needs no system OpenSSL or libgit2.
+cargo = { git = "https://github.com/rust-lang/cargo", rev = "3960fa69bb617e3d93c4ddc087c1b32bf12ad907", features = ["vendored-openssl", "vendored-libgit2"] }
+cargo-util-schemas = { git = "https://github.com/rust-lang/cargo", rev = "3960fa69bb617e3d93c4ddc087c1b32bf12ad907" }
+# `fork` and a shared mapping: the campaign ends a worker process whose resolve runs past the bound.
+libc = "0.2"
+serde_json = "1"
+# The reader and the resolver under test, and the JSON writer of the fixtures; never for expected values.
+subrosa = { path = "../.." }

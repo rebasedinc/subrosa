@@ -1,0 +1,350 @@
+//! `sr export`: the Cargo files of a native project, written from its native files, and the check of
+//! the `export` obligation, which compares each Cargo file that git tracks with its export.
+
+use super::query::{Answer, Request, Session};
+use crate::{
+    diagnostic::Diagnostic,
+    digest::B3,
+    engine::{
+        Cx, Failure, Query,
+        inputs::{FileDigest, PathKind},
+    },
+    format::state::{Decoder, Persist, Writer},
+    model::hash::FastSet,
+    project::{self, Load, Root, TestTable},
+    resolve::Replayed,
+    sys::{
+        fs::{Edit, slashed},
+        rt,
+    },
+    vcs,
+    view::{
+        self,
+        cargo::export::{self as form, Inputs, profiles},
+    },
+};
+use std::path::Path;
+
+/// The legacy toolchain file of rustup, which rustup reads in place of `rust-toolchain.toml`. The export writes no such
+/// file and removes none.
+pub const LEGACY: &str = "rust-toolchain";
+
+/// What `sr export` did.
+#[derive(Debug)]
+pub struct Exported {
+    /// Each file of the export, by its path from the root with `/`, in path order, and whether the command wrote it.
+    pub files: Vec<(String, bool)>,
+    /// One line for each native item that the export leaves out, or that Cargo reads with another meaning.
+    pub lines: Vec<Diagnostic>,
+}
+
+/// `sr export`: renders the export of the project that holds `request.start`, and writes each file
+/// whose lines differ from its export, as one edit of the workspace. SR3014 when the project has no Cargo form, SR1025
+/// for such a file that is a link or below a link, SR5032 for an input that changed, and SR5045 for a file that the
+/// command cannot write.
+pub async fn export(runtime: &rt::Context, request: &Request<'_>) -> Answer<Exported> {
+    Session::found(runtime, request, async |session, root| {
+        session.lend_resolves(request.locked);
+        written(session, runtime, root).await
+    })
+    .await
+}
+
+/// Renders the export of the project that holds `request.start`, then gives it to `write` in the session of the render.
+/// `sr import` writes it so over the Cargo files that it read, while each input of the render holds.
+pub(super) async fn render<T>(
+    runtime: &rt::Context,
+    request: &Request<'_>,
+    write: impl AsyncFnOnce(&mut Session, form::Export) -> Result<T, Vec<Diagnostic>>,
+) -> Answer<T> {
+    Session::found(runtime, request, async |session, root| {
+        session.lend_resolves(request.locked);
+        match rendered(session, runtime, root).await {
+            Ok(export) => write(session, export).await,
+            Err(errors) => Err(errors),
+        }
+    })
+    .await
+}
+
+/// The run of [`export`] for the project at `root`, in `session`.
+async fn written(session: &mut Session, runtime: &rt::Context, root: &Root) -> Result<Exported, Vec<Diagnostic>> {
+    let export = rendered(session, runtime, root).await?;
+    let (mut edits, mut files) = (Vec::new(), Vec::new());
+    for (path, text) in export.files {
+        let at = root.dir.join(&path);
+        let base = *session.engine.get::<FileDigest>(runtime, &at).await?;
+        let same = match base {
+            None => false,
+            Some(base) if base == B3::of(text.as_bytes()) => true,
+            Some(base) => {
+                let manifest = path.ends_with("Cargo.toml");
+                if let Some(bytes) = session.engine.read(runtime, &at).await? {
+                    if manifest {
+                        project::import::guard_export(&path, &bytes)?;
+                    }
+                    B3::of(&bytes) == base && form::digest(&bytes) == form::digest(text.as_bytes())
+                } else {
+                    false
+                }
+            }
+        };
+        if !same {
+            edits.push(Edit {
+                path: at,
+                base,
+                bytes: Some(text.into_bytes()),
+            });
+        }
+        files.push((path, !same));
+    }
+    session.publish(runtime, root, (edits, "the Cargo file"), None).await?;
+    Ok(Exported {
+        files,
+        lines: export.lines,
+    })
+}
+
+/// SR1025 for each file of `paths`, relative to the root `dir`, that is a link or that is below a link:
+/// a write there could leave the workspace, or replace a link with a file. The check follows no link, and
+/// a command checks only the files that it writes.
+pub(super) async fn confined(runtime: &rt::Context, dir: &Path, paths: Vec<String>) -> Result<(), Vec<Diagnostic>> {
+    let dir = dir.to_path_buf();
+    let refused = move || {
+        let real = crate::sys::fs::real(&dir).unwrap_or_else(|_| dir.clone());
+        (paths.iter())
+            .filter_map(|path| {
+                let error = crate::sys::fs::confined(&dir, &real, Path::new(path)).err()?;
+                let message = format!("the write of `{path}` names no file of the workspace: {error}");
+                Some(
+                    Diagnostic::error("SR1025", message)
+                        .help("replace the link with the file or the directory that it names"),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let errors = runtime.blocking(0, refused).await;
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
+
+/// The export of the project at `root`, in `session`: each file and the lines. The view holds the trees
+/// of the store, for the lines of SR3015, and no toolchain: the export takes the locked release. It reads the root
+/// `Cargo.lock` that the project holds, for the packages that only the lock rule of Cargo needs.
+///
+/// # Errors
+///
+/// The errors of an input that the export reads, and SR3014 for an item with no Cargo form.
+async fn rendered(session: &mut Session, runtime: &rt::Context, root: &Root) -> Result<form::Export, Vec<Diagnostic>> {
+    let outline = session.engine.get::<Load>(runtime, root).await?;
+    let test = session.engine.get::<TestTable>(runtime, root).await?;
+    let mut locks = Vec::with_capacity(outline.domains.len());
+    for domain in 0..outline.domains.len() {
+        locks.push(session.engine.get::<Replayed>(runtime, &(root.clone(), domain)).await?);
+    }
+    let sourced = session.engine.get::<view::Sourced>(runtime, root).await?;
+    let view = view::read::read(&sourced).ok_or_else(view::read::unread)?;
+    let profiles = profiles(session.engine.names(), &outline.settings).map_err(crate::engine::resource)?;
+    let held = session.engine.read(runtime, &root.dir.join("Cargo.lock")).await?;
+    let held = held.map_or_else(view::cargo::HeldLock::default, |bytes| view::cargo::held(&bytes));
+    let names = session.engine.names().read();
+    let inputs = Inputs::of(
+        &names,
+        &outline,
+        &test,
+        (&profiles, &held),
+        locks.iter().map(|lock| &**lock),
+    );
+    form::export(&view, &inputs)
+}
+
+/// How one file of the export holds the promise of git.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// Git tracks it, and it holds the lines of its export.
+    Fresh,
+    /// Git tracks it, and its lines differ from those of its export: the first line that differs, from 1, then that
+    /// line of the file and of the export, `None` past the last line of each.
+    Stale(usize, Option<String>, Option<String>),
+    /// Git tracks it, and the worktree holds no such file.
+    Missing,
+    /// It is the `Cargo.toml` of a member in the repository of the root. Git tracks the root `Cargo.toml`, and does not
+    /// track it.
+    Untracked,
+}
+
+impl Status {
+    /// Its name in a record.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Fresh => "fresh",
+            Self::Stale(..) => "stale",
+            Self::Missing => "missing",
+            Self::Untracked => "untracked",
+        }
+    }
+}
+
+/// What the check of the `export` obligation found for a project.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Checked {
+    /// Each file of the export that the obligation compares or requires, in path order, with its status. No file when
+    /// git tracks no path of the export, so the obligation does not apply.
+    Files(Vec<(String, Status)>),
+    /// A file of the export exists in a checkout, and git cannot list the index: why. The obligation is `missing`.
+    Unlisted(String),
+}
+
+impl Persist for Status {
+    fn encode(&self, e: &mut Writer<'_, impl crate::digest::Sink>) {
+        match self {
+            Self::Fresh => e.tag(0),
+            Self::Stale(line, held, export) => {
+                e.tag(1);
+                line.encode(e);
+                held.encode(e);
+                export.encode(e);
+            }
+            Self::Missing => e.tag(2),
+            Self::Untracked => e.tag(3),
+        }
+    }
+
+    fn decode(d: &mut Decoder<'_>) -> Option<Self> {
+        match d.u8()? {
+            0 => Some(Self::Fresh),
+            1 => Some(Self::Stale(usize::decode(d)?, Option::decode(d)?, Option::decode(d)?)),
+            2 => Some(Self::Missing),
+            3 => Some(Self::Untracked),
+            _ => None,
+        }
+    }
+}
+
+impl Persist for Checked {
+    fn encode(&self, e: &mut Writer<'_, impl crate::digest::Sink>) {
+        match self {
+            Self::Files(files) => {
+                e.tag(0);
+                files.encode(e);
+            }
+            Self::Unlisted(why) => {
+                e.tag(1);
+                why.encode(e);
+            }
+        }
+    }
+
+    fn decode(d: &mut Decoder<'_>) -> Option<Self> {
+        match d.u8()? {
+            0 => Some(Self::Files(Vec::decode(d)?)),
+            1 => Some(Self::Unlisted(String::decode(d)?)),
+            _ => None,
+        }
+    }
+}
+
+/// The outcome of the `export` obligation for a project. The export and each tracked file come only when git tracks a
+/// path of the export, and only the stale files render again, for their notes. So a warm run verifies the stamps of
+/// its inputs, and starts no git and reads no Cargo file.
+#[derive(Debug)]
+pub struct Fresh;
+
+impl Query for Fresh {
+    const NAME: &'static str = "Fresh";
+    type Key = Root;
+    type Value = Checked;
+
+    async fn compute(cx: &mut Cx<'_>, root: &Root) -> Result<Checked, Failure> {
+        let tracked = cx.get::<vcs::Tracked>(&root.dir).await;
+        let outline = cx.get::<Load>(root).await?;
+        let dirs: Vec<String> = (outline.packages.iter())
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .map(slashed)
+            .collect();
+        let paths = form::paths(dirs.iter().map(String::as_str), &outline.settings);
+        let tracked = match tracked {
+            Ok(tracked) => tracked,
+            // Git cannot list the index. A file of the export that exists is a promise to each tool that reads it.
+            Err(failure) if failure.iter().all(|error| error.code == "SR8005") => {
+                for path in &paths {
+                    if cx.get::<PathKind>(&root.dir.join(path)).await?.is_some() {
+                        let why = failure.first().map(|error| error.message.clone()).unwrap_or_default();
+                        return Ok(Checked::Unlisted(why));
+                    }
+                }
+                return Ok(Checked::Files(Vec::new()));
+            }
+            Err(failure) => return Err(failure),
+        };
+        let tracked: FastSet<&str> = (tracked.iter().flatten()).map(String::as_str).collect();
+        if !paths.iter().any(|path| tracked.contains(path.as_str())) {
+            return Ok(Checked::Files(Vec::new()));
+        }
+        // The root names each member, so Cargo cannot load a checkout with a root and with no member manifest.
+        let rooted = tracked.contains("Cargo.toml");
+        let digests = cx.get::<view::Export>(root).await?;
+        let (mut files, mut stale) = (Vec::new(), Vec::new());
+        for (path, digest) in digests.iter() {
+            let status = match tracked.contains(path.as_str()) {
+                true => match cx.take(&root.dir.join(path)).await? {
+                    None => Status::Missing,
+                    Some(bytes) if form::digest(&bytes) == *digest => Status::Fresh,
+                    Some(bytes) => {
+                        stale.push((path.as_str(), bytes));
+                        continue;
+                    }
+                },
+                false if rooted && path.ends_with("/Cargo.toml") && !inner(cx, root, path).await? => Status::Untracked,
+                false => continue,
+            };
+            files.push((path.clone(), status));
+        }
+        // A tracked legacy file hides the exported `rust-toolchain.toml` from rustup. It differs from its export, which is
+        // no file.
+        if digests.iter().any(|(path, _)| path == "rust-toolchain.toml")
+            && tracked.contains(LEGACY)
+            && let Some(bytes) = cx.take(&root.dir.join(LEGACY)).await?
+        {
+            let (at, held, _) = form::first_change(&bytes, "");
+            let held = held.map(|line| String::from_utf8_lossy(line).into_owned());
+            files.push((LEGACY.to_owned(), Status::Stale(at, held, None)));
+        }
+        if !stale.is_empty() {
+            let wanted: Vec<&str> = stale.iter().map(|(path, _)| *path).collect();
+            let texts = view::exported(cx, root, |view, inputs| form::exported(view, inputs, &wanted)).await?;
+            let line = |line: Option<&[u8]>| line.map(|line| String::from_utf8_lossy(line).into_owned());
+            for ((path, bytes), text) in stale.iter().zip(texts) {
+                let (at, held, export) = form::first_change(bytes, &text);
+                files.push(((*path).to_owned(), Status::Stale(at, line(held), line(export))));
+            }
+        }
+        files.sort_by(|(one, _), (other, _)| one.cmp(other));
+        Ok(Checked::Files(files))
+    }
+}
+
+/// Whether the member `Cargo.toml` at `path` is in another repository than the root, such as a submodule: a directory
+/// between it and the root holds a `.git` entry.
+async fn inner(cx: &mut Cx<'_>, root: &Root, path: &str) -> Result<bool, Failure> {
+    let manifest = root.dir.join(path);
+    for dir in (manifest.ancestors().skip(1)).take_while(|dir| *dir != &*root.dir) {
+        if cx.get::<PathKind>(&dir.join(".git")).await?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `sr export --check`: what the check found for the project that holds
+/// `request.start`, and the git processes that it started. SR5001 when no store is configured, and the errors of the
+/// export when git tracks a path of it and it does not render, such as SR3014.
+pub async fn check(runtime: &rt::Context, request: &Request<'_>) -> Answer<(Checked, u64)> {
+    // Git keeps its notes in the store, and runs no hook of it.
+    Session::stored(runtime, request, "check the export", async |session, root, _| {
+        session.lend_resolves(request.locked);
+        let checked = session.engine.get::<Fresh>(runtime, root).await;
+        checked.map(|checked| ((*checked).clone(), request.counts.git()))
+    })
+    .await
+}

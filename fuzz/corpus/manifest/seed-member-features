@@ -1,0 +1,13 @@
+# member
+[package]
+name = "m"
+
+[deps]
+x = { optional = true, version = "1" }
+
+[features]
+default = ["dep:x"]
+fast = ["x/f"]
+
+[cfg]
+loom = []

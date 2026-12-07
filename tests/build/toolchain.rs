@@ -1,0 +1,535 @@
+//! `sr run`, and the tools and views of the locked toolchain.
+
+use super::Scratch;
+use super::age;
+use super::json::Json;
+use super::pinned;
+#[cfg(unix)]
+use super::records;
+#[cfg(unix)]
+use super::scratch;
+use super::summary;
+#[cfg(unix)]
+use std::fmt::Write as _;
+use std::fs;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Command;
+
+/// Contract: builds only the selected crate, copies it into `target/debug`, and runs it there. Preserves every argument
+/// after `--`, including non-UTF-8 arguments. Its first argument is its path below the working directory, with `./`
+/// before a bare name. subrosa exits with the code of the program. The program receives compile package variables and
+/// build-script compile variables. Dynamic-library search follows Cargo order: build-script search paths,
+/// final-artifact directory, target library directory, then user value. A search path of a build script counts when it
+/// is at or below the profile directory of the run. Cargo takes each one below `target/<profile>`
+/// (`filter_dynamic_search_path`). On macOS without a user value, appends dynamic-linker defaults. It gets the `cargo`
+/// of the toolchain as `CARGO`, as `cargo run` gives its own, and no child of subrosa. Programs and build scripts find
+/// toolchain tools first in `PATH`, before user `rustc`. They receive `RUSTUP_TOOLCHAIN` and `RUSTFMT`. A warm run
+/// writes nothing into the state. Selection: `--bin`, `--example`, the `default-run` of the root package, or else the
+/// one binary. SR4006 for two binaries and for one that no root package has, and SR4003 for a package that does not
+/// exist. Catches builds of unselected crates, changed or lost arguments, and first arguments resolved through `PATH`.
+/// Catches lost exit codes or variables and `CARGO` naming subrosa. Catches lost library directories or user paths,
+/// defaults added beside user values, and defaults added on Linux. Catches a search path that counts only in `OUT_DIR`,
+/// and one that counts in each place of the output directory. Catches scripts or programs using user `rustc` and
+/// programs inheriting guardian or flush children. Catches unreadable persisted values causing warm recomputation and
+/// state writes. Catches incorrect crate selection or errors. Oracle: the final artifact rules and the oracle of Cargo
+/// (`fill_env`). Cargo passes the crate root with native separators. The program prints `file!()` to catch a changed
+/// source name. `other` needs `util`, the build script of its package, and itself: four actions.
+#[test]
+fn sr_run_runs_one_crate_with_the_environment_of_cargo_run() {
+    let scratch = Scratch::new("run");
+    let script = "fn main() {\n    let libs = format!(\"{}/libs\", std::env::var(\"OUT_DIR\").unwrap());\n    \
+                  std::fs::create_dir_all(&libs).unwrap();\n    println!(\"cargo::rustc-env=FROM_SCRIPT=yes\");\n    \
+                  println!(\"cargo::rustc-link-search=native={libs}\");\n    \
+                  let profile = std::path::Path::new(&libs).ancestors().nth(4).unwrap();\n    \
+                  for beside in [profile.join(\"gn_out\"), profile.parent().unwrap().join(\"outside\")] {\n        \
+                  std::fs::create_dir_all(&beside).unwrap();\n        \
+                  println!(\"cargo::rustc-link-search=native={}\", beside.display());\n    }\n    \
+                  let rustc = std::process::Command::new(\"rustc\").arg(\"-V\").output().unwrap();\n    \
+                  println!(\"cargo::rustc-env=SCRIPT_RUSTC={}\", String::from_utf8(rustc.stdout).unwrap().trim());\n}\n";
+    scratch.write("app/build.rs", script);
+    let program = r#"fn main() {
+    let args: Vec<String> = std::env::args_os().map(|arg| arg.to_string_lossy().into_owned()).collect();
+    let var = |name: &str| std::env::var_os(name).map(|value| value.to_string_lossy().into_owned());
+    let libraries = match () {
+        () if cfg!(windows) => "PATH",
+        () if cfg!(target_os = "macos") => "DYLD_FALLBACK_LIBRARY_PATH",
+        () => "LD_LIBRARY_PATH",
+    };
+    #[cfg(unix)]
+    let children = {
+        unsafe extern "C" {
+            fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
+        }
+        // SAFETY: a wait for any child, with no status, that does not block.
+        unsafe { waitpid(-1, std::ptr::null_mut(), 1) }
+    };
+    #[cfg(windows)]
+    let children = -1;
+    println!("{}", args[0]);
+    println!("{} {} {}", util::greet(), args[1..].join("|"), file!());
+    println!("{:?} {:?} {:?} {children}", var("CARGO_PKG_NAME"), var("FROM_SCRIPT"), var("CARGO"));
+    println!("{}", var("CARGO_MANIFEST_DIR").unwrap_or_default());
+    let path = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).next().unwrap_or_default();
+    let tools = [var("SCRIPT_RUSTC"), var("RUSTUP_TOOLCHAIN"), var("RUSTFMT")].map(Option::unwrap_or_default);
+    println!("{}|{}", tools.join("|"), path.display());
+    for path in std::env::split_paths(&std::env::var_os(libraries).unwrap_or_default()) {
+        println!("{}", path.display());
+    }
+    std::process::exit(3);
+}
+"#;
+    scratch.write("app/src/bin/other.rs", program);
+    scratch.write("app/examples/demo.rs", "fn main() {\n    println!(\"demo\");\n}\n");
+    let user = scratch.0.join("user-libraries");
+    let library_variable = if cfg!(target_os = "macos") {
+        "DYLD_FALLBACK_LIBRARY_PATH"
+    } else {
+        "LD_LIBRARY_PATH"
+    };
+    // A `rustc` of the user comes first in `PATH`: a copy of subrosa, which fails when a build script runs it.
+    let fake = scratch.0.join("fake");
+    fs::create_dir_all(&fake).unwrap();
+    fs::copy(
+        env!("CARGO_BIN_EXE_sr"),
+        fake.join(format!("rustc{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .unwrap();
+    let path = std::env::split_paths(&std::env::var_os("PATH").unwrap()).collect::<Vec<_>>();
+    age(&scratch.0);
+    let mut command = scratch.command(&["run", "--bin", "other", "--", "one", "two words", "--flag"]);
+    command.env("PATH", std::env::join_paths([vec![fake], path].concat()).unwrap());
+    #[cfg(unix)]
+    command.arg(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"x\xffy"));
+    if cfg!(unix) {
+        command.env(library_variable, &user);
+    }
+    let ran = command.output().unwrap();
+    let stderr = String::from_utf8_lossy(&ran.stderr);
+    assert_eq!(
+        (ran.status.code(), summary(&ran)),
+        (Some(3), "profile=dev · 4 compiled, 0 reused\n".to_owned()),
+        "{stderr}"
+    );
+    assert!(
+        stderr.lines().any(|line| line.starts_with("build        passed ")),
+        "{stderr}"
+    );
+    let stdout = String::from_utf8(ran.stdout).unwrap();
+    let lines: Vec<&str> = stdout.lines().collect();
+    let other = format!("other{}", std::env::consts::EXE_SUFFIX);
+    let words = if cfg!(unix) {
+        "one|two words|--flag|x\u{fffd}y"
+    } else {
+        "one|two words|--flag"
+    };
+    let first = Path::new("target").join("debug").join(&other).display().to_string();
+    let source = Path::new("app").join("src").join("bin").join("other.rs");
+    let sysroot = Path::new(lines[4].split('|').nth(1).unwrap());
+    let cargo = sysroot
+        .join("bin")
+        .join(format!("cargo{}", std::env::consts::EXE_SUFFIX));
+    assert_eq!(
+        lines[..3],
+        [
+            first,
+            format!("hi {words} {}", source.display()),
+            format!(r#"Some("app") Some("yes") Some({:?}) -1"#, cargo.to_str().unwrap())
+        ]
+    );
+    let canonical = |path: &Path| fs::canonicalize(path).unwrap();
+    assert_eq!(canonical(Path::new(lines[3])), canonical(&scratch.0.join("app")));
+    let debug = scratch.0.join("target/debug");
+    // The build script and the program find the tools of the toolchain first (research R3).
+    let tools: Vec<&str> = lines[4].split('|').collect();
+    assert!(tools[0].starts_with("rustc "), "{tools:?}");
+    let bin = Path::new(tools[1]).join("bin");
+    assert_eq!(
+        Path::new(tools[2]),
+        bin.join(format!("rustfmt{}", std::env::consts::EXE_SUFFIX))
+    );
+    let libraries: Vec<&Path> = lines[5..].iter().map(Path::new).collect();
+    // Cargo gives each search path at or below `target/<profile>`: `libs` in `OUT_DIR`, and `gn_out` beside `build`.
+    // `outside` is beside the profile directory, so no entry names it.
+    let stored = |library: &Path| canonical(library).starts_with(canonical(&scratch.0.join("store")));
+    assert!(
+        libraries[0].ends_with("out/libs") && stored(libraries[0]),
+        "{libraries:?}"
+    );
+    assert!(
+        libraries[1].ends_with("debug/gn_out") && stored(libraries[1]),
+        "{libraries:?}"
+    );
+    assert_eq!(canonical(libraries[2]), canonical(&debug));
+    assert!(libraries[3].ends_with("lib") && libraries[3].to_string_lossy().contains("rustlib"));
+    if cfg!(unix) {
+        assert_eq!(
+            (libraries[4..].to_vec(), Path::new(tools[3])),
+            (vec![user.as_path()], bin.as_path())
+        );
+    } else {
+        assert_eq!(libraries[4], bin);
+    }
+    let mut placed: Vec<String> = (fs::read_dir(&debug).unwrap())
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| !name.ends_with(".pdb"))
+        .collect();
+    placed.sort();
+    assert_eq!(placed, std::slice::from_ref(&other));
+    // A warm run writes nothing into the state.
+    let state = || {
+        let workspace = fs::read_dir(scratch.0.join("store/state")).unwrap().next().unwrap();
+        let mut files = fs::read_dir(workspace.unwrap().path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path());
+        let state = |path: &PathBuf| {
+            path.extension().is_none() && path.file_name().unwrap().to_str().unwrap().starts_with("state-")
+        };
+        fs::read(files.find(state).unwrap()).unwrap()
+    };
+    let saved = state();
+    assert_eq!((command.output().unwrap().status.code(), state()), (Some(3), saved));
+    let bare = scratch
+        .command(&["run", "--bin", "other"])
+        .current_dir(&debug)
+        .output()
+        .unwrap();
+    let bare = String::from_utf8(bare.stdout).unwrap();
+    assert_eq!(
+        bare.lines().next(),
+        Some(Path::new(".").join(&other).display().to_string().as_str())
+    );
+    // With no value of the user, macOS adds the defaults of its dynamic linker, and Linux adds nothing.
+    if cfg!(unix) {
+        let defaults = String::from_utf8(scratch.sr(&["run", "--bin", "other"]).stdout).unwrap();
+        let tail = match cfg!(target_os = "macos") {
+            true => "\n/usr/local/lib\n/usr/lib\n".to_owned(),
+            false => format!("\n{}\n", libraries[3].display()),
+        };
+        assert!(defaults.ends_with(&tail), "{defaults}");
+    }
+
+    for (args, error) in [
+        (
+            &["run"][..],
+            "error[SR4006]: the root packages have 2 crates that `sr run` can run\n",
+        ),
+        (
+            &["run", "--bin", "nope"],
+            "error[SR4006]: no root package has the binary `nope`\n",
+        ),
+        (&["run", "-p", "nope"], "error[SR4003]: no member is named `nope`\n"),
+    ] {
+        let failed = scratch.sr(args);
+        let stderr = String::from_utf8_lossy(&failed.stderr);
+        assert_eq!(failed.status.code(), Some(1), "{stderr}");
+        assert!(stderr.starts_with(error), "{stderr}");
+    }
+    let demo = scratch.sr(&["run", "--example", "demo"]);
+    assert_eq!((demo.status.code(), demo.stdout), (Some(0), b"demo\n".to_vec()));
+    assert!(
+        debug
+            .join("examples")
+            .join(format!("demo{}", std::env::consts::EXE_SUFFIX))
+            .exists()
+    );
+    scratch.write(
+        "app/subrosa.toml",
+        "[package]\nname = \"app\"\ndefault-run = \"app\"\n\n[deps]\nutil = true\n",
+    );
+    let app = scratch.sr(&["run"]);
+    assert_eq!((app.status.code(), app.stdout), (Some(0), b"hi\n".to_vec()));
+}
+
+/// Writes into `dir` a dist of the pinned toolchain: its `rustc`, the `rust-std`, the `cargo`, the `rustfmt`, and the
+/// `clippy` of its host, and its `rust-src`, each from the files of the rustup list of the component, with the channel
+/// manifest of its date and its `.sha256` file. As in the manifests of the dist, `rustfmt` and `clippy` are renames of
+/// their `-preview` packages. Gives the host.
+#[cfg(unix)]
+fn pinned_dist(dir: &Path) -> String {
+    let sysroot = Path::new(pinned::sysroot());
+    let verbose = Command::new(sysroot.join("bin/rustc")).arg("-vV").output().unwrap();
+    let verbose = String::from_utf8(verbose.stdout).unwrap();
+    let field = |name: &str| {
+        (verbose.lines())
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix(": "))
+            .unwrap()
+    };
+    let (host, commit) = (field("host"), field("commit-hash"));
+    let date = pinned::channel().strip_prefix("nightly-").unwrap();
+    // An archive holds `<top>/<component>/<path>`, as the dist writes it. The link `<top>/<component>` names the
+    // sysroot, so tar reads each file of the list of the component in place.
+    let (dist, staged) = (dir.join(date), dir.join("staged"));
+    fs::create_dir_all(&dist).unwrap();
+    let mut manifest = format!(
+        "manifest-version = \"2\"\ndate = \"{date}\"\n\n[pkg.rustc]\nversion = \"{}\"\ngit_commit_hash = \"{commit}\"\n",
+        field("release")
+    );
+    let components = [
+        ("rustc", host),
+        ("rust-std", host),
+        ("cargo", host),
+        ("rustfmt-preview", host),
+        ("clippy-preview", host),
+        ("rust-src", "*"),
+    ];
+    for (component, target) in components {
+        let (top, list) = match target {
+            "*" => (format!("{component}-nightly"), format!("manifest-{component}")),
+            _ => (
+                format!("{component}-nightly-{target}"),
+                format!("manifest-{component}-{target}"),
+            ),
+        };
+        fs::create_dir_all(staged.join(&top)).unwrap();
+        std::os::unix::fs::symlink(sysroot, staged.join(&top).join(component)).unwrap();
+        let listed = fs::read_to_string(sysroot.join("lib/rustlib").join(list)).unwrap();
+        let files = (listed.lines()).filter_map(|line| line.strip_prefix("file:"));
+        let archive = dist.join(format!("{top}.tar.gz"));
+        let made = Command::new("sh")
+            .args(["-c", "out=$1 && shift && tar -cf - \"$@\" | gzip -1 > \"$out\"", "sh"])
+            .arg(&archive)
+            .args(files.map(|file| format!("{top}/{component}/{file}")))
+            .current_dir(&staged)
+            .env("COPYFILE_DISABLE", "1")
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let hash = subrosa::digest::Sha256::of(&fs::read(&archive).unwrap()).hex();
+        writeln!(
+            manifest,
+            "\n[pkg.{component}.target.\"{target}\"]\navailable = true\n\
+             url = \"https://static.rust-lang.org/dist/{date}/{top}.tar.gz\"\nhash = \"{}\"",
+            hash.digits(64)
+        )
+        .unwrap();
+    }
+    for tool in ["rustfmt", "clippy"] {
+        writeln!(manifest, "\n[renames.{tool}]\nto = \"{tool}-preview\"").unwrap();
+    }
+    let digest = subrosa::digest::Sha256::of(manifest.as_bytes()).hex();
+    fs::write(dist.join("channel-rust-nightly.toml"), &manifest).unwrap();
+    let named = format!("{}  channel-rust-nightly.toml\n", digest.digits(64));
+    fs::write(dist.join("channel-rust-nightly.toml.sha256"), named).unwrap();
+    host.to_owned()
+}
+
+/// `sr --format json <word>` in `project`, with the store and the dist of `scratch`. An empty home of rustup keeps
+/// the install path: rustup's sysroot of the same release would serve the build.
+#[cfg(unix)]
+fn installing(scratch: &Path, project: &Path, word: &str) -> Command {
+    let mut command = crate::support::sr(project);
+    command
+        .args(["--set", &format!("store={}", scratch.join("store").display())])
+        .args(["--set", &format!("dist={}", scratch.join("dist").display())])
+        .args(["--format", "json", word])
+        .env("RUSTUP_HOME", scratch.join("rustup"));
+    super::cargo::host(&mut command);
+    command
+}
+
+/// Contract: a toolchain that subrosa installs holds the `cargo`, the `rustfmt`, and the `clippy` of its channel
+/// manifest. A build script and a test that run the `cargo` of `PATH` run that cargo, and `RUSTUP_TOOLCHAIN` names a
+/// sysroot that holds it. A test gets that cargo as `CARGO` too, as `cargo test` gives it. So `cargo metadata` gives a
+/// test the root of its workspace, as insta asks it. A test that runs `rustfmt` or `cargo clippy` runs those of that
+/// sysroot, as under the default profile of rustup. Catches a sysroot with no `cargo`: rustup then fails on Linux and
+/// Windows, and takes another toolchain on macOS. Catches a sysroot with no `rustfmt`. Catches a test with no `CARGO`,
+/// which panics where it reads `CARGO`. Oracle: a dist that the test writes from the files of the pinned toolchain, by
+/// the file list of each rustup component, so each tool below the store comes from that dist.
+#[cfg(unix)]
+#[test]
+fn a_build_script_and_a_test_run_the_tools_of_the_locked_toolchain() {
+    let scratch = scratch::Scratch::new("cargo-of-the-lock").unwrap();
+    pinned_dist(&scratch.join("dist"));
+    let project = scratch.join("probe");
+    let write = |path: &str, text: &str| {
+        fs::create_dir_all(project.join(path).parent().unwrap()).unwrap();
+        fs::write(project.join(path), text).unwrap();
+    };
+    let pin = pinned::channel();
+    write(
+        "subrosa.toml",
+        &format!("[package]\nname = \"probe\"\n\n[toolchain]\nchannel = \"{pin}\"\n"),
+    );
+    // The Cargo manifest that `cargo metadata` reads, as an imported project keeps it.
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    // The first program of a name in `PATH`: the program that `Command::new(name)` starts.
+    let first = "fn first(name: &str) -> std::path::PathBuf {\n    let path = std::env::var_os(\"PATH\").unwrap();\n    \
+                 let mut found = std::env::split_paths(&path).map(|dir| dir.join(name));\n    \
+                 found.find(|file| file.is_file()).unwrap().canonicalize().unwrap()\n}\n";
+    write(
+        "build.rs",
+        &format!(
+            "{first}\nfn main() {{\n    \
+             let version = std::process::Command::new(\"cargo\").arg(\"--version\").output().unwrap();\n    \
+             assert!(version.status.success(), \"{{}}\", String::from_utf8_lossy(&version.stderr));\n    \
+             println!(\"cargo:rustc-env=SCRIPT_CARGO={{}}\", first(\"cargo\").display());\n}}\n"
+        ),
+    );
+    // The test of the library, which `sr test` runs in the directory of its package.
+    write(
+        "src/lib.rs",
+        &format!(
+            "#[cfg(test)]\n{first}\n#[test]\nfn cargo_of_the_lock() {{\n    \
+             use std::{{env, path::Path, process::Command}};\n    \
+             let views = Path::new(&env::var_os(\"VIEWS\").unwrap()).canonicalize().unwrap();\n    \
+             let script = env!(\"SCRIPT_CARGO\");\n    \
+             assert!(Path::new(script).starts_with(&views), \"{{script}}\");\n    \
+             assert!(first(\"cargo\").starts_with(&views), \"{{}}\", first(\"cargo\").display());\n    \
+             let toolchain = env::var_os(\"RUSTUP_TOOLCHAIN\").unwrap();\n    \
+             assert_eq!(Path::new(&toolchain).join(\"bin/cargo\").canonicalize().unwrap(), first(\"cargo\"));\n    \
+             let cargo = Path::new(&env::var_os(\"CARGO\").unwrap()).canonicalize().unwrap();\n    \
+             assert_eq!(cargo, first(\"cargo\"));\n    \
+             let dir = Path::new(&env::var_os(\"CARGO_MANIFEST_DIR\").unwrap()).canonicalize().unwrap();\n    \
+             let args = [\"metadata\", \"--no-deps\", \"--format-version=1\"];\n    \
+             let metadata = Command::new(\"cargo\").args(args).current_dir(&dir).output().unwrap();\n    \
+             let stdout = String::from_utf8(metadata.stdout).unwrap();\n    \
+             let root = format!(\"\\\"workspace_root\\\":\\\"{{}}\\\"\", dir.display());\n    \
+             assert!(stdout.contains(&root), \"{{stdout}}{{}}\", String::from_utf8_lossy(&metadata.stderr));\n}}\n\
+             #[test]\nfn tools_of_the_lock() {{\n    \
+             use std::{{env, path::Path, process::Command}};\n    \
+             let views = Path::new(&env::var_os(\"VIEWS\").unwrap()).canonicalize().unwrap();\n    \
+             let bin = Path::new(&env::var_os(\"RUSTUP_TOOLCHAIN\").unwrap()).join(\"bin\");\n    \
+             for tool in [\"rustfmt\", \"cargo-clippy\"] {{\n        \
+             assert_eq!(bin.join(tool).canonicalize().unwrap(), first(tool));\n        \
+             assert!(first(tool).starts_with(&views), \"{{}}\", first(tool).display());\n    }}\n    \
+             let formats = Command::new(\"rustfmt\").arg(\"--version\").status().unwrap();\n    \
+             let lints = Command::new(\"cargo\").args([\"clippy\", \"--version\"]).status().unwrap();\n    \
+             assert_eq!((formats.success(), lints.success()), (true, true));\n}}\n"
+        ),
+    );
+    let output = installing(&scratch, &project, "test")
+        .env("VIEWS", scratch.join("store/toolchains-v1/sysroots"))
+        .output()
+        .unwrap();
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let cases: Vec<String> = (records(&stdout, "case").into_iter().map(Json::parse))
+        .map(|case| ["name", "outcome"].map(|key| case.get(key).text()).join(" "))
+        .collect();
+    assert_eq!(
+        (output.status.code(), cases),
+        (
+            Some(0),
+            vec![
+                "cargo_of_the_lock passed".to_owned(),
+                "tools_of_the_lock passed".to_owned()
+            ]
+        ),
+        "{stdout}{stderr}"
+    );
+}
+
+/// Contract: each view of a toolchain that subrosa installs holds each component that the root
+/// `[toolchain] components` names, beside each standard library of `[toolchain] std`. So a build script that reads the
+/// source of the standard library from `RUSTUP_TOOLCHAIN` finds it, as the tests of rust-analyzer ask it. A build
+/// script whose rustc finds no standard library of a target that the view lacks (E0463), as a nested `cargo build
+/// --target` of wasmtime `test-programs-artifacts` does, fails with SR5009, whose help gives the line of `[toolchain]
+/// std` with the target added to those that it names. Catches a declared component that the view leaves out, and a
+/// failure of E0463 with no key to add. Oracle: the help by hand from the rules, and a dist that the test writes from
+/// the files of the pinned toolchain, which holds no standard library of `wasm32-unknown-unknown`.
+#[cfg(unix)]
+#[test]
+fn a_view_holds_the_declared_parts_and_a_lacked_standard_library_names_its_key() {
+    let scratch = scratch::Scratch::new("declared-parts").unwrap();
+    let host = pinned_dist(&scratch.join("dist"));
+    let pin = pinned::channel();
+    let project = scratch.join("parts");
+    fs::create_dir_all(project.join("src")).unwrap();
+    let manifest = format!(
+        "[package]\nname = \"parts\"\n\n[toolchain]\nchannel = \"{pin}\"\nstd = [\"{host}\"]\ncomponents = [\"rust-src\"]\n"
+    );
+    fs::write(project.join("subrosa.toml"), manifest).unwrap();
+    fs::write(project.join("src/lib.rs"), "").unwrap();
+    let script = "fn main() {\n    let sysroot = std::path::PathBuf::from(std::env::var_os(\"RUSTUP_TOOLCHAIN\").unwrap());\n    \
+                  assert!(sysroot.join(\"lib/rustlib/src/rust/library/core/src/lib.rs\").is_file());\n    \
+                  let out = std::env::var(\"OUT_DIR\").unwrap();\n    \
+                  let status = std::process::Command::new(std::env::var(\"RUSTC\").unwrap())\n        \
+                  .args([\"--target\", \"wasm32-unknown-unknown\", \"--crate-type\", \"lib\", \"--emit\", \"metadata\"])\n        \
+                  .args([\"--crate-name\", \"empty\", \"--out-dir\", &out, \"-\"])\n        \
+                  .stdin(std::process::Stdio::null())\n        .status()\n        .unwrap();\n    \
+                  assert!(status.success());\n}\n";
+    fs::write(project.join("build.rs"), script).unwrap();
+    let output = installing(&scratch, &project, "build").output().unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let diagnostics: Vec<Json> = records(&stdout, "diagnostic").into_iter().map(Json::parse).collect();
+    // The note of the target comes after the head of each stream of the script.
+    let said: Vec<(Option<&str>, Vec<&str>)> = (diagnostics.iter())
+        .filter(|diagnostic| diagnostic.get("code").text() == "SR5009")
+        .map(|failed| (failed.get("notes").texts().last().copied(), failed.get("help").texts()))
+        .collect();
+    let note = "rustc found no standard library of `wasm32-unknown-unknown`, and the toolchain of the build holds none";
+    let help =
+        format!("set `std = [\"{host}\", \"wasm32-unknown-unknown\"]` in `[toolchain]` of the root `subrosa.toml`");
+    assert_eq!(
+        (output.status.code(), said),
+        (Some(1), vec![(Some(note), vec![help.as_str()])]),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Contract (first-use spec, "The toolchain on the machine"): with no machine key and no dist, a build takes the sysroot
+/// that rustup installed for the release of `subrosa.lock`, on each host. Catches a form that only one host has and the
+/// fixture of the query test does not show, such as the `rustc.exe` and the home of rustup of Windows. Also catches a
+/// sysroot that the discovery accepts and the build cannot use. Oracle: the layout `<home>/toolchains/<name>-<host>` of
+/// rustup, and `rustc -vV` of the pinned toolchain, which rustup installed on each host of the tests.
+#[test]
+fn a_build_takes_the_rustup_sysroot_of_the_locked_release() {
+    let scratch = Scratch::new("rustup-sysroot");
+    let pin = pinned::channel();
+    let sysroot = Path::new(pinned::sysroot());
+    // CI, the remote lanes, and the Mac install the pin through rustup. Another install is a fault of the host.
+    let toolchains = sysroot
+        .parent()
+        .filter(|dir| dir.file_name() == Some("toolchains".as_ref()));
+    assert!(
+        toolchains.is_some() && sysroot.join("lib/rustlib/multirust-channel-manifest.toml").is_file(),
+        "the pinned toolchain at {} is no install of rustup: run `rustup toolchain install`",
+        sysroot.display()
+    );
+    let home = toolchains.and_then(Path::parent).unwrap();
+    let rustc = sysroot
+        .join("bin")
+        .join(format!("rustc{}", std::env::consts::EXE_SUFFIX));
+    let verbose = String::from_utf8(Command::new(rustc).arg("-vV").output().unwrap().stdout).unwrap();
+    let field = |name: &str| {
+        (verbose.lines())
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix(": "))
+            .unwrap()
+    };
+    // The lock with the record of the pinned release. A build reads no channel manifest for a sysroot of rustup.
+    assert_eq!(scratch.sr(&["lock"]).status.code(), Some(0));
+    let lock = fs::read_to_string(scratch.0.join("subrosa.lock")).unwrap();
+    let record = format!(
+        "[toolchain.build]\nchannel = \"{pin}\"\nrelease = \"{}\"\ndate = \"{}\"\ncommit = \"{}\"\nmanifest = \
+         \"sha256:{}\"\n\n[member.",
+        field("release"),
+        pin.strip_prefix("nightly-").unwrap(),
+        field("commit-hash"),
+        "0".repeat(64)
+    );
+    scratch.write("subrosa.lock", &lock.replacen("[member.", &record, 1));
+    // An empty machine key `toolchains.<pin>` names no sysroot, and the keys of the scratch name no dist.
+    let unset = format!("toolchains.{pin}=");
+    let sr = |args: &[&str]| {
+        let mut command = scratch.command(&[&["--set", &unset][..], args].concat());
+        command.env("RUSTUP_HOME", home).output().unwrap()
+    };
+    let built = sr(&["--offline", "build", "--locked"]);
+    assert_eq!(
+        (built.status.code(), summary(&built)),
+        (Some(0), "profile=dev · 2 compiled, 0 reused\n".to_owned()),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let found =
+        Json::parse(&String::from_utf8(sr(&["--format", "json", "--offline", "query", "toolchain"]).stdout).unwrap());
+    let found = ["origin", "name", "sysroot"].map(|key| found.get(key).text().to_owned());
+    assert_eq!(found, ["local", pin, pinned::sysroot()]);
+}

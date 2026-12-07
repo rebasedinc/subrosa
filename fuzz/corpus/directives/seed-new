@@ -1,0 +1,5 @@
+cargo::rustc-env=BUILD_TIME=2026-10-10
+cargo::metadata=root=/out
+cargo::rustc-flags=-lz -L /usr/lib
+cargo::rustc-link-arg-bin=tool=-Wl,-rpath,/out
+cargo::rerun-if-changed=build.rs

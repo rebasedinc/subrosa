@@ -1,0 +1,11 @@
+/store/out/ab/x/a-0123.d: a/src/lib.rs a/src/my\ module.rs a/data.txt
+
+/store/out/ab/x/liba-0123.rlib: a/src/lib.rs a/src/my\ module.rs a/data.txt
+
+a/src/lib.rs:
+a/src/my\ module.rs:
+a/data.txt:
+
+# env-dep:CARGO_PKG_NAME=a
+# env-dep:SUBROSA_ESCAPED=back\\slash\nline\rreturn
+# env-dep:SUBROSA_UNSET

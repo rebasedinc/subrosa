@@ -1,0 +1,1 @@
+{"name": "hold61c", "vers": "1.0.0", "deps": [{"name": "multi", "req": "^0.61", "features": [], "optional": false, "default_features": true, "target": null, "kind": "normal"}], "cksum": "a78ea7426e0652ebe814eedd7c8f1b405749a1157d7af01ce7b6e116d9090b65", "features": {}, "yanked": false, "pubtime": "2025-01-01T00:00:00Z", "features2": {}, "v": 2}

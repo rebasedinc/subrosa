@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Give the runner its own cgroup v2 memory controller. The minimal CI image has no system D-Bus.
+set -euo pipefail
+if [[ ${1-} != --in-scope ]]; then
+  exec sudo -n -E /usr/bin/systemd-run --scope --quiet -p Delegate=memory -p "User=$(id -un)" \
+    /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
+    /usr/bin/env "PATH=$PATH" "HOME=$HOME" "$0" --in-scope "$@"
+fi
+shift
+group="/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)"
+mkdir "$group/work"
+echo "$$" > "$group/work/cgroup.procs"
+echo +memory > "$group/cgroup.subtree_control"
+
+# Only a recovery test that passed records its kernel victim count. Each invocation gets its own file.
+SUBROSA_CI_OOM_REPORT=$(mktemp)
+export SUBROSA_CI_OOM_REPORT
+trap 'rm -f -- "$SUBROSA_CI_OOM_REPORT"' EXIT
+victims() { awk '$1 == "oom_kill" { print $2; found=1 } END { if (!found) exit 1 }' "$group/memory.events"; }
+before=$(victims)
+status=0
+"$@" || status=$?
+after=$(victims)
+total=$((after - before))
+expected=$(awk '{ n += $1 } END { print n+0 }' "$SUBROSA_CI_OOM_REPORT")
+report="The kernel counted $total OOM victims in this step. Verified recovery tests accounted for $expected."
+{
+  echo "$report"
+  awk '{ printf "- %s accounted for %s OOM victims.\n", $2, $1 }' "$SUBROSA_CI_OOM_REPORT"
+} | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+if (( total != expected )); then
+  echo "::error::The kernel and the recovery tests report different OOM victim counts. $report"
+  if (( status == 0 )); then status=1; fi
+fi
+exit "$status"

@@ -1,0 +1,8 @@
+[workspace]
+members = ["crates/*"]
+
+[target."cfg(all(unix, not(target_os = \"macos\")))"]
+rustflags = ["-C", "target-feature=+crt-static", "-Copt-level=3"]
+
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "link-arg=--no-entry"]

@@ -1,0 +1,11 @@
+error[SR1004]: values cannot be added
+ --> subrosa.toml:1:13
+  |
+1 |     key = "日本" + other + third
+  |           ------ ^^^^^^^   ----- and a third
+  |           |      |
+  |           |      this operator
+  |           a string
+  |
+  = note: strings and numbers do not mix
+  = help: convert one side first

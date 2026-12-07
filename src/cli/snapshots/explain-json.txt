@@ -1,0 +1,1 @@
+{"type":"code","code":"SR0002","summary":"unknown option","explanation":"The option is not one this command accepts. Options are spelled in full, with no abbreviations. Run `sr <command> --help` to list a command's options."}

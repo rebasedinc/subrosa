@@ -1,0 +1,13 @@
+﻿#!/usr/bin/env run
+//! A crate root.
+/* a /* nested */ comment */
+#![cfg_attr(test, expect(unused_crate_dependencies))]
+#![doc = r#"]" unused_crate_dependencies"#]
+#![doc = "\"]", doc = b']', doc = '\'']
+# ! [deny(r#unused_crate_dependencies, clippy::unused_crate_dependencies)]
+
+use std::fmt;
+
+mod m {
+    #![allow(unused_crate_dependencies)]
+}

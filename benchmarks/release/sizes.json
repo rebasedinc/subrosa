@@ -1,0 +1,98 @@
+{
+  "revision": "a93c438bac94aa3a239f1efdd6be99ff0dca1f5c",
+  "profile": "dist",
+  "unit": "bytes",
+  "comparison": "The stock Cargo executable comes from the same pinned Rust distribution. The Cargo byte counts were measured during the platform benchmarks.",
+  "platforms": [
+    {
+      "revision": "a93c438bac94aa3a239f1efdd6be99ff0dca1f5c",
+      "platform": "aarch64-apple-darwin",
+      "subrosa_bytes": 22212448,
+      "subrosa_sha256": "7a8794c839965df82d2488ae3983c3a0330184c56bc9ee91007d9e28d68ecb49",
+      "cargo_bytes": 31993624,
+      "cargo_version": "cargo 1.102.0-nightly (ae8f06eb4 2026-11-21)",
+      "archive": "subrosa-aarch64-apple-darwin.tar.gz",
+      "archive_bytes": 10595289,
+      "archive_sha256": "51270d9d8262b001673986625d8c0dad6bed4fe401342392b0a10209f5a2b518",
+      "starts_with_empty_path": true
+    },
+    {
+      "revision": "a93c438bac94aa3a239f1efdd6be99ff0dca1f5c",
+      "platform": "aarch64-unknown-linux-gnu",
+      "subrosa_bytes": 22838840,
+      "subrosa_sha256": "2a448913cf7f76db385009299196e59c9a8a993e1c31fe0e5c0c7bc068acfe5c",
+      "cargo_bytes": 35908968,
+      "cargo_version": "cargo 1.102.0-nightly (ae8f06eb4 2026-11-21)",
+      "archive": "subrosa-aarch64-unknown-linux-gnu.tar.gz",
+      "archive_bytes": 11094744,
+      "archive_sha256": "e10f60eec0cc90b4b96f120e4afa6c53c22a742a01608aac304571c320c3fd77",
+      "starts_with_empty_path": true
+    },
+    {
+      "revision": "a93c438bac94aa3a239f1efdd6be99ff0dca1f5c",
+      "platform": "x86_64-pc-windows-msvc",
+      "subrosa_bytes": 39371264,
+      "subrosa_sha256": "a120e7158ef9cb694e2535e4401fe8e74d791ac8ff9217f35c48bb3dfca37e87",
+      "cargo_bytes": 27566592,
+      "cargo_version": "cargo 1.102.0-nightly (ae8f06eb4 2026-11-21)",
+      "archive": "subrosa-x86_64-pc-windows-msvc.zip",
+      "archive_bytes": 14000665,
+      "archive_sha256": "0773b9cbbb99eed9e103cb6acb8f5a242cc86c9cdd166aa1bb1c2c6ff165ab1e",
+      "starts_with_empty_path": true
+    },
+    {
+      "revision": "a93c438bac94aa3a239f1efdd6be99ff0dca1f5c",
+      "platform": "x86_64-unknown-linux-gnu",
+      "subrosa_bytes": 27674248,
+      "subrosa_sha256": "a63ff3b1c72297344c09532b1cf7f6bf8ae532e8ec0c2fccac65c45eac3916dd",
+      "cargo_bytes": 36403376,
+      "cargo_version": "cargo 1.102.0-nightly (ae8f06eb4 2026-11-21)",
+      "archive": "subrosa-x86_64-unknown-linux-gnu.tar.gz",
+      "archive_bytes": 12179295,
+      "archive_sha256": "7ef7ca3b53a7528dcbd2e66e04eaa5aaa80cfe5250bdf0825154b67a87e43c63",
+      "starts_with_empty_path": true
+    }
+  ],
+  "windows_pe_sections": {
+    "cargo": {
+      "file_bytes": 27566592,
+      "sections": {
+        ".text": 20251648,
+        ".rdata": 6399488,
+        ".data": 50176,
+        ".pdata": 771584,
+        ".fptable": 512,
+        ".rsrc": 2048,
+        ".reloc": 90112
+      },
+      "other_bytes": 1024
+    },
+    "sr": {
+      "file_bytes": 39371264,
+      "sections": {
+        ".text": 32366080,
+        ".rdata": 5915136,
+        ".data": 4608,
+        ".pdata": 1035776,
+        ".eh_fram": 4096,
+        ".fptable": 512,
+        ".ltfsmap": 1024,
+        ".tls": 512,
+        "_RDATA": 1536,
+        ".reloc": 40960
+      },
+      "other_bytes": 1024
+    }
+  },
+  "macos_debug_tool_correction": {
+    "target": "aarch64-apple-darwin",
+    "source": "4955fb52bf0a5bfefd62f469657952d0a5171899",
+    "sha256": "0abcc72567072bf534d802a1f1be5b1fd93bc12432cbc9af65f09f3411fb35fe",
+    "archive_bytes": 10596335,
+    "executable_bytes": 22212432,
+    "executable_sha256": "483497f8b76d85f5fe61a32e20ca97e6659974aff01a83e3e66bf70fdbb77594",
+    "system_selection_and_user_override": true,
+    "archived_run_id": 47913908614
+  },
+  "archived_run_id": 47903367869
+}

@@ -1,0 +1,1 @@
+{"name": "hold59", "vers": "1.0.0", "deps": [{"name": "multi", "req": "^0.59", "features": [], "optional": false, "default_features": true, "target": null, "kind": "normal"}], "cksum": "042bb17e862d3f3359c1c0f9527a1c88014ace04939a33c4f6ae60ca41b13ad3", "features": {}, "yanked": false, "pubtime": "2025-01-01T00:00:00Z", "features2": {}, "v": 2}

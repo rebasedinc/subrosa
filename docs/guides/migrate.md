@@ -1,0 +1,140 @@
+# Migrate from Cargo
+
+Move a Cargo project to subrosa, and read the import report.
+
+Bun’s Rust workspace provides a larger example. The guide builds `bun_hpack`, compares its 57 codec tests, and identifies the settings that changed on export.
+[Bun migration example](../../benchmarks/bun/README.md)
+
+## Try the project first
+
+1. Open the root of your Cargo workspace.
+2. Build it as a trial. These lines come from the `semver` example.
+
+   ```console
+   $ sr build
+   build        passed    465ms  3 units compiled
+   Trial outputs in `target/.subrosa/semver-b85c52e4326f`. Run `sr import` to keep the project.
+   Import report: 2 unsupported above, 1 at a boundary, 5 native facilities. `sr import --check` gives each line.
+   ```
+
+   The trial reads the Cargo files as `sr import` does, and writes only below `target/.subrosa/`.
+   Each warning above the status is an unsupported line of the import report: a Cargo behavior that the trial does
+   not keep. `sr check`, `sr test`, `sr run`, and `sr doc` run as a trial too. Each other project command stops with
+   `SR1010`. With `--locked`, a trial stops with `SR6008` when `Cargo.lock` is missing or needs a change, as Cargo
+   does.
+
+3. To stop, run `sr clean`. It removes the output directory of the trial, and the files of Cargo stay.
+
+The trial and import read a single built-in `build.target` from the project's Cargo configuration.
+Import writes that target to `default-target`. Export keeps the original Cargo configuration.
+A Cargo patch scoped to a source URL stops migration with SR3003. The Cargo files keep their original bytes.
+
+## Preview the changes
+
+1. Open the root of your Cargo workspace.
+2. Run the preview. These five lines come from the `semver` example.
+
+   ```console
+   $ sr import --check
+     fetch            54.48s   56 sources, 5 toolchain components
+     cold build        1.46s   3 compiled
+     warm no-op         35ms   0 compiled
+     second worktree   150ms   1 compiled, 2 reused
+     leaf edit         425ms   1 compiled · src/lib.rs
+   ```
+
+   The preview imports into a private copy with an empty store, so your checkout stays intact. Each timing is a phase
+   of the preview on your machine. A copy that passes its size bound stops the preview with `SR3016`.
+
+3. Read each diagnostic that names a project file or a setting. The report gives the reason and a correction when one exists.
+
+   | Code | What to check |
+   | --- | --- |
+   | `SR3002` | Check the named setting. For example, the Cargo export omits `package.authors`. |
+   | `SR3003` | Set the key by hand. For example, name a test runner by its path from the workspace root. |
+   | `SR3004` | Check the native replacement. For example, the import recognizes the fuzz crates in `semver`. |
+   | `SR3006` | Put machine-specific settings, such as a credential provider, in the machine configuration. |
+   | `SR3010` | The project keeps the Cargo test layout. Review the proposed `sr fix` separately. |
+   | `SR3015` | The export cannot check the packages that Cargo locks, or `subrosa.lock` lacks one. Run the command that the help names. |
+
+   Run `sr explain <code>` for the full explanation of a code.
+
+## Apply the import
+
+1. Run the import in a clean worktree. The first four lines below name the native files of the example.
+
+   ```console
+   $ sr import
+   wrote subrosa.toml
+   wrote fuzz/subrosa.toml
+   wrote subrosa.lock
+   wrote subrosa.fuzz.lock
+   ```
+
+   The native files become the project inputs. The report also names each Cargo file that the export rewrites.
+   Review the changes in Git before you commit them.
+
+   Import and export preserve Cargo’s publication setting. An unrestricted package can publish to any configured registry.
+   A registry list restricts publication to its entries. A private package stays private.
+   You can build before you supply publication metadata. `sr package` and `sr publish` check every selected package and its packaged dependencies.
+
+   With Cargo's default feature scope, the import writes `unify-exempt = ["*"]` under `[policy]` in the root manifest.
+   A build enables dependency features from its selected packages. An unselected member cannot enable a feature in your binary.
+   To use this policy in an earlier import, add the setting. To share dependency features across the domain, remove it.
+   The import preserves nightly Cargo's workspace-wide setting when the project enables it.
+   For Cargo's per-package setting, the import report explains how to build each package separately.
+
+   In semver 1.0.28, SR3004 names a `serde` dependency under `cfg(any())`. That condition selects no target.
+   The import removes that edge from `Cargo.lock`. Run `cargo metadata --locked --offline` to check the imported lock with Cargo.
+
+   For the default crates.io index, subrosa reads regular `.crate` files from Cargo's sparse registry cache.
+   Subrosa uses `CARGO_HOME` first. Otherwise it reads `.cargo` under `HOME` on Unix or `USERPROFILE` on Windows.
+   If neither variable gives a location, subrosa uses the configured registry.
+   The first fetch or build checks each archive against its locked SHA-256 checksum.
+   If permissions or the directory layout block the cache, an online fetch uses crates.io.
+   If the lock uses only crates.io, install the toolchain and cache each required archive with Cargo.
+   Then run `sr fetch --locked --offline`.
+   A damaged archive gives SR4008 offline. Run `sr fetch --locked` online to download a verified copy.
+
+2. Check the imported project.
+
+   ```console
+   $ sr check
+   check        passed   14.67s  3 units compiled
+   ```
+
+3. Run its tests. This is the final line from the example.
+
+   ```console
+   $ sr test
+   test         passed   15.91s  69 units compiled · 3 units reused · 38 tests passed
+   ```
+
+4. Compare the test names and outcomes with those of the original Cargo worktree.
+5. Review each change to a feature, build script, test layout, or exported file before you adopt it.
+
+A build script that runs Cargo can require extra configuration. [Nested builds](reference/nested-builds.md)
+
+An import preserves Cargo’s `split-debuginfo` profile setting. Each compiler uses a layout that it supports for its target.
+For an older import, replace the generated `"-Csplit-debuginfo=unpacked"` entry in the profile’s `rustflags` with `split-debuginfo = "unpacked"`.
+Keep the other flags in their original order.
+
+## Example from Bun
+
+Bun’s Rust workspace pins a nightly compiler. Use that compiler for both sides of the comparison.
+After import and code generation, build the libraries and run the codec tests in Bun’s checkout.
+
+```sh
+bun_toolchain=$(rustc +nightly-2026-11-14 --print sysroot)
+sr --set "toolchains.nightly-2026-11-14=$bun_toolchain" build --workspace --kind lib --locked
+sr --set "toolchains.nightly-2026-11-14=$bun_toolchain" test --locked -p bun_hpack crate:codec
+```
+
+All three builds passed the same 57 codec tests. The comparison includes the original Cargo workspace and the exported Cargo workspace.
+[Source revisions, code generation, and results](../../benchmarks/bun/README.md)
+
+## Next
+
+- [First steps](first-steps.md)
+- [Return to Cargo](export.md)
+- [The native manifest](manifest.md)

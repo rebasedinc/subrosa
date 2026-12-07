@@ -1,0 +1,11 @@
+[test-groups]
+serial = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = 'none()'
+retries = 2
+test-group = "serial"
+
+[[profile.default.overrides]]
+filter = 'test(=a) - all()'
+slow-timeout = { period = "60s", terminate-after = 2 }

@@ -1,0 +1,227 @@
+//! Concrete file effects. Each operation owns its path and buffers until its job returns.
+//!
+//! A dropped future removes interest only. Errors return unchanged from `sys::fs`.
+
+use std::{
+    borrow::Borrow,
+    io,
+    path::{Path, PathBuf},
+};
+
+use super::{BATCH, Batch, Bytes, Context, INLINE_BYTES, Mutex, Part, STAT_BATCH, WORKERS, interrupt, yield_now};
+use crate::{
+    digest::B3,
+    model::hash::FastMap,
+    sys::fs::{self, Metadata, Started, Tuple, Unsorted},
+};
+
+/// The digest of each file that a root read, by its path, with the stat tuple that it had. It lives for one root, so
+/// for one command, and holds at most one entry for each path that the command digested: a new tuple replaces the
+/// entry. An entry stands for a read only while the file has that tuple ([`Context::digest`]).
+pub(super) type Digests = std::sync::Arc<Mutex<FastMap<PathBuf, (Tuple, B3)>>>;
+
+/// What reading a path found: its metadata, then its contents when it is a file.
+pub(crate) type Read = io::Result<(Metadata, Option<Bytes>)>;
+
+/// What listing a path found: its metadata, then its unsorted entries when it is a directory.
+pub(crate) type Listing = io::Result<(Metadata, Option<Unsorted>)>;
+
+impl Context {
+    pub(crate) async fn metadata<P: Borrow<Path> + Send + 'static>(&self, path: P) -> (P, io::Result<Metadata>) {
+        self.submit(&self.slots, "stat", true, move || {
+            let metadata = fs::metadata(path.borrow());
+            (path, metadata)
+        })
+        .await
+    }
+
+    /// The nearest entry at or above `path` that exists, and its metadata. `stat` is the metadata of `path`, which the
+    /// caller has. `None` when no entry up to the top of the filesystem exists.
+    pub(crate) async fn nearest<'p>(&self, path: &'p Path, stat: Option<Metadata>) -> Option<(&'p Path, Metadata)> {
+        if let Some(stat) = stat {
+            return Some((path, stat));
+        }
+        for dir in path.ancestors().skip(1) {
+            if let Ok(stat) = self.metadata(dir.to_path_buf()).await.1 {
+                return Some((dir, stat));
+            }
+        }
+        None
+    }
+
+    /// Opens and reads `path` under input admission. During the inline turn, opens and
+    /// metadata calls run on the root. Reads also run there for files at most [`INLINE_BYTES`]. A larger file, and a
+    /// file that grows past that bound, reads on a file worker from the same open file into the same buffer.
+    pub(crate) async fn read<P: Borrow<Path> + Send + 'static>(&self, path: P) -> (P, Read) {
+        if interrupt::arrived() {
+            yield_now().await;
+        }
+        let budget = self.buffers.clone();
+        if !self.inline_lasts() {
+            return self
+                .submit(&self.slots, "read", false, move || {
+                    let read = fs::read(path.borrow(), &budget);
+                    (path, read)
+                })
+                .await;
+        }
+        match self.inline("read", || started(path, &budget)) {
+            Ok(read) => read,
+            Err((path, partial)) => {
+                self.submit(&self.slots, "read", false, move || (path, partial.finish()))
+                    .await
+            }
+        }
+    }
+
+    /// Lists `dir` under input admission.
+    pub(crate) async fn list<P: Borrow<Path> + Send + 'static>(&self, dir: P) -> (P, Listing) {
+        let budget = self.buffers.clone();
+        self.submit(&self.slots, "list", true, move || {
+            let listed = fs::list(dir.borrow(), &budget);
+            (dir, listed)
+        })
+        .await
+    }
+
+    /// The digest of the file at `path`, streamed without retaining its contents. With
+    /// digest-note directory `noted`, a note matching path and stat `tuple` replaces the read ([`fs::noted`]). Lookup
+    /// can run inline. The read runs inline only when `tuple` gives at most [`INLINE_BYTES`]: a larger file, or one
+    /// of no known size, streams on a file worker.
+    ///
+    /// An earlier read of the command with the same path and `tuple` also replaces the read ([`Digests`]). A note waits
+    /// [`fs::RACY_NS`] after the last change of its file, so the cases of a test that each read a binary that the same
+    /// command linked would each read it again. A read keeps its digest only when the change stamp of `tuple` is earlier
+    /// than [`fs::changes_from`] before the read, and the file has `tuple` after the read. A later change then has a
+    /// later stamp, so it changes the tuple.
+    pub(crate) async fn digest<P: Borrow<Path> + Send + 'static>(
+        &self,
+        path: P,
+        tuple: Option<Tuple>,
+        noted: Option<PathBuf>,
+    ) -> io::Result<B3> {
+        if interrupt::arrived() {
+            yield_now().await;
+        }
+        let read = tuple.and_then(|tuple| Some((tuple, *self.digests.lock().get(path.borrow())?)));
+        if let Some((tuple, (known, digest))) = read
+            && known == tuple
+        {
+            return Ok(digest);
+        }
+        let mut looked = false;
+        if let (Some(notes), Some(tuple), true) = (&noted, tuple, self.inline_lasts()) {
+            if let Some(digest) = self.inline("digest note", || fs::note_of(path.borrow(), notes, tuple)) {
+                return Ok(digest);
+            }
+            looked = true;
+        }
+        let small = tuple.is_some_and(|tuple| usize::try_from(tuple.2).is_ok_and(|size| size <= INLINE_BYTES));
+        let (path, digest, kept) = self
+            .submit(&self.slots, "digest", small, move || {
+                let mark = fs::changes_from();
+                let digest = match (&noted, tuple) {
+                    (Some(notes), Some(tuple)) if looked => fs::noting(path.borrow(), notes, tuple),
+                    (Some(notes), Some(tuple)) => fs::noted(path.borrow(), notes, tuple),
+                    _ => fs::digest(path.borrow()),
+                };
+                let kept = tuple.filter(|&(.., modified, changed, _)| {
+                    modified.max(changed) < mark
+                        && fs::metadata(path.borrow()).is_ok_and(|after| Some(after.tuple) == tuple)
+                });
+                (path, digest, kept)
+            })
+            .await;
+        if let (Ok(digest), Some(tuple)) = (&digest, kept) {
+            self.digests
+                .lock()
+                .insert(path.borrow().to_path_buf(), (tuple, *digest));
+        }
+        digest
+    }
+
+    pub(crate) async fn real_path<P: Borrow<Path> + Send + 'static>(&self, path: P) -> io::Result<PathBuf> {
+        self.submit(&self.slots, "real path", true, move || fs::real(path.borrow()))
+            .await
+    }
+
+    /// Reads an owned state stream to its end under state admission.
+    pub(crate) async fn read_state(&self, source: impl io::Read + Send + 'static, size: u64) -> io::Result<Bytes> {
+        let budget = self.state.clone();
+        let small = usize::try_from(size).is_ok_and(|size| size <= INLINE_BYTES);
+        self.submit(&self.slots, "state read", small, move || budget.read(source, size))
+            .await
+    }
+
+    /// The metadata of at most one batch of paths, in order. The caller keeps the rest.
+    pub(crate) async fn metadata_many<P: Borrow<Path> + Send + 'static>(
+        &self,
+        paths: &mut impl Iterator<Item = P>,
+    ) -> Vec<(P, io::Result<Metadata>)> {
+        // Share a short final batch between the workers. Small batches still fit in one job.
+        let per_job = paths.size_hint().1.map_or(STAT_BATCH, |remaining| {
+            remaining.div_ceil(WORKERS).clamp(BATCH, STAT_BATCH)
+        });
+        let stats = self.start_batch("stat", per_job, paths, |path| {
+            let metadata = fs::metadata(path.borrow());
+            (path, metadata)
+        });
+        stats.await.finish().await
+    }
+
+    /// The reply of the native lookup of each path and call of at most one batch, in order ([`fs::observed`]). The
+    /// caller keeps the rest.
+    pub(crate) async fn observed_many(
+        &self,
+        lookups: &mut impl Iterator<Item = (PathBuf, crate::format::trace::Call)>,
+    ) -> Vec<((PathBuf, crate::format::trace::Call), Option<B3>)> {
+        let per_job = lookups.size_hint().1.map_or(STAT_BATCH, |remaining| {
+            remaining.div_ceil(WORKERS).clamp(BATCH, STAT_BATCH)
+        });
+        let replies = self.start_batch("native", per_job, lookups, |(path, call)| {
+            let reply = fs::observed(&path, call);
+            ((path, call), reply)
+        });
+        replies.await.finish().await
+    }
+
+    /// Starts reading at most one batch of paths, each placed as [`Context::read`] places it. The caller keeps the rest.
+    pub(crate) async fn read_many<P: Borrow<Path> + Send + 'static>(
+        &self,
+        paths: &mut impl Iterator<Item = P>,
+    ) -> Batch<(P, Read)> {
+        let budget = self.buffers.clone();
+        let inline = budget.clone();
+        let work = move |part: Part<P, (P, fs::Partial)>| match part {
+            Part::Whole(path) => {
+                let read = fs::read(path.borrow(), &budget);
+                (path, read)
+            }
+            Part::Rest((path, partial)) => (path, fs::Partial::finish(partial)),
+        };
+        self.start_parts("read", BATCH, paths, move |path| started(path, &inline), work)
+            .await
+    }
+
+    /// Starts listing at most one batch of directories. The caller keeps the rest.
+    pub(crate) async fn list_many<P: Borrow<Path> + Send + 'static>(
+        &self,
+        dirs: &mut impl Iterator<Item = P>,
+    ) -> Batch<(P, Listing)> {
+        let budget = self.buffers.clone();
+        self.start_batch("list", BATCH, dirs, move |dir| {
+            let listed = fs::list(dir.borrow(), &budget);
+            (dir, listed)
+        })
+        .await
+    }
+}
+
+/// The inline part of a read of `path`: the whole read, or the rest of a file of more than [`INLINE_BYTES`].
+fn started<P: Borrow<Path>>(path: P, budget: &super::Budget) -> Result<(P, Read), (P, fs::Partial)> {
+    match fs::start_read(path.borrow(), budget, INLINE_BYTES) {
+        Ok(Started::Read(metadata, contents)) => Ok((path, Ok((metadata, contents)))),
+        Ok(Started::Partial(partial)) => Err((path, partial)),
+        Err(error) => Ok((path, Err(error))),
+    }
+}

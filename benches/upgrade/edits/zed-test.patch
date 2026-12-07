@@ -1,0 +1,26 @@
+--- a/crates/zed/src/watcher_debug.rs
++++ b/crates/zed/src/watcher_debug.rs
+@@ -538,7 +538,7 @@
+         };
+         assert_eq!(
+             format_event(&event).as_ref(),
+-            "16:25:49.123  modify  /project/old name.rs  /project/new name.rs"
++            "16:25:49.123000  modify  /project/old name.rs  /project/new name.rs"
+         );
+         let json = serde_json::to_value(&event).unwrap();
+         assert_eq!(json["detail"], "Extra raw backend attributes");
+@@ -557,12 +557,12 @@
+             detail: "Raw rescan attributes".into(),
+             rescan: true,
+         };
+-        assert_eq!(format_event(&event).as_ref(), "--:--:--.---  rescan");
++        assert_eq!(format_event(&event).as_ref(), "--:--:--.------  rescan");
+         event.rescan = false;
+         event.event_kind = None;
+         event.operation = "watch_error".into();
+         event.detail = "Permission denied".into();
+-        assert_eq!(format_event(&event).as_ref(), "--:--:--.---  watch_error");
++        assert_eq!(format_event(&event).as_ref(), "--:--:--.------  watch_error");
+     }
+
+     #[gpui::test]

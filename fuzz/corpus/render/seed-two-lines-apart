@@ -1,0 +1,5 @@
+|^0..1 -12..13 warning|a = 1
+b = 2
+c = 3
+|^0..1 -12..13 warning|^0..1 -12..13 warning|a note
+over two lines: ^0..1 -12..13 warning|^0..1 -12..13 warning|label 0: ^0..1 -12..13 warning|label 1: ^0..1 -12..13 warning

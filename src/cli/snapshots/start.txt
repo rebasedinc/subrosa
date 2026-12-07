@@ -1,0 +1,12 @@
+subrosa 0.1.0
+
+Start a project
+  sr init            Create a package in this directory
+  sr import --check  Import and build a private copy of a Cargo project
+
+In a project
+  sr check  Check types and lints
+  sr run    Build and run a binary
+  sr test   Run the tests
+
+Run `sr --help` to list commands.

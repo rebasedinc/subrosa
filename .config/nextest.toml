@@ -1,0 +1,32 @@
+# cargo-nextest: the test runner of `cargo xtask test`. The gate runs the tests with
+# `sr test`, whose `[test]` is the import of this file. The version is pinned in
+# xtask/src/toolchain.rs.
+nextest-version = { required = "0.9.152", recommended = "0.9.152" }
+
+[profile.default]
+retries = 0
+flaky-result = "fail"
+success-output = "never"
+failure-output = "immediate-final"
+fail-fast = true
+# The deadline of each test: 10 periods of 60 s. The slowest test that passes in the lanes took 138 s (Windows), and
+# a test of another checkout holds no lease of this one. So a test that hangs fails, and no run waits for it with no
+# bound. The `[test]` of `subrosa.toml` gives `sr test` the same deadline.
+slow-timeout = { period = "60s", terminate-after = 10 }
+
+# Reserve the runner before a test takes the checkout's admission service. Other fixtures finish before its clock starts.
+[[profile.default.overrides]]
+filter = 'test(~::machine_lease_)'
+threads-required = 'num-test-threads'
+
+# The merge gate: the same test semantics, reporting every failure.
+[profile.ci]
+inherits = "default"
+fail-fast = false
+
+[profile.ci.junit]
+path = "junit.xml"
+store-success-output = false
+store-failure-output = true
+report-skipped = "none"
+flaky-fail-status = "failure"

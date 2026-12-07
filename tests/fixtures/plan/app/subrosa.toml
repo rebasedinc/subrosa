@@ -1,0 +1,9 @@
+[package]
+name = "app"
+
+[deps]
+util = true
+
+[features]
+default = ["fast"]
+fast = ["util/fast"]

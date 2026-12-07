@@ -1,0 +1,7 @@
+[[profile.default.overrides]]
+filter = 'binary(my_ffi)'
+retries = 2
+
+[[profile.default.overrides]]
+filter = 'not binary_id(my-ffi)'
+slow-timeout = "30s"

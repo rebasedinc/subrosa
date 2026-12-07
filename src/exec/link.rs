@@ -1,0 +1,614 @@
+//! The tools of Mac links and build scripts, immutable object paths for incremental links, and stable object names in
+//! incremental Rust archives.
+
+#[cfg(any(target_os = "macos", windows))]
+use std::{env, io::Read, process::ExitCode};
+#[cfg(target_os = "macos")]
+use std::{
+    ffi::OsStr,
+    io::{BufWriter, Write},
+    os::unix::ffi::{OsStrExt, OsStringExt},
+    process::Command,
+};
+use std::{
+    ffi::OsString,
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub(super) use windows::{MSVC_LINKER, MSVC_OUT, MSVC_STORE};
+
+use crate::engine::{Cx, Failure, Query};
+
+pub(crate) const MSVC_ROLE: &str = "--sr-msvc-linker";
+
+use super::action::Exec;
+#[cfg(target_os = "macos")]
+use super::action::Miss;
+#[cfg(target_os = "macos")]
+use crate::format::response;
+use crate::toolchain::{DEVELOPER_DIR, lower::Listing};
+#[cfg(any(target_os = "macos", windows))]
+use crate::{cli, sys::process};
+use crate::{diagnostic::Diagnostic, format::archive, model::Interner};
+
+#[cfg(target_os = "macos")]
+pub(super) const MAC_LINKER: &str = "SUBROSA_MAC_LINKER";
+#[cfg(target_os = "macos")]
+pub(super) const MAC_OUT: &str = "SUBROSA_MAC_OUT";
+#[cfg(target_os = "macos")]
+pub(super) const MAC_RELATIVE_OUT: &str = "SUBROSA_MAC_RELATIVE_OUT";
+#[cfg(target_os = "macos")]
+pub(super) const MAC_ARGUMENTS: &str = "SUBROSA_MAC_ARGUMENTS";
+
+/// Whether the host program handles private MSVC links. State verifies this input before it reuses lowering. Each
+/// such link names the program in `-C linker=`, and rustc takes no argument that is not UTF-8. So a program whose path
+/// is not UTF-8 handles none, and each link takes the lld of the toolchain, as a link that `rustflags` names does.
+#[derive(Debug)]
+pub(crate) struct LinkerEntry;
+
+impl Query for LinkerEntry {
+    const NAME: &'static str = "LinkerEntry";
+    const INPUT: bool = true;
+    type Key = u32;
+    type Value = bool;
+
+    async fn compute(_: &mut Cx<'_>, _: &u32) -> Result<bool, Failure> {
+        #[cfg(windows)]
+        let available =
+            process::program().is_some() && env::current_exe().is_ok_and(|program| program.to_str().is_some());
+        #[cfg(not(windows))]
+        let available = false;
+        Ok(available)
+    }
+}
+
+/// A shared view of the selected compiler paths and SDK. Each driver runs in place and needs no private environment.
+#[cfg(target_os = "macos")]
+pub(super) fn apple_drivers(
+    store: &crate::store::Store,
+    tools: &crate::toolchain::Xcode,
+    sr: &Path,
+) -> io::Result<PathBuf> {
+    use crate::digest::{Domain, Encoder};
+    use crate::sys::fs::At;
+    let mut key = Encoder::new(Domain::Fingerprint);
+    key.str(&crate::store::build());
+    for path in [sr, &tools.clang, &tools.clangxx, &tools.sdk] {
+        key.bytes(path.as_os_str().as_bytes());
+    }
+    let tools_dir = store.toolchains("drivers").join(key.finish().hex().digits(32));
+    store.hold(&tools_dir);
+    let dir = tools_dir.join("apple-cc");
+    fs::create_dir_all(&dir).at(&dir)?;
+    for (name, target) in [
+        ("clang", sr),
+        ("clang++", sr),
+        ("c", &tools.clang),
+        ("cxx", &tools.clangxx),
+        ("sdk", &tools.sdk),
+    ] {
+        let link = dir.join(name);
+        match std::os::unix::fs::symlink(target, &link) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && fs::read_link(&link).at(&link)? == target => {
+            }
+            made => made.at(&link)?,
+        }
+    }
+    Ok(dir)
+}
+
+/// Rustc runs `dsymutil` by name. Use the selected Xcode tool before the system launcher.
+/// Keep earlier user tools in their search order. Only native compiler and rustdoc links receive this path.
+#[cfg(target_os = "macos")]
+pub(super) fn debug_tool_path(tools: Option<&crate::toolchain::Xcode>, env: &mut [(OsString, OsString)]) {
+    let Some(bin) = tools.and_then(|tools| tools.clang.parent()) else {
+        return;
+    };
+    for (_, value) in env.iter_mut().filter(|(name, _)| name == "PATH") {
+        let mut dirs: Vec<_> = std::env::split_paths(value).collect();
+        if let Some(at) = dirs.iter().position(|dir| dir == Path::new("/usr/bin")) {
+            dirs.insert(at, bin.to_path_buf());
+            // A developer directory with a colon cannot form a PATH entry. Keep the caller's search in that case.
+            if let Ok(path) = std::env::join_paths(dirs) {
+                *value = path;
+            }
+        }
+    }
+}
+
+/// Applies the macOS compiler search paths for this invocation, as xcrun(1) specifies.
+#[cfg(target_os = "macos")]
+fn apple_cc(dir: &Path, cxx: bool, args: &[OsString]) -> io::Result<Command> {
+    let sdk = env::var_os("SDKROOT").filter(|value| !value.is_empty());
+    // Apple's launcher resolves a named SDK, including an SDK from another platform.
+    if sdk
+        .as_ref()
+        .is_some_and(|value| value != "macosx" && !Path::new(value).is_absolute())
+    {
+        let mut command = Command::new(if cxx { "/usr/bin/c++" } else { "/usr/bin/cc" });
+        command.args(args);
+        return Ok(command);
+    }
+    let native = fs::read_link(dir.join(if cxx { "cxx" } else { "c" }))?;
+    let mut command = Command::new(native);
+    command.args(args);
+    if sdk.as_deref() == Some(OsStr::new("macosx")) {
+        command.env("SDKROOT", fs::read_link(dir.join("sdk"))?);
+    } else if sdk.is_none() {
+        // The system compiler uses the unversioned SDK path for an implicit SDK.
+        command.env("SDKROOT", fs::read_link(dir.join("sdk"))?.with_file_name("MacOSX.sdk"));
+        let mut headers = true;
+        let mut libraries = true;
+        for arg in args {
+            let arg = arg.as_bytes();
+            if arg.starts_with(b"-isysroot") || arg == b"--sysroot" || arg.starts_with(b"--sysroot=") {
+                return Ok(command);
+            }
+            headers &= !matches!(arg, b"-nostdinc" | b"-nostdsysteminc");
+            libraries &= !matches!(arg, b"-Z" | b"-Wl,-Z");
+        }
+        for (include, name, local) in [
+            (headers, "CPATH", "/usr/local/include"),
+            (libraries, "LIBRARY_PATH", "/usr/local/lib"),
+        ] {
+            if include {
+                let mut paths = OsString::new();
+                if let Some(prior) = env::var_os(name) {
+                    paths = prior;
+                    paths.push(":");
+                }
+                paths.push(local);
+                command.env(name, paths);
+            }
+        }
+    }
+    Ok(command)
+}
+
+/// Handles a private native link. A normal start registers the program for later compiler calls.
+#[cfg(any(target_os = "macos", windows))]
+pub fn linker_entry(program: &Path, args: &[OsString]) -> Option<ExitCode> {
+    #[cfg(windows)]
+    if let Some(prepared) = windows::command(args) {
+        let error = match prepared {
+            Ok(command) => process::replace(command),
+            Err(error) => error,
+        };
+        let failed = Diagnostic::error("SR5016", "cannot prepare the MSVC link").note(error.to_string());
+        return Some(cli::error(args, &failed));
+    }
+    let source = match program.is_absolute() {
+        true => program.to_path_buf(),
+        false => env::current_exe().ok()?,
+    };
+    #[cfg(target_os = "macos")]
+    if let Some(dir) = source.parent().filter(|dir| dir.ends_with("apple-cc"))
+        && let Some(name @ ("clang" | "clang++")) = source.file_name().and_then(OsStr::to_str)
+    {
+        let error = match apple_cc(dir, name == "clang++", args) {
+            Ok(command) => process::replace(command),
+            Err(error) => error,
+        };
+        let failed = Diagnostic::error("SR5016", "cannot start the Mac C compiler").note(error.to_string());
+        return Some(cli::error(args, &failed));
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(out) = env::var_os(MAC_OUT)
+        && source == Path::new(&out).with_extension("link")
+    {
+        let error = match command(args, Path::new(&out)) {
+            Ok(command) => process::replace(command),
+            Err(error) => error,
+        };
+        let failed = Diagnostic::error("SR5016", "cannot prepare the Mac link").note(error.to_string());
+        return Some(cli::error(args, &failed));
+    }
+    process::enter(source);
+    None
+}
+
+/// Gives the compiler the same output spelling in each workspace: a link in `links`, the directory of the links of the
+/// root relative to it ([`crate::project::Root::links`]). Each link points to that workspace's slot.
+pub(super) fn relative_output(root: &Path, links: &Path, store: &Path, out: &Path) -> io::Result<PathBuf> {
+    let name = out
+        .file_name()
+        .ok_or_else(|| io::Error::other("the compiler output link has no name"))?;
+    let parent = links.join(crate::store::workspace(store));
+    crate::sys::fs::confined(root, root, &parent)?;
+    let relative = parent.join(name);
+    let absolute = root.join(&relative);
+    let existing = || -> io::Result<()> {
+        if crate::sys::fs::plain(fs::read_link(&absolute)?) == out {
+            Ok(())
+        } else {
+            Err(io::ErrorKind::AlreadyExists.into())
+        }
+    };
+    match existing() {
+        Ok(()) => return Ok(relative),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    // The workspace listing is already an input. Create entries only below an existing target directory.
+    let mut below = parent.components();
+    let target = root.join(
+        below
+            .next()
+            .ok_or_else(|| io::Error::other("the link directory is empty"))?,
+    );
+    if !target.is_dir() {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    let mut dir = target;
+    for part in below {
+        dir.push(part);
+        match fs::create_dir(&dir) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            made => made?,
+        }
+    }
+    crate::sys::fs::confined(root, root, &parent)?;
+    match crate::sys::fs::relink(out, &absolute, true) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => existing()?,
+        linked => linked?,
+    }
+    Ok(relative)
+}
+
+/// The original clang invocation, with immutable paths for files in this compile's output directory.
+#[cfg(target_os = "macos")]
+fn command(args: &[OsString], out: &Path) -> io::Result<Command> {
+    let linker = env::var_os(MAC_LINKER).ok_or_else(|| io::Error::other("the Mac link has no tool"))?;
+    let real = fs::canonicalize(out)?;
+    let mut outputs = vec![out.to_path_buf()];
+    if let Some(relative) = env::var_os(MAC_RELATIVE_OUT).filter(|relative| !relative.is_empty()) {
+        let relative = PathBuf::from(relative);
+        if relative.is_absolute() || fs::canonicalize(&relative)? != real {
+            return Err(io::Error::other("the Mac output link changed"));
+        }
+        outputs.extend([
+            env::current_dir()?.join(&relative),
+            Path::new(".").join(&relative),
+            relative,
+        ]);
+    }
+    let mut to = real.as_os_str().as_bytes().to_vec();
+    to.push(b'/');
+    let mut arguments = Vec::new();
+    let mut packed = false;
+    for argument in args {
+        if let Some(file) = argument.as_bytes().strip_prefix(b"@").filter(|file| !file.is_empty()) {
+            let file = Path::new(OsStr::from_bytes(file));
+            // rustc owns these response files. Clang reads user response files in their original form.
+            if file.starts_with(&real) || outputs.iter().any(|out| file.starts_with(out)) {
+                arguments.extend(read_response(file)?);
+                packed = true;
+                continue;
+            }
+        }
+        arguments.push(argument.clone());
+    }
+    for output in outputs {
+        let mut from = output.as_os_str().as_bytes().to_vec();
+        from.push(b'/');
+        for argument in &mut arguments {
+            *argument = output_path(argument, &from, &to);
+        }
+    }
+    let mut command = Command::new(linker);
+    for name in [MAC_LINKER, MAC_OUT, MAC_RELATIVE_OUT, MAC_ARGUMENTS] {
+        command.env_remove(name);
+    }
+    if packed {
+        let path = env::var_os(MAC_ARGUMENTS).ok_or_else(|| io::Error::other("the Mac link has no argument file"))?;
+        let mut file = BufWriter::new(fs::File::create(&path)?);
+        for argument in &arguments {
+            response::write(argument.as_bytes(), &mut file)?;
+        }
+        file.flush()?;
+        let mut at = OsString::from("@");
+        at.push(path);
+        command.arg(at);
+    } else {
+        command.args(arguments);
+    }
+    Ok(command)
+}
+
+/// Reads the bounded response file of rustc. LLVM removes a UTF-8 byte-order mark before tokenization.
+#[cfg(target_os = "macos")]
+fn read_response(path: &Path) -> io::Result<Vec<OsString>> {
+    let bytes = response_bytes(path)?;
+    let input = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    Ok(response::parse(input).into_iter().map(OsString::from_vec).collect())
+}
+
+/// Reads the bounded bytes of a compiler-owned argument file.
+#[cfg(any(target_os = "macos", windows))]
+fn response_bytes(path: &Path) -> io::Result<Vec<u8>> {
+    let limit = crate::format::MAX_BYTES;
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(u64::try_from(limit).map_err(io::Error::other)? + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        let message = if cfg!(target_os = "macos") {
+            "the Mac link argument file exceeds 64 MiB"
+        } else {
+            "the link argument file exceeds 64 MiB"
+        };
+        return Err(io::Error::other(message));
+    }
+    Ok(bytes)
+}
+
+/// Replaces each output prefix, also inside a clang option, without changing other argument bytes.
+#[cfg(target_os = "macos")]
+fn output_path(argument: &OsStr, from: &[u8], to: &[u8]) -> OsString {
+    let mut rest = argument.as_bytes();
+    let Some(first) = rest.windows(from.len()).position(|bytes| bytes == from) else {
+        return argument.to_owned();
+    };
+    let mut replaced = Vec::with_capacity(rest.len() - from.len() + to.len());
+    let mut next = Some(first);
+    while let Some(at) = next {
+        let (prefix, after) = rest.split_at(at);
+        replaced.extend_from_slice(prefix);
+        replaced.extend_from_slice(to);
+        rest = after.split_at(from.len()).1;
+        next = rest.windows(from.len()).position(|bytes| bytes == from);
+    }
+    replaced.extend_from_slice(rest);
+    OsString::from_vec(replaced)
+}
+
+impl Exec<'_> {
+    /// The job that gives the objects of the incremental Rust archive of action `index` in `out` stable names. The
+    /// caller runs it after a confirmed compiler cleanup, before the seal. It writes in place, because rustc writes
+    /// each archive as a new file that no other file of the slot shares. A failure is SR5016, which names the package
+    /// of the library.
+    pub(in crate::exec) fn rust_archive(
+        &self,
+        index: usize,
+        names: &Interner,
+        out: &Path,
+    ) -> Option<impl FnOnce() -> Result<(), Diagnostic> + Send + use<>> {
+        let path = out.join(self.lowering.rust_archive(self.units, names, index)?);
+        let package = names
+            .text(self.units.units[self.lowering.unit(index).0].package)
+            .to_owned();
+        Some(move || {
+            let stable = fs::metadata(&path).and_then(|metadata| {
+                if crate::sys::fs::links(&path, &metadata)? != 1 {
+                    return Err(io::Error::other("another name shares the file of the archive"));
+                }
+                archive::stabilize(&mut fs::File::options().read(true).write(true).open(&path)?)
+            });
+            stable.map_err(|error| {
+                let message = format!("cannot give stable object names to the library archive of `{package}`");
+                Diagnostic::error("SR5016", message).note(error.to_string())
+            })
+        })
+    }
+
+    /// Configures the linker entry of this slot. The slot lock protects its helper until rustc ends.
+    #[cfg(target_os = "macos")]
+    pub(super) fn mac_linker(
+        &self,
+        index: usize,
+        miss: &Miss,
+        names: &Interner,
+        env: &mut Vec<(OsString, OsString)>,
+    ) -> Option<(PathBuf, PathBuf)> {
+        let slot = miss.slot.as_ref()?;
+        let out = slot.out.as_ref()?;
+        if !self.lowering.mac_debug_link(self.units, names, index) {
+            return None;
+        }
+        let program = process::program()?;
+        let clang = &self.xcode.as_ref()?.clang;
+        env.extend([
+            (MAC_LINKER.into(), clang.as_os_str().to_owned()),
+            (MAC_OUT.into(), out.as_os_str().to_owned()),
+            (
+                MAC_RELATIVE_OUT.into(),
+                miss.relative_out.clone().unwrap_or_default().into_os_string(),
+            ),
+            (MAC_ARGUMENTS.into(), miss.operation.file("link-args").into_os_string()),
+        ]);
+        Some((program.to_path_buf(), slot.dir.with_extension("link")))
+    }
+
+    /// Gives a default Mac link the Xcode Clang that loads the tracer. Rustc resolves a project-selected linker itself.
+    pub(super) fn linker(&self, index: usize, names: &Interner, args: &mut Vec<OsString>) {
+        let link = self.lowering.listing(self.units, index) == Some(Listing::Traced);
+        let (unit, _) = self.lowering.unit(index);
+        if let Some(xcode) = &self.xcode
+            && link
+            && self.lowering.macos(&self.units.units[unit])
+        {
+            let codegen = &self.units.codegen[self.units.units[unit].codegen.index()];
+            if codegen.linker.is_some() || crate::project::selects_linker(codegen.flags(names)) {
+                return;
+            }
+            let mut option = OsString::from("linker=");
+            option.push(&xcode.clang);
+            args.splice(0..0, ["-C".into(), option]);
+        }
+    }
+
+    /// The variables of the tools of Xcode for action `index` on a macOS host, each with the value that
+    /// subrosa gives it. A link for macOS gets the SDK in `SDKROOT`. Build scripts get the variables that the `cc` crate
+    /// reads. The C drivers set an implicit SDK only when they run. macOS targets also get target-specific tools. A kind of tool
+    /// that the user names gets no value, so the script keeps the tool of the user. A build script also gets the
+    /// `DEVELOPER_DIR` of the user, so the `xcrun` that it starts selects the developer directory of these tools. An
+    /// entry of the root `[env]` wins.
+    pub(super) fn xcode_vars(&self, index: usize) -> Vec<(String, Option<PathBuf>)> {
+        let (Some(xcode), (unit, run)) = (&self.xcode, self.lowering.unit(index)) else {
+            return Vec::new();
+        };
+        let macos = self.lowering.macos(&self.units.units[unit]);
+        let sdk = ("SDKROOT".to_owned(), Some(xcode.sdk.clone()));
+        if !run {
+            let link = self.lowering.listing(self.units, index) == Some(Listing::Traced);
+            return if link && macos { vec![sdk] } else { Vec::new() };
+        }
+        let [cc, cxx, ar] = self.named;
+        let given = |named: bool, path: &PathBuf| (!named).then(|| path.clone());
+        let compiler = |name, system| {
+            self.apple_drivers
+                .as_ref()
+                .map_or_else(|| PathBuf::from(system), |dir| dir.join(name))
+        };
+        let (clang, clangxx) = (compiler("clang", "/usr/bin/cc"), compiler("clang++", "/usr/bin/c++"));
+        let mut vars = vec![("HOST_CC".to_owned(), given(cc, &clang))];
+        if let Some(selected) = &xcode.selected
+            && self.given(DEVELOPER_DIR).is_none()
+        {
+            vars.push((DEVELOPER_DIR.to_owned(), Some(selected.clone())));
+        }
+        if macos {
+            let triple = self.names.read().text(self.units.units[unit].triple).to_owned();
+            for (named, tool, path) in [(cc, "CC", &clang), (cxx, "CXX", &clangxx), (ar, "AR", &xcode.ar)] {
+                vars.push((format!("{tool}_{triple}"), given(named, path)));
+            }
+        }
+        vars
+    }
+}
+
+/// The exact value of the Xcode tool variable `name` among `vars`, the [`Exec::xcode_vars`] of an action: `None` when
+/// subrosa supplies no such variable, and `Some(None)` when the user names that tool kind.
+pub(super) fn xcode_var(vars: &[(String, Option<PathBuf>)], name: &str) -> Option<Option<OsString>> {
+    let (_, value) = vars.iter().find(|(known, _)| known == name)?;
+    Some(value.as_ref().map(|path| path.as_os_str().to_owned()))
+}
+
+/// Preparing a compiler link cannot change the captured workspace listing. An existing cache can hold the link.
+/// The fixture supplies an absent target directory and an existing output file for the link to resolve.
+#[cfg(all(test, any(target_os = "macos", windows)))]
+#[test]
+fn the_compiler_output_link_needs_an_existing_target_directory() {
+    let scratch = crate::scratch::Scratch::new("relative-output").unwrap();
+    let out = scratch.join("store/unit.out");
+    fs::create_dir_all(&out).unwrap();
+    let root = scratch.join("workspace");
+    fs::create_dir(&root).unwrap();
+    let store = out.parent().unwrap();
+    let links = Path::new("target/.subrosa/links");
+    assert_eq!(
+        relative_output(&root, links, store, &out).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(
+        fs::symlink_metadata(root.join("target")).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    fs::create_dir(root.join("target")).unwrap();
+    let link = relative_output(&root, links, store, &out).unwrap();
+    assert_eq!(
+        crate::sys::fs::real(&root.join(&link)).unwrap(),
+        crate::sys::fs::real(&out).unwrap()
+    );
+    assert_eq!(relative_output(&root, links, store, &out).unwrap(), link);
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::{MAC_ARGUMENTS, MAC_LINKER, MAC_OUT, MAC_RELATIVE_OUT};
+    use std::{fs, os::unix::fs::symlink, path::Path, process::Command};
+
+    /// Contract: the private Mac entry resolves owned response paths before clang sees them, also each
+    /// path inside one option. A response holds at most 64 MiB. A larger or missing response fails with SR5016. The
+    /// private variables leave a normal start of subrosa unchanged. Catches response files forwarded with mutable paths, and
+    /// an option with only its first path resolved. Catches a bound that refuses 64 MiB or reads a larger response in
+    /// part. Also catches a swallowed read error and Cargo mistaken for the linker. Oracle: clang's printed link command
+    /// names the physical paths. ld64 takes `-filelist file,dirname`. The package version defines normal stdout.
+    #[test]
+    fn the_mac_linker_resolves_responses_and_reports_missing_files() {
+        let root = std::env::temp_dir().join(format!("sr-mac-link-{}", std::process::id()));
+        let real = root.join("immutable");
+        fs::create_dir_all(real.join("rustc")).unwrap();
+        let root = fs::canonicalize(root).unwrap();
+        let real = fs::canonicalize(real).unwrap();
+        let out = root.join("unit.out");
+        symlink(&real, &out).unwrap();
+        let relative = Path::new("output");
+        symlink(&out, root.join(relative)).unwrap();
+        let helper = out.with_extension("link");
+        symlink(super::super::tests::program(), &helper).unwrap();
+        for name in ["one.o", "two.o"] {
+            fs::write(real.join(name), b"").unwrap();
+        }
+        let response = relative.join("rustc/arguments");
+        let text = format!(
+            "\"-###\" \"{}/one.o\" \"{}/two.o\" \"-Xlinker\" \"-filelist\" \"-Xlinker\" \"./output/rustc/objects,output/rustc\" \
+             \"-o\" \"output/app\"\n",
+            out.display(),
+            root.join(relative).display(),
+        );
+        // The response at its bound, with `extra` bytes more. A newline separates two arguments and adds none.
+        let bound = |extra: usize| {
+            let padding = "\n".repeat((64 << 20) - text.len() + extra);
+            fs::write(root.join(&response), format!("{text}{padding}")).unwrap();
+        };
+        bound(0);
+        let found = Command::new("/usr/bin/xcrun")
+            .args(["--find", "clang"])
+            .output()
+            .unwrap();
+        assert!(found.status.success(), "{found:?}");
+        let clang = String::from_utf8(found.stdout).unwrap();
+        let arguments = root.join("arguments");
+        let run = || {
+            let mut at = std::ffi::OsString::from("@");
+            at.push(&response);
+            Command::new(&helper)
+                .current_dir(&root)
+                .arg(at)
+                .env(MAC_LINKER, clang.trim())
+                .env(MAC_OUT, &out)
+                .env(MAC_RELATIVE_OUT, relative)
+                .env(MAC_ARGUMENTS, &arguments)
+                .output()
+                .unwrap()
+        };
+        let output = run();
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let shown = String::from_utf8(output.stderr).unwrap();
+        assert!(!shown.contains(&out.display().to_string()), "{shown}");
+        for name in ["one.o", "two.o", "app"] {
+            assert!(shown.contains(&real.join(name).display().to_string()), "{shown}");
+        }
+        let list = format!("\"{0}/rustc/objects,{0}/rustc\"", real.display());
+        assert!(shown.contains(&list), "{shown}");
+        bound(1);
+        let large = run();
+        assert_eq!(large.status.code(), Some(1));
+        let shown = String::from_utf8(large.stderr).unwrap();
+        assert!(shown.contains("the Mac link argument file exceeds 64 MiB"), "{shown}");
+        fs::remove_file(root.join(&response)).unwrap();
+        let missing = run();
+        assert_eq!(missing.status.code(), Some(1));
+        let shown = String::from_utf8(missing.stderr).unwrap();
+        assert!(shown.contains("error[SR5016]: cannot prepare the Mac link"), "{shown}");
+        let normal = Command::new(super::super::tests::program())
+            .arg("--version")
+            .env(MAC_OUT, out)
+            .output()
+            .unwrap();
+        assert_eq!(
+            (normal.status.code(), normal.stdout, normal.stderr),
+            (
+                Some(0),
+                format!("subrosa {}\n", env!("CARGO_PKG_VERSION")).into_bytes(),
+                vec![]
+            )
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+}

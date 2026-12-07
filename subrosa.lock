@@ -1,0 +1,160 @@
+version = "1.0"
+
+[options]
+duplicates = "deny-public"
+min-publish-age = "1 week"
+
+[toolchain.build]
+channel = "nightly-2026-11-25"
+release = "1.102.0-nightly"
+date = "2026-11-25"
+commit = "739adecd444342128b4ef32cbbd8352856cb1651"
+manifest = "sha256:d43691d820fcf0ac966c0dc2452dc2507b1c29292bcd584aed77b7cc367738a7"
+
+[member.subrosa]
+dir = ""
+requires.deps = [
+ { key = "deps.rsasync", git = "https://github.com/loadingalias/rsasync", branch = "main", features = ["std"], default-features = false },
+ { key = "deps.rscrypto", git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["blake3", "crc32", "ed25519", "rapidhash", "sha2", "siphash", "std"], default-features = false },
+ { key = "deps.rscrypto-rustls", git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["aes-gcm", "chacha20poly1305", "ecdsa-p256", "ecdsa-p384", "ed25519", "hkdf", "hmac", "ml-kem", "p256-ecdh", "p384-ecdh", "rsa", "sha2", "x25519"], default-features = false },
+ { key = "deps.rustls", version = "=0.24.0-dev.3", features = ["std", "webpki"], default-features = false },
+ { key = "deps.tokio", version = "=1.54.1", features = ["process", "rt", "signal", "sync", "time"], default-features = false },
+ { key = "deps.libc", version = "=0.2.191", when = "cfg(unix)" },
+ { key = "deps.signal-hook-registry", version = "=1.4.8", when = "cfg(unix)" },
+ { key = "deps.windows-sys", version = "=0.61.2", features = ["Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Globalization", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"], default-features = false, when = "cfg(windows)" },
+]
+
+[member.tracer]
+dir = "tracer"
+
+[member.xtask]
+dir = "xtask"
+
+[package."bytes 1"]
+version = "1.12.1"
+sha256 = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
+
+[package."errno 0.3"]
+version = "0.3.14"
+sha256 = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
+deps = [
+ "libc",
+ "windows-sys",
+]
+
+[package."libc 0.2"]
+version = "0.2.191"
+sha256 = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+
+[package."mio 1"]
+version = "1.2.4"
+sha256 = "1788edb87fdc09c7e26304471e2f5be8cdefb1b6930d6e3985fc02ff53bf86ee"
+deps = [
+ "libc",
+ "wasi",
+ "windows-sys",
+]
+
+[package."pin-project-lite 0.2"]
+version = "0.2.19"
+sha256 = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
+
+[package."rsasync 0.1 (git https://github.com/loadingalias/rsasync branch main)"]
+version = "0.1.0-alpha.2"
+revision = "sha1:96df3ef549d9cc29dc65d93e432022658cf1242e"
+deps = [
+ "rstypes",
+]
+
+[package."rscrypto 0.12 (git https://github.com/loadingalias/rscrypto branch main)"]
+version = "0.12.0"
+revision = "sha1:4b1899d17821da07a2866510036fe57e3a820e89"
+
+[package."rscrypto-rustls 0.0.0 (git https://github.com/loadingalias/rscrypto branch main)"]
+version = "0.0.0"
+revision = "sha1:4b1899d17821da07a2866510036fe57e3a820e89"
+dir = "rscrypto-rustls"
+deps = [
+ "rscrypto",
+ "rustls",
+ "rustls-pki-types",
+ "rustls-webpki",
+ "zeroize",
+]
+
+[package."rstypes 0.1 (git https://github.com/loadingalias/rsasync branch main)"]
+version = "0.1.0-alpha.2"
+revision = "sha1:96df3ef549d9cc29dc65d93e432022658cf1242e"
+dir = "rstypes"
+
+[package."rustls 0.24"]
+version = "0.24.0-dev.3"
+sha256 = "e7378b5d914866a2f4314e852d1d54293aea3f5781f1191841821c63f7ef6af7"
+deps = [
+ "rustls-pki-types",
+ "rustls-webpki",
+ "subtle",
+ "zeroize",
+]
+
+[package."rustls-pki-types 1"]
+version = "1.16.0"
+sha256 = "102f35f7de7b06d8c61f1cff6592f5253e0dea431c74867aad5dfd70f44663fb"
+deps = [
+ "zeroize",
+]
+
+[package."rustls-webpki 0.104"]
+version = "0.104.0-alpha.8"
+sha256 = "e4f05eb03bb89c8b88908947d1add6fbe564e58db7b686dbda59691aaec0e450"
+deps = [
+ "rustls-pki-types",
+ "untrusted",
+]
+
+[package."signal-hook-registry 1"]
+version = "1.4.8"
+sha256 = "c4db69cba1110affc0e9f7bcd48bbf87b3f4fc7c61fc9155afd4c469eb3d6c1b"
+deps = [
+ "errno",
+ "libc",
+]
+
+[package."subtle 2"]
+version = "2.6.1"
+sha256 = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
+
+[package."tokio 1"]
+version = "1.54.1"
+sha256 = "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3"
+deps = [
+ "bytes",
+ "libc",
+ "mio",
+ "pin-project-lite",
+ "signal-hook-registry",
+ "windows-sys",
+]
+
+[package."untrusted 0.9"]
+version = "0.9.0"
+sha256 = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
+
+[package."wasi 0.11"]
+version = "0.11.1+wasi-snapshot-preview1"
+sha256 = "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
+
+[package."windows-link 0.2"]
+version = "0.2.1"
+sha256 = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
+
+[package."windows-sys 0.61"]
+version = "0.61.2"
+sha256 = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
+deps = [
+ "windows-link",
+]
+
+[package."zeroize 1"]
+version = "1.9.1"
+sha256 = "e13084392c5e4bc371903e2935a5eaeed24905a7511356b883835e18a78f6879"

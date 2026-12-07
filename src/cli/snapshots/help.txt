@@ -1,0 +1,63 @@
+subrosa 0.1.0 — build and manage Rust projects
+
+Usage: sr <command> [options]
+
+Project
+  init            Create a package in an existing directory
+  new             Create a package in a new directory
+  import          Write native manifests for a Cargo workspace
+  export          Write the Cargo files of the project
+
+Build
+  build           Build the project
+  check           Check the project
+  run             Build a binary and run it
+  test            Build the tests and run them
+  bench           Build the benches and run each one alone
+  fuzz            Fuzz each fuzz crate
+  doc             Document the project with rustdoc
+  fmt             Format each crate of the project with rustfmt
+  fix             Write each confirmed fix, then check again
+  ci              Run each required check
+  preinstantiate  Preview a helper that compiles selected async methods
+
+Inspect
+  query           Show the facts of the project
+  why             Explain a plan or a build
+  editor          Give an editor what a file needs
+
+Dependencies
+  lock            Resolve each domain and write its lock
+  update          Take newer versions of locked packages
+  add             Add dependencies to a manifest, then lock
+  remove          Remove dependencies from a manifest, then lock
+  fetch           Fetch each source and toolchain into the store
+  vendor          Write locked sources into the vendor directory
+
+Publish
+  package         Write the archive of each package
+  publish         Publish each package to its registry
+  yank            Yank a version of a package
+
+Help
+  help            Show help for subrosa or a command
+  explain         Explain a diagnostic code
+
+Setup
+  self            Manage the installed sr executable
+  completions     Print a shell completion script
+  clean           Remove the build state of this workspace
+  store           Manage the store of this machine
+
+Options
+  -h, --help             Show help
+  -V, --version          Show version
+      --format <format>  human or json
+      --color <when>     auto, always, or never
+      --set <key=value>  Override a configuration key for this run
+      --offline          Use no network, and name what the store lacks
+  -j, --jobs <n>         Run at most this many actions and tool threads at once
+                         (the machine key `jobs`)
+      --trace <file>     Write a Chrome trace of the command to this file
+
+Run `sr help <command>` for details. Everything is experimental in 0.x.

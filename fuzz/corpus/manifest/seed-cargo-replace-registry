@@ -1,0 +1,10 @@
+€[package]
+name = "a"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+b = "0.1"
+
+[replace]
+"registry+https://github.com/rust-lang/crates.io-index#b@0.1.0" = { path = "b" }

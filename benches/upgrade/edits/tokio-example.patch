@@ -1,0 +1,17 @@
+--- a/examples/hello_world.rs
++++ b/examples/hello_world.rs
+@@ -1,4 +1,4 @@
+-//! A simple client that opens a TCP stream, writes "hello world\n", and closes
++//! A simple client that opens a TCP stream, writes "hello tokio\n", and closes
+ //! the connection.
+ //!
+ //! To start a server that this client can talk to on port 6142, you can use this command:
+@@ -24,7 +24,7 @@
+     let mut stream = TcpStream::connect("127.0.0.1:6142").await?;
+     println!("created stream");
+
+-    let result = stream.write_all(b"hello world\n").await;
++    let result = stream.write_all(b"hello tokio\n").await;
+     println!("wrote to stream; success={:?}", result.is_ok());
+
+     Ok(())

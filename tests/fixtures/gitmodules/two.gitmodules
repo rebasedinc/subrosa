@@ -1,0 +1,7 @@
+[submodule "one"]
+	path = a/one
+	url = ../one
+[submodule "two"]
+	path = b/two
+	url = ./two
+	update = checkout

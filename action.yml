@@ -1,0 +1,75 @@
+# The GitHub Action of subrosa. A workflow uses it in one step after `actions/checkout`:
+#
+#   - uses: rebasedinc/subrosa@<full commit>
+#
+# It installs the release of sr that the commit of the action is, with no token, and verifies its signed digest, its
+# version, and its revision. It restores the newest store of the same OS and architecture, and runs `sr ci`. Only a push to the default branch keeps the store: `sr store gc --ci`
+# shrinks it, and the cache saves it with a key for the commit. A pull request writes no cache entry. A failed restore
+# warns, and sr builds with an empty store. docs/guides/ci.md shows the workflows.
+name: subrosa
+description: Run sr in one step, with its store in the cache of the repository.
+inputs:
+  run:
+    description: The arguments of sr, as words separated by spaces. No word is a glob.
+    default: ci
+  version:
+    description: The version of the release of sr, such as 0.1.0. When empty, the release of the commit of the action.
+    default: ''
+  submit-dependencies:
+    description: "When true, a push to the default branch submits the dependencies of the locks to GitHub. The job needs `contents: write`."
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Install sr
+      id: install
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        REVISION: ${{ github.action_ref }}
+        RUN: ${{ inputs.run || 'ci' }}
+      run: sh "$GITHUB_ACTION_PATH/installer/action.sh" install
+
+    - name: Restore the store
+      uses: "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" # v6.1.0
+      with:
+        path: ${{ runner.temp }}/subrosa-store
+        key: sr-store-${{ runner.os }}-${{ runner.arch }}-${{ steps.install.outputs.run }}-${{ github.sha }}
+        restore-keys: |
+          sr-store-${{ runner.os }}-${{ runner.arch }}-${{ steps.install.outputs.run }}-
+          sr-store-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Run sr
+      shell: bash
+      env:
+        RUN: ${{ inputs.run || 'ci' }}
+      run: sh "$GITHUB_ACTION_PATH/installer/action.sh" run
+
+    # The dependency graph of GitHub takes the snapshot of the commit, which names the commit and the job.
+    - name: Submit the dependencies
+      if: >-
+        !cancelled() && inputs.submit-dependencies == 'true' && steps.install.outcome == 'success' &&
+        github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        sr query inventory github --locked | curl --fail-with-body -sS --data-binary @- \
+          -H "Accept: application/vnd.github+json" -H "Authorization: Bearer $GITHUB_TOKEN" \
+          -H "X-GitHub-Api-Version: 2026-03-10" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/dependency-graph/snapshots"
+
+    # Only a push to the default branch keeps the store, also when sr failed: each result in it is valid.
+    - name: Collect the store
+      id: gc
+      if: >-
+        !cancelled() && steps.install.outcome == 'success' && github.event_name == 'push' &&
+        github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+      shell: bash
+      run: sr store gc --ci
+
+    - name: Save the store
+      if: ${{ !cancelled() && steps.gc.outcome == 'success' }}
+      uses: "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" # v6.1.0
+      with:
+        path: ${{ runner.temp }}/subrosa-store
+        key: sr-store-${{ runner.os }}-${{ runner.arch }}-${{ steps.install.outputs.run }}-${{ github.sha }}

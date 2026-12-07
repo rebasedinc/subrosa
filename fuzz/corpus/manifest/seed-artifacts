@@ -1,0 +1,19 @@
+	[package]
+name = "m"
+
+[crates.plugin]
+kind = ["lib", "cdylib", "staticlib"]
+path = "plugin.rs"
+
+[crates.mac]
+kind = "proc-macro"
+path = "mac.rs"
+
+[crates.tool]
+kind = "bin"
+path = "tool.rs"
+
+[deps]
+plugin = { artifact = ["cdylib:plugin", "staticlib:plugin"], target = "thumbv8m.main-none-eabi", lib = true }
+mac = { artifact = "proc-macro:mac", target = "host" }
+tool = { artifact = "bin:tool" }

@@ -1,0 +1,1 @@
+{"type":"diagnostic","severity":"error","code":"SR0001","message":"unknown command `explian`","source":null,"labels":[],"notes":["no program `sr-explian` is on `PATH`"],"help":["did you mean `explain`?","run `sr --help` to list commands"]}

@@ -1,0 +1,38 @@
+€[package]
+name = "pkg"
+version = "0.1.0"
+edition = "2021"
+build = "build.rs"
+autotests = false
+
+[lib]
+crate-type = ["lib", "cdylib"]
+
+[[bin]]
+name = "tool"
+path = "src/tool.rs"
+
+[dependencies]
+serde = { version = "1", optional = true, features = ["derive"] }
+x = { git = "https://example.com/x.git", tag = "v1", package = "x-core" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev_dependencies]
+quickcheck = "1"
+
+[features]
+default = ["std"]
+std = ["serde?/std"]
+json = ["serde/derive"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fast, slow)', 'cfg(mode, values("a"))', 'cfg(mode, values(none(), "b"))', 'cfg(wide, values(any()))'] }
+
+[profile.release]
+lto = true
+opt-level = 3
+
+[badges]
+maintenance = "none"

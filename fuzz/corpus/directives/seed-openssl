@@ -1,0 +1,9 @@
+cargo:rerun-if-env-changed=OPENSSL_DIR
+cargo:rerun-if-env-changed=OPENSSL_STATIC
+cargo:rustc-link-search=native=/opt/homebrew/opt/openssl@3/lib
+cargo:include=/opt/homebrew/opt/openssl@3/include
+cargo:rustc-cfg=ossl300
+cargo:rustc-check-cfg=cfg(ossl300)
+cargo:version_number=30500000
+cargo:rustc-link-lib=dylib=ssl
+cargo:rustc-link-lib=dylib=crypto

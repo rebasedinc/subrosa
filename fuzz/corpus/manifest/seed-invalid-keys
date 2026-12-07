@@ -1,0 +1,6 @@
+[package]
+name = "m"
+edtion = "2021"
+
+[profile.release]
+rustflags = ["-C", "opt-level=3"]

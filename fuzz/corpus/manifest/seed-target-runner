@@ -1,0 +1,12 @@
+[workspace]
+members = ["m"]
+
+[target."cfg(unix)"]
+rustflags = ["--cfg", "x"]
+runner = ["tools/run", "--quiet"]
+
+[target.x86_64-pc-windows-msvc]
+runner = ["C:\\tools\\run.exe"]
+
+[target."cfg(windows)"]
+runner = []

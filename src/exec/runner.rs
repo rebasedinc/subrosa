@@ -1,0 +1,1725 @@
+//! Run units: each program that subrosa runs to test or bench, its list and its run, and what it gave. The
+//! scheduler runs them as nodes after the actions of the plan.
+
+mod alone;
+mod draft;
+mod fuzz;
+mod history;
+mod launch;
+mod list;
+mod room;
+use alone::{Lone, Tree, Verifying, alone_args, each, private_temporary, shared_passes, start};
+use draft::Draft;
+use fuzz::{Fuzzing, Replay, fuzzed, replayed};
+pub use history::History;
+use history::{Recorded, recorded, within};
+pub(crate) use history::{histories, last_runs, shared_marks};
+pub(in crate::exec) use list::inventory;
+pub use list::{Panic, panicked};
+use list::{
+    doctest_words, gave, identity_of, list_note, listed_cases, named_cases, noted_cases, observed, outcomes,
+    runner_identity, unmarked, unstarted,
+};
+pub(in crate::exec) use room::{Places, Room, places, room};
+
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+    sync::{Arc, atomic::AtomicBool},
+    time::{Duration, Instant},
+};
+
+use super::{
+    Built, Ended, Feed, Run,
+    action::{Exec, Stop},
+    executor, report,
+    reuse::Origin,
+    schedule, store_error, weights,
+};
+use crate::{
+    diagnostic::Diagnostic,
+    digest::B3,
+    engine::{
+        Cx, Failure, Query,
+        inputs::{DirEntries, Drift},
+    },
+    model::{Id, Interner, Sym, hash::FastMap},
+    plan::{Artifact, Input, Lowered, Need, Plan, Request, Units},
+    project::{CrateKind, DOCTEST, Root, Selector, TargetFlags, TestIdentity, TestSettings},
+    store::{Operation, Store},
+    sys::{
+        fs::{Edit, EntryKind, Holder, Stat},
+        process::{self, Capture, ProcessSpec, Status, same_variable},
+        rt::{self, Mutex, Token},
+    },
+    toolchain::{Lowering, Mode},
+};
+
+/// What `sr test` and `sr bench` ask of the run units of an operation, which the operation lends in the `Report`, and
+/// what each run unit gave.
+#[derive(Debug, Default)]
+pub struct Tests {
+    /// The arguments of each harness.
+    pub args: Vec<OsString>,
+    /// The environment of subrosa, which each run gets first, as `cargo test` gives it: each value exact, also one
+    /// that is not UTF-8.
+    pub env: Vec<(String, OsString)>,
+    /// The admission class of each run unit.
+    pub class: Class,
+    /// The root `[test]` of `sr test`: timeouts, slow runs, and retries.
+    pub settings: TestSettings,
+    /// `--no-capture`: each libtest harness prints the output of each test, and the output of each run prints.
+    pub no_capture: bool,
+    /// `--no-run`: the build of the run units runs none of them, as `cargo test --no-run` runs no test.
+    pub no_run: bool,
+    /// `--failed`: each run unit runs only the cases whose last recorded outcome failed.
+    pub failed: bool,
+    /// `--seed`: the seed of the entropy of each case that runs traced, in place of a new seed for each of its runs.
+    pub seed: Option<u64>,
+    /// `--verify-reuse`: each case whose pass the store would reuse runs fresh, and its outcome compares with that pass.
+    pub verify_reuse: bool,
+    /// `--fail-fast`: whether a case failed, so no case starts after it.
+    pub fail_fast: Option<Arc<AtomicBool>>,
+    /// Whether a libtest binary whose case failed in a process of its own runs once more in one process (SR5072): a full
+    /// run of `sr test`, with no `--failed`, `--fail-fast`, or `--edits`.
+    pub probe_shared: bool,
+    /// `--bless`: a compile-fail case whose expected file is missing or differs gives the file, and passes.
+    pub bless: bool,
+    /// The words of `sr test` before `--`, which select its tests. `None` selects each test.
+    pub selector: Option<Selector>,
+    /// The reports of `sr test --coverage <format>`.
+    pub coverage: Vec<super::Coverage>,
+    /// What `sr fuzz` runs of each fuzz crate in place of its replay.
+    pub fuzz: Option<Fuzz>,
+    /// With `Some`, the build of `sr test --bundle` runs no test, and gives here the record of each run unit.
+    pub bundle: Option<super::Bundle>,
+    /// The file of the bundle of `sr test --run-bundle`, and the bundle with the run units to run, in place of a build.
+    pub bundled: Option<super::Runnable>,
+    /// What the merge of the counter files of an instrumented run gave.
+    pub merged: Option<super::Merged>,
+    /// What each run unit gave, by its place among the run units of the plan.
+    pub ran: Vec<(usize, Tested)>,
+    /// Each crate of a root package that did not run, because the request does not enable each feature that its
+    /// `requires` names.
+    pub skipped: Vec<Skipped>,
+}
+
+/// What `sr fuzz` runs of each fuzz crate: a campaign of libFuzzer with its budget, one input, or a
+/// minimization.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fuzz {
+    /// `--runs`: from an empty scratch corpus, so the same command runs the same inputs.
+    Runs {
+        /// The runs of each campaign.
+        runs: u64,
+        /// The seed of libFuzzer.
+        seed: u64,
+    },
+    /// `--seconds`: from the scratch corpus of the last campaign.
+    Seconds {
+        /// The seconds of each campaign.
+        seconds: u64,
+        /// The seed of libFuzzer, which chooses one when none is given.
+        seed: Option<u64>,
+    },
+    /// `--input`: the absolute path of one file, which the binary runs once.
+    Input(PathBuf),
+    /// `--minimize`: a merge of the committed corpus and the scratch corpus of `--seconds`.
+    Minimize,
+}
+
+/// What a campaign of a fuzz crate gave: its counters from the lines of libFuzzer, each `None`
+/// when no line gave it, and each input that it found.
+#[derive(Clone, Debug, Default)]
+pub struct Campaign {
+    /// The inputs that it ran: `stat::number_of_executed_units`.
+    pub runs: Option<u64>,
+    /// The inputs that it added to the scratch corpus: `stat::new_units_added`.
+    pub new: Option<u64>,
+    /// The seed of libFuzzer: `INFO: Seed:`.
+    pub seed: Option<u64>,
+    /// The first line of its output that starts with `SUMMARY:`, from libFuzzer or a sanitizer.
+    pub summary: Option<String>,
+    /// Each file that libFuzzer wrote with `-artifact_prefix`, in name order.
+    pub found: Vec<Found>,
+}
+
+impl Campaign {
+    /// Reads `line`, a line of the standard error of libFuzzer, while the campaign runs, and gives the progress of a
+    /// status line ([`progress`]). The counters come from `stat::number_of_executed_units: <n>`,
+    /// `stat::new_units_added: <n>`, and `INFO: Seed: <n>`, the last line of each. The output of a target can come
+    /// before such a text on its line.
+    pub(super) fn read(&mut self, line: &[u8]) -> Option<String> {
+        let line = String::from_utf8_lossy(line);
+        for (text, count) in [
+            ("stat::number_of_executed_units:", &mut self.runs),
+            ("stat::new_units_added:", &mut self.new),
+            ("INFO: Seed:", &mut self.seed),
+        ] {
+            let value = (line.rfind(text))
+                .and_then(|at| line.get(at + text.len()..))
+                .and_then(|value| value.trim().parse().ok());
+            if value.is_some() {
+                *count = value;
+            }
+        }
+        if self.summary.is_none() && line.starts_with("SUMMARY: ") {
+            self.summary = Some(line.trim_end().to_owned());
+        }
+        progress(&line)
+    }
+}
+
+/// The progress in the status line `line` of libFuzzer, `#<runs>\t<kind> cov: <c> ft: <f> corp: <inputs>/<size> …
+/// exec/s: <s> rss: <m>Mb`, as `81920 runs · cov 1234 · corp 220/4Kb · 2000/s`. The output of a target can come before
+/// it on the line. libFuzzer escapes each tab of the dictionary entry of a mutation, so the tab after `#<runs>` is the
+/// last tab of the line. `None` for another line, such as `###### Recommended dictionary. ######`, or a line of the
+/// input that starts with `#`.
+fn progress(line: &str) -> Option<String> {
+    let (before, rest) = line.rsplit_once('\t')?;
+    let (_, runs) = before.rsplit_once('#')?;
+    let kind = rest.split(' ').next()?;
+    let digits = !runs.is_empty() && runs.bytes().all(|byte| byte.is_ascii_digit());
+    let letters = !kind.is_empty() && kind.bytes().all(|byte| byte.is_ascii_alphabetic());
+    if !digits || !letters {
+        return None;
+    }
+    let words: Vec<&str> = rest.split_whitespace().collect();
+    let value = |key: &str| (words.windows(2)).find_map(|pair| (pair[0] == key).then_some(pair[1]));
+    let parts = [
+        Some(format!("{runs} runs")),
+        value("cov:").map(|cov| format!("cov {cov}")),
+        value("corp:").map(|corp| format!("corp {corp}")),
+        value("exec/s:").map(|exec| format!("{exec}/s")),
+    ];
+    Some(parts.into_iter().flatten().collect::<Vec<_>>().join(" · "))
+}
+
+/// What `sr fuzz --minimize` gave for a fuzz crate: the edits of its committed corpus after
+/// a merge that passed, each with the bytes of its file before the edit, and the count of the inputs that the merge
+/// kept. A merge in which an input failed gives that input and no edit.
+#[derive(Debug, Default)]
+pub struct Minimized {
+    /// Each edit, with the bytes of its file before the edit, `None` for a new file.
+    pub(crate) edits: Vec<(Edit, Option<Vec<u8>>)>,
+    /// The inputs that the merge kept.
+    pub inputs: usize,
+    /// Each file that libFuzzer wrote with `-artifact_prefix` in the merge, in name order.
+    pub found: Vec<Found>,
+}
+
+/// An input that a campaign found: the kind of its file, such as `crash` or `slow-unit`, and
+/// its blob.
+#[derive(Clone, Debug)]
+pub struct Found {
+    /// The name of its file before the last `-`, which libFuzzer gives the SHA-1 of its bytes after.
+    pub kind: String,
+    /// Its bytes.
+    pub blob: Blob,
+}
+
+/// A crate of a root package that the plan leaves out for its `requires`, or the cases of a
+/// `ui` crate that its `ignore` keeps out.
+#[derive(Debug)]
+pub struct Skipped {
+    /// Its package.
+    pub package: String,
+    /// Its name.
+    pub krate: String,
+    /// Its kind. A `ui` crate stands for its cases.
+    pub kind: CrateKind,
+    /// How many cases of a `ui` crate did not run.
+    pub cases: usize,
+    /// Each feature of its `requires` that the request does not enable.
+    pub features: Vec<String>,
+    /// The `ignore` of a `ui` crate that holds, which keeps its cases out.
+    pub ignore: Option<String>,
+}
+
+impl Skipped {
+    /// SR5033: the crate did not run, or the cases of a `ui` crate did not, in one line. `cargo test` skips such a crate
+    /// with no message. SR5046 for the cases of a `ui` crate that its `ignore` keeps out, as `cargo test` gives an
+    /// ignored test.
+    #[must_use]
+    pub fn warning(&self) -> Diagnostic {
+        let named = match (self.kind, self.cases) {
+            (CrateKind::Ui, 1) => format!("the case of the ui crate `{}` of `{}`", self.krate, self.package),
+            (CrateKind::Ui, cases) => format!(
+                "the {cases} cases of the ui crate `{}` of `{}`",
+                self.krate, self.package
+            ),
+            (kind, _) => named(&self.package, &self.krate, kind),
+        };
+        if let Some(ignore) = &self.ignore {
+            return Diagnostic::warning("SR5046", format!("{named} did not build or run"))
+                .note(format!("its `ignore` holds here: `{ignore}`"))
+                .help("run them where the condition does not hold, such as with another toolchain or target");
+        }
+        let features: Vec<String> = self.features.iter().map(|feature| format!("`{feature}`")).collect();
+        Diagnostic::warning("SR5033", format!("{named} did not build or run"))
+            .note(format!(
+                "its `requires` names {}, which the request does not enable",
+                features.join(", ")
+            ))
+            .help(format!("enable it with `--features {}`", self.features.join(",")))
+    }
+}
+
+/// The admission class of a run unit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Class {
+    /// Its body takes its complete thread budget from the pool (`sr test`).
+    #[default]
+    Shared,
+    /// It runs alone after the build, with each token of the pool (`sr bench`).
+    Exclusive,
+}
+
+impl Class {
+    /// Its name in a record.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Shared => "shared",
+            Self::Exclusive => "exclusive",
+        }
+    }
+}
+
+/// What one case of a run gave.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Case {
+    /// It ran and passed.
+    Passed,
+    /// It ran and failed.
+    Failed,
+    /// Its harness did not run it, because the source ignores it.
+    Ignored,
+    /// The arguments did not select it.
+    Filtered,
+    /// The arguments selected it, and it did not start, because a case failed first under `--fail-fast`.
+    Unstarted,
+}
+
+impl Case {
+    /// Its name in a record.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Passed => "passed",
+            Self::Failed => "failed",
+            Self::Ignored => "ignored",
+            Self::Filtered => "filtered",
+            Self::Unstarted => "unstarted",
+        }
+    }
+}
+
+/// What a run unit gave.
+#[derive(Debug)]
+pub struct Tested {
+    /// The package of its binary.
+    pub package: String,
+    /// The crate of its binary, or the path of a case of a `ui` crate, which is the name of its one case.
+    pub krate: String,
+    /// The kind of the crate.
+    pub kind: CrateKind,
+    /// The `ui` crate that declares a case, by which the case shows.
+    pub set: Option<String>,
+    /// What runs its cases.
+    pub harness: Harness,
+    /// How its last process ended, or why no process ran to its end.
+    pub status: Result<Status, Diagnostic>,
+    /// Its admission class.
+    pub class: Class,
+    /// The microseconds of its list and its run.
+    pub duration: u64,
+    /// The highest peak footprint in bytes of the processes of a run of one process, when the host observed it.
+    pub peak: Option<u64>,
+    /// The CPU microseconds of the processes of a run of one process: the user and system time of each tree.
+    pub cpu: Option<u64>,
+    /// The microseconds of its run from its grant to its end: the wall time of its processes. 0 with no grant.
+    pub granted: u64,
+    /// The tokens of the grant of a run of one process.
+    pub grant: Option<u64>,
+    /// Each case with what it gave, in the order of the list.
+    pub cases: Vec<(String, Case)>,
+    /// The standard output of its last process, when it wrote some.
+    pub stdout: Option<Blob>,
+    /// The standard error of its last process, when it wrote some.
+    pub stderr: Option<Blob>,
+    /// The slow limit in seconds, its table, and the duration of the longest attempt that exceeded it.
+    pub slow: Option<(u32, String, Duration)>,
+    /// Each case that failed, then passed on a retry, with the attempt that passed and the attempts that its settings
+    /// allow: a flaky case.
+    pub flaky: Vec<(String, u32, u32)>,
+    /// Whether `--failed` found no history of the run unit, so each of its cases ran.
+    pub unrecorded: bool,
+    /// Whether a process of the run left a process running that the tree killed: a leak.
+    pub leaked: bool,
+    /// What each case that ran in a process of its own gave, in the order of `cases`.
+    pub alone: Vec<Alone>,
+    /// Whether it is a libtest binary whose cases run in one process, as a group with `process = "shared"` sets.
+    pub shared_process: bool,
+    /// Each case, by its place in `cases`, that failed in a process of its own and passed when each case of its binary
+    /// ran in one process (SR5072).
+    pub shared_passes: Vec<usize>,
+    /// Whether the run runs a binary with a case that failed in a process of its own once more in one process, as
+    /// [`Tests::probe_shared`] gives it. A run that does not keeps the mark of SR5072 of each case that fails again.
+    pub probe_shared: bool,
+    /// Each reused pass in inventory order, with its case index, origin, and seed. It started no process.
+    pub reused: Vec<(usize, Origin, Option<u64>)>,
+    /// Each pass that `--verify-reuse` ran fresh in place of its reuse, in inventory order.
+    pub verified: Vec<Verified>,
+    /// The full key of the process tree of a run of one process, when its trace can key it, and its entropy: of
+    /// its last traced process, or of the pass that stands for its run. Each case of the run shares them.
+    pub tree: (Option<B3>, Option<Entropy>),
+    /// The expected file that `--bless` writes for a compile-fail case.
+    pub blessed: Option<super::Blessed>,
+    /// What a campaign of `sr fuzz` gave.
+    pub campaign: Option<Campaign>,
+    /// The file of `sr fuzz --input` that its one process ran, and whether it is a file of the corpus of its crate.
+    pub input: Option<(PathBuf, bool)>,
+    /// What `sr fuzz --minimize` gave: empty when its merge failed.
+    pub minimized: Option<Minimized>,
+    /// SR5038 when the host refused a process of the run unit a write below the saved workspace of a draft. The draft
+    /// then has no verdict.
+    pub refused: Option<Diagnostic>,
+}
+
+/// The entropy of the last run of a case, or of a run of one process, that ran traced with a seed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Entropy {
+    /// The seed of its last process, which `sr test --seed` gives again.
+    pub seed: u64,
+    /// The seed of its last process that failed before a retry, when a later process ran: the failure of a flaky case.
+    /// A run of one process keeps none.
+    pub failed: Option<u64>,
+    /// Whether an image of its last process requested entropy that the tracer did not serve, so the seed does not fix
+    /// each byte of it.
+    pub host: bool,
+}
+
+/// What one case gave in a process of its own. An input of a replay holds the process that
+/// ended with it.
+#[derive(Debug)]
+pub struct Alone {
+    /// The case, by its place among the cases of its run unit.
+    pub case: usize,
+    /// How its last process ended, or why no process ran to its end.
+    pub status: Result<Status, Diagnostic>,
+    /// The microseconds of its processes.
+    pub duration: u64,
+    /// The highest peak footprint in bytes of its processes, when the host observed it.
+    pub peak: Option<u64>,
+    /// Whether it ran on the grant of its run, and not on a grant of its group.
+    pub own: bool,
+    /// The peak in bytes of a tree of its processes that the kernel killed for memory, after which it ran once more
+    /// alone (SR5068).
+    pub oom: Option<u64>,
+    /// The slow limit in seconds, its table, and the duration of the longest attempt that exceeded it.
+    pub slow: Option<(u32, String, Duration)>,
+    /// Whether a process of the case left a process running that the tree killed: a leak.
+    pub leaked: bool,
+    /// The full key of its last run, when that run was traced and its trace can key it.
+    pub key: Option<B3>,
+    /// The entropy of its last run, when that run was traced with a seed.
+    pub entropy: Option<Entropy>,
+    /// The standard output of its last process, kept when the case failed or `--no-capture` shows it.
+    pub stdout: Option<Blob>,
+    /// The standard error of its last process, kept as its standard output is.
+    pub stderr: Option<Blob>,
+}
+
+/// A pass that `sr test --verify-reuse` ran fresh in place of its reuse, and how the fresh run compares with it.
+#[derive(Debug)]
+pub struct Verified {
+    /// The case, by its place among the cases of its run unit.
+    pub case: usize,
+    /// The record of the pass.
+    pub origin: Origin,
+    /// How the fresh run differed from the pass, or `None` when it passed too.
+    pub differed: Option<Differed>,
+}
+
+/// How the fresh run of a reused pass differed from the pass: its first fresh process did not pass.
+#[derive(Clone, Debug)]
+pub struct Differed {
+    /// What the fresh processes gave the case.
+    pub outcome: Fresh,
+    /// Each observed input whose value differs between the trace of the record and that of the last fresh process, or
+    /// why the last fresh process keys no inputs ([`super::reuse::differences`]).
+    pub inputs: Result<Vec<String>, String>,
+    /// The output of the first fresh process as blobs of the store: its standard output, then its standard error. The
+    /// output of the last process is that of the case, or of its run of one process.
+    pub(super) first: [Option<Blob>; 2],
+    /// The files in `target/` that keep the standard output and the standard error of the first fresh process, then of
+    /// the last one ([`kept`]).
+    pub outputs: Vec<PathBuf>,
+}
+
+/// What the fresh processes of a reused pass gave its case, when it did not pass again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fresh {
+    /// Each fresh process failed: reuse missed an input.
+    Failed,
+    /// A fresh process failed, and a later one passed: the test is flaky, and reuse is not at fault.
+    Flaky,
+    /// The fresh process gave the case no result.
+    Absent,
+    /// The case passed, and the first fresh process of its run of one process ended with the status `first`. A later
+    /// process ended with 0 when `flaky`.
+    Ended {
+        /// The status of the first fresh process.
+        first: Status,
+        /// Whether a later fresh process ended with 0.
+        flaky: bool,
+    },
+}
+
+/// One listed case and the records of the process that supplied its result.
+pub(crate) struct CaseReport<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) outcome: Case,
+    pub(crate) alone: Option<&'a Alone>,
+    pub(crate) origin: Option<&'a Origin>,
+    pub(crate) verified: Option<&'a Verified>,
+    pub(crate) seed: Option<u64>,
+}
+
+impl Tested {
+    /// Whether it failed: its last process did not exit with 0, or a case failed.
+    #[must_use]
+    pub fn failed(&self) -> bool {
+        self.process_failed() || self.cases.iter().any(|(_, case)| *case == Case::Failed)
+    }
+
+    pub(crate) fn process_failed(&self) -> bool {
+        !matches!(self.status, Ok(Status::Exited(0)))
+    }
+
+    /// The run unit in a sentence: its crate and its package, or the `ui` crate of a case.
+    #[must_use]
+    pub fn named(&self) -> String {
+        match (self.harness, &self.set) {
+            (Harness::Doctest, _) => format!("the doctests of `{}`", self.package),
+            (_, Some(set)) => named(&self.package, set, CrateKind::Ui),
+            _ => named(&self.package, &self.krate, self.kind),
+        }
+    }
+
+    /// The crate by which it shows: that of its binary, or the `ui` crate of a case.
+    #[must_use]
+    pub fn shown(&self) -> &str {
+        self.set.as_deref().unwrap_or(&self.krate)
+    }
+
+    /// Its name as a suite of tests: its package, then its kind and the crate by which it shows, or `doctest` for the
+    /// doctests of a library.
+    #[must_use]
+    pub fn suite(&self) -> String {
+        match self.harness {
+            Harness::Doctest => format!("{}::doctest", self.package),
+            _ => format!("{}::{}/{}", self.package, self.kind.as_str(), self.shown()),
+        }
+    }
+
+    /// Joins the ordered process, reuse, and verification records to the inventory by numeric case index.
+    pub(crate) fn reports(&self) -> impl Iterator<Item = CaseReport<'_>> {
+        let mut processes = self.alone.iter().peekable();
+        let mut reused = self.reused.iter().peekable();
+        let mut verified = self.verified.iter().peekable();
+        self.cases.iter().enumerate().map(move |(at, (name, outcome))| {
+            let alone = processes.next_if(|process| process.case == at);
+            let pass = reused.next_if(|(case, ..)| *case == at);
+            CaseReport {
+                name,
+                outcome: *outcome,
+                alone,
+                origin: pass.map(|(_, origin, _)| origin),
+                verified: verified.next_if(|verified| verified.case == at),
+                seed: self.case_seed(*outcome, alone, pass.and_then(|(_, _, seed)| *seed)),
+            }
+        })
+    }
+
+    fn case_seed(&self, outcome: Case, alone: Option<&Alone>, reused: Option<u64>) -> Option<u64> {
+        let shared = match outcome {
+            Case::Filtered | Case::Unstarted => None,
+            _ => self.tree.1.map(|entropy| entropy.seed),
+        };
+        alone
+            .and_then(|process| Some(process.entropy?.seed))
+            .or(reused)
+            .or(shared)
+    }
+
+    /// The seed of the traced process or reused pass for the case at `at`.
+    #[must_use]
+    pub fn seed(&self, at: usize) -> Option<u64> {
+        let outcome = self.cases.get(at)?.1;
+        let alone = self
+            .alone
+            .binary_search_by_key(&at, |process| process.case)
+            .ok()
+            .map(|i| &self.alone[i]);
+        let reused = self
+            .reused
+            .binary_search_by_key(&at, |(case, ..)| *case)
+            .ok()
+            .and_then(|i| self.reused[i].2);
+        self.case_seed(outcome, alone, reused)
+    }
+
+    /// The case at `at` in a sentence: its name, then its run unit.
+    #[must_use]
+    pub fn case(&self, at: usize) -> String {
+        format!("`{}` of {}", self.cases[at].0, self.named())
+    }
+
+    /// Its warnings: SR5026 for each flaky case, SR5025 for a slow process, SR5039 for a process that left another
+    /// running, SR5068 for each case that ran once more alone after the kernel killed it for memory, SR5072 for each
+    /// case that failed alone and passed in one process, then SR5028 when `--failed` found no history of it, and SR5063
+    /// for a fuzz crate with no input.
+    #[must_use]
+    pub fn warnings(&self) -> Vec<Diagnostic> {
+        let named = self.named();
+        let ran = (self.slow.iter().map(|slow| (named.clone(), slow)))
+            .chain((self.alone.iter()).filter_map(|alone| Some((self.case(alone.case), alone.slow.as_ref()?))));
+        let slow = ran.map(|(ran, (slow, table, elapsed))| {
+            let warning = Diagnostic::warning("SR5025", format!("a run of {ran} took longer than {slow} s"));
+            warning
+                .note(format!(
+                    "`slow` in the `{table}` table of the root `subrosa.toml` sets this limit"
+                ))
+                .note(format!(
+                    "the longest attempt took {}.{:03} s",
+                    elapsed.as_secs(),
+                    elapsed.subsec_millis()
+                ))
+        });
+        let flaky = self.flaky.iter().map(|(name, attempt, total)| {
+            // A traced case names the seed of its failure and of its pass.
+            let seeds = (self.alone.iter())
+                .find(|alone| self.cases[alone.case].0 == *name)
+                .and_then(|alone| alone.entropy)
+                .and_then(|entropy| Some((entropy.failed?, entropy.seed)));
+            let message = match (self.harness, seeds) {
+                (Harness::Custom, _) => format!("{named} failed, then passed on attempt {attempt} of {total}"),
+                (_, Some((failed, seed))) => format!(
+                    "`{name}` of {named} failed with seed {failed:016x}, then passed on attempt {attempt} of {total} \
+                     with seed {seed:016x}"
+                ),
+                _ => format!("`{name}` of {named} failed, then passed on attempt {attempt} of {total}"),
+            };
+            Diagnostic::warning("SR5026", message).note("subrosa counts a flaky test as passed")
+        });
+        let unrecorded = self.unrecorded.then(|| {
+            let message = format!("{named} has no recorded outcome, so `--failed` runs each of its tests");
+            Diagnostic::warning("SR5028", message).note("each run of `sr test` records the outcome of each test")
+        });
+        let leaked = (self.leaked.then(|| named.clone()).into_iter())
+            .chain((self.alone.iter().filter(|alone| alone.leaked)).map(|alone| self.case(alone.case)))
+            .map(|ran| {
+                Diagnostic::warning("SR5039", format!("{ran} left a process running after it ended"))
+                    .note(format!(
+                        "a process of its tree still ran {} ms after the test ended, and subrosa killed it",
+                        crate::sys::process::LINGER.as_millis()
+                    ))
+                    .help("wait for each process that the test starts, or end it before the test ends")
+            });
+        // A case that the kernel killed for memory beside other tests ran once more alone.
+        let rerun = (self.alone.iter()).filter_map(|alone| {
+            let message = format!(
+                "{} ran out of memory, so subrosa ran it once more alone",
+                self.case(alone.case)
+            );
+            Some(Diagnostic::warning("SR5068", message).note(format!(
+                "the kernel killed its tree for memory at a peak of {} MiB, beside other tests",
+                alone.oom?.div_ceil(1024 * 1024)
+            )))
+        });
+        // A case that passed in one process with the other cases of its binary names the group that runs them so.
+        let shared = self.shared_passes.iter().map(|&at| {
+            let message = format!(
+                "{} failed in a process of its own, and passed in one process with the other tests of its binary",
+                self.case(at)
+            );
+            let selector = format!(
+                "package:{} crate:{} kind:{}",
+                self.package,
+                self.krate,
+                self.kind.as_str()
+            );
+            let group = crate::project::group_table(&self.krate);
+            Diagnostic::warning("SR5072", message)
+                .note(
+                    "another test of the binary can leave state in the process that this test needs, or the test is \
+                     flaky",
+                )
+                .help(format!(
+                    "make the test set up what it needs, or add `{group}` with `tests = [\"{selector}\"]` and \
+                     `process = \"shared\"` to the root `subrosa.toml`"
+                ))
+        });
+        // A fuzz crate with no input replays nothing.
+        let inputless = (self.harness == Harness::Fuzz && self.cases.is_empty()).then(|| {
+            let message = format!(
+                "{named} has no input in `corpus/{}/`, so `sr test` replays nothing",
+                self.krate
+            );
+            Diagnostic::warning("SR5063", message).help(format!(
+                "commit an input to the corpus, or keep the crate out with `!crate:{}`",
+                self.krate
+            ))
+        });
+        flaky
+            .chain(slow)
+            .chain(leaked)
+            .chain(rerun)
+            .chain(shared)
+            .chain(unrecorded)
+            .chain(inputless)
+            .collect()
+    }
+
+    /// SR5062 when it is a run of `sr fuzz` that failed. For a campaign: how its process ended, the first `SUMMARY:`
+    /// line, the kind and the blob of each input that it found, its seed, and the command that runs one of them alone,
+    /// with the package and the words `options` that change the binary. For one input: its file, and how its process
+    /// ended. For a minimization: as for a campaign, with no summary and no seed. The help to copy an input into the
+    /// corpus comes only for a campaign, and for one input that is no file of the corpus.
+    #[must_use]
+    pub fn fuzz_failure(&self, options: &[String]) -> Option<Diagnostic> {
+        let status = *self.status.as_ref().ok().filter(|_| self.failed())?;
+        let regression = |what: &str| {
+            format!(
+                "fix the cause, then copy {what} into `corpus/{}/` of the package as a regression",
+                self.krate
+            )
+        };
+        if let Some((input, committed)) = &self.input {
+            let message = format!(
+                "the input `{}` of {} failed: {}",
+                input.display(),
+                self.named(),
+                status.ended(None)
+            );
+            let error = Diagnostic::error("SR5062", message);
+            return Some(match committed {
+                true => error,
+                false => error.help(regression("the input")),
+            });
+        }
+        let campaign = self.campaign.as_ref();
+        let (what, found) = match (&self.minimized, campaign) {
+            (Some(minimized), _) => ("minimization", &minimized.found),
+            (None, Some(campaign)) => ("campaign", &campaign.found),
+            (None, None) => return None,
+        };
+        // A merge goes on after an input fails in it, and exits with 0.
+        let ended = match status {
+            Status::Exited(0) => "an input failed".to_owned(),
+            status => status.ended(None),
+        };
+        let mut error = Diagnostic::error("SR5062", format!("the {what} of {} failed: {ended}", self.named()));
+        if let Some(summary) = campaign.and_then(|campaign| campaign.summary.as_ref()) {
+            error = error.note(format!("its output gives `{summary}`"));
+        }
+        for found in found {
+            error = error.note(format!(
+                "it found the {} input `{}`",
+                found.kind,
+                found.blob.path.display()
+            ));
+        }
+        error = error.note(match found.is_empty() {
+            true => "it found no input",
+            false => "the path in the output of libFuzzer names no file now: the blob is the input",
+        });
+        if let Some(seed) = campaign.and_then(|campaign| campaign.seed) {
+            error = error.note(format!("its seed is {seed}"));
+        }
+        if self.minimized.is_some() {
+            error = error.note("no corpus changes");
+        }
+        if found.is_empty() {
+            return Some(error);
+        }
+        if let Some(failing) = found.iter().find(|found| found.kind != "slow-unit") {
+            let mut command = format!("sr fuzz {} -p {}", self.krate, self.package);
+            for option in options {
+                command.push(' ');
+                command.push_str(option);
+            }
+            let path = crate::format::response::quote_shell(&failing.blob.path.to_string_lossy());
+            error = error.help(format!("run the input alone with `{command} --input {path}`"));
+        }
+        // An input of a merge came from a corpus.
+        Some(match self.minimized {
+            Some(_) => error,
+            None => error.help(regression("each input")),
+        })
+    }
+}
+
+/// The crate `krate` of the kind `kind` of `package` in a sentence.
+pub(super) fn named(package: &str, krate: &str, kind: CrateKind) -> String {
+    match kind {
+        CrateKind::Lib | CrateKind::ProcMacro => format!("the library of `{package}`"),
+        CrateKind::Bin => format!("the binary `{krate}` of `{package}`"),
+        CrateKind::Ui => format!("the ui crate `{krate}` of `{package}`"),
+        CrateKind::Fuzz => format!("the fuzz crate `{krate}` of `{package}`"),
+        kind => format!("the {} `{krate}` of `{package}`", kind.as_str()),
+    }
+}
+
+/// What runs the cases of a run unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Harness {
+    /// A binary that links the libtest harness.
+    Libtest,
+    /// A binary with its own `main` (`harness = false`): one case.
+    Custom,
+    /// `rustdoc --test`, which compiles the doctests of a library and runs them with libtest.
+    Doctest,
+    /// No process: the diagnostics of the compile of a compile-fail case against its expected file.
+    Ui,
+    /// A fuzz crate: libFuzzer runs each input of its corpus once, many in one process.
+    Fuzz,
+}
+
+impl Harness {
+    /// Its name in a record.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Libtest => "libtest",
+            Self::Custom => "custom",
+            Self::Doctest => "doctest",
+            Self::Ui => "ui",
+            Self::Fuzz => "fuzz",
+        }
+    }
+
+    /// The kind of a test that it runs for a selector, of a crate of `kind`.
+    fn kind(self, kind: CrateKind) -> &'static str {
+        match self {
+            Self::Doctest => DOCTEST,
+            Self::Libtest | Self::Custom | Self::Ui | Self::Fuzz => kind.as_str(),
+        }
+    }
+}
+
+/// A run unit of a plan: a test or bench binary, by the unit that links it, a compile-fail case, by the unit
+/// that compiles it, or the doctests of a library, by the library and their entry in `Units::doctests`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RunUnit {
+    Binary(usize),
+    Doctests { lib: usize, at: usize },
+}
+
+impl RunUnit {
+    /// The unit that names it: of its binary, or its library.
+    pub(super) const fn unit(self) -> usize {
+        match self {
+            Self::Binary(unit) | Self::Doctests { lib: unit, .. } => unit,
+        }
+    }
+
+    /// What it needs before it starts: the link of its binary and of each binary that its tests run
+    /// (`CARGO_BIN_EXE_<name>`), or each library that the doctests link. A library ends after each library that it
+    /// links.
+    pub(super) fn needs(self, units: &Units) -> Vec<Need> {
+        let need = |unit: usize, artifact| Need {
+            action: u32::try_from(unit).unwrap_or(u32::MAX),
+            artifact,
+        };
+        match self {
+            Self::Binary(unit) => (std::iter::once(unit).chain(units.units[unit].exes().map(Id::index)))
+                .map(|unit| need(unit, Artifact::File))
+                .collect(),
+            Self::Doctests { lib, at } => {
+                let linked = (units.doctests[at].1.iter()).filter_map(|input| match *input {
+                    Input::Link { unit, .. } => Some(unit.index()),
+                    _ => None,
+                });
+                (std::iter::once(lib).chain(linked))
+                    .map(|unit| need(unit, Artifact::Library))
+                    .collect()
+            }
+        }
+    }
+
+    /// The key of its history note: its workspace, package, crate, kind, harness, and target, then the profile and the
+    /// features of its unit. So another profile or context keeps its own history. Each compile-fail case of a `ui`
+    /// crate takes the crate in place of its own, so the cases of one `ui` crate share one note.
+    fn history(self, units: &Units, names: &Interner, workspace: &str) -> String {
+        let u = &units.units[self.unit()];
+        let krate = match (self.harness(units), u.set) {
+            (Harness::Ui, Some(set)) => set,
+            _ => u.krate,
+        };
+        let (package, krate, triple) = (names.text(u.package), names.text(krate), names.text(u.triple));
+        let (kind, harness) = (u.kind.as_str(), self.harness(units).as_str());
+        let profile = names.text(units.profile);
+        let features: Vec<&str> = u.features.iter().map(|(feature, _)| names.text(*feature)).collect();
+        history_key(
+            workspace,
+            [package, krate, kind, harness, triple, profile, &features.join(",")],
+        )
+    }
+
+    /// Whether `selector` can take a test of it, of `units`, by its [`RunUnit::identities`].
+    fn selected(self, units: &Units, names: &Interner, selector: &Selector) -> bool {
+        selector.takes(&self.identities(units, names))
+    }
+
+    /// Its identities, of `units`: its package, its crate, and its kind, and the name of its
+    /// one test when the plan knows it. A compile-fail case is named by its file, and a custom harness by its crate. A
+    /// case is of its `ui` crate and of kind `ui`, and it is also the test that its `ui` crate replaces ([`identities`]).
+    fn identities<'n>(self, units: &'n Units, names: &'n Interner) -> Vec<TestIdentity<'n>> {
+        let u = &units.units[self.unit()];
+        // A case of a `ui` crate is of that crate and of kind `ui`, also a pass case, which builds as a test.
+        let (krate, kind) = match u.set {
+            Some(set) => (set, CrateKind::Ui.as_str()),
+            None => (u.krate, self.harness(units).kind(u.kind)),
+        };
+        let own = (
+            (names.text(u.package), names.text(krate), kind),
+            self.name(units, names),
+        );
+        identities(units, names, (u.package, u.set), own)
+    }
+
+    /// The name of its one test, of `units`, when the plan knows it: a compile-fail case by
+    /// its file, and a custom harness by its crate. `None` for a run that lists its cases.
+    fn name<'n>(self, units: &Units, names: &'n Interner) -> Option<&'n str> {
+        let u = &units.units[self.unit()];
+        match self.harness(units) {
+            Harness::Ui => Some(names.text(u.path)),
+            Harness::Custom => Some(names.text(u.krate)),
+            Harness::Libtest | Harness::Doctest | Harness::Fuzz => None,
+        }
+    }
+
+    pub(super) fn harness(self, units: &Units) -> Harness {
+        match self {
+            Self::Binary(unit) if units.units[unit].harness => Harness::Libtest,
+            Self::Binary(unit) if units.units[unit].kind == CrateKind::Ui => Harness::Ui,
+            Self::Binary(unit) if units.units[unit].kind == CrateKind::Fuzz => Harness::Fuzz,
+            Self::Binary(_) => Harness::Custom,
+            Self::Doctests { .. } => Harness::Doctest,
+        }
+    }
+}
+
+/// The runner of the tests of a target: the program that starts each process of a run unit,
+/// with its arguments before the binary.
+#[derive(Debug)]
+pub(super) struct Runner {
+    pub(super) triple: Sym,
+    /// Its program, absolute.
+    pub(super) program: PathBuf,
+    pub(super) args: Vec<String>,
+    /// Whether rustdoc starts each doctest through it (`--test-runtool`).
+    pub(super) doctests: bool,
+}
+
+impl Runner {
+    /// Its arguments, then `binary`.
+    fn args(&self, binary: OsString) -> Vec<OsString> {
+        (self.args.iter().map(OsString::from)).chain([binary]).collect()
+    }
+}
+
+/// The runner of each target of `lowering`: that of the first entry of `targets`, in the
+/// order of the manifest, whose condition holds on the target and that names one. Its program is a path from `root`,
+/// unless it is absolute. `doctests` says whether rustdoc takes a runner.
+pub(super) fn runners(lowering: &Lowering, targets: &[TargetFlags], (root, doctests): (&Path, bool)) -> Vec<Runner> {
+    (lowering.facts.iter())
+        .filter_map(|(triple, facts)| {
+            let entry = (targets.iter())
+                .find(|entry| !entry.runner.is_empty() && facts.holds(&entry.condition, &|_, _| false))?;
+            let (program, args) = entry.runner.split_first()?;
+            Some(Runner {
+                triple: *triple,
+                program: root.join(program),
+                args: args.to_vec(),
+                doctests,
+            })
+        })
+        .collect()
+}
+
+/// The corpus of each fuzz crate of the run units `tests` of `units`, by its unit: whether its directory
+/// holds an entry, which a campaign reads, and its inputs, as [`inputs`] gives them to the replay. The listing is an
+/// input of the engine, so it starts no process.
+pub(super) async fn corpora(
+    cx: &mut Cx<'_>,
+    root: &Root,
+    (units, tests): (&Units, &[RunUnit]),
+) -> Result<FastMap<usize, (bool, Result<Vec<String>, String>)>, Failure> {
+    let mut corpora = FastMap::default();
+    for run_unit in tests.iter().filter(|run_unit| run_unit.harness(units) == Harness::Fuzz) {
+        let u = &units.units[run_unit.unit()];
+        let dir = {
+            let names = cx.names().read();
+            corpus(&root.dir, names.text(u.dir), names.text(u.krate))
+        };
+        let listed = cx.get::<DirEntries>(&dir).await?;
+        let listed = listed.as_ref().as_ref();
+        corpora.insert(
+            run_unit.unit(),
+            (listed.is_some_and(|entries| !entries.is_empty()), inputs(listed)),
+        );
+    }
+    Ok(corpora)
+}
+
+/// The corpus of the fuzz crate `krate` of the package in `dir` below the root `root`: `corpus/<crate>/` of the
+/// package.
+pub(crate) fn corpus(root: &Path, dir: &str, krate: &str) -> PathBuf {
+    root.join(dir).join("corpus").join(krate)
+}
+
+/// The inputs of the corpus `listed`: the name of each file, in name order. A corpus that does not exist holds none.
+/// A name that is no UTF-8 is the error: a case has a UTF-8 name, and the lines of libFuzzer name each input.
+pub(crate) fn inputs(listed: Option<&crate::sys::fs::Entries>) -> Result<Vec<String>, String> {
+    let files = (listed.into_iter().flatten()).filter(|entry| entry.kind == EntryKind::File);
+    files
+        .map(|entry| (entry.name.to_str().map(str::to_owned)).ok_or_else(|| entry.name.to_string_lossy().into_owned()))
+        .collect()
+}
+
+/// SR5064: the corpus of the fuzz crate `named` holds a file whose name is no UTF-8, `name`.
+fn unnamed(named: &str, name: &str) -> Diagnostic {
+    let message = format!("the corpus of {named} holds a file whose name is no UTF-8: `{name}`");
+    Diagnostic::error("SR5064", message)
+        .help("rename the file: the name of a case is UTF-8, as libFuzzer names each input that it finds")
+}
+
+/// A blob of the store: the digest of its bytes, and its file.
+#[derive(Clone, Debug)]
+pub struct Blob {
+    /// The BLAKE3 digest of its bytes.
+    pub digest: B3,
+    /// Its file.
+    pub path: PathBuf,
+}
+
+/// Each identity of a test of `units` in the crate `set` of `package`: `own`, then each test that
+/// the crate replaces when it is a `ui` crate. So each term that takes a replaced test
+/// takes each case of its `ui` crate, and `!` before such a term keeps each case out.
+fn identities<'n>(
+    units: &'n Units,
+    names: &'n Interner,
+    (package, set): (Sym, Option<Sym>),
+    own: TestIdentity<'n>,
+) -> Vec<TestIdentity<'n>> {
+    let replaced = (units.replaced.iter())
+        .filter(|((at, ui), ..)| (*at, Some(*ui)) == (package, set))
+        .map(|(_, (krate, kind), test)| {
+            let krate = (names.text(package), names.text(*krate), kind.as_str());
+            (krate, Some(test.as_str()))
+        });
+    [own].into_iter().chain(replaced).collect()
+}
+
+/// A [`TestIdentity`] that owns its text.
+type Owned = ((String, String, String), Option<String>);
+
+/// The identities `identities` of a run unit, with `name` as the name of its own: that of a case, or `None` for a case
+/// whose name the plan does not know.
+fn of_case<'i>(identities: &'i [Owned], name: Option<&'i str>) -> Vec<TestIdentity<'i>> {
+    (identities.iter().enumerate())
+        .map(|(at, ((package, krate, kind), own))| {
+            let named = if at == 0 { name } else { own.as_deref() };
+            ((package.as_str(), krate.as_str(), kind.as_str()), named)
+        })
+        .collect()
+}
+
+/// The ID of each root of `units` whose run unit `selector` can take: the unit of the run unit, or
+/// its library for doctests. A root that runs no test is no such root.
+pub(crate) fn chosen(units: &Units, names: &Interner, selector: &Selector) -> Vec<B3> {
+    (self::units(units).into_iter())
+        .filter(|run| run.selected(units, names, selector))
+        .map(|run| units.units[run.unit()].id)
+        .collect()
+}
+
+/// The key of the history note of a run unit in the workspace `workspace`: its workspace, then
+/// `of`, its package, crate, kind, harness, target, profile, and features, each after one space.
+pub(super) fn history_key(workspace: &str, of: [&str; 7]) -> String {
+    format!("{workspace} {}", of.join(" "))
+}
+
+/// The run units of `units`, in plan order: each root that links a test, bench, or fuzz binary, each compile-fail case,
+/// and the doctests of each root library (`Units::doctests`).
+pub(super) fn units(units: &Units) -> Vec<RunUnit> {
+    let mut roots: Vec<usize> = units.roots.iter().map(|root| root.index()).collect();
+    roots.sort_unstable();
+    (roots.iter().copied())
+        .filter_map(|unit| {
+            if units.units[unit].test_binary() {
+                Some(RunUnit::Binary(unit))
+            } else {
+                (units.doctests.iter())
+                    .position(|(lib, _)| lib.index() == unit)
+                    .map(|at| RunUnit::Doctests { lib: unit, at })
+            }
+        })
+        .collect()
+}
+
+/// What the scheduler reads of a run unit: the crate that the log names, the actions that it
+/// needs before it starts, its memory-history identity, and the key of its history note. It holds no other index of
+/// the plan.
+#[derive(Debug)]
+pub(super) struct Scheduled {
+    pub(super) krate: String,
+    pub(super) needs: Vec<Need>,
+    pub(super) admission: crate::format::admission::Unit,
+    pub(super) history: String,
+}
+
+/// What the scheduler reads of each run unit of `exec`, in their order.
+pub(super) fn scheduled(exec: &Exec<'_>) -> Vec<Scheduled> {
+    (exec.tests.iter())
+        .map(|&run_unit| {
+            let admission = crate::format::admission::Unit {
+                key: exec.units.units[run_unit.unit()].id,
+                work: crate::format::admission::Work::Test,
+            };
+            let names = exec.names.read();
+            Scheduled {
+                krate: names.text(exec.units.units[run_unit.unit()].krate).to_owned(),
+                needs: run_unit.needs(exec.units),
+                admission,
+                history: run_unit.history(exec.units, &names, &exec.workspace),
+            }
+        })
+        .collect()
+}
+
+/// The run of each run unit of a plan that its build did not run. It reads `Drift`, so each operation runs each test
+/// again, and `Built`, so a warm build keys no action. What each one gave goes to the `Report`. The value is the number
+/// of run units.
+#[derive(Debug)]
+pub(crate) struct Runs;
+
+impl Query for Runs {
+    const NAME: &'static str = "Runs";
+    type Key = (Root, Request, (Mode, PathBuf));
+    type Value = usize;
+
+    async fn compute(cx: &mut Cx<'_>, key: &Self::Key) -> Result<usize, Failure> {
+        let (root, request, (mode, store)) = key;
+        cx.get::<Drift>(&root.dir.to_path_buf()).await?;
+        let outcome = cx.get::<Built>(key).await?;
+        let units = cx.get::<Plan>(&Plan::key(root, request)).await?;
+        // A crate that the words of `sr test` do not select gives no warning.
+        let mut selector = None;
+        report(cx, |report| {
+            selector = report.tests.as_ref().and_then(|tests| tests.selector.clone())
+        });
+        let mut skipped: Vec<Skipped> = Vec::new();
+        {
+            let names = cx.names().read();
+            // The cases of one `ui` crate give one line.
+            let waiting = (units.waiting.iter())
+                .map(|(package, (krate, kind), features)| (package, krate, *kind, &features[..], None));
+            let ignored = (units.ignored.iter())
+                .map(|(package, set, ignore)| (package, set, CrateKind::Ui, &[][..], Some(ignore)));
+            for (package, krate, kind, features, ignore) in waiting.chain(ignored) {
+                let own = ((names.text(*package), names.text(*krate), kind.as_str()), None);
+                let set = (kind == CrateKind::Ui).then_some(*krate);
+                let ids = identities(&units, &names, (*package, set), own);
+                if selector.as_ref().is_some_and(|selector| !selector.takes(&ids)) {
+                    continue;
+                }
+                let (package, krate, ignore) = (
+                    names.text(*package),
+                    names.text(*krate),
+                    ignore.map(|ignore| names.text(*ignore)),
+                );
+                match (skipped.iter_mut()).find(|known| {
+                    (&*known.package, &*known.krate, known.kind, known.ignore.as_deref())
+                        == (package, krate, kind, ignore)
+                }) {
+                    Some(known) => known.cases += 1,
+                    None => skipped.push(Skipped {
+                        package: package.to_owned(),
+                        krate: krate.to_owned(),
+                        kind,
+                        cases: 1,
+                        features: features.iter().map(|feature| names.text(*feature).to_owned()).collect(),
+                        ignore: ignore.map(str::to_owned),
+                    }),
+                }
+            }
+        }
+        report(cx, |report| {
+            if let Some(tests) = &mut report.tests {
+                tests.skipped = skipped;
+            }
+        });
+        let lowering = cx.get::<Lowered>(&(root.clone(), request.clone(), *mode)).await?;
+        let mut exec = executor(cx, (root, request, store), (&units, &lowering)).await?;
+        exec.done.clone_from(&outcome.actions);
+        run_tests(cx, (root, request), &mut exec, Some(&outcome)).await
+    }
+}
+
+/// Runs each run unit of `exec`, whose build ended with the outcome `built`. Only the run units start. An instrumented
+/// run merges its counter files before its operation ends. The value is the number of run units.
+pub(super) async fn run_tests(
+    cx: &mut Cx<'_>,
+    (root, request): (&Root, &Request),
+    exec: &mut Exec<'_>,
+    built: Option<&super::Outcome>,
+) -> Result<usize, Failure> {
+    exec.built = true;
+    let weights = weights(cx.runtime(), exec, built).await;
+    let weights = (&weights.0[..], &weights.1[..], &weights.2[..]);
+    let from = ran(cx);
+    let mut errors = schedule::run(exec, cx, weights, (false, None)).await;
+    errors.extend(refused(cx, from));
+    note_sets(cx, exec, from).await;
+    if errors.is_empty()
+        && let Err(failure) = super::coverage::merge(cx, (root, request), exec).await
+    {
+        errors.extend(failure);
+    }
+    drop(exec.operation.take());
+    exec.shared.keep(std::mem::take(&mut exec.written));
+    if exec.ends {
+        let shared = Arc::clone(&exec.shared);
+        if let Err(error) = cx.runtime().blocking(0, move || shared.end(Vec::new())).await {
+            errors.push(error);
+        }
+    }
+    match errors.is_empty() {
+        true => Ok(exec.scheduled.len()),
+        false => Err(errors),
+    }
+}
+
+/// A request of a run for a grant. `most` limits the grant. `None` takes each idle token, and
+/// `Some(0)` takes none, so the scheduler answers at once. `token` is the list token of the run, which its first
+/// request gives back.
+pub(super) struct Ready {
+    pub(super) test: usize,
+    pub(super) most: Option<usize>,
+    /// Whether the grant waits until each of its tokens is free. Else it starts with the tokens that are free, at least
+    /// one, and takes more as they come free ([`Token::more`]): the grant of the own cases of a run of case processes.
+    pub(super) whole: bool,
+    pub(super) token: Option<Token>,
+    pub(super) send: rt::Sender<Grant>,
+}
+
+/// What the scheduler gives one request at once: its tokens, and as many units of the cap of the test runs, when the
+/// run sets one.
+pub(super) struct Grant {
+    pub(super) tokens: Vec<Token>,
+    pub(super) cap: Option<tokio::sync::OwnedSemaphorePermit>,
+    /// The count of the grant: the most tokens that it holds, also after it takes more.
+    pub(super) count: usize,
+}
+
+/// The cap of the test runs of the run of `cx`: `--test-threads` after `--`, else
+/// `RUST_TEST_THREADS`, as the units of one semaphore. `None` for a cap of `jobs` or more, which the job count already
+/// sets, for `sr bench`, and for `sr fuzz`.
+pub(super) fn cap(cx: &mut Cx<'_>, jobs: usize) -> Option<(usize, Arc<tokio::sync::Semaphore>)> {
+    let tests = cx.lent::<super::Report>()?.tests.as_ref()?;
+    let libtest = tests.class == Class::Shared && tests.fuzz.is_none();
+    let most = threads(&tests.args, &tests.env).filter(|&most| most < jobs && libtest)?;
+    Some((most, Arc::new(tokio::sync::Semaphore::new(most))))
+}
+
+/// A final file of a run unit, which goes to its place before the run unit starts.
+pub(super) struct FinalFile {
+    /// Its source, from the root of the store.
+    pub(super) source: String,
+    /// Its place in `target/`.
+    pub(super) path: PathBuf,
+    /// A program must exist. A PDB, DWARF package, or Apple debug bundle accompanies it when the linker writes one.
+    pub(super) program: bool,
+    /// How its place shares its file of the store ([`Store::share`](crate::store::Store::share)): the binary of the run
+    /// unit, which only subrosa runs, or a file of the user, such as a binary that a test runs. `None` for a file that
+    /// takes a copy: one with no stat in its record.
+    pub(super) held: Option<(Stat, Holder)>,
+}
+
+/// What a run unit runs, from the plan and the result of each action that it needs. It owns each value,
+/// so its run reads no plan.
+pub(super) struct Described {
+    pub(super) harness: Harness,
+    pub(super) package: String,
+    pub(super) krate: String,
+    pub(super) kind: CrateKind,
+    /// The `ui` crate that declares a case.
+    pub(super) set: Option<String>,
+    /// Its process: its binary, after the runner of its target, or `rustdoc --test` of its doctests. Its variables are
+    /// those of an instrumented binary.
+    pub(super) spec: ProcessSpec,
+    /// The variables, the library directories, and the tools of its program, and the runner of its target.
+    pub(super) run: Run,
+    /// Each file that goes to its place before it starts.
+    pub(super) places: Vec<FinalFile>,
+    /// Its binary, at its place in `target/`.
+    pub(super) binary: Option<PathBuf>,
+    /// Each test of its libtest binary that a `ui` crate replaces.
+    pub(super) replaced: Vec<String>,
+    /// The name of its one test, when the plan knows it (see [`RunUnit::name`]).
+    pub(super) one: Option<String>,
+    /// Its identities, whose own name each case gives (see [`RunUnit::identities`]).
+    pub(super) identities: Vec<Owned>,
+    /// A compile-fail case: its file, and its run.
+    pub(super) case: Option<(String, super::cases::CaseRun)>,
+    /// The corpus of a fuzz crate: whether its directory holds an entry, and its inputs (see [`corpora`]).
+    pub(super) corpus: Option<(bool, Result<Vec<String>, String>)>,
+    /// The directory of the committed corpus of a fuzz crate (see [`corpus`]).
+    pub(super) committed: PathBuf,
+    /// The file that trybuild reads for the features of its binary: its directory, then its text.
+    pub(super) fingerprint: Option<(PathBuf, String)>,
+    /// The project of trybuild where a pass case runs: its directory, then its `Cargo.toml`.
+    pub(super) project: Option<(PathBuf, String)>,
+    /// The scratch directory of a test or a bench crate, which its binary names (`CARGO_TARGET_TMPDIR`).
+    pub(super) scratch: Option<PathBuf>,
+}
+
+/// Runs `spec`, a process of a run unit, with `token` until `stop`, under the limits of a test case with `case`. Each
+/// start of a test binary, of its list, and of `rustdoc --test` goes through this function, but a campaign of `sr
+/// fuzz`, which reads the lines of its process while it runs. A process of a draft runs under the tracer of `draft`
+/// ([`Draft`]).
+async fn executed(
+    (runtime, stop, token): (&rt::Context, &Stop, &Token),
+    spec: &ProcessSpec,
+    (case, draft): (bool, Option<&Draft>),
+) -> std::io::Result<process::ProcessResult> {
+    let run = async |spec: &ProcessSpec| match case {
+        true => process::run_case(runtime, spec, token, stop.wait()).await,
+        false => process::run(runtime, spec, token, stop.wait(), |_| {}).await,
+    };
+    let Some(draft) = draft else {
+        return run(spec).await;
+    };
+    let (spec, records) = draft.traced(runtime, spec).await?;
+    let result = run(&spec).await;
+    draft.read(runtime, &spec, records).await;
+    result
+}
+
+/// Runs `spec` with `token` until `stop`, and gives each case of `tested` what the process gave. Then it runs each case
+/// that failed again, up to `retries` times, with the arguments that `again` gives for the cases at that time. A
+/// case that passes after it failed passes, and is flaky. A case that fails each time stays failed.
+/// A first libtest process that did not end gives no line for a case that its arguments do not select, so the list of
+/// `spec` with the arguments `listing` names the cases that they select. A retry runs only cases that they select.
+/// Each attempt runs under the trace of `tree` when it holds one ([`start`]), and no list does. A run that verifies a
+/// reused pass (`verifying`) also runs whole once more when its first process ended with another status than 0 while no
+/// case failed, and then each case takes the outcome of that run. It keeps the output of its first process when a retry
+/// follows. `draft` watches each process of a
+/// draft. Gives the last process and the longest time of a process.
+async fn attempts(
+    (runtime, stop, token): (&rt::Context, &Stop, &Token),
+    (spec, listing, draft): (&mut ProcessSpec, &[OsString], Option<&Draft>),
+    (tested, mut tree, mut verifying): (&mut Tested, Option<&mut Tree>, Option<&mut Verifying>),
+    (retries, again): (u32, impl Fn(&[(String, Case)]) -> Vec<OsString>),
+) -> (std::io::Result<process::ProcessResult>, Duration) {
+    let listed = tested.harness != Harness::Custom;
+    let total = retries.saturating_add(1);
+    let mut slowest = Duration::ZERO;
+    let mut attempt = 1;
+    loop {
+        let begun = Instant::now();
+        let ran = start((runtime, stop, token), (spec, draft), tree.as_deref_mut()).await;
+        slowest = slowest.max(begun.elapsed());
+        let result = match ran {
+            Ok(result) => result,
+            Err(error) => return (Err(error), slowest),
+        };
+        (tested.leaked, tested.peak) = (tested.leaked | result.leaked, tested.peak.max(observed(&result)));
+        tested.cpu = Some((tested.cpu.unwrap_or(0)).saturating_add(crate::sys::rt::micros(result.cpu)));
+        // A run of doctests with no case listed takes each case that its lines name.
+        let unrun = match tested.cases.is_empty() && tested.harness == Harness::Doctest {
+            true => named_cases(&result),
+            false => (tested.cases.iter())
+                .map(|(name, _)| (name.clone(), Case::Filtered))
+                .collect(),
+        };
+        let mut gave = gave(listed, &tested.krate, unrun, &result);
+        // A run that subrosa stopped, or whose output it cannot keep, lists and runs no more.
+        let stopped = matches!(result.status, Status::Cancelled | Status::CaptureFailed);
+        if attempt == 1 && listed && !stopped && !matches!(result.status, Status::Exited(0 | 101)) {
+            let mut list = spec.clone();
+            list.args.extend_from_slice(listing);
+            let doctests = tested.harness == Harness::Doctest;
+            let selected = (executed((runtime, stop, token), &list, (false, draft)).await)
+                .ok()
+                .filter(|result| result.status == Status::Exited(0))
+                .and_then(|result| listed_cases(&result.stdout, doctests));
+            for (name, case) in gave.iter_mut().filter(|(_, case)| *case == Case::Failed) {
+                if selected
+                    .as_ref()
+                    .is_some_and(|selected| !selected.iter().any(|(known, _)| known == unmarked(name)))
+                {
+                    *case = Case::Filtered;
+                }
+            }
+        }
+        // A run again of a whole process gives each case the outcome of that process.
+        if attempt == 1 || verifying.as_ref().is_some_and(|verifying| verifying.ended.is_some()) {
+            tested.cases = gave;
+        } else {
+            for ((name, case), (_, now)) in tested.cases.iter_mut().zip(gave) {
+                if *case != Case::Failed || now != Case::Passed {
+                    continue;
+                }
+                *case = Case::Passed;
+                tested.flaky.push((name.clone(), attempt, total));
+            }
+        }
+        let failed = tested.cases.iter().any(|(_, case)| *case == Case::Failed);
+        let ended = attempt == 1 && verifying.is_some() && !failed && result.status != Status::Exited(0);
+        if (!failed && !ended) || attempt == total || stopped {
+            return (Ok(result), slowest);
+        }
+        if let Some(verifying) = verifying.as_deref_mut().filter(|_| attempt == 1) {
+            verifying.ended = ended.then_some(result.status);
+            verifying.earlier = blobs(runtime, result, verifying.blobs.clone()).await;
+        }
+        attempt += 1;
+        if failed {
+            spec.args = again(&tested.cases);
+        }
+    }
+}
+
+/// `tested` with the end of its last process `result`: its status, and its output as blobs of the store. A process
+/// that ran longer than `timeout` gives SR5024, which names the table that set it.
+async fn ended(
+    runtime: &rt::Context,
+    tested: &mut Tested,
+    result: process::ProcessResult,
+    (store, operation): (Store, Option<Arc<Operation>>),
+    timeout: Option<(u32, String)>,
+) {
+    tested.status = match (result.status, timeout) {
+        (Status::Deadline, Some((timeout, table))) => Err(timed_out(
+            &tested.named(),
+            timeout,
+            &table,
+            "subrosa stopped it, and each test that had not ended failed",
+        )),
+        (status, _) => Ok(status),
+    };
+    match blobs(runtime, result, (store, operation)).await {
+        Ok([stdout, stderr]) => {
+            tested.stdout = stdout;
+            tested.stderr = stderr;
+        }
+        Err(error) => tested.status = Err(error),
+    }
+}
+
+/// Gives `feed` the line of each case of `tested` that ran, with no time: the cases of a run of one process.
+fn lines(feed: &Feed, tested: &Tested) {
+    for (name, case) in tested.cases.iter().filter(|(_, case)| *case != Case::Filtered) {
+        let flaky = tested.flaky.iter().any(|(flaky, ..)| flaky == name);
+        feed.ended(Ended {
+            suite: tested.suite(),
+            name: name.clone(),
+            outcome: outcome(*case, flaky),
+            micros: None,
+        });
+    }
+}
+
+/// The outcome of a case in a line of human output: `flaky` for a case that passed on a retry.
+fn outcome(case: Case, flaky: bool) -> &'static str {
+    match (case, flaky) {
+        (Case::Passed, true) => "flaky",
+        (case, _) => case.as_str(),
+    }
+}
+
+/// SR5024: a run of `named` took longer than `timeout`, which the table `table` of the root sets. `stopped` says who
+/// stopped it, and what that did to its tests.
+fn timed_out(named: &str, timeout: u32, table: &str, stopped: &str) -> Diagnostic {
+    Diagnostic::error(
+        "SR5024",
+        format!("a run of {named} took longer than its timeout of {timeout} s"),
+    )
+    .note(stopped)
+    .help(format!(
+        "raise `timeout` in the `{table}` table of the root `subrosa.toml`, or make the test end sooner"
+    ))
+}
+
+/// `tested` after the scheduler gave its request no grant: each case failed, and the run is cancelled.
+fn cancelled(tested: &mut Tested, listed: bool, started: Instant) {
+    tested.status = Ok(Status::Cancelled);
+    for (_, case) in &mut tested.cases {
+        *case = Case::Failed;
+    }
+    if !listed {
+        tested.cases = vec![(tested.krate.clone(), Case::Failed)];
+    }
+    tested.duration = rt::elapsed(started);
+}
+
+/// The arguments of libtest that run each case of `cases` whose flag holds, by its exact name. With `exact`, the
+/// arguments of the run hold `--exact`, and a word of them, of `words`, that names a case selects it too. So `--skip`
+/// keeps out each such case that does not run.
+fn exactly<'n>(cases: impl Iterator<Item = (&'n String, bool)>, (exact, words): (bool, &[String])) -> Vec<OsString> {
+    let mut more: Vec<OsString> = (!exact).then(|| "--exact".into()).into_iter().collect();
+    for (name, runs) in cases {
+        match runs {
+            true => more.push(name.into()),
+            false if words.contains(name) => more.extend(["--skip".into(), name.into()]),
+            false => {}
+        }
+    }
+    more
+}
+
+/// `args` without each `--test-threads` and its value, in each form that [`threads`] reads.
+fn without_threads(args: &[OsString]) -> Vec<OsString> {
+    let (mut kept, mut args) = (Vec::new(), args.iter());
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--test-threads") => {
+                args.next();
+            }
+            Some(arg) if arg.starts_with("--test-threads=") => {}
+            _ => kept.push(arg.clone()),
+        }
+    }
+    kept
+}
+
+/// The threads that the arguments `args` or the environment `env` set: `--test-threads`, else `RUST_TEST_THREADS`. A
+/// value that is not a number above 0 sets 1.
+fn threads(args: &[OsString], env: &[(String, OsString)]) -> Option<usize> {
+    let words: Vec<&str> = args.iter().filter_map(|arg| arg.to_str()).collect();
+    let given = (words.iter().enumerate()).find_map(|(at, word)| match word.strip_prefix("--test-threads") {
+        Some("") => Some(words.get(at + 1).copied().unwrap_or_default()),
+        Some(value) => value.strip_prefix('='),
+        None => None,
+    });
+    let given = given.or_else(|| {
+        (env.iter())
+            .find(|(name, _)| same_variable(name, "RUST_TEST_THREADS"))
+            .and_then(|(_, value)| value.to_str())
+    })?;
+    Some(given.parse().ok().filter(|threads| *threads > 0).unwrap_or(1))
+}
+
+/// The output of the process `result` as blobs of the store, in the operation that takes them: its standard output,
+/// then its standard error. A stream with no byte has no blob, and so does each stream with no operation.
+async fn blobs(
+    runtime: &rt::Context,
+    result: process::ProcessResult,
+    (store, operation): (Store, Option<Arc<Operation>>),
+) -> Result<[Option<Blob>; 2], Diagnostic> {
+    let Some(operation) = operation else {
+        return Ok([None, None]);
+    };
+    let keep = move || -> std::io::Result<[Option<Blob>; 2]> {
+        let blob = |capture: &Capture| -> std::io::Result<Option<Blob>> {
+            if capture.bytes() == 0 {
+                return Ok(None);
+            }
+            let (digest, path) = operation.blob(&store, &mut capture.reader()?)?;
+            Ok(Some(Blob { digest, path }))
+        };
+        Ok([blob(&result.stdout)?, blob(&result.stderr)?])
+    };
+    runtime.blocking(0, keep).await.map_err(|error| store_error(&error))
+}
+
+/// Writes the output of the first and of the last fresh process of each pass of `tested` that differed below `dir`, the
+/// directory of the profile in `target/`, because a record of a pass keeps no output. `verify-reuse/<suite>/<case>/`
+/// holds the files of a case that ran alone, and `verify-reuse/<suite>/` those of a run of one process, whose cases
+/// share its processes: `first.stdout`, `first.stderr`, `last.stdout`, and `last.stderr`, each empty for a stream with
+/// no output. The directory of an earlier verification goes first. A name is the first 64 characters of the suite or the
+/// case, with each one that is no ASCII letter, digit, `-`, `.`, or `_` as `_`, then `-` and 16 hex digits of the BLAKE3
+/// of the whole name. So two names that clean to one text, such as `a::b` and `a__b`, keep two directories, and no name
+/// passes the 255 bytes of a file name. A failed write below `target/` becomes the status of the run unit with SR5013,
+/// and a failed read of a blob of the store with SR5002.
+async fn kept(runtime: &rt::Context, dir: &Path, tested: &mut Tested) {
+    /// Why the files of a verification were not written: the write of a file or a directory below `target/`, or the
+    /// read of a blob of the store.
+    enum Unkept {
+        Written(PathBuf, std::io::Error),
+        Read(std::io::Error),
+    }
+    let named = |text: &str| -> String {
+        let kept = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_');
+        let clean: String = (text.chars().take(64)).map(|c| if kept(c) { c } else { '_' }).collect();
+        format!("{clean}-{}", B3::of(text.as_bytes()).hex().digits(16))
+    };
+    let suite = dir.join("verify-reuse").join(named(&tested.suite()));
+    let mut writes: Vec<(PathBuf, Vec<_>)> = Vec::new();
+    for verified in &mut tested.verified {
+        let Some(differed) = &mut verified.differed else {
+            continue;
+        };
+        let (place, last) = match tested.alone.iter().find(|alone| alone.case == verified.case) {
+            Some(alone) => (
+                suite.join(named(&tested.cases[verified.case].0)),
+                [&alone.stdout, &alone.stderr],
+            ),
+            None => (suite.clone(), [&tested.stdout, &tested.stderr]),
+        };
+        differed.outputs = ["first.stdout", "first.stderr", "last.stdout", "last.stderr"]
+            .map(|file| place.join(file))
+            .to_vec();
+        if writes.iter().any(|(written, _)| *written == place) {
+            continue;
+        }
+        let [stdout, stderr] = &differed.first;
+        let blobs = [stdout, stderr, last[0], last[1]].map(|blob| blob.as_ref().map(|blob| blob.path.clone()));
+        writes.push((place, differed.outputs.iter().cloned().zip(blobs).collect()));
+    }
+    if writes.is_empty() {
+        return;
+    }
+    let write = move || -> Result<(), Unkept> {
+        use crate::sys::fs::At;
+        for (place, files) in writes {
+            let made = match std::fs::remove_dir_all(&place) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+                _ => std::fs::create_dir_all(&place),
+            };
+            made.map_err(|error| Unkept::Written(place.clone(), error))?;
+            for (file, blob) in files {
+                let mut written = std::fs::File::create(&file).map_err(|error| Unkept::Written(file.clone(), error))?;
+                if let Some(blob) = blob {
+                    let mut read = std::fs::File::open(&blob).at(&blob).map_err(Unkept::Read)?;
+                    std::io::copy(&mut read, &mut written).map_err(|error| Unkept::Written(file, error))?;
+                }
+            }
+        }
+        Ok(())
+    };
+    match runtime.blocking(0, write).await {
+        Ok(()) => {}
+        Err(Unkept::Written(path, error)) => tested.status = Err(super::bundle::unwritten(&path, &error)),
+        Err(Unkept::Read(error)) => tested.status = Err(store_error(&error)),
+    }
+}
+
+/// Writes the history note of the run `tested` under `key`, over the note `earlier`. A run that
+/// subrosa stopped, or whose output it cannot keep, records no outcome.
+async fn remember(
+    runtime: &rt::Context,
+    (store, key): (&Store, Option<String>),
+    tested: &Tested,
+    earlier: Option<&History>,
+) {
+    let stopped = matches!(tested.status, Ok(Status::Cancelled | Status::CaptureFailed));
+    let payload = History::of(tested, earlier).bytes();
+    // A note that would not read back, such as one with two cases of one name, is not written: the next run has no
+    // history, as with a note that is gone.
+    if let Some(key) = key.filter(|_| !stopped && History::read(&payload).is_some()) {
+        let store = store.clone();
+        runtime
+            .blocking(0, move || {
+                store.write_note(crate::store::Notes::History, &key, &payload)
+            })
+            .await;
+    }
+}
+
+/// The history note of each `ui` crate that a run read, by its key, or `None` for a key with no note.
+pub(super) type Notes = Mutex<FastMap<String, Option<Vec<u8>>>>;
+
+/// The note of `key` in the history of `store`, read once for each key of `notes`.
+async fn noted(runtime: &rt::Context, (store, notes): (&Store, &Notes), key: &str) -> Option<Vec<u8>> {
+    if let Some(note) = notes.lock().get(key) {
+        return note.clone();
+    }
+    let (store, owned) = (store.clone(), key.to_owned());
+    let note = runtime
+        .blocking(0, move || store.note(crate::store::Notes::History, &owned))
+        .await;
+    let mut notes = notes.lock();
+    notes.entry(key.to_owned()).or_insert(note).clone()
+}
+
+/// The count of the runs that the `Report` holds, before a run of the scheduler adds its own.
+pub(super) fn ran(cx: &mut Cx<'_>) -> usize {
+    (cx.lent::<super::Report>().and_then(|report| report.tests.as_ref())).map_or(0, |tests| tests.ran.len())
+}
+
+/// SR5038 of each run unit of a draft that ran after the first `from` runs of the `Report`, and that the host refused a
+/// write below the saved workspace ([`Tested::refused`]). It is an error of the build, so the draft gets no verdict.
+pub(super) fn refused(cx: &mut Cx<'_>, from: usize) -> Vec<Diagnostic> {
+    let tests = cx.lent::<super::Report>().and_then(|report| report.tests.as_ref());
+    (tests.iter().flat_map(|tests| tests.ran.iter().skip(from)))
+        .filter_map(|(_, tested)| tested.refused.clone())
+        .collect()
+}
+
+/// Writes the history note of each `ui` crate whose cases ran after the first `from` runs of the `Report`: a run of `0`
+/// microseconds, then the outcome of each case by its path. A case that did not run keeps its record of the note
+/// before. The note holds no time, so it is a function of the outcomes, and a run writes it only when it differs from
+/// the note that it read: one read and at most one write for each `ui` crate.
+pub(super) async fn note_sets(cx: &mut Cx<'_>, exec: &Exec<'_>, from: usize) {
+    let mut sets: Vec<(String, Vec<(String, Case)>)> = Vec::new();
+    let tests = cx.lent::<super::Report>().and_then(|report| report.tests.as_ref());
+    for (test, tested) in tests.iter().flat_map(|tests| tests.ran.iter().skip(from)) {
+        if tested.harness != Harness::Ui {
+            continue;
+        }
+        let key = &exec.scheduled[*test].history;
+        match sets.iter_mut().find(|(known, _)| *known == *key) {
+            Some((_, cases)) => cases.extend(tested.cases.iter().cloned()),
+            None => sets.push((key.clone(), tested.cases.clone())),
+        }
+    }
+    let runtime = cx.runtime().clone();
+    for (key, mut cases) in sets {
+        let note = noted(&runtime, (&exec.store, &exec.notes), &key).await;
+        let earlier = note.as_deref().and_then(History::read).unwrap_or_default();
+        for case in &earlier.cases {
+            if !cases.iter().any(|(known, _)| *known == case.name) {
+                cases.push((case.name.clone(), Case::Filtered));
+            }
+        }
+        cases.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let history = History {
+            cases: History::cases(
+                cases.iter().map(|(name, case)| (name.as_str(), *case, ())),
+                Some(&earlier),
+                |(), recorded, _| recorded,
+            ),
+            ..History::default()
+        };
+        let payload = history.bytes();
+        if note.as_deref() == Some(payload.as_slice()) {
+            continue;
+        }
+        let store = exec.store.clone();
+        let (key, payload) = runtime
+            .blocking(payload.len(), move || {
+                store.write_note(crate::store::Notes::History, &key, &payload);
+                (key, payload)
+            })
+            .await;
+        // A later run of the scheduler in the command reads the note that this one wrote.
+        let mut notes = exec.notes.lock();
+        notes.insert(key, Some(payload));
+    }
+}
+
+/// Records what the run unit `test` gave in the `Report`.
+pub(super) fn keep(cx: &mut Cx<'_>, test: usize, tested: Tested) {
+    report(cx, |report| {
+        if let Some(tests) = &mut report.tests {
+            tests.ran.push((test, tested));
+        }
+    });
+}

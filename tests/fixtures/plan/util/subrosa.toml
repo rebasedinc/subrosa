@@ -1,0 +1,9 @@
+[package]
+name = "util"
+
+[features]
+fast = []
+small = []
+
+[lints]
+dead_code = "warn"

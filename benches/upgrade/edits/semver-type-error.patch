@@ -1,0 +1,10 @@
+--- a/src/display.rs
++++ b/src/display.rs
+@@ -26,6 +26,7 @@
+                 + self.build.len()
+         };
+
++        let _: usize = self.build.as_str();
+         pad(formatter, do_display, do_len)
+     }
+ }

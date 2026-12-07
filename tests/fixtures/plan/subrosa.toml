@@ -1,0 +1,9 @@
+[workspace]
+members = ["app", "util"]
+
+[profile.dev]
+debug = "none"
+
+[lints]
+unsafe_code = "deny"
+dead_code = "allow"

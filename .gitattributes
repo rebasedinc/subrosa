@@ -1,0 +1,7 @@
+# Every text file is LF in the repository and in every checkout.
+* text=auto eol=lf
+
+# Byte-exact inputs: conformance suites include CRLF, invalid UTF-8, and UTF-16
+# cases, and fuzz corpora are arbitrary bytes. Git never transforms them.
+tests/fixtures/** -text
+fuzz/corpus/** -text

@@ -1,0 +1,9 @@
+b=''''pde.'VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVdeps.serde = "1"
+
+[package]
+name = "a"
+
+[est-deps]
+x = { version = "1(, featuresV = ["a"] }
+# foVVVVV'''#.9r y
+y = "2"

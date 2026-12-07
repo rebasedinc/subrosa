@@ -1,0 +1,130 @@
+name: Mutation audit
+run-name: Mutation / ${{ inputs.owner }} / ${{ inputs.plan_only && 'selection' || 'audit' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      plan_only:
+        description: Report the selection and shard count without running mutations
+        type: boolean
+        default: false
+      since:
+        description: Last qualified commit SHA, or initial for the first source audit
+        required: true
+        type: string
+      owner:
+        description: Release audit scope
+        type: choice
+        options: [all, store, reuse, release, format, digest, tls]
+        default: all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mutation-${{ github.ref }}-${{ inputs.owner }}
+  cancel-in-progress: false
+
+jobs:
+  select:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      count: ${{ steps.plan.outputs.count }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/mutation
+      - name: Select the changed production code
+        env:
+          SINCE: ${{ inputs.since }}
+          OWNER: ${{ inputs.owner }}
+        run: .github/mutation --list
+      - id: plan
+        shell: python
+        run: |
+          import json, math, os, pathlib
+          names = pathlib.Path("target/mutants/selected.txt").read_text().splitlines()
+          assert names and len(set(names)) == len(names)
+          count = min(256, math.ceil(len(names) / 10))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              print(f"Selected {len(names)} mutations in {count} shards.", file=summary)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print("matrix=" + json.dumps(list(range(count))), file=output)
+              print(f"count={count}", file=output)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mutation-selection
+          path: target/mutants/selected.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  audit:
+    needs: select
+    if: ${{ !inputs.plan_only }}
+    name: Mutation shard ${{ matrix.shard }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        shard: ${{ fromJSON(needs.select.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/mutation
+      - uses: ./.github/actions/tools
+        with:
+          host-triple: x86_64-unknown-linux-gnu
+      - name: Run the baseline and each selected mutation
+        env:
+          SINCE: ${{ inputs.since }}
+          OWNER: ${{ inputs.owner }}
+          SHARD: ${{ matrix.shard }}/${{ needs.select.outputs.count }}
+          CARGO_BUILD_JOBS: 2
+          NEXTEST_TEST_THREADS: 2
+        run: timeout 285m .github/run-with-memory .github/mutation --jobs 1 --shard "$SHARD"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: mutation-${{ matrix.shard }}
+          path: |
+            target/mutants/selected.txt
+            target/mutants/mutants.out/*.txt
+            target/mutants/mutants.out/outcomes.json
+          if-no-files-found: error
+          retention-days: 14
+
+  coverage:
+    needs: [select, audit]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+    steps:
+      - name: Download the audit records
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'mutation-*' --dir results
+      - name: Verify that each selected mutation has one outcome
+        shell: python
+        run: |
+          from collections import Counter
+          from pathlib import Path
+          root = Path("results")
+          expected = (root / "mutation-selection/selected.txt").read_text().splitlines()
+          actual = []
+          caught = 0
+          for outcome in ("caught", "unviable"):
+              for path in root.glob(f"mutation-*/mutants.out/{outcome}.txt"):
+                  names = path.read_text().splitlines()
+                  actual.extend(names)
+                  if outcome == "caught":
+                      caught += len(names)
+          assert caught and Counter(actual) == Counter(expected), "Incomplete mutation coverage"

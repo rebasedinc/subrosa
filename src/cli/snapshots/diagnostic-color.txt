@@ -1,0 +1,11 @@
+[1;31merror[SR1003][0m[1m: unknown key `dependecies` in `[package]`[0m
+[2m --> [0msubrosa.toml:3:1
+[2m  |[0m
+[2m1 |[0m [package]
+[2m  |[0m [1m---------[0m [1min this table[0m
+[2m2 |[0m name = "demo"
+[2m3 |[0m dependecies = { serde = "1" }
+[2m  |[0m [1;31m^^^^^^^^^^^[0m [1;31mnot a package key[0m
+[2m  |[0m
+[2m  = [0m[1mnote:[0m manifest keys are checked strictly in native projects
+[2m  = [0m[1mhelp:[0m did you mean `[deps]`?

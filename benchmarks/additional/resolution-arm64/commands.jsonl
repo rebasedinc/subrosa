@@ -1,0 +1,3 @@
+{"name": "cargo-uv", "command": ["cargo", "xtask", "bench", "cargo", "--project", "uv"], "exit": 0, "seconds": 113.954}
+{"name": "cargo-zed", "command": ["cargo", "xtask", "bench", "cargo", "--project", "zed"], "exit": 0, "seconds": 171.306}
+{"name": "cargo-iggy", "command": ["cargo", "xtask", "bench", "cargo", "--project", "iggy"], "exit": 0, "seconds": 13.129}

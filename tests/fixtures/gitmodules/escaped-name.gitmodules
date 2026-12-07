@@ -1,0 +1,3 @@
+[submodule "a \"q\" \\ b"]
+	path = q
+	url = u

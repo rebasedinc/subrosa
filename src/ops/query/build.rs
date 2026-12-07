@@ -1,0 +1,239 @@
+//! The builds, the tests, and the evidence of a plan.
+
+use super::{Answer, Request, RunOptions, Session};
+use crate::{
+    diagnostic::Diagnostic,
+    project::{self, Root},
+    sys::rt,
+};
+use std::{path::PathBuf, sync::Arc};
+
+/// What a build of a plan did: the outcome of each action, and what this run ran and printed.
+#[derive(Debug)]
+pub struct Build {
+    /// The outcome, or the errors of the build. An empty list means that rustc reported each error.
+    pub outcome: Result<crate::engine::Value<crate::exec::Outcome>, Vec<Diagnostic>>,
+    /// The final files of a build that succeeded, in `target/`. `None` for a check or a failed build.
+    pub placed: Option<crate::engine::Value<Vec<crate::exec::Placed>>>,
+    /// What this run did. A warm no-op ran nothing, and its diagnostics come from the records of their actions.
+    pub report: crate::exec::Report,
+    /// Reports SR4004 for ignored `RUSTFLAGS`, SR5006 for unwritten event logs, and SR5012 for inputs changed during
+    /// actions. Reports SR1018 for Cargo test layouts and SR5015 for files under `tests/` that no compile reads. Reports
+    /// SR5053 for each final file that two crates give.
+    pub warnings: Vec<Diagnostic>,
+    /// SR5032 when an input changed after the build read it. The build then fails, and places no final file.
+    pub stale: Option<Diagnostic>,
+    /// The selection of `--since` that chose the plan.
+    pub selection: Option<crate::ops::since::Selection>,
+    /// Whether a selection of the request leaves out a root whose tests the words of `sr test` can take.
+    /// `--since` makes such a selection. A run of no test then does not show that the words select no test
+    /// (SR5047).
+    pub left_out: bool,
+    /// How the work of each root unit ended, for the coverage of a shard of `sr ci`. Only a command of
+    /// `sr ci` (`Request::held`) reads it, so another build keeps it empty.
+    pub covered: Vec<crate::exec::Covered>,
+    /// The page of the first root crate of a doc request that succeeded.
+    pub page: Option<PathBuf>,
+    /// The output directory of a trial (overview §3.3, "Trial"), which its human status names.
+    pub trial: Option<PathBuf>,
+    /// The import report of a trial, by class: each line of the lowering of its Cargo files.
+    pub trial_report: Vec<Diagnostic>,
+}
+
+impl Build {
+    /// Whether the build passed: it has an outcome, no crate had errors, no input changed while it ran, and each run
+    /// passed.
+    #[must_use]
+    pub fn passed(&self) -> bool {
+        let mut ran = self.report.tests.iter().flat_map(|tests| &tests.ran);
+        self.outcome.is_ok()
+            && self.report.failed.is_empty()
+            && self.stale.is_none()
+            && !ran.any(|(_, tested)| tested.failed())
+    }
+}
+
+/// Runs the actions that `plan` gives in `mode` through the store, with `--fail-fast` when
+/// `fail_fast` holds. Each event goes to `feed` too. With `since`, the plan keeps only the units that the changes since
+/// that base can affect. SR5001 when no store is configured. The errors of planning are those of
+/// [`plan`](super::plan).
+pub async fn execute(
+    runtime: &rt::Context,
+    request: &Request<'_>,
+    (plan, since): (&crate::plan::Request, Option<&str>),
+    mode: crate::toolchain::Mode,
+    fail_fast: bool,
+    feed: Option<Arc<crate::exec::Feed>>,
+) -> Answer<Build> {
+    build_selected(runtime, request, (plan, since, mode), (fail_fast, feed, None)).await
+}
+
+/// `sr test`: builds `plan`, then runs each run unit of its roots with the arguments and the environment
+/// of `tests`. What each run gave is in the `tests` of the report. With `since`, the plan keeps only the units that the
+/// changes since that base can affect. Its errors are those of [`execute`].
+pub async fn test(
+    runtime: &rt::Context,
+    request: &Request<'_>,
+    (plan, since): (&crate::plan::Request, Option<&str>),
+    (fail_fast, feed): (bool, Option<Arc<crate::exec::Feed>>),
+    tests: crate::exec::Tests,
+) -> Answer<Build> {
+    let mode = crate::toolchain::Mode::Build;
+    build_selected(runtime, request, (plan, since, mode), (fail_fast, feed, Some(tests))).await
+}
+
+/// The run of the run units of a bundle of `sr test --run-bundle`, which `tests` holds, in the project containing
+/// `request.start`: the files of each one go to their places in its target directory, then
+/// each one runs with the rules of `sr test`, with no compile. SR5001 when no store is configured.
+pub async fn unbundled(
+    runtime: &rt::Context,
+    request: &Request<'_>,
+    (fail_fast, feed): (bool, Option<Arc<crate::exec::Feed>>),
+    tests: crate::exec::Tests,
+) -> Answer<Build> {
+    Session::stored(runtime, request, "run a bundle", async |session, root, store| {
+        session.unbundled(runtime, root, store, (fail_fast, feed, tests)).await
+    })
+    .await
+}
+
+/// The build of [`execute`] and [`test()`]: of `plan`, or of the units of it that `since` selects.
+async fn build_selected(
+    runtime: &rt::Context,
+    request: &Request<'_>,
+    (plan, since, mode): (&crate::plan::Request, Option<&str>, crate::toolchain::Mode),
+    options: RunOptions,
+) -> Answer<Build> {
+    let mut selection = None;
+    let testing = options.2.is_some();
+    let chosen = async |session: &mut Session, root: &Root| {
+        let (request, chosen) = session.affected(runtime, root, (plan, mode), (since, testing)).await?;
+        selection = chosen;
+        Ok(request)
+    };
+    let mut answer = built(runtime, request, (chosen, mode, plan.deps), options).await;
+    if let Ok(build) = &mut answer.result {
+        build.selection = selection;
+    }
+    answer
+}
+
+/// Validated compiler evidence for a request. Missing producers remain work, and no action runs.
+/// Resolution stays locked. Session bookkeeping keeps its existing conditional publication.
+///
+/// # Errors
+///
+/// Project, toolchain, store, and input errors. Missing compiler facts are part of the answer.
+pub async fn evidence(
+    runtime: &rt::Context,
+    request: &Request<'_>,
+    plan: &crate::plan::Request,
+    mode: crate::toolchain::Mode,
+) -> Answer<Vec<crate::evidence::Known>> {
+    let (mut session, start) = match Session::start(runtime, request).await {
+        Ok(started) => started,
+        Err(errors) => return Answer::failed(errors),
+    };
+    session.collect = false;
+    let store = match session.store("read compiler evidence") {
+        Ok(store) => store,
+        Err(errors) => return Answer::failed(errors),
+    };
+    let found = project::find(runtime, &mut session.engine, &start).await;
+    let result = match &found {
+        Ok(root) => {
+            session.lend_resolves(true);
+            async {
+                let plan = session.scoped(runtime, root, plan.clone()).await?;
+                let key = ((**root).clone(), plan, (mode, store.clone()));
+                let records = session.engine.get::<crate::exec::Retained>(runtime, &key).await?;
+                let records = (*records).clone();
+                Ok(runtime
+                    .blocking(0, move || {
+                        crate::exec::Retained::facts(&crate::store::Store::new(store), records)
+                    })
+                    .await)
+            }
+            .await
+        }
+        Err(errors) => Err(errors.clone()),
+    };
+    session.resolved();
+    session
+        .answer(runtime, found.ok().as_deref(), request.explain, (result, Vec::new()))
+        .await
+}
+
+/// The build of [`execute`], [`test()`], `sr editor check`, and a candidate: of the plan request that `plan` gives from
+/// the session and the root of the project. With `deps`, the root reads the manifests alone (`Root::deps`).
+pub(in crate::ops) async fn built(
+    runtime: &rt::Context,
+    request: &Request<'_>,
+    (plan, mode, deps): (
+        impl AsyncFnOnce(&mut Session, &Root) -> Result<crate::plan::Request, Vec<Diagnostic>>,
+        crate::toolchain::Mode,
+        bool,
+    ),
+    options: RunOptions,
+) -> Answer<Build> {
+    let (mut session, start) = match Session::start(runtime, request).await {
+        Ok(started) => started,
+        Err(errors) => return Answer::failed(errors),
+    };
+    let store = match session.store("build") {
+        Ok(store) => store,
+        Err(errors) => return Answer::failed(errors),
+    };
+    let found = (session.build_root(runtime, &start, (mode, request.locked)).await).map(|root| Root {
+        deps,
+        ..(*root).clone()
+    });
+    let result = match &found {
+        Ok(root) => {
+            session.lend_resolves(request.locked);
+            let selector = (options.2.as_ref()).and_then(|tests| tests.selector.as_ref());
+            let built = match plan(&mut session, root).await {
+                Ok(plan) => match tested(&mut session, runtime, root, plan, selector).await {
+                    Ok((plan, left_out)) => (session.build(runtime, request, root, (&plan, mode, store), options))
+                        .await
+                        .map(|build| Build { left_out, ..build }),
+                    Err(errors) => Err(errors),
+                },
+                Err(errors) => Err(errors),
+            };
+            (built, session.resolved().resolved)
+        }
+        Err(errors) => (Err(errors.clone()), Vec::new()),
+    };
+    (session.answer(runtime, found.as_ref().ok(), request.explain, result)).await
+}
+
+/// `plan` with only the roots whose tests `selector` can take, and the units that they need. A
+/// selection of `plan` stays: the roots are the roots of both. The flag tells whether that selection leaves out a root
+/// whose tests `selector` can take.
+async fn tested(
+    session: &mut Session,
+    runtime: &rt::Context,
+    root: &Root,
+    plan: crate::plan::Request,
+    selector: Option<&project::Selector>,
+) -> Result<(crate::plan::Request, bool), Vec<Diagnostic>> {
+    let Some(selector) = selector else {
+        return Ok((plan, false));
+    };
+    let units = (session.engine)
+        .get::<crate::plan::Plan>(runtime, &crate::plan::Plan::key(root, &plan.whole()))
+        .await?;
+    let mut chosen = crate::exec::chosen(&units, &session.engine.names().read(), selector);
+    let taken = chosen.len();
+    if plan.selected.is_some() {
+        let selection = (root.clone(), plan.clone());
+        let kept = (session.engine)
+            .get::<crate::plan::KeptIds>(runtime, &selection)
+            .await?;
+        chosen.retain(|id| kept.contains(id));
+    }
+    let left_out = chosen.len() < taken;
+    let selected = Some(crate::plan::Kept::new(chosen));
+    Ok((crate::plan::Request { selected, ..plan }, left_out))
+}

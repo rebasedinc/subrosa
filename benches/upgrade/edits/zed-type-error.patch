@@ -1,0 +1,10 @@
+--- a/crates/zed/src/watcher_debug.rs
++++ b/crates/zed/src/watcher_debug.rs
+@@ -125,6 +125,7 @@
+                 .to_string()
+         })
+         .unwrap_or_else(|| "--:--:--.------".into());
++    let _: u64 = time.as_str();
+     let name = if event.rescan {
+         "Rescan"
+     } else {

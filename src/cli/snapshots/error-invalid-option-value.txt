@@ -1,0 +1,2 @@
+error[SR0004]: `sometimes` is not a valid value for `--color`
+  = help: use one of: auto, always, never

@@ -1,0 +1,4 @@
+{"path":"src/lib.rs","base":"sha256:0000000000000000000000000000000000000000000000000000000000000000","content":"pub fn f() {}\n"}
+
+{"content":"","base":null,"path":"src/new.rs"}
+{"path":"old.rs","base":"sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","content":null}

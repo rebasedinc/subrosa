@@ -1,0 +1,3 @@
+[submodule "a"]
+	path = a
+	url = https://example.com/a.git

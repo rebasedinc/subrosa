@@ -1,0 +1,1 @@
+{"name": "micro", "command": ["cargo", "xtask", "bench", "micro"], "exit": 0, "started": "2026-12-07T06:56:47Z", "ended": "2026-12-07T07:01:41Z"}

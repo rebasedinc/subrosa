@@ -1,0 +1,1 @@
+{"name": "host", "vers": "1.0.0", "deps": [{"name": "bridge", "req": "^1", "features": [], "optional": true, "default_features": true, "target": null, "kind": "normal"}], "cksum": "597f6d8566d9b4e9e17fb8bcef0e7aad87fc5309d17736b62f6bc69fbabad7b6", "features": {}, "yanked": false, "pubtime": "2025-01-01T00:00:00Z", "features2": {"default": ["bridge?/x"]}, "v": 2}

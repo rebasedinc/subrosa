@@ -1,0 +1,89 @@
+name: Deep fuzz
+run-name: Deep fuzz / ${{ inputs.target || 'all targets' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: One target, or leave empty for full qualification
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deep-fuzz-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.targets.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: targets
+        name: Read the selected fuzz targets from the manifest
+        env:
+          TARGET: ${{ inputs.target }}
+        shell: python
+        run: |
+          import json, os, tomllib
+          with open("fuzz/Cargo.toml", "rb") as manifest:
+              names = [item["name"] for item in tomllib.load(manifest)["bin"]]
+          assert names and len(set(names)) == len(names)
+          if selected := os.environ.get("TARGET"):
+              if selected not in names:
+                  raise SystemExit("Unknown fuzz target")
+              names = [selected]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print("matrix=" + json.dumps(names), file=output)
+
+  fuzz:
+    needs: plan
+    name: Fuzz ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        target: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          host-triple: x86_64-unknown-linux-gnu
+      - name: Run two million inputs with seed one
+        env:
+          TARGET: ${{ matrix.target }}
+        run: timeout 300m cargo xtask fuzz "$TARGET" --runs 2000000 --seed 1
+      - name: Check the completed execution count
+        shell: python
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          import json, os, pathlib
+          with pathlib.Path("target/fuzz/fuzz-0.jsonl").open() as report:
+              tests = [row for line in report if (row := json.loads(line)).get("type") == "test"]
+          assert len(tests) == 1, "Expected one target report"
+          result = tests[0]
+          assert result["crate"] == os.environ["TARGET"] and result["status"] == "exit 0"
+          assert result["counters"]["runs"] == 2_000_000 and result["counters"]["seed"] == 1
+          assert result["found"] == [], "Fuzz run reported a finding"
+      - name: Keep the target result and any failing inputs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: |
+            target/fuzz/fuzz-*.jsonl
+            fuzz/artifacts/
+          if-no-files-found: error
+          retention-days: 14

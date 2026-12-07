@@ -1,0 +1,21 @@
+{"name": "aa-build", "exit": 0, "seconds": 1216, "command": "lab build --runs 10 --against $SR_COPY ripgrep"}
+{"name": "observer", "exit": 0, "seconds": 180, "command": "lab observer --runs 5 ripgrep"}
+{"name": "agents-1", "exit": 0, "seconds": 148, "command": "lab agents --runs 3 --clients 1 ripgrep"}
+{"name": "agents-5", "exit": 0, "seconds": 226, "command": "lab agents --runs 3 --clients 5 ripgrep"}
+{"name": "check", "exit": 0, "seconds": 149, "command": "lab check --runs 5 ripgrep"}
+{"name": "check-mbx", "exit": 0, "seconds": 161, "command": "lab check --runs 5 --against $HOME/.cargo/bin/mbx ripgrep"}
+{"name": "check-mitts", "exit": 0, "seconds": 156, "command": "lab check --runs 5 --against $HOME/.cargo/bin/mitts ripgrep"}
+{"name": "check-fork", "exit": 0, "seconds": 173, "command": "lab check --runs 5 --against $HOME/.local/opt/huacnlee-cargo/0.103.0-1/cargo ripgrep"}
+{"name": "check-blaze", "exit": 0, "seconds": 278, "command": "lab check --runs 5 --against $HOME/.local/opt/blaze/0.20261127.1/blaze ripgrep"}
+{"name": "build", "exit": 0, "seconds": 400, "command": "lab build --runs 5 ripgrep"}
+{"name": "build-mbx", "exit": 0, "seconds": 207, "command": "lab build --runs 5 --against $HOME/.cargo/bin/mbx ripgrep"}
+{"name": "verified-aa", "exit": 0, "seconds": 383, "command": "lab build --runs 10 --against $QUALIFIED_SR ripgrep"}
+{"name": "worktree", "exit": 0, "command": "lab worktree --runs 5", "controller_elapsed_seconds": 1521, "timing_scope": "The controller waited for verification after the benchmark process finished. Use the individual sample times."}
+{"name": "test", "exit": 0, "command": "lab test --runs 5 semver", "controller_elapsed_seconds": 2409, "timing_scope": "The controller waited for verification after the benchmark process finished. Use the individual sample times."}
+{"name": "doc", "exit": 0, "seconds": 159, "command": "lab doc --runs 5 ripgrep"}
+{"name": "lock", "exit": 0, "seconds": 7, "command": "lab lock --runs 5 ripgrep"}
+{"name": "since", "exit": 0, "seconds": 20, "command": "lab since --runs 5 ripgrep"}
+{"name": "edit", "exit": 0, "seconds": 30, "command": "lab edit --runs 5"}
+{"name": "coverage", "exit": 0, "seconds": 115, "command": "lab coverage --runs 5 semver"}
+{"name": "profile-release", "exit": 0, "seconds": 155, "command": "lab build --runs 5 --profile release ripgrep"}
+{"name": "replay", "exit": 0, "seconds": 165, "command": "lab replay --runs 3 ripgrep"}

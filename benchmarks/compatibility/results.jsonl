@@ -1,0 +1,1000 @@
+{"name":"Inflector","version":"0.11.4","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"Inflector","reason":"error: could not compile `Inflector` (lib) due to 12 previous errors","oracle":false,"seconds":60}
+{"name":"addr2line","version":"0.27.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":87}
+{"name":"adler","version":"1.0.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":94}
+{"name":"adler2","version":"2.0.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":19}
+{"name":"adler32","version":"1.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":74}
+{"name":"aead","version":"0.6.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":37}
+{"name":"aes","version":"0.9.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":104}
+{"name":"aes-gcm","version":"0.11.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":65}
+{"name":"ahash","version":"0.8.15","published":"2026-12-03T00:57:35Z","class":"prerequisite","owner":"host","reason":"error: linking with `cc` failed: exit status: 1","oracle":false,"seconds":137}
+{"name":"aho-corasick","version":"1.1.5","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":30}
+{"name":"aligned-vec","version":"0.6.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":46}
+{"name":"alloc-no-stdlib","version":"3.0.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":33}
+{"name":"alloc-stdlib","version":"0.3.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":35}
+{"name":"allocator-api2","version":"0.4.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":16}
+{"name":"android-tzdata","version":"0.1.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":66}
+{"name":"android_system_properties","version":"0.1.7","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":10}
+{"name":"anes","version":"0.2.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":74}
+{"name":"ansi_term","version":"0.12.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":34}
+{"name":"anstream","version":"1.0.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":42}
+{"name":"anstyle","version":"1.0.15","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":28}
+{"name":"anstyle-parse","version":"1.0.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":36}
+{"name":"anstyle-query","version":"1.1.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":19}
+{"name":"anstyle-wincon","version":"3.0.12","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":34}
+{"name":"anyhow","version":"1.0.105","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":56}
+{"name":"approx","version":"0.7.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":36}
+{"name":"arbitrary","version":"1.5.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":91}
+{"name":"arc-swap","version":"1.9.5","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":83}
+{"name":"ark-ff","version":"0.6.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"ark-ff","reason":"error: could not compile `ark-ff` (lib test) due to 5 previous errors; 1 warning emitted","oracle":false,"seconds":174}
+{"name":"ark-ff-asm","version":"0.6.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":49}
+{"name":"ark-ff-macros","version":"0.6.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":57}
+{"name":"ark-serialize","version":"0.6.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":76}
+{"name":"ark-std","version":"0.6.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":46}
+{"name":"arraydeque","version":"0.5.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":27}
+{"name":"arrayref","version":"0.3.9","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":31}
+{"name":"arrayvec","version":"0.7.9","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":22}
+{"name":"arrow","version":"60.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":384}
+{"name":"arrow-arith","version":"60.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":488}
+{"name":"arrow-array","version":"60.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":334}
+{"name":"arrow-buffer","version":"60.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":248}
+{"name":"arrow-cast","version":"60.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":355}
+{"name":"arrow-data","version":"60.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":108}
+{"name":"arrow-ipc","version":"60.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":221}
+{"name":"arrow-ord","version":"60.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":185}
+{"name":"arrow-row","version":"60.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":336}
+{"name":"arrow-schema","version":"60.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":306}
+{"name":"arrow-select","version":"60.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":292}
+{"name":"arrow-string","version":"60.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":433}
+{"name":"ascii","version":"1.1.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"ascii","reason":"error: could not compile `ascii` (lib) due to 2 previous errors; 2 warnings emitted","oracle":false,"seconds":14}
+{"name":"asn1-rs","version":"0.7.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":90}
+{"name":"asn1-rs-derive","version":"0.7.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":63}
+{"name":"asn1-rs-impl","version":"0.3.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":128}
+{"name":"assert-json-diff","version":"2.0.2","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"proc-macro2","reason":"error: could not compile `proc-macro2` (lib) due to 2 previous errors","oracle":false,"seconds":80}
+{"name":"async-broadcast","version":"0.7.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":110}
+{"name":"async-channel","version":"2.5.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":54}
+{"name":"async-compression","version":"0.4.54","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":60}
+{"name":"async-executor","version":"1.14.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":98}
+{"name":"async-global-executor","version":"3.1.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":42}
+{"name":"async-io","version":"2.6.0","published":"2026-12-03T00:57:35Z","class":"subrosa","owner":"subrosa","reason":"rustix/rustix lib target: env `CARGO_MANIFEST_DIR` differs","oracle":false,"seconds":189}
+{"name":"async-lock","version":"3.5.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":22}
+{"name":"async-process","version":"2.5.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":152}
+{"name":"async-recursion","version":"1.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":274}
+{"name":"async-signal","version":"0.2.14","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":65}
+{"name":"async-stream","version":"0.3.6","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"async-stream","reason":"error: could not compile `async-stream` (test \"stream\") due to 1 previous error","oracle":false,"seconds":62}
+{"name":"async-stream-impl","version":"0.3.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":59}
+{"name":"async-task","version":"4.7.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":50}
+{"name":"async-trait","version":"0.1.92","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":86}
+{"name":"atoi","version":"3.1.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":187}
+{"name":"atomic","version":"0.6.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":58}
+{"name":"atomic-waker","version":"1.1.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":47}
+{"name":"atty","version":"0.2.14","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":18}
+{"name":"autocfg","version":"1.5.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":21}
+{"name":"aws-config","version":"1.13.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":561}
+{"name":"aws-credential-types","version":"1.3.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":124}
+{"name":"aws-lc-rs","version":"1.19.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"aws-lc-rs","reason":"error: could not compile `aws-lc-rs` (lib test) due to 12 previous errors","oracle":false,"seconds":170}
+{"name":"aws-lc-sys","version":"0.47.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":163}
+{"name":"aws-runtime","version":"1.10.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":213}
+{"name":"aws-sdk-s3","version":"1.163.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"rustix","reason":"error: could not compile `rustix` (lib) due to 4 previous errors","oracle":false,"seconds":1261}
+{"name":"aws-sdk-sso","version":"1.123.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":763}
+{"name":"aws-sdk-ssooidc","version":"1.125.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":774}
+{"name":"aws-sdk-sts","version":"1.130.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"aws-sdk-sts","reason":"error: could not compile `aws-sdk-sts` (test \"retry_idp_comms_err\") due to 1 previous error","oracle":false,"seconds":617}
+{"name":"aws-sigv4","version":"1.6.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":240}
+{"name":"aws-smithy-async","version":"1.3.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":158}
+{"name":"aws-smithy-checksums","version":"0.65.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":120}
+{"name":"aws-smithy-eventstream","version":"0.61.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":270}
+{"name":"aws-smithy-http","version":"0.64.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":75}
+{"name":"aws-smithy-http-client","version":"1.5.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":391}
+{"name":"aws-smithy-json","version":"0.65.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":218}
+{"name":"aws-smithy-observability","version":"0.3.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":131}
+{"name":"aws-smithy-query","version":"0.64.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":169}
+{"name":"aws-smithy-runtime","version":"1.16.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":121}
+{"name":"aws-smithy-runtime-api","version":"1.22.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":116}
+{"name":"aws-smithy-types","version":"1.9.5","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":267}
+{"name":"aws-smithy-xml","version":"0.64.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":186}
+{"name":"aws-types","version":"1.7.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":118}
+{"name":"axum","version":"0.8.9","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"axum","reason":"error: could not compile `axum` (lib test) due to 1 previous error; 1 warning emitted","oracle":false,"seconds":117}
+{"name":"axum-core","version":"0.5.6","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"axum-core","reason":"error: could not compile `axum-core` (lib test) due to 11 previous errors; 3 warnings emitted","oracle":false,"seconds":36}
+{"name":"axum-macros","version":"0.5.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":183}
+{"name":"backoff","version":"0.4.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":208}
+{"name":"backon","version":"1.7.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":277}
+{"name":"backtrace","version":"0.3.77","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":41}
+{"name":"base16ct","version":"1.0.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":20}
+{"name":"base64","version":"0.23.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":792}
+{"name":"base64-simd","version":"0.8.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":144}
+{"name":"base64ct","version":"1.8.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":23}
+{"name":"bigdecimal","version":"0.4.11","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":129}
+{"name":"bincode","version":"3.0.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"bincode","reason":"error: could not compile `bincode` (lib) due to 1 previous error","oracle":false,"seconds":35}
+{"name":"bindgen","version":"0.73.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":53}
+{"name":"bit-set","version":"0.11.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":33}
+{"name":"bit-vec","version":"0.10.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":30}
+{"name":"bit_field","version":"0.10.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":12}
+{"name":"bitflags","version":"2.13.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":172}
+{"name":"bitvec","version":"1.1.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":75}
+{"name":"blake2","version":"0.11.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":34}
+{"name":"blake3","version":"1.8.9","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"blake3","reason":"error: could not compile `blake3` (lib test) due to 8 previous errors","oracle":false,"seconds":92}
+{"name":"block-buffer","version":"0.12.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":18}
+{"name":"block-padding","version":"0.4.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":121}
+{"name":"block2","version":"0.6.2","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"objc2","reason":"error: could not compile `objc2` (lib) due to 1 previous error","oracle":false,"seconds":97}
+{"name":"blocking","version":"1.7.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":48}
+{"name":"borsh","version":"1.8.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":122}
+{"name":"borsh-derive","version":"1.8.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":176}
+{"name":"brotli","version":"9.1.3","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"brotli","reason":"error: could not compile `brotli` (lib test) due to 16 previous errors; 34 warnings emitted","oracle":false,"seconds":79}
+{"name":"brotli-decompressor","version":"6.4.1","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"brotli-decompressor","reason":"error: could not compile `brotli-decompressor` (test \"bit_reader_streaming\") due to 18 previous errors","oracle":false,"seconds":37}
+{"name":"bs58","version":"0.5.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":91}
+{"name":"bstr","version":"1.14.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"bstr","reason":"error: could not compile `bstr` (lib test) due to 3 previous errors","oracle":false,"seconds":22}
+{"name":"bumpalo","version":"3.20.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":53}
+{"name":"bytecheck","version":"0.8.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":72}
+{"name":"bytecheck_derive","version":"0.8.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":75}
+{"name":"bytecount","version":"0.6.9","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":108}
+{"name":"bytemuck","version":"1.25.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":10}
+{"name":"bytemuck_derive","version":"1.12.1","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"bytemuck_derive","reason":"error: could not compile `bytemuck_derive` (test \"transparent_wrapper_generic\") due to 1 previous error","oracle":false,"seconds":111}
+{"name":"byteorder","version":"1.5.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":36}
+{"name":"byteorder-lite","version":"0.1.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":64}
+{"name":"bytes","version":"1.12.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":42}
+{"name":"bytes-utils","version":"0.1.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":64}
+{"name":"bytesize","version":"2.7.0","published":"2026-12-03T00:57:35Z","class":"subrosa","owner":"subrosa","reason":"test harness `/home/ubuntu/sr-closure-compat-tail/bytesize-2.7.0/oracle/bytesize-2.7.0/sr/project/target/.subrosa/links/6c76632abf9d0d32ce47a49650d43f22/6366576ccaa77b93b18e12a0e4467a4e91488513e6e4778f481587df0f31fe9f-build.out/bytesize-6366576ccaa77b93`: duplicate test outcome for `display::tests::ideal_unit_selection_std_no_std_iec`","oracle":false,"seconds":66}
+{"name":"bzip2","version":"0.6.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":71}
+{"name":"bzip2-sys","version":"0.1.13+1.0.8","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":91}
+{"name":"camino","version":"1.2.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":28}
+{"name":"cargo-platform","version":"0.3.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":52}
+{"name":"cargo_metadata","version":"0.23.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":77}
+{"name":"cast","version":"0.3.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"cast","reason":"error: could not compile `cast` (lib) due to 208 previous errors","oracle":false,"seconds":36}
+{"name":"castaway","version":"0.2.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":63}
+{"name":"cbc","version":"0.2.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":65}
+{"name":"cbindgen","version":"0.29.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":451}
+{"name":"cc","version":"1.12.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":40}
+{"name":"cesu8","version":"1.1.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":70}
+{"name":"cexpr","version":"0.6.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":34}
+{"name":"cfg-expr","version":"0.20.11","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":19}
+{"name":"cfg-if","version":"1.0.5","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":40}
+{"name":"cfg_aliases","version":"0.2.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":9}
+{"name":"chacha20","version":"0.10.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":57}
+{"name":"chacha20poly1305","version":"0.11.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":40}
+{"name":"chrono","version":"0.4.45","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":118}
+{"name":"chrono-tz","version":"0.10.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":125}
+{"name":"ciborium","version":"0.2.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":84}
+{"name":"ciborium-io","version":"0.2.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":21}
+{"name":"ciborium-ll","version":"0.2.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":55}
+{"name":"cipher","version":"0.5.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":14}
+{"name":"clang-sys","version":"1.9.1","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"rustix","reason":"error: could not compile `rustix` (lib) due to 4 previous errors","oracle":false,"seconds":24}
+{"name":"clap","version":"4.6.10","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":54}
+{"name":"clap_builder","version":"4.6.10","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":64}
+{"name":"clap_complete","version":"4.6.12","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":71}
+{"name":"clap_derive","version":"4.6.9","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":49}
+{"name":"clap_lex","version":"1.1.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":24}
+{"name":"cmake","version":"0.1.58","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":33}
+{"name":"cmov","version":"0.5.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":80}
+{"name":"cobs","version":"0.5.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":332}
+{"name":"codespan-reporting","version":"0.13.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":107}
+{"name":"color_quant","version":"2.0.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":39}
+{"name":"colorchoice","version":"1.0.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":20}
+{"name":"colored","version":"3.1.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":89}
+{"name":"combine","version":"4.6.9","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":106}
+{"name":"comfy-table","version":"8.0.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":297}
+{"name":"compact_str","version":"0.10.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":101}
+{"name":"compression-codecs","version":"0.4.49","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":85}
+{"name":"compression-core","version":"0.4.34","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":30}
+{"name":"concurrent-queue","version":"2.5.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":72}
+{"name":"config","version":"0.15.27","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":152}
+{"name":"console","version":"0.16.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":71}
+{"name":"const-oid","version":"0.10.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":52}
+{"name":"const-random","version":"0.1.20","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":35}
+{"name":"const-random-macro","version":"0.1.18","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":55}
+{"name":"const_format","version":"0.2.37","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"const_format","reason":"error: could not compile `const_format` (lib test) due to 1 previous error","oracle":false,"seconds":47}
+{"name":"const_format_proc_macros","version":"0.2.37","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":39}
+{"name":"constant_time_eq","version":"0.6.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":62}
+{"name":"convert_case","version":"0.12.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":59}
+{"name":"cookie","version":"0.18.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":29}
+{"name":"cookie_store","version":"0.22.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":217}
+{"name":"core-foundation","version":"0.10.1","published":"2026-12-03T00:57:35Z","class":"prerequisite","owner":"host","reason":"error: linking with `cc` failed: exit status: 1","oracle":false,"seconds":44}
+{"name":"core-foundation-sys","version":"0.8.7","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":12}
+{"name":"core-graphics","version":"0.25.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"core-graphics-types","reason":"error: could not compile `core-graphics-types` (lib) due to 1 previous error","oracle":false,"seconds":47}
+{"name":"cpp_demangle","version":"0.6.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":256}
+{"name":"cpufeatures","version":"0.3.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":11}
+{"name":"crc","version":"3.4.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":13}
+{"name":"crc-catalog","version":"2.5.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":36}
+{"name":"crc32c","version":"0.6.9","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":150}
+{"name":"crc32fast","version":"1.5.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":61}
+{"name":"criterion","version":"0.8.2","published":"2026-12-03T00:57:35Z","class":"subrosa","owner":"subrosa","reason":"test harness `/home/ubuntu/sr-closure-compat/criterion-0.8.2/oracle/criterion-0.8.2/sr/project/target/.subrosa/links/8108346b3e81f8cfecaac749c1e4e175/1011557236b17c6262475311faa760f2f12a40abaad8c3475d4eddffa6fbbc3e-build.out/criterion_tests-1011557236b17c62`: incomplete libtest output (it exited with code 2, outcomes [2, 0, 0], suite None)","oracle":false,"seconds":140}
+{"name":"criterion-plot","version":"0.8.2","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"criterion-plot","reason":"error: could not compile `criterion-plot` (lib) due to 2 previous errors","oracle":false,"seconds":40}
+{"name":"critical-section","version":"1.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":19}
+{"name":"crossbeam","version":"0.8.5","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":52}
+{"name":"crossbeam-channel","version":"0.5.17","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":134}
+{"name":"crossbeam-deque","version":"0.8.8","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":28}
+{"name":"crossbeam-epoch","version":"0.9.21","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":32}
+{"name":"crossbeam-queue","version":"0.3.14","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":42}
+{"name":"crossbeam-utils","version":"0.8.23","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":41}
+{"name":"crossterm","version":"0.29.0","published":"2026-12-03T00:57:35Z","class":"subrosa","owner":"subrosa","reason":"crossterm/crossterm (src/lib.rs) test `style::types::colored::tests::test_parse_ansi_bg`: ok in subrosa, failed in Cargo","oracle":false,"seconds":81}
+{"name":"crossterm_winapi","version":"0.9.1","published":"2026-12-03T00:57:35Z","class":"subrosa","owner":"subrosa","reason":"crossterm_winapi/crossterm_winapi lib target: contexts `crossterm_winapi` only in Cargo","oracle":false,"seconds":20}
+{"name":"crunchy","version":"0.2.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":18}
+{"name":"crypto-bigint","version":"0.7.11","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":133}
+{"name":"crypto-common","version":"0.2.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":15}
+{"name":"crypto-mac","version":"0.11.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":55}
+{"name":"cssparser","version":"0.38.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"cssparser","reason":"error: could not compile `cssparser` (lib test) due to 11 previous errors","oracle":false,"seconds":64}
+{"name":"cssparser-macros","version":"0.7.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":50}
+{"name":"csv","version":"1.4.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":51}
+{"name":"csv-core","version":"0.1.13","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":31}
+{"name":"ctor","version":"1.0.14","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":104}
+{"name":"ctr","version":"0.10.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":88}
+{"name":"ctrlc","version":"3.5.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":48}
+{"name":"ctutils","version":"0.4.8","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":69}
+{"name":"curve25519-dalek","version":"5.1.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":124}
+{"name":"curve25519-dalek-derive","version":"0.1.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":118}
+{"name":"darling","version":"0.24.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":62}
+{"name":"darling_core","version":"0.24.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":65}
+{"name":"darling_macro","version":"0.24.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":45}
+{"name":"dashmap","version":"6.2.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":31}
+{"name":"data-encoding","version":"2.11.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":23}
+{"name":"deadpool","version":"0.13.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":303}
+{"name":"deadpool-runtime","version":"0.3.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":69}
+{"name":"debugid","version":"0.8.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":126}
+{"name":"defmt","version":"1.2.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"defmt","reason":"error: could not compile `defmt` (lib test) due to 1 previous error","oracle":false,"seconds":176}
+{"name":"defmt-macros","version":"1.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":201}
+{"name":"defmt-parser","version":"1.1.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":107}
+{"name":"der","version":"0.8.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":35}
+{"name":"der-parser","version":"10.0.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":81}
+{"name":"deranged","version":"0.5.9","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":37}
+{"name":"derivative","version":"2.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":90}
+{"name":"derive_arbitrary","version":"1.5.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":26}
+{"name":"derive_builder","version":"0.20.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":218}
+{"name":"derive_builder_core","version":"0.20.2","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"derive_builder_core","reason":"error: could not compile `derive_builder_core` (lib) due to 8 previous errors","oracle":false,"seconds":171}
+{"name":"derive_builder_macro","version":"0.20.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":68}
+{"name":"derive_more","version":"2.1.1","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"derive_more","reason":"error: could not compile `derive_more` (lib) due to 1 previous error","oracle":false,"seconds":32}
+{"name":"derive_more-impl","version":"2.1.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":33}
+{"name":"diff","version":"0.1.13","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":167}
+{"name":"difflib","version":"0.4.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":92}
+{"name":"digest","version":"0.11.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":26}
+{"name":"dirs","version":"7.0.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":37}
+{"name":"dirs-next","version":"2.0.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":99}
+{"name":"dirs-sys","version":"0.5.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":96}
+{"name":"dirs-sys-next","version":"0.1.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":62}
+{"name":"dispatch2","version":"0.3.1","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"objc2","reason":"error: could not compile `objc2` (lib) due to 1 previous error","oracle":false,"seconds":31}
+{"name":"displaydoc","version":"0.2.7","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":76}
+{"name":"dlv-list","version":"0.6.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"dlv-list","reason":"error: could not compile `dlv-list` (lib) due to 2 previous errors","oracle":false,"seconds":14}
+{"name":"doc-comment","version":"0.3.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":31}
+{"name":"document-features","version":"0.2.12","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":42}
+{"name":"dotenvy","version":"0.15.7","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":62}
+{"name":"downcast","version":"0.11.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":44}
+{"name":"downcast-rs","version":"2.0.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":40}
+{"name":"dtoa","version":"1.0.11","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":168}
+{"name":"dtoa-short","version":"0.3.5","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":17}
+{"name":"dunce","version":"1.0.5","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":69}
+{"name":"dyn-clone","version":"1.0.20","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":34}
+{"name":"ecdsa","version":"0.17.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":44}
+{"name":"ed25519","version":"3.0.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":22}
+{"name":"ed25519-dalek","version":"3.0.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":97}
+{"name":"educe","version":"0.8.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":63}
+{"name":"either","version":"1.19.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":15}
+{"name":"elliptic-curve","version":"0.14.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":35}
+{"name":"email_address","version":"0.2.10","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":133}
+{"name":"embedded-io","version":"0.7.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":53}
+{"name":"encode_unicode","version":"1.0.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":50}
+{"name":"encoding_rs","version":"0.8.44","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":56}
+{"name":"endian-type","version":"0.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":8}
+{"name":"enum-as-inner","version":"0.7.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":64}
+{"name":"enum-ordinalize","version":"4.4.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":25}
+{"name":"enum-ordinalize-derive","version":"4.4.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":86}
+{"name":"enum_dispatch","version":"0.3.13","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"rustix","reason":"error: could not compile `rustix` (lib) due to 4 previous errors","oracle":false,"seconds":91}
+{"name":"enumflags2","version":"0.7.12","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":71}
+{"name":"enumflags2_derive","version":"0.7.12","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":86}
+{"name":"env_filter","version":"2.1.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":185}
+{"name":"env_logger","version":"0.11.12","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":31}
+{"name":"equator","version":"0.6.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":40}
+{"name":"equator-macro","version":"0.6.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":12}
+{"name":"equivalent","version":"1.0.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":12}
+{"name":"erased-serde","version":"0.4.11","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":175}
+{"name":"errno","version":"0.3.15","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":28}
+{"name":"etcetera","version":"0.11.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":77}
+{"name":"euclid","version":"0.22.14","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":68}
+{"name":"event-listener","version":"5.4.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":63}
+{"name":"event-listener-strategy","version":"0.5.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":26}
+{"name":"eyre","version":"0.6.14","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":176}
+{"name":"fallible-iterator","version":"0.3.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":15}
+{"name":"fallible-streaming-iterator","version":"0.1.9","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":25}
+{"name":"fancy-regex","version":"0.20.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":85}
+{"name":"fastrand","version":"2.5.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":35}
+{"name":"fdeflate","version":"0.3.7","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":68}
+{"name":"ff","version":"0.14.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":42}
+{"name":"fiat-crypto","version":"0.3.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":72}
+{"name":"filetime","version":"0.2.30","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":23}
+{"name":"find-msvc-tools","version":"0.1.16","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":17}
+{"name":"fixedbitset","version":"0.5.9","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":21}
+{"name":"flatbuffers","version":"25.12.19","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":67}
+{"name":"flate2","version":"1.1.11","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":40}
+{"name":"float-cmp","version":"0.10.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":43}
+{"name":"fluent-uri","version":"0.4.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":86}
+{"name":"flume","version":"0.12.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":125}
+{"name":"fnv","version":"1.0.7","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":8}
+{"name":"foldhash","version":"0.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":61}
+{"name":"foreign-types","version":"0.5.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":27}
+{"name":"foreign-types-macros","version":"0.2.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":38}
+{"name":"foreign-types-shared","version":"0.3.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":10}
+{"name":"form_urlencoded","version":"1.2.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":10}
+{"name":"fraction","version":"0.17.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":200}
+{"name":"fragile","version":"3.0.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":53}
+{"name":"fs-err","version":"3.3.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":67}
+{"name":"fs2","version":"0.4.3","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"fs2","reason":"error: could not compile `fs2` (lib test) due to 3 previous errors; 1 warning emitted","oracle":false,"seconds":28}
+{"name":"fs_extra","version":"1.3.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":40}
+{"name":"fsevent-sys","version":"5.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":36}
+{"name":"funty","version":"2.0.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":20}
+{"name":"futures","version":"0.3.34","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"futures","reason":"error: could not compile `futures` (test \"oneshot\") due to 6 previous errors","oracle":false,"seconds":81}
+{"name":"futures-channel","version":"0.3.34","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"futures-channel","reason":"error: could not compile `futures-channel` (test \"channel\") due to 5 previous errors","oracle":false,"seconds":11}
+{"name":"futures-core","version":"0.3.34","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":6}
+{"name":"futures-executor","version":"0.3.34","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"futures-executor","reason":"error: could not compile `futures-executor` (test \"local_pool\") due to 5 previous errors","oracle":false,"seconds":24}
+{"name":"futures-intrusive","version":"0.5.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":138}
+{"name":"futures-io","version":"0.3.34","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":12}
+{"name":"futures-lite","version":"2.7.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":16}
+{"name":"futures-macro","version":"0.3.34","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":32}
+{"name":"futures-sink","version":"0.3.34","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":9}
+{"name":"futures-task","version":"0.3.34","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":30}
+{"name":"futures-timer","version":"3.0.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":188}
+{"name":"futures-util","version":"0.3.34","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":78}
+{"name":"fxhash","version":"0.2.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":28}
+{"name":"generic-array","version":"1.4.5","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":67}
+{"name":"gethostname","version":"1.1.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":60}
+{"name":"getopts","version":"0.2.24","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"getopts","reason":"error: could not compile `getopts` (lib test) due to 1 previous error","oracle":false,"seconds":58}
+{"name":"getrandom","version":"0.4.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":173}
+{"name":"ghash","version":"0.6.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":40}
+{"name":"gif","version":"0.14.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":128}
+{"name":"gimli","version":"0.34.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":90}
+{"name":"git2","version":"0.21.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":287}
+{"name":"glam","version":"0.34.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":355}
+{"name":"glob","version":"0.3.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":36}
+{"name":"globset","version":"0.4.22","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":47}
+{"name":"gloo-timers","version":"0.4.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":155}
+{"name":"group","version":"0.14.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":29}
+{"name":"h2","version":"0.4.21","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":161}
+{"name":"half","version":"2.7.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":85}
+{"name":"handlebars","version":"6.4.4","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"handlebars","reason":"error: could not compile `handlebars` (test \"template_names\") due to 5 previous errors","oracle":false,"seconds":255}
+{"name":"hash32","version":"1.0.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":24}
+{"name":"hashbrown","version":"0.17.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":218}
+{"name":"hashlink","version":"0.12.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":21}
+{"name":"hdrhistogram","version":"7.6.0","published":"2026-12-03T00:57:35Z","class":"prerequisite","owner":"host","reason":"error: failed to run custom build command for `gmp-mpfr-sys v1.7.1`","oracle":true,"seconds":174}
+{"name":"headers","version":"0.4.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":90}
+{"name":"headers-core","version":"0.3.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":121}
+{"name":"heapless","version":"0.9.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":72}
+{"name":"heck","version":"0.5.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":27}
+{"name":"hermit-abi","version":"0.5.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":12}
+{"name":"hex","version":"0.4.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":61}
+{"name":"hickory-proto","version":"0.26.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":221}
+{"name":"hickory-resolver","version":"0.26.4","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"hickory-resolver","reason":"error: could not compile `hickory-resolver` (lib test) due to 11 previous errors","oracle":false,"seconds":302}
+{"name":"hkdf","version":"0.13.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":28}
+{"name":"hmac","version":"0.13.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":27}
+{"name":"home","version":"0.5.12","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":10}
+{"name":"hostname","version":"0.4.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":206}
+{"name":"html5ever","version":"0.40.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":155}
+{"name":"http","version":"1.6.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":45}
+{"name":"http-body","version":"1.1.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":20}
+{"name":"http-body-util","version":"0.1.5","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":51}
+{"name":"http-range-header","version":"1.1.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":77}
+{"name":"httparse","version":"1.10.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":81}
+{"name":"httpdate","version":"1.0.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":48}
+{"name":"humantime","version":"2.4.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":19}
+{"name":"hybrid-array","version":"0.4.15","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":62}
+{"name":"hyper","version":"1.13.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":62}
+{"name":"hyper-rustls","version":"0.27.10","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":193}
+{"name":"hyper-timeout","version":"0.5.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":65}
+{"name":"hyper-tls","version":"0.6.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":66}
+{"name":"hyper-util","version":"0.1.21","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":50}
+{"name":"iana-time-zone","version":"0.1.65","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":27}
+{"name":"iana-time-zone-haiku","version":"0.1.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":23}
+{"name":"icu_collections","version":"2.4.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"icu_collections","reason":"error: could not compile `icu_collections` (test \"char16trie\") due to 9 previous errors","oracle":false,"seconds":62}
+{"name":"icu_locale_core","version":"2.4.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"icu_locale_core","reason":"error: could not compile `icu_locale_core` (test \"locale\") due to 26 previous errors; 1 warning emitted","oracle":false,"seconds":55}
+{"name":"icu_locid","version":"2.0.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":35}
+{"name":"icu_locid_transform","version":"2.0.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":23}
+{"name":"icu_locid_transform_data","version":"1.5.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":37}
+{"name":"icu_normalizer","version":"2.4.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"icu_normalizer","reason":"error: could not compile `icu_normalizer` (test \"tests\") due to 7 previous errors","oracle":false,"seconds":62}
+{"name":"icu_normalizer_data","version":"2.4.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":19}
+{"name":"icu_properties","version":"2.4.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"icu_properties","reason":"error: could not compile `icu_properties` (lib test) due to 6 previous errors","oracle":false,"seconds":49}
+{"name":"icu_properties_data","version":"2.4.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":33}
+{"name":"icu_provider","version":"2.4.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"icu_provider","reason":"error: could not compile `icu_provider` (lib test) due to 8 previous errors","oracle":false,"seconds":64}
+{"name":"icu_provider_macros","version":"1.5.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":67}
+{"name":"id-arena","version":"2.3.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":66}
+{"name":"ident_case","version":"1.0.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":9}
+{"name":"idna","version":"1.1.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":87}
+{"name":"idna_adapter","version":"1.2.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":64}
+{"name":"ignore","version":"0.4.35","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":69}
+{"name":"image","version":"0.25.10","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"image","reason":"error: could not compile `image` (lib test) due to 1 previous error","oracle":false,"seconds":265}
+{"name":"image-webp","version":"0.2.5","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":218}
+{"name":"indenter","version":"0.3.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":41}
+{"name":"indexmap","version":"2.14.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":153}
+{"name":"indicatif","version":"0.18.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":139}
+{"name":"indoc","version":"2.0.8","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":35}
+{"name":"infer","version":"0.22.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":99}
+{"name":"inotify","version":"0.11.5","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"inotify","reason":"error: could not compile `inotify` (lib) due to 1 previous error","oracle":false,"seconds":73}
+{"name":"inotify-sys","version":"0.1.8","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":79}
+{"name":"inout","version":"0.2.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":44}
+{"name":"insta","version":"1.49.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":83}
+{"name":"instant","version":"0.1.13","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":78}
+{"name":"integer-encoding","version":"4.1.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":45}
+{"name":"inventory","version":"0.3.25","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":116}
+{"name":"io-lifetimes","version":"3.0.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":39}
+{"name":"ipnet","version":"2.12.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":51}
+{"name":"ipnetwork","version":"0.21.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":139}
+{"name":"iri-string","version":"0.7.15","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":122}
+{"name":"is-terminal","version":"0.4.17","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":35}
+{"name":"is_terminal_polyfill","version":"1.70.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":14}
+{"name":"itertools","version":"0.15.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":123}
+{"name":"itoa","version":"1.0.19","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":81}
+{"name":"jiff","version":"1.1.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"jiff","reason":"error: could not compile `jiff` (test \"integration\") due to 4 previous errors","oracle":false,"seconds":83}
+{"name":"jiff-core","version":"1.1.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":76}
+{"name":"jiff-static","version":"1.1.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":182}
+{"name":"jni","version":"0.22.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":216}
+{"name":"jni-sys","version":"0.4.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":89}
+{"name":"jni-sys-macros","version":"0.4.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":45}
+{"name":"jobserver","version":"0.1.35","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":28}
+{"name":"js-sys","version":"0.3.107","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":56}
+{"name":"json-patch","version":"5.0.0","published":"2026-12-03T00:57:35Z","class":"subrosa","owner":"subrosa","reason":"rustix/rustix lib target: env `CARGO_MANIFEST_DIR` differs","oracle":false,"seconds":85}
+{"name":"jsonpath-rust","version":"1.0.13","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":186}
+{"name":"jsonptr","version":"0.8.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":58}
+{"name":"jsonschema","version":"0.64.1","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"jsonschema","reason":"error: could not compile `jsonschema` (test \"canonical_suite\") due to 1 previous error","oracle":false,"seconds":682}
+{"name":"jsonwebtoken","version":"12.0.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":260}
+{"name":"k256","version":"0.14.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":164}
+{"name":"keccak","version":"0.2.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":58}
+{"name":"lalrpop-util","version":"0.23.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":54}
+{"name":"language-tags","version":"0.3.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":21}
+{"name":"lazy_static","version":"1.5.1","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"lazy_static","reason":"error: could not compile `lazy_static` (test \"test\") due to 2 previous errors","oracle":false,"seconds":37}
+{"name":"lazycell","version":"1.3.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":44}
+{"name":"leb128fmt","version":"0.1.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":27}
+{"name":"lexical-core","version":"1.0.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":37}
+{"name":"lexical-parse-float","version":"1.0.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":56}
+{"name":"lexical-parse-integer","version":"1.0.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":34}
+{"name":"lexical-util","version":"1.0.7","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":77}
+{"name":"lexical-write-float","version":"1.0.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":14}
+{"name":"lexical-write-integer","version":"1.0.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":15}
+{"name":"libc","version":"0.2.191","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":180}
+{"name":"libgit2-sys","version":"0.18.8+1.9.7","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":176}
+{"name":"libloading","version":"0.9.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":38}
+{"name":"libm","version":"0.2.16","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":37}
+{"name":"libredox","version":"0.2.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":78}
+{"name":"libsqlite3-sys","version":"0.40.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":25}
+{"name":"libz-sys","version":"1.1.33","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":136}
+{"name":"linked-hash-map","version":"0.5.6","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"linked-hash-map","reason":"error: could not compile `linked-hash-map` (lib test) due to 1 previous error","oracle":false,"seconds":24}
+{"name":"linux-raw-sys","version":"0.12.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":15}
+{"name":"litemap","version":"0.8.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":67}
+{"name":"litrs","version":"1.1.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":32}
+{"name":"lock_api","version":"0.5.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":33}
+{"name":"log","version":"0.4.35","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":38}
+{"name":"logos","version":"0.16.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":100}
+{"name":"logos-derive","version":"0.16.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":80}
+{"name":"lru","version":"0.19.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":39}
+{"name":"lru-cache","version":"0.1.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":12}
+{"name":"lru-slab","version":"0.1.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":7}
+{"name":"lz4-sys","version":"1.11.1+lz4-1.10.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":174}
+{"name":"lz4_flex","version":"0.14.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":322}
+{"name":"maplit","version":"1.0.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":28}
+{"name":"markup5ever","version":"0.40.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":99}
+{"name":"match_cfg","version":"0.1.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"match_cfg","reason":"error: could not compile `match_cfg` (lib test) due to 4 previous errors","oracle":false,"seconds":10}
+{"name":"matchers","version":"0.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":29}
+{"name":"matches","version":"0.1.10","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":123}
+{"name":"matchit","version":"0.9.2","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"matchit","reason":"error: could not compile `matchit` (test \"match\") due to 1 previous error","oracle":false,"seconds":71}
+{"name":"matrixmultiply","version":"0.3.11","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":57}
+{"name":"md-5","version":"0.11.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":15}
+{"name":"md5","version":"0.8.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":76}
+{"name":"memchr","version":"2.8.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":144}
+{"name":"memmap2","version":"0.9.12","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":101}
+{"name":"memoffset","version":"0.9.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":19}
+{"name":"metrics","version":"0.25.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":423}
+{"name":"metrics-util","version":"0.21.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":183}
+{"name":"mime","version":"0.3.18","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":12}
+{"name":"mime_guess","version":"2.0.5","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":49}
+{"name":"minimal-lexical","version":"0.2.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":34}
+{"name":"miniz_oxide","version":"0.9.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":31}
+{"name":"mio","version":"1.2.5","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":38}
+{"name":"mockall","version":"0.15.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":131}
+{"name":"mockall_derive","version":"0.15.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":107}
+{"name":"moka","version":"0.12.16","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"moka","reason":"error: could not compile `moka` (lib) due to 1 previous error","oracle":false,"seconds":131}
+{"name":"moxcms","version":"0.9.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":83}
+{"name":"multer","version":"3.1.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":90}
+{"name":"multimap","version":"0.10.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":30}
+{"name":"nalgebra","version":"0.35.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"nalgebra","reason":"error: could not compile `nalgebra` (test \"lib\") due to 1 previous error","oracle":false,"seconds":308}
+{"name":"native-tls","version":"0.2.18","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":62}
+{"name":"ndarray","version":"0.17.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":145}
+{"name":"new_debug_unreachable","version":"1.0.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":118}
+{"name":"nibble_vec","version":"0.1.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":89}
+{"name":"nix","version":"0.32.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"nix","reason":"error: could not compile `nix` (test \"test-aio-drop\") due to 1 previous error; 1 warning emitted","oracle":false,"seconds":60}
+{"name":"nohash-hasher","version":"0.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":38}
+{"name":"nom","version":"8.0.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"nom","reason":"error: could not compile `nom` (test \"expression_ast\") due to 10 previous errors","oracle":false,"seconds":76}
+{"name":"normalize-line-endings","version":"0.3.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":14}
+{"name":"notify","version":"9.0.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":152}
+{"name":"notify-types","version":"2.3.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":123}
+{"name":"ntapi","version":"0.4.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":15}
+{"name":"nu-ansi-term","version":"0.50.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":15}
+{"name":"num","version":"0.4.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":29}
+{"name":"num-bigint","version":"0.5.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":36}
+{"name":"num-bigint-dig","version":"0.9.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":112}
+{"name":"num-cmp","version":"0.1.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"num-cmp","reason":"error: could not compile `num-cmp` (lib test) due to 1 previous error; 30 warnings emitted","oracle":false,"seconds":7}
+{"name":"num-complex","version":"0.4.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":15}
+{"name":"num-conv","version":"0.2.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":17}
+{"name":"num-derive","version":"0.5.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":65}
+{"name":"num-integer","version":"0.1.47","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":29}
+{"name":"num-iter","version":"0.1.46","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":20}
+{"name":"num-rational","version":"0.4.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":29}
+{"name":"num-traits","version":"0.2.19","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":29}
+{"name":"num_cpus","version":"1.17.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":20}
+{"name":"num_enum","version":"0.7.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":79}
+{"name":"num_enum_derive","version":"0.7.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":35}
+{"name":"num_threads","version":"0.1.8","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":42}
+{"name":"number_prefix","version":"0.4.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":37}
+{"name":"objc2","version":"0.6.5","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"objc2","reason":"error: could not compile `objc2` (lib) due to 1 previous error","oracle":false,"seconds":67}
+{"name":"objc2-core-foundation","version":"0.3.2","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"objc2","reason":"error: could not compile `objc2` (lib) due to 1 previous error","oracle":false,"seconds":28}
+{"name":"objc2-encode","version":"4.1.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":27}
+{"name":"objc2-foundation","version":"0.3.2","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"objc2","reason":"error: could not compile `objc2` (lib) due to 1 previous error","oracle":false,"seconds":33}
+{"name":"object","version":"0.41.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":59}
+{"name":"object_store","version":"0.14.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":307}
+{"name":"oid-registry","version":"0.8.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":70}
+{"name":"once_cell","version":"1.21.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":68}
+{"name":"once_cell_polyfill","version":"1.70.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":104}
+{"name":"oorandom","version":"11.1.5","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":35}
+{"name":"opaque-debug","version":"0.4.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":20}
+{"name":"openssl","version":"0.10.82","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":97}
+{"name":"openssl-macros","version":"0.1.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":38}
+{"name":"openssl-probe","version":"0.2.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":10}
+{"name":"openssl-src","version":"400.0.3+4.0.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":87}
+{"name":"openssl-sys","version":"0.9.118","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":25}
+{"name":"opentelemetry","version":"0.33.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":67}
+{"name":"opentelemetry-http","version":"0.33.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":115}
+{"name":"opentelemetry-otlp","version":"0.33.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":303}
+{"name":"opentelemetry-proto","version":"0.33.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":176}
+{"name":"opentelemetry-semantic-conventions","version":"0.33.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":85}
+{"name":"opentelemetry_sdk","version":"0.33.1","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"opentelemetry_sdk","reason":"error: could not compile `opentelemetry_sdk` (lib test) due to 1 previous error","oracle":false,"seconds":160}
+{"name":"option-ext","version":"0.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":101}
+{"name":"ordered-float","version":"5.5.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":49}
+{"name":"ordered-multimap","version":"0.7.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":35}
+{"name":"ordered-stream","version":"0.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":41}
+{"name":"os_pipe","version":"1.2.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":181}
+{"name":"os_str_bytes","version":"7.2.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":93}
+{"name":"outref","version":"0.5.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":94}
+{"name":"overload","version":"0.1.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":21}
+{"name":"owo-colors","version":"4.4.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":124}
+{"name":"p256","version":"0.14.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":243}
+{"name":"p384","version":"0.14.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":243}
+{"name":"parking","version":"2.2.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":25}
+{"name":"parking_lot","version":"0.13.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":48}
+{"name":"parking_lot_core","version":"0.10.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":56}
+{"name":"password-hash","version":"0.6.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":46}
+{"name":"paste","version":"1.0.15","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"paste-test-suite","reason":"error: could not compile `paste-test-suite` (lib) due to 1 previous error","oracle":false,"seconds":41}
+{"name":"pastey","version":"0.2.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":86}
+{"name":"pathdiff","version":"0.2.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":20}
+{"name":"pbkdf2","version":"0.13.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":79}
+{"name":"peeking_take_while","version":"1.0.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":52}
+{"name":"pem","version":"4.0.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":71}
+{"name":"pem-rfc7468","version":"1.0.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":28}
+{"name":"percent-encoding","version":"2.3.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":9}
+{"name":"pest","version":"2.9.7","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":82}
+{"name":"pest_derive","version":"2.9.7","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":79}
+{"name":"pest_generator","version":"2.9.7","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":85}
+{"name":"pest_meta","version":"2.9.7","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"pest_meta","reason":"error: could not compile `pest_meta` (lib test) due to 6 previous errors","oracle":false,"seconds":88}
+{"name":"petgraph","version":"0.8.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":46}
+{"name":"phf","version":"0.14.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":18}
+{"name":"phf_codegen","version":"0.14.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":27}
+{"name":"phf_generator","version":"0.14.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":48}
+{"name":"phf_macros","version":"0.14.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":23}
+{"name":"phf_shared","version":"0.14.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":21}
+{"name":"pico-args","version":"0.5.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":7}
+{"name":"pin-project","version":"1.2.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"pin-project","reason":"error: could not compile `pin-project` (test \"expandtest\") due to 1 previous error","oracle":false,"seconds":39}
+{"name":"pin-project-internal","version":"1.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":31}
+{"name":"pin-project-lite","version":"0.2.19","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"pin-project-lite","reason":"error: could not compile `pin-project-lite` (test \"expandtest\") due to 1 previous error","oracle":false,"seconds":15}
+{"name":"pin-utils","version":"0.1.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":11}
+{"name":"piper","version":"0.2.5","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":146}
+{"name":"pkcs1","version":"0.8.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":71}
+{"name":"pkcs8","version":"0.11.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":24}
+{"name":"pkg-config","version":"0.3.34","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":16}
+{"name":"plain","version":"0.2.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":25}
+{"name":"plist","version":"1.10.5","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"plist","reason":"error: could not compile `plist` (test \"fuzzer\") due to 2 previous errors","oracle":false,"seconds":140}
+{"name":"plotters","version":"0.3.7","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":283}
+{"name":"plotters-backend","version":"0.3.7","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":88}
+{"name":"plotters-svg","version":"0.3.7","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"plotters-svg","reason":"error: could not compile `plotters-svg` (lib test) due to 12 previous errors","oracle":false,"seconds":72}
+{"name":"png","version":"0.18.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":68}
+{"name":"polling","version":"3.11.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":69}
+{"name":"poly1305","version":"0.9.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":48}
+{"name":"polyval","version":"0.7.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":95}
+{"name":"portable-atomic","version":"1.15.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"portable-atomic","reason":"error: could not compile `portable-atomic` (lib test) due to 76 previous errors","oracle":false,"seconds":39}
+{"name":"portable-atomic-util","version":"0.2.8","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":56}
+{"name":"postcard","version":"1.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":139}
+{"name":"potential_utf","version":"0.1.6","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"potential_utf","reason":"error: could not compile `potential_utf` (lib test) due to 9 previous errors","oracle":false,"seconds":19}
+{"name":"powerfmt","version":"0.2.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":45}
+{"name":"ppv-lite86","version":"0.2.21","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":37}
+{"name":"precomputed-hash","version":"0.1.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":22}
+{"name":"predicates","version":"3.1.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":118}
+{"name":"predicates-core","version":"1.0.10","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":32}
+{"name":"predicates-tree","version":"1.0.13","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":33}
+{"name":"pretty_assertions","version":"1.4.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":42}
+{"name":"prettyplease","version":"0.3.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":29}
+{"name":"primeorder","version":"0.14.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":193}
+{"name":"proc-macro-crate","version":"3.5.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":65}
+{"name":"proc-macro-error","version":"1.0.4","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"trybuild","reason":"error: could not compile `trybuild` (lib) due to 281 previous errors","oracle":false,"seconds":33}
+{"name":"proc-macro-error-attr","version":"1.0.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":18}
+{"name":"proc-macro-error-attr2","version":"2.0.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":34}
+{"name":"proc-macro-error2","version":"2.0.1","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"proc-macro-error2","reason":"error: could not compile `proc-macro-error2` (lib) due to 2 previous errors","oracle":false,"seconds":58}
+{"name":"proc-macro-hack","version":"0.5.20+deprecated","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":89}
+{"name":"proc-macro2","version":"1.0.107","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":153}
+{"name":"proc-macro2-diagnostics","version":"0.11.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":57}
+{"name":"procfs","version":"0.18.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":103}
+{"name":"profiling","version":"1.0.18","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":45}
+{"name":"prometheus","version":"0.14.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":257}
+{"name":"proptest","version":"1.12.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":335}
+{"name":"prost","version":"0.14.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":159}
+{"name":"prost-build","version":"0.14.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":122}
+{"name":"prost-derive","version":"0.14.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":29}
+{"name":"prost-reflect","version":"0.16.5","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":134}
+{"name":"prost-types","version":"0.14.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":73}
+{"name":"protobuf","version":"3.7.2","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"protobuf","reason":"error: could not compile `protobuf` (lib test) due to 1 previous error","oracle":false,"seconds":142}
+{"name":"psm","version":"0.1.32","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":81}
+{"name":"ptr_meta","version":"0.3.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":161}
+{"name":"ptr_meta_derive","version":"0.3.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":161}
+{"name":"pulldown-cmark","version":"0.13.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":54}
+{"name":"pulldown-cmark-to-cmark","version":"23.0.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":161}
+{"name":"pxfm","version":"0.1.30","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":43}
+{"name":"pyo3","version":"0.30.1","published":"2026-12-03T00:57:35Z","class":"prerequisite","owner":"host","reason":"error: linking with `cc` failed: exit status: 1","oracle":false,"seconds":127}
+{"name":"pyo3-build-config","version":"0.30.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":38}
+{"name":"pyo3-ffi","version":"0.30.1","published":"2026-12-03T00:57:35Z","class":"prerequisite","owner":"host","reason":"error: linking with `cc` failed: exit status: 1","oracle":false,"seconds":43}
+{"name":"pyo3-macros","version":"0.30.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":64}
+{"name":"pyo3-macros-backend","version":"0.30.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":65}
+{"name":"quanta","version":"0.13.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":227}
+{"name":"quick-error","version":"2.0.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":9}
+{"name":"quick-xml","version":"0.42.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":89}
+{"name":"quinn","version":"0.11.12","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":160}
+{"name":"quinn-proto","version":"0.11.19","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":169}
+{"name":"quinn-udp","version":"0.6.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":85}
+{"name":"quote","version":"1.0.47","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":185}
+{"name":"r-efi","version":"7.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":35}
+{"name":"radium","version":"1.1.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":36}
+{"name":"radix_trie","version":"0.3.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":97}
+{"name":"rand","version":"0.10.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":168}
+{"name":"rand_chacha","version":"0.10.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":59}
+{"name":"rand_core","version":"0.10.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":96}
+{"name":"rand_distr","version":"0.6.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":97}
+{"name":"rand_hc","version":"0.5.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":27}
+{"name":"rand_pcg","version":"0.10.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":39}
+{"name":"rand_xorshift","version":"0.5.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":55}
+{"name":"rand_xoshiro","version":"0.8.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":145}
+{"name":"raw-cpuid","version":"11.6.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":59}
+{"name":"raw-window-handle","version":"0.6.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":29}
+{"name":"rawpointer","version":"0.2.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":69}
+{"name":"rayon","version":"1.12.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":148}
+{"name":"rayon-core","version":"1.13.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":61}
+{"name":"rcgen","version":"0.14.10","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"rcgen","reason":"error: could not compile `rcgen` (lib test) due to 15 previous errors","oracle":false,"seconds":129}
+{"name":"redis","version":"1.8.3","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"redis","reason":"error: could not compile `redis` (test \"test_acl\") due to 2 previous errors","oracle":false,"seconds":342}
+{"name":"redox_syscall","version":"0.10.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":23}
+{"name":"redox_users","version":"0.5.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":75}
+{"name":"ref-cast","version":"1.0.27","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"ref-cast-test-suite","reason":"error: could not compile `ref-cast-test-suite` (lib) due to 1 previous error","oracle":false,"seconds":42}
+{"name":"ref-cast-impl","version":"1.0.27","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":34}
+{"name":"regex","version":"1.13.2","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"regex","reason":"error: could not compile `regex` (test \"integration\") due to 1 previous error","oracle":false,"seconds":77}
+{"name":"regex-automata","version":"0.4.19","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"regex-automata","reason":"error: could not compile `regex-automata` (test \"integration\") due to 30 previous errors","oracle":false,"seconds":90}
+{"name":"regex-lite","version":"0.1.9","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"regex-lite","reason":"error: could not compile `regex-lite` (test \"integration\") due to 27 previous errors; 2 warnings emitted","oracle":false,"seconds":76}
+{"name":"regex-syntax","version":"0.8.12","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":60}
+{"name":"relative-path","version":"2.0.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":57}
+{"name":"remove_dir_all","version":"1.0.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":89}
+{"name":"rend","version":"0.5.4","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"rend","reason":"error: could not compile `rend` (lib) due to 12 previous errors","oracle":false,"seconds":109}
+{"name":"reqwest","version":"0.13.5","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":256}
+{"name":"reqwest-middleware","version":"0.5.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":291}
+{"name":"resolv-conf","version":"0.7.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":37}
+{"name":"rfc6979","version":"0.6.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":37}
+{"name":"rgb","version":"0.8.53","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":61}
+{"name":"ring","version":"0.17.14","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"ring","reason":"error: could not compile `ring` (lib test) due to 42 previous errors","oracle":false,"seconds":72}
+{"name":"rkyv","version":"0.8.18","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"rkyv","reason":"error: could not compile `rkyv` (lib test) due to 2 previous errors","oracle":false,"seconds":395}
+{"name":"rkyv_derive","version":"0.8.18","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":77}
+{"name":"rmp","version":"0.8.15","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":121}
+{"name":"rmp-serde","version":"1.3.1","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"rmp-serde","reason":"error: could not compile `rmp-serde` (test \"round\") due to 1 previous error","oracle":false,"seconds":123}
+{"name":"ron","version":"0.12.3","published":"2026-12-03T00:57:35Z","class":"subrosa","owner":"subrosa","reason":"ron/607_quadratic_float_parsing (tests/607_quadratic_float_parsing.rs) test `parsing_many_floats_scales_linearly`: ok in subrosa, failed in Cargo","oracle":false,"seconds":135}
+{"name":"roxmltree","version":"0.21.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":131}
+{"name":"rsa","version":"0.10.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":163}
+{"name":"rstest","version":"0.29.1","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"rstest","reason":"error: could not compile `rstest` (test \"integration\") due to 118 previous errors; 2 warnings emitted","oracle":false,"seconds":132}
+{"name":"rstest_macros","version":"0.29.1","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"rstest_macros","reason":"error: could not compile `rstest_macros` (lib test) due to 20 previous errors; 2 warnings emitted","oracle":false,"seconds":66}
+{"name":"rusqlite","version":"0.43.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":173}
+{"name":"rust-ini","version":"0.21.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":55}
+{"name":"rust_decimal","version":"1.43.0","published":"2026-12-03T00:57:35Z","class":"prerequisite","owner":"host","reason":"error: failed to run custom build command for `mysqlclient-sys v0.5.5`","oracle":true,"seconds":278}
+{"name":"rustc-demangle","version":"0.1.28","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":17}
+{"name":"rustc-hash","version":"2.1.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":13}
+{"name":"rustc_version","version":"0.4.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":26}
+{"name":"rusticata-macros","version":"5.0.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":74}
+{"name":"rustix","version":"1.1.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":41}
+{"name":"rustls","version":"0.23.47","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"rustls","reason":"error: could not compile `rustls` (lib test) due to 37 previous errors","oracle":false,"seconds":245}
+{"name":"rustls-native-certs","version":"0.8.5","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"rustls-native-certs","reason":"error: could not compile `rustls-native-certs` (lib test) due to 3 previous errors","oracle":false,"seconds":114}
+{"name":"rustls-pemfile","version":"2.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":11}
+{"name":"rustls-pki-types","version":"1.16.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":46}
+{"name":"rustls-platform-verifier","version":"0.7.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":293}
+{"name":"rustls-platform-verifier-android","version":"0.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":372}
+{"name":"rustls-webpki","version":"0.103.17","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"rustls-webpki","reason":"error: could not compile `rustls-webpki` (lib test) due to 41 previous errors","oracle":false,"seconds":131}
+{"name":"rustversion","version":"1.0.23","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":50}
+{"name":"rusty-fork","version":"0.3.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":62}
+{"name":"ryu","version":"1.0.23","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":62}
+{"name":"safe_arch","version":"1.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":10}
+{"name":"salsa20","version":"0.11.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":38}
+{"name":"same-file","version":"1.0.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":12}
+{"name":"scc","version":"3.9.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":794}
+{"name":"schannel","version":"0.1.30","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":34}
+{"name":"schemars","version":"1.2.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":120}
+{"name":"schemars_derive","version":"1.2.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":51}
+{"name":"scoped-tls","version":"1.0.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":21}
+{"name":"scopeguard","version":"1.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":34}
+{"name":"scroll","version":"0.13.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":27}
+{"name":"sct","version":"0.7.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":75}
+{"name":"sdd","version":"4.10.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":165}
+{"name":"seahash","version":"4.1.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":68}
+{"name":"sec1","version":"0.8.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":47}
+{"name":"secp256k1","version":"0.33.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":68}
+{"name":"secrecy","version":"0.10.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":17}
+{"name":"security-framework","version":"3.7.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":42}
+{"name":"security-framework-sys","version":"2.17.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":40}
+{"name":"selectors","version":"0.43.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":76}
+{"name":"semver","version":"1.0.28","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":42}
+{"name":"semver-parser","version":"0.10.3","published":"2026-12-03T00:57:35Z","class":"subrosa","owner":"subrosa","reason":"test harness `/home/ubuntu/sr-closure-compat/semver-parser-0.10.3/oracle/semver-parser-0.10.3/sr/project/target/.subrosa/links/66525ab5909f0e63cfec1877353f8a10/c211ff02f27d967756ff6ff7c91daf0f61f1680b69f83cf95b255ae7ade58f8d-build.out/genpest-c211ff02f27d9677`: incomplete libtest output (it ran longer than 600 s, outcomes [0, 0, 0], suite None)","oracle":false,"seconds":726}
+{"name":"seq-macro","version":"0.3.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":46}
+{"name":"serde","version":"1.0.229","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":45}
+{"name":"serde-untagged","version":"0.1.9","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":56}
+{"name":"serde-value","version":"0.7.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":73}
+{"name":"serde_bytes","version":"0.11.19","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":64}
+{"name":"serde_core","version":"1.0.229","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":37}
+{"name":"serde_derive","version":"1.0.229","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":54}
+{"name":"serde_derive_internals","version":"0.30.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":40}
+{"name":"serde_json","version":"1.0.154","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":127}
+{"name":"serde_path_to_error","version":"0.1.20","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":31}
+{"name":"serde_qs","version":"1.1.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":257}
+{"name":"serde_repr","version":"0.1.21","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":61}
+{"name":"serde_spanned","version":"1.1.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":29}
+{"name":"serde_urlencoded","version":"0.7.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":31}
+{"name":"serde_with","version":"3.25.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":154}
+{"name":"serde_with_macros","version":"3.25.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":104}
+{"name":"serde_yaml","version":"0.9.34+deprecated","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"serde_yaml","reason":"error: could not compile `serde_yaml` (lib) due to 9 previous errors; 10 warnings emitted","oracle":false,"seconds":37}
+{"name":"serial_test","version":"4.0.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":87}
+{"name":"serial_test_derive","version":"4.0.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":126}
+{"name":"servo_arc","version":"0.6.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":4}
+{"name":"sha-1","version":"0.10.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":47}
+{"name":"sha1","version":"0.11.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":24}
+{"name":"sha1_smol","version":"1.0.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":64}
+{"name":"sha2","version":"0.11.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":30}
+{"name":"sha3","version":"0.12.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":54}
+{"name":"sharded-slab","version":"0.1.7","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":99}
+{"name":"shell-words","version":"1.1.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":50}
+{"name":"shlex","version":"2.0.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":16}
+{"name":"signal-hook","version":"0.4.6","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"signal-hook","reason":"error: could not compile `signal-hook` (test \"iterator\") due to 12 previous errors","oracle":false,"seconds":53}
+{"name":"signal-hook-mio","version":"0.3.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":72}
+{"name":"signal-hook-registry","version":"1.4.8","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":25}
+{"name":"signature","version":"3.0.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":44}
+{"name":"simd-adler32","version":"0.3.10","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":70}
+{"name":"simdutf8","version":"0.1.5","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":39}
+{"name":"similar","version":"3.2.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":210}
+{"name":"simple_asn1","version":"0.6.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":59}
+{"name":"siphasher","version":"1.0.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":23}
+{"name":"sketches-ddsketch","version":"0.4.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":41}
+{"name":"slab","version":"0.4.12","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":48}
+{"name":"slotmap","version":"1.1.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":43}
+{"name":"smallvec","version":"1.16.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":30}
+{"name":"smawk","version":"0.3.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":134}
+{"name":"smol_str","version":"0.3.7","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":115}
+{"name":"snafu","version":"0.9.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":93}
+{"name":"snafu-derive","version":"0.9.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":69}
+{"name":"snap","version":"1.1.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":34}
+{"name":"socket2","version":"0.6.5","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":26}
+{"name":"spin","version":"0.12.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":71}
+{"name":"spki","version":"0.8.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":25}
+{"name":"sqlx","version":"0.9.1","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"sqlx","reason":"error: could not compile `sqlx` (test \"any-pool\") due to 2 previous errors","oracle":false,"seconds":270}
+{"name":"sqlx-core","version":"0.9.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":229}
+{"name":"sqlx-macros","version":"0.9.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":249}
+{"name":"sqlx-macros-core","version":"0.9.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":150}
+{"name":"sqlx-mysql","version":"0.9.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":140}
+{"name":"sqlx-postgres","version":"0.9.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":272}
+{"name":"sqlx-sqlite","version":"0.9.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":196}
+{"name":"stable_deref_trait","version":"1.2.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":16}
+{"name":"stacker","version":"0.1.25","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":58}
+{"name":"static_assertions","version":"1.1.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":14}
+{"name":"string_cache","version":"0.11.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":46}
+{"name":"string_cache_codegen","version":"0.11.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":113}
+{"name":"stringprep","version":"0.1.5","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":25}
+{"name":"strsim","version":"0.11.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":15}
+{"name":"strum","version":"0.28.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":12}
+{"name":"strum_macros","version":"0.28.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":37}
+{"name":"subtle","version":"2.6.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":32}
+{"name":"syn","version":"3.0.10","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"syn-test-suite","reason":"error: could not compile `syn-test-suite` (lib) due to 1 previous error","oracle":false,"seconds":309}
+{"name":"sync_wrapper","version":"1.0.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":25}
+{"name":"synstructure","version":"0.14.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":46}
+{"name":"sysinfo","version":"0.40.5","published":"2026-12-03T00:57:35Z","class":"subrosa","owner":"subrosa","reason":"sysinfo/process (tests/process.rs) test `test_environ`: ok in subrosa, failed in Cargo","oracle":false,"seconds":239}
+{"name":"system-configuration","version":"0.8.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"system-configuration","reason":"error: could not compile `system-configuration` (lib) due to 2 previous errors","oracle":false,"seconds":36}
+{"name":"system-configuration-sys","version":"0.6.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":36}
+{"name":"tagptr","version":"0.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":78}
+{"name":"tap","version":"1.0.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":34}
+{"name":"tar","version":"0.4.46","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"tar","reason":"error: could not compile `tar` (lib test) due to 2 previous errors","oracle":false,"seconds":60}
+{"name":"target-lexicon","version":"0.13.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":29}
+{"name":"tempfile","version":"3.27.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":35}
+{"name":"tendril","version":"0.5.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":83}
+{"name":"term","version":"1.2.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":121}
+{"name":"termcolor","version":"1.4.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":31}
+{"name":"terminal_size","version":"0.4.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":61}
+{"name":"termtree","version":"1.0.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":32}
+{"name":"textwrap","version":"0.16.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":57}
+{"name":"thiserror","version":"2.0.21","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":87}
+{"name":"thiserror-impl","version":"2.0.21","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":107}
+{"name":"thread_local","version":"1.1.10","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":17}
+{"name":"threadpool","version":"1.8.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":92}
+{"name":"thrift","version":"0.25.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":56}
+{"name":"tiff","version":"0.11.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":190}
+{"name":"tikv-jemalloc-sys","version":"0.7.1+5.3.1-0-g81034ce1f1373e37dc865038e1bc8eeecf559ce8","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":481}
+{"name":"tikv-jemallocator","version":"0.7.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"tikv-jemallocator","reason":"error: could not compile `tikv-jemallocator` (test \"background_thread_defaults\") due to 1 previous error","oracle":false,"seconds":690}
+{"name":"time","version":"0.3.55","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"time","reason":"error: could not compile `time` (test \"tests\") due to 1 previous error; 1 warning emitted","oracle":false,"seconds":57}
+{"name":"time-core","version":"0.1.9","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":9}
+{"name":"time-macros","version":"0.2.32","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":18}
+{"name":"tiny-keccak","version":"2.0.2","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"tiny-keccak","reason":"error: could not compile `tiny-keccak` (build script) due to 1 previous error","oracle":false,"seconds":45}
+{"name":"tinystr","version":"0.8.5","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":65}
+{"name":"tinytemplate","version":"1.2.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":65}
+{"name":"tinyvec","version":"1.13.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":63}
+{"name":"tinyvec_macros","version":"0.1.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":9}
+{"name":"tokio","version":"1.54.1","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"tokio","reason":"error: could not compile `tokio` (test \"_require_full\") due to 1 previous error","oracle":false,"seconds":81}
+{"name":"tokio-io-timeout","version":"1.2.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":78}
+{"name":"tokio-macros","version":"2.7.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":57}
+{"name":"tokio-native-tls","version":"0.3.1","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"tokio-native-tls","reason":"error: failed to select a version for the requirement `security-framework = \"^0.2\"`","oracle":false,"seconds":0}
+{"name":"tokio-retry","version":"0.3.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":74}
+{"name":"tokio-rustls","version":"0.26.6","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"tokio-rustls","reason":"error: could not compile `tokio-rustls` (lib test) due to 1 previous error","oracle":false,"seconds":215}
+{"name":"tokio-stream","version":"0.1.19","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":44}
+{"name":"tokio-test","version":"0.4.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":98}
+{"name":"tokio-tungstenite","version":"0.30.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":56}
+{"name":"tokio-util","version":"0.7.20","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"tokio-util","reason":"error: could not compile `tokio-util` (test \"framed_read\") due to 1 previous error","oracle":false,"seconds":53}
+{"name":"toml","version":"1.2.3+spec-1.1.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":64}
+{"name":"toml_datetime","version":"1.1.3+spec-1.1.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":26}
+{"name":"toml_edit","version":"0.25.21+spec-1.1.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":62}
+{"name":"toml_parser","version":"1.1.7+spec-1.1.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":26}
+{"name":"toml_write","version":"0.1.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":46}
+{"name":"toml_writer","version":"1.2.0+spec-1.1.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":33}
+{"name":"tonic","version":"0.14.9","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":79}
+{"name":"tonic-build","version":"0.14.9","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":33}
+{"name":"tonic-prost","version":"0.14.9","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":117}
+{"name":"tower","version":"0.5.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":39}
+{"name":"tower-http","version":"0.7.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":62}
+{"name":"tower-layer","version":"0.3.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":36}
+{"name":"tower-service","version":"0.3.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":37}
+{"name":"tracing","version":"0.1.44","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"tracing","reason":"error: could not compile `tracing` (test \"instrument\") due to 1 previous error","oracle":false,"seconds":82}
+{"name":"tracing-appender","version":"0.2.5","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":159}
+{"name":"tracing-attributes","version":"0.1.31","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"tracing-attributes","reason":"error: could not compile `tracing-attributes` (test \"follows_from\") due to 2 previous errors","oracle":false,"seconds":66}
+{"name":"tracing-core","version":"0.1.36","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":26}
+{"name":"tracing-futures","version":"0.2.5","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"tracing-futures","reason":"error: could not compile `tracing-futures` (lib test) due to 1 previous error","oracle":false,"seconds":122}
+{"name":"tracing-log","version":"0.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":83}
+{"name":"tracing-opentelemetry","version":"0.34.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":264}
+{"name":"tracing-serde","version":"0.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":38}
+{"name":"tracing-subscriber","version":"0.3.23","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"tracing-subscriber","reason":"error: could not compile `tracing-subscriber` (test \"hinted_layer_filters_dont_break_other_layers\") due to 2 previous errors","oracle":false,"seconds":63}
+{"name":"triomphe","version":"0.1.17","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":89}
+{"name":"try-lock","version":"0.2.5","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"try-lock","reason":"error: could not compile `try-lock` (lib) due to 4 previous errors","oracle":false,"seconds":18}
+{"name":"ttf-parser","version":"0.25.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":48}
+{"name":"tungstenite","version":"0.30.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":85}
+{"name":"twox-hash","version":"2.1.5","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":51}
+{"name":"typed-arena","version":"2.0.2","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"typed-arena","reason":"error: could not compile `typed-arena` (lib test) due to 1 previous error; 3 warnings emitted","oracle":false,"seconds":108}
+{"name":"typed-builder","version":"0.23.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":74}
+{"name":"typeid","version":"1.0.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":111}
+{"name":"typenum","version":"1.20.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":57}
+{"name":"ucd-trie","version":"0.1.8","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":19}
+{"name":"unarray","version":"0.1.4","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"unarray","reason":"error: could not compile `unarray` (lib test) due to 25 previous errors; 2 warnings emitted","oracle":false,"seconds":45}
+{"name":"unicase","version":"2.10.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":12}
+{"name":"unicode-bidi","version":"0.3.18","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":19}
+{"name":"unicode-ident","version":"1.0.27","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":79}
+{"name":"unicode-linebreak","version":"0.1.5","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":52}
+{"name":"unicode-normalization","version":"0.1.26","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":17}
+{"name":"unicode-properties","version":"0.1.5","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":29}
+{"name":"unicode-segmentation","version":"1.13.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":47}
+{"name":"unicode-width","version":"0.2.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":21}
+{"name":"unicode-xid","version":"0.2.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":41}
+{"name":"unicode_categories","version":"0.1.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":107}
+{"name":"unindent","version":"0.2.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":36}
+{"name":"universal-hash","version":"0.6.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":47}
+{"name":"unsafe-libyaml","version":"0.2.11","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"unsafe-libyaml","reason":"error: could not compile `unsafe-libyaml` (bin \"run-emitter-test-suite\") due to 3 previous errors","oracle":false,"seconds":14}
+{"name":"untrusted","version":"0.9.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":20}
+{"name":"ureq","version":"3.5.2","published":"2026-12-03T00:57:35Z","class":"subrosa","owner":"subrosa","reason":"ureq/ureq (src/lib.rs) test `test::post_big_body_chunked`: ok in subrosa, failed in Cargo","oracle":false,"seconds":304}
+{"name":"ureq-proto","version":"0.7.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":54}
+{"name":"url","version":"2.5.9","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":87}
+{"name":"urlencoding","version":"2.1.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":38}
+{"name":"utf-8","version":"0.7.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":22}
+{"name":"utf16_iter","version":"1.1.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":29}
+{"name":"utf8_iter","version":"1.1.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":24}
+{"name":"utf8parse","version":"0.2.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":7}
+{"name":"uuid","version":"1.29.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":53}
+{"name":"valuable","version":"0.1.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":55}
+{"name":"value-bag","version":"1.14.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":169}
+{"name":"vcpkg","version":"0.2.15","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":33}
+{"name":"vec_map","version":"0.8.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":58}
+{"name":"version_check","version":"0.9.5","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":16}
+{"name":"void","version":"1.0.2","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"void","reason":"error: could not compile `void` (lib test) due to 1 previous error","oracle":false,"seconds":6}
+{"name":"vsimd","version":"0.8.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":36}
+{"name":"vte","version":"0.15.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":9}
+{"name":"wait-timeout","version":"0.2.1","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"wait-timeout","reason":"error: could not compile `wait-timeout` (lib) due to 3 previous errors","oracle":false,"seconds":51}
+{"name":"waker-fn","version":"1.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":85}
+{"name":"walkdir","version":"2.5.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":21}
+{"name":"want","version":"0.3.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":23}
+{"name":"wasi","version":"0.14.7+wasi-0.2.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":22}
+{"name":"wasip2","version":"2.0.1+wasi-0.2.12","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":27}
+{"name":"wasip3","version":"0.10.0+wasi-0.3.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":142}
+{"name":"wasite","version":"1.0.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":54}
+{"name":"wasm-bindgen","version":"0.2.130","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":56}
+{"name":"wasm-bindgen-backend","version":"0.2.104","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":43}
+{"name":"wasm-bindgen-futures","version":"0.4.80","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":95}
+{"name":"wasm-bindgen-macro","version":"0.2.130","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":75}
+{"name":"wasm-bindgen-macro-support","version":"0.2.130","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":77}
+{"name":"wasm-bindgen-shared","version":"0.2.130","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":39}
+{"name":"wasm-encoder","version":"0.264.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"wasm-encoder","reason":"error: could not compile `wasm-encoder` (lib test) due to 6 previous errors","oracle":false,"seconds":65}
+{"name":"wasm-metadata","version":"0.264.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":120}
+{"name":"wasm-streams","version":"0.7.1","published":"2026-12-03T00:57:35Z","class":"subrosa","owner":"subrosa","reason":"cfg-if/cfg_if lib target: contexts `cfg_if` only in Cargo","oracle":false,"seconds":97}
+{"name":"wasmparser","version":"0.264.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"wasmparser","reason":"error: could not compile `wasmparser` (lib test) due to 12 previous errors","oracle":false,"seconds":101}
+{"name":"wayland-protocols","version":"0.32.13","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":63}
+{"name":"wayland-sys","version":"0.31.11","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":20}
+{"name":"web-sys","version":"0.3.107","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":40}
+{"name":"web-time","version":"1.1.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":31}
+{"name":"webpki","version":"0.22.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":94}
+{"name":"webpki-root-certs","version":"1.0.12","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"webpki-root-certs","reason":"error: could not compile `webpki-root-certs` (test \"codegen\") due to 1 previous error","oracle":false,"seconds":249}
+{"name":"webpki-roots","version":"1.0.12","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"webpki-roots","reason":"error: could not compile `webpki-roots` (test \"codegen\") due to 1 previous error","oracle":false,"seconds":148}
+{"name":"weezl","version":"0.2.1","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"weezl","reason":"error: could not compile `weezl` (lib test) due to 1 previous error","oracle":false,"seconds":337}
+{"name":"which","version":"8.0.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":21}
+{"name":"whoami","version":"2.1.3","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":57}
+{"name":"wide","version":"1.7.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":295}
+{"name":"widestring","version":"1.2.1","published":"2026-12-03T00:57:35Z","class":"subrosa","owner":"subrosa","reason":"widestring/widestring test target: links `-L native=/home/ubuntu/sr-closure-compat-tail/widestring-1.2.1/oracle/widestring-1.2.1/sr-store/out/8efc1fc4a7a3049443d549fc5a63cc39/source/windows_x86_64_gnu-0.52.6-147a5c80aabfbf0c7d901cb5895d1de3/lib` against `-L native=<vendor>/windows_x86_64_gnu-0.52.6/lib` differs","oracle":false,"seconds":70}
+{"name":"winapi","version":"0.3.9","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":26}
+{"name":"winapi-i686-pc-windows-gnu","version":"0.4.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":14}
+{"name":"winapi-util","version":"0.1.11","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":9}
+{"name":"winapi-x86_64-pc-windows-gnu","version":"0.4.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":12}
+{"name":"windows","version":"0.101.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":61}
+{"name":"windows-collections","version":"0.101.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":71}
+{"name":"windows-core","version":"0.101.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":65}
+{"name":"windows-future","version":"0.101.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"windows-future","reason":"error: unused dependency `windows-core`","oracle":false,"seconds":11}
+{"name":"windows-implement","version":"0.101.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":44}
+{"name":"windows-interface","version":"0.101.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":47}
+{"name":"windows-link","version":"0.101.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":5}
+{"name":"windows-numerics","version":"0.101.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":60}
+{"name":"windows-registry","version":"0.101.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"windows-registry","reason":"error: unused dependency `windows-result`","oracle":false,"seconds":21}
+{"name":"windows-result","version":"0.101.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":9}
+{"name":"windows-strings","version":"0.101.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":29}
+{"name":"windows-sys","version":"0.101.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":186}
+{"name":"windows-targets","version":"0.53.5","published":"2026-12-03T00:57:35Z","class":"subrosa","owner":"subrosa","reason":"windows-targets/windows_targets lib target: links `-L native=/home/ubuntu/sr-closure-compat/windows-targets-0.53.5/oracle/windows-targets-0.53.5/sr-store/out/4ce73de25aa1fe0dcba5667391af1ed2/source/windows_x86_64_gnu-0.53.1-9c3842cdd74a865a8066ab39c8a7a473/lib` against `-L native=<vendor>/windows_x86_64_gnu-0.53.1/lib` differs","oracle":false,"seconds":11}
+{"name":"windows-threading","version":"0.101.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":28}
+{"name":"windows_aarch64_gnullvm","version":"0.53.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":8}
+{"name":"windows_aarch64_msvc","version":"0.53.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":9}
+{"name":"windows_i686_gnu","version":"0.53.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":9}
+{"name":"windows_i686_gnullvm","version":"0.53.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":11}
+{"name":"windows_i686_msvc","version":"0.53.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":9}
+{"name":"windows_x86_64_gnu","version":"0.53.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":10}
+{"name":"windows_x86_64_gnullvm","version":"0.53.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":9}
+{"name":"windows_x86_64_msvc","version":"0.53.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":13}
+{"name":"winnow","version":"1.0.5","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":92}
+{"name":"winreg","version":"0.56.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"winreg","reason":"error: could not compile `winreg` (lib) due to 1 previous error","oracle":false,"seconds":176}
+{"name":"wiremock","version":"0.6.5","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":232}
+{"name":"wit-bindgen","version":"0.64.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":72}
+{"name":"wit-bindgen-core","version":"0.64.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":75}
+{"name":"wit-bindgen-rt","version":"0.44.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":21}
+{"name":"wit-bindgen-rust","version":"0.64.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"wit-bindgen-rust","reason":"error: could not compile `wit-bindgen-rust` (test \"native\") due to 21 previous errors","oracle":false,"seconds":117}
+{"name":"wit-bindgen-rust-macro","version":"0.64.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":48}
+{"name":"wit-component","version":"0.264.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":248}
+{"name":"wit-parser","version":"0.264.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"wit-parser","reason":"error: could not compile `wit-parser` (lib test) due to 5 previous errors","oracle":false,"seconds":279}
+{"name":"write16","version":"1.0.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":51}
+{"name":"writeable","version":"0.6.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":56}
+{"name":"wyz","version":"0.6.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":16}
+{"name":"x25519-dalek","version":"3.0.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":96}
+{"name":"x509-parser","version":"0.18.1","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"x509-parser","reason":"error: could not compile `x509-parser` (test \"readcrl\") due to 5 previous errors","oracle":false,"seconds":73}
+{"name":"xattr","version":"1.7.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":36}
+{"name":"xml-rs","version":"1.0.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":24}
+{"name":"xmlparser","version":"0.13.6","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":129}
+{"name":"xxhash-rust","version":"0.8.21","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":75}
+{"name":"yaml-rust","version":"0.4.5","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":89}
+{"name":"yansi","version":"1.0.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":19}
+{"name":"yasna","version":"0.6.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":85}
+{"name":"yoke","version":"0.8.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":24}
+{"name":"yoke-derive","version":"0.8.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":50}
+{"name":"zbus","version":"6.6.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"zbus","reason":"error: could not compile `zbus` (test \"e2e\") due to 3 previous errors","oracle":false,"seconds":567}
+{"name":"zbus_macros","version":"6.6.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"zbus_macros","reason":"error: could not compile `zbus_macros` (test \"tests\") due to 22 previous errors","oracle":false,"seconds":153}
+{"name":"zbus_names","version":"4.3.5","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":205}
+{"name":"zerocopy","version":"0.8.66","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":114}
+{"name":"zerocopy-derive","version":"0.8.66","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"zerocopy-derive","reason":"error: could not compile `zerocopy-derive` (test \"union_known_layout\") due to 19 previous errors","oracle":false,"seconds":46}
+{"name":"zerofrom","version":"0.1.8","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":16}
+{"name":"zerofrom-derive","version":"0.1.8","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":29}
+{"name":"zeroize","version":"1.9.2","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":59}
+{"name":"zeroize_derive","version":"1.5.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":27}
+{"name":"zerotrie","version":"0.2.5","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"zerotrie","reason":"error: could not compile `zerotrie` (test \"derive_test\") due to 1 previous error","oracle":false,"seconds":52}
+{"name":"zerovec","version":"0.11.9","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"zerovec","reason":"error: could not compile `zerovec` (lib test) due to 60 previous errors","oracle":false,"seconds":71}
+{"name":"zerovec-derive","version":"0.11.7","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"zerovec-derive","reason":"error: could not compile `zerovec-derive` (test \"derive_ule_test\") due to 6 previous errors","oracle":false,"seconds":37}
+{"name":"zip","version":"9.9.0","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"zip","reason":"error: could not compile `zip` (lib test) due to 25 previous errors","oracle":false,"seconds":114}
+{"name":"zlib-rs","version":"0.6.9","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":65}
+{"name":"zmij","version":"1.0.23","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":58}
+{"name":"zopfli","version":"0.8.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":123}
+{"name":"zstd","version":"0.14.5","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"zstd","reason":"error: could not compile `zstd` (lib test) due to 2 previous errors","oracle":false,"seconds":48}
+{"name":"zstd-safe","version":"8.4.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":41}
+{"name":"zstd-sys","version":"2.2.0+zstd.1.6.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":111}
+{"name":"zune-core","version":"0.5.4","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":25}
+{"name":"zune-jpeg","version":"0.5.15","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":106}
+{"name":"zvariant","version":"5.15.1","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":319}
+{"name":"zvariant_derive","version":"5.15.1","published":"2026-12-03T00:57:35Z","class":"cargo","owner":"zvariant_derive","reason":"error: could not compile `zvariant_derive` (test \"no_prelude\") due to 9 previous errors","oracle":false,"seconds":112}
+{"name":"zvariant_utils","version":"4.2.0","published":"2026-12-03T00:57:35Z","class":"equal","owner":"","reason":"","oracle":true,"seconds":98}

@@ -1,0 +1,940 @@
+//! The admission of the machine: its service, its reservations, and its handoffs of flushes.
+
+use super::Gate;
+use super::Scratch;
+use super::bounded;
+#[cfg(unix)]
+use super::flushed;
+use super::reaped;
+use super::scratch;
+use super::settled;
+use super::summary;
+use std::fs;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Command;
+
+/// Contract: a command that waits for the machine names each process that holds it (SR5029), and takes over admission
+/// when the service ends. The holder keeps its CPU slots across that end. Catches a wait that names no holder, a wait
+/// that fails with SR5023 after the service ends, and a holder that loses its run then. Oracle: an exclusive bench of
+/// `holder` holds each CPU slot. The SR5029 of the build of `waiter` names the process, the slots, and the directory
+/// of `sr bench`. After the test kills the service, both commands pass, and the program of `waiter` prints `hi`.
+#[test]
+fn machine_lease_a_wait_for_the_machine_names_its_holder_and_outlives_the_service() {
+    use std::{
+        io::BufRead,
+        time::{Duration, Instant},
+    };
+
+    let holder = Scratch::new("machine-holder");
+    let waiter = Scratch::new("machine-waiter");
+    let (begun, release) = (holder.0.join("started"), holder.0.join("release"));
+    holding(&holder, &begun, &release);
+    let piped = std::process::Stdio::piped;
+    let mut bench = reaped::Reaped(Some(holder.command(&["bench"]).stderr(piped()).spawn().unwrap()));
+    let benched = bench.0.as_mut().unwrap();
+    started(benched, &begun);
+    let mut build = reaped::Reaped(Some(waiter.command(&["build"]).stderr(piped()).spawn().unwrap()));
+    let output = build.0.as_mut().unwrap().stderr.take().unwrap();
+    let (send, lines) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in std::io::BufReader::new(output).lines() {
+            if send.send(line.unwrap()).is_err() {
+                break;
+            }
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let next = || {
+        lines
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("the build must write its complete SR5029 warning within 60 seconds")
+    };
+    let mut stderr = Vec::new();
+    while stderr
+        .last()
+        .is_none_or(|line: &String| !line.starts_with("warning[SR5029]"))
+    {
+        stderr.push(next());
+    }
+    let warned = stderr.len() - 1;
+    while !stderr.last().unwrap().starts_with("  = help:") {
+        stderr.push(next());
+    }
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let slots = if cores == 1 {
+        "1 CPU slot".to_owned()
+    } else {
+        format!("{cores} CPU slots")
+    };
+    let named = format!("  = note: process {} holds {slots} and ", benched.id());
+    let note =
+        (stderr[warned..].iter().find_map(|line| line.strip_prefix(&named))).unwrap_or_else(|| panic!("{stderr:?}"));
+    let (_, dir) = note.split_once(": `sr bench` in `").unwrap_or_else(|| panic!("{note}"));
+    let dir = Path::new(dir.strip_suffix('`').unwrap());
+    assert_eq!(fs::canonicalize(dir).unwrap(), fs::canonicalize(&holder.0).unwrap());
+    assert_eq!(
+        stderr[warned],
+        "warning[SR5029]: work waits for machine admission: exclusive"
+    );
+    kill_admission_service();
+    fs::write(&release, "").unwrap();
+    let benched = bench.0.take().unwrap().wait_with_output().unwrap();
+    assert_eq!(
+        benched.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&benched.stderr)
+    );
+    let built = build.0.take().unwrap().wait().unwrap();
+    stderr.extend(lines.iter());
+    reader.join().unwrap();
+    assert_eq!(built.code(), Some(0), "{stderr:?}");
+    assert!(!stderr.iter().any(|line| line.contains("SR5023")), "{stderr:?}");
+    let app = waiter
+        .0
+        .join("target/debug")
+        .join(format!("app{}", std::env::consts::EXE_SUFFIX));
+    assert_eq!(Command::new(app).output().unwrap().stdout, b"hi\n");
+}
+
+/// Contract (`SUBROSA_ADMISSION`, `src/sys/rt/machine.rs`): a command that names another admission root waits for no
+/// command of this one, and sees none of them. Catches one root that each command of the user shares, so that a bench
+/// that holds the whole machine makes each other command wait (SR5029). Oracle: while an exclusive bench in another
+/// root holds each CPU slot, a build in the root of this checkout passes with no SR5029.
+#[test]
+fn a_command_of_another_admission_root_waits_for_no_command_of_this_one() {
+    let holder = Scratch::new("root-holder");
+    let (begun, release) = (holder.0.join("started"), holder.0.join("release"));
+    holding(&holder, &begun, &release);
+    let (variable, root) = scratch::admission().unwrap();
+    let other = root.with_extension("other");
+    let mut bench = reaped::Reaped(Some(holder.command(&["bench"]).env(variable, &other).spawn().unwrap()));
+    started(bench.0.as_mut().unwrap(), &begun);
+    let built = bounded(&mut Scratch::new("root-builder").command(&["build"]));
+    fs::write(&release, "").unwrap();
+    let stderr = String::from_utf8_lossy(&built.stderr);
+    assert_eq!(built.status.code(), Some(0), "{stderr}");
+    assert!(!stderr.contains("SR5029"), "{stderr}");
+    assert_eq!(bench.0.take().unwrap().wait().unwrap().code(), Some(0));
+}
+
+/// Contract (`SUBROSA_ADMISSION`, `src/sys/rt/machine/unix.rs`): a root whose endpoint paths do not fit the address of
+/// a socket fails the command at once with SR5023, which names the variable, the directory, and the bytes that fit.
+/// Catches a command that takes each failed connect for a service that does not listen yet, waits, and names no
+/// variable. Oracle: `sockaddr_un` holds a path of 104 bytes on macOS and of 108 on Linux, so a root of 120 bytes fits
+/// on neither.
+#[cfg(unix)]
+#[test]
+fn an_admission_root_too_long_for_a_socket_fails_at_once() {
+    let scratch = Scratch::new("root-long");
+    let (variable, _) = scratch::admission().unwrap();
+    let root = format!("/tmp/{}", "a".repeat(115));
+    let built = bounded(scratch.command(&["build"]).env(variable, &root));
+    let stderr = String::from_utf8_lossy(&built.stderr);
+    assert_eq!(built.status.code(), Some(1), "{stderr}");
+    let named = "`SUBROSA_ADMISSION` names a directory too long for a socket of this host";
+    assert!(stderr.contains("error[SR5023]") && stderr.contains(named), "{stderr}");
+    assert!(stderr.contains(&format!("bytes: `{root}`")), "{stderr}");
+    assert!(
+        !Path::new(&root).exists(),
+        "the command made the directory of a root that it refused"
+    );
+}
+
+/// Contract: the admission service waits ten minutes for its next client, and exits at once when its namespace
+/// directory goes. Catches a service that exits two seconds after its last client, so that most commands start one.
+/// Also catches a service that outlives the removal of its root by its idle period. Oracle: a query in a new admission
+/// root starts one service. A second query three seconds later finds the same one service. After the test removes the
+/// root, the process ends within ten seconds. Unix only: Windows removes no namespace whose service runs.
+#[cfg(unix)]
+#[test]
+fn the_admission_service_waits_for_its_next_client_and_ends_with_its_root() {
+    let scratch = Scratch::new("idle-service");
+    let (variable, root) = scratch::admission().unwrap();
+    let root = root.with_extension("idle");
+    // Only a run that ended early leaves the root, and its service then ends with it. So a missing root is no error.
+    drop(fs::remove_dir_all(&root));
+    let query = || {
+        let queried = bounded(scratch.command(&["query"]).env(variable, &root));
+        assert_eq!(
+            queried.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&queried.stderr)
+        );
+    };
+    query();
+    let first = admission_services(&root);
+    assert_eq!(first.len(), 1, "{first:?}");
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    query();
+    assert_eq!(admission_services(&root), first);
+    fs::remove_dir_all(&root).unwrap();
+    let start = std::time::Instant::now();
+    while !admission_services(&root).is_empty() {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "the service of a removed root runs"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+fn admission_services(root: &Path) -> Vec<String> {
+    (scratch::admission_services().unwrap().into_iter())
+        .filter(|(_, at)| at == root)
+        .map(|(process, _)| process.to_string())
+        .collect()
+}
+
+/// The process ID of the one machine admission service of the admission root of this checkout. Waits while no service,
+/// or more than one, runs: a client that takes over starts the next service at once.
+fn admission_service() -> String {
+    let (_, root) = scratch::admission().unwrap();
+    let start = std::time::Instant::now();
+    loop {
+        let services = admission_services(&root);
+        if let [service] = &services[..] {
+            return service.clone();
+        }
+        assert!(start.elapsed() < std::time::Duration::from_secs(60), "{services:?}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// Kills the process `process` at once, so no drop and no cleanup of its own runs. Gives whether the kill succeeded.
+pub(super) fn kill(process: &str) -> bool {
+    #[cfg(unix)]
+    let killed = Command::new("kill").args(["-KILL", process]).status();
+    #[cfg(windows)]
+    let killed = Command::new("taskkill").args(["/F", "/PID", process]).status();
+    killed.unwrap().success()
+}
+
+/// Kills the machine admission service of this checkout, then waits for the next one, which a waiting client starts when
+/// it takes over.
+fn kill_admission_service() {
+    let ended = admission_service();
+    kill(&ended);
+    let start = std::time::Instant::now();
+    while admission_service() == ended {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(60),
+            "the service {ended} does not end"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// The bench `hold` of `util` in `scratch`, which writes `started` and holds each CPU slot of the machine, as an
+/// exclusive bench does, until `release` exists.
+fn holding(scratch: &Scratch, started: &Path, release: &Path) {
+    scratch.write(
+        "util/subrosa.toml",
+        "[package]\nname = \"util\"\n\n[crates.hold]\nkind = \"bench\"\npath = \"hold.rs\"\nharness = false\n",
+    );
+    let bench = format!(
+        "fn main() {{\n    std::fs::write({started:?}, \"\").unwrap();\n    \
+         let start = std::time::Instant::now();\n    while !std::path::Path::new({release:?}).exists() {{\n        assert!(start.elapsed().as_secs() < 300, \"the test did not release the fixture\");\n        \
+         std::thread::sleep(std::time::Duration::from_millis(10));\n    }}\n}}\n"
+    );
+    scratch.write("util/hold.rs", &bench);
+}
+
+/// Waits until `child` writes `started`. Fails when it ends first, or after a minute, so a wait that never ends gives
+/// the machine back through the drop of the child.
+fn started(child: &mut std::process::Child, started: &Path) {
+    let start = std::time::Instant::now();
+    while !started.exists() {
+        assert_eq!(
+            child.try_wait().unwrap(),
+            None,
+            "the bench ends before it holds the machine"
+        );
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(60),
+            "the bench does not start"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// Contract: a bench that waits for the machine stops no other command and no flush. So a command that holds a CPU
+/// slot while it waits for another command, which needs grants, passes, and the bench then runs. Catches a queue that,
+/// after eight grants, stops each new grant until the machine drains: each command then waits forever. Also catches a
+/// bench that takes its machine reservation before its CPU slots, which stops each flush while the bench waits. Also
+/// catches a bench that runs beside the held compile. Oracle: the [`Gate`] holds a compile of `holder` with one CPU
+/// slot, and an exclusive bench waits (SR5029). A build of nine crates, so nine grants, passes and flushes while the
+/// bench waits. After the gate opens, the held build and the bench pass.
+#[test]
+fn machine_lease_a_bench_that_waits_for_the_machine_stops_no_other_command() {
+    use std::io::BufRead;
+
+    let limit = std::time::Duration::from_secs(60);
+    let holder = Scratch::new("waits-holder");
+    let bench = Scratch::new("waits-bench");
+    let waiter = Scratch::new("waits-waiter");
+    let mut gate = Gate::new(&holder);
+    let piped = std::process::Stdio::piped;
+    let held = holder.command(&["build"]).stdout(piped()).stderr(piped()).spawn();
+    let mut held = reaped::Reaped(Some(held.unwrap()));
+    gate.reached();
+    bench.write(
+        "util/subrosa.toml",
+        "[package]\nname = \"util\"\n\n[crates.quick]\nkind = \"bench\"\npath = \"quick.rs\"\nharness = false\n",
+    );
+    bench.write("util/quick.rs", "fn main() {}\n");
+    let benched = bench.command(&["bench"]).stdout(piped()).stderr(piped()).spawn();
+    let mut benched = reaped::Reaped(Some(benched.unwrap()));
+    let output = benched.0.as_mut().unwrap().stderr.take().unwrap();
+    let (send, lines) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in std::io::BufReader::new(output).lines() {
+            drop(send.send(line.unwrap()));
+        }
+    });
+    let mut stderr = Vec::new();
+    while stderr.last().map(String::as_str) != Some("warning[SR5029]: work waits for machine admission: exclusive") {
+        stderr.push(lines.recv_timeout(limit).unwrap_or_else(|_| panic!("{stderr:?}")));
+    }
+    let members: Vec<String> = (0..9).map(|index| format!("\"m{index}\"")).collect();
+    let root = fs::read_to_string(waiter.0.join("subrosa.toml")).unwrap();
+    waiter.write("subrosa.toml", &root.replace("\"util\", \"app\"", &members.join(", ")));
+    for index in 0..9 {
+        waiter.write(
+            &format!("m{index}/subrosa.toml"),
+            &format!("[package]\nname = \"m{index}\"\n"),
+        );
+        waiter.write(&format!("m{index}/src/lib.rs"), "pub fn f() {}\n");
+    }
+    let built = waiter.command(&["build"]).stdout(piped()).stderr(piped()).spawn();
+    let mut built = reaped::Reaped(Some(built.unwrap()));
+    // Waits until `child` ends, and fails with `late` after a minute.
+    let ended = |child: &mut reaped::Reaped, late: &str| {
+        let start = std::time::Instant::now();
+        while child.0.as_mut().unwrap().try_wait().unwrap().is_none() {
+            assert!(start.elapsed() < limit, "{late}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    ended(&mut built, "the build waits behind a bench that waits");
+    let built = built.0.take().unwrap().wait_with_output().unwrap();
+    assert_eq!(
+        (built.status.code(), summary(&built)),
+        (Some(0), "profile=dev · 9 compiled, 0 reused\n".to_owned()),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    // The flush of the build ends, so the waiting bench holds no reservation.
+    settled(&waiter.0.join("store"));
+    assert_eq!(
+        benched.0.as_mut().unwrap().try_wait().unwrap(),
+        None,
+        "the bench ran beside the held compile"
+    );
+    gate.open();
+    ended(&mut held, "the held build does not end");
+    let held = held.0.take().unwrap().wait_with_output().unwrap();
+    assert_eq!(held.status.code(), Some(0), "{}", String::from_utf8_lossy(&held.stderr));
+    ended(&mut benched, "the bench does not get the machine");
+    let benched = benched.0.take().unwrap().wait().unwrap();
+    stderr.extend(lines.iter());
+    reader.join().unwrap();
+    assert_eq!(benched.code(), Some(0), "{stderr:?}");
+    assert!(
+        stderr
+            .last()
+            .is_some_and(|line| line.ends_with(" · 1 benchmark passed")),
+        "{stderr:?}"
+    );
+}
+
+/// The admission namespace of each boot below the admission root of this checkout.
+fn admission_namespaces() -> Vec<PathBuf> {
+    (fs::read_dir(scratch::admission().unwrap().1)
+        .into_iter()
+        .flatten()
+        .flatten())
+    .filter(|namespace| namespace.file_type().is_ok_and(|kind| kind.is_dir()))
+    .map(|namespace| namespace.path())
+    .collect()
+}
+
+/// The admission namespace and the ledger row whose holder record (`root-<row>.holder`) names the process `process` in
+/// the directory `dir`. The record of a dead root stays in its free row, and a process ID comes back, so the directory
+/// names the root too.
+fn ledger_row(process: u32, dir: &Path) -> Option<(PathBuf, usize)> {
+    let dir = fs::canonicalize(dir).unwrap();
+    let names =
+        |(holder, _, at): (u32, String, PathBuf)| holder == process && fs::canonicalize(at).is_ok_and(|at| at == dir);
+    for namespace in admission_namespaces() {
+        for entry in fs::read_dir(&namespace).into_iter().flatten().flatten() {
+            let name = entry.file_name().into_string().unwrap_or_default();
+            let row = name.strip_prefix("root-").and_then(|row| row.strip_suffix(".holder"));
+            let Some(row) = row.and_then(|row| row.parse().ok()) else {
+                continue;
+            };
+            let record = fs::read(entry.path()).unwrap_or_default();
+            if subrosa::format::admission::holder_read(&record).is_some_and(names) {
+                return Some((namespace, row));
+            }
+        }
+    }
+    None
+}
+
+/// Reads only the requested words. The Linux ledger has a sparse section for deep cgroup hierarchies.
+fn ledger_words<const N: usize>(file: &mut fs::File, at: u64) -> [u64; N] {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    file.seek(SeekFrom::Start(at)).unwrap();
+    std::array::from_fn(|_| {
+        let mut bytes = [0; 8];
+        file.read_exact(&mut bytes).unwrap();
+        u64::from_le_bytes(bytes)
+    })
+}
+
+/// A reclaimed row holds zero credits and zero controllers.
+fn credits(namespace: &Path, row: usize) -> [u64; 4] {
+    let mut file = fs::File::open(namespace.join("ledger")).unwrap();
+    ledger_words(&mut file, (subrosa::format::admission::LEDGER_HEADER + row * 64) as u64)
+}
+
+/// The slot rows follow the 4096 root rows. Each 64-byte slot starts with its estimate, holder, and observed footprint.
+fn grants(namespace: &Path, row: usize) -> Vec<(u64, u64)> {
+    let mut file = fs::File::open(namespace.join("ledger")).unwrap();
+    let [cores] = ledger_words(&mut file, 16);
+    let slots = (subrosa::format::admission::LEDGER_HEADER + 4096 * 64) as u64;
+    (0..cores)
+        .filter_map(|slot| {
+            let [estimate, holder, observed] = ledger_words(&mut file, slots + slot * 64);
+            (holder == row as u64 + 1).then_some((estimate, observed))
+        })
+        .collect()
+}
+
+/// Contract: the ledger counts the grant of an action by the footprint of its process tree, which its root samples,
+/// and the slot row clears when the action ends. So a unit that grows past its estimate keeps later work out while it
+/// runs. Catches a ledger that holds only the estimate of each grant: the service then starts more work than the
+/// memory of the machine holds, or each estimate must cover the heaviest unit. Oracle: the build script of `util`
+/// fills 768 MiB, more than the 640 MiB of a unit with no sample, and waits. A slot row of the root of the build
+/// then holds a footprint of 768 MiB or more. After the build, the root holds no slot.
+#[test]
+fn machine_lease_the_ledger_follows_the_footprint_of_a_running_action() {
+    const FILLED: u64 = 768 << 20;
+    let scratch = Scratch::new("machine-footprint");
+    // The script looks for `release` below the store, which its trace leaves out. A path of the workspace that changes
+    // while the script runs fails the build (SR5032).
+    let (begun, release) = (scratch.0.join("started"), scratch.0.join("store/release"));
+    let script = format!(
+        "fn main() {{\n    let mut filled = vec![0u8; {FILLED}];\n    for page in filled.chunks_mut(4096) {{\n        \
+         page[0] = 1;\n    }}\n    std::hint::black_box(&filled);\n    std::fs::write({begun:?}, \"\").unwrap();\n    \
+         let start = std::time::Instant::now();\n    while !std::path::Path::new({release:?}).exists() {{\n        \
+         assert!(start.elapsed().as_secs() < 300, \"the test did not release the fixture\");\n        \
+         std::thread::sleep(std::time::Duration::from_millis(10));\n    }}\n}}\n"
+    );
+    scratch.write("util/build.rs", &script);
+    let mut build = reaped::Reaped(Some(scratch.command(&["build"]).spawn().unwrap()));
+    let child = build.0.as_mut().unwrap();
+    started(child, &begun);
+    let (namespace, row) = ledger_row(child.id(), &scratch.0).expect("a root that runs an action has a ledger row");
+    let start = std::time::Instant::now();
+    let footprint = || {
+        grants(&namespace, row)
+            .into_iter()
+            .map(|(_, footprint)| footprint)
+            .max()
+    };
+    while footprint().is_none_or(|footprint| footprint < FILLED) {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "the ledger holds {:?} for a tree of {FILLED} bytes",
+            grants(&namespace, row)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    fs::write(&release, "").unwrap();
+    assert_eq!(build.0.take().unwrap().wait().unwrap().code(), Some(0));
+    let start = std::time::Instant::now();
+    while !grants(&namespace, row).is_empty() {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "the root that ended still holds {:?}",
+            grants(&namespace, row)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// Contract: a client that took over admission, and then dies, gives back its row of the ledger and its CPU slots. The
+/// service that it reached never had its lifetime connection, so the lifetime lease of the row (`root-<row>.lock`)
+/// decides the reclaim. Catches a service that reclaims only the row of a lifetime connection: the credits of the dead
+/// client then stay reserved. Oracle: `client` charges its row, the test kills the service, and `client` takes over.
+/// The test kills `client` while the bench of `holder` holds each slot. The service clears the row and keeps its
+/// holder record, which a root that takes the row replaces. So the words of the row become 0 while the record still
+/// names `client`. A next exclusive bench then passes.
+#[test]
+fn machine_lease_a_client_that_took_over_admission_and_died_gives_back_its_row_and_its_slots() {
+    let holder = Scratch::new("takeover-holder");
+    let client = Scratch::new("takeover-client");
+    let (held, release) = (holder.0.join("started"), holder.0.join("release"));
+    let (granted, ended) = (client.0.join("started"), client.0.join("release"));
+    holding(&holder, &held, &release);
+    holding(&client, &granted, &ended);
+    // Whether the next service gave back the row of the dead `client`. False when another root took the row first.
+    let tried = || {
+        let mut bench = reaped::Reaped(Some(holder.command(&["bench"]).spawn().unwrap()));
+        started(bench.0.as_mut().unwrap(), &held);
+        let mut taker = reaped::Reaped(Some(client.command(&["bench"]).spawn().unwrap()));
+        let process = taker.0.as_ref().unwrap().id();
+        let mut row: Option<(PathBuf, usize)> = None;
+        while row
+            .as_ref()
+            .is_none_or(|(namespace, at)| credits(namespace, *at) == [0; 4])
+        {
+            assert_eq!(
+                taker.0.as_mut().unwrap().try_wait().unwrap(),
+                None,
+                "the bench of `client` ends"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            row = row.or_else(|| ledger_row(process, &client.0));
+        }
+        let row = row.unwrap();
+        kill_admission_service();
+        fs::write(&release, "").unwrap();
+        assert_eq!(bench.0.take().unwrap().wait().unwrap().code(), Some(0));
+        started(taker.0.as_mut().unwrap(), &granted);
+        let (namespace, at) = &row;
+        assert!(kill(&process.to_string()));
+        drop(taker.0.take().unwrap().wait());
+        fs::write(&ended, "").unwrap();
+        let start = std::time::Instant::now();
+        loop {
+            if ledger_row(process, &client.0).as_ref() != Some(&row) {
+                return false;
+            }
+            if credits(namespace, *at) == [0; 4] {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                return ledger_row(process, &client.0).as_ref() == Some(&row);
+            }
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(60),
+                "the row of a dead client stays reserved"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    assert!(tried(), "another root took the row of the dead client");
+    fs::remove_file(&held).unwrap();
+    let next = holder.sr(&["bench"]);
+    assert_eq!(next.status.code(), Some(0));
+    assert!(held.exists());
+}
+
+/// Contract: a command whose admission service ends before it welcomes the command reaches the next service once more,
+/// and passes. Catches a start that fails with SR5023. Oracle: a query waits for the welcome of a [`Stopped`] service
+/// once its holder record names it, and the test then kills the service. Unix only: Windows has no signal that stops a
+/// process.
+#[cfg(unix)]
+#[test]
+fn machine_lease_a_command_whose_service_ends_before_its_welcome_reaches_the_next_one() {
+    let scratch = Scratch::new("start-reach");
+    // Whether the query waited for the welcome of a service that only the test ended.
+    let tried = || {
+        assert_eq!(scratch.sr(&["query"]).status.code(), Some(0));
+        let Some(stopped) = Stopped::new(admission_service()) else {
+            return false;
+        };
+        let piped = std::process::Stdio::piped;
+        let query = scratch.command(&["query"]).stdout(piped()).stderr(piped()).spawn();
+        let mut query = reaped::Reaped(Some(query.unwrap()));
+        let process = query.0.as_ref().unwrap().id();
+        let start = std::time::Instant::now();
+        // A query ends first only when another process killed the stopped service, and it reached the next one.
+        while ledger_row(process, &scratch.0).is_none() && query.0.as_mut().unwrap().try_wait().unwrap().is_none() {
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(60),
+                "the query writes no holder record"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let alive = stopped.alive();
+        drop(stopped);
+        let output = query.0.take().unwrap().wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!alive || output.status.code() == Some(0), "{stderr}");
+        alive
+    };
+    assert!(tried(), "another process killed the stopped service");
+}
+
+/// A stopped service, which its drop kills, so no exit path of a test leaves the service of the checkout stopped. A
+/// stopped service takes no connection from its queue and answers nothing.
+#[cfg(unix)]
+struct Stopped(String);
+
+#[cfg(unix)]
+impl Stopped {
+    /// Stops the process `service`. Gives none when it is gone.
+    fn new(service: String) -> Option<Self> {
+        let stopped = Command::new("kill").args(["-STOP", &service]).status();
+        stopped.unwrap().success().then_some(Self(service))
+    }
+
+    fn alive(&self) -> bool {
+        let found = Command::new("kill").args(["-0", &self.0]).status();
+        found.unwrap().success()
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Stopped {
+    fn drop(&mut self) {
+        kill(&self.0);
+    }
+}
+
+/// Contract: a command can lose its admission service during the flush handoff of its operation. It reaches the next
+/// service once more, hands off there, and passes. Catches a handoff that fails with SR5002 when the service ends
+/// before its answer. Also catches an action that waits for the answer to the spare request of its child jobserver,
+/// which a host with many cores opens: the build does not reach its handoff. Oracle: the [`Gate`] holds the last
+/// compile, and the test stops the service there. The build writes `ended` in its mark and waits for the answer to its
+/// handoff, and the test kills the service. The build exits 0, and its flush leaves no mark. Limit: a kill before the
+/// build connects also passes with no second reach, so only a failure proves a defect. Unix only: Windows has no
+/// signal that stops a process.
+#[cfg(unix)]
+#[test]
+fn machine_lease_a_command_whose_service_ends_during_its_flush_handoff_reaches_the_next_one() {
+    let scratch = Scratch::new("handoff-reach");
+    let mut gate = Gate::new(&scratch);
+    // The compile of `util` is the last action, so the build needs no grant after the gate.
+    let root = fs::read_to_string(scratch.0.join("subrosa.toml")).unwrap();
+    scratch.write("subrosa.toml", &root.replace(", \"app\"", ""));
+    let piped = std::process::Stdio::piped;
+    let build = scratch.command(&["build"]).stdout(piped()).stderr(piped()).spawn();
+    let mut build = reaped::Reaped(Some(build.unwrap()));
+    gate.reached();
+    let stopped = Stopped::new(admission_service()).expect("the service of the build runs");
+    gate.open();
+    let tmp = scratch.0.join("store/tmp");
+    let handed = || (fs::read_dir(&tmp).into_iter().flatten().flatten()).any(|mark| mark.path().join("ended").exists());
+    let start = std::time::Instant::now();
+    while !handed() {
+        assert_eq!(
+            build.0.as_mut().unwrap().try_wait().unwrap(),
+            None,
+            "the build ends before its handoff"
+        );
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(60),
+            "the build does not reach its handoff"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(stopped.alive(), "another process ended the stopped service");
+    drop(stopped);
+    let output = build.0.take().unwrap().wait_with_output().unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    flushed::flushed(&scratch.0.join("store"));
+}
+
+/// Each pending record of a flush handoff of this checkout whose mark is below `store`: its path and its bytes, which are the
+/// bytes of the handoff message. The service keeps it until its batch ends.
+pub(super) fn pending_handoffs(store: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    use subrosa::format::{
+        admission::{self, Message},
+        state::{Decoder, Persist},
+    };
+    let real = fs::canonicalize(store).unwrap();
+    let mut pending = Vec::new();
+    for namespace in admission_namespaces() {
+        for entry in fs::read_dir(&namespace).into_iter().flatten().flatten() {
+            let name = entry.file_name().into_string().unwrap_or_default();
+            if !name.starts_with("flush-") || !name.ends_with(".pending") {
+                continue;
+            }
+            let record = fs::read(entry.path()).unwrap_or_default();
+            let Some(Message::Flush(_, mark, _)) = admission::read(&record) else {
+                continue;
+            };
+            let mark = PathBuf::decode(&mut Decoder::new(&mark));
+            if mark.is_some_and(|mark| mark.starts_with(store) || mark.starts_with(&real)) {
+                pending.push((entry.path(), record));
+            }
+        }
+    }
+    pending
+}
+
+#[cfg(unix)]
+type Control = std::os::unix::net::UnixStream;
+#[cfg(windows)]
+type Control = fs::File;
+
+/// A failed native wait wakes custody clients. The CPU slot stays locked until the guardian closes its writer.
+/// A byte on the completion FIFO makes the real wait fail while the process tree can still own the slot.
+#[cfg(unix)]
+#[test]
+fn custody_reports_failed_cleanup_and_holds_the_slot_until_native_completion() {
+    use std::{io::Write as _, time::Duration};
+    use subrosa::format::admission::{Message, write};
+
+    let scratch = Scratch::new("custody-failure");
+    let pid = std::process::id();
+    let root = scratch::admission().unwrap().1.with_file_name(format!("c-{pid:x}"));
+    let endpoint = "jobserver-0-0-0-1";
+    let name = format!(
+        "c-{}.sock",
+        subrosa::digest::B3::of(endpoint.as_bytes()).hex().digits(24)
+    );
+    let log = scratch.0.join("custody.log");
+    let mut server = reaped::Reaped(Some(
+        super::support::sr(&scratch.0)
+            .args(["--sr-custody-serve", endpoint])
+            .arg(&root)
+            .stderr(fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap(),
+    ));
+    let socket = || {
+        fs::read_dir(&root)
+            .ok()?
+            .filter_map(Result::ok)
+            .map(|entry| entry.path().join(&name))
+            .find(|path| path.exists())
+    };
+    super::await_until(|| socket().is_some(), server.0.as_mut().unwrap(), &log);
+    let socket = socket().unwrap();
+    let dir = socket.parent().unwrap();
+    let fifo = dir.join(format!("{endpoint}.done"));
+    assert_eq!(
+        Command::new("mkfifo")
+            .args(["-m", "600"])
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .code(),
+        Some(0)
+    );
+    let mut writer = fs::File::options().read(true).write(true).open(fifo).unwrap();
+    let ask = |peer: &mut Control, message| asked(peer, &write(&message).unwrap()).unwrap();
+    let mut guardian = Control::connect(&socket).unwrap();
+    assert_eq!(
+        ask(&mut guardian, Message::Custody(pid, 0, endpoint.to_owned())),
+        Message::Adopted(0)
+    );
+    let mut peer = Control::connect(&socket).unwrap();
+    peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    assert_eq!(ask(&mut peer, Message::Hello(pid, 0, false)), Message::Adopted(0));
+    assert_eq!(ask(&mut peer, Message::Granted(19, vec![0], 0)), Message::Adopted(19));
+    let slot = fs::File::open(dir.join("cpu-0000.lock")).unwrap();
+    // Close the connection even if the reply reader still holds a copy of the socket.
+    guardian.shutdown(std::net::Shutdown::Both).unwrap();
+    writer.write_all(b"x").unwrap();
+    assert_eq!(
+        ask(&mut peer, Message::Returned(19)),
+        Message::Failed(
+            19,
+            format!("native cleanup of process {pid} failed: process completion carries data")
+        )
+    );
+    assert!(matches!(slot.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+    drop(writer);
+    assert_eq!(ask(&mut peer, Message::Quiesce(20)), Message::Adopted(20));
+    slot.try_lock().unwrap();
+    drop(peer);
+    drop(server);
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// A connection to the control endpoint of the service of `namespace`, as a client of the service opens it.
+#[cfg(unix)]
+fn control(namespace: &Path) -> Control {
+    Control::connect(namespace.join("control.sock")).unwrap()
+}
+
+/// See the Unix form. The control pipe ends with the digest of the UTF-16 text of the root of `namespace`, and then
+/// its boot. A pipe is busy until the service listens for its next client.
+#[cfg(windows)]
+fn control(namespace: &Path) -> Control {
+    use std::os::windows::ffi::OsStrExt;
+    let root: Vec<u8> = (namespace.parent().unwrap().as_os_str().encode_wide())
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let boot = format!(
+        "-{}-{}",
+        subrosa::digest::B3::of(&root).hex().digits(24),
+        namespace.file_name().unwrap().to_str().unwrap()
+    );
+    let pipes = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-Command",
+            r"[System.IO.Directory]::GetFiles('\\.\pipe\')",
+        ])
+        .output()
+        .unwrap();
+    let pipes = String::from_utf8(pipes.stdout).unwrap();
+    let pipe = (pipes.lines().map(str::trim))
+        .find(|pipe| pipe.starts_with(r"\\.\pipe\tsm-") && pipe.ends_with(&boot))
+        .unwrap_or_else(|| panic!("{pipes}"));
+    let start = std::time::Instant::now();
+    loop {
+        match fs::File::options().read(true).write(true).open(pipe) {
+            Ok(control) => return control,
+            Err(error) => assert!(start.elapsed() < std::time::Duration::from_secs(60), "{pipe}: {error}"),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// Sends the bytes `message` of one admission message on `control`, and gives the answer of the service. Fails when
+/// no answer comes in a minute, so a service that says nothing does not hold the test.
+fn asked(control: &mut Control, message: &[u8]) -> Option<subrosa::format::admission::Message> {
+    use std::io::{Read, Write};
+
+    let size = u32::try_from(message.len()).unwrap().to_le_bytes();
+    control.write_all(&size).unwrap();
+    control.write_all(message).unwrap();
+    let mut reader = control.try_clone().unwrap();
+    let (send, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut size = [0; 4];
+        reader.read_exact(&mut size).unwrap();
+        let mut answer = vec![0; usize::try_from(u32::from_le_bytes(size)).unwrap()];
+        reader.read_exact(&mut answer).unwrap();
+        drop(send.send(answer));
+    });
+    let answer = answer.recv_timeout(std::time::Duration::from_secs(60));
+    subrosa::format::admission::read(&answer.expect("the service gives no answer"))
+}
+
+/// Contract: an operation removes the records of its runs before it hands its flush to the machine service. The flush
+/// takes only the files of its manifest, which the operation lists from the store, and no record that a run wrote for
+/// subrosa. The end of a `RUN` step of a container build ends the service with `sr`. So a record that the service had
+/// to remove stayed in the image: a sparse file of 256 MiB that the layer stores whole. Catches a mark that keeps
+/// `reports/` until its flush. Oracle: the gate of the service holds the flush of the second build, as in
+/// `a_service_answers_a_flush_handoff_that_it_holds_or_whose_mark_is_gone`, and its compile is a traced run.
+#[test]
+fn an_operation_removes_the_records_of_its_runs_before_its_flush() {
+    use subrosa::format::{
+        admission::{self, Message},
+        state::{Decoder, Persist},
+    };
+
+    let scratch = Scratch::new("handoff-records");
+    let store = scratch.0.join("store");
+    let build = |greeting: &str| {
+        let util = format!("pub fn greet() -> &'static str {{\n    \"{greeting}\"\n}}\n");
+        scratch.write("util/src/lib.rs", &util);
+        assert_eq!(scratch.sr(&["build"]).status.code(), Some(0));
+    };
+    build("one");
+    settled(&store);
+    let gates: Vec<fs::File> = (admission_namespaces().iter())
+        .filter_map(|namespace| fs::File::open(namespace.join("machine.lock")).ok())
+        .inspect(|gate| gate.lock().unwrap())
+        .collect();
+    assert!(!gates.is_empty());
+    build("two");
+    let held = pending_handoffs(&store);
+    let [(_, handoff)] = &held[..] else {
+        panic!("{held:?}");
+    };
+    let Some(Message::Flush(_, mark, _)) = admission::read(handoff) else {
+        panic!("{handoff:?}");
+    };
+    let mark = PathBuf::decode(&mut Decoder::new(&mark)).unwrap();
+    assert!(mark.join("operation.lock").is_file(), "{}", mark.display());
+    assert!(!mark.join("reports").exists(), "{}", mark.display());
+    drop(gates);
+    settled(&store);
+}
+
+/// Contract: a service answers `Adopted` to a flush handoff that it holds already, from the pending record of the
+/// service before it, and to a handoff whose mark directory is gone. It keeps one journal for each mark. A mark that is
+/// there and does not open, and a mark path that is not absolute, still fail their handoff. A pending record that is
+/// gone at the end of its batch fails no batch. Catches a second journal of a held mark, which writes its pending
+/// record again and, on Windows, fails with SR5002 on byte 1 of the operation lock. Also catches a handoff of a mark
+/// that a batch removed first (SR5002). Also catches a mark with no manifest that is taken as gone, so its command
+/// passes with no flush. Also catches a batch that fails at a record that is gone, and then fails each later batch of
+/// that filesystem. Oracle: the test holds the machine gate of the flush worker, so the batch of a build waits. After
+/// the test kills the service and removes the record, the bytes of the record, sent again, get `Adopted(1)` and write
+/// no record. After the gate opens and the mark goes, they get `Adopted(1)` again. A mark with a lock and no manifest
+/// gets `Failed` with the error of the system, and a relative path gets `Failed`. The next build flushes.
+#[test]
+fn machine_lease_a_service_answers_a_flush_handoff_that_it_holds_or_whose_mark_is_gone() {
+    use subrosa::format::admission::Message;
+
+    let scratch = Scratch::new("handoff-held");
+    let store = scratch.0.join("store");
+    // A build that compiles writes records, so its operation hands off a flush. The first flush of a boot makes the gate.
+    let build = |greeting: &str| {
+        let util = format!("pub fn greet() -> &'static str {{\n    \"{greeting}\"\n}}\n");
+        scratch.write("util/src/lib.rs", &util);
+        assert_eq!(scratch.sr(&["build"]).status.code(), Some(0));
+    };
+    build("one");
+    settled(&store);
+    let gates: Vec<fs::File> = (admission_namespaces().iter())
+        .filter_map(|namespace| fs::File::open(namespace.join("machine.lock")).ok())
+        .inspect(|gate| gate.lock().unwrap())
+        .collect();
+    assert!(!gates.is_empty());
+    build("two");
+    let held = pending_handoffs(&store);
+    let [(record, handoff)] = &held[..] else {
+        panic!("{held:?}");
+    };
+    let namespace = record.parent().unwrap();
+    // A client that takes over, or else the query, starts the next service. Its batch waits at the gate.
+    let ended = admission_service();
+    assert!(kill(&ended));
+    let (_, root) = scratch::admission().unwrap();
+    let start = std::time::Instant::now();
+    while admission_services(&root).contains(&ended) {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(60),
+            "the service {ended} does not end"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(scratch.sr(&["query"]).status.code(), Some(0));
+    let mut control = control(namespace);
+    // The service took the record at its start. A batch that failed once after it removed the record leaves this state.
+    fs::remove_file(record).unwrap();
+    assert_eq!(asked(&mut control, handoff), Some(Message::Adopted(1)));
+    assert_eq!(pending_handoffs(&store), []);
+    drop(gates);
+    settled(&store);
+    assert_eq!(asked(&mut control, handoff), Some(Message::Adopted(1)));
+    let Some(Message::Flush(_, _, filesystem)) = subrosa::format::admission::read(handoff) else {
+        panic!("{handoff:?}");
+    };
+    let broken = store.join("tmp").join("broken");
+    fs::create_dir(&broken).unwrap();
+    fs::write(broken.join("operation.lock"), "").unwrap();
+    let absent = fs::File::open(broken.join("flush")).unwrap_err().to_string();
+    let handed = |mark: &Path| {
+        let mut path = subrosa::format::state::Writer::into(Vec::new());
+        subrosa::format::state::Persist::encode(&mark.to_path_buf(), &mut path);
+        subrosa::format::admission::write(&Message::Flush(1, path.finish(), filesystem)).unwrap()
+    };
+    assert_eq!(asked(&mut control, &handed(&broken)), Some(Message::Failed(1, absent)));
+    fs::remove_dir_all(&broken).unwrap();
+    // A relative path names no mark for the service, which runs in another directory. It is not a gone mark.
+    let relative = "the flush mark path is not absolute".to_owned();
+    assert_eq!(
+        asked(&mut control, &handed(Path::new("store/tmp/none"))),
+        Some(Message::Failed(1, relative))
+    );
+    build("three");
+    settled(&store);
+}

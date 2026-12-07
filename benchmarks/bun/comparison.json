@@ -1,0 +1,1737 @@
+{
+  "candidate": "56c2617f41704155888518c12b4b13470cd59ce6",
+  "subrosa_binary_sha256": "026a8d10f5faa943c87bbe8bf8ba09af6b844174f4568787e479184cb92f0569",
+  "bun_revision": "b3072c3a40d5169b12617042107c0fdf6bab10b1",
+  "compiler": "rustc 1.102.0-nightly (5f4effd57 2026-11-13)\nbinary: rustc\ncommit-hash: 5f4effd579500175af844241eb179e756190f1e7\ncommit-date: 2026-11-13\nhost: aarch64-apple-darwin\nrelease: 1.102.0-nightly\nLLVM version: 23.1.5",
+  "workspace_members": 145,
+  "members_equal": true,
+  "toolchain_settings_equal": true,
+  "default_members_equal": true,
+  "targets_equal": true,
+  "resolved_nodes": 326,
+  "resolved_nodes_equal": true,
+  "publication_settings_equal": true,
+  "different_package_fields": {
+    "dependencies": 131
+  },
+  "changed_requirements": 1022,
+  "reported_requirements": 1022,
+  "cargo_lock_sha256_bun-original": "52c0aea382039a5f655f346805136ef27697d87d2cc95e7affb69c1f33e8d9ad",
+  "cargo_lock_sha256_bun": "52c0aea382039a5f655f346805136ef27697d87d2cc95e7affb69c1f33e8d9ad",
+  "library_artifacts": {
+    "bun-original": 262,
+    "bun": 262
+  },
+  "native_library_build": [
+    {
+      "type": "build",
+      "profile": "dev",
+      "compiled": 291,
+      "reused": 0,
+      "failed": []
+    }
+  ],
+  "cargo_tests_equal": true,
+  "native_tests_equal": true,
+  "cargo_tests_original": [
+    [
+      "appendix_c::decodes",
+      "ok"
+    ],
+    [
+      "appendix_c::encodes",
+      "ok"
+    ],
+    [
+      "appendix_c::single_fields",
+      "ok"
+    ],
+    [
+      "decoder::agrees_with_the_model",
+      "ok"
+    ],
+    [
+      "decoder::allowed_size_takes_an_update",
+      "ok"
+    ],
+    [
+      "decoder::entries_outlast_a_long_field",
+      "ok"
+    ],
+    [
+      "decoder::eviction",
+      "ok"
+    ],
+    [
+      "decoder::indexes_and_lengths_of_every_width",
+      "ok"
+    ],
+    [
+      "decoder::integers",
+      "ok"
+    ],
+    [
+      "decoder::literal_names_have_no_static_index",
+      "ok"
+    ],
+    [
+      "decoder::longest_field",
+      "ok"
+    ],
+    [
+      "decoder::longest_field_of_long_codes",
+      "ok"
+    ],
+    [
+      "decoder::longest_field_with_the_name_of_an_entry",
+      "ok"
+    ],
+    [
+      "decoder::names_of_entries_on_their_way_out",
+      "ok"
+    ],
+    [
+      "decoder::representations",
+      "ok"
+    ],
+    [
+      "decoder::scratch_is_for_compressed_strings",
+      "ok"
+    ],
+    [
+      "decoder::scratch_with_spare_capacity",
+      "ok"
+    ],
+    [
+      "decoder::setting_limits_size_updates",
+      "ok"
+    ],
+    [
+      "decoder::size_updates",
+      "ok"
+    ],
+    [
+      "decoder::static_entries",
+      "ok"
+    ],
+    [
+      "decoder::truncated_fields",
+      "ok"
+    ],
+    [
+      "encoder::appends",
+      "ok"
+    ],
+    [
+      "encoder::equal_hashes_do_not_make_equal_fields",
+      "ok"
+    ],
+    [
+      "encoder::evicted_entries_stay_lost",
+      "ok"
+    ],
+    [
+      "encoder::eviction",
+      "ok"
+    ],
+    [
+      "encoder::fields_larger_than_the_table_stay_out_of_it",
+      "ok"
+    ],
+    [
+      "encoder::finds_entries_while_their_numbers_wrap",
+      "ok"
+    ],
+    [
+      "encoder::finds_every_entry",
+      "ok"
+    ],
+    [
+      "encoder::history_counts_indexed_fields",
+      "ok"
+    ],
+    [
+      "encoder::history_follows_indexing",
+      "ok"
+    ],
+    [
+      "encoder::history_holds_the_latest_fields",
+      "ok"
+    ],
+    [
+      "encoder::history_length_follows_the_table_size",
+      "ok"
+    ],
+    [
+      "encoder::history_outlasts_a_setting_that_changes_nothing",
+      "ok"
+    ],
+    [
+      "encoder::history_remembers_indexed_fields",
+      "ok"
+    ],
+    [
+      "encoder::history_tells_names_apart",
+      "ok"
+    ],
+    [
+      "encoder::indexing",
+      "ok"
+    ],
+    [
+      "encoder::link_that_has_come_to_lead_to_a_newer_entry_ends_the_search",
+      "ok"
+    ],
+    [
+      "encoder::model_decodes_the_result",
+      "ok"
+    ],
+    [
+      "encoder::name_and_value_are_told_apart",
+      "ok"
+    ],
+    [
+      "encoder::names_that_resemble_static_ones",
+      "ok"
+    ],
+    [
+      "encoder::no_history_for_a_tiny_table",
+      "ok"
+    ],
+    [
+      "encoder::short_codes_make_up_for_long_ones",
+      "ok"
+    ],
+    [
+      "encoder::size_update_after_a_raise",
+      "ok"
+    ],
+    [
+      "encoder::size_updates",
+      "ok"
+    ],
+    [
+      "encoder::static_entries",
+      "ok"
+    ],
+    [
+      "encoder::strings_of_every_length",
+      "ok"
+    ],
+    [
+      "encoder::values_that_resemble_static_ones",
+      "ok"
+    ],
+    [
+      "encoder::very_long_string",
+      "ok"
+    ],
+    [
+      "error_messages",
+      "ok"
+    ],
+    [
+      "huffman::densest_strings",
+      "ok"
+    ],
+    [
+      "huffman::end_of_string_symbol_within_a_string",
+      "ok"
+    ],
+    [
+      "huffman::endings",
+      "ok"
+    ],
+    [
+      "huffman::every_pair_of_symbols",
+      "ok"
+    ],
+    [
+      "huffman::every_short_string",
+      "ok"
+    ],
+    [
+      "huffman::every_symbol_at_every_position",
+      "ok"
+    ],
+    [
+      "huffman::full_lookups_after_the_longest_code",
+      "ok"
+    ],
+    [
+      "huffman::random_strings",
+      "ok"
+    ]
+  ],
+  "cargo_tests_exported": [
+    [
+      "appendix_c::decodes",
+      "ok"
+    ],
+    [
+      "appendix_c::encodes",
+      "ok"
+    ],
+    [
+      "appendix_c::single_fields",
+      "ok"
+    ],
+    [
+      "decoder::agrees_with_the_model",
+      "ok"
+    ],
+    [
+      "decoder::allowed_size_takes_an_update",
+      "ok"
+    ],
+    [
+      "decoder::entries_outlast_a_long_field",
+      "ok"
+    ],
+    [
+      "decoder::eviction",
+      "ok"
+    ],
+    [
+      "decoder::indexes_and_lengths_of_every_width",
+      "ok"
+    ],
+    [
+      "decoder::integers",
+      "ok"
+    ],
+    [
+      "decoder::literal_names_have_no_static_index",
+      "ok"
+    ],
+    [
+      "decoder::longest_field",
+      "ok"
+    ],
+    [
+      "decoder::longest_field_of_long_codes",
+      "ok"
+    ],
+    [
+      "decoder::longest_field_with_the_name_of_an_entry",
+      "ok"
+    ],
+    [
+      "decoder::names_of_entries_on_their_way_out",
+      "ok"
+    ],
+    [
+      "decoder::representations",
+      "ok"
+    ],
+    [
+      "decoder::scratch_is_for_compressed_strings",
+      "ok"
+    ],
+    [
+      "decoder::scratch_with_spare_capacity",
+      "ok"
+    ],
+    [
+      "decoder::setting_limits_size_updates",
+      "ok"
+    ],
+    [
+      "decoder::size_updates",
+      "ok"
+    ],
+    [
+      "decoder::static_entries",
+      "ok"
+    ],
+    [
+      "decoder::truncated_fields",
+      "ok"
+    ],
+    [
+      "encoder::appends",
+      "ok"
+    ],
+    [
+      "encoder::equal_hashes_do_not_make_equal_fields",
+      "ok"
+    ],
+    [
+      "encoder::evicted_entries_stay_lost",
+      "ok"
+    ],
+    [
+      "encoder::eviction",
+      "ok"
+    ],
+    [
+      "encoder::fields_larger_than_the_table_stay_out_of_it",
+      "ok"
+    ],
+    [
+      "encoder::finds_entries_while_their_numbers_wrap",
+      "ok"
+    ],
+    [
+      "encoder::finds_every_entry",
+      "ok"
+    ],
+    [
+      "encoder::history_counts_indexed_fields",
+      "ok"
+    ],
+    [
+      "encoder::history_follows_indexing",
+      "ok"
+    ],
+    [
+      "encoder::history_holds_the_latest_fields",
+      "ok"
+    ],
+    [
+      "encoder::history_length_follows_the_table_size",
+      "ok"
+    ],
+    [
+      "encoder::history_outlasts_a_setting_that_changes_nothing",
+      "ok"
+    ],
+    [
+      "encoder::history_remembers_indexed_fields",
+      "ok"
+    ],
+    [
+      "encoder::history_tells_names_apart",
+      "ok"
+    ],
+    [
+      "encoder::indexing",
+      "ok"
+    ],
+    [
+      "encoder::link_that_has_come_to_lead_to_a_newer_entry_ends_the_search",
+      "ok"
+    ],
+    [
+      "encoder::model_decodes_the_result",
+      "ok"
+    ],
+    [
+      "encoder::name_and_value_are_told_apart",
+      "ok"
+    ],
+    [
+      "encoder::names_that_resemble_static_ones",
+      "ok"
+    ],
+    [
+      "encoder::no_history_for_a_tiny_table",
+      "ok"
+    ],
+    [
+      "encoder::short_codes_make_up_for_long_ones",
+      "ok"
+    ],
+    [
+      "encoder::size_update_after_a_raise",
+      "ok"
+    ],
+    [
+      "encoder::size_updates",
+      "ok"
+    ],
+    [
+      "encoder::static_entries",
+      "ok"
+    ],
+    [
+      "encoder::strings_of_every_length",
+      "ok"
+    ],
+    [
+      "encoder::values_that_resemble_static_ones",
+      "ok"
+    ],
+    [
+      "encoder::very_long_string",
+      "ok"
+    ],
+    [
+      "error_messages",
+      "ok"
+    ],
+    [
+      "huffman::densest_strings",
+      "ok"
+    ],
+    [
+      "huffman::end_of_string_symbol_within_a_string",
+      "ok"
+    ],
+    [
+      "huffman::endings",
+      "ok"
+    ],
+    [
+      "huffman::every_pair_of_symbols",
+      "ok"
+    ],
+    [
+      "huffman::every_short_string",
+      "ok"
+    ],
+    [
+      "huffman::every_symbol_at_every_position",
+      "ok"
+    ],
+    [
+      "huffman::full_lookups_after_the_longest_code",
+      "ok"
+    ],
+    [
+      "huffman::random_strings",
+      "ok"
+    ]
+  ],
+  "native_tests": [
+    [
+      "appendix_c::decodes",
+      "ok"
+    ],
+    [
+      "appendix_c::encodes",
+      "ok"
+    ],
+    [
+      "appendix_c::single_fields",
+      "ok"
+    ],
+    [
+      "decoder::agrees_with_the_model",
+      "ok"
+    ],
+    [
+      "decoder::allowed_size_takes_an_update",
+      "ok"
+    ],
+    [
+      "decoder::entries_outlast_a_long_field",
+      "ok"
+    ],
+    [
+      "decoder::eviction",
+      "ok"
+    ],
+    [
+      "decoder::indexes_and_lengths_of_every_width",
+      "ok"
+    ],
+    [
+      "decoder::integers",
+      "ok"
+    ],
+    [
+      "decoder::literal_names_have_no_static_index",
+      "ok"
+    ],
+    [
+      "decoder::longest_field",
+      "ok"
+    ],
+    [
+      "decoder::longest_field_of_long_codes",
+      "ok"
+    ],
+    [
+      "decoder::longest_field_with_the_name_of_an_entry",
+      "ok"
+    ],
+    [
+      "decoder::names_of_entries_on_their_way_out",
+      "ok"
+    ],
+    [
+      "decoder::representations",
+      "ok"
+    ],
+    [
+      "decoder::scratch_is_for_compressed_strings",
+      "ok"
+    ],
+    [
+      "decoder::scratch_with_spare_capacity",
+      "ok"
+    ],
+    [
+      "decoder::setting_limits_size_updates",
+      "ok"
+    ],
+    [
+      "decoder::size_updates",
+      "ok"
+    ],
+    [
+      "decoder::static_entries",
+      "ok"
+    ],
+    [
+      "decoder::truncated_fields",
+      "ok"
+    ],
+    [
+      "encoder::appends",
+      "ok"
+    ],
+    [
+      "encoder::equal_hashes_do_not_make_equal_fields",
+      "ok"
+    ],
+    [
+      "encoder::evicted_entries_stay_lost",
+      "ok"
+    ],
+    [
+      "encoder::eviction",
+      "ok"
+    ],
+    [
+      "encoder::fields_larger_than_the_table_stay_out_of_it",
+      "ok"
+    ],
+    [
+      "encoder::finds_entries_while_their_numbers_wrap",
+      "ok"
+    ],
+    [
+      "encoder::finds_every_entry",
+      "ok"
+    ],
+    [
+      "encoder::history_counts_indexed_fields",
+      "ok"
+    ],
+    [
+      "encoder::history_follows_indexing",
+      "ok"
+    ],
+    [
+      "encoder::history_holds_the_latest_fields",
+      "ok"
+    ],
+    [
+      "encoder::history_length_follows_the_table_size",
+      "ok"
+    ],
+    [
+      "encoder::history_outlasts_a_setting_that_changes_nothing",
+      "ok"
+    ],
+    [
+      "encoder::history_remembers_indexed_fields",
+      "ok"
+    ],
+    [
+      "encoder::history_tells_names_apart",
+      "ok"
+    ],
+    [
+      "encoder::indexing",
+      "ok"
+    ],
+    [
+      "encoder::link_that_has_come_to_lead_to_a_newer_entry_ends_the_search",
+      "ok"
+    ],
+    [
+      "encoder::model_decodes_the_result",
+      "ok"
+    ],
+    [
+      "encoder::name_and_value_are_told_apart",
+      "ok"
+    ],
+    [
+      "encoder::names_that_resemble_static_ones",
+      "ok"
+    ],
+    [
+      "encoder::no_history_for_a_tiny_table",
+      "ok"
+    ],
+    [
+      "encoder::short_codes_make_up_for_long_ones",
+      "ok"
+    ],
+    [
+      "encoder::size_update_after_a_raise",
+      "ok"
+    ],
+    [
+      "encoder::size_updates",
+      "ok"
+    ],
+    [
+      "encoder::static_entries",
+      "ok"
+    ],
+    [
+      "encoder::strings_of_every_length",
+      "ok"
+    ],
+    [
+      "encoder::values_that_resemble_static_ones",
+      "ok"
+    ],
+    [
+      "encoder::very_long_string",
+      "ok"
+    ],
+    [
+      "error_messages",
+      "ok"
+    ],
+    [
+      "huffman::densest_strings",
+      "ok"
+    ],
+    [
+      "huffman::end_of_string_symbol_within_a_string",
+      "ok"
+    ],
+    [
+      "huffman::endings",
+      "ok"
+    ],
+    [
+      "huffman::every_pair_of_symbols",
+      "ok"
+    ],
+    [
+      "huffman::every_short_string",
+      "ok"
+    ],
+    [
+      "huffman::every_symbol_at_every_position",
+      "ok"
+    ],
+    [
+      "huffman::full_lookups_after_the_longest_code",
+      "ok"
+    ],
+    [
+      "huffman::random_strings",
+      "ok"
+    ]
+  ],
+  "workspace_codegen": {
+    "bun": "1.4.5",
+    "webkit_commit": "2a55c6971f2840c02bf3b2f1e113869832cae705",
+    "output": "build/debug/codegen",
+    "generated": [
+      "build_options.rs",
+      "aot_schema_interface.rs"
+    ],
+    "standalone_link_missing_symbol": "_Bun__AOT__offsetInCode"
+  },
+  "commands": {
+    "bun-original-base": {
+      "exit": 0,
+      "command": [
+        "bun",
+        "scripts/build.ts",
+        "--profile=debug",
+        "--mode=codegen",
+        "--build-dir=$WORK/bun-original/build/debug",
+        "-j2"
+      ]
+    },
+    "bun-original-schema": {
+      "exit": 0,
+      "command": [
+        "bun",
+        "run",
+        "$WEBKIT/Source/JavaScriptCore/aot/ir/generator/index.ts",
+        "--schema",
+        "$WEBKIT/Source/JavaScriptCore/aot/ir/AOTSchema.def",
+        "--rust-out",
+        "$WORK/bun-original/build/debug/codegen"
+      ]
+    },
+    "bun-original-table": {
+      "exit": 0,
+      "command": [
+        "bun",
+        "run",
+        "src/codegen/builtins/index.ts",
+        "--codegen-path=$WORK/bun-original/build/debug/codegen",
+        "--target=Darwin",
+        "--sources=$BINDGEN_SOURCES",
+        "--engine-directory=$WEBKIT/Source/JavaScriptCore/aot",
+        "--javascriptcore=$WEBKIT/Source/JavaScriptCore",
+        "--engine-out=$WORK/bun-original/build/debug/aot-engine",
+        "--types-only="
+      ]
+    },
+    "bun-original-workspace": {
+      "exit": 101,
+      "command": [
+        "$BUN_TOOLCHAIN/bin/cargo",
+        "build",
+        "--workspace",
+        "--locked",
+        "--offline"
+      ]
+    },
+    "bun-base": {
+      "exit": 0,
+      "command": [
+        "bun",
+        "scripts/build.ts",
+        "--profile=debug",
+        "--mode=codegen",
+        "--build-dir=$WORK/bun/build/debug",
+        "-j2"
+      ]
+    },
+    "bun-schema": {
+      "exit": 0,
+      "command": [
+        "bun",
+        "run",
+        "$WEBKIT/Source/JavaScriptCore/aot/ir/generator/index.ts",
+        "--schema",
+        "$WEBKIT/Source/JavaScriptCore/aot/ir/AOTSchema.def",
+        "--rust-out",
+        "$WORK/bun/build/debug/codegen"
+      ]
+    },
+    "bun-table": {
+      "exit": 0,
+      "command": [
+        "bun",
+        "run",
+        "src/codegen/builtins/index.ts",
+        "--codegen-path=$WORK/bun/build/debug/codegen",
+        "--target=Darwin",
+        "--sources=$BINDGEN_SOURCES",
+        "--engine-directory=$WEBKIT/Source/JavaScriptCore/aot",
+        "--javascriptcore=$WEBKIT/Source/JavaScriptCore",
+        "--engine-out=$WORK/bun/build/debug/aot-engine",
+        "--types-only="
+      ]
+    },
+    "bun-workspace": {
+      "exit": 101,
+      "command": [
+        "$BUN_TOOLCHAIN/bin/cargo",
+        "build",
+        "--workspace",
+        "--locked",
+        "--offline"
+      ]
+    },
+    "import": {
+      "exit": 0,
+      "command": [
+        "$SUBROSA_BINARY",
+        "--offline",
+        "--set",
+        "toolchains.nightly-2026-11-14=$BUN_TOOLCHAIN",
+        "--set",
+        "store=$WORK/bun-store",
+        "--format",
+        "json",
+        "import"
+      ]
+    },
+    "export": {
+      "exit": 0,
+      "command": [
+        "$SUBROSA_BINARY",
+        "--offline",
+        "--set",
+        "toolchains.nightly-2026-11-14=$BUN_TOOLCHAIN",
+        "--set",
+        "store=$WORK/bun-store",
+        "--format",
+        "json",
+        "export"
+      ]
+    },
+    "bun-original-meta": {
+      "exit": 0,
+      "command": [
+        "$BUN_TOOLCHAIN/bin/cargo",
+        "metadata",
+        "--locked",
+        "--offline",
+        "--format-version",
+        "1"
+      ]
+    },
+    "bun-original-lib": {
+      "exit": 0,
+      "command": [
+        "$BUN_TOOLCHAIN/bin/cargo",
+        "build",
+        "--workspace",
+        "--lib",
+        "--locked",
+        "--offline",
+        "--message-format=json"
+      ]
+    },
+    "bun-original-test": {
+      "exit": 0,
+      "command": [
+        "$BUN_TOOLCHAIN/bin/cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "bun_hpack",
+        "--test",
+        "codec"
+      ]
+    },
+    "bun-meta": {
+      "exit": 0,
+      "command": [
+        "$BUN_TOOLCHAIN/bin/cargo",
+        "metadata",
+        "--locked",
+        "--offline",
+        "--format-version",
+        "1"
+      ]
+    },
+    "bun-lib": {
+      "exit": 0,
+      "command": [
+        "$BUN_TOOLCHAIN/bin/cargo",
+        "build",
+        "--workspace",
+        "--lib",
+        "--locked",
+        "--offline",
+        "--message-format=json"
+      ]
+    },
+    "bun-test": {
+      "exit": 0,
+      "command": [
+        "$BUN_TOOLCHAIN/bin/cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "bun_hpack",
+        "--test",
+        "codec"
+      ]
+    },
+    "native-libraries": {
+      "exit": 0,
+      "command": [
+        "$SUBROSA_BINARY",
+        "--offline",
+        "--set",
+        "toolchains.nightly-2026-11-14=$BUN_TOOLCHAIN",
+        "--set",
+        "store=$WORK/bun-store",
+        "--format",
+        "json",
+        "build",
+        "--workspace",
+        "--kind",
+        "lib",
+        "--locked"
+      ]
+    },
+    "native-tests": {
+      "exit": 0,
+      "command": [
+        "$SUBROSA_BINARY",
+        "--offline",
+        "--set",
+        "toolchains.nightly-2026-11-14=$BUN_TOOLCHAIN",
+        "--set",
+        "store=$WORK/bun-store",
+        "--format",
+        "json",
+        "test",
+        "--locked",
+        "-p",
+        "bun_hpack",
+        "crate:codec",
+        "--junit",
+        "$RESULTS/codec.xml"
+      ]
+    },
+    "native-workspace": {
+      "exit": 1,
+      "command": [
+        "$SUBROSA/target/debug/sr",
+        "--offline",
+        "--set",
+        "toolchains.nightly-2026-11-14=$BUN_TOOLCHAIN",
+        "--set",
+        "store=$WORK/bun-store",
+        "--format",
+        "json",
+        "build",
+        "--workspace",
+        "--locked"
+      ]
+    },
+    "bun-original-upstream": {
+      "exit": 0,
+      "command": [
+        "bun",
+        "scripts/build.ts",
+        "--profile=debug",
+        "-j2"
+      ]
+    },
+    "bun-original-version": {
+      "exit": 0,
+      "command": [
+        "$WORK/bun-original/build/debug/bun-debug",
+        "--version"
+      ]
+    },
+    "bun-upstream": {
+      "exit": 0,
+      "command": [
+        "bun",
+        "scripts/build.ts",
+        "--profile=debug",
+        "-j2"
+      ]
+    },
+    "bun-version": {
+      "exit": 0,
+      "command": [
+        "$WORK/bun/build/debug/bun-debug",
+        "--version"
+      ]
+    }
+  },
+  "runtime_test": {
+    "suites": [
+      "test/js/bun/util/cookie.test.js",
+      "test/js/bun/util/escapeHTML.test.js",
+      "test/js/bun/util/concat.test.js"
+    ],
+    "command": [
+      "build/debug/bun-debug",
+      "test",
+      "--reporter=junit",
+      "--reporter-outfile=$RESULTS/runtime.xml",
+      "test/js/bun/util/cookie.test.js",
+      "test/js/bun/util/escapeHTML.test.js",
+      "test/js/bun/util/concat.test.js"
+    ],
+    "runs": {
+      "bun-original": {
+        "version": "1.4.6-debug",
+        "exit": 0,
+        "binary_sha256": "611c6021dfb389dadd80cd5c31f964573186238b32da1522f3c2c9b533bdae41",
+        "named_results_sha256": "8fe4d8bbc9f3a3ced48cc528f98cf23778b75c6ac3013a3049ffbb5b72e34f71",
+        "outcomes": {
+          "pass": 116,
+          "skip": 18
+        }
+      },
+      "bun": {
+        "version": "1.4.6-debug",
+        "exit": 0,
+        "binary_sha256": "df6b0e1f4f4237f6dacd2a276c72b2353f1549f28f1bd7f797599f653450f27e",
+        "named_results_sha256": "8fe4d8bbc9f3a3ced48cc528f98cf23778b75c6ac3013a3049ffbb5b72e34f71",
+        "outcomes": {
+          "pass": 116,
+          "skip": 18
+        }
+      }
+    },
+    "equal": true,
+    "case_columns": [
+      "class",
+      "name",
+      "outcome"
+    ],
+    "cases": [
+      [
+        "",
+        "cookie invalid surrogate pair",
+        "pass"
+      ],
+      [
+        "",
+        "validation errors",
+        "pass"
+      ],
+      [
+        "Bun.Cookie",
+        "can create a cookie",
+        "pass"
+      ],
+      [
+        "Bun.Cookie",
+        "can create a cookie with options",
+        "pass"
+      ],
+      [
+        "Bun.Cookie",
+        "parse a cookie string",
+        "pass"
+      ],
+      [
+        "Bun.Cookie",
+        "stringify a cookie",
+        "pass"
+      ],
+      [
+        "Bun.Cookie",
+        "toJSON",
+        "pass"
+      ],
+      [
+        "Bun.CookieMap",
+        "can create a cookie map from a string",
+        "pass"
+      ],
+      [
+        "Bun.CookieMap",
+        "can create a cookie map from an object",
+        "pass"
+      ],
+      [
+        "Bun.CookieMap",
+        "can create a cookie map from pairs",
+        "pass"
+      ],
+      [
+        "Bun.CookieMap",
+        "can create an empty cookie map",
+        "pass"
+      ],
+      [
+        "Bun.CookieMap",
+        "can delete cookies",
+        "pass"
+      ],
+      [
+        "Bun.CookieMap",
+        "can delete cookies with options",
+        "pass"
+      ],
+      [
+        "Bun.CookieMap",
+        "can get all cookies with the same name",
+        "pass"
+      ],
+      [
+        "Bun.CookieMap",
+        "can set and get cookies",
+        "pass"
+      ],
+      [
+        "Bun.CookieMap",
+        "can set cookies with a Cookie object",
+        "pass"
+      ],
+      [
+        "Bun.CookieMap",
+        "supports iteration",
+        "pass"
+      ],
+      [
+        "Bun.CookieMap",
+        "toJSON",
+        "pass"
+      ],
+      [
+        "concat",
+        "can be trimmed to a max length",
+        "pass"
+      ],
+      [
+        "concat",
+        "can be trimmed to a max length (ArrayBuffer)",
+        "pass"
+      ],
+      [
+        "concat",
+        "works with mix of ArrayBuffer and TypedArray elements",
+        "pass"
+      ],
+      [
+        "concat",
+        "works with one element",
+        "pass"
+      ],
+      [
+        "concat",
+        "works with two elements",
+        "pass"
+      ],
+      [
+        "cookie.parse(str)",
+        "should URL-decode values",
+        "pass"
+      ],
+      [
+        "cookie.parse(str)",
+        "should ignore OWS",
+        "pass"
+      ],
+      [
+        "cookie.parse(str)",
+        "should ignore cookies without value",
+        "pass"
+      ],
+      [
+        "cookie.parse(str)",
+        "should ignore duplicate cookies",
+        "pass"
+      ],
+      [
+        "cookie.parse(str)",
+        "should parse cookie string to object",
+        "pass"
+      ],
+      [
+        "cookie.parse(str)",
+        "should parse cookie with empty value",
+        "pass"
+      ],
+      [
+        "cookie.parse(str)",
+        "should parse cookie with minimum length",
+        "pass"
+      ],
+      [
+        "cookie.parse(str)",
+        "should parse native properties",
+        "pass"
+      ],
+      [
+        "cookie.parse(str)",
+        "should return original value on escape error",
+        "pass"
+      ],
+      [
+        "cookie.parse(str)",
+        "should trim whitespace around key and value",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should URL-encode value",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should serialize empty value",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should serialize name and value",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should serialize name: foo",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should serialize name: foo!bar",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should serialize name: foo\"bar",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should serialize name: foo#bar",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should serialize name: foo$bar",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should serialize name: foo'bar",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should serialize name: foo*bar",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should serialize name: foo+bar",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should serialize name: foo,bar",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should serialize name: foo-bar",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should serialize name: foo.bar",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should serialize name: foo/bar",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should serialize name: foo7bar",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should serialize name: foo:bar",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should serialize name: foo<bar",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should serialize name: foo>bar",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should serialize name: foo?bar",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should serialize name: foo@bar",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should serialize name: foo[bar",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should serialize name: foo\\bar",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should serialize name: foo]bar",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should serialize name: foo^bar",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should serialize name: foo_bar",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should serialize name: foo`bar",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should serialize name: foo{bar",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should serialize name: foo|bar",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should serialize name: foo}bar",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should serialize name: foo~bar",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should throw for invalid name: ",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should throw for invalid name: foo\tbar",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should throw for invalid name: foo\n",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should throw for invalid name: foo bar",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should throw for invalid name: foo;bar",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should throw for invalid name: foo=bar",
+        "pass"
+      ],
+      [
+        "cookie.serialize(name, value)",
+        "should throw for invalid name: foo\u280a",
+        "pass"
+      ],
+      [
+        "escapeHTML",
+        "bad input doesn't crash",
+        "pass"
+      ],
+      [
+        "escapeHTML",
+        "coerces non-string arguments",
+        "pass"
+      ],
+      [
+        "escapeHTML",
+        "escapes every metacharacter",
+        "pass"
+      ],
+      [
+        "escapeHTML",
+        "escapes metacharacters adjacent to lone surrogates",
+        "pass"
+      ],
+      [
+        "escapeHTML",
+        "fuzz latin1",
+        "pass"
+      ],
+      [
+        "escapeHTML",
+        "fuzz utf16",
+        "pass"
+      ],
+      [
+        "escapeHTML",
+        "handles densely packed escapes",
+        "pass"
+      ],
+      [
+        "escapeHTML",
+        "handles escapes at SIMD lane boundaries",
+        "pass"
+      ],
+      [
+        "escapeHTML",
+        "returns the same string when nothing is escaped",
+        "pass"
+      ],
+      [
+        "escapeHTML",
+        "works",
+        "pass"
+      ],
+      [
+        "with \"decode\" option > cookie.parse(str, options)",
+        "should specify alternative value decoder",
+        "skip"
+      ],
+      [
+        "with \"domain\" option > cookie.serialize(name, value, options)",
+        "should serialize domain: .example.com",
+        "pass"
+      ],
+      [
+        "with \"domain\" option > cookie.serialize(name, value, options)",
+        "should serialize domain: .localhost",
+        "pass"
+      ],
+      [
+        "with \"domain\" option > cookie.serialize(name, value, options)",
+        "should serialize domain: example.com",
+        "pass"
+      ],
+      [
+        "with \"domain\" option > cookie.serialize(name, value, options)",
+        "should serialize domain: localhost",
+        "pass"
+      ],
+      [
+        "with \"domain\" option > cookie.serialize(name, value, options)",
+        "should serialize domain: localhost",
+        "pass"
+      ],
+      [
+        "with \"domain\" option > cookie.serialize(name, value, options)",
+        "should serialize domain: my-site.org",
+        "pass"
+      ],
+      [
+        "with \"domain\" option > cookie.serialize(name, value, options)",
+        "should serialize domain: sub.example.com",
+        "pass"
+      ],
+      [
+        "with \"domain\" option > cookie.serialize(name, value, options)",
+        "should throw for invalid domain: example.com\n",
+        "pass"
+      ],
+      [
+        "with \"domain\" option > cookie.serialize(name, value, options)",
+        "should throw for invalid domain: example.com /* inject a comment */",
+        "pass"
+      ],
+      [
+        "with \"domain\" option > cookie.serialize(name, value, options)",
+        "should throw for invalid domain: example.com; Path=/",
+        "pass"
+      ],
+      [
+        "with \"domain\" option > cookie.serialize(name, value, options)",
+        "should throw for invalid domain: my site.org",
+        "pass"
+      ],
+      [
+        "with \"domain\" option > cookie.serialize(name, value, options)",
+        "should throw for invalid domain: sub.example.com",
+        "pass"
+      ],
+      [
+        "with \"encode\" option > cookie.serialize(name, value, options)",
+        "should serialize value: foo\"bar",
+        "skip"
+      ],
+      [
+        "with \"encode\" option > cookie.serialize(name, value, options)",
+        "should serialize value: foo$bar",
+        "skip"
+      ],
+      [
+        "with \"encode\" option > cookie.serialize(name, value, options)",
+        "should serialize value: foo,bar",
+        "skip"
+      ],
+      [
+        "with \"encode\" option > cookie.serialize(name, value, options)",
+        "should serialize value: foo=bar",
+        "skip"
+      ],
+      [
+        "with \"encode\" option > cookie.serialize(name, value, options)",
+        "should serialize value: foo\\bar",
+        "skip"
+      ],
+      [
+        "with \"encode\" option > cookie.serialize(name, value, options)",
+        "should specify alternative value encoder",
+        "skip"
+      ],
+      [
+        "with \"encode\" option > cookie.serialize(name, value, options)",
+        "should throw for invalid value: +\n",
+        "skip"
+      ],
+      [
+        "with \"encode\" option > cookie.serialize(name, value, options)",
+        "should throw for invalid value: foo\tbar",
+        "skip"
+      ],
+      [
+        "with \"encode\" option > cookie.serialize(name, value, options)",
+        "should throw for invalid value: foo bar",
+        "skip"
+      ],
+      [
+        "with \"encode\" option > cookie.serialize(name, value, options)",
+        "should throw for invalid value: foo;bar",
+        "skip"
+      ],
+      [
+        "with \"encode\" option > cookie.serialize(name, value, options)",
+        "should throw for invalid value: foo\u280a",
+        "skip"
+      ],
+      [
+        "with \"expires\" option > cookie.serialize(name, value, options)",
+        "should set expires to given date",
+        "pass"
+      ],
+      [
+        "with \"expires\" option > cookie.serialize(name, value, options)",
+        "should throw on invalid date",
+        "pass"
+      ],
+      [
+        "with \"httpOnly\" option > cookie.serialize(name, value, options)",
+        "should include httpOnly flag when true",
+        "pass"
+      ],
+      [
+        "with \"httpOnly\" option > cookie.serialize(name, value, options)",
+        "should not include httpOnly flag when false",
+        "pass"
+      ],
+      [
+        "with \"maxAge\" option > cookie.serialize(name, value, options)",
+        "should not set when undefined",
+        "pass"
+      ],
+      [
+        "with \"maxAge\" option > cookie.serialize(name, value, options)",
+        "should set max-age to value",
+        "pass"
+      ],
+      [
+        "with \"maxAge\" option > cookie.serialize(name, value, options)",
+        "should throw when Infinity",
+        "pass"
+      ],
+      [
+        "with \"maxAge\" option > cookie.serialize(name, value, options)",
+        "should throw when max-age is not an integer",
+        "pass"
+      ],
+      [
+        "with \"maxAge\" option > cookie.serialize(name, value, options)",
+        "should throw when not a number",
+        "pass"
+      ],
+      [
+        "with \"partitioned\" option > cookie.serialize(name, value, options)",
+        "should include partitioned flag when true",
+        "pass"
+      ],
+      [
+        "with \"partitioned\" option > cookie.serialize(name, value, options)",
+        "should not include partitioned flag when false",
+        "pass"
+      ],
+      [
+        "with \"partitioned\" option > cookie.serialize(name, value, options)",
+        "should not include partitioned flag when not defined",
+        "pass"
+      ],
+      [
+        "with \"path\" option > cookie.serialize(name, value, options)",
+        "should serialize path",
+        "pass"
+      ],
+      [
+        "with \"path\" option > cookie.serialize(name, value, options)",
+        "should throw for invalid value",
+        "pass"
+      ],
+      [
+        "with \"priority\" option > cookie.serialize(name, value, options)",
+        "should set priority case insensitive",
+        "skip"
+      ],
+      [
+        "with \"priority\" option > cookie.serialize(name, value, options)",
+        "should set priority high",
+        "skip"
+      ],
+      [
+        "with \"priority\" option > cookie.serialize(name, value, options)",
+        "should set priority low",
+        "skip"
+      ],
+      [
+        "with \"priority\" option > cookie.serialize(name, value, options)",
+        "should set priority medium",
+        "skip"
+      ],
+      [
+        "with \"priority\" option > cookie.serialize(name, value, options)",
+        "should throw on invalid priority",
+        "skip"
+      ],
+      [
+        "with \"priority\" option > cookie.serialize(name, value, options)",
+        "should throw on non-string",
+        "skip"
+      ],
+      [
+        "with \"sameSite\" option > cookie.serialize(name, value, options)",
+        "should not set sameSite when false",
+        "pass"
+      ],
+      [
+        "with \"sameSite\" option > cookie.serialize(name, value, options)",
+        "should set sameSite case insensitive",
+        "pass"
+      ],
+      [
+        "with \"sameSite\" option > cookie.serialize(name, value, options)",
+        "should set sameSite lax",
+        "pass"
+      ],
+      [
+        "with \"sameSite\" option > cookie.serialize(name, value, options)",
+        "should set sameSite none",
+        "pass"
+      ],
+      [
+        "with \"sameSite\" option > cookie.serialize(name, value, options)",
+        "should set sameSite strict",
+        "pass"
+      ],
+      [
+        "with \"sameSite\" option > cookie.serialize(name, value, options)",
+        "should set sameSite strict when true",
+        "pass"
+      ],
+      [
+        "with \"sameSite\" option > cookie.serialize(name, value, options)",
+        "should throw on invalid sameSite",
+        "pass"
+      ],
+      [
+        "with \"secure\" option > cookie.serialize(name, value, options)",
+        "should include secure flag when true",
+        "pass"
+      ],
+      [
+        "with \"secure\" option > cookie.serialize(name, value, options)",
+        "should not include secure flag when false",
+        "pass"
+      ]
+    ]
+  },
+  "exported_cargo_patch_sha256_at_integrated_build_and_recheck": "a1ceced13a9c2c3c15ddc6af96ce65203e156da0cad95bcac3fa36b352784dbe"
+}

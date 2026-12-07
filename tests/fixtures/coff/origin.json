@@ -1,0 +1,70 @@
+{
+  "archive_sha256": "0564d5ef447f199f637f0df458cd62e0e83aea3f622033bd8f20fe514c3e7ab8",
+  "origins": [
+    {
+      "member": "experiments/msvc-artifact-matrix-9da1/different store two/debug/incr-v1/e981e852a0b136b8cb5a664ff53984e0/fd3310edf8378cbb-build/app-0eqywdlnz4x1n/s-hnqot3irgg-06q5bs0-1diyqqweawuahurgvqb3hq3gh/1aqlx1q9ckmyy7nv40723sq45.o",
+      "sha256": "344c4d351e9ddb9014c74322083d27336cbe287e200e820a4ecc448280c45329",
+      "record": {
+        "machine": 34404,
+        "sections": 13,
+        "timestamp": 0,
+        "symbol_table": 1355,
+        "symbols": 36,
+        "flags": 0,
+        "object_names": [
+          {
+            "offset": 687,
+            "length": 54,
+            "kind": 4353,
+            "name": "app.1aqlx1q9ckmyy7nv40723sq45.0a3j08g.rcgu.o",
+            "suffix_offset": 725
+          }
+        ]
+      }
+    },
+    {
+      "member": "experiments/msvc-artifact-matrix-9da1/store one/debug/incr-v1/e981e852a0b136b8cb5a664ff53984e0/fd3310edf8378cbb-build/app-0eqywdlnz4x1n/s-hnqot2jd8z-0idix08-1diyqqweawuahurgvqb3hq3gh/1aqlx1q9ckmyy7nv40723sq45.o",
+      "sha256": "5281fe5bbed650e7f54663ad84423ed1e19e6f5fd942b2aa95796b0d6953ab3b",
+      "record": {
+        "machine": 34404,
+        "sections": 13,
+        "timestamp": 0,
+        "symbol_table": 1355,
+        "symbols": 36,
+        "flags": 0,
+        "object_names": [
+          {
+            "offset": 687,
+            "length": 54,
+            "kind": 4353,
+            "name": "app.1aqlx1q9ckmyy7nv40723sq45.1rnb85q.rcgu.o",
+            "suffix_offset": 725
+          }
+        ]
+      }
+    }
+  ],
+  "fixtures": {
+    "app-left.coff": {
+      "bytes": 2266,
+      "sha256": "344c4d351e9ddb9014c74322083d27336cbe287e200e820a4ecc448280c45329"
+    },
+    "app-right.coff": {
+      "bytes": 2266,
+      "sha256": "5281fe5bbed650e7f54663ad84423ed1e19e6f5fd942b2aa95796b0d6953ab3b"
+    },
+    "bigobj.coff": {
+      "bytes": 180,
+      "sha256": "36474594a267b171238bb05d784b825aea3b4e0eacaaa88e6a4034d15e7ecc31"
+    },
+    "bigobj-stable.coff": {
+      "bytes": 180,
+      "sha256": "dce22df17a708ed5de472f2dc3cb8b6956cb90782435b2a16d12aed038965985"
+    },
+    "app-stable.coff": {
+      "bytes": 2266,
+      "sha256": "5afd0e215f87e767092f94515a7f5699cfca5d9e7f7bb82a192196696ebd7bc6"
+    }
+  },
+  "oracle": "LLVM COFF.h, CodeView S_OBJNAME, WinCOFFObjectWriter.cpp, Python zlib zero-initialized JamCRC"
+}

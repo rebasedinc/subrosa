@@ -1,0 +1,42 @@
+name: Self-host
+
+# subrosa formats, checks, builds, and tests this repository with a cold store, each day, then Cargo runs the same steps
+# The job `self-host` of ci.yml runs on each push with a warm store.
+on:
+  schedule:
+    - cron: "43 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  self-host:
+    name: self-host
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/rust
+        with:
+          host-triple: x86_64-unknown-linux-gnu
+
+      # `sr test` runs the tests of an older toolchain, which need the old compiler `OLD_RUSTC` of
+      # xtask/src/toolchain.rs.
+      - uses: ./.github/actions/tools
+        with:
+          host-triple: x86_64-unknown-linux-gnu
+
+      - name: cargo xtask self-host
+        shell: bash
+        run: .github/run-with-memory cargo xtask self-host --store ~/.cache/sr-self-host

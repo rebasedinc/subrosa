@@ -1,0 +1,11 @@
+--- a/src/display.rs
++++ b/src/display.rs
+@@ -9,7 +9,7 @@
+                 write!(formatter, "-{}", self.pre)?;
+             }
+             if !self.build.is_empty() {
+-                write!(formatter, "+{}", self.build)?;
++                write!(formatter, "+{}", self.build.as_str().to_ascii_uppercase())?;
+             }
+             Ok(())
+         };

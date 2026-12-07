@@ -1,0 +1,16 @@
+	# lone package
+[package]
+name = "tool"
+rust-version = "1.88"
+
+[deps]
+serde = { version = "1", features = ["derive"] }
+
+[crates.tool-macros]
+kind = "proc-macro"
+path = "macros/lib.rs"
+deps = { syn = "2" }
+
+[toolchain]
+channel = "nightly-2026-09-30"
+targets = ["wasm32-unknown-unknown"]

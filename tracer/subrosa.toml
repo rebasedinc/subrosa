@@ -1,0 +1,9 @@
+# Cargo.toml: lints
+# No dependencies: the build of `sr` (`build.rs`) compiles the sources into the library that `sr` carries.
+
+[package]
+name = "tracer"
+version = "0.0.0"
+
+[cfg]
+fuzzing = []

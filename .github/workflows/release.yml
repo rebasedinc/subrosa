@@ -1,0 +1,109 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full commit of the reviewed Subrosa version
+        type: string
+        required: true
+      dry_run:
+        description: Rehearse all checks and build four archives
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: subrosa-release
+  cancel-in-progress: false
+
+jobs:
+  candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.read.outputs.tag }}
+    steps:
+      - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+        with:
+          persist-credentials: false
+      - id: read
+        name: Read the reviewed version
+        shell: bash
+        env:
+          SHA: ${{ inputs.sha }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          test "$GITHUB_SHA" = "$SHA"
+          test "$DRY_RUN" = true || test "$GITHUB_REF" = refs/heads/main
+          tag=$(.github/release-tag)
+          git check-ref-format "refs/tags/$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  checks:
+    needs: candidate
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+      actions: read
+
+  tag:
+    if: ${{ !inputs.dry_run }}
+    needs: [candidate, checks]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - name: Tag the checked main commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.candidate.outputs.tag }}
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          refs=$(gh api "$repo/git/matching-refs/tags/$TAG" --paginate \
+            --jq ".[] | select(.ref == \"refs/tags/$TAG\") | [.object.type, .object.sha] | join(\" \")")
+          if [[ -z "$refs" ]]; then
+            gh api --method POST "$repo/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
+          else
+            test "$refs" = "commit $GITHUB_SHA"
+          fi
+
+  rehearsal:
+    if: ${{ inputs.dry_run }}
+    needs: [candidate, checks]
+    uses: ./.github/workflows/native-archives.yml
+    permissions:
+      actions: read
+      contents: read
+    with:
+      sha: ${{ inputs.sha }}
+      dry_run: true
+
+  archives:
+    needs: [candidate, checks, tag]
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    steps:
+      - name: Build four archives and wait for the dispatched run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.candidate.outputs.tag }}
+        run: |
+          run=$(gh api --method POST -H 'X-GitHub-Api-Version: 2026-03-10' \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/release-build.yml/dispatches" \
+            -f ref="$TAG" -f "inputs[sha]=$GITHUB_SHA" -f "inputs[dry_run]=false" --jq .workflow_run_id)
+          [[ "$run" =~ ^[1-9][0-9]*$ ]]
+          gh run watch "$run" --repo "$GITHUB_REPOSITORY" --interval 30 --exit-status

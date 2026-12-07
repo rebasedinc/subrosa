@@ -1,0 +1,42 @@
+version = "1.0"
+
+[options]
+duplicates = "deny"
+min-publish-age = "3 days"
+rust-version = "1.85.0"
+targets = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"]
+allow = [
+  { rule = "duplicates", package = "rand", buckets = ["0.7", "0.8"], reason = "imported", expires = 2027-01-01 },
+]
+
+[patch]
+serde = { path = "vendor/serde" }
+
+[toolchain.build]
+channel = "nightly-2026-10-15"
+release = "1.101.0-nightly"
+date = "2026-10-15"
+commit = "7df81381d027710708209f36b98d11b1c88f8d2e"
+manifest = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+
+[member.app]
+dir = "crates/app"
+links = "z"
+requires = [
+  { key = "deps.serde", version = "^1.0.200", features = ["derive"] },
+  { key = "workspace.deps.tokio", version = "^1.40", when = "cfg(unix)" },
+]
+deps = ["serde 1", "tokio 1"]
+
+[package."serde 1"]
+version = "1.0.219"
+checksum = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+targets = ["x86_64-unknown-linux-gnu"]
+deps = ["serde_derive 1"]
+
+[package."vendored 0.3 (path vendor/vendored)"]
+version = "0.3.1+build.7"
+requires = [
+  { key = "deps.libc", version = "^0.2", when = "cfg(unix)" },
+]
+deps = ["libc 0.2"]

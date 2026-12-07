@@ -1,0 +1,30 @@
+name: Install the tools
+description: >-
+  cargo-nextest and cargo-deny at the versions pinned in xtask/src/toolchain.rs,
+  built with the pinned nightly and --locked. A cache keeps the binaries for
+  each host and pin. `cargo xtask tools` rebuilds each one whose version does
+  not match.
+inputs:
+  host-triple:
+    description: The host of the tools, which keys their cache
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Tool cache key
+      id: tools
+      shell: bash
+      env:
+        HOST: ${{ inputs.host-triple }}
+      run: echo "key=tools-$HOST-$(cat rust-toolchain.toml xtask/src/toolchain.rs | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+    - uses: "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" # v6.1.0
+      with:
+        path: |
+          ~/.cargo/bin/cargo-nextest*
+          ~/.cargo/bin/cargo-deny*
+        key: ${{ steps.tools.outputs.key }}
+
+    - name: cargo xtask tools
+      shell: bash
+      run: cargo xtask tools

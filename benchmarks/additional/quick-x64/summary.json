@@ -1,0 +1,20 @@
+{
+  "candidate": "df72a7c05ae0ea106bef9d2433dfc27df69a82a0",
+  "completed_single_pairs": {
+    "worktree": 3,
+    "edit": 3,
+    "check": 3,
+    "test": 3,
+    "build": 3,
+    "doc": 3,
+    "lock": 3,
+    "since": 3,
+    "coverage": 3,
+    "release": 3,
+    "replay": 3
+  },
+  "returned_commands": 34,
+  "failed_commands": 1,
+  "started_without_outcome": [],
+  "binary": "58af6c42d43de6c84ac987f9622e10d48526a323f10fcbf1c82f26d0165f6745"
+}

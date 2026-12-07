@@ -1,0 +1,15 @@
+--- a/crates/zed/src/watcher_debug.rs
++++ b/crates/zed/src/watcher_debug.rs
+@@ -121,10 +121,10 @@
+         .and_then(DateTime::<Utc>::from_timestamp_millis)
+         .map(|time| {
+             time.with_timezone(&Local)
+-                .format("%H:%M:%S%.3f")
++                .format("%H:%M:%S%.6f")
+                 .to_string()
+         })
+-        .unwrap_or_else(|| "--:--:--.---".into());
++        .unwrap_or_else(|| "--:--:--.------".into());
+     let name = if event.rescan {
+         "Rescan"
+     } else {

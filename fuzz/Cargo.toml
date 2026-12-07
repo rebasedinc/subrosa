@@ -1,0 +1,277 @@
+[package]
+name = "subrosa-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+# `sr import` takes the package as the domain `fuzz` of the root, and each
+# `[[bin]]` as a `fuzz` crate, which `sr fuzz` and `sr test kind:fuzz` run.
+[package.metadata]
+cargo-fuzz = true
+
+# A standalone workspace: libFuzzer and the oracle never enter subrosa's
+# lockfile.
+[workspace]
+
+[dependencies]
+cargo-platform = "=0.3.3"
+libfuzzer-sys = "=0.4.13"
+semver = "=1.0.28"
+subrosa = { path = ".." }
+
+[lints.rust]
+unexpected_cfgs = { level = "deny", check-cfg = ["cfg(fuzzing)"] }
+
+# A target is test code: it drops the result of the code under test, whose
+# property is that it ends, and it panics when an invariant breaks.
+[lints.clippy]
+let_underscore_must_use = "allow"
+panic = "allow"
+unused_result_ok = "allow"
+unwrap_used = "allow"
+
+[[bin]]
+name = "cfg"
+path = "fuzz_targets/cfg.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "ci_plan"
+path = "fuzz_targets/ci_plan.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "claim"
+path = "fuzz_targets/claim.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "coff"
+path = "fuzz_targets/coff.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "deflate"
+path = "fuzz_targets/deflate.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "depinfo"
+path = "fuzz_targets/depinfo.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "directives"
+path = "fuzz_targets/directives.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "edits"
+path = "fuzz_targets/edits.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "events"
+path = "fuzz_targets/events.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "evidence"
+path = "fuzz_targets/evidence.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "gzip"
+path = "fuzz_targets/gzip.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "h1"
+path = "fuzz_targets/h1.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "h2"
+path = "fuzz_targets/h2.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "hpack"
+path = "fuzz_targets/hpack.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "history"
+path = "fuzz_targets/history.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "index"
+path = "fuzz_targets/index.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "log"
+path = "fuzz_targets/log.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "json"
+path = "fuzz_targets/json.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "lock"
+path = "fuzz_targets/lock.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "manifest"
+path = "fuzz_targets/manifest.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "nextest"
+path = "fuzz_targets/nextest.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "panic"
+path = "fuzz_targets/panic.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "render"
+path = "fuzz_targets/render.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "response"
+path = "fuzz_targets/response.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "rustc"
+path = "fuzz_targets/rustc.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "selector"
+path = "fuzz_targets/selector.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "semver"
+path = "fuzz_targets/semver.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "semver_differential"
+path = "fuzz_targets/semver_differential.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "slot"
+path = "fuzz_targets/slot.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "socks"
+path = "fuzz_targets/socks.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "state"
+path = "fuzz_targets/state.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "trace"
+path = "fuzz_targets/trace.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "url"
+path = "fuzz_targets/url.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "vcs"
+path = "fuzz_targets/vcs.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "tar"
+path = "fuzz_targets/tar.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "toml"
+path = "fuzz_targets/toml.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "toml_edit"
+path = "fuzz_targets/toml_edit.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "xz"
+path = "fuzz_targets/xz.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "admission"
+path = "fuzz_targets/admission.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "zip"
+path = "fuzz_targets/zip.rs"
+test = false
+doc = false
+
+[profile.release]
+debug = 1
+debug-assertions = true
+overflow-checks = true

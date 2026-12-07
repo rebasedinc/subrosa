@@ -1,0 +1,6 @@
+{"type":"micro","name":"interner/build-10k","min_ns":355872.1,"median_ns":358444.9,"max_ns":367447.2,"iterations":64,"rustc":"739adecd444342128b4ef32cbbd8352856cb1651"}
+{"type":"micro","name":"interner/lookup-10k-existing","min_ns":114948.3,"median_ns":116034.3,"max_ns":118642.4,"iterations":256,"rustc":"739adecd444342128b4ef32cbbd8352856cb1651"}
+{"type":"micro","name":"bitset/union-10k","min_ns":94.2,"median_ns":94.6,"max_ns":95.1,"iterations":262144,"rustc":"739adecd444342128b4ef32cbbd8352856cb1651"}
+{"type":"micro","name":"bitset/iterate-10k","min_ns":3410.3,"median_ns":3444.2,"max_ns":3462.6,"iterations":8192,"rustc":"739adecd444342128b4ef32cbbd8352856cb1651"}
+{"type":"micro","name":"csr/build-10k-nodes-40k-edges","min_ns":283160.1,"median_ns":284861.0,"max_ns":286408.9,"iterations":128,"rustc":"739adecd444342128b4ef32cbbd8352856cb1651"}
+{"type":"micro","name":"csr/affected-closure-10k","min_ns":169020.8,"median_ns":170694.0,"max_ns":174536.5,"iterations":128,"rustc":"739adecd444342128b4ef32cbbd8352856cb1651"}

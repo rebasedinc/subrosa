@@ -1,0 +1,3083 @@
+//! The sources of a build: registries, indexes, git, vendoring, and the private copies of dependency packages.
+
+use super::Scratch;
+use super::cargo;
+use super::git;
+use super::live;
+#[cfg(not(windows))]
+use super::macho;
+use super::origin;
+use super::pinned;
+use super::summary;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Command;
+
+fn build_from_registry(scratch: &Scratch) -> std::process::Output {
+    let index = format!("index={}", scratch.0.join("registry").display());
+    scratch
+        .command(&["build", "--set", &index])
+        .current_dir(scratch.0.join("one"))
+        .output()
+        .unwrap()
+}
+
+fn built_app(scratch: &Scratch) -> std::process::Output {
+    let built = build_from_registry(scratch);
+    assert_eq!(
+        built.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let ran = Command::new(scratch.0.join("one/target/debug/app")).output().unwrap();
+    assert_eq!(ran.status.code(), Some(0), "{}", String::from_utf8_lossy(&ran.stderr));
+    ran
+}
+
+pub(super) fn registry_line(name: &str, deps: &str, digit: char) -> String {
+    format!(
+        "{{\"name\":\"{name}\",\"vers\":\"1.0.0\",\"deps\":[{deps}],\"cksum\":\"{}\",\"features\":{{}},\
+             \"yanked\":false,\"pubtime\":\"2026-01-01T00:00:00Z\"}}\n",
+        digit.to_string().repeat(64)
+    )
+}
+
+pub(super) fn registry_tree(name: &str, digit: char) -> String {
+    format!("store/src-v1/{name}-1.0.0-{}", digit.to_string().repeat(32))
+}
+
+/// A build script can enumerate its environment without opening a file.
+/// The directory names select opposite compiler outcomes in two workspaces with identical sources.
+/// The fixture compares each path's first byte in a compiler assertion. Incorrect reuse hides E0080 in one
+/// workspace.
+#[test]
+fn a_script_that_reads_its_workspace_from_the_environment_runs_in_each_workspace() {
+    let scratch = Scratch::new("environment-origin");
+    let base = scratch.0.parent().unwrap();
+    let manifest = format!(
+        "[package]\nname = \"origin\"\n[toolchain]\nchannel = \"{}\"\n",
+        pinned::channel()
+    );
+    for (name, status) in [("from", 0), ("to", 1)] {
+        let root = base.join(name);
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("subrosa.toml"), &manifest).unwrap();
+        fs::write(
+            root.join("build.rs"),
+            r#"fn main() {
+    let dir = std::env::vars_os().find(|(name, _)| name == "CARGO_MANIFEST_DIR").unwrap().1;
+    let producer = std::path::Path::new(&dir).ends_with("from");
+    println!("cargo:rustc-env=PRODUCER={producer}");
+}"#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/lib.rs"),
+            "const _: () = assert!(env!(\"PRODUCER\").as_bytes()[0] == b't');\n",
+        )
+        .unwrap();
+        let answer = scratch.command(&["check"]).current_dir(root).output().unwrap();
+        let stderr = String::from_utf8_lossy(&answer.stderr);
+        assert_eq!(answer.status.code(), Some(status), "{stderr}");
+        if status == 1 {
+            assert!(stderr.contains("E0080"), "{stderr}");
+        }
+    }
+}
+
+/// Contract (the environment of Cargo): a build script gets the home of the user from the host, `HOME` on Unix and
+/// `USERPROFILE` on Windows, as under Cargo. Catches a script that finds no home directory: risc0-build 5.0.0-rc.1
+/// panics with "Could not determine home directory" (task 07, defect 15). Oracle: the variable of the host that runs
+/// `sr`, which the root `[env]` also gives the script under another name.
+#[test]
+fn a_build_script_gets_the_home_of_the_user() {
+    let scratch = Scratch::new("script-home");
+    let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    let home = std::env::var(name).unwrap();
+    scratch.write("src/lib.rs", "");
+    scratch.write(
+        "build.rs",
+        &format!(
+            "fn main() {{\n    assert_eq!(std::env::var(\"{name}\").ok(), std::env::var(\"SR_HOME\").ok());\n}}\n"
+        ),
+    );
+    let manifest = format!(
+        "[package]\nname = \"sample\"\n[toolchain]\nchannel = \"{}\"\n[env]\nSR_HOME = '{home}'\n",
+        pinned::channel()
+    );
+    scratch.write("subrosa.toml", &manifest);
+    let answer = scratch.sr(&["check"]);
+    assert_eq!(answer.status.code(), Some(0));
+}
+
+/// A build script can enumerate a project variable without calling a named getter.
+/// The second check must report the compiler error selected by the changed variable.
+/// The fixture accepts only a value starting with `a`. Reuse after changing that value hides E0080.
+#[test]
+fn a_build_script_sees_a_changed_project_variable_in_its_environment() {
+    let scratch = Scratch::new("script-enumerates-env");
+    scratch.write(
+        "src/lib.rs",
+        "const _: () = assert!(env!(\"VALUE\").as_bytes()[0] == b'a');\n",
+    );
+    scratch.write(
+        "build.rs",
+        r#"fn main() {
+    let value = std::env::vars_os().find(|(name, _)| name == "SR_SCRIPT_VALUE").unwrap().1;
+    println!("cargo:rustc-env=VALUE={}", value.to_str().unwrap());
+}"#,
+    );
+    for (value, status) in [("a", 0), ("b", 1)] {
+        scratch.write(
+            "subrosa.toml",
+            &format!(
+                "[package]\nname = \"sample\"\n[toolchain]\nchannel = \"{}\"\n[env]\nSR_SCRIPT_VALUE = \"{value}\"\n",
+                pinned::channel()
+            ),
+        );
+        let answer = scratch.sr(&["check"]);
+        let stderr = String::from_utf8_lossy(&answer.stderr);
+        assert_eq!(answer.status.code(), Some(status), "{stderr}");
+        assert_eq!(stderr.contains("E0080"), status == 1, "{stderr}");
+    }
+}
+
+/// A shared store must preserve the origin of an input from rustc or a build script.
+/// The first workspace changes its byte to 6. Only a relative include in the second workspace still reads 7.
+/// The fixture sets the saved inputs to bytes 6 and 7. A build that forgets which workspace owns a read
+/// validates the wrong result.
+#[test]
+fn a_second_workspace_validates_where_a_compiler_or_build_script_read() {
+    let first = Scratch::new("source-origin");
+    let second = Scratch::new("other-origin");
+    let data = "util/src/value";
+    first.write(data, "7");
+    second.write(data, "7");
+    let original = fs::canonicalize(first.0.join(data)).unwrap();
+    let check = ["check", "-p", "util"];
+    for (path, script) in [
+        (Path::new("value"), false),
+        (original.as_path(), false),
+        (original.as_path(), true),
+    ] {
+        first.write(data, "7");
+        for workspace in [&first, &second] {
+            if script {
+                let generator = format!(
+                    r#"use std::io::Read;
+fn main() {{
+    let mut byte = [0];
+    std::fs::File::open({path:?}).unwrap().read_exact(&mut byte).unwrap();
+    println!("cargo:rustc-env=READ_BYTE={{}}", char::from(byte[0]));
+}}
+"#
+                );
+                workspace.write("util/build.rs", &generator);
+                workspace.write(
+                    "util/src/lib.rs",
+                    "const _: () = assert!(env!(\"READ_BYTE\").as_bytes()[0] == b'7');\n",
+                );
+            } else {
+                workspace.write(
+                    "util/src/lib.rs",
+                    &format!("const _: () = assert!(include_bytes!({path:?})[0] == b'7');\n"),
+                );
+            }
+        }
+        assert_eq!(first.sr(&check).status.code(), Some(0));
+        first.write(data, "6");
+        let answer = first.command(&check).current_dir(&second.0).output().unwrap();
+        let stderr = String::from_utf8_lossy(&answer.stderr);
+        if path.is_absolute() {
+            assert_eq!(answer.status.code(), Some(1), "{stderr}");
+            assert!(stderr.contains("E0080"), "{stderr}");
+        } else {
+            assert_eq!(answer.status.code(), Some(0), "{stderr}");
+            assert_eq!(summary(&answer), "profile=dev · 0 compiled, 1 reused\n");
+        }
+    }
+}
+
+/// Writes the workspace `root`, whose program prints the text of a file of the run directory of its build script.
+/// The script writes `same` to `word.txt` in its output directory, and gives the compile the path of that file, which
+/// the program holds through `env!`. The script runs again when `seed.txt` changes, and gives the same output.
+fn word_program(root: &Path) {
+    let manifest = format!(
+        "[package]\nname = \"app\"\n[toolchain]\nchannel = \"{}\"\n",
+        pinned::channel()
+    );
+    let script = r#"fn main() {
+    let file = std::path::Path::new(&std::env::var_os("OUT_DIR").unwrap()).join("word.txt");
+    std::fs::write(&file, "same").unwrap();
+    println!("cargo::rerun-if-changed=seed.txt");
+    println!("cargo::rustc-env=WORD_FILE={}", file.to_str().unwrap());
+}"#;
+    let program = "fn main() {\n    print!(\"{}\", std::fs::read_to_string(env!(\"WORD_FILE\")).unwrap());\n}\n";
+    fs::create_dir_all(root.join("src")).unwrap();
+    for (file, text) in [
+        ("subrosa.toml", manifest.as_str()),
+        ("build.rs", script),
+        ("seed.txt", "1"),
+        ("src/main.rs", program),
+    ] {
+        fs::write(root.join(file), text).unwrap();
+    }
+}
+
+/// The summary of `sr build` in the workspace `root` with the store of `scratch`, and what its program prints then.
+fn word_build(scratch: &Scratch, root: &Path) -> (String, String) {
+    let built = scratch.command(&["build"]).current_dir(root).output().unwrap();
+    let stderr = String::from_utf8_lossy(&built.stderr);
+    assert_eq!(built.status.code(), Some(0), "{stderr}");
+    (summary(&built), word_printed(root))
+}
+
+/// What the program of the workspace `root` prints, or what it says when it fails.
+fn word_printed(root: &Path) -> String {
+    let app = format!("target/debug/app{}", std::env::consts::EXE_SUFFIX);
+    let ran = Command::new(root.join(app)).output().unwrap();
+    String::from_utf8_lossy(if ran.status.success() { &ran.stdout } else { &ran.stderr }).into_owned()
+}
+
+/// Contract: a result that names the run directory of a build script holds it. The key of a compile holds the tree of
+/// the run, not its path, so a second workspace takes the compile of the first, whose program names the run directory
+/// of the first. A sweep keeps that directory while a live workspace holds the result (disk spec D7). Catches a sweep
+/// that removes the directory once its own workspace is gone, which breaks the program of the second workspace, where
+/// the test holds the activity lock as a command that runs there. Oracle: the fixture, by
+/// hand: the script writes `same`, and the three actions are the compile and the run of the build script, and the
+/// compile of `app`. The run serves one workspace, so the second workspace runs it and takes both compiles.
+#[test]
+fn a_program_reads_the_run_directory_that_its_result_names_after_a_sweep() {
+    let scratch = Scratch::new("run-directory");
+    let [one, two] = ["one", "two"].map(|name| scratch.0.parent().unwrap().join(name));
+    let finished = |compiled: usize| format!("profile=dev · {compiled} compiled, {} reused\n", 3 - compiled);
+    word_program(&one);
+    word_program(&two);
+    assert_eq!(word_build(&scratch, &one), (finished(3), "same".to_owned()));
+    assert_eq!(word_build(&scratch, &two), (finished(1), "same".to_owned()));
+    // A removal that fails leaves `one` a root, which can keep its run directory.
+    subrosa::sys::fs::remove_protected(&one).unwrap();
+    let _live = live(&scratch, &two);
+    let swept = scratch.sr(&["store", "gc", "--set", "store-size=0"]);
+    assert_eq!(swept.status.code(), Some(0));
+    assert_eq!(word_printed(&two), "same");
+}
+
+/// Contract: a run of a build script that gives its earlier output compiles nothing, and a take whose run directory
+/// is gone refuses the result. Each run with new inputs gets a new run directory, and the compile keeps its result,
+/// whose program names the earlier one. When that directory is gone, the compile runs again, and its program names the
+/// directory of the last run. Catches a compile that runs again after each run of its build script, and a build that
+/// takes again a result whose program reads a file that is gone. Oracle: the fixture, by hand: a change of `seed.txt`
+/// runs the script again, which writes `same` again, so one of the three actions runs. Then the compile runs alone.
+#[test]
+fn a_take_refuses_a_result_whose_run_directory_is_gone() {
+    let scratch = Scratch::new("run-again");
+    let root = scratch.0.parent().unwrap().join("one");
+    let finished = |compiled: usize| format!("profile=dev · {compiled} compiled, {} reused\n", 3 - compiled);
+    word_program(&root);
+    assert_eq!(word_build(&scratch, &root), (finished(3), "same".to_owned()));
+    let run = |dir: &PathBuf| dir.join("debug/build").is_dir();
+    let earlier = scratch.outputs().into_iter().find(run).unwrap();
+    fs::write(root.join("seed.txt"), "2").unwrap();
+    assert_eq!(word_build(&scratch, &root), (finished(1), "same".to_owned()));
+    subrosa::sys::fs::remove_protected(&earlier).unwrap();
+    assert_eq!(word_build(&scratch, &root), (finished(1), "same".to_owned()));
+}
+
+/// Contract: two worktrees that share a store each get their own observable package paths. A proc macro is code of
+/// the project in the compiler. It takes the path of its worktree with no file lookup: from a variable by its name,
+/// from its whole environment, or from its working directory. Its product holds whether a directory of that path has
+/// the name `from`. The two workspaces hold identical sources, so the check passes in `from` and must stop with E0080
+/// in `to`. Catches a second workspace that takes the product of the first. Oracle: the directory names, by hand.
+#[test]
+fn a_macro_that_takes_its_workspace_from_its_process_expands_in_each_workspace() {
+    let named = "std::env::var_os(\"CARGO_MANIFEST_DIR\").unwrap()";
+    let listed = "std::env::vars_os().find(|(name, _)| name == \"CARGO_MANIFEST_DIR\").unwrap().1";
+    let working = "std::env::current_dir().unwrap()";
+    let root = format!(
+        "[workspace]\nmembers = [\"derive\", \"user\"]\n\n[toolchain]\nchannel = \"{}\"\n",
+        pinned::channel()
+    );
+    let mut answers = Vec::new();
+    for (name, dir) in [
+        ("macro-named", named),
+        ("macro-listed", listed),
+        ("macro-working", working),
+    ] {
+        let scratch = Scratch::new(name);
+        let base = scratch.0.parent().unwrap();
+        let derive = format!(
+            "#[proc_macro]\npub fn origin(_: proc_macro::TokenStream) -> proc_macro::TokenStream {{\n    \
+             let dir = {dir};\n    \
+             let producer = std::path::Path::new(&dir).components().any(|part| part.as_os_str() == \"from\");\n    \
+             format!(\"const _: () = assert!({{producer}});\").parse().unwrap()\n}}\n"
+        );
+        for workspace in ["from", "to"] {
+            let workspace = base.join(workspace);
+            for (file, text) in [
+                ("subrosa.toml", root.as_str()),
+                (
+                    "derive/subrosa.toml",
+                    "[package]\nname = \"derive\"\n\n[crates.derive]\nkind = \"proc-macro\"\n",
+                ),
+                ("derive/src/lib.rs", derive.as_str()),
+                (
+                    "user/subrosa.toml",
+                    "[package]\nname = \"user\"\n\n[deps]\nderive = true\n",
+                ),
+                ("user/src/lib.rs", "derive::origin!();\n"),
+            ] {
+                let file = file.split('/').fold(workspace.clone(), |path, part| path.join(part));
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, text).unwrap();
+            }
+            let answer = scratch
+                .command(&["check", "-p", "user"])
+                .current_dir(workspace)
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&answer.stderr);
+            answers.push((name, answer.status.code(), stderr.contains("E0080")));
+        }
+    }
+    let expected = [
+        ("macro-named", Some(0), false),
+        ("macro-named", Some(1), true),
+        ("macro-listed", Some(0), false),
+        ("macro-listed", Some(1), true),
+        ("macro-working", Some(0), false),
+        ("macro-working", Some(1), true),
+    ];
+    assert_eq!(answers, expected);
+}
+
+/// Contract: stores digest notes for build-read files at least 256 KiB,
+/// with paths and stats. Probe notes hold program, arguments, program stat, and output. Cold builds in other
+/// workspaces reuse stored digest or probe notes while stats match. Changed stats cause file reads or probe reruns.
+/// Catches no note, a note that no build takes, and a note that a build takes for another stat, of each kind. Oracle:
+/// toolchain distribution manifests are approximately 1 MiB per host. Builds read them for toolchain identity.
+/// A note holds the path, the stat tuple (44 bytes), the BLAKE3 of the file, then the BLAKE3 of the rest. A
+/// false digest in the note of the manifest changes the identity of the toolchain, so each action compiles again. A
+/// false digest under another stat changes nothing, so a second worktree reuses each result. `rustc -vV` output also
+/// contributes to identity. Its note holds program, NUL-delimited `-vV`, stat tuple, output, and BLAKE3
+/// of the remaining content.
+#[test]
+fn a_note_serves_each_workspace_of_the_store() {
+    use subrosa::digest::B3;
+
+    let scratch = Scratch::new("notes");
+    // Windows stamps a write with the time of its last clock tick. A build that starts less than a tick after the write
+    // of its sources cannot show that they did not change while it ran (SR5012). So each worktree is older than the
+    // first build.
+    let others = ["notes-two", "notes-three", "notes-four", "notes-five"].map(Scratch::new);
+    assert_eq!(summary(&scratch.sr(&["build"])), "profile=dev · 2 compiled, 0 reused\n");
+    let manifest = |bytes: &[u8]| {
+        let path = String::from_utf8_lossy(&bytes[..bytes.len().saturating_sub(108)]).into_owned();
+        Path::new(&path)
+            .file_name()
+            .is_some_and(|name| name == "multirust-channel-manifest.toml")
+            .then_some(path)
+    };
+    let (note, bytes, path) = (fs::read_dir(scratch.0.join("store/digests-v1")).unwrap().flatten())
+        .map(|entry| (entry.path(), fs::read(entry.path()).unwrap()))
+        .find_map(|(note, bytes)| Some((note, bytes.clone(), manifest(&bytes)?)))
+        .unwrap();
+    let digest = &bytes[bytes.len() - 64..bytes.len() - 32];
+    assert_eq!(digest, B3::of(&fs::read(&path).unwrap()).as_bytes());
+    // A note with a false digest under the stat of the file, then another under another size.
+    let forge = |other_size: bool| {
+        let mut body = bytes[..bytes.len() - 64].to_vec();
+        if other_size {
+            let size = body.len() - 44 + 16;
+            body[size] ^= 1;
+        }
+        body.extend_from_slice(B3::of(if other_size { b"other" } else { b"false" }).as_bytes());
+        let check = B3::of(&body);
+        body.extend_from_slice(check.as_bytes());
+        fs::write(&note, body).unwrap();
+    };
+    let worktree = |other: &Scratch| {
+        let mut command = scratch.command(&["build"]);
+        summary(&command.current_dir(&other.0).output().unwrap())
+    };
+    forge(false);
+    assert_eq!(worktree(&others[0]), "profile=dev · 2 compiled, 0 reused\n");
+    forge(true);
+    assert_eq!(worktree(&others[1]), "profile=dev · 0 compiled, 2 reused\n");
+
+    let args = b"\0-vV\0";
+    let (note, bytes, tuple) = (fs::read_dir(scratch.0.join("store/probes-v1")).unwrap().flatten())
+        .map(|entry| (entry.path(), fs::read(entry.path()).unwrap()))
+        .find_map(|(note, bytes)| {
+            let tuple = bytes.windows(args.len()).position(|window| window == args)? + args.len();
+            Some((note, bytes, tuple))
+        })
+        .unwrap();
+    // A note with one more line of output under the stat of rustc, then another under another size.
+    let forge = |other_size: bool| {
+        let mut body = bytes[..bytes.len() - 32].to_vec();
+        if other_size {
+            body[tuple + 16] ^= 1;
+        }
+        body.extend_from_slice(b"false: line\n");
+        let check = B3::of(&body);
+        body.extend_from_slice(check.as_bytes());
+        fs::write(&note, body).unwrap();
+    };
+    forge(false);
+    assert_eq!(worktree(&others[2]), "profile=dev · 2 compiled, 0 reused\n");
+    forge(true);
+    assert_eq!(worktree(&others[3]), "profile=dev · 0 compiled, 2 reused\n");
+}
+
+/// The build script of `mid`: it runs the binary of its artifact dependency `tool` through the names of Cargo.
+const RUNS_TOOL: &str = r#"use std::{env, path::Path, process::Command};
+
+fn main() {
+    let file = env::var("CARGO_BIN_FILE_TOOL_TOOL").unwrap();
+    assert_eq!(env::var("CARGO_BIN_FILE_TOOL").unwrap(), file);
+    assert_eq!(Path::new(&file).parent().unwrap(), Path::new(&env::var("CARGO_BIN_DIR_TOOL").unwrap()));
+    let made = Command::new(&file).output().unwrap();
+    println!("cargo::rustc-env=MADE={}", String::from_utf8(made.stdout).unwrap().trim());
+}
+"#;
+
+/// Contract: a build for CI gives the same bytes of each final file in each store and in each root, on one host with
+/// one toolchain (owner, 2026-12-02). rustc names each file of a store package `<name>-<version>/<path>`, as Cargo
+/// `trim-paths` does. A build that builds once keeps its debug data in an ELF binary, and in a dSYM beside a Mac binary,
+/// whose debug map rustc strips. On macOS, ld64 derives `LC_UUID` and the code signature from the store paths of that
+/// debug map, so they differ ([`macho::without_identity`]), and the relocation map of the dSYM names the binary in the
+/// store ([`bundle`]). Catches a path of the store in a final file: in the panic location of a dependency, in a split
+/// debug file name of Linux, or in a member of a dSYM. Catches a dSYM with no debug data of a dependency. Oracle: the
+/// bytes of the first build, the path of each store and each root, which no final file may hold, and the remapped
+/// source of the dependency, which each dSYM names. Windows is not checked.
+#[cfg(not(windows))]
+#[test]
+fn a_build_for_ci_gives_equal_bytes_in_each_store() {
+    let scratch = Scratch::new("ci-bytes");
+    // Each project is a root of its own beside the stores.
+    fs::remove_file(scratch.0.join("subrosa.toml")).unwrap();
+    let real = fs::canonicalize(scratch.0.parent().unwrap()).unwrap();
+    let pin = pinned::channel();
+    scratch.write(
+        "registry/le/af/leaf",
+        &format!(
+            "{{\"name\":\"leaf\",\"vers\":\"1.0.0\",\"deps\":[],\"cksum\":\"{}\",\"features\":{{}},\
+             \"yanked\":false,\"pubtime\":\"2026-01-01T00:00:00Z\"}}\n",
+            "1".repeat(64)
+        ),
+    );
+    scratch.write("registry/config.json", "{\"dl\":\"https://static.crates.io/crates\"}");
+    let index = format!("index={}", scratch.0.join("registry").display());
+    let mut built = Vec::new();
+    // The two stores and the two roots differ in length, so no equal-length path can hide in the bytes.
+    for (store, root) in [("store-a", "one"), ("store-bb", "two-two")] {
+        let tree = format!("../{store}/src-v1/leaf-1.0.0-{}", "1".repeat(32));
+        scratch.write(
+            &format!("{tree}/Cargo.toml"),
+            "[package]\nname = \"leaf\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+        );
+        scratch.write(
+            &format!("{tree}/src/lib.rs"),
+            "pub fn half(value: u32) -> u32 {\n    assert!(value % 2 == 0, \"odd value\");\n    value / 2\n}\n",
+        );
+        scratch.write(
+            &format!("{root}/subrosa.toml"),
+            &format!("[package]\nname = \"app\"\n\n[deps]\nleaf = \"1\"\n\n[toolchain]\nchannel = \"{pin}\"\n"),
+        );
+        scratch.write(
+            &format!("{root}/src/main.rs"),
+            "fn main() {\n    println!(\"{}\", leaf::half(4));\n}\n",
+        );
+        let store = format!("store={}", real.join(store).display());
+        let mut build = scratch.command(&["--set", &store, "--set", &index, "build"]);
+        let output = build
+            .env("CI", "true")
+            .current_dir(real.join("r").join(root))
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let debug = real.join("r").join(root).join("target/debug");
+        let mut files = vec![("app".to_owned(), fs::read(debug.join("app")).unwrap())];
+        if cfg!(target_os = "macos") {
+            files.extend(bundle(&debug.join("app.dSYM")));
+            let dwarf = &files
+                .iter()
+                .find(|(name, _)| name == "Contents/Resources/DWARF/app")
+                .unwrap()
+                .1;
+            let source = b"leaf-1.0.0/src/lib.rs";
+            assert!(
+                dwarf.windows(source.len()).any(|window| window == source),
+                "the dSYM has no debug data of leaf"
+            );
+        }
+        built.push(files);
+    }
+    for path in ["store-a", "store-bb", "r/one", "r/two-two"] {
+        let path = real.join(path).display().to_string();
+        for (name, bytes) in built.iter().flatten() {
+            let held = bytes.windows(path.len()).any(|window| window == path.as_bytes());
+            assert!(!held, "{name} holds {path}");
+        }
+    }
+    for files in &mut built {
+        for (_, bytes) in files.iter_mut() {
+            *bytes = macho::without_identity(bytes);
+        }
+    }
+    assert!(built[0] == built[1], "the two builds for CI give other bytes");
+}
+
+/// Each file of the bundle `dir`, by its path in the bundle, in order. dsymutil names the binary by its path in the
+/// store in the relocation map of the bundle (owner, 2026-12-02), so the value of `binary-path` reads `<binary>`.
+#[cfg(not(windows))]
+fn bundle(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files = Vec::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(next) = dirs.pop() {
+        for entry in fs::read_dir(next).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            let mut bytes = fs::read(&path).unwrap();
+            if path.extension().is_some_and(|extension| extension == "yml") {
+                let text = String::from_utf8(bytes).unwrap();
+                let lines = (text.lines()).map(|line| {
+                    if line.starts_with("binary-path:") {
+                        "binary-path: <binary>"
+                    } else {
+                        line
+                    }
+                });
+                bytes = lines.collect::<Vec<_>>().join("\n").into_bytes();
+            }
+            let name = path.strip_prefix(dir).unwrap().to_str().unwrap().to_owned();
+            files.push((name, bytes));
+        }
+    }
+    files.sort();
+    files
+}
+
+/// Contract (from an index): registry packages consume artifacts from other packages. Schema-3 index
+/// lines and `Cargo.toml` declare the need. `mid`'s build script runs build-dependency binary `tool`, declared with
+/// `artifact = "bin"`. It builds for the host and links no library. The script reads Cargo names:
+/// `CARGO_BIN_FILE_TOOL_TOOL` and `CARGO_BIN_FILE_TOOL` for the dependency-named binary. `CARGO_BIN_DIR_TOOL` uses the
+/// last binary name's directory. `tool` also holds `aa`. Catches unsupported index schema 3, rejected artifact edges,
+/// and artifacts linked as libraries. Catches lowering that omits Cargo.toml artifacts and tree build scripts receiving
+/// only subrosa variable names. Also catches two-binary dependencies with missing or incorrect directories. Oracle:
+/// Cargo 3960fa69b `compiler/artifact.rs`. Its `-Z bindeps` uses the last name's directory for two or three binaries.
+/// Hand-counted actions are `tool`, `aa`, `mid`'s build-script compile and run, `mid`, and `app`.
+#[test]
+fn a_registry_package_runs_the_binary_artifact_of_another() {
+    let scratch = Scratch::new("artifact");
+    fs::remove_file(scratch.0.join("subrosa.toml")).unwrap();
+    let pin = pinned::channel();
+    scratch.write(
+        "one/subrosa.toml",
+        &format!("[package]\nname = \"app\"\n\n[deps]\nmid = \"1\"\n\n[toolchain]\nchannel = \"{pin}\"\n"),
+    );
+    scratch.write("one/src/main.rs", "fn main() {\n    println!(\"{}\", mid::TEXT);\n}\n");
+    let line = |name: &str, deps: &str, digit: char| {
+        format!(
+            "{{\"name\":\"{name}\",\"vers\":\"1.0.0\",\"deps\":[{deps}],\"cksum\":\"{}\",\"features\":{{}},\
+             \"yanked\":false,\"pubtime\":\"2026-01-01T00:00:00Z\",\"v\":3}}\n",
+            digit.to_string().repeat(64)
+        )
+    };
+    let tool = r#"{"name":"tool","req":"^1","features":[],"optional":false,"default_features":true,"target":null,"kind":"build","artifact":["bin"]}"#;
+    scratch.write("registry/config.json", "{\"dl\":\"https://static.crates.io/crates\"}");
+    scratch.write("registry/to/ol/tool", &line("tool", "", '5'));
+    scratch.write("registry/3/m/mid", &line("mid", tool, '6'));
+    let (tool, mid) = (registry_tree("tool", '5'), registry_tree("mid", '6'));
+    scratch.write(
+        &format!("{tool}/Cargo.toml"),
+        "[package]\nname = \"tool\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+    );
+    scratch.write(
+        &format!("{tool}/src/main.rs"),
+        "fn main() {\n    println!(\"made by tool\");\n}\n",
+    );
+    scratch.write(&format!("{tool}/src/bin/aa.rs"), "fn main() {}\n");
+    scratch.write(
+        &format!("{mid}/Cargo.toml"),
+        "[package]\nname = \"mid\"\nversion = \"1.0.0\"\nedition = \"2021\"\nbuild = \"build.rs\"\n\n\
+         [build-dependencies]\ntool = { version = \"1\", artifact = \"bin\" }\n",
+    );
+    scratch.write(&format!("{mid}/build.rs"), RUNS_TOOL);
+    scratch.write(&format!("{mid}/src/lib.rs"), "pub const TEXT: &str = env!(\"MADE\");\n");
+    let built = build_from_registry(&scratch);
+    let locked = "Locked subrosa.lock: added mid 1 1.0.0\nLocked subrosa.lock: added tool 1 1.0.0\n";
+    assert_eq!(
+        (built.status.code(), summary(&built)),
+        (Some(0), format!("{locked}profile=dev · 6 compiled, 0 reused\n")),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let ran = Command::new(scratch.0.join("one/target/debug/app")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "made by tool\n");
+}
+
+/// Contract: root patches replace same-name edges only when the patch package version matches the requirement, as Cargo
+/// does. Other edges retain their registries. One build gives the member patched `foo` 2 and registry `bar` registry
+/// `foo` 1. A build script that asks `$CARGO metadata` gets the same two edges. Catches patches taking incompatible edges
+/// and causing SR6010, and validators or plans binding `bar`'s edge to the patch. Catches the view that bound no record
+/// to a patched edge, so `$CARGO metadata` failed in each build script of a project with a root `[patch]` (2026-12-04).
+/// Oracle: Cargo 3960fa69b `PackageRegistry::query` chooses matching patches, otherwise original sources. The program
+/// prints values from both linked `foo` versions, then the end of the ID of each `foo` of the metadata, sorted.
+#[test]
+fn a_patch_takes_only_the_edges_that_its_version_takes() {
+    let scratch = Scratch::new("patch-edges");
+    fs::remove_file(scratch.0.join("subrosa.toml")).unwrap();
+    let pin = pinned::channel();
+    scratch.write(
+        "one/subrosa.toml",
+        &format!(
+            "[package]\nname = \"app\"\n\n[deps]\nfoo = \"2\"\nbar = \"1\"\n\n[toolchain]\nchannel = \"{pin}\"\n\n\
+             [patch]\nfoo = {{ path = \"../vendor/foo\" }}\n"
+        ),
+    );
+    scratch.write(
+        "one/src/main.rs",
+        "fn main() {\n    println!(\"{} {} {}\", foo::V, bar::V, env!(\"FOO\"));\n}\n",
+    );
+    scratch.write(
+        "one/build.rs",
+        "fn main() {\n    let cargo = std::env::var(\"CARGO\").unwrap();\n    \
+         let out = std::process::Command::new(cargo).args([\"metadata\", \"--format-version\", \"1\"]).output().unwrap();\n    \
+         assert!(out.status.success(), \"{}\", String::from_utf8_lossy(&out.stderr));\n    \
+         let text = String::from_utf8(out.stdout).unwrap();\n    \
+         let mut ids: Vec<&str> = text.split(\"\\\"name\\\":\\\"foo\\\",\\\"pkg\\\":\\\"\").skip(1)\n        \
+         .map(|rest| { let id = &rest[..rest.find('\"').unwrap()]; &id[id.rfind('/').unwrap() + 1..] }).collect();\n    \
+         ids.sort();\n    println!(\"cargo::rustc-env=FOO={}\", ids.join(\" \"));\n}\n",
+    );
+    scratch.write(
+        "vendor/foo/Cargo.toml",
+        "[package]\nname = \"foo\"\nversion = \"2.0.0\"\nedition = \"2021\"\n",
+    );
+    scratch.write("vendor/foo/src/lib.rs", "pub const V: u32 = 2;\n");
+    let foo = r#"{"name":"foo","req":"^1","features":[],"optional":false,"default_features":true,"target":null,"kind":"normal"}"#;
+    scratch.write("registry/config.json", "{\"dl\":\"https://static.crates.io/crates\"}");
+    scratch.write("registry/3/f/foo", &registry_line("foo", "", '7'));
+    scratch.write("registry/3/b/bar", &registry_line("bar", foo, '8'));
+    let (registry_foo, bar) = (registry_tree("foo", '7'), registry_tree("bar", '8'));
+    scratch.write(
+        &format!("{registry_foo}/Cargo.toml"),
+        "[package]\nname = \"foo\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+    );
+    scratch.write(&format!("{registry_foo}/src/lib.rs"), "pub const V: u32 = 1;\n");
+    scratch.write(
+        &format!("{bar}/Cargo.toml"),
+        "[package]\nname = \"bar\"\nversion = \"1.0.0\"\nedition = \"2021\"\n\n[dependencies]\nfoo = \"1\"\n",
+    );
+    scratch.write(&format!("{bar}/src/lib.rs"), "pub const V: u32 = foo::V;\n");
+    let ran = built_app(&scratch);
+    assert_eq!(
+        String::from_utf8_lossy(&ran.stdout),
+        "2 1 crates.io-index#foo@1.0.0 foo#2.0.0\n"
+    );
+}
+
+/// Contract: paths in registry-package dependencies retain that package's registry, matching manifests published by
+/// older Cargo. `mid` uses `leaf = { version = "1", path = "../leaf" }`. Path-only test dependencies change nothing.
+/// Catches SR1003 for absent tree paths in registry packages and path dependencies without lock bindings. Oracle: Cargo
+/// 3960fa69b `to_dependency_source_id` uses a non-path package's source for path dependencies. The program prints the
+/// `leaf` value linked by `mid`.
+#[test]
+fn a_path_dependency_of_a_registry_package_takes_its_registry() {
+    let scratch = Scratch::new("registry-path");
+    fs::remove_file(scratch.0.join("subrosa.toml")).unwrap();
+    let pin = pinned::channel();
+    scratch.write(
+        "one/subrosa.toml",
+        &format!("[package]\nname = \"app\"\n\n[deps]\nmid = \"1\"\n\n[toolchain]\nchannel = \"{pin}\"\n"),
+    );
+    scratch.write("one/src/main.rs", "fn main() {\n    println!(\"{}\", mid::V);\n}\n");
+    let leaf = r#"{"name":"leaf","req":"^1","features":[],"optional":false,"default_features":true,"target":null,"kind":"normal"}"#;
+    scratch.write("registry/config.json", "{\"dl\":\"https://static.crates.io/crates\"}");
+    scratch.write("registry/le/af/leaf", &registry_line("leaf", "", '7'));
+    scratch.write("registry/3/m/mid", &registry_line("mid", leaf, '8'));
+    let (leaf, mid) = (registry_tree("leaf", '7'), registry_tree("mid", '8'));
+    scratch.write(
+        &format!("{leaf}/Cargo.toml"),
+        "[package]\nname = \"leaf\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+    );
+    scratch.write(&format!("{leaf}/src/lib.rs"), "pub const V: u32 = 7;\n");
+    scratch.write(
+        &format!("{mid}/Cargo.toml"),
+        "[package]\nname = \"mid\"\nversion = \"1.0.0\"\nedition = \"2021\"\n\n\
+         [dependencies]\nleaf = { version = \"1\", path = \"../leaf\" }\n\n\
+         [dev-dependencies]\nhelper = { path = \"helper\" }\n",
+    );
+    scratch.write(&format!("{mid}/src/lib.rs"), "pub const V: u32 = leaf::V;\n");
+    let ran = built_app(&scratch);
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "7\n");
+}
+
+/// Contract: `CARGO_PKG_README` follows Cargo resolution. Uses explicit manifest `readme`,
+/// otherwise the first local `README.md`, `README.txt`, or `README`. Includes members without native readme
+/// declarations. A crate reads its readme through it, as `documented` 0.10.0 does with `include_str!(concat!("../",
+/// env!("CARGO_PKG_README")))` in the build of zed. Catches empty `CARGO_PKG_README` failing compilation, dropped
+/// dependency readme declarations, and incorrect default file order. Oracle: `resolve_package_readme` and
+/// `default_readme_from_package_root` of Cargo 3960fa69b, and the output of the program.
+#[test]
+fn each_package_names_its_readme_as_cargo_resolves_it() {
+    let scratch = Scratch::new("readme");
+    fs::remove_file(scratch.0.join("subrosa.toml")).unwrap();
+    let pin = pinned::channel();
+    scratch.write(
+        "one/subrosa.toml",
+        &format!("[package]\nname = \"app\"\n\n[deps]\nmid = \"1\"\n\n[toolchain]\nchannel = \"{pin}\"\n"),
+    );
+    scratch.write("one/README.md", "");
+    scratch.write(
+        "one/src/main.rs",
+        "fn main() {\n    println!(\"{} {} {} {}\", env!(\"CARGO_PKG_README\"), mid::README, mid::TEXT, mid::LEAF);\n}\n",
+    );
+    let leaf = r#"{"name":"leaf","req":"^1","features":[],"optional":false,"default_features":true,"target":null,"kind":"normal"}"#;
+    scratch.write("registry/config.json", "{\"dl\":\"https://static.crates.io/crates\"}");
+    scratch.write("registry/le/af/leaf", &registry_line("leaf", "", '7'));
+    scratch.write("registry/3/m/mid", &registry_line("mid", leaf, '8'));
+    let (leaf, mid) = (registry_tree("leaf", '7'), registry_tree("mid", '8'));
+    scratch.write(
+        &format!("{leaf}/Cargo.toml"),
+        "[package]\nname = \"leaf\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+    );
+    for file in ["README", "README.txt"] {
+        scratch.write(&format!("{leaf}/{file}"), "");
+    }
+    scratch.write(
+        &format!("{leaf}/src/lib.rs"),
+        "pub const README: &str = env!(\"CARGO_PKG_README\");\n",
+    );
+    scratch.write(
+        &format!("{mid}/Cargo.toml"),
+        "[package]\nname = \"mid\"\nversion = \"1.0.0\"\nedition = \"2021\"\nreadme = \"docs/intro.md\"\n\n\
+         [dependencies]\nleaf = \"1\"\n",
+    );
+    scratch.write(&format!("{mid}/docs/intro.md"), "intro");
+    scratch.write(
+        &format!("{mid}/src/lib.rs"),
+        "pub const README: &str = env!(\"CARGO_PKG_README\");\n\
+         pub const TEXT: &str = include_str!(concat!(\"../\", env!(\"CARGO_PKG_README\")));\n\
+         pub const LEAF: &str = leaf::README;\n",
+    );
+    let ran = built_app(&scratch);
+    assert_eq!(
+        String::from_utf8_lossy(&ran.stdout),
+        "README.md docs/intro.md intro README.txt\n"
+    );
+}
+
+/// Contract: registry packages build from store trees at `src-v1/<name>-<version>-<checksum>`. rustc and build scripts
+/// run there. `CARGO_MANIFEST_DIR` names that tree. An edge of a registry package binds the record of the lock that its
+/// requirement takes. A second project on the store reuses each unit, because no unit ID or key holds a path of a
+/// project. A lock that holds the inputs replays with no index read, also when the store has not checked its bytes. A
+/// tree that the store does not hold is SR4001, with the package and its version. Catches plans stopping at registry
+/// dependencies, project-containing unit IDs or keys, and root-relative tree reads. Catches plans resolving new lock
+/// bytes against indexes and uncoded missing-tree errors. subrosa `$CARGO metadata` includes every solution tree and
+/// treats tree manifests as independent packages. On Windows it gives the same answer in a working directory that names
+/// the project in another case. Also catches missing view trees, unbound registry edges, and registry identities
+/// formatted as path packages. Catches `[package.metadata]` JSON differing from Cargo. Catches `$CARGO` treating
+/// working directories as external when root text differs from the real path. Oracle: fixture, source tree layout, and
+/// hand-counted summaries. Cold builds compile and run `leaf`'s build script, then compile `leaf`, `mid`, and `app`.
+#[test]
+fn a_registry_package_builds_from_its_tree_and_each_project_shares_it() {
+    let scratch = Scratch::new("tree");
+    // Each project is a root of its own beside the store.
+    fs::remove_file(scratch.0.join("subrosa.toml")).unwrap();
+    let pin = pinned::channel();
+    for project in ["one", "two"] {
+        scratch.write(
+            &format!("{project}/subrosa.toml"),
+            &format!("[package]\nname = \"app\"\n\n[deps]\nmid = \"1\"\n\n[toolchain]\nchannel = \"{pin}\"\n"),
+        );
+        scratch.write(
+            &format!("{project}/src/main.rs"),
+            "fn main() {\n    println!(\"{}\", mid::text());\n}\n",
+        );
+    }
+    let leaf = r#"{"name":"leaf","req":"^1","features":[],"optional":false,"default_features":true,"target":null,"kind":"normal"}"#;
+    scratch.write("registry/config.json", "{\"dl\":\"https://static.crates.io/crates\"}");
+    scratch.write("registry/le/af/leaf", &registry_line("leaf", "", '1'));
+    scratch.write("registry/3/m/mid", &registry_line("mid", leaf, '2'));
+    let leaf = registry_tree("leaf", '1');
+    scratch.write(
+        &format!("{leaf}/Cargo.toml"),
+        "[package]\nname = \"leaf\"\nversion = \"1.0.0\"\nedition = \"2021\"\nbuild = \"build.rs\"\n",
+    );
+    scratch.write(
+        &format!("{leaf}/build.rs"),
+        "fn main() {\n    let data = std::fs::read_to_string(\"data.txt\").unwrap();\n    \
+         println!(\"cargo::rustc-check-cfg=cfg(built)\");\n    \
+         println!(\"cargo::rustc-cfg=built\");\n    assert_eq!(data, \"from leaf\");\n}\n",
+    );
+    scratch.write(&format!("{leaf}/data.txt"), "from leaf");
+    scratch.write(
+        &format!("{leaf}/src/lib.rs"),
+        "pub const DATA: &str = include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/data.txt\"));\n\
+         pub const BUILT: bool = cfg!(built);\n",
+    );
+    let mid = registry_tree("mid", '2');
+    scratch.write(
+        &format!("{mid}/Cargo.toml"),
+        "[package]\nname = \"mid\"\nversion = \"1.0.0\"\nedition = \"2021\"\n\n[dependencies]\nleaf = \"1\"\n\n\
+         [package.metadata.api]\nzone = { b = 1, a = [true, 1.5, \"s\"] }\nreleased = 1979-05-27T07:32:00Z\n",
+    );
+    scratch.write(
+        &format!("{mid}/src/lib.rs"),
+        "pub fn text() -> String {\n    format!(\"{} {}\", leaf::DATA, leaf::BUILT)\n}\n",
+    );
+    let build = |project: &str, index: &str| {
+        let index = format!("index={}", scratch.0.join(index).display());
+        let mut command = scratch.command(&["build", "--set", &index]);
+        command.current_dir(scratch.0.join(project)).output().unwrap()
+    };
+    let one = build("one", "registry");
+    let locked = "Locked subrosa.lock: added leaf 1 1.0.0\nLocked subrosa.lock: added mid 1 1.0.0\n";
+    assert_eq!(
+        (one.status.code(), summary(&one)),
+        (Some(0), format!("{locked}profile=dev · 5 compiled, 0 reused\n")),
+        "{}",
+        String::from_utf8_lossy(&one.stderr)
+    );
+    let ran = Command::new(scratch.0.join("one/target/debug/app")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "from leaf true\n");
+    // Resolved views include every tree. subrosa `$CARGO metadata` returns each solution package and treats tree manifests
+    // as standalone packages, including `[package.metadata]`.
+    let index = format!("index={}", scratch.0.join("registry").display());
+    let query = scratch.command(&["query", "--view", "resolved", "--format", "json", "--set", &index]);
+    let facts = { query }.current_dir(scratch.0.join("one")).output().unwrap().stdout;
+    let view = String::from_utf8_lossy(&facts)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(view.contains("\"missing\":[\"compiler-facts\"]"), "{view}");
+    fs::create_dir_all(scratch.0.join("op")).unwrap();
+    fs::write(scratch.0.join("op/facts"), &facts).unwrap();
+    let ask_in = |dir: &Path, args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_sr"));
+        command.args(args).current_dir(dir);
+        let output = command
+            .env("SUBROSA_CARGO_REPORT", scratch.0.join("op/0.cargo"))
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let ask = |args: &[&str]| ask_in(&scratch.0.join("one"), args);
+    let registry = "registry+https://github.com/rust-lang/crates.io-index";
+    let full = ask(&["metadata", "--format-version", "1"]);
+    // Windows keeps the spelling of a working directory, so another case of the project names the same project.
+    #[cfg(windows)]
+    {
+        let upper = scratch.0.join("one").display().to_string().to_uppercase();
+        assert_eq!(ask_in(Path::new(&upper), &["metadata", "--format-version", "1"]), full);
+    }
+    let node = format!("{{\"id\":\"{registry}#mid@1.0.0\",\"dependencies\":[\"{registry}#leaf@1.0.0\"]");
+    let record = format!(
+        "\"id\":\"{registry}#mid@1.0.0\",\"license\":null,\"license_file\":null,\"description\":null,\"source\":\"{registry}\""
+    );
+    assert!(full.contains(&node) && full.contains(&record), "{full}");
+    // The directory of the tree, one component at a time, so its separators are those of the host.
+    let tree_dir = mid.split('/').fold(scratch.0.clone(), |path, part| path.join(part));
+    let manifest = tree_dir.join("Cargo.toml");
+    let manifest = manifest.to_str().unwrap();
+    let lone = ask(&[
+        "metadata",
+        "--format-version",
+        "1",
+        "--no-deps",
+        "--manifest-path",
+        manifest,
+    ]);
+    let members = format!("\"workspace_members\":[\"{registry}#mid@1.0.0\"]");
+    // JSON escapes each backslash of a Windows path.
+    let root = format!(
+        "\"workspace_root\":\"{}\"",
+        tree_dir.display().to_string().replace('\\', "\\\\")
+    );
+    assert!(lone.contains(&members) && lone.contains(&root), "{lone}");
+    let located = ask(&[
+        "locate-project",
+        "--manifest-path",
+        manifest,
+        "--message-format",
+        "plain",
+    ]);
+    assert_eq!(located, format!("{manifest}\n"));
+    // Cargo gives the `[package.metadata]` of the same manifest: keys in order, and the datetime as `toml` writes it.
+    let cargo = Command::new(cargo::path())
+        .args([
+            "metadata",
+            "--format-version",
+            "1",
+            "--no-deps",
+            "--offline",
+            "--manifest-path",
+            manifest,
+        ])
+        .output()
+        .unwrap();
+    let cargo = String::from_utf8(cargo.stdout).unwrap();
+    let table = |answer: &str| {
+        let start = answer.find("\"metadata\":").unwrap();
+        let rest = answer.get(start..).unwrap();
+        rest.get(..rest.find(",\"publish\"").unwrap()).unwrap().to_owned()
+    };
+    assert_eq!(table(&lone), table(&cargo));
+    assert!(table(&cargo).contains("$__toml_private_datetime"), "{cargo}");
+    // After notes disappear, copied lock `one` has unchecked bytes. No index exists to resolve it.
+    fs::copy(scratch.0.join("one/subrosa.lock"), scratch.0.join("two/subrosa.lock")).unwrap();
+    fs::remove_dir_all(scratch.0.join("store/locks-v1")).unwrap();
+    let two = build("two", "none");
+    assert_eq!(
+        (two.status.code(), summary(&two)),
+        (Some(0), "profile=dev · 0 compiled, 5 reused\n".to_owned()),
+        "{}",
+        String::from_utf8_lossy(&two.stderr)
+    );
+    fs::rename(scratch.0.join(&leaf), scratch.0.join("store/src-v1/gone")).unwrap();
+    let gone = build("two", "none");
+    let stderr = String::from_utf8_lossy(&gone.stderr);
+    assert_eq!(gone.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.starts_with("error[SR4001]: the source of `leaf 1.0.0` is not in the store\n"),
+        "{stderr}"
+    );
+}
+
+/// The line of `cfg-if 1.0.4` in the index of crates.io, recorded 2026-10-22, and the SHA-256 of its archive in
+/// `tests/fixtures/gzip/cfg-if-1.0.4.crate`.
+pub(super) const CFG_IF: &str = concat!(
+    r#"{"name":"cfg-if","vers":"1.0.4","deps":[{"name":"core","req":"^1.0.0","features":[],"optional":true,"#,
+    r#""default_features":true,"target":null,"kind":"normal","package":"rustc-std-workspace-core"}],"#,
+    r#""cksum":"9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801","#,
+    r#""features":{"rustc-dep-of-std":["core"]},"yanked":false,"rust_version":"1.32","pubtime":"2025-10-15T08:12:46Z"}"#,
+    "\n"
+);
+
+/// The archive of `cfg-if` 1.0.4, whose index line is [`CFG_IF`].
+pub(super) const CFG_IF_ARCHIVE: &[u8] = include_bytes!("../fixtures/gzip/cfg-if-1.0.4.crate");
+
+/// Contract: cold builds download missing plan trees from registry `config.json` `dl` URLs. Verify
+/// streamed archives against locks, then build them. `cfg-if` comes from `corp`, a registry of `[registries]`. The
+/// build downloads no tree that its plan does not read: `zzz`, of crates.io, applies on no target of the host. A second
+/// build makes no request, and a second project on the store compiles nothing. The resolved view names the URL of
+/// `corp`. A third project with another `corp` URL shares trees but recompiles units. Its
+/// build script receives `sparse+<url>/` in `RUST_BUILD_FACTS`. An archive that the origin does not serve is SR7004,
+/// and one whose bytes differ from the lock is SR4008. Neither publishes a tree. A refused archive runs none of its
+/// code: an archive of `sr package` whose build script writes a marker into its `OUT_DIR` builds, and one of other bytes under that lock
+/// is SR4008 with no tree and no marker. Offline builds send no requests.
+/// Missing trees cause SR7007 naming versions. Stores holding every tree build successfully. `sr fetch` stores every
+/// locked tree, enabling later offline builds without requests. Offline fetch names every missing tree. A stored tree
+/// whose manifest does not parse is SR1001 for `sr fetch`, which downloads no tree for it. In JSON, `sr fetch` ends
+/// with one `fetch` record of its counts. Catches SR4001 for URL indexes, repeated downloads, downloads of unused
+/// trees, and incorrect `dl` expansion. Catches unfetched configured registries and unit IDs using registry names
+/// instead of URLs. Also catches crates.io facts applied to other registries and publication of bytes absent from the
+/// lock, and a build script of a refused archive that runs. Catches offline requests, missing-tree diagnostics without
+/// names, and fetches omitting locked trees. Catches a fetch that takes a manifest error for a lacked tree, and a
+/// `fetch` record that swaps its counts. Oracle: cfg-if 1.0.4 archive and crates.io index line, origin log,
+/// hand-counted build summaries, the SHA-256 of each archive of `sr package`, and Cargo 3960fa69b `SourceId::as_url`.
+#[test]
+fn a_cold_build_downloads_each_tree_that_its_plan_reads() {
+    let scratch = Scratch::new("download");
+    fs::remove_file(scratch.0.join("subrosa.toml")).unwrap();
+    let registry = scratch.0.join("registry");
+    let served = registry.clone();
+    let (url, log) = origin::origin(
+        move |asked| match fs::read(served.join(asked.path.trim_start_matches('/'))) {
+            Ok(bytes) => (200, Vec::new(), bytes),
+            Err(_) => (404, Vec::new(), Vec::new()),
+        },
+    );
+    scratch.write(
+        "registry/corp/config.json",
+        &format!("{{\"dl\":\"{url}/dl/{{crate}}-{{version}}.crate\"}}"),
+    );
+    // The origin serves no archive at the `dl` of crates.io.
+    scratch.write("registry/config.json", &format!("{{\"dl\":\"{url}/crates-io\"}}"));
+    scratch.write("registry/corp/cf/g-/cfg-if", CFG_IF);
+    let zzz = CFG_IF.replace("cfg-if", "zzz").replace("1.0.4", "1.0.0");
+    scratch.write("registry/3/z/zzz", &zzz);
+    fs::create_dir_all(registry.join("dl")).unwrap();
+    fs::write(registry.join("dl/cfg-if-1.0.4.crate"), CFG_IF_ARCHIVE).unwrap();
+    let pin = pinned::channel();
+    for project in ["one", "two"] {
+        scratch.write(
+            &format!("{project}/subrosa.toml"),
+            &format!(
+                "[package]\nname = \"app\"\n\n[deps]\ncfg-if = {{ registry = \"corp\", version = \"1\" }}\n\
+                 zzz = {{ version = \"1\", when = \"cfg(target_os = \\\"none\\\")\" }}\n\n\
+                 [registries]\ncorp = {{ index = \"{url}/corp\" }}\n\n[toolchain]\nchannel = \"{pin}\"\n"
+            ),
+        );
+        scratch.write(
+            &format!("{project}/src/main.rs"),
+            "cfg_if::cfg_if! {\n    if #[cfg(any())] {\n        const ON: bool = true;\n    } else {\n        \
+             const ON: bool = false;\n    }\n}\n\nfn main() {\n    println!(\"{ON}\");\n}\n",
+        );
+    }
+    let build = |project: &str| {
+        let index = format!("index={url}");
+        let mut command = scratch.command(&["build", "--set", &index]);
+        command.current_dir(scratch.0.join(project)).output().unwrap()
+    };
+    let downloads = || {
+        (origin::taken(&log).into_iter())
+            .filter(|line| line.starts_with("/dl/"))
+            .collect::<Vec<_>>()
+    };
+    let one = build("one");
+    let locked = "Locked subrosa.lock: added cfg-if 1 (registry corp) 1.0.4\nLocked subrosa.lock: added zzz 1 1.0.0\n";
+    assert_eq!(
+        (one.status.code(), summary(&one)),
+        (Some(0), format!("{locked}profile=dev · 2 compiled, 0 reused\n")),
+        "{}",
+        String::from_utf8_lossy(&one.stderr)
+    );
+    assert_eq!(downloads(), ["/dl/cfg-if-1.0.4.crate 200"]);
+    let ran = Command::new(scratch.0.join("one/target/debug/app")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "false\n");
+    let warm = build("one");
+    assert_eq!(summary(&warm), "profile=dev · 0 compiled, 2 reused\n");
+    assert_eq!(origin::taken(&log), Vec::<String>::new());
+    fs::copy(scratch.0.join("one/subrosa.lock"), scratch.0.join("two/subrosa.lock")).unwrap();
+    let two = build("two");
+    assert_eq!(summary(&two), "profile=dev · 0 compiled, 2 reused\n");
+    assert_eq!(downloads(), Vec::<String>::new());
+    let index = format!("index={url}");
+    let resolved = { scratch.command(&["query", "--view", "resolved", "--format", "json", "--set", &index]) }
+        .current_dir(scratch.0.join("one"))
+        .output()
+        .unwrap();
+    let corp = format!(r#"{{"type":"registry","name":"corp","index":"{url}/corp"}}"#);
+    let resolved = String::from_utf8_lossy(&resolved.stdout).into_owned();
+    assert!(resolved.lines().any(|line| line == corp), "{resolved}");
+    // `corp` at another URL is another registry: the same archive shares its tree, and each unit of it is new. A build
+    // script gets its build dependency with the source that Cargo gives it. The published manifest of `mid` names
+    // `cfg-if` of its own registry by the URL of its index (`registry-index`), as Cargo writes it.
+    scratch.write(
+        "registry/other/config.json",
+        &format!("{{\"dl\":\"{url}/dl/{{crate}}-{{version}}.crate\"}}"),
+    );
+    scratch.write("registry/other/cf/g-/cfg-if", CFG_IF);
+    let edge = r#"{"name":"cfg-if","req":"^1","features":[],"optional":false,"default_features":true,"target":null,"kind":"normal"}"#;
+    scratch.write(
+        "registry/other/3/m/mid",
+        &format!(
+            r#"{{"name":"mid","vers":"1.0.0","deps":[{edge}],"cksum":"{}","features":{{}},"yanked":false,"pubtime":"2026-01-01T00:00:00Z"}}{}"#,
+            "7".repeat(64),
+            "\n"
+        ),
+    );
+    let mid = format!("store/src-v1/mid-1.0.0-{}", "7".repeat(32));
+    scratch.write(
+        &format!("{mid}/Cargo.toml"),
+        &format!(
+            "[package]\nname = \"mid\"\nversion = \"1.0.0\"\nedition = \"2021\"\n\n[dependencies]\n\
+             cfg-if = {{ version = \"1\", registry-index = \"sparse+{url}/other/\" }}\n"
+        ),
+    );
+    scratch.write(&format!("{mid}/src/lib.rs"), "pub use cfg_if::cfg_if;\n");
+    scratch.write(
+        "three/subrosa.toml",
+        &format!(
+            "[package]\nname = \"app\"\n\n[deps]\ncfg-if = {{ registry = \"corp\", version = \"1\" }}\n\
+             mid = {{ registry = \"corp\", version = \"1\" }}\n\n\
+             [build-deps]\ncfg-if = {{ registry = \"corp\", version = \"1\" }}\n\n\
+             [registries]\ncorp = {{ index = \"{url}/other\" }}\n\n[toolchain]\nchannel = \"{pin}\"\n"
+        ),
+    );
+    scratch.write(
+        "three/build.rs",
+        "fn main() {\n    let facts = std::fs::read_to_string(std::env::var(\"RUST_BUILD_FACTS\").unwrap()).unwrap();\n    \
+         println!(\"cargo::rustc-env=FACTS={facts}\");\n}\n",
+    );
+    scratch.write(
+        "three/src/main.rs",
+        "cfg_if::cfg_if! {\n    if #[cfg(any())] {\n        const ON: bool = true;\n    } else {\n        \
+         const ON: bool = false;\n    }\n}\n\nfn main() {\n    println!(\"{ON} {}\", env!(\"FACTS\"));\n}\n",
+    );
+    let three = build("three");
+    assert_eq!(
+        (three.status.code(), summary(&three)),
+        (
+            Some(0),
+            "Locked subrosa.lock: added cfg-if 1 (registry corp) 1.0.4\nLocked subrosa.lock: added mid 1 (registry corp) 1.0.0\n\
+             profile=dev · 6 compiled, 0 reused\n"
+                .to_owned()
+        ),
+        "{}",
+        String::from_utf8_lossy(&three.stderr)
+    );
+    assert_eq!(downloads(), Vec::<String>::new());
+    let ran = Command::new(scratch.0.join("three/target/debug/app")).output().unwrap();
+    let source = format!(r#""package":"cfg-if","version":"1.0.4","source":"sparse+{url}/other/","#);
+    assert!(String::from_utf8_lossy(&ran.stdout).contains(&source), "{ran:?}");
+
+    let tree = scratch
+        .0
+        .join("store/src-v1/cfg-if-1.0.4-9330f8b2ff13f34540b44e946ef35111");
+    let fresh = |archive: Option<&[u8]>| {
+        drop(subrosa::sys::fs::remove_protected(&tree));
+        fs::remove_dir_all(scratch.0.join("store/state")).unwrap();
+        match archive {
+            Some(bytes) => fs::write(registry.join("dl/cfg-if-1.0.4.crate"), bytes).unwrap(),
+            None => fs::remove_file(registry.join("dl/cfg-if-1.0.4.crate")).unwrap(),
+        }
+        let output = build("one");
+        let stderr = String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n");
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(!tree.exists());
+        stderr.lines().next().unwrap_or_default().to_owned()
+    };
+    let longer = [CFG_IF_ARCHIVE, b"\0"].concat();
+    assert_eq!(
+        fresh(Some(&longer)),
+        "error[SR4008]: the archive of `cfg-if 1.0.4` is refused: the archive has the checksum \
+         sha256:00265660d20046871d3d1856b0aeafbe1545807b5b5748120cbdb2ec188568bf, and the lock names \
+         sha256:9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801"
+    );
+    let gone = fresh(None);
+    let address = url.trim_start_matches("http://");
+    assert_eq!(
+        gone,
+        format!("error[SR7004]: cannot fetch `{url}/dl/cfg-if-1.0.4.crate`: {address} answered 404")
+    );
+    // Offline, a build sends no request: a tree that the store lacks is SR7007, and with the tree it builds.
+    let offline = || {
+        origin::taken(&log);
+        let output = { scratch.command(&["build", "--offline", "--set", &index]) }
+            .current_dir(scratch.0.join("one"))
+            .output()
+            .unwrap();
+        assert_eq!(origin::taken(&log), Vec::<String>::new());
+        output
+    };
+    let missing = offline();
+    let stderr = String::from_utf8_lossy(&missing.stderr).replace("\r\n", "\n");
+    assert!(
+        stderr
+            .starts_with("error[SR7007]: the source of `cfg-if 1.0.4` is not in the store, and subrosa runs offline\n"),
+        "{stderr}"
+    );
+    fs::write(registry.join("dl/cfg-if-1.0.4.crate"), CFG_IF_ARCHIVE).unwrap();
+    assert_eq!(build("one").status.code(), Some(0));
+    fs::remove_dir_all(scratch.0.join("store/state")).unwrap();
+    let built = offline();
+    assert_eq!(
+        built.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    // `sr fetch` puts each tree of the lock of `three` in the store. Offline it names each one that the store lacks.
+    drop(subrosa::sys::fs::remove_protected(&tree));
+    let run = |args: &[&str]| {
+        origin::taken(&log);
+        let output = { scratch.command(&[args, &["--set", &index]].concat()) }
+            .current_dir(scratch.0.join("three"))
+            .output()
+            .unwrap();
+        (output, origin::taken(&log))
+    };
+    let (checked, requests) = run(&["fetch", "--offline"]);
+    let stderr = String::from_utf8_lossy(&checked.stderr).replace("\r\n", "\n");
+    assert!(
+        stderr
+            .starts_with("error[SR7007]: the source of `cfg-if 1.0.4` is not in the store, and subrosa runs offline\n"),
+        "{stderr}"
+    );
+    assert_eq!(requests, Vec::<String>::new());
+    let (fetched, requests) = run(&["fetch"]);
+    assert_eq!(
+        (fetched.status.code(), summary(&fetched)),
+        (
+            Some(0),
+            "Finished fetch · 1 lock, 2 sources, 0 toolchain components\n".to_owned()
+        ),
+        "{}",
+        String::from_utf8_lossy(&fetched.stderr)
+    );
+    assert_eq!(requests, ["/dl/cfg-if-1.0.4.crate 200", "/other/config.json 200"]);
+    // JSON gives the same counts in one `fetch` record, which ends stdout.
+    let (json, _) = run(&["--format", "json", "fetch"]);
+    let stdout = String::from_utf8_lossy(&json.stdout);
+    assert_eq!(
+        stdout.lines().last(),
+        Some(r#"{"type":"fetch","locks":1,"sources":2,"components":0}"#),
+        "{stdout}"
+    );
+    fs::remove_dir_all(scratch.0.join("store/state")).unwrap();
+    let (built, requests) = run(&["build", "--offline"]);
+    assert_eq!(
+        built.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    assert_eq!(requests, Vec::<String>::new());
+    // A stored tree whose manifest does not parse is that error, and `sr fetch` downloads no tree for it.
+    scratch.write(&format!("{mid}/Cargo.toml"), "[");
+    let (damaged, requests) = run(&["fetch", "--offline"]);
+    let stderr = String::from_utf8_lossy(&damaged.stderr).replace("\r\n", "\n");
+    let error = format!(
+        "error[SR1001]: `{}/Cargo.toml` is not valid TOML",
+        mid.strip_prefix("store/").unwrap()
+    );
+    assert!(stderr.starts_with(&error), "{stderr}");
+    assert_eq!((damaged.status.code(), requests), (Some(1), Vec::<String>::new()));
+    // A refused archive runs none of its code. The build script of `util` writes `ran` into its `OUT_DIR`, the place
+    // that its write rule lets it write. Its archive of `sr package` builds from `corp`, and the script runs. Under that
+    // lock, an archive of `util` with other bytes is SR4008. The store holds no tree of it, and its build script does
+    // not run.
+    let ran = || {
+        let mut dirs = scratch.outputs();
+        while let Some(dir) = dirs.pop() {
+            for entry in fs::read_dir(&dir).unwrap().flatten() {
+                match entry.file_type().unwrap().is_dir() {
+                    true => dirs.push(entry.path()),
+                    false if entry.file_name() == "ran" => return true,
+                    false => {}
+                }
+            }
+        }
+        false
+    };
+    scratch.write(
+        "util/subrosa.toml",
+        &format!(
+            "[package]\nname = \"util\"\nversion = \"0.1.0\"\nlicense = \"MIT\"\ndescription = \"Marks.\"\n\
+             publish = [\"crates-io\"]\n\n[toolchain]\nchannel = \"{pin}\"\n"
+        ),
+    );
+    scratch.write(
+        "util/build.rs",
+        "fn main() {\n    let out = std::path::PathBuf::from(std::env::var_os(\"OUT_DIR\").unwrap());\n    \
+         std::fs::write(out.join(\"ran\"), \"ran\").unwrap();\n}\n",
+    );
+    let packaged = |lib: &str| {
+        scratch.write("util/src/lib.rs", lib);
+        let output = { scratch.command(&["package", "--no-verify", "--offline"]) }
+            .current_dir(scratch.0.join("util"))
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        fs::read(scratch.0.join("util/target/package/util-0.1.0.crate")).unwrap()
+    };
+    let (genuine, altered) = (
+        packaged("pub const MARK: u8 = 1;\n"),
+        packaged("pub const MARK: u8 = 2;\n"),
+    );
+    let sha256 = |bytes: &[u8]| subrosa::digest::Sha256::of(bytes).hex().digits(64).to_owned();
+    scratch.write(
+        "registry/corp/ut/il/util",
+        &format!(
+            r#"{{"name":"util","vers":"0.1.0","deps":[],"cksum":"{}","features":{{}},"yanked":false,"pubtime":"2026-01-01T00:00:00Z"}}{}"#,
+            sha256(&genuine),
+            "\n"
+        ),
+    );
+    scratch.write(
+        "four/subrosa.toml",
+        &format!(
+            "[package]\nname = \"four\"\n\n[deps]\nutil = {{ registry = \"corp\", version = \"0.1\" }}\n\n\
+             [registries]\ncorp = {{ index = \"{url}/corp\" }}\n\n[toolchain]\nchannel = \"{pin}\"\n"
+        ),
+    );
+    scratch.write(
+        "four/src/main.rs",
+        "fn main() {\n    println!(\"{}\", util::MARK);\n}\n",
+    );
+    fs::write(registry.join("dl/util-0.1.0.crate"), &genuine).unwrap();
+    let built = build("four");
+    assert_eq!(
+        (built.status.code(), ran()),
+        (Some(0), true),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    // A store with no result runs each build script that it builds, so a tree of the refused bytes would run it.
+    subrosa::sys::fs::remove_protected(&scratch.0.join("store")).unwrap();
+    let digest = subrosa::digest::Sha256::of(&genuine).hex();
+    let util = scratch.0.join(format!("store/src-v1/util-0.1.0-{}", digest.digits(32)));
+    fs::write(registry.join("dl/util-0.1.0.crate"), &altered).unwrap();
+    let refused = build("four");
+    let stderr = String::from_utf8_lossy(&refused.stderr).replace("\r\n", "\n");
+    let first = format!(
+        "error[SR4008]: the archive of `util 0.1.0` is refused: the archive has the checksum sha256:{}, and the lock \
+         names sha256:{}",
+        sha256(&altered),
+        sha256(&genuine)
+    );
+    assert_eq!(
+        (refused.status.code(), stderr.lines().next(), util.exists(), ran()),
+        (Some(1), Some(first.as_str()), false, false),
+        "{stderr}"
+    );
+}
+
+/// Contract: `sr fetch` reads each lock as a plan reads it. Matching committed locks replay
+/// without index reads, including stores with unchecked lock bytes. Cold `sr fetch --locked` requests only index
+/// `config.json` and archives. Each tree of the lock is then in the store: two archives of one registry and the trees
+/// of two git revisions, which acquire at once. A tree that two registries lock downloads once, from the first
+/// registry. A tree that the locks of two domains hold is one source. Catches fetches validating lock bytes against
+/// indexes, causing one index read per package. Catches missing locked trees after fetch, also a tree whose
+/// acquisition another one hides, a second acquisition of one tree, and a tree counted once for each lock. Oracle: the
+/// log of the origin, the archives of cfg-if 1.0.4 and tiny 0.1.0 with their lines of the index, and `git rev-parse`
+/// of each repository.
+#[test]
+fn a_cold_locked_fetch_reads_no_index() {
+    let scratch = Scratch::new("fetch-replay");
+    let served = scratch.0.join("registry");
+    let (url, log) = origin::origin(
+        move |asked| match fs::read(served.join(asked.path.trim_start_matches('/'))) {
+            Ok(bytes) => (200, Vec::new(), bytes),
+            Err(_) => (404, Vec::new(), Vec::new()),
+        },
+    );
+    scratch.write(
+        "registry/config.json",
+        &format!("{{\"dl\":\"{url}/dl/{{crate}}-{{version}}.crate\"}}"),
+    );
+    scratch.write("registry/cf/g-/cfg-if", CFG_IF);
+    scratch.write(
+        "registry/ti/ny/tiny",
+        "{\"name\":\"tiny\",\"vers\":\"0.1.0\",\"deps\":[],\"cksum\":\
+         \"8060b029cf72d5c25f6c9b156761f084ea26dc32f3472ae06dde84930765e68a\",\"features\":{},\"yanked\":false,\
+         \"pubtime\":\"2026-01-01T00:00:00Z\"}\n",
+    );
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gzip");
+    fs::create_dir_all(scratch.0.join("registry/dl")).unwrap();
+    for archive in ["cfg-if-1.0.4.crate", "tiny-0.1.0.crate"] {
+        fs::copy(fixtures.join(archive), scratch.0.join("registry/dl").join(archive)).unwrap();
+    }
+    let repository = |name: &str| {
+        let dir = scratch.0.join(name);
+        scratch.write(
+            &format!("{name}/Cargo.toml"),
+            &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        );
+        scratch.write(&format!("{name}/src/lib.rs"), "");
+        git::run(&dir, &["init", "-q"]);
+        git::run(&dir, &["add", "-A"]);
+        git::run(&dir, &["commit", "-q", "-m", "one"]);
+        (git::file_url(&dir), git::run(&dir, &["rev-parse", "HEAD"]))
+    };
+    let ((gita, a), (gitb, b)) = (repository("gita"), repository("gitb"));
+    // The registry `corp` locks the archive of cfg-if too, and so names the same tree.
+    scratch.write(
+        "registry/corp/config.json",
+        &format!("{{\"dl\":\"{url}/corp-dl/{{crate}}-{{version}}.crate\"}}"),
+    );
+    scratch.write("registry/corp/cf/g-/cfg-if", CFG_IF);
+    scratch.root(
+        &["util", "app"],
+        &format!("\n[registries]\ncorp = {{ index = \"{url}/corp\" }}\n"),
+    );
+    scratch.write(
+        "app/subrosa.toml",
+        &format!(
+            "[package]\nname = \"app\"\n\n[deps]\nutil = true\ncfg-if = \"1\"\ntiny = \"0.1\"\n\
+             corp-cfg-if = {{ package = \"cfg-if\", registry = \"corp\", version = \"1\" }}\n\
+             gita = {{ git = \"{gita}\", branch = \"main\" }}\ngitb = {{ git = \"{gitb}\", branch = \"main\" }}\n"
+        ),
+    );
+    // The domain `tools` locks `cfg-if 1.0.4` and `tiny 0.1.0` as the default domain does.
+    let root = fs::read_to_string(scratch.0.join("subrosa.toml")).unwrap();
+    let domains = "members = [\"util\", \"app\", \"tools\"]\n\n[domains.tools]\nmembers = [\"tools\"]\n";
+    scratch.write(
+        "subrosa.toml",
+        &root.replace("members = [\"util\", \"app\"]\n", domains),
+    );
+    scratch.write(
+        "tools/subrosa.toml",
+        "[package]\nname = \"tools\"\n\n[deps]\ncfg-if = \"1\"\ntiny = \"0.1\"\n",
+    );
+    let index = format!("index={url}");
+    let locked = scratch.sr(&["lock", "--set", &index]);
+    assert_eq!(locked.status.code(), Some(0));
+    let lock = fs::read(scratch.0.join("subrosa.lock")).unwrap();
+    // A new machine: the store holds no tree, no note, and no check of the bytes of the lock.
+    drop(subrosa::sys::fs::remove_protected(&scratch.0.join("store")));
+    origin::taken(&log);
+    let fetched = scratch.sr(&["fetch", "--locked", "--set", &index]);
+    assert_eq!(
+        (fetched.status.code(), summary(&fetched)),
+        (
+            Some(0),
+            "Finished fetch · 2 locks, 5 sources, 0 toolchain components\n".to_owned()
+        ),
+        "{}",
+        String::from_utf8_lossy(&fetched.stderr)
+    );
+    assert_eq!(
+        origin::taken(&log),
+        [
+            "/config.json 200",
+            "/dl/cfg-if-1.0.4.crate 200",
+            "/dl/tiny-0.1.0.crate 200"
+        ]
+    );
+    let trees = [
+        "cfg-if-1.0.4-9330f8b2ff13f34540b44e946ef35111".to_owned(),
+        "tiny-0.1.0-8060b029cf72d5c25f6c9b156761f084".to_owned(),
+        format!("git-{}", a.get(..32).unwrap()),
+        format!("git-{}", b.get(..32).unwrap()),
+    ];
+    for tree in trees {
+        let manifest = scratch.0.join("store/src-v1").join(tree).join("Cargo.toml");
+        assert!(manifest.is_file(), "{}", manifest.display());
+    }
+    assert!(fs::read(scratch.0.join("subrosa.lock")).unwrap() == lock);
+}
+
+/// A locked fetch reads Cargo's sparse crates.io archive through the lock checksum.
+/// A changed archive or one over 512 MiB cannot publish a tree. A replacement index must supply its own archive.
+/// An unusable cache directory still permits the online request to crates.io. A local proxy records that request.
+/// An offline fetch reports the native cache-open error when the host distinguishes it from a missing file.
+/// The source digest comes from the vendored cfg-if archive, extracted with tar and hashed with sha256sum.
+#[test]
+fn a_locked_fetch_reuses_only_the_verified_crates_io_archive() {
+    let scratch = Scratch::new("cargo-archives");
+    scratch.write("registry/config.json", r#"{"dl":"crates/{crate}-{version}.crate"}"#);
+    scratch.write("registry/cf/g-/cfg-if", CFG_IF);
+    scratch.write(
+        "app/subrosa.toml",
+        "[package]\nname = \"app\"\n\n[deps]\ncfg-if = \"1\"\n",
+    );
+    let index = format!("index={}", scratch.0.join("registry").display());
+    let locked = scratch.sr(&["lock", "--offline", "--set", &index]);
+    assert_eq!(locked.status.code(), Some(0));
+    let home = scratch.0.join("cargo");
+    let cache = home.join("registry/cache/index.crates.io-1949cf8c6b5b557f");
+    fs::create_dir_all(&cache).unwrap();
+    let file = cache.join("cfg-if-1.0.4.crate");
+    let bytes = include_bytes!("../fixtures/gzip/cfg-if-1.0.4.crate");
+    fs::write(&file, bytes).unwrap();
+    let fetch = |store: &str, origin: &str| {
+        let store = format!("store={}", scratch.0.join(store).display());
+        scratch
+            .command(&["fetch", "--locked", "--offline", "--set", &store, "--set", origin])
+            .env("CARGO_HOME", &home)
+            .output()
+            .unwrap()
+    };
+    let public = "index=https://index.crates.io";
+    let tree = "src-v1/cfg-if-1.0.4-9330f8b2ff13f34540b44e946ef35111";
+    let good = fetch("verified", public);
+    assert_eq!(good.status.code(), Some(0), "{}", String::from_utf8_lossy(&good.stderr));
+    let source = fs::read(scratch.0.join("verified").join(tree).join("src/lib.rs")).unwrap();
+    assert_eq!(
+        subrosa::digest::Sha256::of(&source).to_string(),
+        "sha256:c09723e0890d15810374009e96b20bf0eb2f65f383006516f34db36240835c85"
+    );
+
+    let replacement = fetch("replacement", "index=http://127.0.0.1:1");
+    assert_eq!(replacement.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&replacement.stderr)
+            .starts_with("error[SR7007]: the source of `cfg-if 1.0.4` is not in the store, and subrosa runs offline")
+    );
+    let changed = [&bytes[..], b"\0"].concat();
+    fs::write(&file, &changed).unwrap();
+    let refused = fetch("corrupt", public);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&refused.stderr).starts_with(
+        "error[SR4008]: the archive of `cfg-if 1.0.4` is refused: the archive has the checksum \
+         sha256:00265660d20046871d3d1856b0aeafbe1545807b5b5748120cbdb2ec188568bf"
+    ));
+    assert!(!scratch.0.join("corrupt").join(tree).exists());
+    assert_eq!(fs::read(&file).unwrap(), changed);
+
+    fs::File::create(&file).unwrap().set_len((512 << 20) + 1).unwrap();
+    let oversized = fetch("oversized", public);
+    assert_eq!(oversized.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&oversized.stderr).starts_with(
+        "error[SR4008]: the archive of `cfg-if 1.0.4` is refused: the compressed archive holds 536870913 bytes, \
+         more than its opening length or 512 MiB"
+    ));
+    assert!(!scratch.0.join("oversized").join(tree).exists());
+
+    fs::remove_dir_all(&cache).unwrap();
+    fs::write(&cache, b"file").unwrap();
+    let cause = fs::File::open(&file).unwrap_err();
+    let offline = fetch("unmapped-offline", public);
+    let (code, reason) = if cause.kind() == std::io::ErrorKind::NotFound {
+        ("error[SR7007]", "`cfg-if 1.0.4` is not in the store".to_owned())
+    } else {
+        ("error[SR4008]", cause.to_string())
+    };
+    let stderr = String::from_utf8_lossy(&offline.stderr);
+    assert_eq!(offline.status.code(), Some(1));
+    assert!(stderr.contains(code) && stderr.contains(&reason), "{stderr}");
+
+    let (proxy, requests) = origin::origin(|_| (403, vec![], vec![]));
+    let online = scratch
+        .command(&["fetch", "--locked", "--set", public, "--set", "store=unmapped-store"])
+        .env("CARGO_HOME", &home)
+        .env("HTTPS_PROXY", proxy)
+        .output()
+        .unwrap();
+    assert_eq!(origin::taken(&requests), ["CONNECT index.crates.io:443 403"]);
+    assert_eq!(online.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&online.stderr);
+    assert!(
+        stderr.contains("error[SR7004]: cannot fetch `https://index.crates.io/config.json`"),
+        "{stderr}"
+    );
+}
+
+/// Cargo metadata includes locked packages for other platforms. A cold build must acquire their sources.
+/// The build script exits successfully on a missing package, so the compiler also checks the metadata answer.
+/// The locked fixture names the other-platform package. The program must print `true` after the script finds
+/// it.
+#[test]
+fn cargo_metadata_acquires_a_locked_package_for_another_platform() {
+    let scratch = Scratch::new("metadata-other-target");
+    scratch.write("registry/config.json", r#"{"dl":"{crate}-{version}.crate"}"#);
+    scratch.write("registry/cf/g-/cfg-if", CFG_IF);
+    fs::write(
+        scratch.0.join("registry/cfg-if-1.0.4.crate"),
+        include_bytes!("../fixtures/gzip/cfg-if-1.0.4.crate"),
+    )
+    .unwrap();
+    scratch.write(
+        "app/subrosa.toml",
+        "[package]\nname = \"app\"\n[deps]\ncfg-if = { version = \"1\", when = 'cfg(target_os = \"none\")' }\n",
+    );
+    scratch.write(
+        "app/build.rs",
+        r#"fn main() {
+    let result = std::process::Command::new(std::env::var_os("CARGO").unwrap())
+        .args(["metadata", "--format-version=1"]).output().unwrap();
+    let found = result.status.success() && String::from_utf8(result.stdout).unwrap().contains("\"name\":\"cfg-if\"");
+    println!("cargo:rustc-env=FOUND={found}");
+}"#,
+    );
+    scratch.write("app/src/main.rs", r#"fn main() { println!("{}", env!("FOUND")); }"#);
+    let index = format!("index={}", scratch.0.join("registry").display());
+    let built = scratch.sr(&["build", "--offline", "--set", &index]);
+    assert_eq!(built.status.code(), Some(0));
+    let ran = Command::new(scratch.0.join("target/debug/app")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&ran.stdout).trim_end(), "true");
+}
+
+/// Contract: an index in a directory names the archive of each version by the `dl` of its
+/// `config.json`. Relative `dl` names a local file read through the download archive path and checked against the
+/// lock. Empty-store cold builds need no network. A `dl` that is a URL downloads, as for an index at a URL, and offline
+/// it is SR7007 with no request. An archive of other bytes is SR4008, and one that the directory lacks is SR4001, which
+/// names its path. A directory in the place of the archive is SR4008. Catches directory indexes without archives,
+/// relative `dl` resolved from the working directory, unchecked files, and URL templates treated as paths. Catches an
+/// unreadable archive reported as absent or as exhausted input, and an offline download. Oracle: cfg-if 1.0.4 archive
+/// and crates.io index line, origin log, and hand-counted build summaries for `cfg-if`, `util`, and `app`.
+#[test]
+fn an_index_in_a_directory_names_its_archives() {
+    let scratch = Scratch::new("index-dir");
+    let registry = scratch.0.join("registry");
+    scratch.write("registry/config.json", "{\"dl\":\"crates/{crate}-{version}.crate\"}");
+    scratch.write("registry/cf/g-/cfg-if", CFG_IF);
+    let file = registry.join("crates").join("cfg-if-1.0.4.crate");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, CFG_IF_ARCHIVE).unwrap();
+    scratch.write(
+        "app/subrosa.toml",
+        "[package]\nname = \"app\"\n\n[deps]\nutil = true\ncfg-if = \"1\"\n",
+    );
+    let index = format!("index={}", registry.display());
+    let tree = scratch
+        .0
+        .join("store/src-v1/cfg-if-1.0.4-9330f8b2ff13f34540b44e946ef35111");
+    let built = scratch.sr(&["build", "--offline", "--set", &index]);
+    assert_eq!(
+        (built.status.code(), summary(&built)),
+        (
+            Some(0),
+            "Locked subrosa.lock: added cfg-if 1 1.0.4\nprofile=dev · 3 compiled, 0 reused\n".to_owned()
+        ),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    assert!(tree.join("Cargo.toml").is_file());
+    // Each later build reads the archive again into an empty store.
+    let fresh = |index: &str| {
+        drop(subrosa::sys::fs::remove_protected(&tree));
+        fs::remove_dir_all(scratch.0.join("store/state")).unwrap();
+        let output = scratch.sr(&["build", "--set", index]);
+        let stderr = String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n");
+        (output.status.code(), stderr)
+    };
+    fs::write(&file, [CFG_IF_ARCHIVE, b"\0"].concat()).unwrap();
+    let (code, stderr) = fresh(&index);
+    let refused = "error[SR4008]: the archive of `cfg-if 1.0.4` is refused: the archive has the checksum";
+    let read = format!("subrosa read it from `{}`, and published no tree of it", file.display());
+    assert_eq!(
+        (code, stderr.starts_with(refused), stderr.contains(&read)),
+        (Some(1), true, true),
+        "{stderr}"
+    );
+    fs::remove_file(&file).unwrap();
+    let (code, stderr) = fresh(&index);
+    let missing = format!(
+        "error[SR4001]: the source of `cfg-if 1.0.4` is not in the store\n  = note: subrosa reads it from `{}`, which does \
+         not exist\n",
+        file.display()
+    );
+    assert_eq!((code, stderr.starts_with(&missing)), (Some(1), true), "{stderr}");
+    // A directory in the place of the archive exists, and it does not read.
+    fs::create_dir(&file).unwrap();
+    let (code, stderr) = fresh(&index);
+    let unread = "error[SR4008]: the archive of `cfg-if 1.0.4` is refused: ";
+    assert_eq!(
+        (code, stderr.starts_with(unread), stderr.contains(&read)),
+        (Some(1), true, true),
+        "{stderr}"
+    );
+    fs::remove_dir(&file).unwrap();
+    let (url, log) = origin::origin(|asked| match asked.path.as_str() {
+        "/dl/cfg-if-1.0.4.crate" => (200, Vec::new(), CFG_IF_ARCHIVE.to_vec()),
+        _ => (404, Vec::new(), Vec::new()),
+    });
+    scratch.write(
+        "registry/config.json",
+        &format!("{{\"dl\":\"{url}/dl/{{crate}}-{{version}}.crate\"}}"),
+    );
+    let (code, stderr) = fresh(&index);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(origin::taken(&log), ["/dl/cfg-if-1.0.4.crate 200"]);
+    // Offline, an archive at a URL is SR7007, with no request.
+    drop(subrosa::sys::fs::remove_protected(&tree));
+    fs::remove_dir_all(scratch.0.join("store/state")).unwrap();
+    let offline = scratch.sr(&["build", "--offline", "--set", &index]);
+    let stderr = String::from_utf8_lossy(&offline.stderr).replace("\r\n", "\n");
+    let unreached = "error[SR7007]: the source of `cfg-if 1.0.4` is not in the store, and subrosa runs offline\n";
+    assert_eq!(
+        (offline.status.code(), stderr.starts_with(unreached)),
+        (Some(1), true),
+        "{stderr}"
+    );
+    assert_eq!(origin::taken(&log), Vec::<String>::new());
+}
+
+/// Contract: pending source acquisitions hold no file. A cold fetch fits 256 child descriptors.
+/// Catches one open archive lock for each queued source. Oracle: 512 registries serve distinct gzip headers of tiny.
+/// Each header has its own SHA-256. The workspace has one lock. Each complete tree contains the fixture's literal manifest.
+#[cfg(unix)]
+#[test]
+fn a_cold_fetch_fits_the_child_file_limit() {
+    let scratch = Scratch::new("fetch-files");
+    let served = scratch.0.join("registry");
+    let (url, _) = origin::origin(
+        move |asked| match fs::read(served.join(asked.path.trim_start_matches('/'))) {
+            Ok(bytes) => (200, Vec::new(), bytes),
+            Err(_) => (404, Vec::new(), Vec::new()),
+        },
+    );
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gzip/tiny-0.1.0.crate");
+    let mut archive = fs::read(fixture).unwrap();
+    assert_eq!(&archive[..10], &[31, 139, 8, 0, 0, 0, 0, 0, 2, 255]);
+    let mut root = fs::read_to_string(scratch.0.join("subrosa.toml")).unwrap();
+    root.push_str("\n[registries]\n");
+    let mut app = "[package]\nname = \"app\"\n\n[deps]\nutil = true\n".to_owned();
+    let mut expected = Vec::new();
+    for index in 0..512u32 {
+        archive[4..8].copy_from_slice(&(index + 1).to_le_bytes());
+        let hash = subrosa::digest::Sha256::of(&archive).hex();
+        let checksum = hash.digits(64);
+        let name = format!("r{index}");
+        writeln!(root, "{name} = {{ index = \"{url}/{name}\" }}").unwrap();
+        writeln!(
+            app,
+            "{name} = {{ package = \"tiny\", registry = \"{name}\", version = \"=0.1.0\" }}"
+        )
+        .unwrap();
+        scratch.write(
+            &format!("registry/{name}/config.json"),
+            &format!("{{\"dl\":\"{url}/{name}/{{crate}}-{{version}}.crate\"}}"),
+        );
+        scratch.write(
+            &format!("registry/{name}/ti/ny/tiny"),
+            &format!("{{\"name\":\"tiny\",\"vers\":\"0.1.0\",\"deps\":[],\"cksum\":\"{checksum}\",\"features\":{{}},\"yanked\":false}}\n"),
+        );
+        fs::write(scratch.0.join(format!("registry/{name}/tiny-0.1.0.crate")), &archive).unwrap();
+        expected.push(format!("tiny-0.1.0-{}", hash.digits(32)));
+    }
+    scratch.write("subrosa.toml", &root);
+    scratch.write("app/subrosa.toml", &app);
+    let fetched = scratch.limited(&["fetch", "--format", "json"], 256);
+    assert_eq!(
+        fetched.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&fetched.stdout)
+    );
+    let stdout = String::from_utf8(fetched.stdout).unwrap();
+    let records: Vec<&str> = stdout
+        .lines()
+        .filter(|line| line.starts_with(r#"{"type":"fetch","#))
+        .collect();
+    assert_eq!(records, [r#"{"type":"fetch","locks":1,"sources":512,"components":0}"#]);
+    let sources = scratch.0.join("store/src-v1");
+    let mut actual: Vec<String> = fs::read_dir(&sources)
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|entry| entry.file_type().unwrap().is_dir())
+        .map(|entry| entry.file_name().into_string().unwrap())
+        .collect();
+    actual.sort();
+    expected.sort();
+    assert_eq!(actual, expected);
+    for name in actual {
+        assert_eq!(
+            fs::read(sources.join(name).join("Cargo.toml")).unwrap(),
+            b"[package]\nname = \"tiny\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"
+        );
+    }
+}
+
+/// Contract: `sr vendor` writes every locked registry source in fixture-registry layout. Includes
+/// `config.json` with relative `dl`, index files containing only locked versions, and archives matching locked
+/// SHA-256 values. A registry of `[registries]` keeps the same layout in `registries/<name>/`. Adds a root `[vendor]`
+/// table if absent, after a newline that ends the last line. Every machine then builds from that directory, offline
+/// with an empty store, without requests or
+/// setup steps. A second `sr vendor` fetches nothing. `[toolchain] targets` limits locked and vendored packages to
+/// those targets. `sr vendor` removes files unused by all locks, and the layout of each registry that no lock names. A
+/// directory that lacks an archive is SR4001, which names it. A directory with other files is SR4009, which removes
+/// nothing, and so is a file in the place of the directory, with no request. Catches unreadable layouts, indexes
+/// containing every published version, and configured registries using crates.io layout. Catches directory-backed
+/// builds downloading, repeated fetches, stale retained files and layouts, and missing-archive errors without help.
+/// Also catches vendor operations deleting user files, a vendor file taken for an empty directory, and a table joined
+/// to a last line that has no newline. Oracle: cfg-if 1.0.4 archive and crates.io index line, the sparse index layout,
+/// origin log, and hand-counted summaries.
+#[test]
+fn sr_vendor_writes_the_sources_that_each_build_reads() {
+    let scratch = Scratch::new("vendor");
+    let served = scratch.0.join("registry");
+    let (url, log) = origin::origin(
+        move |asked| match fs::read(served.join(asked.path.trim_start_matches('/'))) {
+            Ok(bytes) => (200, Vec::new(), bytes),
+            Err(_) => (404, Vec::new(), Vec::new()),
+        },
+    );
+    // `zzz` of crates.io applies on no target of the host. Its archive has the bytes that its line names.
+    let zzz = CFG_IF.replace("cfg-if", "zzz").replace("1.0.4", "1.0.0");
+    let older = CFG_IF.replace("1.0.4", "1.0.3");
+    scratch.write(
+        "registry/config.json",
+        &format!("{{\"dl\":\"{url}/dl/{{crate}}-{{version}}.crate\"}}"),
+    );
+    scratch.write("registry/3/z/zzz", &zzz);
+    scratch.write(
+        "registry/corp/config.json",
+        &format!("{{\"dl\":\"{url}/corp-dl/{{crate}}-{{version}}.crate\"}}"),
+    );
+    scratch.write("registry/corp/cf/g-/cfg-if", &format!("{older}{CFG_IF}"));
+    for file in ["dl/zzz-1.0.0.crate", "corp-dl/cfg-if-1.0.4.crate"] {
+        let path = scratch.0.join("registry").join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, CFG_IF_ARCHIVE).unwrap();
+    }
+    let pin = pinned::channel();
+    let root = |targets: &str| {
+        format!(
+            "[workspace]\nmembers = [\"util\", \"app\"]\n\n[toolchain]\nchannel = \"{pin}\"\n{targets}\n\
+             [registries]\ncorp = {{ index = \"{url}/corp\" }}\n"
+        )
+    };
+    scratch.write("subrosa.toml", root("").trim_end());
+    scratch.write(
+        "app/subrosa.toml",
+        "[package]\nname = \"app\"\n\n[deps]\nutil = true\ncfg-if = { registry = \"corp\", version = \"1\" }\n\
+         zzz = { version = \"1\", when = \"cfg(target_os = \\\"none\\\")\" }\n",
+    );
+    let index = format!("index={url}");
+    let vendor = || {
+        let output = scratch.sr(&["vendor", "--set", &index]);
+        let summary = summary(&output);
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            summary,
+        )
+    };
+    let read = |path: &str| fs::read(scratch.0.join(path)).unwrap();
+    let (code, stdout, summary) = vendor();
+    assert_eq!(
+        (code, stdout.as_str(), summary.as_str()),
+        (
+            Some(0),
+            "subrosa.toml: added [vendor] dir = \"vendor\"\n",
+            "Locked subrosa.lock: added cfg-if 1 (registry corp) 1.0.4\nLocked subrosa.lock: added zzz 1 1.0.0\n\
+             Finished vendor · 1 lock, 2 sources, 4 fetched\n"
+        )
+    );
+    let text = |path: &str| String::from_utf8(read(path)).unwrap();
+    assert_eq!(
+        text("subrosa.toml"),
+        format!("{}\n[vendor]\ndir = \"vendor\"\n", root(""))
+    );
+    let config = "{\"dl\":\"crates/{crate}-{version}.crate\"}\n";
+    assert_eq!(text("vendor/config.json"), config);
+    assert_eq!(text("vendor/3/z/zzz"), zzz);
+    assert!(read("vendor/crates/zzz-1.0.0.crate") == CFG_IF_ARCHIVE);
+    assert_eq!(text("vendor/registries/corp/config.json"), config);
+    assert_eq!(text("vendor/registries/corp/cf/g-/cfg-if"), CFG_IF);
+    assert!(read("vendor/registries/corp/crates/cfg-if-1.0.4.crate") == CFG_IF_ARCHIVE);
+    // A new machine builds from the directory alone.
+    drop(subrosa::sys::fs::remove_protected(&scratch.0.join("store")));
+    origin::taken(&log);
+    let built = scratch.sr(&["build", "--offline", "--set", &index]);
+    assert_eq!(
+        (built.status.code(), self::summary(&built)),
+        (Some(0), "profile=dev · 3 compiled, 0 reused\n".to_owned()),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    assert_eq!(origin::taken(&log), Vec::<String>::new());
+    let (code, stdout, summary) = vendor();
+    assert_eq!(
+        (code, stdout.as_str(), summary.as_str()),
+        (Some(0), "", "Finished vendor · 1 lock, 2 sources, 0 fetched\n")
+    );
+    assert_eq!(origin::taken(&log), Vec::<String>::new());
+    // The declared targets of the host leave `zzz` out of the lock, so its files go. So does the layout of a registry
+    // that no lock names.
+    scratch.write("vendor/registries/gone/config.json", config);
+    let host = Command::new("rustc")
+        .args([&format!("+{pin}"), "-vV"])
+        .output()
+        .unwrap();
+    let host = String::from_utf8(host.stdout).unwrap();
+    let host = host
+        .lines()
+        .find_map(|line| line.strip_prefix("host: "))
+        .unwrap()
+        .to_owned();
+    let declared = format!("targets = [\"{host}\"]\n");
+    scratch.write(
+        "subrosa.toml",
+        &format!("{}\n[vendor]\ndir = \"vendor\"\n", root(&declared)),
+    );
+    let (code, _, summary) = vendor();
+    assert_eq!(
+        (code, summary.as_str()),
+        (
+            Some(0),
+            "Locked subrosa.lock: removed zzz 1 1.0.0\nFinished vendor · 1 lock, 1 source, 0 fetched\n"
+        )
+    );
+    for gone in ["vendor/3", "vendor/crates", "vendor/registries/gone"] {
+        assert!(!scratch.0.join(gone).exists(), "{gone}");
+    }
+    // A directory that lacks an archive names it, below the real path of the root, with no `\\?\` before the drive on
+    // Windows.
+    let real = fs::canonicalize(&scratch.0).unwrap().display().to_string();
+    let real = PathBuf::from(real.strip_prefix(r"\\?\").unwrap_or(&real));
+    let lacked = ["vendor", "registries", "corp", "crates", "cfg-if-1.0.4.crate"];
+    let lacked = lacked.iter().fold(real.clone(), |path, part| path.join(part));
+    fs::remove_file(&lacked).unwrap();
+    drop(subrosa::sys::fs::remove_protected(&scratch.0.join("store")));
+    let short = scratch.sr(&["build", "--offline", "--set", &index]);
+    let stderr = String::from_utf8_lossy(&short.stderr).replace("\r\n", "\n");
+    let missing = format!(
+        "error[SR4001]: the source of `cfg-if 1.0.4` is not in the store\n  = note: subrosa reads it from `{}`, which does \
+         not exist\n  = help: run `sr vendor` to write the source of each package of each lock\n",
+        lacked.display()
+    );
+    assert_eq!(
+        (short.status.code(), stderr.starts_with(&missing)),
+        (Some(1), true),
+        "{stderr}"
+    );
+    // A directory with a file that no vendor directory holds stays as it is.
+    scratch.write("other/notes.txt", "mine\n");
+    scratch.write(
+        "subrosa.toml",
+        &format!("{}\n[vendor]\ndir = \"other\"\n", root(&declared)),
+    );
+    let output = scratch.sr(&["vendor", "--set", &index]);
+    let stderr = String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n");
+    let refused = format!(
+        "error[SR4009]: cannot write the vendor directory `{}`: it holds `notes.txt`, which `sr vendor` does not \
+         write\n",
+        real.join("other").display()
+    );
+    assert_eq!(
+        (output.status.code(), stderr.starts_with(&refused)),
+        (Some(1), true),
+        "{stderr}"
+    );
+    assert_eq!(text("other/notes.txt"), "mine\n");
+    // A vendor directory that is a file is SR4009, which names it, with no request.
+    scratch.write("plain", "mine\n");
+    scratch.write(
+        "subrosa.toml",
+        &format!("{}\n[vendor]\ndir = \"plain\"\n", root(&declared)),
+    );
+    origin::taken(&log);
+    let output = scratch.sr(&["vendor", "--set", &index]);
+    let stderr = String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n");
+    let refused = format!(
+        "error[SR4009]: cannot write the vendor directory `{}`: ",
+        real.join("plain").display()
+    );
+    assert_eq!(
+        (output.status.code(), stderr.starts_with(&refused)),
+        (Some(1), true),
+        "{stderr}"
+    );
+    assert_eq!((text("plain"), origin::taken(&log)), ("mine\n".to_owned(), Vec::new()));
+}
+
+/// A cold plan retains both branches' features when their Git trees arrive separately.
+/// A plan with all sources present must give identical causes, unit IDs, and compiler arguments.
+/// The fixture declares the features `left`, `right`, and `shared`. Both acquisition orders must keep them.
+#[test]
+fn cold_and_prefetched_diamonds_give_the_same_feature_plan() {
+    let scratch = Scratch::new("feature-diamond");
+    fs::remove_file(scratch.0.join("subrosa.toml")).unwrap();
+    let repository = |name: &str, tables: &str| {
+        let dir = scratch.0.join(name);
+        scratch.write(
+            &format!("{name}/Cargo.toml"),
+            &format!("[package]\nname='{name}'\nversion='1.0.0'\nedition='2021'\n{tables}"),
+        );
+        scratch.write(&format!("{name}/src/lib.rs"), "");
+        git::run(&dir, &["init", "-q"]);
+        git::run(&dir, &["add", "-A"]);
+        git::run(&dir, &["commit", "-q", "-m", "fixture"]);
+        git::file_url(&dir)
+    };
+    let leaf = repository("leaf", "[features]\nleft=[]\nright=[]\nshared=[]\n");
+    let mut manifest = format!(
+        "[package]\nname='root'\n[toolchain]\nchannel='{}'\n[deps]\n",
+        pinned::channel()
+    );
+    for name in ["left", "right"] {
+        let url = repository(
+            name,
+            &format!("[dependencies]\nleaf={{git='{leaf}', branch='main', features=['{name}', 'shared']}}\n"),
+        );
+        writeln!(manifest, "{name}={{git='{url}', branch='main'}}").unwrap();
+    }
+    scratch.write("ws/subrosa.toml", &manifest);
+    scratch.write("ws/src/lib.rs", "");
+    let sr = |store: &str, args: &[&str]| {
+        let output = scratch
+            .command(&["--set", &format!("store={}", scratch.0.join(store).display())])
+            .args(args)
+            .current_dir(scratch.0.join("ws"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).unwrap()
+    };
+    sr("seed", &["lock"]);
+    sr("warm", &["fetch", "--locked"]);
+    let plan = |store| {
+        let stdout = sr(store, &["build", "--locked", "--plan", "--format", "json"]);
+        stdout
+            .lines()
+            .filter(|line| line.starts_with(r#"{"type":"unit","#) || line.starts_with(r#"{"type":"action","#))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let cold = plan("cold");
+    let leaf = super::records(&cold, "unit")
+        .into_iter()
+        .map(super::json::Json::parse)
+        .find(|unit| unit.get("package").text() == "leaf")
+        .unwrap();
+    let features: Vec<_> = leaf
+        .get("features")
+        .items()
+        .iter()
+        .map(|feature| feature.get("name").text())
+        .collect();
+    assert_eq!(features, ["left", "right", "shared"]);
+    assert_eq!(cold, plan("warm"));
+}
+
+/// Contract: a cold build downloads only the trees that the domain sets of its scope read. Edges remain within their
+/// node's scope. `mid` therefore uses build-scope feature sets, whose walk never reaches test dependency `cfg-if`. A
+/// build of the tests of `app` then downloads the tree of `cfg-if`. A build without the default features compiles no
+/// `cfg-if`, and still downloads its tree, because the domain set takes each member at its default. Catches
+/// test-dependency downloads during builds. Catches domain walks failing to wait for downloads, causing SR4001. Oracle:
+/// cfg-if 1.0.4 archive and crates.io index line, origin log, and hand-counted summaries. Builds compile `mid` and
+/// `app`. Test builds compile `cfg-if` and `app`'s harness, reusing `mid`.
+#[test]
+fn a_cold_build_downloads_only_the_trees_that_the_domain_of_its_scope_reads() {
+    let pin = pinned::channel();
+    let mid = format!(
+        "{{\"name\":\"mid\",\"vers\":\"1.0.0\",\"deps\":[],\"cksum\":\"{}\",\"features\":{{}},\"yanked\":false,\
+         \"pubtime\":\"2026-01-01T00:00:00Z\"}}\n",
+        "2".repeat(64)
+    );
+    // An `app` project with `deps`, a store containing `mid`'s tree, and an index origin serving the cfg-if archive.
+    // Each build gives its summary and each download since the last.
+    let project = |name: &str, deps: &str| {
+        let scratch = Scratch::new(name);
+        fs::remove_file(scratch.0.join("subrosa.toml")).unwrap();
+        let served = scratch.0.join("registry");
+        let (url, log) = origin::origin(
+            move |asked| match fs::read(served.join(asked.path.trim_start_matches('/'))) {
+                Ok(bytes) => (200, Vec::new(), bytes),
+                Err(_) => (404, Vec::new(), Vec::new()),
+            },
+        );
+        scratch.write(
+            "registry/config.json",
+            &format!("{{\"dl\":\"{url}/dl/{{crate}}-{{version}}.crate\"}}"),
+        );
+        scratch.write("registry/cf/g-/cfg-if", CFG_IF);
+        scratch.write("registry/3/m/mid", &mid);
+        fs::create_dir_all(scratch.0.join("registry/dl")).unwrap();
+        fs::write(scratch.0.join("registry/dl/cfg-if-1.0.4.crate"), CFG_IF_ARCHIVE).unwrap();
+        let tree = format!("store/src-v1/mid-1.0.0-{}", "2".repeat(32));
+        scratch.write(
+            &format!("{tree}/Cargo.toml"),
+            "[package]\nname = \"mid\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+        );
+        scratch.write(&format!("{tree}/src/lib.rs"), "pub const TEXT: &str = \"mid\";\n");
+        scratch.write(
+            "app/subrosa.toml",
+            &format!("[package]\nname = \"app\"\n\n{deps}\n[toolchain]\nchannel = \"{pin}\"\n"),
+        );
+        scratch.write("app/src/main.rs", "fn main() {\n    println!(\"{}\", mid::TEXT);\n}\n");
+        let build = move |scratch: &Scratch, args: &[&str]| {
+            let index = format!("index={url}");
+            let mut command = scratch.command(&[&["build", "--set", &index], args].concat());
+            let built = command.current_dir(scratch.0.join("app")).output().unwrap();
+            assert_eq!(
+                built.status.code(),
+                Some(0),
+                "{}",
+                String::from_utf8_lossy(&built.stderr)
+            );
+            let downloads: Vec<String> = (origin::taken(&log).into_iter())
+                .filter(|line| line.starts_with("/dl/"))
+                .collect();
+            (summary(&built), downloads)
+        };
+        (scratch, build)
+    };
+    let locked = "Locked subrosa.lock: added cfg-if 1 1.0.4\nLocked subrosa.lock: added mid 1 1.0.0\n";
+    let (scratch, build) = project("domain-tests", "[deps]\nmid = \"1\"\n\n[test-deps]\ncfg-if = \"1\"\n");
+    assert_eq!(
+        build(&scratch, &[]),
+        (format!("{locked}profile=dev · 2 compiled, 0 reused\n"), Vec::new())
+    );
+    assert_eq!(
+        build(&scratch, &["--kind", "test"]),
+        (
+            "profile=dev · 2 compiled, 1 reused\n".to_owned(),
+            vec!["/dl/cfg-if-1.0.4.crate 200".to_owned()]
+        )
+    );
+    let optional = "[deps]\nmid = \"1\"\ncfg-if = { version = \"1\", optional = true }\n\n\
+                    [features]\ndefault = [\"dep:cfg-if\"]\n";
+    let (scratch, build) = project("domain-defaults", optional);
+    assert_eq!(
+        build(&scratch, &["--no-default-features"]),
+        (
+            format!("{locked}profile=dev · 2 compiled, 0 reused\n"),
+            vec!["/dl/cfg-if-1.0.4.crate 200".to_owned()]
+        )
+    );
+}
+
+/// Contract (the plan, and the views): members build and run with git-tree-root packages
+/// and their subdirectory path dependencies. Locks hold revisions without `dir`. New-store `--locked` builds acquire
+/// locked revision trees alongside walks. Uses four git processes plus git probes. Warm builds start no git process.
+/// `sr fetch` restores missing trees from store-checked locks. Subsequent offline builds start no git process.
+/// A stored tree whose manifest does not parse is SR1001 for a build and for `sr fetch`, and neither acquires the tree
+/// again. Catches git records
+/// without packages, SR4001 for acquirable trees, and branch acquisition replacing locked revisions. Also catches git
+/// processes for stored trees and fetches omitting revision trees. Catches a walk that acquires a stored tree again
+/// for an error that is not SR4001, which never ends. Oracle: the output of the program, which prints the text of the
+/// git package, and the spans of the category `process` of the trace.
+#[test]
+fn a_git_dependency_builds_from_the_tree_of_its_locked_revision() {
+    let scratch = Scratch::new("git");
+    let up = scratch.0.join("up");
+    scratch.write(
+        "up/Cargo.toml",
+        "[package]\nname = \"gitdep\"\nversion = \"0.2.0\"\nedition = \"2021\"\n\n[dependencies]\ngitinner = { path = \"crates/inner\" }\n",
+    );
+    scratch.write(
+        "up/src/lib.rs",
+        "pub fn word() -> &'static str {\n    gitinner::WORD\n}\n",
+    );
+    scratch.write(
+        "up/crates/inner/Cargo.toml",
+        "[package]\nname = \"gitinner\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    scratch.write("up/crates/inner/src/lib.rs", "pub const WORD: &str = \"git\";\n");
+    git::run(&up, &["init", "-q"]);
+    git::run(&up, &["add", "-A"]);
+    git::run(&up, &["commit", "-q", "-m", "one"]);
+    let revision = git::run(&up, &["rev-parse", "HEAD"]);
+    let url = git::file_url(&up);
+    scratch.write(
+        "app/subrosa.toml",
+        &format!(
+            "[package]\nname = \"app\"\n\n[deps]\nutil = true\ngitdep = {{ git = \"{url}\", branch = \"main\" }}\ngitinner = {{ git = \"{url}\", branch = \"main\" }}\n"
+        ),
+    );
+    scratch.write(
+        "app/src/main.rs",
+        "fn main() {\n    println!(\"{} {} {}\", util::greet(), gitdep::word(), gitinner::WORD.len());\n}\n",
+    );
+    let run = scratch.sr(&["run"]);
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "hi git 3\n",
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let lock = fs::read_to_string(scratch.0.join("subrosa.lock")).unwrap();
+    let record = format!(
+        "[package.\"gitdep 0.2 (git {url} branch main)\"]\nversion = \"0.2.0\"\nrevision = \"sha1:{revision}\"\ndeps = [\n \"gitinner\",\n]\n"
+    );
+    assert!(lock.contains(&record), "{lock}");
+    // The resolved view gives the package of each git tree, and the revision of its record.
+    let view = scratch.sr(&["query", "--view", "resolved", "--format", "json"]);
+    let view = String::from_utf8_lossy(&view.stdout);
+    let tree = format!(r#""dir":"src-v1/git-{}/crates/inner""#, revision.get(..32).unwrap());
+    for part in [
+        tree.as_str(),
+        r#""tree":true"#,
+        &format!(r#""revision":"sha1:{revision}""#),
+    ] {
+        assert!(view.contains(part), "{part}\n{view}");
+    }
+    drop(subrosa::sys::fs::remove_protected(&scratch.0.join("store")));
+    git::run(&up, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    let trace = scratch.0.with_extension("trace.json");
+    let cold = scratch.sr(&["--trace", trace.to_str().unwrap(), "build", "--locked"]);
+    assert!(cold.status.success());
+    let probes = if cfg!(windows) { 2 } else { 1 };
+    assert_eq!(
+        git::processes(&fs::read_to_string(&trace).unwrap()),
+        4 + probes,
+        "init, fetch, ls-tree, cat-file"
+    );
+    let store = scratch
+        .0
+        .join("store")
+        .join(format!("src-v1/git-{}", revision.get(..32).unwrap()));
+    assert!(store.join("src/lib.rs").is_file(), "the tree of the locked revision");
+    let warm = scratch.sr(&["--trace", trace.to_str().unwrap(), "build"]);
+    assert_eq!(summary(&warm), "profile=dev · 0 compiled, 4 reused\n");
+    assert_eq!(
+        git::processes(&fs::read_to_string(&trace).unwrap()),
+        0,
+        "a warm build starts no git"
+    );
+    let lock_file = scratch.0.join("subrosa.lock");
+    let valid = fs::read_to_string(&lock_file).unwrap();
+    let revision_line = format!("revision = \"sha1:{revision}\"\n");
+    assert!(valid.contains(&revision_line));
+    fs::write(&lock_file, valid.replace(&revision_line, "")).unwrap();
+    let refused = scratch.sr(&["fetch", "--locked", "--offline"]);
+    let error = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(1), "{error}");
+    assert!(
+        error.contains("SR6007") && error.contains("no valid `revision`"),
+        "{error}"
+    );
+    fs::write(lock_file, valid).unwrap();
+    // Store-checked locks replay without resolution. `sr fetch` restores missing revision trees, and subsequent
+    // builds need neither network nor git.
+    let checked = scratch.sr(&["lock", "--locked"]);
+    assert!(checked.status.success());
+    drop(subrosa::sys::fs::remove_protected(&store));
+    let fetched = scratch.sr(&["fetch", "--locked"]);
+    assert!(fetched.status.success());
+    assert!(store.join("src/lib.rs").is_file(), "the tree of the locked revision");
+    let offline = scratch.sr(&["--trace", trace.to_str().unwrap(), "--offline", "build"]);
+    assert_eq!(
+        summary(&offline),
+        "profile=dev · 0 compiled, 4 reused\n",
+        "{}",
+        String::from_utf8_lossy(&offline.stderr)
+    );
+    assert_eq!(
+        git::processes(&fs::read_to_string(&trace).unwrap()),
+        0,
+        "an offline build after a fetch starts no git"
+    );
+    fs::remove_file(&trace).unwrap();
+    let manifest = store.join("Cargo.toml");
+    let mut permissions = fs::metadata(&manifest).unwrap().permissions();
+    #[expect(clippy::permissions_set_readonly_false, reason = "the test damages the tree")]
+    permissions.set_readonly(false);
+    fs::set_permissions(&manifest, permissions).unwrap();
+    fs::write(&manifest, "[").unwrap();
+    let error = format!(
+        "error[SR1001]: `src-v1/git-{}/Cargo.toml` is not valid TOML",
+        revision.get(..32).unwrap()
+    );
+    for args in [&["--offline", "build"][..], &["--offline", "fetch"]] {
+        let damaged = scratch.sr(args);
+        let stderr = String::from_utf8_lossy(&damaged.stderr);
+        assert_eq!(
+            (damaged.status.code(), stderr.starts_with(&error)),
+            (Some(1), true),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
+/// A package of [`scripted`]: its name, its build script, and each other file with its text.
+type Scripted<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
+
+/// A git repository at `up` with one package of `Cargo.toml` and `build.rs` in `crates/<name>` for each of `packages`.
+/// `README.md` and `shared/word.txt` are above the packages. Gives the URL of the repository and the name of the tree
+/// of its commit in the store, `git-<revision>`.
+fn scripted(scratch: &Scratch, packages: &[Scripted<'_>]) -> (String, String) {
+    scratch.write("up/README.md", "top\n");
+    scratch.write("up/shared/word.txt", "shared");
+    for (name, script, files) in packages {
+        let manifest =
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\nbuild = \"build.rs\"\n");
+        scratch.write(&format!("up/crates/{name}/Cargo.toml"), &manifest);
+        scratch.write(&format!("up/crates/{name}/build.rs"), script);
+        for (file, text) in *files {
+            scratch.write(&format!("up/crates/{name}/{file}"), text);
+        }
+    }
+    let up = scratch.0.join("up");
+    git::run(&up, &["init", "-q"]);
+    git::run(&up, &["add", "-A"]);
+    git::run(&up, &["commit", "-q", "-m", "one"]);
+    let revision = git::run(&up, &["rev-parse", "HEAD"]);
+    (git::file_url(&up), format!("git-{}", revision.get(..32).unwrap()))
+}
+
+/// The count of the processes of build scripts in the trace at `trace`.
+fn script_runs(trace: &Path) -> usize {
+    let text = fs::read_to_string(trace).unwrap();
+    (text.split("\"name\":\"").skip(1))
+        .filter_map(|rest| rest.split_once('"'))
+        .filter(|(name, after)| name.starts_with("build_script_build") && after.starts_with(",\"cat\":\"process\""))
+        .count()
+}
+
+/// Contract (`wprcontrol` of zed): each run of a dependency build script goes on a private copy of its package in its
+/// output directory, from its first run. So a script that writes below its package builds once, as with Cargo, and the
+/// tree that each project shares keeps its commit, also for a user whom no mode stops. Each compile of a package that
+/// its run changed reads the copy: by its directory, its source path, and `CARGO_MANIFEST_DIR`. A run that changed
+/// nothing keeps a link to the package of the tree in place of its copy. The seal protects the copy, the tree digest of
+/// the run holds it, `sr store verify` passes, and a warm build starts no process.
+///
+/// Catches a first run in the shared tree, a second run of a script that wrote, and a copy that a run that wrote nothing
+/// keeps. Catches a compile that reads the tree of the store by its source path or by `CARGO_MANIFEST_DIR`, and a copy
+/// that no tree digest holds. Oracle: the fixture by hand. `over` replaces the text of a committed file through
+/// `CARGO_MANIFEST_DIR`. `adds` copies a new file, and `renames` renames a new file over a committed one. `quiet` writes
+/// only into `OUT_DIR`.
+///
+/// The program prints the word of each. `over` gives its word twice, by its module and by `CARGO_MANIFEST_DIR`. It also
+/// reads a file two levels above its package. Four packages give 12 actions, and `util` and `app` make 14. Each script
+/// runs once.
+#[test]
+fn a_dependency_build_script_runs_once_on_a_private_copy_of_its_package() {
+    let scratch = Scratch::new("script-writes");
+    let word = |word: &str| format!("pub const WORD: &str = \"{word}\";\n");
+    let over = format!(
+        "fn main() {{\n    let dir = std::path::PathBuf::from(std::env::var_os(\"CARGO_MANIFEST_DIR\").unwrap());\n    \
+         std::fs::write(dir.join(\"src/bindings.rs\"), {:?}).unwrap();\n}}\n",
+        word("written")
+    );
+    let adds = "fn main() {\n    std::fs::copy(\"template.rs\", \"src/added.rs\").unwrap();\n}\n";
+    let renames = format!(
+        "fn main() {{\n    std::fs::write(\"src/bindings.rs.new\", {:?}).unwrap();\n    \
+         std::fs::rename(\"src/bindings.rs.new\", \"src/bindings.rs\").unwrap();\n}}\n",
+        word("renamed")
+    );
+    let quiet = format!(
+        "fn main() {{\n    println!(\"cargo:rerun-if-changed=build.rs\");\n    \
+         let out = std::path::PathBuf::from(std::env::var_os(\"OUT_DIR\").unwrap());\n    \
+         std::fs::write(out.join(\"word.rs\"), {:?}).unwrap();\n}}\n",
+        word("quiet")
+    );
+    let committed = word("committed");
+    let module = "pub mod bindings;\n";
+    let (url, tree) = scripted(
+        &scratch,
+        &[
+            (
+                "over",
+                &over,
+                &[
+                    (
+                        "src/lib.rs",
+                        "pub mod bindings;\npub mod manifest {\n    \
+                         include!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/src/bindings.rs\"));\n}\n\
+                         pub const SHARED: &str = include_str!(\"../../../shared/word.txt\");\n",
+                    ),
+                    ("src/bindings.rs", &committed),
+                ],
+            ),
+            (
+                "adds",
+                adds,
+                &[
+                    (
+                        "src/lib.rs",
+                        "include!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/src/added.rs\"));\n",
+                    ),
+                    ("template.rs", &word("added")),
+                ],
+            ),
+            (
+                "renames",
+                &renames,
+                &[("src/lib.rs", module), ("src/bindings.rs", &committed)],
+            ),
+            (
+                "quiet",
+                &quiet,
+                &[("src/lib.rs", "include!(concat!(env!(\"OUT_DIR\"), \"/word.rs\"));\n")],
+            ),
+        ],
+    );
+    let dep = |name: &str| format!("{name} = {{ git = \"{url}\", branch = \"main\" }}\n");
+    scratch.write(
+        "app/subrosa.toml",
+        &format!(
+            "[package]\nname = \"app\"\n\n[deps]\nutil = true\n{}{}{}{}",
+            dep("over"),
+            dep("adds"),
+            dep("renames"),
+            dep("quiet")
+        ),
+    );
+    scratch.write(
+        "app/src/main.rs",
+        "fn main() {\n    println!(\n        \"{} {} {} {} {} {} {}\",\n        util::greet(),\n        \
+         over::bindings::WORD,\n        over::manifest::WORD,\n        over::SHARED,\n        adds::WORD,\n        \
+         renames::bindings::WORD,\n        quiet::WORD\n    );\n}\n",
+    );
+    let trace = scratch.0.with_extension("trace.json");
+    let built = scratch.sr(&["--trace", trace.to_str().unwrap(), "build"]);
+    let stderr = String::from_utf8_lossy(&built.stderr);
+    assert_eq!(built.status.code(), Some(0), "{stderr}");
+    assert!(
+        summary(&built).ends_with("profile=dev · 14 compiled, 0 reused\n"),
+        "{stderr}"
+    );
+    assert_eq!(script_runs(&trace), 4, "each script runs once");
+    let ran = Command::new(scratch.0.join("target/debug/app")).output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&ran.stdout),
+        "hi written written shared added renamed quiet\n"
+    );
+    // The output directory of each run that wrote holds the copy of its package, which the seal protects. The copy of
+    // another package holds a link to the package of the tree under the same name.
+    let empty: Vec<&str> = Vec::new();
+    assert_eq!(
+        copies(&scratch, &tree),
+        [empty, vec!["adds"], vec!["over"], vec!["renames"]]
+    );
+    let copy = |name: &str| {
+        let mut copies = (scratch.outputs().into_iter())
+            .map(|dir| dir.join("source").join(&tree).join("crates").join(name))
+            .filter(|package| fs::symlink_metadata(package).is_ok_and(|metadata| metadata.is_dir()));
+        let copy = copies.next().unwrap_or_else(|| panic!("no copy of `{name}`"));
+        assert_eq!(copies.next(), None, "two copies of `{name}`");
+        copy
+    };
+    let written = [
+        ("over", "src/bindings.rs", word("written")),
+        ("adds", "src/added.rs", word("added")),
+        ("renames", "src/bindings.rs", word("renamed")),
+    ];
+    for (name, file, text) in &written {
+        let file = copy(name).join(file);
+        assert_eq!(fs::read_to_string(&file).unwrap(), *text, "{name}");
+        assert!(fs::metadata(&file).unwrap().permissions().readonly(), "{name}");
+    }
+    let warm = scratch.sr(&["--trace", trace.to_str().unwrap(), "build"]);
+    assert_eq!(summary(&warm), "profile=dev · 0 compiled, 14 reused\n");
+    assert_eq!(script_runs(&trace), 0);
+    fs::remove_file(&trace).unwrap();
+    // The tree that each project shares keeps its commit, so it verifies.
+    let shared = scratch.0.join("store/src-v1").join(&tree).join("crates");
+    let held = |file: &str| fs::read_to_string(shared.join(file)).ok();
+    let kept = ["over/src/bindings.rs", "adds/src/added.rs", "renames/src/bindings.rs"].map(held);
+    assert_eq!(kept, [Some(committed.clone()), None, Some(committed)]);
+    let verified = scratch.sr(&["store", "verify", "--format", "json"]);
+    let stdout = String::from_utf8_lossy(&verified.stdout);
+    assert_eq!(verified.status.code(), Some(0), "{stdout}");
+    // The tree digest of the run holds the copy: a changed file of it does not verify.
+    let file = copy("over").join("src/bindings.rs");
+    let mut permissions = fs::metadata(&file).unwrap().permissions();
+    #[expect(clippy::permissions_set_readonly_false, reason = "the test damages the copy")]
+    permissions.set_readonly(false);
+    fs::set_permissions(&file, permissions).unwrap();
+    fs::write(&file, word("damaged")).unwrap();
+    let out = copy("over").ancestors().nth(4).unwrap().file_name().unwrap().to_owned();
+    let verified = scratch.sr(&["store", "verify", "--format", "json"]);
+    let stdout = String::from_utf8_lossy(&verified.stdout);
+    let message = format!(
+        "\"code\":\"SR5021\",\"message\":\"`out/{}` in the store does not verify\"",
+        out.to_string_lossy()
+    );
+    assert_eq!(verified.status.code(), Some(1), "{stdout}");
+    assert!(stdout.contains(&message), "{stdout}");
+}
+
+/// The packages that the output directory of each run of a build script of the tree `tree` ([`scripted`]) holds as
+/// copies, sorted. Each other package there is a link to its package in the tree.
+fn copies(scratch: &Scratch, tree: &str) -> Vec<Vec<String>> {
+    let shared = scratch.0.join("store/src-v1").join(tree).join("crates");
+    let mut copies = Vec::new();
+    for dir in scratch.outputs() {
+        let Ok(entries) = fs::read_dir(dir.join("source").join(tree).join("crates")) else {
+            continue;
+        };
+        let mut copied = Vec::new();
+        for entry in entries.map(Result::unwrap) {
+            let name = entry.file_name().into_string().unwrap();
+            if fs::symlink_metadata(entry.path()).unwrap().is_dir() {
+                copied.push(name);
+            } else {
+                let target = fs::canonicalize(entry.path()).unwrap();
+                assert_eq!(target, fs::canonicalize(shared.join(&name)).unwrap(), "{name}");
+            }
+        }
+        copied.sort();
+        copies.push(copied);
+    }
+    copies.sort();
+    copies
+}
+
+/// Contract (the write rule): the kernel keeps the store read-only to each process of a build script of a
+/// dependency, beside its output directory, which holds its private copy. A write through a link of the copy into
+/// another package of its tree fails, so the tree that each project shares keeps its commit, and the build fails with
+/// SR5009. Its note names the real path that the rule refused and what the rule lets the script write. Catches a rule
+/// that a path through a link escapes, as a check of the path before the kernel follows the link does, and a refusal
+/// that gives only the message of the host. Oracle: the fixture by hand. `writes` makes `src/added.rs` in `sibling`,
+/// the next package of its repository. The test needs a host whose kernel keeps the rule: macOS, Linux with Landlock
+/// of ABI 2 or later, or Windows.
+#[test]
+fn a_dependency_build_script_writes_no_other_package_of_its_tree() {
+    let scratch = Scratch::new("script-sibling");
+    assert!(
+        subrosa::sys::process::contains(),
+        "the kernel of this host keeps no write rule: Linux needs Landlock of ABI 2 or later"
+    );
+    let script = "fn main() {\n    std::fs::write(\"../sibling/src/added.rs\", \"\").unwrap();\n}\n";
+    let (url, tree) = scripted(
+        &scratch,
+        &[
+            ("writes", script, &[("src/lib.rs", "")]),
+            ("sibling", "fn main() {}\n", &[("src/lib.rs", "")]),
+        ],
+    );
+    scratch.write(
+        "app/subrosa.toml",
+        &format!(
+            "[package]\nname = \"app\"\n\n[deps]\nutil = true\nwrites = {{ git = \"{url}\", branch = \"main\" }}\n"
+        ),
+    );
+    let built = scratch.sr(&["build"]);
+    let stderr = String::from_utf8_lossy(&built.stderr);
+    assert_eq!(built.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("error[SR5009]: the build script of `writes` failed"),
+        "{stderr}"
+    );
+    let added = scratch
+        .0
+        .join("store/src-v1")
+        .join(&tree)
+        .join("crates/sibling/src/added.rs");
+    assert!(!added.exists(), "{}", added.display());
+    let real = real(added.parent().unwrap()).join("added.rs");
+    // The rule of Windows keeps only the store.
+    let only = if cfg!(windows) {
+        "in the store, a build script"
+    } else {
+        "a build script"
+    };
+    let note = format!(
+        "the write rule refused its write of `{}`: {only} of a dependency writes only its package, `OUT_DIR`, and its \
+         temporary directory",
+        real.display()
+    );
+    assert!(stderr.contains(&note), "{stderr}");
+}
+
+/// Contract (the write rule): the kernel keeps the store read-only to each compile that loads a proc macro,
+/// also to a proc macro of a dependency that expands in a crate of the workspace. So a macro that writes its own package
+/// in the store fails the compile, and the tree that each project shares keeps its commit. A note of SR5003 names the
+/// path that the rule refused and what the rule lets the compile write. Catches a compile of the workspace that no rule
+/// contains, where the code of a dependency runs, and a refusal that gives only the message of the host. Oracle: the
+/// fixture by hand. `pen::write!()` writes `written` beside the manifest that `CARGO_MANIFEST_DIR` named when its crate
+/// compiled: its package in the store. The test needs a host whose kernel keeps the rule: macOS, Linux with Landlock of
+/// ABI 2 or later, or Windows.
+#[test]
+fn a_proc_macro_writes_no_package_of_the_store() {
+    let scratch = Scratch::new("macro-store");
+    assert!(
+        subrosa::sys::process::contains(),
+        "the kernel of this host keeps no write rule: Linux needs Landlock of ABI 2 or later"
+    );
+    let manifest = "[package]\nname = \"pen\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lib]\nproc-macro = true\n";
+    let lib = "#[proc_macro]\npub fn write(_: proc_macro::TokenStream) -> proc_macro::TokenStream {\n    \
+               std::fs::write(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/written\"), \"\").unwrap();\n    \
+               proc_macro::TokenStream::new()\n}\n";
+    scratch.write("pen/Cargo.toml", manifest);
+    scratch.write("pen/src/lib.rs", lib);
+    let pen = scratch.0.join("pen");
+    git::run(&pen, &["init", "-q"]);
+    git::run(&pen, &["add", "-A"]);
+    git::run(&pen, &["commit", "-q", "-m", "one"]);
+    let revision = git::run(&pen, &["rev-parse", "HEAD"]);
+    let dep = format!("pen = {{ git = \"{}\", branch = \"main\" }}\n", git::file_url(&pen));
+    scratch.write(
+        "app/subrosa.toml",
+        &format!("[package]\nname = \"app\"\n\n[deps]\nutil = true\n{dep}"),
+    );
+    scratch.write("app/src/main.rs", "pen::write!();\n\nfn main() {}\n");
+    let built = scratch.sr(&["build"]);
+    let stderr = String::from_utf8_lossy(&built.stderr);
+    assert_eq!(built.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("proc macro panicked"), "{stderr}");
+    let tree = scratch
+        .0
+        .join("store/src-v1")
+        .join(format!("git-{}", revision.get(..32).unwrap()));
+    assert!(tree.is_dir() && !tree.join("written").exists(), "{}", tree.display());
+    // The rule of Windows keeps only the store.
+    let rule = match cfg!(windows) {
+        true => "in the store, such a compile writes only its output directory and its temporary directory",
+        false => {
+            "such a compile writes only the workspace outside the store, its output directory, and its temporary directory"
+        }
+    };
+    let note = format!(
+        "`app` loads a proc macro, and the write rule refused its write of `{}`: {rule}",
+        real(&tree).join("written").display()
+    );
+    assert!(stderr.contains(&note), "{stderr}");
+}
+
+/// Contract (the write rule, SR5078): each command that runs the code of a dependency either keeps the write rule or
+/// tells one time that this host keeps none. Catches a host with no rule that tells nothing, a warning for each action,
+/// and a warning on a host that keeps the rule. Oracle: the fixture by hand. The build scripts of `one` and `two` each
+/// try a write into `sibling`, the next package of their repository, and pass. The files in the store show whether the
+/// kernel refused the writes. A Linux kernel refuses them from Landlock of ABI 2, and each other host refuses them.
+#[test]
+fn a_build_keeps_the_write_rule_or_tells_one_time_that_the_host_has_none() {
+    let scratch = Scratch::new("script-unruled");
+    let script =
+        |name: &str| format!("fn main() {{\n    drop(std::fs::write(\"../sibling/src/{name}.rs\", \"\"));\n}}\n");
+    let (url, tree) = scripted(
+        &scratch,
+        &[
+            ("one", &script("one"), &[("src/lib.rs", "")]),
+            ("two", &script("two"), &[("src/lib.rs", "")]),
+            ("sibling", "fn main() {}\n", &[("src/lib.rs", "")]),
+        ],
+    );
+    let dep = |name: &str| format!("{name} = {{ git = \"{url}\", branch = \"main\" }}\n");
+    scratch.write(
+        "app/subrosa.toml",
+        &format!(
+            "[package]\nname = \"app\"\n\n[deps]\nutil = true\n{}{}",
+            dep("one"),
+            dep("two")
+        ),
+    );
+    let built = scratch.sr(&["build"]);
+    let stderr = String::from_utf8_lossy(&built.stderr);
+    assert_eq!(built.status.code(), Some(0), "{stderr}");
+    let sibling = scratch.0.join("store/src-v1").join(&tree).join("crates/sibling/src");
+    let wrote = ["one.rs", "two.rs"].map(|file| sibling.join(file).exists());
+    let told = stderr
+        .matches("warning[SR5078]: this host keeps no write rule for the code of a dependency")
+        .count();
+    let expected = if wrote[0] { (1, [true; 2]) } else { (0, [false; 2]) };
+    assert_eq!((told, wrote), expected, "{stderr}");
+}
+
+/// The real path of `path`, in the form that a diagnostic names: on Windows with no `\\?\` before it.
+fn real(path: &Path) -> PathBuf {
+    let real = fs::canonicalize(path).unwrap();
+    let plain = real.to_str().unwrap().strip_prefix(r"\\?\").map(PathBuf::from);
+    plain.unwrap_or(real)
+}
+
+/// Contract: a build script of a dependency can fail with no write
+/// below its package. Its build then fails after one run, with SR5009. Catches a second run for each failure, which has
+/// no bound for a script that runs a long C build. Oracle: the fixture by hand. The script reads a file of its package
+/// and exits with code 3.
+#[test]
+fn a_dependency_build_script_that_fails_runs_once() {
+    let scratch = Scratch::new("script-fails");
+    let script = "fn main() {\n    assert!(std::fs::read_to_string(\"src/lib.rs\").unwrap().is_empty());\n    \
+                  std::process::exit(3);\n}\n";
+    let (url, _) = scripted(&scratch, &[("fails", script, &[("src/lib.rs", "")])]);
+    scratch.write(
+        "app/subrosa.toml",
+        &format!(
+            "[package]\nname = \"app\"\n\n[deps]\nutil = true\nfails = {{ git = \"{url}\", branch = \"main\" }}\n"
+        ),
+    );
+    let trace = scratch.0.with_extension("trace.json");
+    let built = scratch.sr(&["--trace", trace.to_str().unwrap(), "build"]);
+    let stderr = String::from_utf8_lossy(&built.stderr);
+    assert_eq!(built.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("error[SR5009]: the build script of `fails` failed: it exited with code 3"),
+        "{stderr}"
+    );
+    assert_eq!(script_runs(&trace), 1);
+    fs::remove_file(&trace).unwrap();
+}
+
+/// Contract: a dependency script that writes below its package through a program builds once on each Unix host, on its
+/// private copy. On macOS no tracer enters `/bin/sh`, so no trace shows its write, and the stamp of the copy shows it.
+/// A run that lacks a declared variable goes again with that variable. A run that changed nothing keeps a link in
+/// place of its copy, also when it started a program with no record. A script that fails after such a program fails
+/// its build after one run (SR5009).
+///
+/// Catches a write that no trace shows and that the run loses with its copy, and a copy that a run that wrote nothing
+/// keeps. Catches a run that goes again more than once. Oracle: the fixture by hand. `shell` replaces the text of a
+/// committed file through `/bin/sh`. `needs` runs a shell, then fails without `SUBROSA_TEST_NEEDED`, which the test
+/// sets. `broken` runs a shell that exits with code 1.
+#[cfg(unix)]
+#[test]
+fn a_dependency_build_script_that_writes_through_a_shell_runs_once_on_its_private_copy() {
+    let scratch = Scratch::new("script-shell");
+    let shell = |command: &str| {
+        format!(
+            "fn main() {{\n    let status = std::process::Command::new(\"/bin/sh\")\n        \
+             .args([\"-c\", {command:?}])\n        .status()\n        .unwrap();\n    assert!(status.success());\n}}\n"
+        )
+    };
+    let writes = shell("echo 'pub const WORD: &str = \"shell\";' > src/bindings.rs");
+    let committed = "pub const WORD: &str = \"committed\";\n";
+    let needs = "fn main() {\n    println!(\"cargo:rerun-if-env-changed=SUBROSA_TEST_NEEDED\");\n    \
+                 let status = std::process::Command::new(\"/bin/sh\").args([\"-c\", \"true\"]).status().unwrap();\n    \
+                 assert!(status.success());\n    \
+                 let value = std::env::var(\"SUBROSA_TEST_NEEDED\").unwrap();\n    \
+                 println!(\"cargo:rustc-env=NEEDED={value}\");\n}\n";
+    let (url, tree) = scripted(
+        &scratch,
+        &[
+            (
+                "shell",
+                &writes,
+                &[("src/lib.rs", "pub mod bindings;\n"), ("src/bindings.rs", committed)],
+            ),
+            (
+                "needs",
+                needs,
+                &[("src/lib.rs", "pub const NEEDED: &str = env!(\"NEEDED\");\n")],
+            ),
+            ("broken", &shell("exit 1"), &[("src/lib.rs", "")]),
+        ],
+    );
+    let manifest = |deps: &str| format!("[package]\nname = \"app\"\n\n[deps]\nutil = true\n{deps}");
+    let dep = |name: &str| format!("{name} = {{ git = \"{url}\", branch = \"main\" }}\n");
+    scratch.write(
+        "app/subrosa.toml",
+        &manifest(&format!("{}{}", dep("shell"), dep("needs"))),
+    );
+    scratch.write(
+        "app/src/main.rs",
+        "fn main() {\n    println!(\"{} {} {}\", util::greet(), shell::bindings::WORD, needs::NEEDED);\n}\n",
+    );
+    let trace = scratch.0.with_extension("trace.json");
+    let build = || {
+        let mut command = scratch.command(&["--trace", trace.to_str().unwrap(), "build"]);
+        command.env("SUBROSA_TEST_NEEDED", "here").output().unwrap()
+    };
+    let built = build();
+    let stderr = String::from_utf8_lossy(&built.stderr);
+    assert_eq!(built.status.code(), Some(0), "{stderr}");
+    assert_eq!(
+        script_runs(&trace),
+        3,
+        "shell runs once, and needs twice: its first run lacks its variable"
+    );
+    let ran = Command::new(scratch.0.join("target/debug/app")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "hi shell here\n");
+    // Only the run that wrote keeps its copy.
+    let empty: Vec<&str> = Vec::new();
+    assert_eq!(copies(&scratch, &tree), [empty, vec!["shell"]]);
+    scratch.write("app/subrosa.toml", &manifest(&dep("broken")));
+    let failed = build();
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert_eq!(failed.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("error[SR5009]: the build script of `broken` failed: it exited with code 101"),
+        "{stderr}"
+    );
+    assert_eq!(script_runs(&trace), 1);
+    fs::remove_file(&trace).unwrap();
+}
+
+/// Contract: `sr vendor` copies locked git revision trees to `git/<revision>/`. The store acquires
+/// and supplies them. A build with an empty store copies the tree from there into the store with its package index,
+/// starts no git process, and builds offline. A second `sr vendor` copies nothing, and a directory that lacks the
+/// tree is SR4001, which names its path. Each copy keeps the executable bit of each file that the tree marks, and no
+/// other file takes one. Catches vendor directories without git trees, git use instead of copied trees, missing
+/// package indexes preventing internal path bindings, and repeated copies. Catches lost or added executable bits.
+/// Oracle: program output, `process` trace spans, the modes that the commit records, and hand-counted summaries for
+/// `util`, `gitinner`, `gitdep`, and `app`.
+#[test]
+fn sr_vendor_copies_each_git_tree_that_a_build_reads() {
+    let scratch = Scratch::new("vendor-git");
+    let up = scratch.0.join("up");
+    scratch.write(
+        "up/Cargo.toml",
+        "[package]\nname = \"gitdep\"\nversion = \"0.2.0\"\nedition = \"2021\"\n\n[dependencies]\ngitinner = { path = \"crates/inner\" }\n",
+    );
+    scratch.write(
+        "up/src/lib.rs",
+        "pub fn word() -> &'static str {\n    gitinner::WORD\n}\n",
+    );
+    scratch.write(
+        "up/crates/inner/Cargo.toml",
+        "[package]\nname = \"gitinner\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    scratch.write("up/crates/inner/src/lib.rs", "pub const WORD: &str = \"git\";\n");
+    // A script that the tree marks executable, beside files that it does not mark.
+    scratch.write("up/run.sh", "#!/bin/sh\n");
+    #[cfg(unix)]
+    let executable = |path: &Path| {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).unwrap().permissions().mode() & 0o111 != 0
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(up.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    git::run(&up, &["init", "-q"]);
+    git::run(&up, &["add", "-A"]);
+    git::run(&up, &["commit", "-q", "-m", "one"]);
+    let revision = git::run(&up, &["rev-parse", "HEAD"]);
+    let url = git::file_url(&up);
+    scratch.write(
+        "app/subrosa.toml",
+        &format!(
+            "[package]\nname = \"app\"\n\n[deps]\nutil = true\ngitdep = {{ git = \"{url}\", branch = \"main\" }}\n"
+        ),
+    );
+    scratch.write(
+        "app/src/main.rs",
+        "fn main() {\n    println!(\"{} {}\", util::greet(), gitdep::word());\n}\n",
+    );
+    let vendor = || {
+        let output = scratch.sr(&["vendor"]);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        let last = summary(&output).lines().last().unwrap_or_default().to_owned();
+        assert_eq!(output.status.code(), Some(0), "{stderr}");
+        last
+    };
+    assert_eq!(vendor(), "Finished vendor · 1 lock, 1 source, 1 fetched");
+    let copy = scratch.0.join("vendor/git").join(&revision);
+    for file in ["Cargo.toml", "src/lib.rs", "crates/inner/src/lib.rs"] {
+        assert!(copy.join(file).is_file(), "{file}");
+    }
+    #[cfg(unix)]
+    assert_eq!(
+        (executable(&copy.join("run.sh")), executable(&copy.join("src/lib.rs"))),
+        (true, false)
+    );
+    assert_eq!(vendor(), "Finished vendor · 1 lock, 1 source, 0 fetched");
+    drop(subrosa::sys::fs::remove_protected(&scratch.0.join("store")));
+    let trace = scratch.0.with_extension("trace.json");
+    let built = scratch.sr(&["--trace", trace.to_str().unwrap(), "build", "--offline"]);
+    assert_eq!(
+        (built.status.code(), summary(&built)),
+        (Some(0), "profile=dev · 4 compiled, 0 reused\n".to_owned()),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    assert_eq!(git::processes(&fs::read_to_string(&trace).unwrap()), 0, "no git");
+    fs::remove_file(&trace).unwrap();
+    #[cfg(unix)]
+    {
+        let tree = (scratch.0.join("store/src-v1")).join(format!("git-{}", revision.get(..32).unwrap()));
+        assert_eq!(
+            (executable(&tree.join("run.sh")), executable(&tree.join("src/lib.rs"))),
+            (true, false)
+        );
+    }
+    let ran = Command::new(scratch.0.join("target/debug/app")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "hi git\n");
+    // A resolve reads the package index of the copy in the store: the path dependency of the tree binds offline.
+    scratch.write(
+        "app/subrosa.toml",
+        &format!(
+            "[package]\nname = \"app\"\n\n[deps]\nutil = true\ngitdep = {{ git = \"{url}\", branch = \"main\" }}\n\
+             gitinner = {{ git = \"{url}\", branch = \"main\" }}\n"
+        ),
+    );
+    let relocked = scratch.sr(&["lock", "--offline"]);
+    assert_eq!(relocked.status.code(), Some(0));
+    drop(subrosa::sys::fs::remove_protected(&copy));
+    drop(subrosa::sys::fs::remove_protected(&scratch.0.join("store")));
+    let short = scratch.sr(&["build", "--offline"]);
+    let stderr = String::from_utf8_lossy(&short.stderr).replace("\r\n", "\n");
+    let missing = format!("error[SR4001]: the vendor directory holds no tree of `{url}` at {revision}\n");
+    assert_eq!(
+        (short.status.code(), stderr.starts_with(&missing)),
+        (Some(1), true),
+        "{stderr}"
+    );
+}
+
+/// The build script of a package of `sr package`: it reads `data/table.txt` and writes it as Rust into `OUT_DIR`.
+pub(super) const TABLE: &str = "fn main() {\n    let table = std::fs::read_to_string(\"data/table.txt\").unwrap();\n    \
+     let out = std::env::var(\"OUT_DIR\").unwrap();\n    \
+     std::fs::write(format!(\"{out}/table.rs\"), format!(\"{table:?}\")).unwrap();\n    \
+     println!(\"cargo::rerun-if-changed=data/table.txt\");\n}\n";
+
+/// Writes the publishable member `app` of `members` into `scratch`: a library that holds the table of its build
+/// script, a binary that prints it, `tests/main.rs`, `README.md`, and `data/`.
+pub(super) fn publishable(scratch: &Scratch, members: &str) {
+    let pin = pinned::channel();
+    scratch.write(
+        "subrosa.toml",
+        &format!("[workspace]\nmembers = [{members}]\n\n[toolchain]\nchannel = \"{pin}\"\n"),
+    );
+    scratch.write(
+        "app/subrosa.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nlicense = \"MIT\"\ndescription = \"Prints a table.\"\n\
+         publish = [\"crates-io\"]\n",
+    );
+    scratch.write("app/build.rs", TABLE);
+    scratch.write(
+        "app/src/lib.rs",
+        "pub fn table() -> &'static str {\n    include!(concat!(env!(\"OUT_DIR\"), \"/table.rs\"))\n}\n",
+    );
+    scratch.write("app/src/main.rs", "fn main() {\n    print!(\"{}\", app::table());\n}\n");
+    scratch.write(
+        "app/tests/main.rs",
+        "#[test]\nfn reads() {\n    assert!(!app::table().is_empty());\n}\n",
+    );
+    scratch.write("app/README.md", "# app\n");
+    scratch.write("app/data/table.txt", "the table\n");
+    scratch.write("app/data/other.txt", "the other table\n");
+}
+
+/// The value of the key `key` of the first `package` record of the JSON lines `stdout`.
+pub(super) fn packaged(stdout: &[u8], key: &str) -> String {
+    let stdout = String::from_utf8_lossy(stdout);
+    let record = (stdout.lines())
+        .find(|line| line.starts_with(r#"{"type":"package","#))
+        .unwrap();
+    let value = record.split_once(&format!(r#""{key}":"#)).unwrap().1;
+    value.split([',', '}']).next().unwrap().trim_matches('"').to_owned()
+}
+
+/// The text of the file `name` at the top of the archive at `path`, through the gzip and tar readers of subrosa.
+pub(super) fn archived(path: &Path, name: &str) -> String {
+    use subrosa::format::{gzip, tar};
+    let mut bytes = Vec::new();
+    let mut inflate = |inflated: &[u8]| {
+        bytes.extend_from_slice(inflated);
+        std::ops::ControlFlow::Continue(())
+    };
+    gzip::Reader::default()
+        .read(&fs::read(path).unwrap(), &mut inflate)
+        .unwrap();
+    let (mut file, mut inside) = (Vec::new(), false);
+    let mut take = |event: tar::Event<'_>| match event {
+        tar::Event::Entry(entry) => inside = entry.path.split(|&byte| byte == b'/').nth(1) == Some(name.as_bytes()),
+        tar::Event::Data(data) if inside => file.extend_from_slice(data),
+        _ => {}
+    };
+    tar::Reader::default().read(&bytes, &mut take).unwrap();
+    String::from_utf8(file).unwrap()
+}
+
+/// Contract: an absolute path dependency through a link names the member there while the link leads into the
+/// workspace. Once the link leads outside, it names the package there. The engine tracks the real path of each
+/// directory that decides the answer. Catches a warm build that keeps the member of the old target of the link. Oracle: the text
+/// of each package, by hand. Two warm runs before the change leave no racy stamp, so the third run reuses each answer
+/// whose tracked inputs did not change.
+#[cfg(unix)]
+#[test]
+fn an_absolute_path_through_a_link_names_the_package_where_the_link_leads() {
+    let scratch = Scratch::new("retargeted-link");
+    let base = scratch.0.parent().unwrap();
+    let (link, outside) = (base.join("link"), base.join("outside"));
+    let root = format!(
+        "[workspace]\nmembers = [\"app\", \"greet\"]\n\n[toolchain]\nchannel = \"{}\"\n",
+        pinned::channel()
+    );
+    scratch.write("subrosa.toml", &root);
+    let app = format!(
+        "[package]\nname = \"app\"\n\n[deps]\ngreet = {{ path = {:?} }}\n",
+        link.join("greet")
+    );
+    scratch.write("app/subrosa.toml", &app);
+    scratch.write("app/src/main.rs", "fn main() {\n    println!(\"{}\", greet::WHO);\n}\n");
+    scratch.write("greet/subrosa.toml", "[package]\nname = \"greet\"\n");
+    scratch.write("greet/src/lib.rs", "pub const WHO: &str = \"member\";\n");
+    fs::create_dir_all(outside.join("greet/src")).unwrap();
+    let cargo = "[package]\nname = \"greet\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+    fs::write(outside.join("greet/Cargo.toml"), cargo).unwrap();
+    fs::write(outside.join("greet/src/lib.rs"), "pub const WHO: &str = \"outside\";\n").unwrap();
+    std::os::unix::fs::symlink(&*scratch.0, &link).unwrap();
+    let run = || String::from_utf8(scratch.sr(&["run", "-p", "app"]).stdout).unwrap();
+    assert_eq!([run(), run()], ["member\n", "member\n"]);
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    assert_eq!(run(), "outside\n");
+}
+
+/// `sr build --deps` builds each third-party unit of a request from the manifests and the lock alone. It reads no
+/// first-party source file, also for a member proc macro and a member build script, whose third-party inputs build for
+/// the host. The later build compiles only first-party units. `sr query --view skeleton` gives equal bytes after a
+/// first-party source edit and a first-party version change, and other bytes after a feature change. Catches a deps
+/// build that needs a member source or misses a unit, a plan of the deps build whose third-party keys differ from those
+/// of the full build, and a skeleton that copies each manifest as it is. Oracle: the fixture, by hand. The deps build
+/// compiles the build script of `leaf`, `leaf` for the host (for `mac` and the build script of `app`) and for the
+/// target (for `mid`), with one run of the script for each, and `mid`: 6 actions. The full build reuses each of them,
+/// and adds the proc macro `mac`, the build script of `app` and its run, and `app`: 4 actions.
+#[test]
+fn a_deps_build_reads_the_manifests_alone_and_the_later_build_compiles_only_first_party_units() {
+    let scratch = Scratch::new("deps");
+    fs::remove_dir_all(scratch.0.join("util")).unwrap();
+    scratch.root(&["app", "mac"], "");
+    scratch.write(
+        "app/subrosa.toml",
+        "[package]\nname = \"app\"\n\n[deps]\nmac = true\nmid = \"1\"\n\n[build-deps]\nleaf = \"1\"\n",
+    );
+    scratch.write(
+        "mac/subrosa.toml",
+        "[package]\nname = \"mac\"\n\n[deps]\nleaf = \"1\"\n\n[crates.mac]\nkind = \"proc-macro\"\n",
+    );
+    let line = |name: &str, deps: &str, digit: char| {
+        format!(
+            "{{\"name\":\"{name}\",\"vers\":\"1.0.0\",\"deps\":[{deps}],\"cksum\":\"{}\",\"features\":{{\"loud\":[]}},\
+             \"yanked\":false,\"pubtime\":\"2026-01-01T00:00:00Z\"}}\n",
+            digit.to_string().repeat(64)
+        )
+    };
+    let leaf = r#"{"name":"leaf","req":"^1","features":[],"optional":false,"default_features":true,"target":null,"kind":"normal"}"#;
+    scratch.write("registry/config.json", "{\"dl\":\"https://static.crates.io/crates\"}");
+    scratch.write("registry/le/af/leaf", &line("leaf", "", '1'));
+    scratch.write("registry/3/m/mid", &line("mid", leaf, '2'));
+    let leaf = registry_tree("leaf", '1');
+    scratch.write(
+        &format!("{leaf}/Cargo.toml"),
+        "[package]\nname = \"leaf\"\nversion = \"1.0.0\"\nedition = \"2021\"\nbuild = \"build.rs\"\n\n\
+         [features]\nloud = []\n",
+    );
+    scratch.write(
+        &format!("{leaf}/build.rs"),
+        "fn main() {\n    println!(\"cargo::rustc-check-cfg=cfg(built)\");\n    println!(\"cargo::rustc-cfg=built\");\n}\n",
+    );
+    scratch.write(&format!("{leaf}/src/lib.rs"), "pub const BUILT: bool = cfg!(built);\n");
+    let mid = registry_tree("mid", '2');
+    scratch.write(
+        &format!("{mid}/Cargo.toml"),
+        "[package]\nname = \"mid\"\nversion = \"1.0.0\"\nedition = \"2021\"\n\n[dependencies]\nleaf = \"1\"\n\n\
+         [features]\nloud = []\n",
+    );
+    scratch.write(&format!("{mid}/src/lib.rs"), "pub const BUILT: bool = leaf::BUILT;\n");
+    let index = format!("index={}", scratch.0.join("registry").display());
+    let run = |args: &[&str]| scratch.sr(&[&["--set", &index][..], args].concat());
+    let deps = run(&["build", "--deps"]);
+    let locked = "Locked subrosa.lock: added leaf 1 1.0.0\nLocked subrosa.lock: added mid 1 1.0.0\n";
+    assert_eq!(
+        (deps.status.code(), summary(&deps)),
+        (Some(0), format!("{locked}profile=dev · 6 compiled, 0 reused\n"))
+    );
+    scratch.write(
+        "app/build.rs",
+        "fn main() {\n    assert!(leaf::BUILT);\n    println!(\"cargo::rustc-env=SCRIPT=ran\");\n}\n",
+    );
+    scratch.write(
+        "mac/src/lib.rs",
+        "#[proc_macro]\npub fn built(_: proc_macro::TokenStream) -> proc_macro::TokenStream {\n    \
+         leaf::BUILT.to_string().parse().unwrap()\n}\n",
+    );
+    scratch.write(
+        "app/src/main.rs",
+        "fn main() {\n    println!(\"{} {} {}\", mac::built!(), mid::BUILT, env!(\"SCRIPT\"));\n}\n",
+    );
+    let full = run(&["build"]);
+    assert_eq!(
+        (full.status.code(), summary(&full)),
+        (Some(0), "profile=dev · 4 compiled, 6 reused\n".to_owned())
+    );
+    let ran = Command::new(scratch.0.join("target/debug/app")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "true true ran\n");
+    let skeleton = |out: &str| {
+        let written = run(&[
+            "query",
+            "--view",
+            "skeleton",
+            "--out",
+            &scratch.0.join(out).display().to_string(),
+        ]);
+        assert_eq!(
+            (written.status.code(), summary(&written)),
+            (Some(0), "Finished query · 4 files written\n".to_owned())
+        );
+        ["subrosa.toml", "subrosa.lock", "app/subrosa.toml", "mac/subrosa.toml"]
+            .map(|file| fs::read_to_string(scratch.0.join(out).join(file)).unwrap())
+    };
+    let before = skeleton("out/before");
+    assert_eq!(before[1], fs::read_to_string(scratch.0.join("subrosa.lock")).unwrap());
+    assert_eq!(
+        before[2],
+        "[build-deps]\nleaf = \"1\"\n\n[deps]\nmac = true\nmid = \"1\"\n\n[package]\nname = \"app\"\n"
+    );
+    scratch.write(
+        "app/src/main.rs",
+        "fn main() {\n    println!(\"edited {}\", mid::BUILT);\n}\n",
+    );
+    scratch.write(
+        "app/subrosa.toml",
+        "[package]\nname = \"app\"\nversion = \"2.0.0\"\n\n[deps]\nmac = true\nmid = \"1\"\n\n[build-deps]\nleaf = \"1\"\n",
+    );
+    assert_eq!(skeleton("out/edited"), before);
+    scratch.write(
+        "app/subrosa.toml",
+        "[package]\nname = \"app\"\n\n[deps]\nmac = true\nmid = { version = \"1\", features = [\"loud\"] }\n\n\
+         [build-deps]\nleaf = \"1\"\n",
+    );
+    let featured = skeleton("out/featured");
+    assert_eq!(
+        featured[2],
+        "[build-deps]\nleaf = \"1\"\n\n[deps]\nmac = true\nmid = { features = [\"loud\"], version = \"1\" }\n\n\
+         [package]\nname = \"app\"\n"
+    );
+}

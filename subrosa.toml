@@ -1,0 +1,203 @@
+# No `rust-version`: the tool requires the nightly pinned in
+# rust-toolchain.toml, which a release number cannot express.
+[workspace]
+# Standalone workspaces with their own lockfiles, so dev-only dependencies
+# never enter this one.
+members = ["fuzz", "tracer", "xtask", "!tools/semver-oracle"]
+edition = "2024"
+license = "Apache-2.0"
+publish = []
+
+[domains.fuzz]
+members = ["fuzz"]
+
+[lints]
+warnings = "deny"
+ambiguous_negative_literals = "deny"
+c_void_returns = "deny"
+invalid_runtime_symbol_definitions = "deny"
+suspicious_runtime_symbol_definitions = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+# Safe Rust everywhere; the future `sys/` modules take a reasoned `expect`.
+unsafe_code = "deny"
+# Library documentation and `Debug` coverage.
+missing_docs = "deny"
+missing_debug_implementations = "deny"
+# Visibility says what is API: nothing `pub` that the crate root cannot reach.
+unreachable_pub = "deny"
+# `cfg(fuzzing)` is set by `sr fuzz` (fixed hashing in fuzz builds).
+unexpected_cfgs = "deny"
+
+[lints.clippy]
+# The complete production-ready default set. The negative priority lets every
+# individually reviewed lint below take precedence.
+default = { level = "deny", priority = -1 }
+# Concurrency and async correctness.
+arc_with_non_send_sync = "deny"
+await_holding_invalid_type = "deny"
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+non_send_fields_in_send_ty = "deny"
+significant_drop_in_scrutinee = "deny"
+# Production panics and incomplete control flow.
+panic = "deny"
+string_slice = "deny"
+todo = "deny"
+unchecked_time_subtraction = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+unwrap_used = "deny"
+# Dropped work, errors, and weak test diagnostics.
+assertions_on_result_states = "deny"
+let_underscore_must_use = "deny"
+unused_result_ok = "deny"
+# Numeric conversions and literals must make loss and sign changes explicit.
+cast_possible_truncation = "deny"
+cast_possible_wrap = "deny"
+cast_sign_loss = "deny"
+checked_conversions = "deny"
+fn_to_numeric_cast_any = "deny"
+invalid_upcast_comparisons = "deny"
+lossy_float_literal = "deny"
+# API clarity and maintainability.
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+dbg_macro = "deny"
+enum_glob_use = "deny"
+expl_impl_clone_on_copy = "deny"
+iter_not_returning_iterator = "deny"
+same_functions_in_if_condition = "deny"
+# Removable work: a formatted append writes into its string, with no temporary string.
+format_push_string = "deny"
+# Cargo semantics. Do not enable clippy::cargo wholesale.
+negative_feature_names = "deny"
+wildcard_dependencies = "deny"
+# High-signal nursery lints selected individually.
+coerce_container_to_any = "deny"
+collection_is_never_read = "deny"
+debug_assert_with_mut_call = "deny"
+literal_string_with_formatting_args = "deny"
+or_fun_call = "deny"
+path_buf_push_overwrite = "deny"
+read_zero_byte_vec = "deny"
+redundant_clone = "deny"
+suspicious_operation_groupings = "deny"
+trait_duplication_in_bounds = "deny"
+transmute_undefined_repr = "deny"
+uninhabited_references = "deny"
+volatile_composites = "deny"
+# Unsafe-code proof obligations and destructor correctness.
+as_ptr_cast_mut = "deny"
+as_pointer_underscore = "deny"
+borrow_as_ptr = "deny"
+cast_ptr_alignment = "deny"
+mem_forget = "deny"
+missing_safety_doc = "deny"
+ptr_as_ptr = "deny"
+ptr_cast_constness = "deny"
+ref_as_ptr = "deny"
+undocumented_unsafe_blocks = "deny"
+unnecessary_safety_comment = "deny"
+unnecessary_safety_doc = "deny"
+
+[lints.rustdoc]
+broken_intra_doc_links = "deny"
+private_intra_doc_links = "deny"
+
+[profile.dev.deps]
+opt-level = 0
+debug = "full"
+
+# Checked arithmetic in every profile. Fat LTO and one codegen unit cut the
+# release binary from 4.22 to 2.64 MB and its startup cost (size audit,
+# owner decision 2026-10-05). Thin LTO and PGO lose to fat LTO on macOS, Linux,
+# and Windows (2026-11-21): no faster workflow, and thin gives a larger
+# binary.
+# Debug test binaries hash toolchain files on each fresh store. Unoptimized BLAKE3 reads about 35 MB/s there.
+[profile.dev.packages.rscrypto]
+opt-level = 3
+
+[profile.release]
+overflow-checks = true
+lto = "fat"
+codegen-units = 1
+
+[profile.test.deps]
+opt-level = 0
+debug = "full"
+
+[profile.test.packages.rscrypto]
+opt-level = 3
+
+[profile.replay]
+inherits = "test"
+debug = "line-tables"
+
+[profile.bench]
+overflow-checks = true
+lto = "fat"
+codegen-units = 1
+
+[profile.fuzz]
+overflow-checks = true
+
+[profile.dist]
+overflow-checks = true
+
+# A Windows `sr` takes the static C runtime, so a new host needs no Visual C++ runtime (11.12).
+[target."cfg(all(windows, target_env = \"msvc\"))"]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+# The commit that `sr --version` states (`subrosa::REVISION`).
+[env]
+SR_REVISION = { git = "revision" }
+
+[toolchain]
+channel = "nightly-2026-11-25"
+components = ["clippy", "llvm-tools", "rustfmt", "rust-analyzer", "rust-src"]
+
+[package]
+name = "subrosa"
+version = "0.1.0"
+
+# Approved in the dependency ledger (overview §13.5). Runtime dependencies stay in `sys/`.
+[deps]
+rsasync = { git = "https://github.com/loadingalias/rsasync", branch = "main", features = ["std"], default-features = false }
+# rscrypto and rscrypto-rustls come from one revision of the rscrypto repository, so one rscrypto links (owner,
+# 2026-10-22). rustls is the revision that rscrypto-rustls pins. Each returns to crates.io at 11.12.
+rscrypto = { git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["std", "blake3", "sha2", "rapidhash", "crc32", "ed25519", "siphash"], default-features = false }
+rscrypto-rustls = { git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["sha2", "hmac", "hkdf", "aes-gcm", "chacha20poly1305", "x25519", "p256-ecdh", "p384-ecdh", "ml-kem", "ecdsa-p256", "ecdsa-p384", "ed25519", "rsa"], default-features = false }
+rustls = { version = "=0.24.0-dev.3", features = ["std", "webpki"], default-features = false }
+tokio = { version = "=1.54.1", features = ["process", "rt", "signal", "sync", "time"], default-features = false }
+libc = { version = "=0.2.191", when = "cfg(unix)" }
+signal-hook-registry = { version = "=1.4.8", when = "cfg(unix)" }
+windows-sys = { version = "=0.61.2", features = ["Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Globalization", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"], default-features = false, when = "cfg(windows)" }
+
+[crates.sr]
+kind = "bin"
+path = "src/main.rs"
+
+[crates.build]
+kind = "test"
+path = "tests/build/main.rs"
+
+[crates.cli]
+kind = "test"
+path = "tests/main.rs"
+
+[crates.formats]
+kind = "test"
+path = "tests/formats.rs"
+
+[cfg]
+fuzzing = []
+
+# The import of `slow-timeout` of `.config/nextest.toml`: a test is slow after 60 s, and its deadline is 10 periods.
+[test]
+timeout = 600
+slow = 60
+
+# These tests need the checkout's admission service to themselves. Reserve the runner before starting each test.
+[test.groups.machine-lease]
+tests = ["test:*::machine_lease_*"]
+cores = "all"

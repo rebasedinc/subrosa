@@ -1,0 +1,6229 @@
+//! C library hooks for Linux and macOS.
+
+use super::entropy;
+use super::record::{self, PATH, Shared, TOKEN, Text, gap, opened, push};
+use super::socket::{self, ADDRESS, AF_INET, AF_INET6};
+
+use core::{
+    cell::UnsafeCell,
+    ffi::{CStr, VaList, c_char, c_int, c_uint, c_void},
+    ptr,
+    sync::atomic::{
+        AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize,
+        Ordering::{AcqRel, Acquire, Relaxed, Release},
+        fence,
+    },
+};
+
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
+    // SAFETY: `abort` has no precondition.
+    unsafe { abort() }
+}
+
+// The unwind tables of the precompiled `core` name the unwind personality of Rust, which the C library of the host does
+// not define. The tracer never unwinds (`panic=abort`), so a hidden name with no code satisfies each reference, and the
+// loader of each process looks for none.
+#[cfg(target_os = "linux")]
+core::arch::global_asm!(
+    ".globl rust_eh_personality",
+    ".hidden rust_eh_personality",
+    ".set rust_eh_personality, 0"
+);
+
+#[cfg(target_os = "linux")]
+mod host {
+    use core::ffi::c_int;
+
+    pub(crate) const PRELOAD: &[u8] = b"LD_PRELOAD";
+    pub(crate) const EINPROGRESS: c_int = 115;
+    pub(crate) const MONOTONIC: c_int = 1;
+    /// The clock that stamps a change of a file: `CLOCK_REALTIME_COARSE`.
+    pub(crate) const STAMP: c_int = 5;
+    pub(crate) const AT_FDCWD: c_int = -100;
+    pub(crate) const AT_EMPTY_PATH: c_int = 0x1000;
+    pub(crate) const O_CREAT: c_int = 0o100;
+    pub(crate) const O_EXCL: c_int = 0o200;
+    pub(crate) const O_TRUNC: c_int = 0o1000;
+    pub(crate) const O_CLOEXEC: c_int = 0o2_000_000;
+    pub(crate) const O_DIRECTORY: c_int = if cfg!(any(target_arch = "aarch64", target_arch = "arm")) {
+        0o40_000
+    } else {
+        0o200_000
+    };
+    pub(crate) const MAP_PRIVATE_ANONYMOUS: c_int = 0x22;
+    pub(crate) const ENOSYS: c_int = 38;
+    pub(crate) const ENAMETOOLONG: c_int = 36;
+    pub(crate) const ELOOP: c_int = 40;
+    pub(crate) const RTLD_NOLOAD: c_int = 4;
+    pub(crate) const GLOB_ALTDIRFUNC: c_int = 1 << 9;
+    pub(crate) const GLOB_ABORTED: c_int = 2;
+    /// The bytes of the headers and notes of a program that the route reads (see `supervised`).
+    pub(crate) const ELF: usize = crate::elf::BYTES;
+
+    /// Whether an open with `flags` takes a mode after them: one that creates a file, or one of an unnamed file
+    /// (`__O_TMPFILE`), as `__OPEN_NEEDS_MODE` of glibc decides.
+    pub(crate) const fn moded(flags: c_int) -> bool {
+        const TMPFILE: c_int = 0o20_000_000;
+        flags & O_CREAT != 0 || flags & TMPFILE == TMPFILE
+    }
+
+    /// Whether the clock `id` gives no time of day: a monotonic clock, a boot clock, or the CPU clock of a process or a
+    /// thread. A negative ID names a CPU clock, unless its low bits are 3: then it names the clock of a descriptor, which
+    /// can be a clock of the time of day. Each other ID can give the time of day.
+    pub(crate) const fn steady(id: c_int) -> bool {
+        match id {
+            1..=4 | 6 | 7 | 9 => true,
+            id if id < 0 => id & 7 != 3,
+            _ => false,
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod host {
+    use core::ffi::c_int;
+
+    pub(crate) const PRELOAD: &[u8] = b"DYLD_INSERT_LIBRARIES";
+    pub(crate) const EINPROGRESS: c_int = 36;
+    pub(crate) const MONOTONIC: c_int = 6;
+    /// The clock that stamps a change of a file: `CLOCK_REALTIME`.
+    pub(crate) const STAMP: c_int = 0;
+    pub(crate) const AT_FDCWD: c_int = -2;
+    pub(crate) const AT_EMPTY_PATH: c_int = 0x400;
+    pub(crate) const O_CREAT: c_int = 0x200;
+    pub(crate) const O_EXCL: c_int = 0x800;
+    pub(crate) const O_TRUNC: c_int = 0x400;
+    pub(crate) const O_CLOEXEC: c_int = 0x0100_0000;
+    pub(crate) const O_DIRECTORY: c_int = 0x0010_0000;
+    pub(crate) const MAP_PRIVATE_ANONYMOUS: c_int = 0x1002;
+    pub(crate) const ENOSYS: c_int = 78;
+    pub(crate) const ENAMETOOLONG: c_int = 63;
+    pub(crate) const ELOOP: c_int = 62;
+    pub(crate) const RTLD_NOLOAD: c_int = 0x10;
+    pub(crate) const GLOB_ALTDIRFUNC: c_int = 0x40;
+    pub(crate) const GLOB_ABORTED: c_int = -2;
+    pub(crate) const F_GETPATH: c_int = 50;
+    /// macOS routes no program (see `supervised`).
+    pub(crate) const ELF: usize = 0;
+
+    /// Whether an open with `flags` takes a mode after them: one that creates a file.
+    pub(crate) const fn moded(flags: c_int) -> bool {
+        flags & O_CREAT != 0
+    }
+
+    /// Whether the clock `id` gives no time of day: a monotonic clock, an uptime clock, or the CPU clock of a process or
+    /// a thread. Each other ID can give the time of day.
+    pub(crate) const fn steady(id: c_int) -> bool {
+        matches!(id, 4 | 5 | 6 | 8 | 9 | 12 | 16)
+    }
+}
+
+use crate::metadata::{Call, Validation};
+
+/// A hook `$name` that calls `$hook` with the arguments of the call and then the address that the call returns to,
+/// which `$x86` or `$arm` holds: the argument register after the last argument of the function. The hook returns to
+/// that address itself.
+macro_rules! asking {
+    ($(#[$attribute:meta])* $name:ident => $hook:ident, $x86:literal, $arm:literal) => {
+        $(#[$attribute])*
+        #[cfg(target_arch = "x86_64")]
+        #[unsafe(naked)]
+        unsafe extern "C" fn $name() {
+            core::arch::naked_asm!(concat!("mov ", $x86, ", [rsp]"), "jmp {hook}", hook = sym $hook);
+        }
+
+        $(#[$attribute])*
+        #[cfg(target_arch = "aarch64")]
+        #[unsafe(naked)]
+        unsafe extern "C" fn $name() {
+            core::arch::naked_asm!(concat!("mov ", $arm, ", x30"), "b {hook}", hook = sym $hook);
+        }
+    };
+}
+
+use host::{
+    AT_EMPTY_PATH, AT_FDCWD, EINPROGRESS, ELF, ELOOP, ENAMETOOLONG, ENOSYS, GLOB_ABORTED, GLOB_ALTDIRFUNC,
+    MAP_PRIVATE_ANONYMOUS, O_CLOEXEC, O_CREAT, O_DIRECTORY, O_EXCL, O_TRUNC, PRELOAD, RTLD_NOLOAD, moded,
+};
+
+const EFAULT: c_int = 14;
+const O_WRONLY: c_int = 1;
+const O_RDWR: c_int = 2;
+const RTLD_LAZY: c_int = 1;
+const F_GETFL: c_int = 3;
+const O_ACCMODE: c_int = 3;
+const EPERM: c_int = 1;
+const ENOENT: c_int = 2;
+const EACCES: c_int = 13;
+const EROFS: c_int = 30;
+const ENOTDIR: c_int = 20;
+const EEXIST: c_int = 17;
+const PROT_READ_WRITE: c_int = 3;
+const F_OK: c_int = 0;
+const X_OK: c_int = 1;
+const AF_UNIX: u16 = 1;
+/// The variable that names subrosa to the tracer, which starts subrosa in place of each program that loads no tracer (Linux).
+const SUPERVISOR: &[u8] = b"SUBROSA_TRACE_SUPERVISOR";
+const SERVE: &[u8] = b"SUBROSA_TRACE_SERVE";
+/// The variable that names the package of a run of a build script in the store, one prefix on each line.
+const SOURCE: &[u8] = b"SUBROSA_TRACE_SOURCE";
+/// The private workspace of a draft build script.
+const DRAFT: &[u8] = b"SUBROSA_TRACE_DRAFT";
+const DOCUMENT: &[u8] = b"SUBROSA_TRACE_DOCUMENT";
+/// The variable of the key of the entropy of a test run (`entropy.rs`).
+const ENTROPY: &[u8] = b"SUBROSA_TRACE_ENTROPY";
+
+// The calls that this library makes and does not take the place of.
+#[cfg_attr(target_os = "linux", link(name = "c"))]
+#[cfg_attr(target_os = "linux", link(name = "dl"))]
+#[cfg_attr(target_os = "macos", link(name = "System"))]
+unsafe extern "C" {
+    fn abort() -> !;
+    fn dlclose(handle: *mut c_void) -> c_int;
+    fn getpid() -> c_int;
+    fn mmap(address: *mut c_void, len: usize, protection: c_int, flags: c_int, fd: c_int, offset: i64) -> *mut c_void;
+    fn munmap(address: *mut c_void, len: usize) -> c_int;
+    fn ftruncate(fd: c_int, len: i64) -> c_int;
+    fn lseek(fd: c_int, offset: i64, whence: c_int) -> i64;
+    fn getrlimit(resource: c_int, limit: *mut u64) -> c_int;
+    #[cfg(target_os = "linux")]
+    fn read(fd: c_int, buffer: *mut c_void, count: usize) -> isize;
+    #[cfg(target_os = "linux")]
+    fn fallocate(fd: c_int, mode: c_int, offset: i64, len: i64) -> c_int;
+    #[cfg(target_os = "macos")]
+    fn proc_pidinfo(pid: c_int, flavor: c_int, arg: u64, buffer: *mut c_void, size: c_int) -> c_int;
+    #[cfg(target_os = "macos")]
+    fn pthread_atfork(
+        prepare: Option<unsafe extern "C" fn()>,
+        parent: Option<unsafe extern "C" fn()>,
+        child: Option<unsafe extern "C" fn()>,
+    ) -> c_int;
+    /// The function behind `pthread_atfork` of glibc, which also takes the handle of the library of the handlers.
+    /// Before glibc 2.34, no shared library exports `pthread_atfork`: `libc_nonshared.a` gives it as a call of this
+    /// function.
+    #[cfg(target_os = "linux")]
+    fn __register_atfork(
+        prepare: Option<unsafe extern "C" fn()>,
+        parent: Option<unsafe extern "C" fn()>,
+        child: Option<unsafe extern "C" fn()>,
+        library: *mut c_void,
+    ) -> c_int;
+    #[cfg(target_os = "linux")]
+    fn __errno_location() -> *mut c_int;
+    #[cfg(target_os = "linux")]
+    fn getauxval(kind: core::ffi::c_ulong) -> core::ffi::c_ulong;
+    #[cfg(target_os = "linux")]
+    static mut environ: *const *const c_char;
+    #[cfg(target_os = "macos")]
+    fn __error() -> *mut c_int;
+    #[cfg(target_os = "macos")]
+    fn _NSGetEnviron() -> *mut *const *const c_char;
+    #[cfg(target_os = "macos")]
+    fn _NSGetExecutablePath(buffer: *mut c_char, size: *mut u32) -> c_int;
+    #[cfg(target_os = "macos")]
+    fn _dyld_image_count() -> u32;
+    #[cfg(target_os = "macos")]
+    fn _dyld_get_image_header(index: u32) -> *const c_void;
+    fn fcntl(fd: c_int, command: c_int, ...) -> c_int;
+    fn fileno(stream: *mut c_void) -> c_int;
+    fn getsockname(fd: c_int, address: *mut c_void, len: *mut u32) -> c_int;
+    fn getpeername(fd: c_int, address: *mut c_void, len: *mut u32) -> c_int;
+    fn getsockopt(fd: c_int, level: c_int, option: c_int, value: *mut c_void, len: *mut u32) -> c_int;
+    #[cfg(target_os = "macos")]
+    fn atexit(function: unsafe extern "C" fn()) -> c_int;
+}
+
+/// What an image knows of its trace.
+struct State {
+    /// The record of the image: `<prefix><name>`.
+    record: Text<PATH>,
+    /// The token of the image: the name of its record.
+    token: Text<TOKEN>,
+    /// `SUBROSA_TRACE=<prefix>`, as each child gets it.
+    prefix: Text<PATH>,
+    /// `SUBROSA_TRACE_SKIP=<prefixes>`, as each child gets it.
+    skip: Text<PATH>,
+    /// `SUBROSA_TRACE_SOURCE=<prefixes>`, as each child gets it, or nothing.
+    source: Text<PATH>,
+    /// The saved document whose actual reads make the draft incomplete.
+    document: Option<crate::metadata::Identity>,
+    document_setting: Text<{ DOCUMENT.len() + 50 }>,
+    /// The draft root and its variable name for a child of this script.
+    draft: Text<{ PATH + DRAFT.len() + 1 }>,
+    /// `SUBROSA_TRACE_SERVE=<root>\n<dir>`, as each child gets it: the files that subrosa serves, or nothing.
+    serve: Text<PATH>,
+    /// The preload variable with this library, as each child gets it.
+    preload: Text<PATH>,
+    /// `SUBROSA_TRACE_SUPERVISOR=<sr>`, as each child gets it: subrosa, which supervises each program that loads no tracer
+    /// (Linux), or nothing.
+    supervisor: Text<PATH>,
+    /// `SUBROSA_TRACE_ENTROPY=<key>`, as each child gets it: the key of the entropy of a test run, or nothing.
+    entropy: Text<96>,
+    /// The stream of the entropy of the image, or none: the image serves no request.
+    stream: Option<entropy::Stream>,
+    pid: c_int,
+}
+
+static STATE: Shared<State> = Shared(UnsafeCell::new(State {
+    record: Text::new(),
+    token: Text::new(),
+    prefix: Text::new(),
+    skip: Text::new(),
+    source: Text::new(),
+    draft: Text::new(),
+    document: None,
+    document_setting: Text::new(),
+    serve: Text::new(),
+    preload: Text::new(),
+    supervisor: Text::new(),
+    entropy: Text::new(),
+    stream: None,
+    pid: 0,
+}));
+
+/// Whether the image traces: [`UNSET`], [`STARTING`], [`TRACING`], or [`OFF`].
+static STATUS: AtomicU8 = AtomicU8::new(UNSET);
+const UNSET: u8 = 0;
+const STARTING: u8 = 1;
+const TRACING: u8 = 2;
+const OFF: u8 = 3;
+
+/// The number of the next child of the image.
+static NEXT: AtomicU32 = AtomicU32::new(0);
+/// The number of the child of the fork that runs.
+static FORKED: AtomicU32 = AtomicU32::new(0);
+
+/// The state of the image, once it traces. Calls before library initialization completes record nothing. The C
+/// library calls some functions before it can support tracing.
+fn tracing() -> Option<&'static State> {
+    // SAFETY: the state does not change once the image traces (see `Shared`).
+    (STATUS.load(Acquire) == TRACING).then(|| unsafe { &*STATE.0.get() })
+}
+
+/// Starts the trace as the library loads. Initializers run on one thread.
+extern "C" fn load() {
+    if STATUS.compare_exchange(UNSET, STARTING, AcqRel, Acquire).is_ok() {
+        // SAFETY: only this thread writes the code, and no hook reads it before the status changes.
+        START.store(Code::start(unsafe { &mut *CODE.0.get() }), Relaxed);
+        // SAFETY: only this thread writes the state, and no thread reads it before the status changes.
+        let traced = start(unsafe { &mut *STATE.0.get() });
+        STATUS.store(if traced { TRACING } else { OFF }, Release);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[used]
+#[unsafe(link_section = ".init_array")]
+static LOAD: extern "C" fn() = load;
+
+#[cfg(target_os = "linux")]
+#[used]
+#[unsafe(link_section = ".fini_array")]
+static END: unsafe extern "C" fn() = end;
+
+#[cfg(target_os = "macos")]
+#[used]
+#[unsafe(link_section = "__DATA,__mod_init_func")]
+static LOAD: extern "C" fn() = load;
+
+/// Starts the trace of the image into `state` from its variables. Returns `false` when it has no trace prefix.
+fn start(state: &mut State) -> bool {
+    let Some(prefix) = variable(b"SUBROSA_TRACE") else {
+        return false;
+    };
+    let token = variable(b"SUBROSA_TRACE_ID").unwrap_or(b"0");
+    if !(state.prefix.push(b"SUBROSA_TRACE=") && state.prefix.push(prefix) && state.token.push(token)) {
+        return false;
+    }
+    let skip = variable(b"SUBROSA_TRACE_SKIP").unwrap_or_default();
+    if !(state.skip.push(b"SUBROSA_TRACE_SKIP=") && state.skip.push(skip)) {
+        state.skip.truncate(0);
+    }
+    let source = variable(SOURCE).unwrap_or_default();
+    if source.is_empty() || !(state.source.push(SOURCE) && state.source.push(b"=") && state.source.push(source)) {
+        state.source.truncate(0);
+    }
+    if let Some(id) = variable(DOCUMENT) {
+        let Some(document) = core::str::from_utf8(id).ok().and_then(|text| text.parse().ok()) else {
+            return false;
+        };
+        if !(state.document_setting.push(DOCUMENT)
+            && state.document_setting.push(b"=")
+            && state.document_setting.push(id))
+        {
+            return false;
+        }
+        state.document = Some(document);
+    }
+    if let Some(root) = variable(DRAFT)
+        && !root.is_empty()
+        && !(state.draft.push(DRAFT) && state.draft.push(b"=") && state.draft.push(root))
+    {
+        return false;
+    }
+    let serve = variable(SERVE).unwrap_or_default();
+    if serve.is_empty() || !(state.serve.push(SERVE) && state.serve.push(b"=") && state.serve.push(serve)) {
+        state.serve.truncate(0);
+    }
+    let preload = variable(PRELOAD).unwrap_or_default();
+    if !(state.preload.push(PRELOAD) && state.preload.push(b"=") && state.preload.push(preload)) {
+        state.preload.truncate(0);
+    }
+    let supervisor = variable(SUPERVISOR).unwrap_or_default();
+    if supervisor.is_empty()
+        || !(state.supervisor.push(SUPERVISOR) && state.supervisor.push(b"=") && state.supervisor.push(supervisor))
+    {
+        state.supervisor.truncate(0);
+    }
+    let key = variable(ENTROPY).unwrap_or_default();
+    if key.is_empty() || !(state.entropy.push(ENTROPY) && state.entropy.push(b"=") && state.entropy.push(key)) {
+        state.entropy.truncate(0);
+    }
+    keep_directory();
+    // SAFETY: `getpid` has no precondition.
+    state.pid = unsafe { getpid() };
+    if !begin(state) {
+        return false;
+    }
+    // SAFETY: the handlers are functions of this library, which the process never unloads. So no unload of a library
+    // removes them, and they need no handle.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        __register_atfork(Some(prepare), Some(parent), Some(child), ptr::null_mut())
+    };
+    #[cfg(target_os = "macos")]
+    // SAFETY: as above.
+    unsafe {
+        pthread_atfork(Some(prepare), Some(parent), Some(child))
+    };
+    #[cfg(target_os = "macos")]
+    // SAFETY: as above.
+    unsafe {
+        atexit(end)
+    };
+    true
+}
+
+/// Creates an image record with its header under its token. Otherwise, uses a unique image name and records that name
+/// in the token record.
+fn begin(state: &mut State) -> bool {
+    let prefix = &state.prefix.as_bytes()[b"SUBROSA_TRACE=".len()..];
+    let mut program = Text::<PATH>::new();
+    executable(&mut program);
+    for attempt in 0..16u64 {
+        let mut name = Text::<TOKEN>::new();
+        let named = name.push(state.token.as_bytes())
+            && (attempt == 0 || (name.push(b"~") && name.number(pid())))
+            && (attempt < 2 || (name.push(b"~") && name.number(attempt)));
+        state.record.truncate(0);
+        if !(named && state.record.push(prefix) && state.record.push(name.as_bytes())) {
+            return false;
+        }
+        // SAFETY: the record is a path that ends with a NUL byte.
+        let fd = unsafe { real::open(state.record.as_ptr(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0o644) };
+        if fd < 0 {
+            if errno() == EEXIST {
+                continue;
+            }
+            return false;
+        }
+        let Some((base, size)) = mapped(fd, true) else {
+            return false;
+        };
+        let view = record::View {
+            base,
+            size,
+            #[cfg(target_os = "linux")]
+            path: state.record.as_ptr(),
+        };
+        // SAFETY: `getpid` has no precondition.
+        let process = unsafe { getpid() };
+        // SAFETY: the view maps the new record, which stays mapped while the image runs.
+        unsafe { record::begin(view, process.cast_unsigned(), started(process)) };
+        push([b"H", name.event(), program.event()]);
+        if attempt > 0 {
+            let mut taken = Text::<PATH>::new();
+            let mut event = Text::<{ TOKEN + 1 }>::new();
+            if !(taken.push(prefix)
+                && taken.push(state.token.as_bytes())
+                && event.push(b"C")
+                && event.push(name.as_bytes())
+                && into(&taken, event.event()))
+            {
+                gap();
+            }
+            state.token = name;
+        }
+        let key = state.entropy.as_bytes().get(ENTROPY.len() + 1..).unwrap_or_default();
+        state.stream = entropy::Stream::of(key, state.token.as_bytes());
+        return true;
+    }
+    false
+}
+
+/// Maps the record file `fd`, and closes it. Returns the first byte of the view and its bytes. A new record (`new`)
+/// gets its size first: the bound on a volume that keeps a hole in a file, else one window (`record::BOUND`). On Linux
+/// its first page takes its disk (`page`). Each other record keeps its size. `None` when a call fails, or when the
+/// limit of the size of a file of the process is below the size: a larger file would end the process (`SIGXFSZ`).
+fn mapped(fd: c_int, new: bool) -> Option<(*mut u8, usize)> {
+    const RLIMIT_FSIZE: c_int = 1;
+    #[cfg(target_os = "linux")]
+    const SEEK_DATA: c_int = 3;
+    #[cfg(target_os = "macos")]
+    const SEEK_DATA: c_int = 4;
+    const SEEK_END: c_int = 2;
+    const ENXIO: c_int = 6;
+    const MAP_SHARED: c_int = 1;
+    let mut limit = [u64::MAX; 2];
+    let fits = |size: u32, limit: &[u64; 2]| u64::from(size) <= limit[0];
+    let length = i64::from;
+    // SAFETY: each call takes the open file `fd` and plain values, and `limit` holds a `struct rlimit`.
+    let size = unsafe {
+        if !new {
+            usize::try_from(lseek(fd, 0, SEEK_END)).unwrap_or(0)
+        } else if getrlimit(RLIMIT_FSIZE, limit.as_mut_ptr()) != 0
+            || !fits(record::WINDOW, &limit)
+            || ftruncate(fd, length(record::WINDOW)) != 0
+        {
+            0
+        } else if fits(record::BOUND, &limit)
+            && lseek(fd, 0, SEEK_DATA) < 0
+            && errno() == ENXIO
+            && ftruncate(fd, length(record::BOUND)) == 0
+        {
+            record::BOUND as usize
+        } else {
+            record::WINDOW as usize
+        }
+    };
+    #[cfg(target_os = "linux")]
+    let size = match new && size > 0 && !allocate_in(fd, 0, page()) {
+        true => 0,
+        false => size,
+    };
+    // SAFETY: the call maps `size` bytes of the open file, which stay mapped after it closes.
+    let base = unsafe {
+        let base = (size > 0)
+            .then(|| mmap(ptr::null_mut(), size, PROT_READ_WRITE, MAP_SHARED, fd, 0))
+            .filter(|&base| base as isize != -1);
+        real::close(fd);
+        base
+    }?;
+    Some((base.cast(), size))
+}
+
+/// The bytes of a page of memory, which the kernel gives each image (`AT_PAGESZ`): 4 KiB on x86-64, and up to 64 KiB on
+/// arm64.
+#[cfg(target_os = "linux")]
+pub(crate) fn page() -> u32 {
+    const AT_PAGESZ: core::ffi::c_ulong = 6;
+    // SAFETY: `getauxval` reads the vector that the kernel gave the image.
+    u32::try_from(unsafe { getauxval(AT_PAGESZ) }).map_or(4096, |page| page.clamp(4096, 64 << 10))
+}
+
+/// Allocates the disk of the bytes `from..upto` of the record at `path`, and keeps the size of the file and `errno`
+/// (`record::View`). Returns whether the disk is there. A volume that cannot allocate ahead (`EOPNOTSUPP`) takes the
+/// disk at the write, as with no allocation.
+#[cfg(target_os = "linux")]
+pub(crate) fn allocate(path: *const c_char, from: u32, upto: u32) -> bool {
+    let saved = errno();
+    // SAFETY: the path ends with a NUL byte.
+    let fd = unsafe { real::open(path, O_RDWR | O_CLOEXEC, 0) };
+    let allocated = fd >= 0 && {
+        let allocated = allocate_in(fd, from, upto);
+        // SAFETY: the descriptor is open, and this call owns it.
+        unsafe { real::close(fd) };
+        allocated
+    };
+    set_errno(saved);
+    allocated
+}
+
+/// Allocates the disk of the bytes `from..upto` of the open file `fd`, and keeps its size (see [`allocate`]).
+#[cfg(target_os = "linux")]
+fn allocate_in(fd: c_int, from: u32, upto: u32) -> bool {
+    const FALLOC_FL_KEEP_SIZE: c_int = 1;
+    const EOPNOTSUPP: c_int = 95;
+    // SAFETY: the call takes the open file `fd` and plain values.
+    let result = unsafe {
+        fallocate(
+            fd,
+            FALLOC_FL_KEEP_SIZE,
+            i64::from(from),
+            i64::from(upto.saturating_sub(from)),
+        )
+    };
+    result == 0 || errno() == EOPNOTSUPP
+}
+
+/// Adds the event `event` to the record at `path` of another image, which runs or ran. Returns whether it did.
+fn into(path: &Text<PATH>, event: &[u8]) -> bool {
+    // SAFETY: the path ends with a NUL byte.
+    let fd = unsafe { real::open(path.as_ptr(), O_RDWR | O_CLOEXEC, 0) };
+    let Some((base, size)) = (fd >= 0).then(|| mapped(fd, false)).flatten() else {
+        return false;
+    };
+    // SAFETY: the view maps the record of the other image until the unmap below.
+    let other = unsafe {
+        record::View::other(
+            base,
+            size,
+            #[cfg(target_os = "linux")]
+            path.as_ptr(),
+        )
+    };
+    let added = other.map(|other| other.push([event]));
+    // SAFETY: the view is this mapping, which no event uses after this.
+    unsafe { munmap(base.cast(), size) };
+    added.is_some()
+}
+
+/// The start time of the process `process`, in the units of the host: on Linux the clock ticks since the boot of the
+/// host (field 22 of `/proc/<process>/stat`), and on macOS the microseconds since 1970. 0 when it is unknown, which no
+/// process of a tree has.
+fn started(process: c_int) -> u64 {
+    #[cfg(target_os = "linux")]
+    {
+        let mut path = Text::<32>::new();
+        let named = path.push(b"/proc/") && path.number(u64::from(process.cast_unsigned())) && path.push(b"/stat");
+        let mut stat = [0u8; 1024];
+        // SAFETY: the path ends with a NUL byte, and the buffer holds 1024 bytes.
+        let len = unsafe {
+            let fd = match named {
+                true => real::open(path.as_ptr(), O_CLOEXEC, 0),
+                false => -1,
+            };
+            if fd < 0 {
+                return 0;
+            }
+            let len = read(fd, stat.as_mut_ptr().cast(), stat.len());
+            real::close(fd);
+            usize::try_from(len).unwrap_or(0)
+        };
+        // The name of the command can hold spaces and parentheses, so the fields start after its last `)`.
+        let stat = &stat[..len];
+        let after = stat
+            .iter()
+            .rposition(|&byte| byte == b')')
+            .map_or(&[][..], |end| &stat[end + 1..]);
+        let field = after
+            .split(|&byte| byte == b' ')
+            .filter(|field| !field.is_empty())
+            .nth(19);
+        field
+            .and_then(|field| core::str::from_utf8(field).ok())
+            .and_then(|field| field.parse().ok())
+            .unwrap_or(0)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        const PROC_PIDTBSDINFO: c_int = 3;
+        // `struct proc_bsdinfo`: 136 bytes, with the seconds and microseconds of the start at bytes 120 and 128.
+        let mut info = [0u64; 17];
+        let size = c_int::try_from(size_of_val(&info)).unwrap_or(0);
+        // SAFETY: the buffer holds `size` bytes.
+        let len = unsafe { proc_pidinfo(process, PROC_PIDTBSDINFO, 0, info.as_mut_ptr().cast(), size) };
+        match len == size {
+            true => info[15].saturating_mul(1_000_000).saturating_add(info[16]),
+            false => 0,
+        }
+    }
+}
+
+/// Ends the record of the image as it exits. A process that is not the image ends no record (see [`own`]).
+unsafe extern "C" fn end() {
+    if tracing().is_some_and(own) {
+        scan();
+        record::end();
+    }
+}
+
+/// Whether this process is the image of `state`. `vfork` children share their continuing parent's memory. `clone`
+/// children without fork handlers receive a copy. Neither may end or close the buffer, and each start of either is
+/// the start of a child.
+fn own(state: &State) -> bool {
+    // SAFETY: `getpid` has no precondition.
+    unsafe { getpid() == state.pid }
+}
+
+/// Before a fork: the child takes the next number.
+unsafe extern "C" fn prepare() {
+    FORKED.store(NEXT.fetch_add(1, Relaxed), Relaxed);
+}
+
+/// After a fork, in the parent: record the child, which has no program of its own.
+unsafe extern "C" fn parent() {
+    let Some(state) = tracing() else {
+        return;
+    };
+    let mut cwd = Text::new();
+    directory(&mut cwd);
+    let mut event = Text::<{ TOKEN + PATH + 8 }>::new();
+    if event.push(b"P")
+        && event.push(state.token.as_bytes())
+        && event.push(b".")
+        && event.number(u64::from(FORKED.load(Relaxed)))
+        && event.push(b"\0")
+        && event.push(cwd.event())
+        && event.push(b"\0")
+        && event.push(b"0\0")
+    {
+        push([event.as_bytes()]);
+    }
+}
+
+/// After a fork, in the child: the image takes its own token, its own record, and the stream of entropy of its token. It
+/// drops the events and the gap of its parent.
+unsafe extern "C" fn child() {
+    if tracing().is_none() {
+        return;
+    }
+    // SAFETY: the child of a fork runs one thread.
+    let state = unsafe { &mut *STATE.0.get() };
+    if let Some(parent) = record::forget() {
+        // SAFETY: the view of the record of the parent, which the child no longer uses.
+        unsafe { munmap(parent.base.cast(), parent.size) };
+    }
+    socket::forget();
+    // A writer of another thread of the parent can hold the copy of the directory, and that thread does not run here.
+    DIRECTORY.sequence.store(0, Relaxed);
+    keep_directory();
+    NEXT.store(0, Relaxed);
+    // SAFETY: `getpid` has no precondition.
+    state.pid = unsafe { getpid() };
+    let number = u64::from(FORKED.load(Relaxed));
+    entropy::restart();
+    if !(state.token.push(b".") && state.token.number(number) && begin(state)) {
+        STATUS.store(OFF, Release);
+    }
+}
+
+/// The entry point that a subrosa that this library traces calls in a process that it detaches by a fork (`sys::fs` of
+/// subrosa). The process can outlive the run of this trace, so it is no part of that run. The record of the image ends
+/// now, as at its exit. From then on the image records no event, and each process that it forks writes no record. So
+/// the trace waits for no end of them. A process that is not the image changes nothing (see [`own`]). `version` is the
+/// version of observation of that subrosa: another version returns 1 and changes nothing. Else it returns 0.
+///
+/// # Safety
+///
+/// One thread runs in the process, as in the child of a fork. The call allocates nothing and takes no lock.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sr_leave(version: u32) -> u32 {
+    if version != record::OBSERVATION {
+        return 1;
+    }
+    if tracing().is_some_and(own) {
+        record::end();
+        STATUS.store(OFF, Release);
+        if let Some(left) = record::forget() {
+            // SAFETY: the view of the record of the image, which its one thread no longer uses.
+            unsafe { munmap(left.base.cast(), left.size) };
+        }
+    }
+    0
+}
+
+fn executable(program: &mut Text<PATH>) {
+    #[cfg(target_os = "linux")]
+    {
+        const AT_EXECFN: core::ffi::c_ulong = 31;
+        // SAFETY: the value of `AT_EXECFN` is the path that started the image, or 0.
+        let path = unsafe { getauxval(AT_EXECFN) } as *const c_char;
+        if !path.is_null() {
+            // SAFETY: the path ends with a NUL byte.
+            absolute(AT_FDCWD, unsafe { CStr::from_ptr(path) }, program);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut size = u32::try_from(PATH).unwrap_or(0);
+        // SAFETY: the buffer holds `size` bytes.
+        if unsafe { _NSGetExecutablePath(program.buffer().as_mut_ptr().cast(), &raw mut size) } == 0 {
+            // SAFETY: a success wrote a path that ends with a NUL byte.
+            unsafe { program.written() };
+        }
+    }
+}
+
+/// The working directory of the process, into `cwd`, from the C library.
+fn working_directory(cwd: &mut Text<PATH>) {
+    let buffer = cwd.buffer().as_mut_ptr().cast();
+    // SAFETY: the type is that of `getcwd`, and the buffer holds `PATH` bytes.
+    match unsafe { call(&GETCWD, c"getcwd", ptr::null_mut(), |next: Getcwd| next(buffer, PATH)) }.is_null() {
+        true => cwd.truncate(0),
+        // SAFETY: a success wrote a path that ends with a NUL byte.
+        false => unsafe { cwd.written() },
+    }
+}
+
+/// The working directory of the image, which a change of directory replaces while other threads read it. The count is
+/// odd while a writer writes. A reader copies the words, and keeps the copy only when the count was even and did not
+/// change. So a reader gets the directory before a change or after it, never a part of each.
+struct Directory {
+    sequence: AtomicUsize,
+    len: AtomicUsize,
+    words: [AtomicU64; PATH / 8],
+}
+
+static DIRECTORY: Directory = Directory {
+    sequence: AtomicUsize::new(0),
+    len: AtomicUsize::new(0),
+    words: [const { AtomicU64::new(0) }; PATH / 8],
+};
+
+/// Whether a writer could not take [`DIRECTORY`] in time: the thread that holds it can keep a directory from before the
+/// last change. Each reader then asks the C library, until a writer takes it again.
+static STALE: AtomicBool = AtomicBool::new(false);
+
+/// The most turns that a reader of [`DIRECTORY`] waits for its writer. A signal handler can interrupt the writer.
+const READS: u32 = 64;
+/// The most turns that a writer of [`DIRECTORY`] waits for another writer. A signal handler can interrupt the other
+/// writer, and then [`STALE`] takes the place of the wait.
+const TURNS: u32 = 1 << 20;
+
+/// Spins once and counts the turn. `false` once the turns reach [`TURNS`].
+fn spin(turns: &mut u32) -> bool {
+    core::hint::spin_loop();
+    *turns += 1;
+    *turns < TURNS
+}
+
+/// Keeps the working directory of the process in [`DIRECTORY`]. The writer that takes it last asks the C library last,
+/// so it keeps the directory after each change.
+fn keep_directory() {
+    let mut turns = 0;
+    let sequence = loop {
+        let sequence = DIRECTORY.sequence.load(Relaxed);
+        if sequence & 1 == 0
+            && (DIRECTORY.sequence)
+                .compare_exchange_weak(sequence, sequence + 1, Acquire, Relaxed)
+                .is_ok()
+        {
+            break sequence;
+        }
+        if !spin(&mut turns) {
+            STALE.store(true, Release);
+            return;
+        }
+    };
+    // Release: a reader that sees a word of this writer sees the odd count too.
+    fence(Release);
+    STALE.store(false, Relaxed);
+    let mut cwd = Text::<PATH>::new();
+    working_directory(&mut cwd);
+    // The last word takes zeros after the text.
+    for (word, bytes) in DIRECTORY.words.iter().zip(cwd.as_bytes().chunks(8)) {
+        let mut chunk = [0; 8];
+        chunk[..bytes.len()].copy_from_slice(bytes);
+        word.store(u64::from_ne_bytes(chunk), Relaxed);
+    }
+    DIRECTORY.len.store(cwd.len(), Relaxed);
+    DIRECTORY.sequence.store(sequence + 2, Release);
+}
+
+/// The working directory of the image, into `out`, which is empty.
+fn directory(out: &mut Text<PATH>) {
+    if !STALE.load(Acquire) {
+        for _ in 0..READS {
+            let sequence = DIRECTORY.sequence.load(Acquire);
+            if sequence & 1 == 0 {
+                let len = DIRECTORY.len.load(Relaxed).min(PATH - 1);
+                let (words, _) = out.buffer().as_chunks_mut::<8>();
+                for (bytes, word) in words.iter_mut().zip(&DIRECTORY.words).take(len.div_ceil(8)) {
+                    bytes.write_copy_of_slice(&word.load(Relaxed).to_ne_bytes());
+                }
+                // Acquire: the count below is at least that of each writer whose word the copy holds.
+                fence(Acquire);
+                if DIRECTORY.sequence.load(Relaxed) == sequence {
+                    // SAFETY: the copy wrote the first `len` bytes.
+                    unsafe { out.set_len(len) };
+                    return;
+                }
+            }
+            core::hint::spin_loop();
+        }
+    }
+    let saved = errno();
+    working_directory(out);
+    set_errno(saved);
+}
+
+/// The value of the variable `name` in the environment of the image. It reads the environment itself, so it records no
+/// event.
+fn variable(name: &[u8]) -> Option<&'static [u8]> {
+    find(environment(), name)
+}
+
+fn find(env: *const *const c_char, name: &[u8]) -> Option<&'static [u8]> {
+    strings(env).find_map(|text| text.strip_prefix(name)?.strip_prefix(b"="))
+}
+
+fn environment() -> *const *const c_char {
+    // SAFETY: the C library defines the environment of the process.
+    unsafe {
+        #[cfg(target_os = "linux")]
+        let environment = environ;
+        #[cfg(target_os = "macos")]
+        let environment = *_NSGetEnviron();
+        environment
+    }
+}
+
+fn errno_location() -> *mut c_int {
+    // SAFETY: the location of `errno` is valid in each thread.
+    unsafe {
+        #[cfg(target_os = "linux")]
+        let location = __errno_location();
+        #[cfg(target_os = "macos")]
+        let location = __error();
+        location
+    }
+}
+
+fn errno() -> c_int {
+    // SAFETY: the location of `errno` is valid in each thread.
+    unsafe { *errno_location() }
+}
+
+fn set_errno(value: c_int) {
+    // SAFETY: the location of `errno` is valid in each thread.
+    unsafe { *errno_location() = value };
+}
+
+fn pid() -> u64 {
+    // SAFETY: `getpid` has no precondition.
+    u64::try_from(unsafe { getpid() }).unwrap_or(0)
+}
+
+/// Records the event `tag` for `path`, relative to the directory `dirfd`, after a call that wrote no path. A null path
+/// records nothing. A path whose absolute form the image cannot know, or that does not fit, is a gap. A read of a
+/// random device of the kernel is a request for entropy ([`random_device`]).
+fn path_event(tag: u8, dirfd: c_int, path: *const c_char) {
+    path_observation(tag, dirfd, path, None::<c_int>);
+}
+
+/// Checks the open file for the editor guard even when the trace excludes its path.
+fn path_observation(tag: u8, dirfd: c_int, path: *const c_char, file: Option<impl OpenResult>) {
+    let Some(state) = tracing() else {
+        return;
+    };
+    let saved = errno();
+    let mut full = Text::<PATH>::new();
+    let recorded = !path.is_null() && {
+        // SAFETY: the non-null path ends with a NUL byte.
+        let path = unsafe { CStr::from_ptr(path) };
+        if absolute(dirfd, path, &mut full) {
+            if matches!(tag, b'R' | UPDATE) {
+                random_device(full.as_bytes());
+            }
+            !skipped(state, full.as_bytes())
+        } else {
+            gap();
+            false
+        }
+    };
+    let fields = file.and_then(|file| held(file, recorded, state));
+    if recorded {
+        let tag = match tag {
+            FAILED => failure(saved, &full),
+            UPDATE => {
+                // The handle can read the previous bytes before it writes. The final file cannot prove that read.
+                gap();
+                b'R'
+            }
+            tag => tag,
+        };
+        match fields {
+            Some(fields) => push([b"o".as_slice(), &fields, full.event()]),
+            None => push([&[tag], full.event()]),
+        }
+    }
+    set_errno(saved);
+}
+
+/// One descriptor lookup checks the saved document and supplies the recorded read identity.
+/// The clock reads before the lookup. A clock failure still permits the document check.
+fn held(file: impl OpenResult, recorded: bool, state: &State) -> Option<[u8; 32]> {
+    let at = recorded.then(stamp).flatten();
+    if at.is_none() && state.document.is_none() {
+        return None;
+    }
+    let mut stat = [0u64; 32];
+    if !descriptor_stat(file.descriptor(), &mut stat, state) {
+        return None;
+    }
+    let at = at?;
+    // The native stat of each supported ABI has the inode in word 1. Linux has the size in word 6 and the change time
+    // in words 13 and 14. macOS has the change time in words 8 and 9 and the size in word 12.
+    #[cfg(target_os = "linux")]
+    let (size, seconds, nanos) = (stat[6], stat[13], stat[14]);
+    #[cfg(target_os = "macos")]
+    let (size, seconds, nanos) = (stat[12], stat[8], stat[9]);
+    let changed = (seconds.cast_signed())
+        .saturating_mul(1_000_000_000)
+        .saturating_add(nanos.cast_signed());
+    let mut held = [0; 32];
+    held[..8].copy_from_slice(&stat[1].to_le_bytes());
+    held[8..16].copy_from_slice(&size.to_le_bytes());
+    held[16..24].copy_from_slice(&changed.to_le_bytes());
+    held[24..].copy_from_slice(&at.to_le_bytes());
+    Some(held)
+}
+
+/// The time now in ns since the Unix epoch, by the clock that stamps a change of a file ([`host::STAMP`]), as
+/// `fs::changes_from` of subrosa reads it. A change after this time never has an earlier stamp. The call goes to the C
+/// library, so it sets no clock flag of the record. `None` when the clock does not read.
+fn stamp() -> Option<i64> {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let mut time = [0i64; 2];
+    // SAFETY: the type is that of `clock_gettime`, and `time` holds a `struct timespec`, which the call writes.
+    let read = unsafe {
+        call(&NEXT, c"clock_gettime", -1, |next: Clock| {
+            next(host::STAMP, time.as_mut_ptr().cast())
+        })
+    };
+    (read == 0).then(|| time[0].saturating_mul(1_000_000_000).saturating_add(time[1]))
+}
+
+/// The tag of a lookup that failed: [`path_event`] gives it the class of its failure ([`failure`]).
+const FAILED: u8 = b'?';
+
+/// An open that can read and change an existing file. The trace records its read and its missing input evidence.
+const UPDATE: u8 = b'+';
+
+/// The tag of a lookup of `full` that failed with `error`, by the class that the stat of subrosa gives again:
+/// `A` for no entry (an overlong name and a loop of links name none either), `D` for a path that the
+/// process may not reach, `U` for a path whose own rights refused the process, and `S` for each other failure, which
+/// found the path. A refusal (`EACCES`, `EPERM`) comes from a parent with no search right, or from the rights of the
+/// path itself, so a second look at its existence decides, as the stat of subrosa does.
+fn failure(error: c_int, full: &Text<PATH>) -> u8 {
+    let class = |error| match error {
+        ENOENT | ENOTDIR | ENAMETOOLONG | ELOOP => b'A',
+        EACCES | EPERM => b'D',
+        _ => b'S',
+    };
+    match class(error) {
+        // SAFETY: the path ends with a NUL byte.
+        b'D' if unsafe { real::access(full.as_ptr(), F_OK) } == 0 => b'U',
+        b'D' => class(errno()),
+        tag => tag,
+    }
+}
+
+/// Records an event of a name: a variable, or an address. A name has fewer bytes than a path.
+fn name_event(tag: u8, name: &[u8]) {
+    if tracing().is_some() && name.len() < PATH {
+        push([&[tag], name, b"\0"]);
+    }
+}
+
+/// Records what a lookup of `path` found, which succeeded when `ok` holds. Else `errno` holds why it failed.
+fn looked(dirfd: c_int, path: *const c_char, ok: bool) {
+    path_event(if ok { b'S' } else { FAILED }, dirfd, path);
+}
+
+/// Records a native stat result while its caller still holds the buffer. A path that the trace leaves out is no input:
+/// the key of the action holds the store and the sysroot, and each run has its own temporary directory. The call
+/// returns to `at` ([`late`]).
+fn metadata(
+    dirfd: c_int,
+    path: *const c_char,
+    (named, open): (Option<Call>, Option<Call>),
+    (buffer, at): (*mut c_void, usize),
+    result: c_int,
+) {
+    let Some(state) = tracing() else { return };
+    let late = late(at);
+    if result == 0 {
+        // SAFETY: the successful native call initialized this buffer with its named ABI.
+        unsafe { document_stat(if path.is_null() || *path == 0 { open } else { named }, buffer.cast()) };
+    }
+    let saved = errno();
+    let mut full = Text::<PATH>::new();
+    // SAFETY: a successful lookup consumed a valid path or accepted a null path for the descriptor.
+    if dirfd >= 0 && result == 0 && (path.is_null() || unsafe { *path == 0 }) {
+        descriptor_metadata(dirfd, open, (buffer, at), result);
+    } else if path.is_null() || result != 0 && saved == EFAULT {
+        // A null path that failed named no file: the kernel refused the call before a lookup, as it refuses the call
+        // by which std probes for `statx`. Each other such call gave a reply that no path can repeat.
+        if !path.is_null() || result == 0 {
+            record::unverified(late);
+        }
+    } else {
+        // SAFETY: the intercepted call takes a NUL-terminated pathname.
+        let path = unsafe { CStr::from_ptr(path) };
+        // A draft compares each named reply with the saved file. The path of a directory descriptor is the path of
+        // the private copy, which the saved file never answers, so a draft keeps that reply out.
+        let private =
+            dirfd != AT_FDCWD && !path.to_bytes().starts_with(b"/") && state.draft.as_bytes().len() > DRAFT.len() + 1;
+        if path.is_empty() || private || !absolute(dirfd, path, &mut full) {
+            record::unverified(late);
+        } else if !skipped(state, full.as_bytes()) {
+            let error = if result == 0 { 0 } else { saved };
+            // SAFETY: success initialized the fields of the specified ABI. On failure the encoder reads no buffer.
+            unsafe { record::metadata(named, (Validation::Repeat, late), full.event(), buffer.cast(), error) };
+        }
+    }
+    set_errno(saved);
+}
+
+/// Records the native stat result of the open file `fd` under the path that names the file now. The validator repeats
+/// the lookup there, and each field of one file agrees. An object with no name is no input: the run, or the process
+/// that started it, made the pipe or the socket for this execution, and no later run gets its fields again. A draft
+/// compares the reply of a file of its root and keeps no result. The call returns to `at` ([`late`]).
+fn descriptor_metadata(fd: c_int, call: Option<Call>, (buffer, at): (*mut c_void, usize), result: c_int) -> c_int {
+    let Some(state) = tracing().filter(|_| result == 0) else {
+        return result;
+    };
+    let late = late(at);
+    // SAFETY: the caller supplied the completed return buffer of this descriptor lookup.
+    unsafe { document_stat(call, buffer.cast()) };
+    let saved = errno();
+    let mut path = Text::new();
+    let draft = state.draft.as_bytes().get(DRAFT.len() + 1..);
+    match (named(fd, &mut path), draft) {
+        (Some(true), Some(root)) => {
+            record::unverified(late);
+            if matches!(path.as_bytes().strip_prefix(root), Some([] | [b'/', ..])) {
+                // SAFETY: the successful call initialized the fields of its ABI.
+                unsafe { record::metadata(call, (Validation::Compare, late), path.event(), buffer.cast(), 0) };
+            }
+        }
+        (Some(true), None) if !skipped(state, path.as_bytes()) => {
+            // SAFETY: the successful call initialized the fields of its ABI.
+            unsafe { record::metadata(call, (Validation::Repeat, late), path.event(), buffer.cast(), 0) };
+        }
+        (Some(_), _) => {}
+        (None, _) => record::unverified(late),
+    }
+    set_errno(saved);
+    result
+}
+
+/// Whether the open file `fd` has a name in the file system, which `out` takes. `None` when the host cannot tell.
+/// macOS gives a path for each vnode, and `EBADF` for each other object. Linux names an object with no path by its
+/// kind, such as `pipe:[5]`. It names a file with no entry by its last path and ` (deleted)`, which no lookup finds. A
+/// file whose own name ends so has its entry at that name.
+fn named(fd: c_int, out: &mut Text<PATH>) -> Option<bool> {
+    let found = dir_of(fd, out);
+    match cfg!(target_os = "macos") {
+        true => Some(found),
+        false => found.then(|| {
+            let name = out.as_bytes();
+            // SAFETY: the name ends with a NUL byte.
+            let unlinked = name.ends_with(b" (deleted)") && unsafe { real::access(out.as_ptr(), F_OK) } != 0;
+            name.first() == Some(&b'/') && !unlinked
+        }),
+    }
+}
+
+/// The two path operations with identical stat semantics on each supported Unix host.
+fn stat_flags(flags: c_int) -> Option<Call> {
+    #[cfg(target_os = "macos")]
+    const NOFOLLOW: c_int = 0x20;
+    #[cfg(target_os = "linux")]
+    const NOFOLLOW: c_int = 0x100;
+    match flags {
+        0 => Some(Call::Stat),
+        NOFOLLOW => Some(Call::Lstat),
+        _ => None,
+    }
+}
+
+/// Compares the kernel's successful native stat reply to the saved document before the caller can change the path.
+unsafe fn document_stat(call: Option<Call>, buffer: *const u8) {
+    let Some(document) = tracing().and_then(|state| state.document) else {
+        return;
+    };
+    let actual = match call {
+        Some(Call::Stat | Call::Lstat) => {
+            // SAFETY: the caller supplies the successful native stat buffer. Each supported ABI starts its inode at byte eight.
+            let inode = unsafe { buffer.add(8).cast::<u64>().read_unaligned() };
+            #[cfg(target_os = "linux")]
+            // SAFETY: Linux starts its native stat with the 64-bit device.
+            let volume = unsafe { buffer.cast::<u64>().read_unaligned() };
+            #[cfg(target_os = "macos")]
+            // SAFETY: Darwin starts its stat with signed 32-bit dev_t. MetadataExt converts it to u64.
+            let volume = i64::from(unsafe { buffer.cast::<i32>().read_unaligned() }).cast_unsigned();
+            Some(crate::metadata::Identity::unix(volume, inode))
+        }
+        #[cfg(target_os = "linux")]
+        Some(Call::Statx | Call::Lstatx) => {
+            // SAFETY: statx filled its UAPI structure. STATX_INO certifies stx_ino. The two device fields are always set.
+            let word = |at| u64::from(unsafe { buffer.add(at).cast::<u32>().read_unaligned() });
+            let (major, minor) = (word(136), word(140));
+            let volume = (major & 0xfff) << 8 | (major & !0xfff) << 32 | minor & 0xff | (minor & !0xff) << 12;
+            (word(0) & 0x100 != 0).then(|| {
+                // SAFETY: the successful statx call supplied a 256-byte result.
+                crate::metadata::Identity::unix(volume, unsafe { buffer.add(32).cast::<u64>().read_unaligned() })
+            })
+        }
+        _ => None,
+    };
+    if actual.is_none_or(|id| id == document) {
+        gap();
+    }
+}
+
+/// Reads the native stat of the open descriptor `fd` into `buffer`, which holds each supported native stat.
+fn descriptor_stat(fd: c_int, buffer: &mut [u64; 32], state: &State) -> bool {
+    #[cfg(target_os = "linux")]
+    let found = elf::stat(fd, buffer);
+    #[cfg(target_os = "macos")]
+    let found = {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        // SAFETY: the original fstat receives an open descriptor and space for a native stat.
+        let result = unsafe {
+            call(&NEXT, c"fstat", -1, |next: FdBuffer| {
+                next(fd, buffer.as_mut_ptr().cast())
+            })
+        };
+        result == 0
+    };
+    if state.document.is_some() {
+        if found {
+            // SAFETY: fstat initialized its native structure.
+            unsafe { document_stat(Some(Call::Stat), buffer.as_ptr().cast()) };
+        } else {
+            gap();
+        }
+    }
+    found
+}
+
+/// The native result of opening a file descriptor or a C stream.
+trait OpenResult: Copy {
+    fn opened(self) -> bool;
+    fn descriptor(self) -> c_int;
+
+    /// The descriptor remains open until the actual open returns to the caller.
+    fn check_document(self) {
+        let Some(state) = tracing().filter(|state| state.document.is_some()) else {
+            return;
+        };
+        let saved = errno();
+        descriptor_stat(self.descriptor(), &mut [0; 32], state);
+        set_errno(saved);
+    }
+}
+
+impl OpenResult for c_int {
+    fn opened(self) -> bool {
+        self >= 0
+    }
+
+    fn descriptor(self) -> c_int {
+        self
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl OpenResult for core::ffi::c_long {
+    fn opened(self) -> bool {
+        self >= 0
+    }
+
+    fn descriptor(self) -> c_int {
+        c_int::try_from(self).unwrap_or(-1)
+    }
+}
+
+impl OpenResult for *mut c_void {
+    fn opened(self) -> bool {
+        !self.is_null()
+    }
+
+    fn descriptor(self) -> c_int {
+        // SAFETY: the successful fopen returned a live FILE stream.
+        unsafe { fileno(self) }
+    }
+}
+
+/// Opens the selected Cargo file for a read. A writable handle always opens the requested path.
+fn served_open<R: OpenResult>(
+    dirfd: c_int,
+    path: *const c_char,
+    flags: c_int,
+    call: impl Fn(c_int, *const c_char) -> R,
+) -> R {
+    if !reads(flags) {
+        let result = written([(dirfd, path)], |result: &R| result.opened(), || call(dirfd, path));
+        if result.opened() {
+            result.check_document();
+        }
+        if flags & O_ACCMODE != O_WRONLY
+            && flags & (O_TRUNC | O_DIRECTORY) == 0
+            && flags & (O_CREAT | O_EXCL) != (O_CREAT | O_EXCL)
+        {
+            path_event(if result.opened() { UPDATE } else { FAILED }, dirfd, path);
+        }
+        return result;
+    }
+    served(
+        dirfd,
+        path,
+        |result: R| !result.opened(),
+        call,
+        |file, result| {
+            let tag = match result.opened() {
+                true if flags & O_DIRECTORY != 0 => b'L',
+                true => b'R',
+                false => FAILED,
+            };
+            if tag == b'R' && file.is_none() {
+                path_observation(tag, dirfd, path, Some(result));
+            } else {
+                if result.opened() {
+                    result.check_document();
+                }
+                selected_event(tag, dirfd, path, file);
+            }
+        },
+    )
+}
+
+/// Runs `call`, which can write each path of `paths`, relative to its directory, and records each write: the call wrote
+/// the paths when `ok` holds for its result. The event of each path is in the record before the call
+/// ([`record::Intent`]), so a kill inside the call leaves the record incomplete. A write that failed changed nothing,
+/// so it records nothing, unless the host refused it ([`finished`], [`refused`]).
+fn written<R, const N: usize>(
+    paths: [(c_int, *const c_char); N],
+    ok: impl Fn(&R) -> bool,
+    call: impl FnOnce() -> R,
+) -> R {
+    let saved = errno();
+    let mut intents = paths.map(|(dirfd, path)| writing(dirfd, path));
+    let around = intents.each_mut().map(|intent| Around::before(intent.as_mut()?));
+    set_errno(saved);
+    let result = call();
+    let (wrote, error) = (ok(&result), errno());
+    for (((dirfd, path), intent), around) in paths.into_iter().zip(intents).zip(around) {
+        match intent {
+            Some(intent) => finished(intent, wrote, error),
+            None if !wrote => refused(dirfd, path, error),
+            None => {}
+        }
+        if let Some(around) = around.filter(|_| wrote) {
+            around.after();
+        }
+    }
+    set_errno(error);
+    result
+}
+
+/// The lookups of a path that the validator repeats on this host. A sample of a directory takes each one.
+#[cfg(target_os = "macos")]
+const SAMPLED: [Call; 2] = [Call::Stat, Call::Lstat];
+#[cfg(target_os = "linux")]
+const SAMPLED: [Call; 4] = [Call::Stat, Call::Lstat, Call::Statx, Call::Lstatx];
+
+/// The directory of a path that a call can write, and what each lookup of [`SAMPLED`] gave for it before the call.
+/// A write of an entry changes its directory. So a later reply of the directory can differ from an earlier one, and
+/// only these samples show that the image made the difference, and that no other writer did.
+struct Around {
+    dir: Text<PATH>,
+    before: [([u8; 188], u8); SAMPLED.len()],
+}
+
+impl Around {
+    /// Samples the directory of the path of `intent` before its call. `None` for a directory that the trace leaves
+    /// out, or that does not fit.
+    fn before(intent: &mut record::Intent) -> Option<Self> {
+        let state = tracing()?;
+        // The event after its tag is the path and its NUL byte. A `/` at the end of the path names no entry.
+        let path = intent.body().strip_suffix(b"\0")?;
+        let path = &path[..path.iter().rposition(|&byte| byte != b'/').map_or(1, |at| at + 1)];
+        let parent = path.iter().rposition(|&byte| byte == b'/')?.max(1);
+        let mut dir = Text::new();
+        if !dir.push(&path[..parent]) || skipped(state, dir.as_bytes()) {
+            return None;
+        }
+        let mut before = [([0; 188], 0); SAMPLED.len()];
+        for (op, (fields, len)) in SAMPLED.into_iter().zip(&mut before) {
+            *len = sample(op, dir.as_ptr(), fields);
+        }
+        Some(Self { dir, before })
+    }
+
+    /// Samples the directory again after the call wrote. Each lookup whose reply changed gives two events: the reply
+    /// before the call (`b`), and the reply after it (`a`).
+    fn after(&self) {
+        for (op, (before, len)) in SAMPLED.into_iter().zip(&self.before) {
+            let mut after = [0; 188];
+            let (was, now) = (
+                usize::from(*len),
+                usize::from(sample(op, self.dir.as_ptr(), &mut after)),
+            );
+            if was != 0 && now != 0 && before[..was] != after[..now] {
+                record::reply(op, (Validation::Before, false), &before[..was], self.dir.event());
+                record::reply(op, (Validation::After, false), &after[..now], self.dir.event());
+            }
+        }
+    }
+}
+
+/// What the lookup `op` gives for `path` now: the bytes of its value in `fields` ([`record::packed`]), or 0 with none.
+fn sample(op: Call, path: *const c_char, fields: &mut [u8; 188]) -> u8 {
+    let mut buffer = [0u64; 32];
+    let error = match lookup(op, path, buffer.as_mut_ptr().cast()) {
+        0 => 0,
+        _ => errno(),
+    };
+    // SAFETY: a success initialized the native reply of this lookup, which the buffer holds.
+    let value = unsafe { record::packed(op, buffer.as_ptr().cast(), error, fields) };
+    value.map_or(0, |value| u8::try_from(value.len()).unwrap_or(0))
+}
+
+/// Repeats the lookup `op` of `path` into `buffer`, which holds each native reply.
+#[cfg(target_os = "macos")]
+fn lookup(op: Call, path: *const c_char, buffer: *mut c_void) -> c_int {
+    static STAT: AtomicUsize = AtomicUsize::new(0);
+    static LSTAT: AtomicUsize = AtomicUsize::new(0);
+    let (slot, name) = match op {
+        Call::Stat => (&STAT, c"stat"),
+        _ => (&LSTAT, c"lstat"),
+    };
+    // SAFETY: the type is that of `stat` and of `lstat`. The path ends with a NUL byte, and the buffer holds a stat.
+    unsafe { call(slot, name, -1, |next: PathBuffer| next(path, buffer)) }
+}
+#[cfg(target_os = "linux")]
+use glibc::lookup;
+
+/// Whether a call that failed with `error` failed because the host refused its access: the rights of the path, a
+/// read-only file system, or the write rule of the kernel (Seatbelt on macOS, Landlock on Linux).
+fn refusal(error: c_int) -> bool {
+    matches!(error, EACCES | EPERM | EROFS)
+}
+
+/// Ends the event of a write before its call ([`writing`]): the call wrote the path when `wrote` holds. Else it failed
+/// with `error`, and a write that the host refused is `V`, so subrosa can name its path in a failure.
+fn finished(intent: record::Intent, wrote: bool, error: c_int) {
+    intent.commit(match (wrote, refusal(error)) {
+        (true, _) => b'W',
+        (false, true) => b'V',
+        (false, false) => b'-',
+    });
+}
+
+/// Records `V` for a write of `path`, relative to the directory `dirfd`, that the host refused with `error`, when the
+/// trace leaves out the path ([`writing`]): a write rule refuses a write into the store. The call changed nothing, so
+/// its event comes after it.
+fn refused(dirfd: c_int, path: *const c_char, error: c_int) {
+    if !refusal(error) || path.is_null() || tracing().is_none() {
+        return;
+    }
+    let mut full = Text::<PATH>::new();
+    // SAFETY: the path ends with a NUL byte.
+    if absolute(dirfd, unsafe { CStr::from_ptr(path) }, &mut full) {
+        push([b"V", full.event()]);
+    }
+}
+
+/// Runs `call`, which makes a file or a directory from the template `template` and writes its name into the template,
+/// and records the write as [`written`] does. The event holds the template before the call. The call replaces the
+/// `X` of the last name of the template, so the event takes that name after the call, which has its length.
+fn made<R>(template: *mut c_char, ok: impl Fn(&R) -> bool, call: impl FnOnce() -> R) -> R {
+    let saved = errno();
+    let mut intent = writing(AT_FDCWD, template);
+    let around = intent.as_mut().and_then(Around::before);
+    set_errno(saved);
+    let result = call();
+    let (made, error) = (ok(&result), errno());
+    if let Some(around) = around.filter(|_| made) {
+        around.after();
+    }
+    match intent {
+        Some(mut intent) => {
+            // SAFETY: the template ends with a NUL byte.
+            let name = unsafe { CStr::from_ptr(template) }.to_bytes();
+            let name = name.rsplit(|&byte| byte == b'/').next().unwrap_or_default();
+            let body = intent.body();
+            // The event is the tag `W`, the path, and its NUL byte.
+            let path = body.len().checked_sub(1).map(|len| &mut body[..len]);
+            match path.and_then(|path| path.len().checked_sub(name.len()).map(|at| &mut path[at..])) {
+                Some(last) => last.copy_from_slice(name),
+                None => gap(),
+            }
+            finished(intent, made, error);
+        }
+        None if !made => refused(AT_FDCWD, template, error),
+        None => {}
+    }
+    set_errno(error);
+    result
+}
+
+/// The event of a write of `path`, relative to the directory `dirfd`, before the call. `None` for a path that the trace
+/// leaves out, unless it is below the package of the run ([`sourced`]). A path whose absolute form the image cannot
+/// know, or that does not fit, is a gap.
+fn writing(dirfd: c_int, path: *const c_char) -> Option<record::Intent> {
+    let state = tracing()?;
+    if path.is_null() {
+        return None;
+    }
+    let mut full = Text::<PATH>::new();
+    // SAFETY: the path ends with a NUL byte.
+    if !absolute(dirfd, unsafe { CStr::from_ptr(path) }, &mut full) {
+        gap();
+        return None;
+    }
+    random_device(full.as_bytes());
+    if skipped(state, full.as_bytes()) && !sourced(state, full.as_bytes()) {
+        return None;
+    }
+    record::intent([b"W", full.event()])
+}
+
+fn fopen_flags(mode: *const c_char) -> c_int {
+    if mode.is_null() {
+        return 0;
+    }
+    // SAFETY: the mode ends with a NUL byte.
+    let mode = unsafe { CStr::from_ptr(mode) }.to_bytes();
+    let update = mode.contains(&b'+');
+    if mode.first() == Some(&b'r') {
+        return if update { O_RDWR } else { 0 };
+    }
+    let access = if update { O_RDWR } else { O_WRONLY };
+    let create = if mode.contains(&b'x') {
+        O_CREAT | O_EXCL
+    } else {
+        O_CREAT
+    };
+    if mode.first() == Some(&b'w') {
+        access | create | O_TRUNC
+    } else {
+        access | create
+    }
+}
+
+/// The working directory changed, so the image keeps it again.
+fn moved() {
+    if tracing().is_some() {
+        let saved = errno();
+        keep_directory();
+        set_errno(saved);
+    }
+}
+
+/// Whether a delegated Cargo read came from the active generated directory.
+pub(crate) fn serves(path: &[u8]) -> bool {
+    tracing()
+        .and_then(|state| state.serve.as_bytes().get(SERVE.len() + 1..))
+        .is_some_and(|setting| record::served_path(setting, path))
+}
+
+/// The served file for `path` relative to `dirfd`. `SUBROSA_TRACE_SERVE` maps `<root>/<rest>` to
+/// `<dir>/<name>` when `<rest>` ends in `Cargo.toml` or `Cargo.lock`. `<name>` is the flat name of `<rest>`
+/// ([`record::served`]).
+fn serving(dirfd: c_int, path: *const c_char) -> Option<Text<PATH>> {
+    let state = tracing()?;
+    let serve = state.serve.as_bytes().get(SERVE.len() + 1..)?;
+    if path.is_null() {
+        return None;
+    }
+    // SAFETY: the path ends with a NUL byte.
+    let path = unsafe { CStr::from_ptr(path) };
+    let named =
+        |name: &[u8]| (path.to_bytes().strip_suffix(name)).is_some_and(|head| head.is_empty() || head.ends_with(b"/"));
+    if !named(b"Cargo.toml") && !named(b"Cargo.lock") {
+        return None;
+    }
+    let newline = serve.iter().position(|&byte| byte == b'\n')?;
+    let (root, dir) = (&serve[..newline], &serve[newline + 1..]);
+    let saved = errno();
+    let mut full = Text::<PATH>::new();
+    let found = absolute(dirfd, path, &mut full);
+    set_errno(saved);
+    let rest = (full.as_bytes().strip_prefix(root)?.strip_prefix(b"/")).filter(|_| found)?;
+    let mut served = Text::new();
+    (served.push(dir) && served.push(b"/") && record::served(rest, &mut served)).then_some(served)
+}
+
+/// Calls the native operation on the generated Cargo file when it exists. Records the path that supplied the result.
+fn served<R: Copy>(
+    dirfd: c_int,
+    path: *const c_char,
+    failed: impl Fn(R) -> bool,
+    call: impl Fn(c_int, *const c_char) -> R,
+    observe: impl FnOnce(Option<&Text<PATH>>, R),
+) -> R {
+    if tracing().is_none() {
+        return call(dirfd, path);
+    }
+    let finish = |file: Option<&Text<PATH>>, result| {
+        let saved = errno();
+        observe(file, result);
+        set_errno(saved);
+        result
+    };
+    if let Some(file) = serving(dirfd, path) {
+        let result = call(AT_FDCWD, file.as_ptr());
+        if !failed(result) || !matches!(errno(), ENOENT | ENOTDIR) {
+            return finish(Some(&file), result);
+        }
+    }
+    finish(None, call(dirfd, path))
+}
+
+/// A read or lookup of a generated regular file names its exact store path. Other generated replies lack a stable key.
+fn selected_event(tag: u8, dirfd: c_int, requested: *const c_char, file: Option<&Text<PATH>>) {
+    match file {
+        Some(file) if matches!(tag, b'R' | b'S') => push([&[tag], file.event()]),
+        Some(_) => gap(),
+        None => path_event(tag, dirfd, requested),
+    }
+}
+
+fn reads(flags: c_int) -> bool {
+    flags & O_ACCMODE == 0 && flags & (O_CREAT | O_TRUNC) == 0
+}
+
+/// The absolute form of `path`, relative to the directory `dirfd` or the working directory, into `out`, which is empty.
+/// Returns `false` when the image cannot know the directory, or when the path does not fit.
+fn absolute(dirfd: c_int, path: &CStr, out: &mut Text<PATH>) -> bool {
+    let mut path = path.to_bytes();
+    if path.first() == Some(&b'/') {
+        return out.push(path);
+    }
+    while let Some(rest) = path.strip_prefix(b"./") {
+        path = rest;
+    }
+    let base = match dirfd {
+        AT_FDCWD => {
+            directory(out);
+            !out.as_bytes().is_empty()
+        }
+        _ => dir_of(dirfd, out),
+    };
+    base && (path.is_empty() || path == b"." || (out.push(b"/") && out.push(path)))
+}
+
+fn dir_of(fd: c_int, out: &mut Text<PATH>) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let mut link = Text::<64>::new();
+        if !(link.push(b"/proc/self/fd/") && link.number(u64::try_from(fd).unwrap_or(u64::MAX))) {
+            return false;
+        }
+        // SAFETY: the link ends with a NUL byte, and the buffer holds `PATH - 1` bytes.
+        let len = unsafe { real::readlink(link.as_ptr(), out.buffer().as_mut_ptr().cast(), PATH - 1) };
+        let Ok(len) = usize::try_from(len) else {
+            return false;
+        };
+        // SAFETY: the link wrote its first `len` bytes.
+        unsafe { out.set_len(len) };
+        true
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: `F_GETPATH` writes at most `PATH` bytes into the buffer.
+        if unsafe { fcntl(fd, host::F_GETPATH, out.buffer().as_mut_ptr().cast::<c_char>()) } < 0 {
+            return false;
+        }
+        // SAFETY: a success wrote a path that ends with a NUL byte.
+        unsafe { out.written() };
+        true
+    }
+}
+
+/// Whether the trace leaves out `path`: it is under a prefix of `SUBROSA_TRACE_SKIP`.
+fn skipped(state: &State, path: &[u8]) -> bool {
+    #[cfg(target_os = "linux")]
+    procfs(path);
+    under(&state.skip, b"SUBROSA_TRACE_SKIP=".len(), path)
+}
+
+/// Marks `PLACE` when `path` names an entry of procfs that gives a process where it runs: its working directory, its
+/// environment, or the path of one of its descriptors, by `self`, `thread-self`, or a process ID, and by a thread of
+/// `task`. procfs gives no hook its caller, so `LOADED` holds too when the image loaded an object after its start.
+#[cfg(target_os = "linux")]
+fn procfs(path: &[u8]) {
+    let Some(rest) = path.strip_prefix(b"/proc/") else {
+        return;
+    };
+    let mut parts = rest.split(|&byte| byte == b'/').skip(1);
+    let mut entry = parts.next();
+    if entry == Some(b"task") {
+        entry = parts.nth(1);
+    }
+    if matches!(entry, Some(b"cwd" | b"environ" | b"fd")) {
+        record::mark(record::PLACE);
+        if elf::objects(None) > START.load(Relaxed) {
+            record::mark(record::LOADED);
+        }
+    }
+}
+
+/// Whether `path` is below the package of the run of a build script in the store: it is under a prefix of
+/// `SUBROSA_TRACE_SOURCE`. A run that has no such package has no prefix.
+fn sourced(state: &State, path: &[u8]) -> bool {
+    under(&state.source, SOURCE.len() + 1, path)
+}
+
+/// Whether `path` is under a prefix of `variable`, whose value starts at `value` and holds one prefix on each line.
+fn under(variable: &Text<PATH>, value: usize, path: &[u8]) -> bool {
+    let prefixes = variable.as_bytes().get(value..).unwrap_or_default();
+    (prefixes.split(|&byte| byte == b'\n'))
+        .any(|prefix| !prefix.is_empty() && (path.starts_with(prefix) || prefix.strip_suffix(b"/") == Some(path)))
+}
+
+/// Memory for one start of a child, from `mmap`: its environment and its event. A child of `vfork` shares the memory of
+/// its parent, so this takes no static buffer.
+struct Scratch {
+    base: *mut u8,
+    len: usize,
+    used: usize,
+}
+
+impl Scratch {
+    fn new(len: usize) -> Option<Self> {
+        // SAFETY: an anonymous private map has no precondition.
+        let base = unsafe { mmap(ptr::null_mut(), len, PROT_READ_WRITE, MAP_PRIVATE_ANONYMOUS, -1, 0) };
+        (base as isize != -1).then_some(Self {
+            base: base.cast(),
+            len,
+            used: 0,
+        })
+    }
+
+    fn pointers(&mut self, count: usize) -> Option<*mut *const c_char> {
+        Some(self.take(count.checked_mul(size_of::<*const c_char>())?)?.cast())
+    }
+
+    /// `len` bytes aligned for a pointer.
+    fn take(&mut self, len: usize) -> Option<*mut u8> {
+        let at = self.used.next_multiple_of(align_of::<usize>());
+        let end = at.checked_add(len).filter(|&end| end <= self.len)?;
+        self.used = end;
+        // SAFETY: `at` is within the map.
+        Some(unsafe { self.base.add(at) })
+    }
+
+    /// Copies `parts` one after the other, with one NUL byte at the end.
+    fn text(&mut self, parts: &[&[u8]]) -> Option<*const c_char> {
+        let len = parts.iter().map(|part| part.len()).sum::<usize>() + 1;
+        let start = self.take(len)?;
+        let mut at = start;
+        for part in parts {
+            // SAFETY: the scratch holds `len` bytes at `start`.
+            unsafe {
+                ptr::copy_nonoverlapping(part.as_ptr(), at, part.len());
+                at = at.add(part.len());
+            }
+        }
+        // SAFETY: as above.
+        unsafe { *at = 0 };
+        Some(start.cast_const().cast())
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        // SAFETY: the map is this scratch alone.
+        unsafe { munmap(self.base.cast(), self.len) };
+    }
+}
+
+/// The number of strings in the array `list`, which ends with a null pointer.
+fn count(list: *const *const c_char) -> usize {
+    let mut count = 0;
+    // SAFETY: the array ends with a null pointer.
+    while !list.is_null() && !unsafe { *list.add(count) }.is_null() {
+        count += 1;
+    }
+    count
+}
+
+/// Each string of the array `list`, which ends with a null pointer.
+fn strings(list: *const *const c_char) -> impl Iterator<Item = &'static [u8]> {
+    // SAFETY: the array holds `count(list)` strings, and each ends with a NUL byte.
+    (0..count(list)).map(move |index| unsafe { CStr::from_ptr(*list.add(index)) }.to_bytes())
+}
+
+/// Child startup data: token, environment, program, and backing memory. For supervised programs, also holds
+/// replacement subrosa path and arguments.
+struct Start {
+    token: Text<TOKEN>,
+    program: Text<PATH>,
+    env: *const *const c_char,
+    route: Option<(*const c_char, *const *const c_char)>,
+    scratch: Scratch,
+}
+
+impl Start {
+    /// Prepares the start of the program `file` with `argv` and the environment `env`. `searched` holds when the
+    /// start searches `PATH` for it. Returns `None` when tracing is inactive, an outer library call already prepares
+    /// startup, the program starts under another tracer ([`foreign`]), or startup cannot obtain its trace.
+    fn new(file: *const c_char, argv: *const *const c_char, env: *const *const c_char, searched: bool) -> Option<Self> {
+        let state = tracing()?;
+        if file.is_null() || prepared(state, env) {
+            return None;
+        }
+        if let Some(prefix) = foreign(state, env) {
+            if state.document.is_some() {
+                gap();
+            }
+            opened(prefix);
+            return None;
+        }
+        let saved = errno();
+        let mut token = Text::new();
+        let number = NEXT.fetch_add(1, Relaxed);
+        let named = token.push(state.token.as_bytes()) && token.push(b".") && token.number(u64::from(number));
+        let mut program = Text::new();
+        // SAFETY: the file ends with a NUL byte.
+        let file = unsafe { CStr::from_ptr(file) };
+        let found = match searched {
+            true => search(file, &mut program),
+            false => absolute(AT_FDCWD, file, &mut program),
+        };
+        if !found {
+            program.truncate(0);
+        }
+        let arguments: usize = strings(argv).map(|argument| argument.len() + 1).sum();
+        let route = (count(argv) + 3) * size_of::<usize>() + PATH + ELF;
+        let len = (count(env) + 8) * size_of::<usize>() + 5 * PATH + 2 * TOKEN + arguments + route + 64;
+        let mut scratch = Scratch::new(len.next_multiple_of(4096))?;
+        #[cfg(target_os = "linux")]
+        let route = match found && supervised(state, &program, &mut scratch) {
+            true => Some(supervisor(state, &program, argv, &mut scratch)?),
+            false => None,
+        };
+        #[cfg(target_os = "macos")]
+        let route = None;
+        let env = child_env(state, env, token.as_bytes(), route.is_some(), &mut scratch);
+        set_errno(saved);
+        Some(Self {
+            token,
+            program,
+            env: env.filter(|_| named)?,
+            route,
+            scratch,
+        })
+    }
+
+    /// The event `tag` of the start, with the arguments `argv`, in the memory of the start.
+    fn event(&mut self, tag: u8, argv: *const *const c_char) -> &[u8] {
+        if tracing().is_none() {
+            return &[];
+        }
+        let mut cwd = Text::new();
+        directory(&mut cwd);
+        let mut count = Text::<24>::new();
+        count.number(strings(argv).count() as u64);
+        let head = [
+            self.token.as_bytes(),
+            cwd.as_bytes(),
+            self.program.as_bytes(),
+            count.as_bytes(),
+        ];
+        let fields: usize = head.iter().map(|field| field.len() + 1).sum();
+        let len = 1 + fields + strings(argv).map(|argument| argument.len() + 1).sum::<usize>();
+        let Some(start) = self.scratch.take(len) else {
+            return &[];
+        };
+        // SAFETY: the scratch holds `len` bytes at `start`, which the tag and each field with its NUL byte fill.
+        unsafe {
+            *start = tag;
+            let mut at = start.add(1);
+            let mut put = |field: &[u8]| {
+                ptr::copy_nonoverlapping(field.as_ptr(), at, field.len());
+                at = at.add(field.len());
+                *at = 0;
+                at = at.add(1);
+            };
+            head.into_iter().for_each(&mut put);
+            strings(argv).for_each(put);
+            core::slice::from_raw_parts(start, len)
+        }
+    }
+}
+
+/// Whether `env` belongs to an inner startup call already prepared by this image. Detects a token for this image's
+/// child. On macOS, `execvp` of the C library calls `execve` through the table of dyld.
+fn prepared(state: &State, env: *const *const c_char) -> bool {
+    find(env, b"SUBROSA_TRACE_ID")
+        .and_then(|token| token.strip_prefix(state.token.as_bytes()))
+        .is_some_and(|rest| rest.first() == Some(&b'.'))
+}
+
+/// The prefix of the trace of another tracer that `env` holds: a `SUBROSA_TRACE` with another prefix, as a nested
+/// subrosa gives each of its traced runs. Such a child starts with `env` as it is, so it loads the library that the
+/// other tracer names, also when that is this library, and that tracer traces it as it does alone. This record then
+/// misses what the child does, until that subrosa gives it ([`record::opened`]).
+fn foreign(state: &State, env: *const *const c_char) -> Option<&'static [u8]> {
+    let prefix = state.prefix.as_bytes().get(b"SUBROSA_TRACE=".len()..);
+    find(env, b"SUBROSA_TRACE").filter(|given| Some(*given) != prefix)
+}
+
+/// Whether the trace leaves out the path `path` of an event that a nested subrosa gives ([`record::sr_observe`]).
+pub(crate) fn skips(path: &[u8]) -> bool {
+    tracing().is_some_and(|state| skipped(state, path))
+}
+
+/// What a child gets to trace: `env` with the variables of the trace and its token `token`. A preload variable that
+/// does not name this library gets it first. Routed startup replaces the program with subrosa and removes this library
+/// from preload variables. The subrosa filter sees program and descendant calls.
+fn child_env(
+    state: &State,
+    env: *const *const c_char,
+    token: &[u8],
+    routed: bool,
+    scratch: &mut Scratch,
+) -> Option<*const *const c_char> {
+    let given = count(env);
+    let list = scratch.pointers(given + 12)?;
+    let mut len = 0;
+    let mut add = |entry: *const c_char| {
+        // SAFETY: the list holds `given + 12` pointers, including the final null pointer.
+        unsafe { *list.add(len) = entry };
+        len += 1;
+    };
+    let ours = state.preload.as_bytes().get(PRELOAD.len() + 1..).unwrap_or_default();
+    let mut preloaded = false;
+    for (index, text) in strings(env).enumerate() {
+        // SAFETY: the array holds `given` strings.
+        let entry = unsafe { *env.add(index) };
+        let name = text.split(|&byte| byte == b'=').next().unwrap_or_default();
+        match name {
+            b"SUBROSA_TRACE" | b"SUBROSA_TRACE_ID" | b"SUBROSA_TRACE_SKIP" => {}
+            name if name == SUPERVISOR
+                || name == SERVE
+                || name == SOURCE
+                || name == ENTROPY
+                || name == DRAFT
+                || name == DOCUMENT => {}
+            name if name == PRELOAD && routed => add(unloaded(text, ours, scratch)?),
+            name if name == PRELOAD => {
+                preloaded = true;
+                let value = text.get(name.len() + 1..).unwrap_or_default();
+                match ours.is_empty() || value.windows(ours.len()).any(|window| window == ours) {
+                    true => add(entry),
+                    false => add(scratch.text(&[PRELOAD, b"=", ours, b":", value])?),
+                }
+            }
+            _ => add(entry),
+        }
+    }
+    if !preloaded && !routed && !ours.is_empty() {
+        add(state.preload.as_ptr());
+    }
+    add(state.prefix.as_ptr());
+    if !state.skip.as_bytes().is_empty() {
+        add(state.skip.as_ptr());
+    }
+    if !state.source.as_bytes().is_empty() {
+        add(state.source.as_ptr());
+    }
+    if state.document.is_some() {
+        add(state.document_setting.as_ptr());
+        if routed {
+            // A supervised static image cannot identify its returned file descriptors before it reads them.
+            gap();
+        }
+    }
+    if !state.draft.as_bytes().is_empty() {
+        add(state.draft.as_ptr());
+    }
+    if !state.supervisor.as_bytes().is_empty() {
+        add(state.supervisor.as_ptr());
+    }
+    if !state.serve.as_bytes().is_empty() {
+        add(state.serve.as_ptr());
+    }
+    if !state.entropy.as_bytes().is_empty() {
+        add(state.entropy.as_ptr());
+    }
+    if routed {
+        add(c"SUBROSA_TRACE_STATIC=1".as_ptr());
+    }
+    add(scratch.text(&[b"SUBROSA_TRACE_ID=", token])?);
+    add(ptr::null());
+    Some(list.cast_const())
+}
+
+/// A copy of the preload variable `entry` with a space in place of each library that is `ours`. The loader takes a
+/// space as a separator too, so it then loads each other library and not this one.
+fn unloaded(entry: &[u8], ours: &[u8], scratch: &mut Scratch) -> Option<*const c_char> {
+    let copy = scratch.text(&[entry])?.cast_mut().cast::<u8>();
+    let start = PRELOAD.len() + 1;
+    let mut from = start;
+    for end in start..=entry.len() {
+        if end < entry.len() && !matches!(entry[end], b':' | b' ') {
+            continue;
+        }
+        if !ours.is_empty() && entry.get(from..end) == Some(ours) {
+            // SAFETY: the copy holds the bytes of `entry`, and `from..end` lies in it.
+            unsafe { ptr::write_bytes(copy.add(from), b' ', end - from) };
+        }
+        from = end + 1;
+    }
+    Some(copy.cast_const().cast())
+}
+
+/// Whether subrosa supervises host ELF `program` instead of starting it directly. Routes images without
+/// interpreters or with Go notes, which bypass tracer hooks. subrosa never supervises itself. Unrunnable programs and
+/// programs gaining privileges start unchanged. Privileges include set-user-ID, set-group-ID, and file capabilities.
+/// subrosa filters would remove them.
+#[cfg(target_os = "linux")]
+fn supervised(state: &State, program: &Text<PATH>, scratch: &mut Scratch) -> bool {
+    let supervisor = state
+        .supervisor
+        .as_bytes()
+        .get(SUPERVISOR.len() + 1..)
+        .unwrap_or_default();
+    if supervisor.is_empty() || supervisor == program.as_bytes() {
+        return false;
+    }
+    let Some(buffer) = scratch.take(ELF) else {
+        return false;
+    };
+    // SAFETY: the program ends with a NUL byte.
+    if unsafe { real::access(program.as_ptr(), X_OK) } != 0 {
+        return false;
+    }
+    // SAFETY: as above.
+    let fd = unsafe { real::open(program.as_ptr(), O_CLOEXEC, 0) };
+    if fd < 0 {
+        return false;
+    }
+    // SAFETY: the scratch holds `ELF` bytes at `buffer`, which nothing else takes.
+    let buffer = unsafe { core::slice::from_raw_parts_mut(buffer, ELF) };
+    let supervised = elf::unhooked(fd, buffer) && !elf::privileged(fd);
+    // SAFETY: `fd` is open, and nothing else closes it.
+    unsafe { real::close(fd) };
+    supervised
+}
+
+/// Replacement subrosa startup for `program` and `argv`. Gives subrosa path and arguments: its own path, program, then `argv`.
+#[cfg(target_os = "linux")]
+fn supervisor(
+    state: &State,
+    program: &Text<PATH>,
+    argv: *const *const c_char,
+    scratch: &mut Scratch,
+) -> Option<(*const c_char, *const *const c_char)> {
+    // SAFETY: the supervisor variable holds its name, `=`, and a path that ends with a NUL byte.
+    let supervisor = unsafe { state.supervisor.as_ptr().add(SUPERVISOR.len() + 1) };
+    let program = scratch.text(&[program.as_bytes()])?;
+    let given = count(argv);
+    let list = scratch.pointers(given + 3)?;
+    // SAFETY: the list holds `given + 3` pointers, and the array `argv` holds `given`.
+    unsafe {
+        *list = supervisor;
+        *list.add(1) = program;
+        for index in 0..given {
+            *list.add(2 + index) = *argv.add(index);
+        }
+        *list.add(2 + given) = ptr::null();
+    }
+    Some((supervisor, list.cast_const()))
+}
+
+/// What the tracer reads of the ELF images of the host (Linux): the program headers, the notes, and the mode of a
+/// program that the route starts, and the symbol tables of the loaded objects, which give each hook its next definition.
+#[cfg(target_os = "linux")]
+mod elf {
+    use core::{
+        ffi::{CStr, c_char, c_int, c_void},
+        ptr,
+    };
+
+    use super::record::{LOADED, UNATTRIBUTED};
+    use crate::elf::{HEADER, long, word};
+
+    /// The offset of `st_mode` in the `struct stat` of the host, in words of 8 bytes.
+    #[cfg(target_arch = "x86_64")]
+    const MODE: usize = 3;
+    #[cfg(target_arch = "aarch64")]
+    const MODE: usize = 2;
+
+    /// The `_STAT_VER` of glibc on the host: the version of `struct stat` that `__fxstat` fills, which is that of
+    /// the kernel.
+    #[cfg(target_arch = "x86_64")]
+    const STAT: c_int = 1;
+    #[cfg(target_arch = "aarch64")]
+    const STAT: c_int = 0;
+
+    unsafe extern "C" {
+        fn pread(fd: c_int, buffer: *mut c_void, count: usize, offset: i64) -> isize;
+        fn fgetxattr(fd: c_int, name: *const c_char, value: *mut c_void, size: usize) -> isize;
+    }
+
+    /// Reads `into.len()` bytes at `offset` of the file `fd`. `false` when fewer come.
+    fn read(fd: c_int, into: &mut [u8], offset: u64) -> bool {
+        let Ok(offset) = i64::try_from(offset) else {
+            return false;
+        };
+        // SAFETY: the buffer holds `into.len()` bytes.
+        let read = unsafe { pread(fd, into.as_mut_ptr().cast(), into.len(), offset) };
+        usize::try_from(read) == Ok(into.len())
+    }
+
+    /// Whether host 64-bit ELF image `fd` bypasses syscall hooks (`crate::elf`). `buffer` holds `ELF` bytes.
+    pub(crate) fn unhooked(fd: c_int, buffer: &mut [u8]) -> bool {
+        crate::elf::unhooked(|into, offset| read(fd, into, offset), buffer)
+    }
+
+    /// Reads the native stat of an open descriptor on each supported glibc version.
+    pub(super) fn stat(fd: c_int, into: &mut [u64; 32]) -> bool {
+        static NEXT: super::AtomicUsize = super::AtomicUsize::new(0);
+        // SAFETY: the buffer holds 256 aligned bytes. Each supported native stat fits.
+        let result = unsafe {
+            super::call(
+                &NEXT,
+                c"__fxstat",
+                -1,
+                |next: unsafe extern "C" fn(c_int, c_int, *mut c_void) -> c_int| {
+                    next(STAT, fd, into.as_mut_ptr().cast())
+                },
+            )
+        };
+        result == 0
+    }
+
+    /// Whether the image in `fd` gains privileges at its start: a set-user-ID or set-group-ID bit, or file
+    /// capabilities.
+    pub(crate) fn privileged(fd: c_int) -> bool {
+        let mut fields = [0u64; 32];
+        if !stat(fd, &mut fields) {
+            return true;
+        }
+        // SAFETY: the name ends with a NUL byte, and a size of 0 asks only whether the attribute exists.
+        let capabilities = unsafe { fgetxattr(fd, c"security.capability".as_ptr(), ptr::null_mut(), 0) };
+        crate::elf::privileged(fields[MODE], capabilities >= 0)
+    }
+
+    // The next definition of a function, which each hook calls. `dlsym` first frees the message of an earlier failed
+    // lookup of the thread, and an allocator can call a hook while it frees: the quarantine of ASan reads the clock. A
+    // hook with no definition yet then called `dlsym` in that `dlsym`, which freed the message again. So each process with
+    // ASan ended in a double free under the tracer. `dlsym` also changed what `dlerror` gave the program next. So the
+    // tracer reads the tables of the loaded objects itself, as the loader does, and allocates nothing.
+
+    const PT_LOAD: u32 = 1;
+    const PT_DYNAMIC: u32 = 2;
+    const DT_HASH: u64 = 4;
+    const DT_STRTAB: u64 = 5;
+    const DT_SYMTAB: u64 = 6;
+    const DT_GNU_HASH: u64 = 0x6fff_fef5;
+    const DT_VERSYM: u64 = 0x6fff_fff0;
+    /// The bit of a hidden version: an old definition, which only a reference to that version gets.
+    const HIDDEN: u16 = 0x8000;
+    /// The type of a symbol whose value is a resolver: a function that gives the address of the definition.
+    const STT_GNU_IFUNC: u8 = 10;
+    /// The bytes of a symbol of a 64-bit image.
+    const SYMBOL: usize = 24;
+
+    /// The start of `struct dl_phdr_info`: the base address of a loaded object and its program headers.
+    #[repr(C)]
+    struct Object {
+        base: usize,
+        _name: *const c_char,
+        headers: usize,
+        count: u16,
+    }
+
+    unsafe extern "C" {
+        fn dl_iterate_phdr(
+            each: unsafe extern "C" fn(*const Object, usize, *mut c_void) -> c_int,
+            data: *mut c_void,
+        ) -> c_int;
+    }
+
+    /// The flag of a loaded segment that holds code.
+    const PF_X: u32 = 1;
+
+    /// A walk of the loaded objects in the order of the loader: the count of the objects that it passed, and the code
+    /// that it takes.
+    struct Walk<'c> {
+        passed: usize,
+        code: Option<&'c mut super::Code>,
+    }
+
+    /// The count of the loaded objects. With `code`, the walk adds the range of each segment of code of each object.
+    pub(crate) fn objects(code: Option<&mut super::Code>) -> usize {
+        let mut walk = Walk { passed: 0, code };
+        // SAFETY: `pass` takes the walk, and reads only the objects that the loader gives it.
+        unsafe { dl_iterate_phdr(pass, (&raw mut walk).cast()) };
+        walk.passed
+    }
+
+    /// Counts the loaded object `object` in the walk `walk`, and gives it the code of the object.
+    unsafe extern "C" fn pass(object: *const Object, _: usize, walk: *mut c_void) -> c_int {
+        // SAFETY: the loader gives the object and its program headers, and `walk` gives the walk.
+        let (object, walk) = unsafe { (&*object, &mut *walk.cast::<Walk<'_>>()) };
+        walk.passed += 1;
+        let Some(code) = walk.code.as_deref_mut() else {
+            return 0;
+        };
+        // SAFETY: as above.
+        let headers = unsafe { at(object.headers, usize::from(object.count) * HEADER) };
+        for header in headers.as_chunks::<HEADER>().0 {
+            if word(header, 0) == PT_LOAD && word(header, 4) & PF_X != 0 {
+                code.add(object.base.wrapping_add(size(header, 16)), size(header, 40));
+            }
+        }
+        0
+    }
+
+    /// The names of the environment of the C library, each with its NUL byte.
+    const ENVIRON: [&[u8]; 3] = [b"environ\0", b"__environ\0", b"_environ\0"];
+    /// The starts of the names of the libraries of the C runtime, which read no environment for a caller with no call
+    /// that a hook sees.
+    const RUNTIME: [&[u8]; 9] = [
+        b"libc.so",
+        b"libm.so",
+        b"libdl.so",
+        b"libpthread.so",
+        b"librt.so",
+        b"libutil.so",
+        b"libgcc_s.so",
+        b"ld-linux",
+        b"ld-musl",
+    ];
+    const DT_NEEDED: u64 = 1;
+
+    /// Each flag of what can reach an object that the image loaded after its first `start` objects with no event of its
+    /// own: [`LOADED`] for one that imports a name of [`ENVIRON`], and [`LOADED`] with [`UNATTRIBUTED`] for one that
+    /// needs a library outside the C runtime ([`RUNTIME`]). The code of such a library can be code of the start, as the
+    /// standard library of rustc is for a proc macro with `-C prefer-dynamic`, which `later` of the hooks does not tell
+    /// apart.
+    pub(crate) fn unseen(start: usize) -> u32 {
+        let mut walk = (start, 0usize, 0);
+        // SAFETY: `reader` takes the walk, and reads only the objects that the loader gives it.
+        unsafe { dl_iterate_phdr(reader, (&raw mut walk).cast()) };
+        walk.2
+    }
+
+    /// Checks the loaded object `object` in the walk `(start, passed, flags)` of [`unseen`]. Returns 1, which ends the
+    /// walk, once it found each flag.
+    unsafe extern "C" fn reader(object: *const Object, _: usize, walk: *mut c_void) -> c_int {
+        // SAFETY: the loader gives the object and its program headers, and `unseen` gives the walk.
+        let (object, walk) = unsafe { (&*object, &mut *walk.cast::<(usize, usize, u32)>()) };
+        walk.1 += 1;
+        if walk.1 <= walk.0 {
+            return 0;
+        }
+        // SAFETY: as above.
+        let headers = unsafe { at(object.headers, usize::from(object.count) * HEADER) };
+        let Some(dynamic) = (headers.as_chunks::<HEADER>().0.iter()).find(|header| word(*header, 0) == PT_DYNAMIC)
+        else {
+            return 0;
+        };
+        let start = object.base.wrapping_add(size(dynamic, 16));
+        // SAFETY: the dynamic section and the tables that it names are in the memory of the object.
+        walk.2 |= unsafe { environment(object.base, start..start.wrapping_add(size(dynamic, 40))) };
+        c_int::from(walk.2 == LOADED | UNATTRIBUTED)
+    }
+
+    /// The flags of [`unseen`] for the loaded object at `base` with the dynamic section `dynamic`. An object with no GNU
+    /// hash table has both, as far as the tracer knows.
+    ///
+    /// # Safety
+    ///
+    /// The object maps its dynamic section at `dynamic`, and each table that the section names.
+    unsafe fn environment(base: usize, dynamic: core::ops::Range<usize>) -> u32 {
+        // SAFETY: the caller gives the section.
+        let entries = unsafe { at(dynamic.start, dynamic.len()) };
+        let entries = (entries.as_chunks::<16>().0.iter()).take_while(|entry| long(*entry, 0) != 0);
+        let [mut strings, mut symbols, mut table] = [0; 3];
+        for entry in entries.clone() {
+            // glibc adds the base to each address of a dynamic section that it can write, and musl adds none.
+            let value = size(entry, 8);
+            let value = if value < base { value.wrapping_add(base) } else { value };
+            match long(entry, 0) {
+                DT_STRTAB => strings = value,
+                DT_SYMTAB => symbols = value,
+                DT_GNU_HASH => table = value,
+                _ => {}
+            }
+        }
+        if strings == 0 || symbols == 0 || table == 0 {
+            return LOADED | UNATTRIBUTED;
+        }
+        // Whether the name at `text` of the string table starts with `start`.
+        let starts = |text: usize, start: &[u8]| {
+            (start.iter().enumerate()).all(|(at, &byte)| {
+                // SAFETY: each name of the string table ends with a NUL byte, so the comparison stops at the first byte
+                // that differs, at the latest at that NUL byte.
+                let found = unsafe { self::at(text + at, 1) };
+                found == [byte]
+            })
+        };
+        // The value of a needed library is an offset in the string table, which no loader changes.
+        if (entries.filter(|entry| long(*entry, 0) == DT_NEEDED))
+            .any(|entry| !RUNTIME.iter().any(|runtime| starts(strings + size(entry, 8), runtime)))
+        {
+            return LOADED | UNATTRIBUTED;
+        }
+        // The GNU hash table holds each defined symbol from its first index on. Each symbol before it is undefined: an
+        // import.
+        // SAFETY: the table starts with its four words.
+        let first = word(unsafe { at(table, 16) }, 4) as usize;
+        let reads = (1..first).any(|index| {
+            // SAFETY: the symbol table holds each symbol below the first of the hash table.
+            let symbol = unsafe { at(symbols + SYMBOL * index, SYMBOL) };
+            symbol[6..8] == [0, 0]
+                && ENVIRON
+                    .iter()
+                    .any(|name| starts(strings + word(symbol, 0) as usize, name))
+        });
+        if reads { LOADED } else { 0 }
+    }
+
+    /// The `len` bytes at `address` of a loaded object.
+    ///
+    /// # Safety
+    ///
+    /// The object maps the bytes, and keeps them while the slice lives.
+    unsafe fn at<'a>(address: usize, len: usize) -> &'a [u8] {
+        // SAFETY: as the caller gives.
+        unsafe { core::slice::from_raw_parts(ptr::with_exposed_provenance(address), len) }
+    }
+
+    /// The 8 bytes at `at` of `bytes`, as an address or a size of the host.
+    fn size(bytes: &[u8], at: usize) -> usize {
+        usize::try_from(long(bytes, at)).unwrap_or(usize::MAX)
+    }
+
+    /// A search for the next definition of `name`, which ends with its NUL byte: `past` once the search passed this
+    /// library, then the address of the definition.
+    struct Search<'n> {
+        name: &'n [u8],
+        past: bool,
+        found: usize,
+    }
+
+    /// The next definition of `name` after this library, as `dlsym(RTLD_NEXT, name)` gives it, or 0 when no object has
+    /// one. `dl_iterate_phdr` gives the objects in the order of the loader, which is the order of its search for the
+    /// objects of the start, and keeps each object loaded while the search reads it. A name that no object of the start
+    /// defines is also looked for in each object that `dlopen` loaded. The search reads the GNU hash table of an object:
+    /// an object with only a System V table (`--hash-style=sysv`, which no current toolchain of Linux makes by default)
+    /// defines nothing for it.
+    pub(crate) fn next(name: &CStr) -> usize {
+        let mut search = Search {
+            name: name.to_bytes_with_nul(),
+            past: false,
+            found: 0,
+        };
+        // SAFETY: `each` takes the search, and reads only the objects that the loader gives it.
+        unsafe { dl_iterate_phdr(each, (&raw mut search).cast()) };
+        search.found
+    }
+
+    /// Looks for the definition of the [`Search`] `search` in the loaded object `object`, once the search passed this
+    /// library. Returns 1, which ends the iteration, when it finds the definition.
+    unsafe extern "C" fn each(object: *const Object, _: usize, search: *mut c_void) -> c_int {
+        // SAFETY: the loader gives the object and its program headers, and `next` gives the search.
+        let (object, search) = unsafe { (&*object, &mut *search.cast::<Search<'_>>()) };
+        // SAFETY: as above.
+        let headers = unsafe { at(object.headers, usize::from(object.count) * HEADER) };
+        let headers = headers.as_chunks::<HEADER>().0;
+        let span = |header: &[u8; HEADER]| {
+            let start = object.base.wrapping_add(size(header, 16));
+            start..start.wrapping_add(size(header, 40))
+        };
+        if !search.past {
+            let own = (each as *const c_void).addr();
+            search.past = (headers.iter()).any(|header| word(header, 0) == PT_LOAD && span(header).contains(&own));
+            return 0;
+        }
+        let Some(dynamic) = headers.iter().find(|header| word(*header, 0) == PT_DYNAMIC) else {
+            return 0;
+        };
+        // SAFETY: the dynamic section and the tables that it names are in the memory of the object.
+        search.found = unsafe { defined(object.base, span(dynamic), search.name) };
+        c_int::from(search.found != 0)
+    }
+
+    /// The address of the definition of `name` in the loaded object at `base` with the dynamic section `dynamic`, or 0.
+    /// The GNU or System V hash table selects the symbol. An indirect function supplies its address through its resolver.
+    ///
+    /// # Safety
+    ///
+    /// The object maps its dynamic section at `dynamic`, and each table that the section names.
+    unsafe fn defined(base: usize, dynamic: core::ops::Range<usize>, name: &[u8]) -> usize {
+        // SAFETY: the caller gives the section.
+        let entries = unsafe { at(dynamic.start, dynamic.len()) };
+        let [mut strings, mut symbols, mut table, mut sysv, mut versions] = [0; 5];
+        for entry in entries.as_chunks::<16>().0 {
+            // glibc adds the base to each address of a dynamic section that it can write, and musl adds none.
+            let value = size(entry, 8);
+            let value = if value < base { value.wrapping_add(base) } else { value };
+            match long(entry, 0) {
+                0 => break,
+                DT_STRTAB => strings = value,
+                DT_SYMTAB => symbols = value,
+                DT_GNU_HASH => table = value,
+                DT_HASH => sysv = value,
+                DT_VERSYM => versions = value,
+                _ => {}
+            }
+        }
+        if strings == 0 || symbols == 0 {
+            return 0;
+        }
+        let lookup = |index| {
+            // SAFETY: each hash table names indices in the loaded symbol table.
+            let (value, kind) = unsafe { symbol(symbols, strings, versions, index, name) }?;
+            let address = base.wrapping_add(value);
+            Some(if kind == STT_GNU_IFUNC {
+                resolved(address)
+            } else {
+                address
+            })
+        };
+        if table == 0 {
+            if sysv == 0 {
+                return 0;
+            }
+            // SAFETY: DT_HASH holds two counts, followed by that many bucket and chain indices.
+            let slot = |index: usize| word(unsafe { at(sysv + 4 * index, 4) }, 0);
+            let (buckets, chains) = (slot(0), slot(1));
+            if buckets == 0 {
+                return 0;
+            }
+            let hash = name[..name.len() - 1].iter().fold(0u32, |hash, &byte| {
+                let hash = (hash << 4).wrapping_add(u32::from(byte));
+                let high = hash & 0xf000_0000;
+                (hash ^ (high >> 24)) & !high
+            });
+            let mut index = slot(2 + (hash % buckets) as usize);
+            for _ in 0..chains {
+                if index == 0 || index >= chains {
+                    break;
+                }
+                if let Some(address) = lookup(index) {
+                    return address;
+                }
+                index = slot(2 + buckets as usize + index as usize);
+            }
+            return 0;
+        }
+        // SAFETY: the table starts with its four words: the count of its buckets, the index of its first symbol, the count
+        // of the words of its filter, and a shift.
+        let header = unsafe { at(table, 16) };
+        let [buckets, first, filters] = [0, 4, 8].map(|at| word(header, at));
+        if buckets == 0 {
+            return 0;
+        }
+        let hash = (name[..name.len() - 1].iter()).fold(5381u32, |hash, &byte| {
+            hash.wrapping_mul(33).wrapping_add(u32::from(byte))
+        });
+        // Each word of the filter has 8 bytes, and the buckets follow it.
+        let bucket = table + 16 + 8 * filters as usize;
+        // SAFETY: the table holds a word for each bucket.
+        let start = word(unsafe { at(bucket + 4 * (hash % buckets) as usize, 4) }, 0);
+        if start < first {
+            return 0;
+        }
+        // The chain of a bucket holds the hash of each of its symbols, with bit 0 set on the last.
+        let chain = bucket + 4 * buckets as usize;
+        for index in start..u32::MAX {
+            // SAFETY: the chain holds a word for each symbol from `first` to the last of the bucket.
+            let value = word(unsafe { at(chain + 4 * (index - first) as usize, 4) }, 0);
+            if value | 1 == hash | 1
+                && let Some(address) = lookup(index)
+            {
+                return address;
+            }
+            if value & 1 != 0 {
+                break;
+            }
+        }
+        0
+    }
+
+    /// The value and the type of the symbol `index` of the table `symbols` when it defines `name`: a symbol with a
+    /// section, external visibility, global or weak binding, and a visible version (`versions`, or 0).
+    ///
+    /// # Safety
+    ///
+    /// The tables `symbols`, `strings`, and `versions` are loaded, and `symbols` holds the symbol `index`.
+    unsafe fn symbol(symbols: usize, strings: usize, versions: usize, index: u32, name: &[u8]) -> Option<(usize, u8)> {
+        let index = index as usize;
+        // SAFETY: the caller gives the symbol.
+        let symbol = unsafe { at(symbols + SYMBOL * index, SYMBOL) };
+        if symbol[6..8] == [0, 0] || !matches!(symbol[4] >> 4, 1 | 2) || !matches!(symbol[5] & 3, 0 | 3) {
+            return None;
+        }
+        if versions != 0 {
+            // SAFETY: the table of versions holds a version for each symbol.
+            let version = unsafe { at(versions + 2 * index, 2) };
+            if u16::from_le_bytes([version[0], version[1]]) & HIDDEN != 0 {
+                return None;
+            }
+        }
+        let text = strings + word(symbol, 0) as usize;
+        // SAFETY: the string of the symbol is in the table, and ends with a NUL byte. So the comparison stops at the first
+        // byte that differs, at the latest at that NUL byte.
+        let named = (name.iter().enumerate()).all(|(offset, &byte)| unsafe { at(text + offset, 1) } == [byte]);
+        named.then_some((size(symbol, 8), symbol[4] & 0xf))
+    }
+
+    /// The address that the resolver at `resolver` of an indirect function gives, called as the loader calls it: with no
+    /// argument on x86-64.
+    #[cfg(target_arch = "x86_64")]
+    fn resolved(resolver: usize) -> usize {
+        // SAFETY: a resolver of x86-64 takes no argument.
+        unsafe { core::mem::transmute_copy::<usize, unsafe extern "C" fn() -> usize>(&resolver)() }
+    }
+
+    /// The address that the resolver at `resolver` of an indirect function gives, called as the loader calls it: on arm64
+    /// with the capabilities of the processor and their `__ifunc_arg_t`.
+    #[cfg(target_arch = "aarch64")]
+    fn resolved(resolver: usize) -> usize {
+        /// `_IFUNC_ARG_HWCAP`: the resolver also gets the address of `__ifunc_arg_t`.
+        const ARGUMENT: u64 = 1 << 62;
+        // `AT_HWCAP`, `AT_HWCAP2`, `AT_HWCAP3`, and `AT_HWCAP4`. A kernel with no such entry gives 0.
+        // SAFETY: `getauxval` reads the vector that the kernel gave the image.
+        let [first, second, third, fourth] = [16, 26, 29, 30].map(|kind| unsafe { super::getauxval(kind) });
+        let argument: [u64; 5] = [40, first, second, third, fourth];
+        // SAFETY: a resolver of arm64 takes the capabilities and the address of `__ifunc_arg_t`.
+        unsafe {
+            core::mem::transmute_copy::<usize, unsafe extern "C" fn(u64, *const [u64; 5]) -> usize>(&resolver)(
+                first | ARGUMENT,
+                &raw const argument,
+            )
+        }
+    }
+}
+
+/// Writes the event `F` for the child `token`, whose start failed.
+fn failed(token: &[u8]) {
+    let mut event = Text::<{ TOKEN + 1 }>::new();
+    if event.push(b"F") && event.push(token) {
+        push([event.event()]);
+    }
+}
+
+/// The path of the program `file` that a start with a search runs, from `PATH` of the image, into `out`. The search is
+/// an event of its own: subrosa keys where the name leads, not the value of `PATH`.
+fn search(file: &CStr, out: &mut Text<PATH>) -> bool {
+    if file.to_bytes().contains(&b'/') {
+        return absolute(AT_FDCWD, file, out);
+    }
+    name_event(b'Q', file.to_bytes());
+    for dir in variable(b"PATH")
+        .unwrap_or(b"/usr/bin:/bin")
+        .split(|&byte| byte == b':')
+    {
+        let dir = if dir.is_empty() { b".".as_slice() } else { dir };
+        let mut candidate = Text::<PATH>::new();
+        if !(candidate.push(dir) && candidate.push(b"/") && candidate.push(file.to_bytes())) {
+            continue;
+        }
+        out.truncate(0);
+        // SAFETY: the candidate ends with a NUL byte.
+        let candidate = unsafe { CStr::from_ptr(candidate.as_ptr()) };
+        if !absolute(AT_FDCWD, candidate, out) {
+            continue;
+        }
+        // SAFETY: as above.
+        if unsafe { real::access(out.as_ptr(), X_OK) } == 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Flushes image events, then runs `exec` with program, arguments, and environment. Replaces the image with `file`.
+/// The new image gets `env` with the variables of the trace, unless it starts under another tracer ([`foreign`]). A
+/// start that fails writes `F`. In a process that is not the image, the program is a child of the image (see [`own`]).
+fn replace(
+    file: *const c_char,
+    argv: *const *const c_char,
+    env: *const *const c_char,
+    searched: bool,
+    exec: impl Fn(*const c_char, *const *const c_char, *const *const c_char) -> c_int,
+) -> c_int {
+    let Some(mut start) = Start::new(file, argv, env, searched) else {
+        return exec(file, argv, env);
+    };
+    let tag = match tracing().is_some_and(own) {
+        true => {
+            scan();
+            b'X'
+        }
+        false => b'P',
+    };
+    push([start.event(tag, argv)]);
+    // When subrosa does not start in place of the program, the program starts as it is, and writes no record.
+    if let Some((supervisor, routed)) = start.route {
+        exec(supervisor, routed, start.env);
+    }
+    let result = exec(file, argv, start.env);
+    failed(start.token.as_bytes());
+    result
+}
+
+/// Runs `spawn` with a program, its arguments, and its environment, which starts the program `file` as a child, and
+/// records the child.
+fn spawned(
+    file: *const c_char,
+    argv: *const *const c_char,
+    env: *const *const c_char,
+    searched: bool,
+    spawn: impl Fn(*const c_char, *const *const c_char, *const *const c_char) -> c_int,
+) -> c_int {
+    let Some(mut start) = Start::new(file, argv, env, searched) else {
+        return spawn(file, argv, env);
+    };
+    // The start is in the record before the child runs, so a kill of the image keeps the record of the child.
+    let intent = record::intent([start.event(b'P', argv)]);
+    // When subrosa does not start in place of the program, the program starts as it is, and writes no record.
+    let result = match start
+        .route
+        .map(|(supervisor, routed)| spawn(supervisor, routed, start.env))
+    {
+        Some(0) => 0,
+        _ => spawn(file, argv, start.env),
+    };
+    if let Some(intent) = intent {
+        intent.commit(if result == 0 { b'P' } else { b'-' });
+    }
+    result
+}
+
+/// The next definition of the C function `name` after this library, looked up once into `slot`. `None` when the process
+/// has none.
+///
+/// # Safety
+///
+/// `F` is the type of a pointer to the function `name`.
+unsafe fn next<F: Copy>(slot: &AtomicUsize, name: &CStr) -> Option<F> {
+    let mut found = slot.load(Relaxed);
+    if found == 0 {
+        // The tables of the loaded objects give it, with no call of the loader (see `elf::next`).
+        #[cfg(target_os = "linux")]
+        let next = elf::next(name);
+        // dyld gives this library its own address for each name of the table, so the table gives each original.
+        #[cfg(target_os = "macos")]
+        let next = interpose::original(name);
+        found = next;
+        slot.store(found, Relaxed);
+    }
+    // SAFETY: the caller gives the type of the function, and a function pointer has the size of `usize`.
+    (found != 0).then(|| unsafe { core::mem::transmute_copy::<usize, F>(&found) })
+}
+
+/// Calls the next definition of `name`, of the type `F`, through `slot` with `call`. `missing` stands in when the
+/// process has none, with `errno` set to `ENOSYS`.
+///
+/// # Safety
+///
+/// `F` is the type of a pointer to the function `name`, and `call` keeps its contract.
+unsafe fn call<F: Copy, R>(slot: &AtomicUsize, name: &CStr, missing: R, call: impl FnOnce(F) -> R) -> R {
+    // SAFETY: the caller gives the type.
+    match unsafe { next::<F>(slot, name) } {
+        Some(next) => call(next),
+        None => {
+            set_errno(ENOSYS);
+            missing
+        }
+    }
+}
+
+/// The calls that the tracer makes itself, which it also takes the place of.
+mod real {
+    use core::{
+        ffi::{c_char, c_int, c_uint},
+        sync::atomic::AtomicUsize,
+    };
+
+    use super::call;
+
+    /// # Safety
+    ///
+    /// As `execve`.
+    pub(crate) unsafe fn execve(path: *const c_char, argv: *const *const c_char, env: *const *const c_char) -> c_int {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        // SAFETY: the type is that of `execve`, and the caller keeps its contract.
+        unsafe { call(&NEXT, c"execve", -1, |next: super::Execve| next(path, argv, env)) }
+    }
+
+    /// # Safety
+    ///
+    /// As `execvpe`.
+    #[cfg(target_os = "linux")]
+    pub(crate) unsafe fn execvpe(file: *const c_char, argv: *const *const c_char, env: *const *const c_char) -> c_int {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        // SAFETY: the type is that of `execvpe`, and the caller keeps its contract.
+        unsafe { call(&NEXT, c"execvpe", -1, |next: super::Execve| next(file, argv, env)) }
+    }
+
+    /// `open` takes its mode as a variadic argument.
+    pub(crate) type Open = unsafe extern "C" fn(*const c_char, c_int, ...) -> c_int;
+    type Access = unsafe extern "C" fn(*const c_char, c_int) -> c_int;
+
+    /// # Safety
+    ///
+    /// As `open`.
+    pub(crate) unsafe fn open(path: *const c_char, flags: c_int, mode: c_uint) -> c_int {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        // SAFETY: the type is that of `open`, and the caller keeps its contract.
+        unsafe { call(&NEXT, c"open", -1, |next: Open| next(path, flags, mode)) }
+    }
+
+    /// # Safety
+    ///
+    /// As `close`.
+    pub(crate) unsafe fn close(fd: c_int) -> c_int {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        // SAFETY: the type is that of `close`, and the caller keeps its contract.
+        unsafe { call(&NEXT, c"close", -1, |next: super::OneFd| next(fd)) }
+    }
+
+    /// # Safety
+    ///
+    /// As `access`.
+    pub(crate) unsafe fn access(path: *const c_char, mode: c_int) -> c_int {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        // SAFETY: the type is that of `access`, and the caller keeps its contract.
+        unsafe { call(&NEXT, c"access", -1, |next: Access| next(path, mode)) }
+    }
+
+    /// # Safety
+    ///
+    /// As `readlink`.
+    #[cfg(target_os = "linux")]
+    pub(crate) unsafe fn readlink(path: *const c_char, buffer: *mut c_char, len: usize) -> isize {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        // SAFETY: the type is that of `readlink`, and the caller keeps its contract.
+        unsafe { call(&NEXT, c"readlink", -1, |next: super::Readlink| next(path, buffer, len)) }
+    }
+}
+
+// The calls that the tracer takes the place of. Each calls the next definition, records what it did, and keeps `errno`
+// as that definition left it. On Linux each has the name of its C function. On macOS the table of dyld names them.
+
+type AtFlagsMode = unsafe extern "C" fn(c_int, *const c_char, c_int, ...) -> c_int;
+type Fopen = unsafe extern "C" fn(*const c_char, *const c_char) -> *mut c_void;
+type PathBuffer = unsafe extern "C" fn(*const c_char, *mut c_void) -> c_int;
+type FdBuffer = unsafe extern "C" fn(c_int, *mut c_void) -> c_int;
+type AtBuffer = unsafe extern "C" fn(c_int, *const c_char, *mut c_void, c_int) -> c_int;
+type Faccessat = unsafe extern "C" fn(c_int, *const c_char, c_int, c_int) -> c_int;
+type Readlink = unsafe extern "C" fn(*const c_char, *mut c_char, usize) -> isize;
+type Readlinkat = unsafe extern "C" fn(c_int, *const c_char, *mut c_char, usize) -> isize;
+type Realpath = unsafe extern "C" fn(*const c_char, *mut c_char) -> *mut c_char;
+type Opendir = unsafe extern "C" fn(*const c_char) -> *mut c_void;
+type Scandir = unsafe extern "C" fn(*const c_char, *mut c_void, *const c_void, *const c_void) -> c_int;
+type Fdopendir = unsafe extern "C" fn(c_int) -> *mut c_void;
+type Glob = unsafe extern "C" fn(*const c_char, c_int, *const c_void, *mut c_void) -> c_int;
+type Nftw = unsafe extern "C" fn(*const c_char, *const c_void, c_int, c_int) -> c_int;
+type Ftw = unsafe extern "C" fn(*const c_char, *const c_void, c_int) -> c_int;
+type FtsOpen = unsafe extern "C" fn(*const *const c_char, c_int, *const c_void) -> *mut c_void;
+type Dlopen = unsafe extern "C" fn(*const c_char, c_int) -> *mut c_void;
+type OnePath = unsafe extern "C" fn(*const c_char) -> c_int;
+type PathMode = unsafe extern "C" fn(*const c_char, c_uint) -> c_int;
+type TwoPaths = unsafe extern "C" fn(*const c_char, *const c_char) -> c_int;
+type AtPath = unsafe extern "C" fn(c_int, *const c_char, c_int) -> c_int;
+type AtTwo = unsafe extern "C" fn(c_int, *const c_char, c_int, *const c_char) -> c_int;
+type AtLink = unsafe extern "C" fn(c_int, *const c_char, c_int, *const c_char, c_int) -> c_int;
+type AtTwoFlags = unsafe extern "C" fn(c_int, *const c_char, c_int, *const c_char, c_uint) -> c_int;
+#[cfg(target_os = "macos")]
+type TwoPathsFlags = unsafe extern "C" fn(*const c_char, *const c_char, c_uint) -> c_int;
+#[cfg(target_os = "macos")]
+type Attributes = unsafe extern "C" fn(*const c_char, *mut c_void, *mut c_void, usize, c_uint) -> c_int;
+type Symlinkat = unsafe extern "C" fn(*const c_char, c_int, *const c_char) -> c_int;
+type Truncate = unsafe extern "C" fn(*const c_char, i64) -> c_int;
+type AtModeFlags = unsafe extern "C" fn(c_int, *const c_char, c_uint, c_int) -> c_int;
+type PathTimes = unsafe extern "C" fn(*const c_char, *const c_void) -> c_int;
+type AtTimes = unsafe extern "C" fn(c_int, *const c_char, *const c_void, c_int) -> c_int;
+#[cfg(target_os = "macos")]
+type CloneAt = unsafe extern "C" fn(c_int, c_int, *const c_char, u32) -> c_int;
+type Template = unsafe extern "C" fn(*mut c_char) -> c_int;
+type TemplateWith = unsafe extern "C" fn(*mut c_char, c_int) -> c_int;
+type TemplateSuffixFlags = unsafe extern "C" fn(*mut c_char, c_int, c_int) -> c_int;
+type TemplateDir = unsafe extern "C" fn(*mut c_char) -> *mut c_char;
+type Getenv = unsafe extern "C" fn(*const c_char) -> *mut c_char;
+type Getcwd = unsafe extern "C" fn(*mut c_char, usize) -> *mut c_char;
+#[cfg(target_os = "linux")]
+type GetcwdChecked = unsafe extern "C" fn(*mut c_char, usize, usize) -> *mut c_char;
+#[cfg(target_os = "linux")]
+type Getwd = unsafe extern "C" fn(*mut c_char) -> *mut c_char;
+#[cfg(target_os = "linux")]
+type Named = unsafe extern "C" fn() -> *mut c_char;
+#[cfg(target_os = "linux")]
+type RealpathChecked = unsafe extern "C" fn(*const c_char, *mut c_char, usize) -> *mut c_char;
+#[cfg(target_os = "linux")]
+type Canonical = unsafe extern "C" fn(*const c_char) -> *mut c_char;
+type OneFd = unsafe extern "C" fn(c_int) -> c_int;
+type Connect = unsafe extern "C" fn(c_int, *const c_void, u32) -> c_int;
+type Listen = unsafe extern "C" fn(c_int, c_int) -> c_int;
+type Accept = unsafe extern "C" fn(c_int, *mut c_void, *mut u32) -> c_int;
+#[cfg(target_os = "linux")]
+type Accept4 = unsafe extern "C" fn(c_int, *mut c_void, *mut u32, c_int) -> c_int;
+type SendTo = unsafe extern "C" fn(c_int, *const c_void, usize, c_int, *const c_void, u32) -> isize;
+type SendMessage = unsafe extern "C" fn(c_int, *const Message, c_int) -> isize;
+#[cfg(target_os = "linux")]
+type SendMessages = unsafe extern "C" fn(c_int, *const Messages, c_uint, c_int) -> c_int;
+type Socket = unsafe extern "C" fn(c_int, c_int, c_int) -> c_int;
+type Clock = unsafe extern "C" fn(c_int, *mut c_void) -> c_int;
+type Daytime = unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int;
+type Time = unsafe extern "C" fn(*mut i64) -> i64;
+type TimespecGet = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
+type Fill = unsafe extern "C" fn(*mut c_void, usize) -> c_int;
+type Random = unsafe extern "C" fn() -> u32;
+type RandomBuffer = unsafe extern "C" fn(*mut c_void, usize);
+type RandomBelow = unsafe extern "C" fn(u32) -> u32;
+#[cfg(target_os = "macos")]
+type Nanoseconds = unsafe extern "C" fn(c_int) -> u64;
+#[cfg(target_os = "macos")]
+type CopyBytes = unsafe extern "C" fn(*const c_void, *mut c_void, usize) -> c_int;
+type Getaddrinfo = unsafe extern "C" fn(*const c_char, *const c_char, *const c_void, *mut *mut c_void) -> c_int;
+type Execve = unsafe extern "C" fn(*const c_char, *const *const c_char, *const *const c_char) -> c_int;
+#[cfg(target_os = "macos")]
+type Execv = unsafe extern "C" fn(*const c_char, *const *const c_char) -> c_int;
+type Spawn = unsafe extern "C" fn(
+    *mut c_int,
+    *const c_char,
+    *const c_void,
+    *const c_void,
+    *const *const c_char,
+    *const *const c_char,
+) -> c_int;
+type Exit = unsafe extern "C" fn(c_int) -> !;
+
+/// The mode of an open with `flags`, which follows them as a variadic argument when [`moded`] holds. Each other open
+/// passes none, so the hook reads none and gives 0, which the C library ignores.
+///
+/// # Safety
+///
+/// The caller of the open passes its mode in `rest` when [`moded`] holds.
+unsafe fn mode(flags: c_int, mut rest: VaList<'_>) -> c_uint {
+    match moded(flags) {
+        // SAFETY: the caller passed the mode.
+        true => unsafe { rest.next_arg::<c_uint>() },
+        false => 0,
+    }
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn open(path: *const c_char, flags: c_int, rest: ...) -> c_int {
+    // SAFETY: the caller keeps the contract of `open`.
+    let mode = unsafe { mode(flags, rest) };
+    served_open(
+        AT_FDCWD,
+        path,
+        flags,
+        // SAFETY: the caller keeps the contract of `open`, and a served path ends with a NUL byte.
+        |_, path| unsafe { real::open(path, flags, mode) },
+    )
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn openat(dirfd: c_int, path: *const c_char, flags: c_int, rest: ...) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the caller keeps the contract of `openat`.
+    let mode = unsafe { mode(flags, rest) };
+    served_open(
+        dirfd,
+        path,
+        flags,
+        // SAFETY: the type is that of `openat`, the caller keeps its contract, and a served path ends with a
+        // NUL byte.
+        |dirfd, path| unsafe { call(&NEXT, c"openat", -1, |next: AtFlagsMode| next(dirfd, path, flags, mode)) },
+    )
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn fopen(path: *const c_char, mode: *const c_char) -> *mut c_void {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    served_open(
+        AT_FDCWD,
+        path,
+        fopen_flags(mode),
+        // SAFETY: the type is that of `fopen`, the caller keeps its contract, and a served path ends with a NUL
+        // byte.
+        |_, path| unsafe { call(&NEXT, c"fopen", ptr::null_mut(), |next: Fopen| next(path, mode)) },
+    )
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn creat(path: *const c_char, mode: c_uint) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    written(
+        [(AT_FDCWD, path)],
+        |&fd| fd >= 0,
+        // SAFETY: the type is that of `creat`, and the caller keeps its contract.
+        || unsafe { call(&NEXT, c"creat", -1, |next: PathMode| next(path, mode)) },
+    )
+}
+
+/// Applies the Cargo file view. A redirected stat has no stable workspace path. The call returns to `at`. A served file
+/// keys no field of a reply, also for code that the image loaded later: subrosa makes the file, and the key of the run
+/// holds its bytes.
+fn stat_result(
+    (dirfd, path): (c_int, *const c_char),
+    calls: (Option<Call>, Option<Call>),
+    (buffer, at): (*mut c_void, usize),
+    query: impl Fn(c_int, *const c_char) -> c_int,
+) -> c_int {
+    served(
+        dirfd,
+        path,
+        |result| result < 0,
+        query,
+        |file, result| {
+            if file.is_some() {
+                // The generated bytes cannot prove native inode or timestamp fields.
+                record::mark(record::UNVERIFIED);
+                selected_event(if result == 0 { b'S' } else { FAILED }, dirfd, path, file);
+            } else {
+                metadata(dirfd, path, calls, (buffer, at), result);
+            }
+        },
+    )
+}
+
+/// Forwards a path stat that returns to `at`, and records its returned fields before control returns to its caller.
+fn stat_call(
+    slot: &AtomicUsize,
+    name: &CStr,
+    op: Call,
+    path: *const c_char,
+    (buffer, at): (*mut c_void, usize),
+) -> c_int {
+    // SAFETY: each caller supplies a path stat with this ABI. A served path ends with a NUL byte.
+    stat_result((AT_FDCWD, path), (Some(op), None), (buffer, at), |_, path| unsafe {
+        call(slot, name, -1, |next: PathBuffer| next(path, buffer))
+    })
+}
+
+asking!(
+    #[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+    stat => stat_at, "rdx", "x2"
+);
+
+unsafe extern "C" fn stat_at(path: *const c_char, buffer: *mut c_void, at: usize) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    stat_call(&NEXT, c"stat", Call::Stat, path, (buffer, at))
+}
+
+asking!(
+    #[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+    lstat => lstat_at, "rdx", "x2"
+);
+
+unsafe extern "C" fn lstat_at(path: *const c_char, buffer: *mut c_void, at: usize) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    stat_call(&NEXT, c"lstat", Call::Lstat, path, (buffer, at))
+}
+
+/// Records the result returned by the native descriptor lookup, which returns to `at`.
+fn fd_stat(slot: &AtomicUsize, name: &CStr, fd: c_int, (buffer, at): (*mut c_void, usize)) -> c_int {
+    // SAFETY: each hook supplies its original descriptor, buffer, and ABI.
+    let result = unsafe { call(slot, name, -1, |next: FdBuffer| next(fd, buffer)) };
+    descriptor_metadata(fd, Some(Call::Stat), (buffer, at), result)
+}
+
+asking!(
+    #[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+    fstat => fstat_at, "rdx", "x2"
+);
+
+unsafe extern "C" fn fstat_at(fd: c_int, buffer: *mut c_void, at: usize) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    fd_stat(&NEXT, c"fstat", fd, (buffer, at))
+}
+
+/// Forwards an `fstatat` that returns to `at`, and records what it found.
+fn stat_relative(
+    (slot, name): (&AtomicUsize, &CStr),
+    (dirfd, path): (c_int, *const c_char),
+    (buffer, at): (*mut c_void, usize),
+    flags: c_int,
+) -> c_int {
+    let calls = (stat_flags(flags), Some(Call::Stat));
+    // SAFETY: both hooks use the native fstatat ABI. Each served path ends with a NUL byte.
+    stat_result((dirfd, path), calls, (buffer, at), |fd, path| unsafe {
+        call(slot, name, -1, |next: AtBuffer| next(fd, path, buffer, flags))
+    })
+}
+
+asking!(
+    #[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+    fstatat => fstatat_at, "r8", "x4"
+);
+
+unsafe extern "C" fn fstatat_at(
+    dirfd: c_int,
+    path: *const c_char,
+    buffer: *mut c_void,
+    flags: c_int,
+    at: usize,
+) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    stat_relative((&NEXT, c"fstatat"), (dirfd, path), (buffer, at), flags)
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn access(path: *const c_char, mode: c_int) -> c_int {
+    // SAFETY: the caller keeps the contract of `access`, and a served path ends with a NUL byte.
+    served(
+        AT_FDCWD,
+        path,
+        |result| result < 0,
+        |_, path| unsafe { real::access(path, mode) },
+        |file, result| selected_event(if result == 0 { b'S' } else { FAILED }, AT_FDCWD, path, file),
+    )
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn faccessat(dirfd: c_int, path: *const c_char, mode: c_int, flags: c_int) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the type is that of `faccessat`, the caller keeps its contract, and a served path ends with a NUL byte.
+    served(
+        dirfd,
+        path,
+        |result| result < 0,
+        |dirfd, path| unsafe {
+            call(&NEXT, c"faccessat", -1, |next: Faccessat| {
+                next(dirfd, path, mode, flags)
+            })
+        },
+        |file, result| selected_event(if result == 0 { b'S' } else { FAILED }, dirfd, path, file),
+    )
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn readlink(path: *const c_char, buffer: *mut c_char, len: usize) -> isize {
+    // SAFETY: the type is that of `readlink`, and the caller keeps its contract.
+    #[cfg(target_os = "linux")]
+    let result = unsafe { real::readlink(path, buffer, len) };
+    #[cfg(target_os = "macos")]
+    let result = {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        // SAFETY: as above.
+        unsafe { call(&NEXT, c"readlink", -1, |next: Readlink| next(path, buffer, len)) }
+    };
+    looked(AT_FDCWD, path, result >= 0);
+    result
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn readlinkat(dirfd: c_int, path: *const c_char, buffer: *mut c_char, len: usize) -> isize {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the type is that of `readlinkat`, and the caller keeps its contract.
+    let result = unsafe {
+        call(&NEXT, c"readlinkat", -1, |next: Readlinkat| {
+            next(dirfd, path, buffer, len)
+        })
+    };
+    looked(dirfd, path, result >= 0);
+    result
+}
+
+asking!(
+    /// `realpath`, which is `realpath$DARWIN_EXTSN` on macOS: the resolved path of a name ([`asked`]).
+    #[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+    realpath => realpath_at, "rdx", "x2"
+);
+
+unsafe extern "C" fn realpath_at(path: *const c_char, resolved: *mut c_char, at: usize) -> *mut c_char {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    #[cfg(target_os = "linux")]
+    let name = c"realpath";
+    #[cfg(target_os = "macos")]
+    let name = c"realpath$DARWIN_EXTSN";
+    asked(at, record::PLACE);
+    // SAFETY: the type is that of `realpath`, and the caller keeps its contract.
+    let result = unsafe { call(&NEXT, name, ptr::null_mut(), |next: Realpath| next(path, resolved)) };
+    looked(AT_FDCWD, path, !result.is_null());
+    result
+}
+
+asking!(
+    /// glibc `__realpath_chk`, which `realpath` becomes with `_FORTIFY_SOURCE`.
+    #[cfg(target_os = "linux")]
+    #[unsafe(no_mangle)]
+    __realpath_chk => realpath_chk_at, "rcx", "x3"
+);
+
+#[cfg(target_os = "linux")]
+unsafe extern "C" fn realpath_chk_at(path: *const c_char, resolved: *mut c_char, len: usize, at: usize) -> *mut c_char {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    asked(at, record::PLACE);
+    // SAFETY: the type is that of `__realpath_chk`, and the caller keeps its contract.
+    let result = unsafe {
+        call(&NEXT, c"__realpath_chk", ptr::null_mut(), |next: RealpathChecked| {
+            next(path, resolved, len)
+        })
+    };
+    looked(AT_FDCWD, path, !result.is_null());
+    result
+}
+
+asking!(
+    /// glibc `canonicalize_file_name`, the `realpath` of a new buffer.
+    #[cfg(target_os = "linux")]
+    #[unsafe(no_mangle)]
+    canonicalize_file_name => canonical_at, "rsi", "x1"
+);
+
+#[cfg(target_os = "linux")]
+unsafe extern "C" fn canonical_at(path: *const c_char, at: usize) -> *mut c_char {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    asked(at, record::PLACE);
+    // SAFETY: the type is that of `canonicalize_file_name`, and the caller keeps its contract.
+    let result = unsafe {
+        call(&NEXT, c"canonicalize_file_name", ptr::null_mut(), |next: Canonical| {
+            next(path)
+        })
+    };
+    looked(AT_FDCWD, path, !result.is_null());
+    result
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn opendir(path: *const c_char) -> *mut c_void {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the type is that of `opendir`, and the caller keeps its contract.
+    let dir = unsafe { call(&NEXT, c"opendir", ptr::null_mut(), |next: Opendir| next(path)) };
+    let tag = if dir.is_null() { FAILED } else { b'L' };
+    path_event(tag, AT_FDCWD, path);
+    dir
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn scandir(
+    path: *const c_char,
+    list: *mut c_void,
+    filter: *const c_void,
+    compare: *const c_void,
+) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the type is that of `scandir`, and the caller keeps its contract.
+    let count = unsafe { call(&NEXT, c"scandir", -1, |next: Scandir| next(path, list, filter, compare)) };
+    let tag = if count < 0 { FAILED } else { b'L' };
+    path_event(tag, AT_FDCWD, path);
+    count
+}
+
+/// `fdopendir` lists the directory of `fd`. An open that took `fd` with no `O_DIRECTORY` recorded a read. An open with
+/// `O_DIRECTORY` recorded the listing already. Linux keeps that flag for `fd` and for each copy of it, and macOS does
+/// not, so only Linux skips the second record.
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn fdopendir(fd: c_int) -> *mut c_void {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the type is that of `fdopendir`, and the caller keeps its contract.
+    let dir = unsafe { call(&NEXT, c"fdopendir", ptr::null_mut(), |next: Fdopendir| next(fd)) };
+    // SAFETY: `F_GETFL` reads the flags of an open descriptor, and changes nothing.
+    if !dir.is_null() && !(cfg!(target_os = "linux") && unsafe { fcntl(fd, F_GETFL) } & O_DIRECTORY != 0) {
+        path_event(b'L', fd, c"".as_ptr());
+    }
+    dir
+}
+
+// The C library enumerates glob and tree-walk directories through internal calls. Hooks cannot observe those calls.
+// `nftw` with `FTW_CHDIR` and `fts_read` also change the working directory through them. So each walk is a gap.
+
+/// Records what `glob` lists for `pattern` with `flags`: the directory before the last name. A pattern with magic before
+/// its last name lists each directory that the magic finds. A pattern that starts with `~` reads the home directory.
+/// Each of these is a gap. With `GLOB_ALTDIRFUNC`, the functions of the caller list each directory through the hooks of
+/// this library.
+fn globbed(pattern: *const c_char, flags: c_int) {
+    if pattern.is_null() {
+        return;
+    }
+    // SAFETY: the pattern ends with a NUL byte.
+    let pattern = unsafe { CStr::from_ptr(pattern) }.to_bytes();
+    let dir = match pattern.iter().rposition(|&byte| byte == b'/') {
+        Some(0) => b"/".as_slice(),
+        Some(end) => &pattern[..end],
+        None => b".",
+    };
+    let magic = dir.iter().any(|byte| b"*?[{\\".contains(byte));
+    let own = flags & GLOB_ALTDIRFUNC == 0;
+    let mut listed = Text::<PATH>::new();
+    if pattern.first() == Some(&b'~') || (own && (magic || !listed.push(dir))) {
+        gap();
+    } else if own {
+        path_event(b'L', AT_FDCWD, listed.as_ptr());
+    }
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn glob(pattern: *const c_char, flags: c_int, error: *const c_void, found: *mut c_void) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    globbed(pattern, flags);
+    // SAFETY: the type is that of `glob`, and the caller keeps its contract.
+    unsafe {
+        call(&NEXT, c"glob", GLOB_ABORTED, |next: Glob| {
+            next(pattern, flags, error, found)
+        })
+    }
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn nftw(dir: *const c_char, each: *const c_void, open: c_int, flags: c_int) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    gap();
+    // SAFETY: the type is that of `nftw`, and the caller keeps its contract.
+    unsafe { call(&NEXT, c"nftw", -1, |next: Nftw| next(dir, each, open, flags)) }
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn ftw(dir: *const c_char, each: *const c_void, open: c_int) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    gap();
+    // SAFETY: the type is that of `ftw`, and the caller keeps its contract.
+    unsafe { call(&NEXT, c"ftw", -1, |next: Ftw| next(dir, each, open)) }
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn fts_open(roots: *const *const c_char, options: c_int, compare: *const c_void) -> *mut c_void {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    gap();
+    // SAFETY: the type is that of `fts_open`, and the caller keeps its contract.
+    unsafe {
+        call(&NEXT, c"fts_open", ptr::null_mut(), |next: FtsOpen| {
+            next(roots, options, compare)
+        })
+    }
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn mkdir(path: *const c_char, mode: c_uint) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    written(
+        [(AT_FDCWD, path)],
+        |&result| result == 0,
+        // SAFETY: the type is that of `mkdir`, and the caller keeps its contract.
+        || unsafe { call(&NEXT, c"mkdir", -1, |next: PathMode| next(path, mode)) },
+    )
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn mkdirat(dirfd: c_int, path: *const c_char, mode: c_int) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    written(
+        [(dirfd, path)],
+        |&result| result == 0,
+        // SAFETY: the type is that of `mkdirat`, and the caller keeps its contract.
+        || unsafe { call(&NEXT, c"mkdirat", -1, |next: AtPath| next(dirfd, path, mode)) },
+    )
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn unlink(path: *const c_char) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    written(
+        [(AT_FDCWD, path)],
+        |&result| result == 0,
+        // SAFETY: the type is that of `unlink`, and the caller keeps its contract.
+        || unsafe { call(&NEXT, c"unlink", -1, |next: OnePath| next(path)) },
+    )
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn unlinkat(dirfd: c_int, path: *const c_char, flags: c_int) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    written(
+        [(dirfd, path)],
+        |&result| result == 0,
+        // SAFETY: the type is that of `unlinkat`, and the caller keeps its contract.
+        || unsafe { call(&NEXT, c"unlinkat", -1, |next: AtPath| next(dirfd, path, flags)) },
+    )
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn rmdir(path: *const c_char) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    written(
+        [(AT_FDCWD, path)],
+        |&result| result == 0,
+        // SAFETY: the type is that of `rmdir`, and the caller keeps its contract.
+        || unsafe { call(&NEXT, c"rmdir", -1, |next: OnePath| next(path)) },
+    )
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn rename(from: *const c_char, to: *const c_char) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    written(
+        [(AT_FDCWD, from), (AT_FDCWD, to)],
+        |&result| result == 0,
+        // SAFETY: the type is that of `rename`, and the caller keeps its contract.
+        || unsafe { call(&NEXT, c"rename", -1, |next: TwoPaths| next(from, to)) },
+    )
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn renameat(from_dir: c_int, from: *const c_char, to_dir: c_int, to: *const c_char) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    written(
+        [(from_dir, from), (to_dir, to)],
+        |&result| result == 0,
+        // SAFETY: the type is that of `renameat`, and the caller keeps its contract.
+        || unsafe { call(&NEXT, c"renameat", -1, |next: AtTwo| next(from_dir, from, to_dir, to)) },
+    )
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn symlink(target: *const c_char, path: *const c_char) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    written(
+        [(AT_FDCWD, path)],
+        |&result| result == 0,
+        // SAFETY: the type is that of `symlink`, and the caller keeps its contract.
+        || unsafe { call(&NEXT, c"symlink", -1, |next: TwoPaths| next(target, path)) },
+    )
+}
+
+/// `link`. The source is linked (`K`): the run reads it, and the link moves its change time.
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn link(from: *const c_char, to: *const c_char) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    written(
+        [(AT_FDCWD, to)],
+        |&result| result == 0,
+        || {
+            // SAFETY: the type is that of `link`, and the caller keeps its contract.
+            let result = unsafe { call(&NEXT, c"link", -1, |next: TwoPaths| next(from, to)) };
+            if result == 0 {
+                path_event(b'K', AT_FDCWD, from);
+            }
+            result
+        },
+    )
+}
+
+/// `linkat`, which `std::fs::hard_link` calls. With `AT_EMPTY_PATH`, the source is the open file `from_dir`, whose
+/// open is in the record. Else the source is linked (`K`), as for `link`.
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn linkat(
+    from_dir: c_int,
+    from: *const c_char,
+    to_dir: c_int,
+    to: *const c_char,
+    flags: c_int,
+) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    written(
+        [(to_dir, to)],
+        |&result| result == 0,
+        || {
+            // SAFETY: the type is that of `linkat`, and the caller keeps its contract.
+            let result = unsafe {
+                call(&NEXT, c"linkat", -1, |next: AtLink| {
+                    next(from_dir, from, to_dir, to, flags)
+                })
+            };
+            if result == 0 && flags & AT_EMPTY_PATH == 0 {
+                path_event(b'K', from_dir, from);
+            }
+            result
+        },
+    )
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn symlinkat(target: *const c_char, dirfd: c_int, path: *const c_char) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    written(
+        [(dirfd, path)],
+        |&result| result == 0,
+        // SAFETY: the type is that of `symlinkat`, and the caller keeps its contract.
+        || unsafe { call(&NEXT, c"symlinkat", -1, |next: Symlinkat| next(target, dirfd, path)) },
+    )
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn truncate(path: *const c_char, len: i64) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    written(
+        [(AT_FDCWD, path)],
+        |&result| result == 0,
+        // SAFETY: the type is that of `truncate`, and the caller keeps its contract.
+        || unsafe { call(&NEXT, c"truncate", -1, |next: Truncate| next(path, len)) },
+    )
+}
+
+/// `remove`. glibc and musl remove the path through calls of their own, which pass each other hook. On macOS, the
+/// hooks of `unlink` and `rmdir` see it.
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn remove(path: *const c_char) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    written(
+        [(AT_FDCWD, path)],
+        |&result| result == 0,
+        // SAFETY: the type is that of `remove`, and the caller keeps its contract.
+        || unsafe { call(&NEXT, c"remove", -1, |next: OnePath| next(path)) },
+    )
+}
+
+/// `renamex_np`, the `rename` of macOS with flags.
+#[cfg(target_os = "macos")]
+unsafe extern "C" fn renamex_np(from: *const c_char, to: *const c_char, flags: c_uint) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    written(
+        [(AT_FDCWD, from), (AT_FDCWD, to)],
+        |&result| result == 0,
+        // SAFETY: the type is that of `renamex_np`, and the caller keeps its contract.
+        || unsafe { call(&NEXT, c"renamex_np", -1, |next: TwoPathsFlags| next(from, to, flags)) },
+    )
+}
+
+/// `renameatx_np`, the `renameat` of macOS with flags.
+#[cfg(target_os = "macos")]
+unsafe extern "C" fn renameatx_np(
+    from_dir: c_int,
+    from: *const c_char,
+    to_dir: c_int,
+    to: *const c_char,
+    flags: c_uint,
+) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    written(
+        [(from_dir, from), (to_dir, to)],
+        |&result| result == 0,
+        // SAFETY: the type is that of `renameatx_np`, and the caller keeps its contract.
+        || unsafe {
+            call(&NEXT, c"renameatx_np", -1, |next: AtTwoFlags| {
+                next(from_dir, from, to_dir, to, flags)
+            })
+        },
+    )
+}
+
+/// `clonefile`: the clone of the file `from` at the new path `to`, with no `open` of either. A clone keeps the change
+/// time of `from`, so `from` is an input.
+#[cfg(target_os = "macos")]
+unsafe extern "C" fn clonefile(from: *const c_char, to: *const c_char, flags: c_uint) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    written(
+        [(AT_FDCWD, to)],
+        |&result| result == 0,
+        || {
+            // SAFETY: the type is that of `clonefile`, and the caller keeps its contract.
+            let result = unsafe { call(&NEXT, c"clonefile", -1, |next: TwoPathsFlags| next(from, to, flags)) };
+            if result == 0 {
+                path_event(b'R', AT_FDCWD, from);
+            }
+            result
+        },
+    )
+}
+
+/// `clonefileat`: as [`clonefile`], with each path relative to its directory.
+#[cfg(target_os = "macos")]
+unsafe extern "C" fn clonefileat(
+    from_dir: c_int,
+    from: *const c_char,
+    to_dir: c_int,
+    to: *const c_char,
+    flags: c_uint,
+) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    written(
+        [(to_dir, to)],
+        |&result| result == 0,
+        || {
+            // SAFETY: the type is that of `clonefileat`, and the caller keeps its contract.
+            let result = unsafe {
+                call(&NEXT, c"clonefileat", -1, |next: AtTwoFlags| {
+                    next(from_dir, from, to_dir, to, flags)
+                })
+            };
+            if result == 0 {
+                path_event(b'R', from_dir, from);
+            }
+            result
+        },
+    )
+}
+
+/// `fclonefileat`: the clone of an open file at a new path. `std::fs::copy` makes each copy on APFS with it, and
+/// calls no `open` for the new file. The open of the source is in the record.
+#[cfg(target_os = "macos")]
+unsafe extern "C" fn fclonefileat(source: c_int, dirfd: c_int, path: *const c_char, flags: u32) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    written(
+        [(dirfd, path)],
+        |&result| result == 0,
+        // SAFETY: the type is that of `fclonefileat`, and the caller keeps its contract.
+        || unsafe {
+            call(&NEXT, c"fclonefileat", -1, |next: CloneAt| {
+                next(source, dirfd, path, flags)
+            })
+        },
+    )
+}
+
+/// `mkstemp`: the template holds the name of the file after the call.
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn mkstemp(template: *mut c_char) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    made(
+        template,
+        |&fd| fd >= 0,
+        // SAFETY: the type is that of `mkstemp`, and the caller keeps its contract.
+        || unsafe { call(&NEXT, c"mkstemp", -1, |next: Template| next(template)) },
+    )
+}
+
+/// `mkostemp`: as [`mkstemp`], with the flags of an open.
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn mkostemp(template: *mut c_char, flags: c_int) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    made(
+        template,
+        |&fd| fd >= 0,
+        // SAFETY: the type is that of `mkostemp`, and the caller keeps its contract.
+        || unsafe { call(&NEXT, c"mkostemp", -1, |next: TemplateWith| next(template, flags)) },
+    )
+}
+
+/// `mkstemps`: as [`mkstemp`], with a suffix of `suffix` bytes after the `XXXXXX` of the template.
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn mkstemps(template: *mut c_char, suffix: c_int) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    made(
+        template,
+        |&fd| fd >= 0,
+        // SAFETY: the type is that of `mkstemps`, and the caller keeps its contract.
+        || unsafe { call(&NEXT, c"mkstemps", -1, |next: TemplateWith| next(template, suffix)) },
+    )
+}
+
+/// `mkostemps`: as [`mkstemps`], with the flags of an open.
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn mkostemps(template: *mut c_char, suffix: c_int, flags: c_int) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    made(
+        template,
+        |&fd| fd >= 0,
+        // SAFETY: the type is that of `mkostemps`, and the caller keeps its contract.
+        || unsafe {
+            call(&NEXT, c"mkostemps", -1, |next: TemplateSuffixFlags| {
+                next(template, suffix, flags)
+            })
+        },
+    )
+}
+
+/// `mkdtemp`: the template holds the name of the directory after the call.
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn mkdtemp(template: *mut c_char) -> *mut c_char {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    made(
+        template,
+        |dir: &*mut c_char| !dir.is_null(),
+        // SAFETY: the type is that of `mkdtemp`, and the caller keeps its contract.
+        || unsafe { call(&NEXT, c"mkdtemp", ptr::null_mut(), |next: TemplateDir| next(template)) },
+    )
+}
+
+// Calls that change the mode or the times of a path. Each moves the change time of the path, which the stamp of an
+// input holds. So each is a write.
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn chmod(path: *const c_char, mode: c_uint) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    written(
+        [(AT_FDCWD, path)],
+        |&result| result == 0,
+        // SAFETY: the type is that of `chmod`, and the caller keeps its contract.
+        || unsafe { call(&NEXT, c"chmod", -1, |next: PathMode| next(path, mode)) },
+    )
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn fchmodat(dirfd: c_int, path: *const c_char, mode: c_uint, flags: c_int) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    written(
+        [(dirfd, path)],
+        |&result| result == 0,
+        // SAFETY: the type is that of `fchmodat`, and the caller keeps its contract.
+        || unsafe {
+            call(&NEXT, c"fchmodat", -1, |next: AtModeFlags| {
+                next(dirfd, path, mode, flags)
+            })
+        },
+    )
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn utimes(path: *const c_char, times: *const c_void) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    written(
+        [(AT_FDCWD, path)],
+        |&result| result == 0,
+        // SAFETY: the type is that of `utimes`, and the caller keeps its contract.
+        || unsafe { call(&NEXT, c"utimes", -1, |next: PathTimes| next(path, times)) },
+    )
+}
+
+/// `utimensat`. On Linux, a null path names the open file `dirfd`, as `futimens` does. The hook records nothing for
+/// it.
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn utimensat(dirfd: c_int, path: *const c_char, times: *const c_void, flags: c_int) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    written(
+        [(dirfd, path)],
+        |&result| result == 0,
+        // SAFETY: the type is that of `utimensat`, and the caller keeps its contract.
+        || unsafe { call(&NEXT, c"utimensat", -1, |next: AtTimes| next(dirfd, path, times, flags)) },
+    )
+}
+
+/// `setattrlist`, which changes the attributes of a path, such as its times or its mode. `std::fs::set_times` calls it
+/// on macOS.
+#[cfg(target_os = "macos")]
+unsafe extern "C" fn setattrlist(
+    path: *const c_char,
+    list: *mut c_void,
+    buffer: *mut c_void,
+    size: usize,
+    options: c_uint,
+) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    written(
+        [(AT_FDCWD, path)],
+        |&result| result == 0,
+        // SAFETY: the type is that of `setattrlist`, and the caller keeps its contract.
+        || unsafe {
+            call(&NEXT, c"setattrlist", -1, |next: Attributes| {
+                next(path, list, buffer, size, options)
+            })
+        },
+    )
+}
+
+asking!(
+    /// `getenv`. A proc macro that reads a variable by name can take a path of its worktree ([`asked`]).
+    #[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+    getenv => getenv_at, "rsi", "x1"
+);
+
+unsafe extern "C" fn getenv_at(name: *const c_char, at: usize) -> *mut c_char {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the type is that of `getenv`, and the caller keeps its contract.
+    let value = unsafe { call(&NEXT, c"getenv", ptr::null_mut(), |next: Getenv| next(name)) };
+    if !name.is_null() {
+        // SAFETY: the name ends with a NUL byte.
+        name_event(b'E', unsafe { CStr::from_ptr(name) }.to_bytes());
+        asked(at, 0);
+    }
+    value
+}
+
+// Where the image runs. A process can take the path of its worktree with no read of a file: from its working directory,
+// from the resolved path of a name or of a descriptor, or from its whole environment. Each hook sets the flag of what the
+// image asked, `PLACE` or `ENVIRON`, and `LOADED` too when the code that asked came with an object that the image loaded
+// after its start. rustc asks for its working directory and its environment itself. subrosa binds a compile to its
+// workspace only when a proc macro asks.
+
+/// The count of the objects of the image at its start ([`load`]): the program and each library that the loader mapped
+/// for it. The objects of the start stay loaded, and come first in the order of the loader.
+static START: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+/// The most ranges of code of the start that [`Code`] holds. rustc starts with about 550 images on macOS, and with
+/// about 20 segments of code on Linux.
+const RANGES: usize = 1024;
+
+/// The code of the objects of the start: the address range of each segment of code, sorted by its start. A hook finds
+/// the code of its caller there with no walk of the objects and no call of the loader. Code past [`RANGES`] counts as
+/// code that came later, which marks more and keys more.
+struct Code {
+    ranges: [(usize, usize); RANGES],
+    len: usize,
+}
+
+/// The code of the start. Only [`load`] writes it, before the image traces.
+static CODE: Shared<Code> = Shared(UnsafeCell::new(Code {
+    ranges: [(0, 0); RANGES],
+    len: 0,
+}));
+
+impl Code {
+    /// Takes the code of each object of the image now, and returns the count of the objects.
+    fn start(&mut self) -> usize {
+        #[cfg(target_os = "linux")]
+        let count = elf::objects(Some(self));
+        #[cfg(target_os = "macos")]
+        let count = {
+            // SAFETY: `_dyld_image_count` has no precondition.
+            let count = unsafe { _dyld_image_count() };
+            for index in 0..count {
+                // SAFETY: dyld gives the header of a loaded image, or NULL for an index that an unload removed.
+                let header = unsafe { _dyld_get_image_header(index) };
+                // SAFETY: a header that dyld gives starts a mapped 64-bit image.
+                if let Some(len) = (!header.is_null()).then(|| unsafe { text(header) }).flatten() {
+                    self.add(header.addr(), len);
+                }
+            }
+            count as usize
+        };
+        self.ranges[..self.len].sort_unstable();
+        count
+    }
+
+    /// Adds the code of `len` bytes at `start`. Past [`RANGES`] it adds nothing.
+    fn add(&mut self, start: usize, len: usize) {
+        if let Some(range) = self.ranges.get_mut(self.len) {
+            *range = (start, start.saturating_add(len));
+            self.len += 1;
+        }
+    }
+
+    fn holds(&self, at: usize) -> bool {
+        let ranges = &self.ranges[..self.len];
+        let next = ranges.partition_point(|&(start, _)| start <= at);
+        next.checked_sub(1).is_some_and(|index| at < ranges[index].1)
+    }
+}
+
+/// Whether the image called `dlopen` with a path after its start ([`loading`]). Until then, no code of the image came
+/// later, and a hook needs no look at the code.
+static LOADS: AtomicBool = AtomicBool::new(false);
+
+/// The image asked where it runs, `flag`, or for a variable with no flag, in a call that returns to `at`. A process that
+/// is not the image marks nothing (see [`own`]).
+fn asked(at: usize, flag: u32) {
+    if (flag == 0 && !LOADS.load(Relaxed)) || !tracing().is_some_and(own) {
+        return;
+    }
+    if flag != 0 {
+        record::mark(flag);
+    }
+    if LOADS.load(Relaxed) && later(at) {
+        record::mark(record::LOADED);
+    }
+}
+
+/// Whether the code at `at` came with an object that the image loaded after its start, or with no object of the start.
+/// A hook calls it once the image traces, so it reads the code that [`load`] took.
+fn later(at: usize) -> bool {
+    // SAFETY: only `load` writes the code, and it does so before the image traces.
+    !unsafe { &*CODE.0.get() }.holds(at)
+}
+
+/// Whether code that the image loaded after its start receives the native metadata reply of a call that returns to
+/// `at` ([`crate::metadata::LATER`]). rustc stats each path itself, and a compile keys only the kind of its replies. A
+/// proc macro gets each field of its replies, and its compile keys them. A library of the system that the start loaded
+/// makes its calls for its caller, so a reply that a proc macro gets through `fts` of the C library reads as a reply of
+/// the start. std calls each stat itself.
+fn late(at: usize) -> bool {
+    LOADS.load(Relaxed) && later(at)
+}
+
+/// Marks what can reach an object that the image loaded after its start with no event of its own (`elf::unseen`). The
+/// image calls it as it ends and before it replaces its program.
+#[cfg(target_os = "linux")]
+fn scan() {
+    let flags = if LOADS.load(Relaxed) {
+        elf::unseen(START.load(Relaxed))
+    } else {
+        0
+    };
+    if flags != 0 {
+        record::mark(flags);
+    }
+}
+
+/// The load command of a segment of a 64-bit image.
+#[cfg(target_os = "macos")]
+const LC_SEGMENT_64: u32 = 0x19;
+
+/// The bytes of the segment `__TEXT` of the 64-bit image at `header`. The segment starts with the header, and holds the
+/// code of the image.
+///
+/// # Safety
+///
+/// `header` starts a mapped 64-bit Mach-O image.
+#[cfg(target_os = "macos")]
+unsafe fn text(header: *const c_void) -> Option<usize> {
+    let mut len = None;
+    // SAFETY: the caller gives the image.
+    unsafe {
+        commands(header, |kind, command| {
+            if kind == LC_SEGMENT_64 && command.get(8..24) == Some(b"__TEXT\0\0\0\0\0\0\0\0\0\0") {
+                len = command
+                    .get(32..40)
+                    .and_then(|size| Some(u64::from_le_bytes(size.try_into().ok()?)));
+            }
+            len.is_some()
+        })
+    };
+    len.and_then(|len| usize::try_from(len).ok())
+}
+
+/// Gives `each` the kind and the bytes of each load command of the 64-bit Mach-O image at `header`, until `each`
+/// returns `true`. Returns whether it did, or `None` for a command that its image does not bound.
+///
+/// # Safety
+///
+/// `header` starts a mapped 64-bit Mach-O image.
+#[cfg(target_os = "macos")]
+unsafe fn commands(header: *const c_void, mut each: impl FnMut(u32, &[u8]) -> bool) -> Option<bool> {
+    let word = |bytes: &[u8], at: usize| Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
+    // SAFETY: a 64-bit Mach-O header has 32 bytes.
+    let fields = unsafe { core::slice::from_raw_parts(header.cast::<u8>(), 32) };
+    let (count, size) = (word(fields, 16)?, word(fields, 20)? as usize);
+    // SAFETY: the load commands of the image follow its header in its mapping, `size` bytes of them.
+    let commands = unsafe { core::slice::from_raw_parts(header.cast::<u8>().add(32), size) };
+    let mut at = 0;
+    for _ in 0..count {
+        let command = commands.get(at..)?;
+        let len = word(command, 4)? as usize;
+        if len < 12 || len > command.len() {
+            return None;
+        }
+        if each(word(command, 0)?, &command[..len]) {
+            return Some(true);
+        }
+        at += len;
+    }
+    Some(false)
+}
+
+/// Marks `LOADED` and `UNATTRIBUTED` when an image that dyld loaded after the start links a library outside the system:
+/// a hook takes the code of such a library for code of the start when the start loaded it, as the standard library of
+/// rustc is for a proc macro with `-C prefer-dynamic`. The image calls it as it ends and before it replaces its program.
+#[cfg(target_os = "macos")]
+fn scan() {
+    /// The load commands of a library: `LC_LOAD_DYLIB`, `LC_LAZY_LOAD_DYLIB`, `LC_LOAD_WEAK_DYLIB`,
+    /// `LC_REEXPORT_DYLIB`, and `LC_LOAD_UPWARD_DYLIB`.
+    const LIBRARIES: [u32; 5] = [0xc, 0x20, 0x8000_0018, 0x8000_001f, 0x8000_0023];
+    if !LOADS.load(Relaxed) {
+        return;
+    }
+    // SAFETY: `_dyld_image_count` has no precondition.
+    let count = unsafe { _dyld_image_count() };
+    for index in u32::try_from(START.load(Relaxed)).unwrap_or(u32::MAX)..count {
+        // SAFETY: dyld gives the header of a loaded image, or NULL for an index that an unload removed.
+        let header = unsafe { _dyld_get_image_header(index) };
+        if header.is_null() {
+            continue;
+        }
+        // SAFETY: dyld gives the header of a mapped 64-bit image.
+        let outside = unsafe {
+            commands(header, |kind, command| {
+                LIBRARIES.contains(&kind) && {
+                    let at = command
+                        .get(8..12)
+                        .and_then(|at| at.try_into().ok())
+                        .map_or(0, u32::from_le_bytes);
+                    let name = command.get(at as usize..).unwrap_or_default();
+                    let name = name.split(|&byte| byte == 0).next().unwrap_or_default();
+                    !(name.starts_with(b"/usr/lib/") || name.starts_with(b"/System/"))
+                }
+            })
+        };
+        if outside != Some(false) {
+            record::mark(record::LOADED | record::UNATTRIBUTED);
+            return;
+        }
+    }
+}
+
+/// The next `getcwd`, which the hook and the tracer call.
+static GETCWD: AtomicUsize = AtomicUsize::new(0);
+
+asking!(
+    #[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+    getcwd => getcwd_at, "rdx", "x2"
+);
+
+unsafe extern "C" fn getcwd_at(buffer: *mut c_char, size: usize, at: usize) -> *mut c_char {
+    asked(at, record::PLACE);
+    // SAFETY: the type is that of `getcwd`, and the caller keeps its contract.
+    unsafe { call(&GETCWD, c"getcwd", ptr::null_mut(), |next: Getcwd| next(buffer, size)) }
+}
+
+asking!(
+    /// glibc `__getcwd_chk`, which `getcwd` becomes with `_FORTIFY_SOURCE`.
+    #[cfg(target_os = "linux")]
+    #[unsafe(no_mangle)]
+    __getcwd_chk => getcwd_chk_at, "rcx", "x3"
+);
+
+#[cfg(target_os = "linux")]
+unsafe extern "C" fn getcwd_chk_at(buffer: *mut c_char, size: usize, len: usize, at: usize) -> *mut c_char {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    asked(at, record::PLACE);
+    // SAFETY: the type is that of `__getcwd_chk`, and the caller keeps its contract.
+    unsafe {
+        call(&NEXT, c"__getcwd_chk", ptr::null_mut(), |next: GetcwdChecked| {
+            next(buffer, size, len)
+        })
+    }
+}
+
+asking!(
+    #[cfg(target_os = "linux")]
+    #[unsafe(no_mangle)]
+    getwd => getwd_at, "rsi", "x1"
+);
+
+#[cfg(target_os = "linux")]
+unsafe extern "C" fn getwd_at(buffer: *mut c_char, at: usize) -> *mut c_char {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    asked(at, record::PLACE);
+    // SAFETY: the type is that of `getwd`, and the caller keeps its contract.
+    unsafe { call(&NEXT, c"getwd", ptr::null_mut(), |next: Getwd| next(buffer)) }
+}
+
+asking!(
+    #[cfg(target_os = "linux")]
+    #[unsafe(no_mangle)]
+    get_current_dir_name => current_dir_name_at, "rdi", "x0"
+);
+
+#[cfg(target_os = "linux")]
+unsafe extern "C" fn current_dir_name_at(at: usize) -> *mut c_char {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    asked(at, record::PLACE);
+    // SAFETY: the type is that of `get_current_dir_name`, and it has no precondition.
+    unsafe { call(&NEXT, c"get_current_dir_name", ptr::null_mut(), |next: Named| next()) }
+}
+
+asking!(
+    /// `_NSGetEnviron`, which gives the whole environment of the image.
+    #[cfg(target_os = "macos")]
+    environ_hook => environ_at, "rdi", "x0"
+);
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" fn environ_at(at: usize) -> *mut *const *const c_char {
+    asked(at, record::ENVIRON);
+    // SAFETY: `_NSGetEnviron` has no precondition.
+    unsafe { _NSGetEnviron() }
+}
+
+/// `fcntl` of macOS: `F_GETPATH` and `F_GETPATH_NOFIRMLINK` give the path of a descriptor ([`fcntl_at`]). The shim keeps
+/// each argument register and the stack of the call, whose variadic argument the next `fcntl` reads.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[unsafe(naked)]
+unsafe extern "C" fn fcntl_hook() {
+    core::arch::naked_asm!(
+        "stp x29, x30, [sp, #-32]!",
+        "mov x29, sp",
+        "stp x0, x1, [sp, #16]",
+        "mov x0, x1",
+        "mov x1, x30",
+        "bl {at}",
+        "mov x16, x0",
+        "ldp x0, x1, [sp, #16]",
+        "ldp x29, x30, [sp], #32",
+        "br x16",
+        at = sym fcntl_at,
+    );
+}
+
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+#[unsafe(naked)]
+unsafe extern "C" fn fcntl_hook() {
+    core::arch::naked_asm!(
+        "push rdi",
+        "push rsi",
+        "push rdx",
+        "push rcx",
+        "push r8",
+        "push r9",
+        "push rax",
+        "mov edi, esi",
+        "mov rsi, [rsp + 56]",
+        "call {at}",
+        "mov r11, rax",
+        "pop rax",
+        "pop r9",
+        "pop r8",
+        "pop rcx",
+        "pop rdx",
+        "pop rsi",
+        "pop rdi",
+        "jmp r11",
+        at = sym fcntl_at,
+    );
+}
+
+/// Marks a request for the path of a descriptor with `command` from the code at `at`, and gives the next `fcntl`.
+#[cfg(target_os = "macos")]
+unsafe extern "C" fn fcntl_at(command: c_int, at: usize) -> usize {
+    /// `F_GETPATH` and `F_GETPATH_NOFIRMLINK`.
+    const PATHS: [c_int; 2] = [50, 102];
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    if PATHS.contains(&command) {
+        asked(at, record::PLACE);
+    }
+    // SAFETY: the table holds `fcntl`, and a function pointer has the size of `usize`.
+    unsafe { next::<usize>(&NEXT, c"fcntl") }.unwrap_or_default()
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn chdir(path: *const c_char) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the type is that of `chdir`, and the caller keeps its contract.
+    let result = unsafe { call(&NEXT, c"chdir", -1, |next: OnePath| next(path)) };
+    looked(AT_FDCWD, path, result == 0);
+    if result == 0 {
+        moved();
+    }
+    result
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn fchdir(fd: c_int) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the type is that of `fchdir`, and the caller keeps its contract.
+    let result = unsafe { call(&NEXT, c"fchdir", -1, |next: OneFd| next(fd)) };
+    if result == 0 {
+        moved();
+    }
+    result
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn connect(fd: c_int, address: *const c_void, len: u32) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the type is that of `connect`, and the caller keeps its contract.
+    let result = unsafe { call(&NEXT, c"connect", -1, |next: Connect| next(fd, address, len)) };
+    connected(fd, address, len, result);
+    result
+}
+
+/// `connect$NOCANCEL` of macOS, which a program built with `__DARWIN_NON_CANCELABLE` calls for `connect`.
+#[cfg(target_os = "macos")]
+unsafe extern "C" fn connect_nocancel(fd: c_int, address: *const c_void, len: u32) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the type is that of `connect`, and the caller keeps its contract.
+    let result = unsafe { call(&NEXT, c"connect$NOCANCEL", -1, |next: Connect| next(fd, address, len)) };
+    connected(fd, address, len, result);
+    result
+}
+
+/// Records the connect of the socket `fd` to the address `address` of `len` bytes, which gave `result`. A socket of the
+/// internet that connected, or began to (`EINPROGRESS`), gets the event `J` of its two addresses ([`joined`]). A Unix
+/// stream socket that connected gets the event `M` of its peer ([`peer`]). A Unix socket whose path is under a prefix
+/// that the trace leaves out, such as the private machine admission of subrosa, gets no event. Each other connect is the
+/// event `N` of its address: a failed connect depends on what holds the address, and a datagram socket takes a datagram
+/// of each process.
+fn connected(fd: c_int, address: *const c_void, len: u32, result: c_int) {
+    if tracing().is_none() {
+        return;
+    }
+    let error = errno();
+    let started = result == 0 || error == EINPROGRESS;
+    let name = socket_name(address, len);
+    match family(address, len) {
+        Some(AF_UNIX) if name.first() == Some(&b'/') && skips(name) => {}
+        Some(AF_UNIX) if started && stream(fd) && peer(fd) => {}
+        Some(AF_INET | AF_INET6) if started && joined(b'J', fd, Some((address, len))) => {}
+        _ => name_event(b'N', name),
+    }
+    set_errno(error);
+}
+
+/// `bind`. A Unix datagram socket that binds a path takes a datagram from each process that names the path, so it is
+/// the event `N` of the path, also under a prefix that the trace leaves out. A bound stream socket exchanges data only
+/// through a connect or an accept, which have their events, and a socket of the internet has its event at `socket`.
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn bind(fd: c_int, address: *const c_void, len: u32) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the type is that of `bind`, and the caller keeps its contract.
+    let result = unsafe { call(&NEXT, c"bind", -1, |next: Connect| next(fd, address, len)) };
+    if result == 0 && tracing().is_some() && family(address, len) == Some(AF_UNIX) {
+        let error = errno();
+        if !stream(fd) {
+            name_event(b'N', socket_name(address, len));
+        }
+        set_errno(error);
+    }
+    result
+}
+
+/// `listen`: the event `Y` of a socket of the internet. A listener exchanges no data: each socket that it accepts has
+/// its own events.
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn listen(fd: c_int, backlog: c_int) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the type is that of `listen`, and the caller keeps its contract.
+    let result = unsafe { call(&NEXT, c"listen", -1, |next: Listen| next(fd, backlog)) };
+    if result == 0 && tracing().is_some() && socket::tracked(descriptor(fd)) {
+        push([b"Y", &descriptor(fd).to_le_bytes()]);
+    }
+    result
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn accept(fd: c_int, address: *mut c_void, len: *mut u32) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the type is that of `accept`, and the caller keeps its contract.
+    let socket = unsafe { call(&NEXT, c"accept", -1, |next: Accept| next(fd, address, len)) };
+    accepted(socket);
+    socket
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn accept4(fd: c_int, address: *mut c_void, len: *mut u32, flags: c_int) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the type is that of `accept4`, and the caller keeps its contract.
+    let socket = unsafe { call(&NEXT, c"accept4", -1, |next: Accept4| next(fd, address, len, flags)) };
+    accepted(socket);
+    socket
+}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" fn accept_nocancel(fd: c_int, address: *mut c_void, len: *mut u32) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the type is that of `accept`, and the caller keeps its contract.
+    let socket = unsafe { call(&NEXT, c"accept$NOCANCEL", -1, |next: Accept| next(fd, address, len)) };
+    accepted(socket);
+    socket
+}
+
+/// Records the socket `socket` that an accept gave, or a failed accept: the event `T` of a socket of the internet, the
+/// event `M` of the peer of a Unix socket, and else the event `N` of its address.
+fn accepted(socket: c_int) {
+    if socket < 0 || tracing().is_none() {
+        return;
+    }
+    let error = errno();
+    let mut local = [0u8; ADDRESS];
+    let len = name_of(socket, getsockname, &mut local);
+    let address = local.as_ptr().cast();
+    match family(address, len) {
+        Some(AF_INET | AF_INET6) if joined(b'T', socket, None) => {}
+        Some(AF_UNIX) if peer(socket) => {}
+        _ => name_event(b'N', socket_name(address, len)),
+    }
+    set_errno(error);
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn close(fd: c_int) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    socket::closing(descriptor(fd));
+    // SAFETY: the type is that of `close`, and the caller keeps its contract.
+    unsafe { call(&NEXT, c"close", -1, |next: OneFd| next(fd)) }
+}
+
+/// `close$NOCANCEL` of macOS, which std calls for `close` on x86_64.
+#[cfg(target_os = "macos")]
+unsafe extern "C" fn close_nocancel(fd: c_int) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    socket::closing(descriptor(fd));
+    // SAFETY: the type is that of `close`, and the caller keeps its contract.
+    unsafe { call(&NEXT, c"close$NOCANCEL", -1, |next: OneFd| next(fd)) }
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn sendto(
+    fd: c_int,
+    buffer: *const c_void,
+    len: usize,
+    flags: c_int,
+    address: *const c_void,
+    address_len: u32,
+) -> isize {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the type is that of `sendto`, and the caller keeps its contract.
+    let sent = unsafe {
+        call(&NEXT, c"sendto", -1, |next: SendTo| {
+            next(fd, buffer, len, flags, address, address_len)
+        })
+    };
+    sent_to(address, address_len);
+    sent
+}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" fn sendto_nocancel(
+    fd: c_int,
+    buffer: *const c_void,
+    len: usize,
+    flags: c_int,
+    address: *const c_void,
+    address_len: u32,
+) -> isize {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the type is that of `sendto`, and the caller keeps its contract.
+    let sent = unsafe {
+        call(&NEXT, c"sendto$NOCANCEL", -1, |next: SendTo| {
+            next(fd, buffer, len, flags, address, address_len)
+        })
+    };
+    sent_to(address, address_len);
+    sent
+}
+
+/// The start of a `struct msghdr` of each host: the address of a send, and its bytes.
+#[repr(C)]
+struct Message {
+    name: *const c_void,
+    len: u32,
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn sendmsg(fd: c_int, message: *const Message, flags: c_int) -> isize {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the type is that of `sendmsg`, and the caller keeps its contract.
+    let sent = unsafe { call(&NEXT, c"sendmsg", -1, |next: SendMessage| next(fd, message, flags)) };
+    // SAFETY: the caller gives a valid message, or null.
+    if let Some(message) = unsafe { message.as_ref() } {
+        sent_to(message.name, message.len);
+    }
+    sent
+}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" fn sendmsg_nocancel(fd: c_int, message: *const Message, flags: c_int) -> isize {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the type is that of `sendmsg`, and the caller keeps its contract.
+    let sent = unsafe {
+        call(&NEXT, c"sendmsg$NOCANCEL", -1, |next: SendMessage| {
+            next(fd, message, flags)
+        })
+    };
+    // SAFETY: the caller gives a valid message, or null.
+    if let Some(message) = unsafe { message.as_ref() } {
+        sent_to(message.name, message.len);
+    }
+    sent
+}
+
+/// A `struct mmsghdr` of Linux in its 64 bytes: a message, then the rest of its `struct msghdr` and its count of bytes.
+#[cfg(target_os = "linux")]
+#[repr(C)]
+struct Messages {
+    message: Message,
+    rest: [u64; 6],
+}
+
+#[cfg(target_os = "linux")]
+const _: () = assert!(size_of::<Messages>() == 64);
+
+/// `sendmmsg` of Linux: a `sendmsg` of each of `count` messages. The kernel sends at most `UIO_MAXIOV` (1024) of them in
+/// one call.
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sendmmsg(fd: c_int, messages: *const Messages, count: c_uint, flags: c_int) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the type is that of `sendmmsg`, and the caller keeps its contract.
+    let sent = unsafe {
+        call(&NEXT, c"sendmmsg", -1, |next: SendMessages| {
+            next(fd, messages, count, flags)
+        })
+    };
+    if !messages.is_null() {
+        for at in 0..count.min(1024) as usize {
+            // SAFETY: the caller gives `count` messages.
+            let Messages { message, .. } = unsafe { &*messages.add(at) };
+            sent_to(message.name, message.len);
+        }
+    }
+    sent
+}
+
+/// Records a send to the address `address` of `len` bytes, before or after its call: the event `N` of the address,
+/// unless it is a Unix path under a prefix that the trace leaves out. A send of a connected socket names no address,
+/// and its peer has the events of its connect.
+fn sent_to(address: *const c_void, len: u32) {
+    if address.is_null() || len == 0 || tracing().is_none() {
+        return;
+    }
+    let name = socket_name(address, len);
+    if !(family(address, len) == Some(AF_UNIX) && name.first() == Some(&b'/') && skips(name)) {
+        name_event(b'N', name);
+    }
+}
+
+/// `socket`: the event `I` of a socket of TCP or of UDP ([`socket::transport`]), whose close gets the event `B`
+/// ([`socket::track`]). Each other socket that is not of Unix is the event `N`: it can reach past the tree. So is a
+/// socket of the internet past the bound of the sockets whose close has an event. A Unix socket reaches another process through the path of a connect,
+/// a bind, or a send, or through an accept, so it gets its events there. `socketpair` gets no hook: both of its ends
+/// stay in the tree.
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn socket(domain: c_int, kind: c_int, protocol: c_int) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the type is that of `socket`, and the caller keeps its contract.
+    let fd = unsafe { call(&NEXT, c"socket", -1, |next: Socket| next(domain, kind, protocol)) };
+    if fd >= 0 && tracing().is_some() {
+        match u16::try_from(domain) {
+            Ok(AF_UNIX) => {}
+            Ok(AF_INET | AF_INET6) if socket::transport(kind, protocol) && socket::track(descriptor(fd)) => {
+                push([b"I", &descriptor(fd).to_le_bytes()]);
+            }
+            _ => name_event(b'N', b"socket"),
+        }
+    }
+    fd
+}
+
+/// The address that `call` (`getsockname` or `getpeername`) gives for the socket `fd`, into `out`. Gives its bytes, or
+/// 0 when the call fails.
+fn name_of(
+    fd: c_int,
+    call: unsafe extern "C" fn(c_int, *mut c_void, *mut u32) -> c_int,
+    out: &mut [u8; ADDRESS],
+) -> u32 {
+    let given = u32::try_from(out.len()).unwrap_or(0);
+    let mut len = given;
+    // SAFETY: `out` holds `len` bytes, which the call writes.
+    match unsafe { call(fd, out.as_mut_ptr().cast(), &raw mut len) } {
+        0 => len.min(given),
+        _ => 0,
+    }
+}
+
+/// Writes the event `tag` (`J` or `T`) of the socket `fd` of the internet ([`socket::joined`]), with `remote`, the
+/// address of a connect and its bytes, or with none the address of the peer.
+fn joined(tag: u8, fd: c_int, remote: Option<(*const c_void, u32)>) -> bool {
+    let remote = remote.map(|(address, len)| bytes(address, len));
+    socket::joined(tag, descriptor(fd), remote, |peer, out| {
+        name_of(fd, if peer { getpeername } else { getsockname }, out) as usize
+    })
+}
+
+/// The bytes of the socket address `address` of `len` bytes, at most [`ADDRESS`]. A null address has none.
+fn bytes<'a>(address: *const c_void, len: u32) -> &'a [u8] {
+    if address.is_null() {
+        return &[];
+    }
+    // SAFETY: the caller of the hooked call gives `len` bytes at `address`, which stay for the hook.
+    unsafe { core::slice::from_raw_parts(address.cast::<u8>(), (len as usize).min(ADDRESS)) }
+}
+
+/// Writes the event `M` of the peer of the Unix stream socket `fd`: the ID of the process of the peer and the start time
+/// of that process, as the header of its record gives them ([`started`]). Linux gives the process that connected or
+/// listened (`SO_PEERCRED`), and macOS the last process that used the socket of the peer (`LOCAL_PEERPID`). Returns
+/// `false`, and writes nothing, when the host gives no process.
+fn peer(fd: c_int) -> bool {
+    #[cfg(target_os = "linux")]
+    let (level, option, mut credentials) = (1, 17, [0 as c_int; 3]);
+    #[cfg(target_os = "macos")]
+    let (level, option, mut credentials) = (0, 2, [0 as c_int; 1]);
+    let mut len = u32::try_from(size_of_val(&credentials)).unwrap_or(0);
+    // SAFETY: `credentials` holds `len` bytes: a `struct ucred` on Linux, and a `pid_t` on macOS.
+    let given = unsafe { getsockopt(fd, level, option, credentials.as_mut_ptr().cast(), &raw mut len) } == 0;
+    let process = credentials[0];
+    let start = match given && process > 0 {
+        true => started(process),
+        false => 0,
+    };
+    if start == 0 {
+        return false;
+    }
+    push([b"M", &process.cast_unsigned().to_le_bytes(), &start.to_le_bytes()]);
+    true
+}
+
+/// Whether the socket `fd` is a stream socket (`SOCK_STREAM` or `SOCK_SEQPACKET`), which has one peer.
+fn stream(fd: c_int) -> bool {
+    #[cfg(target_os = "linux")]
+    let (level, option) = (1, 3);
+    #[cfg(target_os = "macos")]
+    let (level, option) = (0xffff, 0x1008);
+    let (mut kind, mut len): (c_int, u32) = (0, 4);
+    // SAFETY: `kind` holds the `int` that the call writes.
+    let given = unsafe { getsockopt(fd, level, option, (&raw mut kind).cast(), &raw mut len) } == 0;
+    given && matches!(kind, 1 | 5)
+}
+
+/// The family of the socket address `address` of `len` bytes, or `None` for an address with no family. The family
+/// comes after the length byte on macOS, and first on Linux.
+fn family(address: *const c_void, len: u32) -> Option<u16> {
+    socket::family(bytes(address, len))
+}
+
+/// A name of the socket address `address` of `len` bytes for `sr why rebuild`: the path of a Unix socket, or else
+/// `inet`.
+fn socket_name(address: *const c_void, len: u32) -> &'static [u8] {
+    if family(address, len) != Some(AF_UNIX) || len < 3 {
+        return b"inet";
+    }
+    // SAFETY: the address holds `len` bytes, and the caller keeps it while this event is recorded.
+    let bytes: &'static [u8] = unsafe { core::slice::from_raw_parts(address.cast::<u8>(), len.min(110) as usize) };
+    let path = &bytes[2..];
+    &path[..path.iter().position(|&byte| byte == 0).unwrap_or(path.len())]
+}
+
+/// The descriptor `fd` as a socket of an event (`socket.rs`). A negative descriptor names no socket of the record.
+fn descriptor(fd: c_int) -> u64 {
+    u64::from(fd.cast_unsigned())
+}
+
+/// The time of the monotonic clock of the host (`CLOCK_MONOTONIC`), in nanoseconds, which each process of the host
+/// reads alike. 0 when the clock does not read.
+pub(crate) fn now() -> u64 {
+    let mut time = [0i64; 2];
+    // SAFETY: `time` holds a `struct timespec`, which the call writes. A monotonic clock sets no flag.
+    match unsafe { clock_gettime(host::MONOTONIC, time.as_mut_ptr().cast()) } {
+        0 => (time[0].cast_unsigned())
+            .saturating_mul(1_000_000_000)
+            .saturating_add(time[1].cast_unsigned()),
+        _ => 0,
+    }
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn getaddrinfo(
+    node: *const c_char,
+    service: *const c_char,
+    hints: *const c_void,
+    result: *mut *mut c_void,
+) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the type is that of `getaddrinfo`, and the caller keeps its contract.
+    let found = unsafe {
+        call(&NEXT, c"getaddrinfo", -1, |next: Getaddrinfo| {
+            next(node, service, hints, result)
+        })
+    };
+    let name = match node.is_null() {
+        true => b"inet".as_slice(),
+        // SAFETY: the node ends with a NUL byte.
+        false => unsafe { CStr::from_ptr(node) }.to_bytes(),
+    };
+    name_event(b'N', name);
+    found
+}
+
+// The realtime clock and system entropy. A read of the time of day, or a request for entropy
+// that the image does not serve, makes a test run not reusable. Each hook sets the flag of its kind in the record, and
+// writes no event, so a loop of calls adds no byte to the record. A test run serves each request for entropy from the
+// stream of its seed (`entropy.rs`). A request that can fail calls the C library first, so each error and each count
+// stays that of the host, and the stream then takes the place of each byte that the host gave.
+
+/// The C library gave the `len` bytes at `buffer` for a request of system entropy. A test run writes the bytes of the
+/// stream of its image over them. Else the record marks the request.
+fn given(buffer: *mut c_void, len: usize) {
+    if len > 0 && !draw(buffer.cast(), len) {
+        record::mark(record::ENTROPY);
+    }
+}
+
+/// Writes the next `len` bytes of the stream of the image at `out`, which the process may write. Returns `false`, and
+/// writes nothing, when the image serves no entropy: it has no stream (`entropy::Stream::of`), or the process is not
+/// the image. A `clone` child with no fork handler holds a copy of the cursor of its parent, so it would repeat the bytes
+/// of its parent. A `vfork` child shares the cursor, so the order of the two processes would decide their bytes.
+fn draw(out: *mut u8, len: usize) -> bool {
+    let Some(state) = tracing().filter(|state| state.stream.is_some() && own(state)) else {
+        return false;
+    };
+    if len == 0 {
+        return true;
+    }
+    // SAFETY: the caller gives `len` bytes at `out` that the process may write, and no other reference to them.
+    let out = unsafe { core::slice::from_raw_parts_mut(out, len) };
+    entropy::serve(state.stream.as_ref(), out)
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn clock_gettime(clock: c_int, time: *mut c_void) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    if !host::steady(clock) {
+        record::mark(record::CLOCK);
+    }
+    // SAFETY: the type is that of `clock_gettime`, and the caller keeps its contract.
+    unsafe { call(&NEXT, c"clock_gettime", -1, |next: Clock| next(clock, time)) }
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn gettimeofday(time: *mut c_void, zone: *mut c_void) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    record::mark(record::CLOCK);
+    // SAFETY: the type is that of `gettimeofday`, and the caller keeps its contract.
+    unsafe { call(&NEXT, c"gettimeofday", -1, |next: Daytime| next(time, zone)) }
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn time(out: *mut i64) -> i64 {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    record::mark(record::CLOCK);
+    // SAFETY: the type is that of `time`, and the caller keeps its contract.
+    unsafe { call(&NEXT, c"time", -1, |next: Time| next(out)) }
+}
+
+/// `timespec_get` of C11. Each base of it but `TIME_MONOTONIC` and the CPU bases can give the time of day, so each call
+/// counts, as an unknown clock does.
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn timespec_get(time: *mut c_void, base: c_int) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    record::mark(record::CLOCK);
+    // SAFETY: the type is that of `timespec_get`, and the caller keeps its contract.
+    unsafe { call(&NEXT, c"timespec_get", 0, |next: TimespecGet| next(time, base)) }
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn getentropy(buffer: *mut c_void, len: usize) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the type is that of `getentropy`, and the caller keeps its contract.
+    let result = unsafe { call(&NEXT, c"getentropy", -1, |next: Fill| next(buffer, len)) };
+    if result == 0 {
+        given(buffer, len);
+    }
+    result
+}
+
+/// The next definition of the function `name` of the family of `arc4random`, which has no way to fail, for an image that
+/// serves no entropy. A process whose C library has none finds the name only in this library (glibc before 2.36,
+/// through `dlsym`), so it ends as the `arc4random` of glibc ends when it gets no entropy. An image that serves entropy
+/// takes each value of the family from its stream alone.
+fn random<F: Copy>(slot: &AtomicUsize, name: &CStr) -> F {
+    record::mark(record::ENTROPY);
+    // SAFETY: each caller names a function of the type `F`, and `abort` has no precondition.
+    unsafe { next::<F>(slot, name).unwrap_or_else(|| abort()) }
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn arc4random() -> u32 {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let mut value = [0; 4];
+    if draw(value.as_mut_ptr(), 4) {
+        return u32::from_le_bytes(value);
+    }
+    // SAFETY: the function has no precondition.
+    unsafe { random::<Random>(&NEXT, c"arc4random")() }
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn arc4random_buf(buffer: *mut c_void, len: usize) {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    if draw(buffer.cast(), len) {
+        return;
+    }
+    // SAFETY: the caller keeps the contract of `arc4random_buf`.
+    unsafe { random::<RandomBuffer>(&NEXT, c"arc4random_buf")(buffer, len) }
+}
+
+/// `arc4random_uniform`, by the rule of OpenBSD: a value of the stream below `2^32 mod bound` goes, so that each value
+/// below `bound` comes as often. Each C library gives 0 for a bound below 2 and takes no entropy.
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn arc4random_uniform(bound: u32) -> u32 {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    if bound < 2 {
+        return 0;
+    }
+    let least = bound.wrapping_neg() % bound;
+    let mut value = [0; 4];
+    while draw(value.as_mut_ptr(), 4) {
+        let value = u32::from_le_bytes(value);
+        if value >= least {
+            return value % bound;
+        }
+    }
+    // SAFETY: the function takes a plain value.
+    unsafe { random::<RandomBelow>(&NEXT, c"arc4random_uniform")(bound) }
+}
+
+/// `clock_gettime_nsec_np` of macOS, which takes the clock IDs of `clock_gettime`.
+#[cfg(target_os = "macos")]
+unsafe extern "C" fn clock_gettime_nsec_np(clock: c_int) -> u64 {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    if !host::steady(clock) {
+        record::mark(record::CLOCK);
+    }
+    // SAFETY: the type is that of `clock_gettime_nsec_np`, and the caller keeps its contract.
+    unsafe { call(&NEXT, c"clock_gettime_nsec_np", 0, |next: Nanoseconds| next(clock)) }
+}
+
+/// `CCRandomGenerateBytes` of CommonCrypto: std takes the seeds of each `HashMap` and each other request for entropy
+/// from it.
+#[cfg(target_os = "macos")]
+#[expect(non_snake_case, reason = "the name of the C function")]
+unsafe extern "C" fn CCRandomGenerateBytes(buffer: *mut c_void, len: usize) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the type is that of `CCRandomGenerateBytes`, and the caller keeps its contract.
+    let status = unsafe { call(&NEXT, c"CCRandomGenerateBytes", -1, |next: Fill| next(buffer, len)) };
+    // `kCCSuccess`.
+    if status == 0 {
+        given(buffer, len);
+    }
+    status
+}
+
+/// `CCRandomCopyBytes` of CommonCrypto, which `SecRandomCopyBytes` of Security calls.
+#[cfg(target_os = "macos")]
+#[expect(non_snake_case, reason = "the name of the C function")]
+unsafe extern "C" fn CCRandomCopyBytes(generator: *const c_void, buffer: *mut c_void, len: usize) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the type is that of `CCRandomCopyBytes`, and the caller keeps its contract.
+    let status = unsafe {
+        call(&NEXT, c"CCRandomCopyBytes", -1, |next: CopyBytes| {
+            next(generator, buffer, len)
+        })
+    };
+    if status == 0 {
+        given(buffer, len);
+    }
+    status
+}
+
+/// Marks a request for system entropy when the path `full` names a random device of the kernel, or a value that it
+/// draws (`/proc/sys/kernel/random/uuid`). The trace leaves out `/dev` and `/proc`, so the test comes first.
+fn random_device(full: &[u8]) {
+    if matches!(full, b"/dev/random" | b"/dev/urandom") || full.starts_with(b"/proc/sys/kernel/random/") {
+        record::mark(record::ENTROPY);
+    }
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn execve(path: *const c_char, argv: *const *const c_char, env: *const *const c_char) -> c_int {
+    // SAFETY: the caller keeps the contract of `execve`.
+    replace(path, argv, env, false, |path, argv, env| unsafe {
+        real::execve(path, argv, env)
+    })
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn execv(path: *const c_char, argv: *const *const c_char) -> c_int {
+    // SAFETY: the caller keeps the contract of `execv`, and the process environment is a terminated vector.
+    replace(path, argv, environment(), false, |path, argv, env| unsafe {
+        real::execve(path, argv, env)
+    })
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn execvp(file: *const c_char, argv: *const *const c_char) -> c_int {
+    // SAFETY: the caller keeps the contract of `execvp`, and the process environment is a terminated vector.
+    replace(file, argv, environment(), true, |file, argv, env| unsafe {
+        real::execvpe(file, argv, env)
+    })
+}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" fn execvp(file: *const c_char, argv: *const *const c_char) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the caller supplies a terminated name.
+    let name = unsafe { CStr::from_ptr(file) };
+    if !name.to_bytes().contains(&b'/') {
+        name_event(b'Q', name.to_bytes());
+    }
+    // macOS calls the interposed `execve` for each candidate and for its shell fallback.
+    // That hook prepares the child environment without changing the process environment.
+    // SAFETY: the type is that of `execvp`, and the caller keeps its contract.
+    unsafe { call(&NEXT, c"execvp", -1, |next: Execv| next(file, argv)) }
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn posix_spawn(
+    pid: *mut c_int,
+    path: *const c_char,
+    actions: *const c_void,
+    attributes: *const c_void,
+    argv: *const *const c_char,
+    env: *const *const c_char,
+) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the type is that of `posix_spawn`, and the caller keeps its contract.
+    spawned(path, argv, env, false, |path, argv, env| unsafe {
+        call(&NEXT, c"posix_spawn", ENOSYS, |next: Spawn| {
+            next(pid, path, actions, attributes, argv, env)
+        })
+    })
+}
+
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn posix_spawnp(
+    pid: *mut c_int,
+    file: *const c_char,
+    actions: *const c_void,
+    attributes: *const c_void,
+    argv: *const *const c_char,
+    env: *const *const c_char,
+) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the type is that of `posix_spawnp`, and the caller keeps its contract.
+    spawned(file, argv, env, true, |file, argv, env| unsafe {
+        call(&NEXT, c"posix_spawnp", ENOSYS, |next: Spawn| {
+            next(pid, file, actions, attributes, argv, env)
+        })
+    })
+}
+
+/// Ends the record, then calls the next definition of the exit function `name` through `slot`.
+fn exit(slot: &AtomicUsize, name: &CStr, status: c_int) -> ! {
+    // SAFETY: `end` has no precondition, each caller names a function of the type `Exit`, and `abort` has none.
+    unsafe {
+        end();
+        match next::<Exit>(slot, name) {
+            Some(next) => next(status),
+            None => abort(),
+        }
+    }
+}
+
+/// `_exit`, which runs no exit handler: the record ends here.
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn _exit(status: c_int) -> ! {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    exit(&NEXT, c"_exit", status)
+}
+
+/// `_Exit`, which runs no exit handler either. LLVM tools such as lld end with it.
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+#[cfg_attr(target_os = "macos", expect(non_snake_case, reason = "the name of the C function"))]
+unsafe extern "C" fn _Exit(status: c_int) -> ! {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    exit(&NEXT, c"_Exit", status)
+}
+
+// Libraries. The loader maps each library of `dlopen` through calls that it makes itself, which no hook sees.
+
+/// Records what `dlopen` loads for `name` with `flags`, before the load. A path names its library. Loader-searched
+/// names cause gaps unless the library is already loaded. Includes names without `/` and macOS `@rpath`,
+/// `@loader_path`, or `@executable_path` prefixes. Gives the next `dlopen`.
+unsafe extern "C" fn loading(name: *const c_char, flags: c_int) -> *const c_void {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the type is that of `dlopen`.
+    let Some(open) = (unsafe { next::<Dlopen>(&NEXT, c"dlopen") }) else {
+        return loads_nothing as *const c_void;
+    };
+    if !name.is_null() && flags & RTLD_NOLOAD == 0 && tracing().is_some() {
+        // SAFETY: the name ends with a NUL byte.
+        let bytes = unsafe { CStr::from_ptr(name) }.to_bytes();
+        LOADS.store(true, Relaxed);
+        if bytes.contains(&b'/') && !(cfg!(target_os = "macos") && bytes.first() == Some(&b'@')) {
+            path_event(b'R', AT_FDCWD, name);
+        } else {
+            // SAFETY: a load with `RTLD_NOLOAD` only finds a library that the process has.
+            let found = unsafe { open(name, RTLD_LAZY | RTLD_NOLOAD) };
+            if found.is_null() {
+                gap();
+            } else {
+                // SAFETY: the close gives back the count that the load took.
+                unsafe { dlclose(found) };
+            }
+        }
+    }
+    open as *const c_void
+}
+
+/// The `dlopen` of a process that has none: it loads nothing.
+unsafe extern "C" fn loads_nothing(_: *const c_char, _: c_int) -> *mut c_void {
+    ptr::null_mut()
+}
+
+// The loader searches the paths of the image that calls `dlopen`, which it finds from the address that the call returns
+// to. So each shim records the load with `loading`, then jumps to the next `dlopen`, and keeps that address.
+
+#[cfg(target_arch = "x86_64")]
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+#[unsafe(naked)]
+unsafe extern "C" fn dlopen() {
+    core::arch::naked_asm!(
+        "push rdi",
+        "push rsi",
+        "sub rsp, 8",
+        "call {loading}",
+        "add rsp, 8",
+        "pop rsi",
+        "pop rdi",
+        "jmp rax",
+        loading = sym loading,
+    );
+}
+
+#[cfg(target_arch = "aarch64")]
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+#[unsafe(naked)]
+unsafe extern "C" fn dlopen() {
+    core::arch::naked_asm!(
+        "stp x29, x30, [sp, #-32]!",
+        "mov x29, sp",
+        "stp x0, x1, [sp, #16]",
+        "bl {loading}",
+        "mov x16, x0",
+        "ldp x0, x1, [sp, #16]",
+        "ldp x29, x30, [sp], #32",
+        "br x16",
+        loading = sym loading,
+    );
+}
+
+/// glibc `execl`, `execlp`, and `execle` take their lists as variadic arguments. They call internal `execve`, which
+/// passes this library by. Each hook reads its list, and gives it to the hook of `execv`, `execvp`, or `execve`.
+#[cfg(target_os = "linux")]
+mod variadic {
+    use core::ffi::{VaList, c_char, c_int};
+    use core::ptr;
+
+    /// The arguments that fit on the stack, including NULL. A larger list uses the existing scratch mapping.
+    const MOST: usize = 1024;
+    const E2BIG: c_int = 7;
+    const ENOMEM: c_int = 12;
+
+    /// The call that a list goes to.
+    enum Kind {
+        Execl,
+        Execlp,
+        Execle,
+    }
+
+    /// Calls the hook of `kind` with the program `path` and the list that starts with `first`. `rest` holds the
+    /// other arguments, then NULL, then the environment of `execle`.
+    ///
+    /// # Safety
+    ///
+    /// As the call of `kind`: NULL ends the list, and `execle` passes its environment after the NULL.
+    unsafe fn listed(path: *const c_char, first: *const c_char, mut rest: VaList<'_>, kind: Kind) -> c_int {
+        // A second cursor reads a list that the stack does not hold.
+        let mut again = rest.clone();
+        let mut argv = [ptr::null::<c_char>(); MOST];
+        let mut count = 0;
+        let mut argument = first;
+        while !argument.is_null() {
+            if count < MOST {
+                argv[count] = argument;
+            }
+            count += 1;
+            // SAFETY: the argument before this one is not NULL, so the list goes on.
+            argument = unsafe { rest.next_arg::<*const c_char>() };
+        }
+        let mut scratch = if count >= MOST {
+            let Some(bytes) = count
+                .checked_add(1)
+                .and_then(|len| len.checked_mul(size_of::<*const c_char>()))
+            else {
+                super::set_errno(E2BIG);
+                return -1;
+            };
+            let Some(scratch) = super::Scratch::new(bytes) else {
+                super::set_errno(ENOMEM);
+                return -1;
+            };
+            Some(scratch)
+        } else {
+            None
+        };
+        let argv = match scratch.as_mut() {
+            Some(scratch) => {
+                let Some(argv) = scratch.pointers(count + 1) else {
+                    super::set_errno(ENOMEM);
+                    return -1;
+                };
+                let mut argument = first;
+                for index in 0..count {
+                    // SAFETY: the mapping holds `count + 1` pointers. The first pass found `count` arguments, then
+                    // NULL.
+                    unsafe {
+                        argv.add(index).write(argument);
+                        argument = again.next_arg::<*const c_char>();
+                    }
+                }
+                // SAFETY: the mapping holds `count + 1` pointers.
+                unsafe { argv.add(count).write(ptr::null()) };
+                argv.cast_const()
+            }
+            None => argv.as_ptr(),
+        };
+        // SAFETY: each hook takes the contract of its function, which the caller keeps. The environment of `execle`
+        // follows the NULL that ended the first pass.
+        unsafe {
+            match kind {
+                Kind::Execl => super::execv(path, argv),
+                Kind::Execlp => super::execvp(path, argv),
+                Kind::Execle => super::execve(path, argv, rest.next_arg::<*const *const c_char>()),
+            }
+        }
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn execl(path: *const c_char, first: *const c_char, rest: ...) -> c_int {
+        // SAFETY: the caller keeps the contract of `execl`.
+        unsafe { listed(path, first, rest, Kind::Execl) }
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn execlp(file: *const c_char, first: *const c_char, rest: ...) -> c_int {
+        // SAFETY: the caller keeps the contract of `execlp`.
+        unsafe { listed(file, first, rest, Kind::Execlp) }
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn execle(path: *const c_char, first: *const c_char, rest: ...) -> c_int {
+        // SAFETY: the caller keeps the contract of `execle`.
+        unsafe { listed(path, first, rest, Kind::Execle) }
+    }
+}
+
+/// glibc-only calls: 64-bit names, `_FORTIFY_SOURCE` opens, `statx`, `secure_getenv`, `execvpe`, and `renameat2`.
+/// Pre-2.33 `stat` calls take a leading version. Also `syscall`, which reaches the kernel past each other hook.
+#[cfg(target_os = "linux")]
+mod glibc {
+    use core::{
+        ffi::{CStr, c_char, c_int, c_long, c_uint, c_void},
+        ptr,
+        sync::atomic::AtomicUsize,
+    };
+
+    use super::{
+        AT_FDCWD, AtFlagsMode, AtTwoFlags, Call, ENOSYS, Fopen, FtsOpen, Ftw, GLOB_ABORTED, Getenv, Glob, Nftw,
+        Template, TemplateWith, Truncate, call, descriptor, descriptor_metadata, fd_stat, fopen_flags, gap, given,
+        globbed, made, mode, name_event, real::Open, record, replace, served_open, set_errno, socket, stat_call,
+        stat_flags, stat_relative, stat_result, tracing, written,
+    };
+
+    type PathFlags = unsafe extern "C" fn(*const c_char, c_int) -> c_int;
+    type AtFlags = unsafe extern "C" fn(c_int, *const c_char, c_int) -> c_int;
+    type Statx = unsafe extern "C" fn(c_int, *const c_char, c_int, c_uint, *mut c_void) -> c_int;
+    type Versioned = unsafe extern "C" fn(c_int, *const c_char, *mut c_void) -> c_int;
+    type VersionedAt = unsafe extern "C" fn(c_int, c_int, *const c_char, *mut c_void, c_int) -> c_int;
+    type Syscall = unsafe extern "C" fn(c_long, ...) -> c_long;
+    type Getrandom = unsafe extern "C" fn(*mut c_void, usize, c_uint) -> isize;
+
+    /// Repeats the lookup `op` of `path` into `buffer`, which holds each native reply. The kernel takes the call, so
+    /// each glibc version gives the `struct stat` of the host and the reply of `statx` with the mask of [`statx`].
+    pub(super) fn lookup(op: Call, path: *const c_char, buffer: *mut c_void) -> c_int {
+        // No flag, `AT_SYMLINK_NOFOLLOW`, and `STATX_BASIC_STATS | STATX_BTIME`. Each variadic argument is a `long`.
+        const FOLLOW: c_long = 0;
+        const NOFOLLOW: c_long = 0x100;
+        const MASK: c_long = 0xfff;
+        let at = c_long::from(AT_FDCWD);
+        // SAFETY: the type is that of `syscall`. The path ends with a NUL byte, and the buffer holds either reply.
+        let result = unsafe {
+            call(&SYSCALL, c"syscall", -1, |next: Syscall| match op {
+                Call::Stat => next(kernel::NEWFSTATAT, at, path, buffer, FOLLOW),
+                Call::Lstat => next(kernel::NEWFSTATAT, at, path, buffer, NOFOLLOW),
+                Call::Statx => next(kernel::STATX, at, path, FOLLOW, MASK, buffer),
+                _ => next(kernel::STATX, at, path, NOFOLLOW, MASK, buffer),
+            })
+        };
+        -c_int::from(result != 0)
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn open64(path: *const c_char, flags: c_int, rest: ...) -> c_int {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        // SAFETY: the caller keeps the contract of `open64`.
+        let mode = unsafe { mode(flags, rest) };
+        served_open(
+            AT_FDCWD,
+            path,
+            flags,
+            // SAFETY: the type is that of `open64`, the caller keeps its contract, and a served path ends with
+            // a NUL byte.
+            |_, path| unsafe { call(&NEXT, c"open64", -1, |next: Open| next(path, flags, mode)) },
+        )
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn openat64(dirfd: c_int, path: *const c_char, flags: c_int, rest: ...) -> c_int {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        // SAFETY: the caller keeps the contract of `openat64`.
+        let mode = unsafe { mode(flags, rest) };
+        served_open(
+            dirfd,
+            path,
+            flags,
+            // SAFETY: the type is that of `openat64`, the caller keeps its contract, and a served path ends
+            // with a NUL byte.
+            |dirfd, path| unsafe {
+                call(&NEXT, c"openat64", -1, |next: AtFlagsMode| {
+                    next(dirfd, path, flags, mode)
+                })
+            },
+        )
+    }
+
+    fn fortified(slot: &AtomicUsize, name: &CStr, path: *const c_char, flags: c_int) -> c_int {
+        served_open(
+            AT_FDCWD,
+            path,
+            flags,
+            // SAFETY: each caller names a function of the type `PathFlags`, and keeps its contract. A served
+            // path ends with a NUL byte.
+            |_, path| unsafe { call(slot, name, -1, |next: PathFlags| next(path, flags)) },
+        )
+    }
+
+    fn fortified_at(slot: &AtomicUsize, name: &CStr, dirfd: c_int, path: *const c_char, flags: c_int) -> c_int {
+        served_open(
+            dirfd,
+            path,
+            flags,
+            // SAFETY: each caller names a function of the type `AtFlags`, and keeps its contract. A served path
+            // ends with a NUL byte.
+            |dirfd, path| unsafe { call(slot, name, -1, |next: AtFlags| next(dirfd, path, flags)) },
+        )
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn __open_2(path: *const c_char, flags: c_int) -> c_int {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        fortified(&NEXT, c"__open_2", path, flags)
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn __open64_2(path: *const c_char, flags: c_int) -> c_int {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        fortified(&NEXT, c"__open64_2", path, flags)
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn __openat_2(dirfd: c_int, path: *const c_char, flags: c_int) -> c_int {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        fortified_at(&NEXT, c"__openat_2", dirfd, path, flags)
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn __openat64_2(dirfd: c_int, path: *const c_char, flags: c_int) -> c_int {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        fortified_at(&NEXT, c"__openat64_2", dirfd, path, flags)
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn fopen64(path: *const c_char, mode: *const c_char) -> *mut c_void {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        served_open(
+            AT_FDCWD,
+            path,
+            fopen_flags(mode),
+            // SAFETY: the type is that of `fopen64`, the caller keeps its contract, and a served path ends with
+            // a NUL byte.
+            |_, path| unsafe { call(&NEXT, c"fopen64", ptr::null_mut(), |next: Fopen| next(path, mode)) },
+        )
+    }
+
+    /// `renameat2`, which GNU `mv`, `cp`, and `install` call.
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn renameat2(
+        from_dir: c_int,
+        from: *const c_char,
+        to_dir: c_int,
+        to: *const c_char,
+        flags: c_uint,
+    ) -> c_int {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        written(
+            [(from_dir, from), (to_dir, to)],
+            |&result| result == 0,
+            // SAFETY: the type is that of `renameat2`, and the caller keeps its contract.
+            || unsafe {
+                call(&NEXT, c"renameat2", -1, |next: AtTwoFlags| {
+                    next(from_dir, from, to_dir, to, flags)
+                })
+            },
+        )
+    }
+
+    // The 64-bit names of a program with `_FILE_OFFSET_BITS=64`.
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn truncate64(path: *const c_char, len: i64) -> c_int {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        written(
+            [(AT_FDCWD, path)],
+            |&result| result == 0,
+            // SAFETY: the type is that of `truncate64`, and the caller keeps its contract.
+            || unsafe { call(&NEXT, c"truncate64", -1, |next: Truncate| next(path, len)) },
+        )
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn mkstemp64(template: *mut c_char) -> c_int {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        made(
+            template,
+            |&fd| fd >= 0,
+            // SAFETY: the type is that of `mkstemp64`, and the caller keeps its contract.
+            || unsafe { call(&NEXT, c"mkstemp64", -1, |next: Template| next(template)) },
+        )
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn mkostemp64(template: *mut c_char, flags: c_int) -> c_int {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        made(
+            template,
+            |&fd| fd >= 0,
+            // SAFETY: the type is that of `mkostemp64`, and the caller keeps its contract.
+            || unsafe { call(&NEXT, c"mkostemp64", -1, |next: TemplateWith| next(template, flags)) },
+        )
+    }
+
+    asking!(
+        #[unsafe(no_mangle)]
+        fstat64 => fstat64_at, "rdx", "x2"
+    );
+
+    unsafe extern "C" fn fstat64_at(fd: c_int, buffer: *mut c_void, at: usize) -> c_int {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        fd_stat(&NEXT, c"fstat64", fd, (buffer, at))
+    }
+
+    /// Calls the versioned `fstat` function `name` through `slot`, which returns to `at`, and records what it found.
+    fn fd_versioned(
+        (slot, name): (&AtomicUsize, &CStr),
+        (version, fd): (c_int, c_int),
+        (buffer, at): (*mut c_void, usize),
+    ) -> c_int {
+        // SAFETY: both callers supply the glibc versioned fstat ABI.
+        let result = unsafe {
+            call(
+                slot,
+                name,
+                -1,
+                |next: unsafe extern "C" fn(c_int, c_int, *mut c_void) -> c_int| next(version, fd, buffer),
+            )
+        };
+        let op = (version == i32::from(cfg!(target_arch = "x86_64"))).then_some(Call::Stat);
+        descriptor_metadata(fd, op, (buffer, at), result)
+    }
+
+    asking!(
+        #[unsafe(no_mangle)]
+        __fxstat => fxstat_at, "rcx", "x3"
+    );
+
+    unsafe extern "C" fn fxstat_at(version: c_int, fd: c_int, buffer: *mut c_void, at: usize) -> c_int {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        fd_versioned((&NEXT, c"__fxstat"), (version, fd), (buffer, at))
+    }
+
+    asking!(
+        #[unsafe(no_mangle)]
+        __fxstat64 => fxstat64_at, "rcx", "x3"
+    );
+
+    unsafe extern "C" fn fxstat64_at(version: c_int, fd: c_int, buffer: *mut c_void, at: usize) -> c_int {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        fd_versioned((&NEXT, c"__fxstat64"), (version, fd), (buffer, at))
+    }
+
+    asking!(
+        #[unsafe(no_mangle)]
+        stat64 => stat64_at, "rdx", "x2"
+    );
+
+    unsafe extern "C" fn stat64_at(path: *const c_char, buffer: *mut c_void, at: usize) -> c_int {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        stat_call(&NEXT, c"stat64", Call::Stat, path, (buffer, at))
+    }
+
+    asking!(
+        #[unsafe(no_mangle)]
+        lstat64 => lstat64_at, "rdx", "x2"
+    );
+
+    unsafe extern "C" fn lstat64_at(path: *const c_char, buffer: *mut c_void, at: usize) -> c_int {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        stat_call(&NEXT, c"lstat64", Call::Lstat, path, (buffer, at))
+    }
+
+    asking!(
+        #[unsafe(no_mangle)]
+        fstatat64 => fstatat64_at, "r8", "x4"
+    );
+
+    unsafe extern "C" fn fstatat64_at(
+        dirfd: c_int,
+        path: *const c_char,
+        buffer: *mut c_void,
+        flags: c_int,
+        at: usize,
+    ) -> c_int {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        stat_relative((&NEXT, c"fstatat64"), (dirfd, path), (buffer, at), flags)
+    }
+
+    /// Makes the `statx` call `query` of `path` at `dirfd` with `flags` and `mask` into `buffer`, which returns to `at`,
+    /// and records what it found. `query` gets the directory and the path of the call.
+    fn statx_result(
+        (dirfd, path): (c_int, *const c_char),
+        (flags, mask): (c_int, c_uint),
+        (buffer, at): (*mut c_void, usize),
+        query: impl Fn(c_int, *const c_char) -> c_int,
+    ) -> c_int {
+        let op = match (mask, stat_flags(flags)) {
+            (0xfff, Some(Call::Stat)) => Some(Call::Statx),
+            (0xfff, Some(Call::Lstat)) => Some(Call::Lstatx),
+            _ => None,
+        };
+        let calls = (op, (mask == 0xfff).then_some(Call::Statx));
+        stat_result((dirfd, path), calls, (buffer, at), query)
+    }
+
+    asking!(
+        #[unsafe(no_mangle)]
+        statx => statx_at, "r9", "x5"
+    );
+
+    unsafe extern "C" fn statx_at(
+        dirfd: c_int,
+        path: *const c_char,
+        flags: c_int,
+        mask: c_uint,
+        buffer: *mut c_void,
+        at: usize,
+    ) -> c_int {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        // SAFETY: the type is that of `statx`, the caller keeps its contract, and a served path ends with a NUL byte.
+        statx_result((dirfd, path), (flags, mask), (buffer, at), |fd, path| unsafe {
+            call(&NEXT, c"statx", -1, |next: Statx| next(fd, path, flags, mask, buffer))
+        })
+    }
+
+    /// Calls the versioned `stat` function `name` through `slot`, which returns to `at`, and records what it found.
+    fn versioned(
+        (slot, name): (&AtomicUsize, &CStr),
+        (version, path): (c_int, *const c_char),
+        (buffer, at): (*mut c_void, usize),
+    ) -> c_int {
+        let op = if name.to_bytes().starts_with(b"__lx") {
+            Call::Lstat
+        } else {
+            Call::Stat
+        };
+        let op = (version == i32::from(cfg!(target_arch = "x86_64"))).then_some(op);
+        // SAFETY: each caller names a function of the type `Versioned`, and keeps its contract. A served path ends with a
+        // NUL byte.
+        stat_result((AT_FDCWD, path), (op, None), (buffer, at), |_, path| unsafe {
+            call(slot, name, -1, |next: Versioned| next(version, path, buffer))
+        })
+    }
+
+    asking!(
+        #[unsafe(no_mangle)]
+        __xstat => xstat_at, "rcx", "x3"
+    );
+
+    unsafe extern "C" fn xstat_at(version: c_int, path: *const c_char, buffer: *mut c_void, at: usize) -> c_int {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        versioned((&NEXT, c"__xstat"), (version, path), (buffer, at))
+    }
+
+    asking!(
+        #[unsafe(no_mangle)]
+        __xstat64 => xstat64_at, "rcx", "x3"
+    );
+
+    unsafe extern "C" fn xstat64_at(version: c_int, path: *const c_char, buffer: *mut c_void, at: usize) -> c_int {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        versioned((&NEXT, c"__xstat64"), (version, path), (buffer, at))
+    }
+
+    asking!(
+        #[unsafe(no_mangle)]
+        __lxstat => lxstat_at, "rcx", "x3"
+    );
+
+    unsafe extern "C" fn lxstat_at(version: c_int, path: *const c_char, buffer: *mut c_void, at: usize) -> c_int {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        versioned((&NEXT, c"__lxstat"), (version, path), (buffer, at))
+    }
+
+    asking!(
+        #[unsafe(no_mangle)]
+        __lxstat64 => lxstat64_at, "rcx", "x3"
+    );
+
+    unsafe extern "C" fn lxstat64_at(version: c_int, path: *const c_char, buffer: *mut c_void, at: usize) -> c_int {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        versioned((&NEXT, c"__lxstat64"), (version, path), (buffer, at))
+    }
+
+    /// Calls the versioned `fstatat` function `name` through `slot`, which returns to `at`, and records what it found.
+    fn versioned_at(
+        (slot, name): (&AtomicUsize, &CStr),
+        (version, dirfd, path): (c_int, c_int, *const c_char),
+        (buffer, flags, at): (*mut c_void, c_int, usize),
+    ) -> c_int {
+        let abi = version == i32::from(cfg!(target_arch = "x86_64"));
+        let calls = (abi.then(|| stat_flags(flags)).flatten(), abi.then_some(Call::Stat));
+        // SAFETY: each caller names a function of the type `VersionedAt`, and keeps its contract. A served path ends
+        // with a NUL byte.
+        stat_result((dirfd, path), calls, (buffer, at), |fd, path| unsafe {
+            call(slot, name, -1, |next: VersionedAt| {
+                next(version, fd, path, buffer, flags)
+            })
+        })
+    }
+
+    asking!(
+        #[unsafe(no_mangle)]
+        __fxstatat => fxstatat_at, "r9", "x5"
+    );
+
+    unsafe extern "C" fn fxstatat_at(
+        version: c_int,
+        dirfd: c_int,
+        path: *const c_char,
+        buffer: *mut c_void,
+        flags: c_int,
+        at: usize,
+    ) -> c_int {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        versioned_at((&NEXT, c"__fxstatat"), (version, dirfd, path), (buffer, flags, at))
+    }
+
+    asking!(
+        #[unsafe(no_mangle)]
+        __fxstatat64 => fxstatat64_at, "r9", "x5"
+    );
+
+    unsafe extern "C" fn fxstatat64_at(
+        version: c_int,
+        dirfd: c_int,
+        path: *const c_char,
+        buffer: *mut c_void,
+        flags: c_int,
+        at: usize,
+    ) -> c_int {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        versioned_at((&NEXT, c"__fxstatat64"), (version, dirfd, path), (buffer, flags, at))
+    }
+
+    asking!(
+        #[unsafe(no_mangle)]
+        secure_getenv => secure_getenv_at, "rsi", "x1"
+    );
+
+    unsafe extern "C" fn secure_getenv_at(name: *const c_char, at: usize) -> *mut c_char {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        // SAFETY: the type is that of `secure_getenv`, and the caller keeps its contract.
+        let value = unsafe { call(&NEXT, c"secure_getenv", ptr::null_mut(), |next: Getenv| next(name)) };
+        if !name.is_null() {
+            // SAFETY: the name ends with a NUL byte.
+            name_event(b'E', unsafe { CStr::from_ptr(name) }.to_bytes());
+            super::asked(at, 0);
+        }
+        value
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn execvpe(file: *const c_char, argv: *const *const c_char, env: *const *const c_char) -> c_int {
+        // SAFETY: the caller keeps the contract of `execvpe`.
+        replace(file, argv, env, true, |file, argv, env| unsafe {
+            super::real::execvpe(file, argv, env)
+        })
+    }
+
+    // The 64-bit names of `glob` and of the walks of a tree.
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn glob64(
+        pattern: *const c_char,
+        flags: c_int,
+        error: *const c_void,
+        found: *mut c_void,
+    ) -> c_int {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        globbed(pattern, flags);
+        // SAFETY: the type is that of `glob64`, and the caller keeps its contract.
+        unsafe {
+            call(&NEXT, c"glob64", GLOB_ABORTED, |next: Glob| {
+                next(pattern, flags, error, found)
+            })
+        }
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn nftw64(dir: *const c_char, each: *const c_void, open: c_int, flags: c_int) -> c_int {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        gap();
+        // SAFETY: the type is that of `nftw64`, and the caller keeps its contract.
+        unsafe { call(&NEXT, c"nftw64", -1, |next: Nftw| next(dir, each, open, flags)) }
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn ftw64(dir: *const c_char, each: *const c_void, open: c_int) -> c_int {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        gap();
+        // SAFETY: the type is that of `ftw64`, and the caller keeps its contract.
+        unsafe { call(&NEXT, c"ftw64", -1, |next: Ftw| next(dir, each, open)) }
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn fts64_open(
+        roots: *const *const c_char,
+        options: c_int,
+        compare: *const c_void,
+    ) -> *mut c_void {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        gap();
+        // SAFETY: the type is that of `fts64_open`, and the caller keeps its contract.
+        unsafe {
+            call(&NEXT, c"fts64_open", ptr::null_mut(), |next: FtsOpen| {
+                next(roots, options, compare)
+            })
+        }
+    }
+
+    /// `getrandom` of glibc 2.25: std takes the seeds of each `HashMap` and each other request for entropy from it.
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn getrandom(buffer: *mut c_void, len: usize, flags: c_uint) -> isize {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        // SAFETY: the type is that of `getrandom`, and the caller keeps its contract.
+        let got = unsafe { call(&NEXT, c"getrandom", -1, |next: Getrandom| next(buffer, len, flags)) };
+        if let Ok(got) = usize::try_from(got) {
+            given(buffer, got);
+        }
+        got
+    }
+
+    /// The numbers of the calls of the kernel that [`syscall`] records.
+    #[cfg(target_arch = "x86_64")]
+    mod kernel {
+        use core::ffi::c_long;
+
+        pub(super) const FUTEX: c_long = 202;
+        pub(super) const CLOSE: c_long = 3;
+        pub(super) const OPEN: c_long = 2;
+        pub(super) const OPENAT: c_long = 257;
+        pub(super) const RENAMEAT2: c_long = 316;
+        pub(super) const NEWFSTATAT: c_long = 262;
+        pub(super) const STATX: c_long = 332;
+        pub(super) const CLOCK_GETTIME: c_long = 228;
+        pub(super) const GETRANDOM: c_long = 318;
+        pub(super) const IO_URING_SETUP: c_long = 425;
+        /// `gettimeofday` and `time`, which read the time of day with no clock ID.
+        pub(super) const DAYTIME: [c_long; 2] = [96, 201];
+
+        /// Whether syscall `number` accesses paths, lists directories, changes working directories, or starts
+        /// programs. Includes `open`, `stat`, `lstat`, `access`, `execve`, `getdents`, `chdir`, `fchdir`, `rename`,
+        /// `mkdir`, `rmdir`, `creat`, `link`, `unlink`, `symlink`, and `readlink`. Also includes `chroot`,
+        /// `getdents64`, `openat`, `mkdirat`, `newfstatat`, `unlinkat`, `renameat`, `linkat`, `symlinkat`,
+        /// `readlinkat`, and `faccessat`. Also includes `name_to_handle_at`, `open_by_handle_at`, `renameat2`,
+        /// `execveat`, `statx`, `openat2`, and `faccessat2`. Also includes the calls of sockets, which each have their
+        /// events in the C library: `socket`, `connect`, `accept`, `sendto`, `sendmsg`, `bind`, `listen`, `accept4`,
+        /// and `sendmmsg`. Also includes `io_uring_setup`: a ring makes each of these calls with no hook.
+        pub(super) const fn traced(number: c_long) -> bool {
+            matches!(
+                number,
+                2 | 4..=6 | 21 | 41..=44 | 46 | 49 | 50 | 59 | 78 | 80..=89 | 161 | 217 | 257 | 258 | 262..=267 | 269
+                    | 288 | 303 | 304 | 307 | 316 | 322 | 332 | 425 | 437 | 439
+            )
+        }
+    }
+
+    /// The numbers of the calls of the kernel that [`syscall`] records.
+    #[cfg(target_arch = "aarch64")]
+    mod kernel {
+        use core::ffi::c_long;
+
+        pub(super) const FUTEX: c_long = 98;
+        pub(super) const CLOSE: c_long = 57;
+        pub(super) const OPENAT: c_long = 56;
+        pub(super) const RENAMEAT2: c_long = 276;
+        pub(super) const NEWFSTATAT: c_long = 79;
+        pub(super) const STATX: c_long = 291;
+        pub(super) const CLOCK_GETTIME: c_long = 113;
+        pub(super) const GETRANDOM: c_long = 278;
+        pub(super) const IO_URING_SETUP: c_long = 425;
+        /// `gettimeofday`, which reads the time of day with no clock ID.
+        pub(super) const DAYTIME: [c_long; 1] = [169];
+
+        /// Whether syscall `number` accesses paths, lists directories, changes working directories, or starts
+        /// programs. Includes `mkdirat`, `unlinkat`, `symlinkat`, `linkat`, `renameat`, `faccessat`, `chdir`,
+        /// `fchdir`, `chroot`, `openat`, `getdents64`, `readlinkat`, and `newfstatat`. Also includes `execve`,
+        /// `name_to_handle_at`, `open_by_handle_at`, `renameat2`, `execveat`, `statx`, `openat2`, and `faccessat2`.
+        /// Also includes the calls of sockets, which each have their events in the C library: `socket`, `bind`,
+        /// `listen`, `accept`, `connect`, `sendto`, `sendmsg`, `accept4`, and `sendmmsg`. Also includes
+        /// `io_uring_setup`: a ring makes each of these calls with no hook.
+        pub(super) const fn traced(number: c_long) -> bool {
+            matches!(
+                number,
+                34..=38 | 48..=51 | 56 | 61 | 78..=80 | 198 | 200..=203 | 206 | 211 | 221 | 242 | 264 | 265 | 269 | 276
+                    | 281 | 291 | 425 | 437 | 439
+            )
+        }
+    }
+
+    /// The next `syscall`, once [`called`] looked it up.
+    static SYSCALL: AtomicUsize = AtomicUsize::new(0);
+
+    // `syscall` calls the kernel with a number and at most six arguments. A program calls it for a call that glibc
+    // has no function for, or to pass glibc by. Locks use `futex`. Each shim compares once and forwards `futex`
+    // directly to the next `syscall`. A `statx` and a `newfstatat` go to their own hook with the arguments of the call,
+    // then the address that the call returns to, all in registers. Other calls go through `called`.
+
+    #[cfg(target_arch = "x86_64")]
+    #[unsafe(no_mangle)]
+    #[unsafe(naked)]
+    unsafe extern "C" fn syscall() {
+        core::arch::naked_asm!(
+            "cmp rdi, {futex}",
+            "jne 2f",
+            "mov rax, [rip + {next}]",
+            "test rax, rax",
+            "jz {called}",
+            "jmp rax",
+            "2:",
+            "cmp rdi, {statx}",
+            "jne 3f",
+            "mov rdi, rsi",
+            "mov rsi, rdx",
+            "mov rdx, rcx",
+            "mov rcx, r8",
+            "mov r8, r9",
+            "mov r9, [rsp]",
+            "jmp {statx_at}",
+            "3:",
+            "cmp rdi, {fstatat}",
+            "jne {called}",
+            "mov rdi, rsi",
+            "mov rsi, rdx",
+            "mov rdx, rcx",
+            "mov rcx, r8",
+            "mov r8, [rsp]",
+            "jmp {fstatat_at}",
+            futex = const kernel::FUTEX,
+            statx = const kernel::STATX,
+            fstatat = const kernel::NEWFSTATAT,
+            next = sym SYSCALL,
+            called = sym called,
+            statx_at = sym raw_statx,
+            fstatat_at = sym raw_fstatat,
+        );
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[unsafe(no_mangle)]
+    #[unsafe(naked)]
+    unsafe extern "C" fn syscall() {
+        core::arch::naked_asm!(
+            "cmp x0, #{futex}",
+            "b.ne 2f",
+            "adrp x16, {next}",
+            "ldr x16, [x16, :lo12:{next}]",
+            "cbz x16, 4f",
+            "br x16",
+            "2:",
+            "cmp x0, #{statx}",
+            "b.ne 3f",
+            "mov x0, x1",
+            "mov x1, x2",
+            "mov x2, x3",
+            "mov x3, x4",
+            "mov x4, x5",
+            "mov x5, x30",
+            "b {statx_at}",
+            "3:",
+            "cmp x0, #{fstatat}",
+            "b.ne 4f",
+            "mov x0, x1",
+            "mov x1, x2",
+            "mov x2, x3",
+            "mov x3, x4",
+            "mov x4, x30",
+            "b {fstatat_at}",
+            "4:",
+            "b {called}",
+            futex = const kernel::FUTEX,
+            statx = const kernel::STATX,
+            fstatat = const kernel::NEWFSTATAT,
+            next = sym SYSCALL,
+            called = sym called,
+            statx_at = sym raw_statx,
+            fstatat_at = sym raw_fstatat,
+        );
+    }
+
+    /// A `statx` through [`syscall`], which returns to `at`. It records what it found, as through `statx` of the C
+    /// library ([`statx_result`]): subrosa repeats each such lookup of a trace so, and std calls it so before glibc
+    /// 2.28.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the kernel takes an `int` argument from the low 32 bits of its register"
+    )]
+    unsafe extern "C" fn raw_statx(
+        dirfd: c_long,
+        path: c_long,
+        flags: c_long,
+        mask: c_long,
+        buffer: c_long,
+        at: usize,
+    ) -> c_long {
+        let query = |dirfd: c_int, path: *const c_char| {
+            // SAFETY: the type is that of `syscall`, and the caller keeps its contract.
+            let result = unsafe {
+                call(&SYSCALL, c"syscall", -1, |next: Syscall| {
+                    next(
+                        kernel::STATX,
+                        c_long::from(dirfd),
+                        path as c_long,
+                        flags,
+                        mask,
+                        buffer,
+                        0,
+                    )
+                })
+            };
+            result as c_int
+        };
+        let mask = (mask as c_int).cast_unsigned();
+        let found = (dirfd as c_int, path as *const c_char);
+        c_long::from(statx_result(
+            found,
+            (flags as c_int, mask),
+            (buffer as *mut c_void, at),
+            query,
+        ))
+    }
+
+    /// A `newfstatat` through [`syscall`], which returns to `at`. It records what it found, as through `fstatat`, whose
+    /// `struct stat` it fills.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the kernel takes an `int` argument from the low 32 bits of its register"
+    )]
+    unsafe extern "C" fn raw_fstatat(dirfd: c_long, path: c_long, buffer: c_long, flags: c_long, at: usize) -> c_long {
+        let query = |dirfd: c_int, path: *const c_char| {
+            // SAFETY: the type is that of `syscall`, and the caller keeps its contract.
+            let result = unsafe {
+                call(&SYSCALL, c"syscall", -1, |next: Syscall| {
+                    next(
+                        kernel::NEWFSTATAT,
+                        c_long::from(dirfd),
+                        path as c_long,
+                        buffer,
+                        flags,
+                        0,
+                        0,
+                    )
+                })
+            };
+            result as c_int
+        };
+        let calls = (stat_flags(flags as c_int), Some(Call::Stat));
+        let found = (dirfd as c_int, path as *const c_char);
+        c_long::from(stat_result(found, calls, (buffer as *mut c_void, at), query))
+    }
+
+    /// Calls the next `syscall` with the number `number` and the arguments `a` to `f`, and records the call. C declares
+    /// `syscall` variadic. Linux passes each variadic argument as it passes a fixed one. jemalloc in rustc opens its
+    /// settings through it. An open records what it opened, and `renameat2` each path that it wrote, as `renameat` does
+    /// (subrosa calls it so, for glibc 2.17 has no `renameat2`). A read of the time of day, and `getrandom` (crate
+    /// `getrandom` 0.2 calls it so), set their flags. A close of a socket has its event, as through `close`. A `statx`
+    /// and a `newfstatat` have their own hooks ([`raw_statx`], [`raw_fstatat`]). An image of an action gets no ring
+    /// ([`ringless`]). Each other call that [`kernel::traced`] holds is a gap.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the kernel takes an `int` argument from the low 32 bits of its register"
+    )]
+    unsafe extern "C" fn called(
+        number: c_long,
+        a: c_long,
+        b: c_long,
+        c: c_long,
+        d: c_long,
+        e: c_long,
+        f: c_long,
+    ) -> c_long {
+        // SAFETY: the type is that of `syscall`, and the caller keeps its contract.
+        let syscall = |a: c_long, b: c_long| unsafe {
+            call(&SYSCALL, c"syscall", -1, |next: Syscall| next(number, a, b, c, d, e, f))
+        };
+        let forward = || syscall(a, b);
+        match number {
+            kernel::OPENAT => served_open(a as c_int, b as *const c_char, c as c_int, |dirfd, path| {
+                syscall(c_long::from(dirfd), path as c_long)
+            }),
+            kernel::RENAMEAT2 => written(
+                [(a as c_int, b as *const c_char), (c as c_int, d as *const c_char)],
+                |&result| result == 0,
+                forward,
+            ),
+            #[cfg(target_arch = "x86_64")]
+            kernel::OPEN => served_open(AT_FDCWD, a as *const c_char, b as c_int, |_, path| {
+                syscall(path as c_long, b)
+            }),
+            kernel::CLOSE => {
+                socket::closing(descriptor(a as c_int));
+                forward()
+            }
+            kernel::CLOCK_GETTIME => {
+                if !super::host::steady(a as c_int) {
+                    record::mark(record::CLOCK);
+                }
+                forward()
+            }
+            number if kernel::DAYTIME.contains(&number) => {
+                record::mark(record::CLOCK);
+                forward()
+            }
+            kernel::GETRANDOM => {
+                let got = forward();
+                if let Ok(got) = usize::try_from(got) {
+                    given(a as *mut c_void, got);
+                }
+                got
+            }
+            kernel::IO_URING_SETUP if ringless() => {
+                set_errno(ENOSYS);
+                -1
+            }
+            // The gap is in the record before the call, so a kill inside the call leaves it there.
+            number if kernel::traced(number) => {
+                gap();
+                forward()
+            }
+            _ => forward(),
+        }
+    }
+
+    /// Whether the image gets the answer of a kernel with no `io_uring` when it asks for a ring: `ENOSYS`, as in a
+    /// container whose rule refuses the call. A ring makes each call of a file with no hook, so the record of an image
+    /// with a ring misses an event, and its action runs in each build. With no ring, a program makes
+    /// each such call through the C library, and the record holds it. This holds for each image of an action. An
+    /// image of a test run, which has the key of its entropy, keeps the ring of its host: a test can test the ring.
+    fn ringless() -> bool {
+        tracing().is_some_and(|state| state.entropy.as_bytes().is_empty())
+    }
+}
+
+/// The table of dyld: each function of the C library, and the function of this library that takes its place.
+#[cfg(target_os = "macos")]
+mod interpose {
+    use core::ffi::{CStr, c_char, c_int, c_void};
+
+    #[repr(C)]
+    struct Pair {
+        new: *const c_void,
+        old: *const c_void,
+    }
+
+    // SAFETY: the table holds addresses of functions, which never change.
+    unsafe impl Sync for Pair {}
+
+    unsafe extern "C" {
+        fn open(path: *const c_char, flags: c_int, ...) -> c_int;
+        fn openat();
+        fn fopen();
+        fn creat();
+        fn stat();
+        fn fstat();
+        fn lstat();
+        fn fstatat();
+        fn access();
+        fn faccessat();
+        fn readlink();
+        fn readlinkat();
+        #[link_name = "realpath$DARWIN_EXTSN"]
+        fn realpath();
+        fn opendir();
+        fn scandir();
+        fn fdopendir();
+        fn glob();
+        fn nftw();
+        fn ftw();
+        fn fts_open();
+        fn dlopen();
+        fn mkdir();
+        fn mkdirat();
+        fn unlink();
+        fn unlinkat();
+        fn rmdir();
+        fn rename();
+        fn renameat();
+        fn symlink();
+        fn link();
+        fn linkat();
+        fn symlinkat();
+        fn truncate();
+        fn renamex_np();
+        fn renameatx_np();
+        fn clonefile();
+        fn clonefileat();
+        fn mkostemp();
+        fn mkstemps();
+        fn mkostemps();
+        fn chmod();
+        fn fchmodat();
+        fn utimes();
+        fn utimensat();
+        fn setattrlist();
+        fn fclonefileat();
+        fn mkstemp();
+        fn mkdtemp();
+        fn getenv();
+        fn chdir();
+        fn fchdir();
+        fn connect();
+        fn getaddrinfo();
+        fn execve();
+        fn execv();
+        fn execvp();
+        fn posix_spawn();
+        fn posix_spawnp();
+        fn _exit();
+        fn _Exit();
+        fn socket();
+        fn clock_gettime();
+        fn clock_gettime_nsec_np();
+        fn gettimeofday();
+        fn time();
+        fn timespec_get();
+        fn getentropy();
+        fn arc4random();
+        fn arc4random_buf();
+        fn arc4random_uniform();
+        fn CCRandomGenerateBytes();
+        fn CCRandomCopyBytes();
+        fn bind();
+        fn listen();
+        fn accept();
+        fn close();
+        fn sendto();
+        fn sendmsg();
+        #[link_name = "connect$NOCANCEL"]
+        fn connect_nocancel();
+        #[link_name = "accept$NOCANCEL"]
+        fn accept_nocancel();
+        #[link_name = "close$NOCANCEL"]
+        fn close_nocancel();
+        #[link_name = "sendto$NOCANCEL"]
+        fn sendto_nocancel();
+        #[link_name = "sendmsg$NOCANCEL"]
+        fn sendmsg_nocancel();
+        fn getcwd();
+        fn _NSGetEnviron() -> *mut *const *const c_char;
+        fn fcntl(fd: c_int, command: c_int, ...) -> c_int;
+    }
+
+    /// The name of each original of the table, in its order.
+    static NAMES: [&CStr; 86] = [
+        c"open",
+        c"openat",
+        c"fopen",
+        c"creat",
+        c"stat",
+        c"fstat",
+        c"lstat",
+        c"fstatat",
+        c"access",
+        c"faccessat",
+        c"readlink",
+        c"readlinkat",
+        c"realpath$DARWIN_EXTSN",
+        c"opendir",
+        c"scandir",
+        c"fdopendir",
+        c"glob",
+        c"nftw",
+        c"ftw",
+        c"fts_open",
+        c"dlopen",
+        c"mkdir",
+        c"mkdirat",
+        c"unlink",
+        c"unlinkat",
+        c"rmdir",
+        c"rename",
+        c"renameat",
+        c"symlink",
+        c"link",
+        c"linkat",
+        c"symlinkat",
+        c"truncate",
+        c"renamex_np",
+        c"renameatx_np",
+        c"clonefile",
+        c"clonefileat",
+        c"mkostemp",
+        c"mkstemps",
+        c"mkostemps",
+        c"chmod",
+        c"fchmodat",
+        c"utimes",
+        c"utimensat",
+        c"setattrlist",
+        c"fclonefileat",
+        c"mkstemp",
+        c"mkdtemp",
+        c"getenv",
+        c"chdir",
+        c"fchdir",
+        c"connect",
+        c"getaddrinfo",
+        c"execve",
+        c"execv",
+        c"execvp",
+        c"posix_spawn",
+        c"posix_spawnp",
+        c"_exit",
+        c"_Exit",
+        c"socket",
+        c"clock_gettime",
+        c"clock_gettime_nsec_np",
+        c"gettimeofday",
+        c"time",
+        c"timespec_get",
+        c"getentropy",
+        c"arc4random",
+        c"arc4random_buf",
+        c"arc4random_uniform",
+        c"CCRandomGenerateBytes",
+        c"CCRandomCopyBytes",
+        c"bind",
+        c"listen",
+        c"accept",
+        c"close",
+        c"sendto",
+        c"sendmsg",
+        c"connect$NOCANCEL",
+        c"accept$NOCANCEL",
+        c"close$NOCANCEL",
+        c"sendto$NOCANCEL",
+        c"sendmsg$NOCANCEL",
+        c"getcwd",
+        c"_NSGetEnviron",
+        c"fcntl",
+    ];
+
+    /// The function of the C library that the table names `name`, or 0. dyld binds the table of this library to the C
+    /// library itself.
+    pub(crate) fn original(name: &CStr) -> usize {
+        (NAMES.iter().position(|known| *known == name)).map_or(0, |index| TABLE[index].old as usize)
+    }
+
+    #[used]
+    #[unsafe(link_section = "__DATA,__interpose")]
+    static TABLE: [Pair; 86] = [
+        Pair {
+            new: super::open as *const c_void,
+            old: open as *const c_void,
+        },
+        Pair {
+            new: super::openat as *const c_void,
+            old: openat as *const c_void,
+        },
+        Pair {
+            new: super::fopen as *const c_void,
+            old: fopen as *const c_void,
+        },
+        Pair {
+            new: super::creat as *const c_void,
+            old: creat as *const c_void,
+        },
+        Pair {
+            new: super::stat as *const c_void,
+            old: stat as *const c_void,
+        },
+        Pair {
+            new: super::fstat as *const c_void,
+            old: fstat as *const c_void,
+        },
+        Pair {
+            new: super::lstat as *const c_void,
+            old: lstat as *const c_void,
+        },
+        Pair {
+            new: super::fstatat as *const c_void,
+            old: fstatat as *const c_void,
+        },
+        Pair {
+            new: super::access as *const c_void,
+            old: access as *const c_void,
+        },
+        Pair {
+            new: super::faccessat as *const c_void,
+            old: faccessat as *const c_void,
+        },
+        Pair {
+            new: super::readlink as *const c_void,
+            old: readlink as *const c_void,
+        },
+        Pair {
+            new: super::readlinkat as *const c_void,
+            old: readlinkat as *const c_void,
+        },
+        Pair {
+            new: super::realpath as *const c_void,
+            old: realpath as *const c_void,
+        },
+        Pair {
+            new: super::opendir as *const c_void,
+            old: opendir as *const c_void,
+        },
+        Pair {
+            new: super::scandir as *const c_void,
+            old: scandir as *const c_void,
+        },
+        Pair {
+            new: super::fdopendir as *const c_void,
+            old: fdopendir as *const c_void,
+        },
+        Pair {
+            new: super::glob as *const c_void,
+            old: glob as *const c_void,
+        },
+        Pair {
+            new: super::nftw as *const c_void,
+            old: nftw as *const c_void,
+        },
+        Pair {
+            new: super::ftw as *const c_void,
+            old: ftw as *const c_void,
+        },
+        Pair {
+            new: super::fts_open as *const c_void,
+            old: fts_open as *const c_void,
+        },
+        Pair {
+            new: super::dlopen as *const c_void,
+            old: dlopen as *const c_void,
+        },
+        Pair {
+            new: super::mkdir as *const c_void,
+            old: mkdir as *const c_void,
+        },
+        Pair {
+            new: super::mkdirat as *const c_void,
+            old: mkdirat as *const c_void,
+        },
+        Pair {
+            new: super::unlink as *const c_void,
+            old: unlink as *const c_void,
+        },
+        Pair {
+            new: super::unlinkat as *const c_void,
+            old: unlinkat as *const c_void,
+        },
+        Pair {
+            new: super::rmdir as *const c_void,
+            old: rmdir as *const c_void,
+        },
+        Pair {
+            new: super::rename as *const c_void,
+            old: rename as *const c_void,
+        },
+        Pair {
+            new: super::renameat as *const c_void,
+            old: renameat as *const c_void,
+        },
+        Pair {
+            new: super::symlink as *const c_void,
+            old: symlink as *const c_void,
+        },
+        Pair {
+            new: super::link as *const c_void,
+            old: link as *const c_void,
+        },
+        Pair {
+            new: super::linkat as *const c_void,
+            old: linkat as *const c_void,
+        },
+        Pair {
+            new: super::symlinkat as *const c_void,
+            old: symlinkat as *const c_void,
+        },
+        Pair {
+            new: super::truncate as *const c_void,
+            old: truncate as *const c_void,
+        },
+        Pair {
+            new: super::renamex_np as *const c_void,
+            old: renamex_np as *const c_void,
+        },
+        Pair {
+            new: super::renameatx_np as *const c_void,
+            old: renameatx_np as *const c_void,
+        },
+        Pair {
+            new: super::clonefile as *const c_void,
+            old: clonefile as *const c_void,
+        },
+        Pair {
+            new: super::clonefileat as *const c_void,
+            old: clonefileat as *const c_void,
+        },
+        Pair {
+            new: super::mkostemp as *const c_void,
+            old: mkostemp as *const c_void,
+        },
+        Pair {
+            new: super::mkstemps as *const c_void,
+            old: mkstemps as *const c_void,
+        },
+        Pair {
+            new: super::mkostemps as *const c_void,
+            old: mkostemps as *const c_void,
+        },
+        Pair {
+            new: super::chmod as *const c_void,
+            old: chmod as *const c_void,
+        },
+        Pair {
+            new: super::fchmodat as *const c_void,
+            old: fchmodat as *const c_void,
+        },
+        Pair {
+            new: super::utimes as *const c_void,
+            old: utimes as *const c_void,
+        },
+        Pair {
+            new: super::utimensat as *const c_void,
+            old: utimensat as *const c_void,
+        },
+        Pair {
+            new: super::setattrlist as *const c_void,
+            old: setattrlist as *const c_void,
+        },
+        Pair {
+            new: super::fclonefileat as *const c_void,
+            old: fclonefileat as *const c_void,
+        },
+        Pair {
+            new: super::mkstemp as *const c_void,
+            old: mkstemp as *const c_void,
+        },
+        Pair {
+            new: super::mkdtemp as *const c_void,
+            old: mkdtemp as *const c_void,
+        },
+        Pair {
+            new: super::getenv as *const c_void,
+            old: getenv as *const c_void,
+        },
+        Pair {
+            new: super::chdir as *const c_void,
+            old: chdir as *const c_void,
+        },
+        Pair {
+            new: super::fchdir as *const c_void,
+            old: fchdir as *const c_void,
+        },
+        Pair {
+            new: super::connect as *const c_void,
+            old: connect as *const c_void,
+        },
+        Pair {
+            new: super::getaddrinfo as *const c_void,
+            old: getaddrinfo as *const c_void,
+        },
+        Pair {
+            new: super::execve as *const c_void,
+            old: execve as *const c_void,
+        },
+        Pair {
+            new: super::execv as *const c_void,
+            old: execv as *const c_void,
+        },
+        Pair {
+            new: super::execvp as *const c_void,
+            old: execvp as *const c_void,
+        },
+        Pair {
+            new: super::posix_spawn as *const c_void,
+            old: posix_spawn as *const c_void,
+        },
+        Pair {
+            new: super::posix_spawnp as *const c_void,
+            old: posix_spawnp as *const c_void,
+        },
+        Pair {
+            new: super::_exit as *const c_void,
+            old: _exit as *const c_void,
+        },
+        Pair {
+            new: super::_Exit as *const c_void,
+            old: _Exit as *const c_void,
+        },
+        Pair {
+            new: super::socket as *const c_void,
+            old: socket as *const c_void,
+        },
+        Pair {
+            new: super::clock_gettime as *const c_void,
+            old: clock_gettime as *const c_void,
+        },
+        Pair {
+            new: super::clock_gettime_nsec_np as *const c_void,
+            old: clock_gettime_nsec_np as *const c_void,
+        },
+        Pair {
+            new: super::gettimeofday as *const c_void,
+            old: gettimeofday as *const c_void,
+        },
+        Pair {
+            new: super::time as *const c_void,
+            old: time as *const c_void,
+        },
+        Pair {
+            new: super::timespec_get as *const c_void,
+            old: timespec_get as *const c_void,
+        },
+        Pair {
+            new: super::getentropy as *const c_void,
+            old: getentropy as *const c_void,
+        },
+        Pair {
+            new: super::arc4random as *const c_void,
+            old: arc4random as *const c_void,
+        },
+        Pair {
+            new: super::arc4random_buf as *const c_void,
+            old: arc4random_buf as *const c_void,
+        },
+        Pair {
+            new: super::arc4random_uniform as *const c_void,
+            old: arc4random_uniform as *const c_void,
+        },
+        Pair {
+            new: super::CCRandomGenerateBytes as *const c_void,
+            old: CCRandomGenerateBytes as *const c_void,
+        },
+        Pair {
+            new: super::CCRandomCopyBytes as *const c_void,
+            old: CCRandomCopyBytes as *const c_void,
+        },
+        Pair {
+            new: super::bind as *const c_void,
+            old: bind as *const c_void,
+        },
+        Pair {
+            new: super::listen as *const c_void,
+            old: listen as *const c_void,
+        },
+        Pair {
+            new: super::accept as *const c_void,
+            old: accept as *const c_void,
+        },
+        Pair {
+            new: super::close as *const c_void,
+            old: close as *const c_void,
+        },
+        Pair {
+            new: super::sendto as *const c_void,
+            old: sendto as *const c_void,
+        },
+        Pair {
+            new: super::sendmsg as *const c_void,
+            old: sendmsg as *const c_void,
+        },
+        Pair {
+            new: super::connect_nocancel as *const c_void,
+            old: connect_nocancel as *const c_void,
+        },
+        Pair {
+            new: super::accept_nocancel as *const c_void,
+            old: accept_nocancel as *const c_void,
+        },
+        Pair {
+            new: super::close_nocancel as *const c_void,
+            old: close_nocancel as *const c_void,
+        },
+        Pair {
+            new: super::sendto_nocancel as *const c_void,
+            old: sendto_nocancel as *const c_void,
+        },
+        Pair {
+            new: super::sendmsg_nocancel as *const c_void,
+            old: sendmsg_nocancel as *const c_void,
+        },
+        Pair {
+            new: super::getcwd as *const c_void,
+            old: getcwd as *const c_void,
+        },
+        Pair {
+            new: super::environ_hook as *const c_void,
+            old: _NSGetEnviron as *const c_void,
+        },
+        Pair {
+            new: super::fcntl_hook as *const c_void,
+            old: fcntl as *const c_void,
+        },
+    ];
+}

@@ -1,0 +1,10 @@
+--- a/crates/bevy_color/src/srgba.rs
++++ b/crates/bevy_color/src/srgba.rs
+@@ -126,6 +126,7 @@
+     /// ```
+     pub fn hex<T: AsRef<str>>(hex: T) -> Result<Self, HexColorError> {
+         let hex = hex.as_ref().trim();
++        let _: usize = hex;
+         let hex = hex.strip_prefix('#').unwrap_or(hex);
+
+         match hex.len() {

@@ -1,0 +1,392 @@
+//! Resolve filters. Describes versions removed by policy and root `[patch]` for one package,
+//! before the solver reads them.
+
+use super::{Candidate, Key, Logged, Policy, Prefer, Record, ResolveRequest, Solution};
+use crate::{
+    diagnostic::Diagnostic,
+    format::semver::{Bucket, Version, VersionReq},
+    model::{Interner, Sym},
+    project::{Patch, Scope, Source, Target},
+};
+
+/// A filter that removes a candidate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Filter {
+    /// The record holds what the encoding cannot state.
+    Unsupported,
+    /// It comes from the source of a `[patch]` entry of its name, and the `version` of the entry does not match it.
+    Patch,
+    /// Its registry yanked it.
+    Yanked,
+    /// Its `rust-version` is above the MSRV bound of the `msrv` solution.
+    Msrv,
+    /// Its `rust-version` is above the release of the `build` toolchain of the `default` solution.
+    Toolchain,
+    /// It is newer than `min-publish-age`, or its publish time is unknown.
+    PublishAge,
+    /// Its bucket holds the version that `sr update --precise` pins, and it is another version.
+    Precise,
+    /// The checksum log of its registry does not hold it.
+    Log,
+    /// Its publisher is weaker than a publish before it: `token` after a trusted publish, or another repository.
+    Publisher,
+}
+
+/// A candidate that a filter removed: its index among the candidates, and the filter. The candidate and the policy hold
+/// the rest of what an explanation names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Exclusion {
+    /// The candidate, as an index into the candidates.
+    pub index: usize,
+    /// The filter that removed it.
+    pub filter: Filter,
+}
+
+/// What the filters left of the versions of one package.
+#[derive(Debug, Default)]
+pub struct Filtered {
+    /// Whether each candidate stays, in their order.
+    pub kept: Vec<bool>,
+    /// Each candidate that a filter removed.
+    pub excluded: Vec<Exclusion>,
+    /// A warning for each locked version that its registry yanked (SR6002).
+    pub warnings: Vec<Diagnostic>,
+}
+
+impl ResolveRequest {
+    /// Filters the versions of one package, which one index file lists, at the instant `now` (seconds since the Unix
+    /// epoch, UTC). Versions in `locked`, and staged versions, bypass `yanked`, `log`, `publisher`, and
+    /// `publish-age` filters, but never patch, `msrv`, or `toolchain` filters. A lock builds with its solution's
+    /// toolchain. The version that `--precise` pins is in `locked`, and an entry of `[policy.allow]
+    /// publisher` is exempt from `publisher`.
+    ///
+    /// # Errors
+    ///
+    /// SR6001 when the age policy applies to a candidate and no candidate has a publish time: the registry serves none.
+    pub fn filter(
+        &self,
+        names: &Interner,
+        candidates: &[Candidate],
+        now: i64,
+        prefer: &Prefer,
+    ) -> Result<Filtered, Diagnostic> {
+        let mut filtered = Filtered {
+            kept: vec![true; candidates.len()],
+            ..Filtered::default()
+        };
+        let Some(first) = candidates.first() else {
+            return Ok(filtered);
+        };
+        // The versions of one package share its name and source, so each rule of the package is found once.
+        let name = names.text(first.name);
+        let patches: Vec<_> = (self.patches.iter())
+            .filter(|patch| patch.source == first.source && patch.name == name)
+            .collect();
+        let age = self.age(name, first, now);
+        let trusting = !self.covers("publisher", name, first, now);
+        let (locked, pin) = (
+            prefer.versions(&first.source, first.name),
+            prefer.pinned(&first.source, first.name),
+        );
+        let timed = candidates.iter().any(|candidate| candidate.published.is_some());
+        for (index, candidate) in candidates.iter().enumerate() {
+            let held = locked.contains(&candidate.version);
+            let above = |bound: &Version| candidate.rust_version.as_ref().is_some_and(|needs| needs > bound);
+            let unpatched = (patches.iter())
+                .any(|patch| (patch.version.as_ref()).is_some_and(|version| !version.matches(&candidate.version)));
+            let young = age.as_ref().is_some_and(|(span, exempt)| {
+                !exempt.iter().any(|version| version.matches(&candidate.version))
+                    && (candidate.published).is_none_or(|published| published.saturating_add(*span) > now)
+            });
+            let other = pin.is_some_and(|pin| {
+                *pin != candidate.version && pin.compat_bucket() == candidate.version.compat_bucket()
+            });
+            let filter = if candidate.unsupported.is_some() {
+                Some(Filter::Unsupported)
+            } else if unpatched {
+                Some(Filter::Patch)
+            } else if other {
+                Some(Filter::Precise)
+            } else if self.policy.msrv.as_ref().is_some_and(|(bound, _)| above(bound)) {
+                Some(Filter::Msrv)
+            } else if self.policy.toolchain.as_ref().is_some_and(above) {
+                Some(Filter::Toolchain)
+            } else if held || candidate.log == Logged::Staged {
+                None
+            } else if candidate.yanked {
+                Some(Filter::Yanked)
+            } else if candidate.log == Logged::Absent {
+                Some(Filter::Log)
+            } else if trusting && matches!(&candidate.log, Logged::Entry(entry) if entry.weaker.is_some()) {
+                Some(Filter::Publisher)
+            } else if young {
+                if !timed {
+                    return Err(untimed(names, candidate));
+                }
+                Some(Filter::PublishAge)
+            } else {
+                None
+            };
+            if let Some(filter) = filter {
+                filtered.kept[index] = false;
+                filtered.excluded.push(Exclusion { index, filter });
+            } else if candidate.yanked {
+                let message = format!(
+                    "`{} {}` is yanked, and it stays because the lock holds it",
+                    names.text(candidate.name),
+                    candidate.version
+                );
+                filtered.warnings.push(Diagnostic::warning("SR6002", message));
+            }
+        }
+        Ok(filtered)
+    }
+
+    /// Age policy for package `name` of `first` at `now`. Gives `None` if no version is withheld. Otherwise, gives
+    /// seconds and requirements that exempt versions. The policy holds back a registry version that no exception
+    /// covers, published less than `min-publish-age` before `now`, or at an unknown time. A version that a
+    /// first-party requirement of `=` comparators only matches is exempt, because it carries the intent of the user.
+    fn age(&self, name: &str, first: &Candidate, now: i64) -> Option<(i64, Vec<&VersionReq>)> {
+        let span = i64::try_from(self.policy.min_publish_age).unwrap_or(i64::MAX);
+        if !matches!(first.source, Source::Registry(_)) || span <= 0 || self.covers("publish-age", name, first, now) {
+            return None;
+        }
+        let exempt = (self.requirements.iter())
+            .filter_map(|requirement| match &requirement.dep.target {
+                Target::External(written) if written.name == first.name => written.version.as_ref(),
+                _ => None,
+            })
+            .filter(|version| version.is_exact())
+            .collect();
+        Some((span, exempt))
+    }
+
+    /// Whether an unexpired `[policy.allow]` entry for `rule` at `now` covers package `name` of `first`. Matches by
+    /// package name or registry.
+    fn covers(&self, rule: &str, name: &str, first: &Candidate, now: i64) -> bool {
+        (self.policy.allow.iter()).any(|entry| {
+            entry.rule == rule
+                && entry.expires.is_none_or(|expires| now < expires)
+                && match (&entry.scope, &first.source) {
+                    (Scope::Package(package), _) => package == name,
+                    (Scope::Registry(scope), Source::Registry(registry)) => **scope == **registry,
+                    (Scope::Registry(_), _) => false,
+                }
+        })
+    }
+}
+
+impl ResolveRequest {
+    /// The root `[patch]` entry of `name` from `source`: an entry of the name patches each registry source.
+    pub(super) fn patch(&self, names: &Interner, source: &Source, name: Sym) -> Option<&Patch> {
+        let registry = matches!(self.indexed(source), Source::Registry(_));
+        (self.patches.iter()).find(|patch| registry && names.text(name) == patch.name)
+    }
+
+    /// The source after root `[patch]` for an edge on `name` from `source` with `requirement`. Uses a
+    /// same-name patch entry's source when a package version in `versions` matches both `requirement` and the entry's
+    /// `version`. Follows Cargo's patch rules. Else `source`, so an edge that the patch cannot take keeps its
+    /// registry.
+    pub(super) fn patched<'s>(
+        &'s self,
+        names: &Interner,
+        (source, name, requirement): (&'s Source, Sym, Option<&VersionReq>),
+        mut versions: &mut dyn Iterator<Item = &Version>,
+    ) -> &'s Source {
+        let source = self.indexed(source);
+        let Some(patch) = self.patch(names, source, name) else {
+            return source;
+        };
+        let takes = |version: &Version| {
+            requirement.is_none_or(|wanted| wanted.matches(version))
+                && (patch.version.as_ref()).is_none_or(|kept| kept.matches(version))
+        };
+        if let Some(member) = self.patch_member(patch) {
+            return match &member.version {
+                Some(version) if takes(version) => &patch.source,
+                None if requirement.is_none() && patch.version.is_none() => &patch.source,
+                _ => source,
+            };
+        }
+        match Iterator::any(&mut versions, takes) {
+            true => &patch.source,
+            false => source,
+        }
+    }
+
+    /// The member that an edge on `name` from `source` with `requirement` binds. A root `[patch]` must
+    /// name that member's directory and a matching version. Such an edge binds no record, because the member is that
+    /// package.
+    pub(super) fn bound_member(
+        &self,
+        names: &Interner,
+        (source, name, requirement): (&Source, Sym, Option<&VersionReq>),
+    ) -> Option<&super::Member> {
+        let patch = self.patch(names, source, name)?;
+        if self.patched(names, (source, name, requirement), &mut std::iter::empty()) != &patch.source {
+            return None;
+        }
+        self.patch_member(patch)
+    }
+
+    /// The member whose directory `patch` names.
+    pub(super) fn patch_member(&self, patch: &Patch) -> Option<&super::Member> {
+        let Source::Path(dir) = &patch.source else {
+            return None;
+        };
+        (self.roots.iter()).find(|member| member.dir == std::path::Path::new(dir))
+    }
+
+    /// Whether duplicate policy forbids buckets `a` and `b` of `name` together at `now`. `deny` forbids
+    /// every pair. `deny-public` forbids pairs behind native `public` edges. An entry of `[policy.allow] duplicates`
+    /// that names both buckets allows the pair.
+    pub(super) fn forbids(&self, names: &Interner, name: Sym, a: Bucket, b: Bucket, now: i64) -> bool {
+        self.denies_duplicates(Some(name)) && !self.allows(names.text(name), a, b, now)
+    }
+
+    /// Whether the policy forbids duplicate buckets of `name` before exceptions apply. `None` asks about any name.
+    pub(super) fn denies_duplicates(&self, name: Option<Sym>) -> bool {
+        self.policy.duplicates == "deny"
+            || (self.policy.duplicates == "deny-public"
+                && (self.requirements.iter()).any(|requirement| {
+                    requirement.dep.spec().public
+                        && matches!(&requirement.dep.target, Target::External(written)
+                            if name.is_none_or(|name| written.name == name))
+                }))
+    }
+
+    fn allows(&self, name: &str, a: Bucket, b: Bucket, now: i64) -> bool {
+        (self.policy.allow.iter()).any(|entry| entry.allows(name, &[a, b], now))
+    }
+
+    /// Duplicate policy reports for `solution` at `now`. SR6004 warns about allowed duplicates unless a
+    /// `[policy.allow] duplicates` entry covers them. SR6005 reports entries naming absent buckets. An `imported`
+    /// entry from `sr import` instead warns when its Cargo lock duplicate disappears. Thus, version moves never fail
+    /// on that entry.
+    pub(super) fn duplicates(&self, names: &Interner, solution: &Solution, now: i64) -> Vec<Diagnostic> {
+        // The records of each name, a run: the solution sorts its records by name.
+        let named = (solution.records()).chunk_by(|a, b| a.candidate().name == b.candidate().name);
+        let bucket = |record: &Record| record.candidate().version.compat_bucket();
+        let mut reports = Vec::new();
+        for run in named.clone() {
+            let name = names.text(run[0].candidate().name);
+            let pairs =
+                (run.iter().enumerate()).flat_map(|(at, a)| run[at + 1..].iter().map(move |b| (bucket(a), bucket(b))));
+            if !pairs.into_iter().any(|(a, b)| !self.allows(name, a, b, now)) {
+                continue;
+            }
+            let packages: Vec<(Version, Source)> = (run.iter())
+                .map(|record| (record.candidate().version.clone(), record.candidate().source.clone()))
+                .collect();
+            let mut warning = Diagnostic::warning("SR6004", duplicated(name, "the solution", &packages));
+            for requirement in &self.requirements {
+                if matches!(&requirement.dep.target, Target::External(written) if names.text(written.name) == name) {
+                    let Key { manifest, path } = &requirement.id;
+                    warning = warning.note(format!("`{manifest}` writes a requirement at `{path}`"));
+                }
+            }
+            let mut buckets: Vec<Bucket> = run.iter().map(bucket).collect();
+            buckets.sort_unstable();
+            buckets.dedup();
+            reports.push(warning.help(consolidate(name, &buckets)));
+        }
+        for entry in &self.policy.allow {
+            let Scope::Package(package) = &entry.scope else {
+                continue;
+            };
+            if entry.rule != "duplicates" || entry.expires.is_some_and(|expires| expires <= now) {
+                continue;
+            }
+            let held: Vec<Bucket> = (named.clone())
+                .filter(|run| names.text(run[0].candidate().name) == package)
+                .flat_map(|run| run.iter().map(bucket))
+                .collect();
+            let missing: Vec<String> = (entry.buckets.iter())
+                .filter(|bucket| !held.contains(bucket))
+                .map(ToString::to_string)
+                .collect();
+            if !missing.is_empty() {
+                let message = format!(
+                    "the entry of `{package}` in `[policy.allow] duplicates` names a bucket that the solution does not \
+                     hold: {}",
+                    missing.join(", ")
+                );
+                let help = "remove the entry, or each bucket that the solution does not hold";
+                reports.push(match entry.imported() {
+                    true => Diagnostic::warning("SR6005", message).help(help),
+                    false => Diagnostic::error("SR6005", message).help(help),
+                });
+            }
+        }
+        reports
+    }
+}
+
+/// The message of a duplicate of the package `name` in `place` (SR6004): the version of each of its `packages`, then the
+/// text of its source, as in the identity of a record.
+pub(crate) fn duplicated(name: &str, place: &str, packages: &[(Version, Source)]) -> String {
+    let listed: Vec<String> = (packages.iter())
+        .map(|(version, source)| format!("{version}{}", super::lock::source_suffix(source)))
+        .collect();
+    format!(
+        "`{name}` has {} packages in {place}: {}",
+        packages.len(),
+        listed.join(", ")
+    )
+}
+
+/// The help of a duplicate of the package `name` in `buckets`, sorted and each once (SR6004): an entry of
+/// `[policy.allow] duplicates` that allows it, or one bucket for each requirement. Packages of one bucket differ in
+/// their source, so the help moves each requirement to one source.
+pub(crate) fn consolidate(name: &str, buckets: &[Bucket]) -> String {
+    let one = match buckets {
+        [_] => "source",
+        _ => "bucket",
+    };
+    format!("{}, or move each requirement to one {one}", allowance(name, buckets))
+}
+
+/// The fix that allows a duplicate of the package `name` in `buckets`, in their order: an entry of `[policy.allow]
+/// duplicates`.
+pub(super) fn allowance(name: &str, buckets: &[Bucket]) -> String {
+    let quoted: Vec<String> = buckets.iter().map(|bucket| format!("\"{bucket}\"")).collect();
+    format!(
+        "allow it with `{{ package = \"{name}\", buckets = [{}], reason = \"…\" }}` in `[policy.allow] duplicates`",
+        quoted.join(", ")
+    )
+}
+
+impl Policy {
+    /// A warning for each entry of `[policy.allow]` that expired at `now` (SR6003): it applies to nothing.
+    #[must_use]
+    pub fn expired(&self, now: i64) -> Vec<Diagnostic> {
+        (self.allow.iter())
+            .filter(|entry| entry.expires.is_some_and(|expires| expires <= now))
+            .map(|entry| {
+                let (Scope::Package(scope) | Scope::Registry(scope)) = &entry.scope;
+                let message = format!(
+                    "the entry of `{scope}` in `[policy.allow] {}` expired, so it applies to nothing",
+                    entry.rule
+                );
+                Diagnostic::warning("SR6003", message).help("remove it, or move its `expires` date")
+            })
+            .collect()
+    }
+}
+
+/// SR6001 for the registry of `candidate`, which serves no publish time.
+fn untimed(names: &Interner, candidate: &Candidate) -> Diagnostic {
+    let registry = match &candidate.source {
+        Source::Registry(registry) => registry,
+        _ => "",
+    };
+    let message = format!(
+        "registry `{registry}` serves no publish time for `{}`, so `min-publish-age` cannot hold back its new versions",
+        names.text(candidate.name)
+    );
+    let help = format!(
+        "exempt the registry with `{{ registry = \"{registry}\", reason = \"…\" }}` in `[policy.allow] publish-age`, \
+         or set `min-publish-age = \"0\"`"
+    );
+    Diagnostic::error("SR6001", message).help(help)
+}

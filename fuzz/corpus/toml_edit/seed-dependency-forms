@@ -1,0 +1,9 @@
+deps.serde = "1"
+
+[package]
+name = "a"
+
+[test-deps]
+x = { version = "1", features = ["a"] }
+# for y
+y = "2"

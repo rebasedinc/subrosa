@@ -1,0 +1,5 @@
+# a comment
+; another
+[submodule "c"] # after the header
+	path = c ; trailing
+	url = "x#y" # quoted hash

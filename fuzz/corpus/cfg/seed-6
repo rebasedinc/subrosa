@@ -1,0 +1,3 @@
+cfg(all(unix, target_os = "linux", not(windows)))ÿx86_64-unknown-linux-gnu
+unix
+target_os = "linux"

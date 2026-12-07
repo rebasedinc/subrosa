@@ -1,0 +1,10 @@
+manifest-version = "2"
+date = "2026-11-02"
+
+[pkg.cargo]
+version = "0.102.0-nightly (8c7d6e5f4 2026-10-31)"
+git_commit_hash = "8c7d6e5f4a3b21008c7d6e5f4a3b21008c7d6e5f"
+
+[pkg.rustc]
+version = "1.101.0-nightly (3e1f5a7c9 2026-11-01)"
+git_commit_hash = "3e1f5a7c9b2d4e6f8a0c1e3f5a7c9b2d4e6f8a0c"

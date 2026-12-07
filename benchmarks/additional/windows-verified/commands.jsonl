@@ -1,0 +1,1 @@
+{"name": "edit", "command": ["cargo", "xtask", "lab", "edit", "--runs", "5"], "exit": 124, "seconds": 680.067, "candidate": "df72a7c05ae0ea106bef9d2433dfc27df69a82a0", "harness_patch_sha256": "eb8952c899229efb5d3963e326646027eb875b466bd111b337f306da06417d2a"}

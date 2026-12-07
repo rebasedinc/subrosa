@@ -1,0 +1,4 @@
+[submodule "v"]
+	path = "  two  spaces  "
+	url = a\tb\\c\"d\be
+	update = none

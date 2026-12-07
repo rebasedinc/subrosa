@@ -1,0 +1,36 @@
+# subrosa
+
+> subrosa builds and manages Rust projects. Its command is `sr`. It is experimental in 0.x.
+
+Each link is a plain Markdown page.
+
+## Start
+
+- [Installation](install.md): install `sr`, update it, and remove it.
+- [First steps](first-steps.md): create a package, or import, build, and test a Cargo project.
+- [Replay the demo](replay-the-demo.md) with five Zed worktrees, uv test reuse, and three ripgrep CI shards.
+
+## Guides
+
+- [Migrate from Cargo](migrate.md): move a Cargo project to subrosa, and read the import report.
+- [Return to Cargo](export.md): write the Cargo files from the native files, and leave subrosa.
+- [The native manifest](manifest.md): read and edit `subrosa.toml`.
+- [Shorten async rebuilds](async-builds.md): move selected async methods into a private helper crate.
+- [Parallel work](parallel-work.md): work in several worktrees and branches with one store.
+- [Agents](agent-workflows.md): let an agent run `sr` and read its results.
+- [CI](ci.md): run the required checks in GitHub Actions or another CI, and keep the store in the CI cache.
+- [Container images](containers.md): build an image whose layer of dependencies stays after an edit of your code.
+- [Editors](editors.md): connect rust-analyzer, and format on save.
+
+## Reference
+
+- [Cargo commands](reference/cargo-commands.md): the `sr` command for each Cargo command.
+- [Commands](reference/commands.md): each command and option of `sr`.
+- [Diagnostic codes](reference/codes.md): each code, its cause, and its fix.
+- [Manifest keys](reference/manifest-keys.md): each key of `subrosa.toml`, and each legacy form with its removal date.
+- [Configuration](reference/configuration.md): each key of the machine configuration, and its environment variable.
+- [Environment variables](reference/environment.md): each variable that `sr` reads, and each variable that it sets.
+- [Build facts](reference/build-facts.md): the file that `RUST_BUILD_FACTS` names, for build-time code.
+- [Nested builds](reference/nested-builds.md): each tool that runs Cargo in a build, its state, and its recipe.
+- [Other tools](reference/tools.md): each tool that a team runs beside `sr`, and how it works with subrosa.
+- [Support and limits](reference/support.md): hosts, toolchains, versions, and the limits of v0.1.

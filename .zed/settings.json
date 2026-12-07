@@ -1,0 +1,16 @@
+{
+  "lsp": {
+    "rust-analyzer": {
+      "initialization_options": {
+        "cargo": {
+          "extraArgs": ["--locked"]
+        },
+        "linkedProjects": [
+          "Cargo.toml",
+          "fuzz/Cargo.toml",
+          "tools/semver-oracle/Cargo.toml"
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,92 @@
+//! Checksum log fuzz target. Covers verifier keys, signed notes, checkpoints, lookups, tiles, base64, and proof
+//! trees. No input panics. A base64 text that decodes is the one text of its bytes. A lookup that reads gives entries
+//! whose fields read again from their own text.
+
+#![no_main]
+
+use subrosa::{
+    digest::Sha256,
+    format::{
+        base64,
+        log::{Checkpoint, Entry, Key, Tile, Tree, WIDTH, leaf, lookup},
+    },
+};
+
+/// The key of `example.com/log` of the conformance test, which Go made from 32 bytes of 1.
+const LOG: &str = "example.com/log+9be5d3c6+AYqI4910CfGV/VLbLTy6XXLKZwm/HZQSG/N0iAG0D29c";
+
+fn run(data: &[u8]) {
+    let Some((&choice, rest)) = data.split_first() else {
+        return;
+    };
+    let text = String::from_utf8_lossy(rest);
+    match choice % 5 {
+        0 => {
+            if let Some(bytes) = base64::decode(&text) {
+                assert_eq!(base64::encode(&bytes), text, "a second text of the same bytes");
+            }
+        }
+        1 => drop(Key::parse(&text)),
+        2 => {
+            let key = Key::parse(LOG).expect("the key of the test reads");
+            if Checkpoint::read(&text, &key).is_ok() {
+                assert!(
+                    key.open(&text).is_ok(),
+                    "a checkpoint of a note that its key does not open"
+                );
+            }
+        }
+        3 => {
+            if let Ok(entries) = lookup(&text) {
+                for (_, entry) in entries {
+                    let line = format!(
+                        "{} {} {} {} {}",
+                        entry.name,
+                        entry.version,
+                        entry.checksum.hex().digits(64),
+                        entry.time,
+                        entry.publisher
+                    );
+                    assert_eq!(Entry::read(&line), Ok(entry), "an entry that does not read again");
+                    let bytes = format!("{line}\n");
+                    assert_eq!(
+                        leaf(&entry),
+                        Sha256::leaf(bytes.as_bytes()),
+                        "a leaf of other bytes than its line"
+                    );
+                }
+            }
+        }
+        _ => tree(rest),
+    }
+}
+
+/// The first 8 bytes give the tree size. The next 8 bytes give the root index. The rest supplies tiles.
+fn tree(data: &[u8]) {
+    let number = |bytes: Option<&[u8]>| bytes.and_then(|bytes| bytes.try_into().ok()).map(u64::from_le_bytes);
+    let (Some(size), Some(index)) = (number(data.get(..8)), number(data.get(8..16))) else {
+        return;
+    };
+    let size = size % (1 << 40);
+    let mut tree = Tree::new(size);
+    let index = index % size.max(1);
+    for (at, chunk) in data
+        .get(16..)
+        .unwrap_or_default()
+        .chunks(32 * usize::from(WIDTH))
+        .enumerate()
+    {
+        let tile = Tile {
+            level: u8::try_from(at % 3).unwrap_or(0),
+            index: u64::try_from(at / 3).unwrap_or(0),
+            width: u16::try_from(chunk.len() / 32).unwrap_or(WIDTH).max(1),
+        };
+        if let Ok(hashes) = tile.hashes(chunk) {
+            tree.put(tile, hashes);
+        }
+    }
+    drop(tree.root_with(index, Sha256::leaf(b"")));
+    drop(tree.root_of(index));
+}
+
+libfuzzer_sys::fuzz_target!(|data: &[u8]| run(data));

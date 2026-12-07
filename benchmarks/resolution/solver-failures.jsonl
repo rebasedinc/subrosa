@@ -1,0 +1,38 @@
+{"root":"actix-web-validator5 1.0.3","sr":{"Err":"conflict"},"cargo":{"Ok":135},"msrv":{"Ok":124},"deny":{"Err":"conflict"},"rules":["cargo locks packages that no build uses"]}
+{"root":"aframe 0.7.1","sr":{"Err":"conflict"},"cargo":{"Ok":130},"msrv":{"Ok":110},"deny":{"Err":"conflict"},"rules":[]}
+{"root":"afterparty-ng 0.4.2","sr":{"Err":"conflict"},"cargo":{"Ok":83},"msrv":{"Ok":75},"deny":{"Err":"conflict"},"rules":[]}
+{"root":"anet_a2a_server 0.1.0","sr":{"Err":"conflict"},"cargo":{"Ok":225},"msrv":{"Ok":215},"deny":{"Err":"conflict"},"rules":["cargo locks packages that no build uses"]}
+{"root":"autograph 0.2.1","sr":{"Err":"conflict"},"cargo":{"Ok":208},"msrv":{"Ok":173},"deny":{"Err":"conflict"},"rules":["cargo locks packages that no build uses"]}
+{"root":"cmark-syntax 0.7.0","sr":{"Err":"conflict"},"cargo":{"Ok":27},"msrv":{"Ok":18},"deny":{"Err":"conflict"},"rules":[]}
+{"root":"fbc-starter 0.1.24","sr":{"Err":"conflict"},"cargo":{"Ok":427},"msrv":{"Ok":420},"deny":{"Err":"conflict"},"rules":["cargo locks packages that no build uses"]}
+{"root":"feldera-ijson 0.1.4","sr":{"Err":"conflict"},"cargo":{"Ok":65},"msrv":{"Ok":49},"deny":{"Err":"conflict"},"rules":["cargo locks packages that no build uses"]}
+{"root":"fish 0.0.3","sr":{"Err":"conflict"},"cargo":{"Ok":230},"msrv":{"Ok":101},"deny":{"Err":"conflict"},"rules":[]}
+{"root":"hafas-rs 0.2.3","sr":{"Err":"conflict"},"cargo":{"Ok":154},"msrv":{"Ok":136},"deny":{"Err":"conflict"},"rules":["cargo locks packages that no build uses"]}
+{"root":"helen-agent 0.1.6","sr":{"Err":"conflict"},"cargo":{"Ok":265},"msrv":{"Ok":241},"deny":{"Err":"conflict"},"rules":["cargo locks packages that no build uses"]}
+{"root":"jitash-bdk 0.28.1","sr":{"Err":"conflict"},"cargo":{"Ok":325},"msrv":{"Ok":262},"deny":{"Err":"conflict"},"rules":["cargo locks packages that no build uses"]}
+{"root":"keclc-file 0.2.0","sr":{"Err":"conflict"},"cargo":{"Ok":213},"msrv":{"Ok":209},"deny":{"Err":"conflict"},"rules":["cargo locks packages that no build uses"]}
+{"root":"keyflux 0.1.15","sr":{"Err":"conflict"},"cargo":{"Ok":442},"msrv":{"Ok":431},"deny":{"Err":"conflict"},"rules":["cargo locks packages that no build uses"]}
+{"root":"klingt 0.3.3","sr":{"Err":"conflict"},"cargo":{"Ok":206},"msrv":{"Ok":154},"deny":{"Err":"conflict"},"rules":["cargo locks packages that no build uses"]}
+{"root":"lreqwest_cookie_store 0.9.0","sr":{"Err":"conflict"},"cargo":{"Ok":134},"msrv":{"Ok":99},"deny":{"Err":"conflict"},"rules":[]}
+{"root":"matrixcompare 0.3.0","sr":{"Err":"conflict"},"cargo":{"Ok":75},"msrv":{"Ok":31},"deny":{"Err":"conflict"},"rules":["cargo locks packages that no build uses"]}
+{"root":"mobc 0.9.0","sr":{"Err":"conflict"},"cargo":{"Ok":358},"msrv":{"Ok":118},"deny":{"Err":"conflict"},"rules":["cargo locks packages that no build uses"]}
+{"root":"mobc-forked 0.7.4-alpha.4","sr":{"Err":"conflict"},"cargo":{"Ok":351},"msrv":{"Ok":121},"deny":{"Err":"conflict"},"rules":["cargo locks packages that no build uses"]}
+{"root":"modularity 0.1.5","sr":{"Err":"conflict"},"cargo":{"Ok":93},"msrv":{"Ok":76},"deny":{"Err":"conflict"},"rules":["cargo locks packages that no build uses"]}
+{"root":"plexus-substrate 0.6.3","sr":{"Err":"conflict"},"cargo":{"Ok":433},"msrv":{"Ok":411},"deny":{"Err":"conflict"},"rules":["cargo locks packages that no build uses"]}
+{"root":"pythnet-sdk 3.0.0","sr":{"Err":"conflict"},"cargo":{"Ok":644},"msrv":{"Ok":260},"deny":{"Err":"conflict"},"rules":["cargo locks packages that no build uses"]}
+{"root":"pythnet-sdk-legacy 2.1.2","sr":{"Err":"conflict"},"cargo":{"Ok":467},"msrv":{"Ok":189},"deny":{"Err":"conflict"},"rules":["cargo locks packages that no build uses"]}
+{"root":"r1-api-layer 1.0.2","sr":{"Err":"conflict"},"cargo":{"Ok":251},"msrv":{"Ok":243},"deny":{"Err":"conflict"},"rules":[]}
+{"root":"redis-macros-derive-bincode 0.2.0","sr":{"Err":"conflict"},"cargo":{"Ok":67},"msrv":{"Ok":50},"deny":{"Err":"conflict"},"rules":[]}
+{"root":"rustiful 0.1.0","sr":{"Err":"conflict"},"cargo":{"Ok":87},"msrv":{"Ok":78},"deny":{"Err":"conflict"},"rules":[]}
+{"root":"service-install 0.5.7","sr":{"Err":"conflict"},"cargo":{"Ok":147},"msrv":{"Ok":122},"deny":{"Err":"conflict"},"rules":["cargo locks packages that no build uses"]}
+{"root":"shm-snapshot 0.2.3","sr":{"Err":"conflict"},"cargo":{"Ok":54},"msrv":{"Ok":51},"deny":{"Err":"conflict"},"rules":["cargo locks packages that no build uses"]}
+{"root":"socketcan-hal 3.0.0-alpha.2","sr":{"Err":"conflict"},"cargo":{"Ok":64},"msrv":{"Ok":39},"deny":{"Err":"conflict"},"rules":[]}
+{"root":"substrate-hub 0.2.5","sr":{"Err":"conflict"},"cargo":{"Ok":442},"msrv":{"Ok":390},"deny":{"Err":"conflict"},"rules":["cargo locks packages that no build uses"]}
+{"root":"tantivy-uffd 0.1.1","sr":{"Err":"conflict"},"cargo":{"Ok":272},"msrv":{"Ok":244},"deny":{"Err":"conflict"},"rules":["cargo locks packages that no build uses"]}
+{"root":"tide-server-timing 0.16.0","sr":{"Err":"conflict"},"cargo":{"Ok":249},"msrv":{"Ok":231},"deny":{"Err":"conflict"},"rules":["cargo locks packages that no build uses"]}
+{"root":"vade-evan 0.3.0","sr":{"Err":"conflict"},"cargo":{"Ok":512},"msrv":{"Ok":502},"deny":{"Err":"conflict"},"rules":["cargo locks packages that no build uses"]}
+{"root":"wasmer-compiler-cranelift-near 1.0.1","sr":{"Err":"conflict"},"cargo":{"Ok":93},"msrv":{"Ok":83},"deny":{"Err":"conflict"},"rules":[]}
+{"root":"wasmium-securemem 0.2.1","sr":{"Err":"conflict"},"cargo":{"Ok":71},"msrv":{"Ok":66},"deny":{"Err":"conflict"},"rules":[]}
+{"root":"winit-block-on 0.2.1","sr":{"Err":"conflict"},"cargo":{"Ok":341},"msrv":{"Ok":139},"deny":{"Err":"conflict"},"rules":["cargo locks packages that no build uses"]}
+{"root":"ws-tool 0.11.1","sr":{"Err":"conflict"},"cargo":{"Ok":287},"msrv":{"Ok":173},"deny":{"Err":"conflict"},"rules":["cargo locks packages that no build uses"]}
+{"root":"xjp-oidc 1.1.0","sr":{"Err":"conflict"},"cargo":{"Ok":359},"msrv":{"Ok":238},"deny":{"Err":"conflict"},"rules":["cargo locks packages that no build uses"]}

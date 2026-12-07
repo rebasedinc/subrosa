@@ -1,0 +1,430 @@
+{
+  "macOS Arm64": {
+    "host": {
+      "os": "macos",
+      "arch": "aarch64",
+      "kernel": "Darwin 27.2.0",
+      "cpu": "Apple M1 Pro",
+      "model": "MacBookPro18,3",
+      "cores": "10",
+      "memory_bytes": "17179869184",
+      "os_version": "27.2.1",
+      "power": "Now drawing from 'AC Power'",
+      "rustc_wrapper": "disabled for every measured command (RUSTC_WRAPPER and RUSTC_WORKSPACE_WRAPPER set empty)",
+      "rustc": "rustc 1.102.0-nightly (739adecd4 2026-11-24)\nbinary: rustc\ncommit-hash: 739adecd444342128b4ef32cbbd8352856cb1651\ncommit-date: 2026-11-24\nhost: aarch64-apple-darwin\nrelease: 1.102.0-nightly\nLLVM version: 23.1.6",
+      "cargo": "cargo 1.102.0-nightly (ae8f06eb4 2026-11-21)"
+    },
+    "harness_revision": "9c331b3e53ce71feea661e4d02618ea60c1fe353",
+    "command": {
+      "name": "since",
+      "command": [
+        "cargo",
+        "xtask",
+        "lab",
+        "quick",
+        "since"
+      ],
+      "revision": "9c331b3e53ce71feea661e4d02618ea60c1fe353",
+      "program_sha256": "f25889824d9ce580c8f1d552976921e58ade21719a17ae9af83a77fe2ce356ee",
+      "start": 1796671950.1600509,
+      "seconds": 485.01,
+      "exit": 0
+    },
+    "rows": [
+      {
+        "type": "measure",
+        "command": "lab quick since",
+        "revision": "9c331b3e53ce71feea661e4d02618ea60c1fe353",
+        "mode": "equal work",
+        "resource_scope": "workload",
+        "measure": "ripgrep prepare workspaces for affected build plans",
+        "base": "cargo",
+        "floor": null,
+        "binaries_blake3": {
+          "sr": "26b9cf92a2cfa9ea854ab05f1c7e51338f3f72f61cdd9b68e0f3c703d6a8dcf0"
+        },
+        "versions": {
+          "cargo": "cargo 1.102.0-nightly (ae8f06eb4 2026-11-21)",
+          "sr": "subrosa 0.1.0 (9c331b3e53ce71feea661e4d02618ea60c1fe353)"
+        },
+        "turns": [
+          {
+            "base": {
+              "wall_ns": 7082063167,
+              "cpu_counter": "waited-children",
+              "cpu_ns": 30933697000,
+              "peak_bytes": 772562864,
+              "memory": "darwin-physical-footprint-sample",
+              "sample_interval_ns": 25000000,
+              "device_written_bytes": 274415616
+            },
+            "sr": {
+              "wall_ns": 6810761792,
+              "cpu_counter": "waited-children",
+              "cpu_ns": 30110054000,
+              "peak_bytes": 708288312,
+              "memory": "darwin-physical-footprint-sample",
+              "sample_interval_ns": 25000000,
+              "device_written_bytes": 286322688
+            }
+          }
+        ]
+      },
+      {
+        "type": "measure",
+        "command": "lab quick since",
+        "revision": "9c331b3e53ce71feea661e4d02618ea60c1fe353",
+        "mode": "equal work",
+        "resource_scope": "workload",
+        "measure": "ripgrep warm affected build plan, explanation off / on",
+        "base": "sr plan",
+        "floor": null,
+        "binaries_blake3": {
+          "sr": "26b9cf92a2cfa9ea854ab05f1c7e51338f3f72f61cdd9b68e0f3c703d6a8dcf0"
+        },
+        "versions": {
+          "cargo": "cargo 1.102.0-nightly (ae8f06eb4 2026-11-21)",
+          "sr": "subrosa 0.1.0 (9c331b3e53ce71feea661e4d02618ea60c1fe353)"
+        },
+        "turns": [
+          {
+            "base": {
+              "wall_ns": 203976583,
+              "cpu_counter": "waited-children",
+              "cpu_ns": 191856000,
+              "peak_bytes": 6718424,
+              "memory": "darwin-physical-footprint-sample",
+              "sample_interval_ns": 25000000,
+              "device_written_bytes": 36864
+            },
+            "sr": {
+              "wall_ns": 200326666,
+              "cpu_counter": "waited-children",
+              "cpu_ns": 188081000,
+              "peak_bytes": 6816752,
+              "memory": "darwin-physical-footprint-sample",
+              "sample_interval_ns": 25000000,
+              "device_written_bytes": 36864
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "Linux x64": {
+    "host": {
+      "os": "linux",
+      "arch": "x86_64",
+      "kernel": "Linux 7.0.0-1018-aws",
+      "cpu": "Intel(R) Xeon(R) 6975P-C",
+      "cores": "32",
+      "memory": "MemTotal:       64765956 kB",
+      "rustc_wrapper": "disabled for every measured command (RUSTC_WRAPPER and RUSTC_WORKSPACE_WRAPPER set empty)",
+      "rustc": "rustc 1.102.0-nightly (739adecd4 2026-11-24)\nbinary: rustc\ncommit-hash: 739adecd444342128b4ef32cbbd8352856cb1651\ncommit-date: 2026-11-24\nhost: x86_64-unknown-linux-gnu\nrelease: 1.102.0-nightly\nLLVM version: 23.1.6",
+      "cargo": "cargo 1.102.0-nightly (ae8f06eb4 2026-11-21)"
+    },
+    "harness_revision": "807bbbe72638bf9c586b640e1cc287a3dd6ca584",
+    "command": {
+      "revision": "807bbbe72638bf9c586b640e1cc287a3dd6ca584",
+      "source_executable": "3530ef3a32b8cc5a63eb60fef1498a561a46b0d8",
+      "sha256": "76f5fb8c4cbb1cc1ccd5a969360b36e4ca81336a5739047e1c71ed7d2dbee441",
+      "command": [
+        "cargo",
+        "xtask",
+        "lab",
+        "quick",
+        "since"
+      ],
+      "exit": 0
+    },
+    "rows": [
+      {
+        "type": "measure",
+        "command": "lab quick since",
+        "revision": "807bbbe72638bf9c586b640e1cc287a3dd6ca584",
+        "mode": "equal work",
+        "resource_scope": "workload",
+        "measure": "ripgrep prepare workspaces for affected build plans",
+        "base": "cargo",
+        "floor": null,
+        "binaries_blake3": {
+          "sr": "e97a56a0ed8f6c69a3f25d7594305cd2d6298f46f268bf52b92f182191b147a7"
+        },
+        "versions": {
+          "cargo": "cargo 1.102.0-nightly (ae8f06eb4 2026-11-21)",
+          "sr": "subrosa 0.1.0 (3530ef3a32b8cc5a63eb60fef1498a561a46b0d8)"
+        },
+        "turns": [
+          {
+            "base": {
+              "wall_ns": 22352420954,
+              "cpu_counter": "waited-children",
+              "cpu_ns": 27294829000,
+              "peak_bytes": 356241408,
+              "memory": "linux-anonymous-shared-swap-sample",
+              "sample_interval_ns": 25000000,
+              "device_written_bytes": 2797625344
+            },
+            "sr": {
+              "wall_ns": 16535067653,
+              "cpu_counter": "waited-children",
+              "cpu_ns": 25170582000,
+              "peak_bytes": 294522880,
+              "memory": "linux-anonymous-shared-swap-sample",
+              "sample_interval_ns": 25000000,
+              "device_written_bytes": 2166476800
+            }
+          }
+        ]
+      },
+      {
+        "type": "measure",
+        "command": "lab quick since",
+        "revision": "807bbbe72638bf9c586b640e1cc287a3dd6ca584",
+        "mode": "equal work",
+        "resource_scope": "workload",
+        "measure": "ripgrep warm affected build plan, explanation off / on",
+        "base": "sr plan",
+        "floor": null,
+        "binaries_blake3": {
+          "sr": "e97a56a0ed8f6c69a3f25d7594305cd2d6298f46f268bf52b92f182191b147a7"
+        },
+        "versions": {
+          "cargo": "cargo 1.102.0-nightly (ae8f06eb4 2026-11-21)",
+          "sr": "subrosa 0.1.0 (3530ef3a32b8cc5a63eb60fef1498a561a46b0d8)"
+        },
+        "turns": [
+          {
+            "base": {
+              "wall_ns": 42552706,
+              "cpu_counter": "waited-children",
+              "cpu_ns": 28936000,
+              "peak_bytes": 2527232,
+              "memory": "linux-anonymous-shared-swap-sample",
+              "sample_interval_ns": 25000000,
+              "device_written_bytes": 5505024
+            },
+            "sr": {
+              "wall_ns": 75892255,
+              "cpu_counter": "waited-children",
+              "cpu_ns": 29163000,
+              "peak_bytes": 1904640,
+              "memory": "linux-anonymous-shared-swap-sample",
+              "sample_interval_ns": 25000000,
+              "device_written_bytes": 9912320
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "Linux Arm64": {
+    "host": {
+      "os": "linux",
+      "arch": "aarch64",
+      "kernel": "Linux 7.0.0-1021-aws",
+      "cpu": "",
+      "cores": "16",
+      "memory": "MemTotal:       32238528 kB",
+      "rustc_wrapper": "disabled for every measured command (RUSTC_WRAPPER and RUSTC_WORKSPACE_WRAPPER set empty)",
+      "rustc": "rustc 1.102.0-nightly (739adecd4 2026-11-24)\nbinary: rustc\ncommit-hash: 739adecd444342128b4ef32cbbd8352856cb1651\ncommit-date: 2026-11-24\nhost: aarch64-unknown-linux-gnu\nrelease: 1.102.0-nightly\nLLVM version: 23.1.6",
+      "cargo": "cargo 1.102.0-nightly (ae8f06eb4 2026-11-21)"
+    },
+    "harness_revision": "9c331b3e53ce71feea661e4d02618ea60c1fe353",
+    "command": {
+      "label": "since",
+      "args": [
+        "cargo",
+        "xtask",
+        "lab",
+        "quick",
+        "since"
+      ],
+      "exit": 0,
+      "seconds": 539.36
+    },
+    "rows": [
+      {
+        "type": "measure",
+        "command": "lab quick since",
+        "revision": "9c331b3e53ce71feea661e4d02618ea60c1fe353",
+        "mode": "equal work",
+        "resource_scope": "workload",
+        "measure": "ripgrep prepare workspaces for affected build plans",
+        "base": "cargo",
+        "floor": null,
+        "binaries_blake3": {
+          "sr": "a710482c8ffdd2e8bb456179b1ebd5b0ce8b620d54cdf27ddeec8007b3daef26"
+        },
+        "versions": {
+          "cargo": "cargo 1.102.0-nightly (ae8f06eb4 2026-11-21)",
+          "sr": "subrosa 0.1.0 (9c331b3e53ce71feea661e4d02618ea60c1fe353)"
+        },
+        "turns": [
+          {
+            "base": {
+              "wall_ns": 6110664731,
+              "cpu_counter": "waited-children",
+              "cpu_ns": 29810105000,
+              "peak_bytes": 750268416,
+              "memory": "linux-anonymous-shared-swap-sample",
+              "sample_interval_ns": 25000000,
+              "device_written_bytes": null
+            },
+            "sr": {
+              "wall_ns": 5911286096,
+              "cpu_counter": "waited-children",
+              "cpu_ns": 29662817000,
+              "peak_bytes": 691699712,
+              "memory": "linux-anonymous-shared-swap-sample",
+              "sample_interval_ns": 25000000,
+              "device_written_bytes": null
+            }
+          }
+        ]
+      },
+      {
+        "type": "measure",
+        "command": "lab quick since",
+        "revision": "9c331b3e53ce71feea661e4d02618ea60c1fe353",
+        "mode": "equal work",
+        "resource_scope": "workload",
+        "measure": "ripgrep warm affected build plan, explanation off / on",
+        "base": "sr plan",
+        "floor": null,
+        "binaries_blake3": {
+          "sr": "a710482c8ffdd2e8bb456179b1ebd5b0ce8b620d54cdf27ddeec8007b3daef26"
+        },
+        "versions": {
+          "cargo": "cargo 1.102.0-nightly (ae8f06eb4 2026-11-21)",
+          "sr": "subrosa 0.1.0 (9c331b3e53ce71feea661e4d02618ea60c1fe353)"
+        },
+        "turns": [
+          {
+            "base": {
+              "wall_ns": 46890963,
+              "cpu_counter": "waited-children",
+              "cpu_ns": 39690000,
+              "peak_bytes": 13479936,
+              "memory": "linux-anonymous-shared-swap-sample",
+              "sample_interval_ns": 25000000,
+              "device_written_bytes": null
+            },
+            "sr": {
+              "wall_ns": 47390033,
+              "cpu_counter": "waited-children",
+              "cpu_ns": 39570000,
+              "peak_bytes": 13479936,
+              "memory": "linux-anonymous-shared-swap-sample",
+              "sample_interval_ns": 25000000,
+              "device_written_bytes": null
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "Windows x64": {
+    "host": {
+      "os": "windows",
+      "arch": "x86_64",
+      "kernel": "MINGW64_NT-10.0-26100 3.6.10-5a1665c8.x86_64",
+      "cpu": "",
+      "cores": "2",
+      "memory": "",
+      "rustc_wrapper": "disabled for every measured command (RUSTC_WRAPPER and RUSTC_WORKSPACE_WRAPPER set empty)",
+      "rustc": "rustc 1.102.0-nightly (739adecd4 2026-11-24)\nbinary: rustc\ncommit-hash: 739adecd444342128b4ef32cbbd8352856cb1651\ncommit-date: 2026-11-24\nhost: x86_64-pc-windows-msvc\nrelease: 1.102.0-nightly\nLLVM version: 23.1.6",
+      "cargo": "cargo 1.102.0-nightly (ae8f06eb4 2026-11-21)"
+    },
+    "harness_revision": "a93c438bac94aa3a239f1efdd6be99ff0dca1f5c",
+    "command": {
+      "label": "since",
+      "command": [
+        "cargo",
+        "xtask",
+        "lab",
+        "quick",
+        "since"
+      ],
+      "exit": 0,
+      "revision": "a93c438bac94aa3a239f1efdd6be99ff0dca1f5c",
+      "seconds": 1611.713
+    },
+    "rows": [
+      {
+        "type": "measure",
+        "command": "lab quick since",
+        "revision": "a93c438bac94aa3a239f1efdd6be99ff0dca1f5c",
+        "mode": "equal work",
+        "resource_scope": "workload",
+        "measure": "ripgrep prepare workspaces for affected build plans",
+        "base": "cargo",
+        "floor": null,
+        "binaries_blake3": {
+          "sr": "c82d3d423579aa9b73a0cd074396f344003d9f5076c60e71c6175f1ca1cd6ea3"
+        },
+        "versions": {
+          "cargo": "cargo 1.102.0-nightly (ae8f06eb4 2026-11-21)",
+          "sr": "subrosa 0.1.0 (a93c438bac94aa3a239f1efdd6be99ff0dca1f5c)"
+        },
+        "turns": [
+          {
+            "base": {
+              "wall_ns": 46675402200,
+              "cpu_counter": "job-accounting",
+              "cpu_ns": 72562500000,
+              "peak_bytes": 552775680,
+              "memory": "job-committed-kernel",
+              "device_written_bytes": 370630656
+            },
+            "sr": {
+              "wall_ns": 61394920600,
+              "cpu_counter": "job-accounting",
+              "cpu_ns": 79375000000,
+              "peak_bytes": 463941632,
+              "memory": "job-committed-kernel",
+              "device_written_bytes": 509997056
+            }
+          }
+        ]
+      },
+      {
+        "type": "measure",
+        "command": "lab quick since",
+        "revision": "a93c438bac94aa3a239f1efdd6be99ff0dca1f5c",
+        "mode": "equal work",
+        "resource_scope": "workload",
+        "measure": "ripgrep warm affected build plan, explanation off / on",
+        "base": "sr plan",
+        "floor": null,
+        "binaries_blake3": {
+          "sr": "c82d3d423579aa9b73a0cd074396f344003d9f5076c60e71c6175f1ca1cd6ea3"
+        },
+        "versions": {
+          "cargo": "cargo 1.102.0-nightly (ae8f06eb4 2026-11-21)",
+          "sr": "subrosa 0.1.0 (a93c438bac94aa3a239f1efdd6be99ff0dca1f5c)"
+        },
+        "turns": [
+          {
+            "base": {
+              "wall_ns": 647859700,
+              "cpu_counter": "job-accounting",
+              "cpu_ns": 656250000,
+              "peak_bytes": 10866688,
+              "memory": "job-committed-kernel",
+              "device_written_bytes": 5103616
+            },
+            "sr": {
+              "wall_ns": 866952000,
+              "cpu_counter": "job-accounting",
+              "cpu_ns": 828125000,
+              "peak_bytes": 10817536,
+              "memory": "job-committed-kernel",
+              "device_written_bytes": 2551808
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

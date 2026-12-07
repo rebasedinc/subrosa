@@ -1,0 +1,22 @@
+# Build output, including the standalone fuzz and tool workspaces.
+target/
+
+# Fuzz crash inputs: fix the bug, then copy the input into fuzz/corpus/<target>/.
+/fuzz/artifacts/
+
+AGENTS.md
+CLAUDE.md
+.ignore
+# The private specs and tasks. The public guides stay tracked.
+/docs/*
+!/docs/guides/
+.claude/
+.zed/
+README_newideas.md
+README_og.md
+ARCHITECTURE.md
+.agents/
+justfile
+/scripts/remote/
+/scripts/tooling/
+.DS_Store

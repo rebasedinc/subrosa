@@ -1,0 +1,6 @@
+version = "1.3"
+new-key = 1
+
+[options]
+duplicates = "warn"
+min-publish-age = "0"

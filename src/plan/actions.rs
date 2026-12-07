@@ -1,0 +1,776 @@
+//! Plan actions. Each unit's compile appears at the unit's index. Build script runs follow.
+//! The plan keeps what lowering reads, and each reader lowers the actions that it needs. The graph gives what each
+//! action needs of others, the key of each final action, and its execution contract.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use super::{
+    profile,
+    units::{Input, Place, Plan, Request, Role, Unit, Units},
+};
+use crate::{
+    diagnostic::Diagnostic,
+    digest::{B3, Domain, Encoder, Hashing},
+    engine::{Cx, Failure, Query, inputs::Digest},
+    format::{native, toml},
+    model::{
+        Id, Interner, Sym,
+        hash::{FastMap, FastSet},
+    },
+    project::{self, CrateKind, Dependency, EnvValue, Load, Resolve, Root},
+    source::Acquired,
+    sys::fs::slashed,
+    toolchain::{
+        self, Facts, Selection,
+        lower::{
+            Abi, Arg, Clippy, DEPLOYMENT, Found, Listing, Lowering, Mode, Sink, Symbol, artifact_variable, linked,
+            slash,
+        },
+    },
+};
+
+/// The actions of a request in one mode.
+#[derive(Debug)]
+pub(crate) struct Lowered;
+
+impl Query for Lowered {
+    const NAME: &'static str = "Lowered";
+    type Key = (Root, Request, Mode);
+    type Value = Lowering;
+
+    async fn compute(cx: &mut Cx<'_>, (root, request, mode): &(Root, Request, Mode)) -> Result<Lowering, Failure> {
+        let units = cx.get::<Plan>(&Plan::key(root, request)).await?;
+        let outline = cx.get::<Load>(root).await?;
+        let selection = request.selection(cx, root).await?;
+        let platform =
+            toolchain::platform(cx, selection.clone(), (request.target.as_deref(), request.sanitizer)).await?;
+        let release = profile::chain(&outline.settings.profiles, &request.profile)
+            .is_some_and(|(base, ..)| matches!(base, "release" | "bench" | "dist" | "profiling" | "fuzz"));
+        let has =
+            |capability: &str| (platform.toolchain.capabilities.each()).any(|(name, has)| name == capability && has);
+        let mut members = FastMap::default();
+        for dir in outline.packages.iter() {
+            members.insert(slashed(dir), dir.to_path_buf());
+        }
+        let primary: FastSet<Sym> = {
+            let names = cx.names().read();
+            (units.roots.iter())
+                .map(|root| units.units[root.index()].package)
+                .filter(|pkg| request.docs.as_ref().is_none_or(|docs| docs.names(names.text(*pkg))))
+                .collect()
+        };
+        let mut abi = Vec::new();
+        let mut known = FastMap::default();
+        let mut package = Vec::with_capacity(units.units.len());
+        let mut expands = Vec::with_capacity(units.units.len());
+        let mut debugged = Vec::with_capacity(units.units.len());
+        let records = has("unused-externs-silent");
+        let mut unused_externs = Vec::with_capacity(units.units.len());
+        for unit in &units.units {
+            cx.cooperate().await;
+            // Units follow their inputs. A library can re-export a proc macro from any of its Rust dependencies.
+            expands.push(unit.inputs.iter().any(|input| match *input {
+                Input::Link { unit: library, .. } => {
+                    units.units[library.index()].kind == CrateKind::ProcMacro || expands[library.index()]
+                }
+                Input::File { .. } | Input::Run(_) | Input::Exe(_) => false,
+            }));
+            // As in Cargo (`deps_have_debuginfo`), a unit keeps the debug information of each unit that it reaches
+            // through its inputs. A proc macro and the run of a build script link apart, so it reaches nothing through
+            // them.
+            debugged.push(unit.inputs.iter().any(|input| match *input {
+                Input::Link { unit: input, .. } | Input::File { unit: input, .. } | Input::Exe(input) => {
+                    let reached = &units.units[input.index()];
+                    reached.kind != CrateKind::ProcMacro
+                        && (units.codegen[reached.codegen.index()].debug != "none" || debugged[input.index()])
+                }
+                Input::Run(_) => false,
+            }));
+            // A member compile keeps a record of its unused direct aliases on a toolchain with the native mode.
+            // A member whose crate prelude names the owned lint leaves that lint to rustc, as under stable Cargo,
+            // so it keeps none.
+            let member_root = records
+                .then(|| unit.member_root(&root.dir, &cx.names().read()))
+                .flatten();
+            unused_externs.push(match member_root {
+                Some(path) => cx.get::<project::OwnedLint>(&path).await?.is_empty(),
+                None => false,
+            });
+            let index = match known.get(&(unit.dir, unit.place)) {
+                Some(&index) => index,
+                None => {
+                    let dir = cx.names().read().text(unit.dir).to_owned();
+                    let value = match (unit.place, members.get(&dir)) {
+                        (Place::Member, Some(path)) => cx.get::<Resolve>(&(root.clone(), path.clone())).await?,
+                        (Place::Store { .. } | Place::Git { .. }, _) => cx.get::<Acquired>(&dir).await?,
+                        _ => cx.get::<Dependency>(&(root.dir.clone(), PathBuf::from(dir))).await?,
+                    };
+                    abi.push(Abi::of(
+                        cx,
+                        &value,
+                        (unit.member(), unit.member() && primary.contains(&unit.package)),
+                        outline.settings.clippy,
+                    )?);
+                    let index = u32::try_from(abi.len() - 1).unwrap_or(u32::MAX);
+                    known.insert((unit.dir, unit.place), index);
+                    index
+                }
+            };
+            package.push(index);
+        }
+        let clippy = match *mode == Mode::Check && abi.iter().any(|abi| abi.clippy) {
+            true => Some(clippy(cx, (root, &outline.packages), (&selection, &platform.toolchain)).await?),
+            false => None,
+        };
+        let mut lowering = Lowering {
+            abi,
+            package,
+            runs: Vec::new(),
+            run_of: Vec::new(),
+            twins: Vec::new(),
+            shared: Vec::new(),
+            lints: outline.settings.lints.clone(),
+            facts: [platform.host, platform.target]
+                .into_iter()
+                .map(|facts| Ok((cx.intern(&facts.target)?, (*facts).clone())))
+                .collect::<Result<_, Failure>>()?,
+            check_cfg: has("check-cfg"),
+            pipelined: has("json-artifacts"),
+            embed_metadata: has("embed-metadata"),
+            lld: has("lld"),
+            lld_link: has("lld-link"),
+            remap_cwd: has("remap-cwd-prefix"),
+            unused_externs,
+            msvc_entry: cfg!(windows) && *cx.get::<crate::exec::LinkerEntry>(&0).await?,
+            toolchain: platform.toolchain.identity.digest(),
+            release,
+            once: request.once,
+            tests: request.tests,
+            nightly: platform.toolchain.nightly(),
+            sanitizer: request.sanitizer,
+            mode: *mode,
+            expands,
+            debugged,
+            files: Vec::new(),
+            builds: Vec::new(),
+            clippy,
+            deployment: (outline.settings.env.iter())
+                .filter(|(name, _)| DEPLOYMENT.iter().any(|(_, variable)| variable == name))
+                .filter_map(|(name, value)| match value {
+                    EnvValue::Text(text) => Some((name, text)),
+                    EnvValue::Path(_) | EnvValue::Revision => None,
+                })
+                .map(|(name, text)| Ok((cx.intern(name)?, cx.intern(text)?)))
+                .collect::<Result<_, Failure>>()?,
+            steps: Vec::new(),
+            left: Vec::new(),
+        };
+        // trybuild checks the cases of a set with no pass case, and builds those of a set with one, so an error after
+        // monomorphization fails them.
+        let passes: Vec<(Sym, Option<Sym>)> = (units.units.iter())
+            .filter(|unit| unit.kind == CrateKind::Test && unit.set.is_some())
+            .map(|unit| (unit.package, unit.set))
+            .collect();
+        let checks: Vec<bool> = (units.units.iter())
+            .map(|unit| unit.kind == CrateKind::Ui && !passes.contains(&(unit.package, unit.set)))
+            .collect();
+        lowering.artifacts(cx, &units, selection, &checks).await?;
+        // As Cargo, a host library and a target library share a compile only when the request names no target.
+        lowering.twins(&units, request.target.is_none());
+        lowering.runs(&units);
+        if let Some(docs) = &request.docs {
+            (lowering.steps, lowering.left) = super::docs::steps(&units, &lowering, &cx.names().read(), docs);
+        }
+        Ok(lowering)
+    }
+}
+
+/// The driver of each Clippy compile of the project at `root`, whose members are in `packages`, the configuration of
+/// its root, and the nearest configuration below the root of each member, with the toolchain that
+/// `selection` selects.
+///
+/// # Errors
+///
+/// SR2005 for a toolchain with no `clippy-driver`, and SR1021 for an `msrv` in the configuration of the root.
+async fn clippy(
+    cx: &mut Cx<'_>,
+    (root, packages): (&Root, &crate::sys::fs::Paths),
+    (selection, toolchain): (&Selection, &toolchain::Toolchain),
+) -> Result<Clippy, Failure> {
+    let path = Path::new("bin").join(format!("clippy-driver{}", std::env::consts::EXE_SUFFIX));
+    let driver = match toolchain::tool(cx, (selection, toolchain), ("clippy", &toolchain.host, &path)).await? {
+        toolchain::Tool::Local(path) => (*cx.get::<Digest>(&path).await?).unwrap_or_else(|| B3::of(b"")),
+        toolchain::Tool::Installed(component) => B3::of(component.archives.gzip.hash.as_bytes()),
+    };
+    let real = project::real(cx, root).await?;
+    let mut members = Vec::new();
+    for dir in packages.iter() {
+        if let Some(config) = project::CLIPPY.nearest(cx, &real, dir).await? {
+            members.push((slashed(dir), config));
+        }
+    }
+    let Some(path) = project::CLIPPY.at_root(cx, &real).await? else {
+        return Ok(Clippy {
+            driver,
+            config: false,
+            members,
+        });
+    };
+    let bytes = cx.read(&path).await?;
+    let bytes = bytes.as_deref().map_or(&[][..], |bytes| &bytes[..]);
+    if let Ok(document) = toml::parse(bytes)
+        && let Some((key, _)) = document.entries(document.root()).find(|(key, _)| &*key.name == "msrv")
+    {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let error = Diagnostic::error("SR1021", format!("`{name}` sets `msrv`"))
+            .with_source(name.as_ref(), String::from_utf8_lossy(bytes))
+            .label(key.span.range(), "Clippy takes it for each package")
+            .note("Clippy reads the `rust-version` of each package")
+            .help("remove `msrv`, and set `rust-version` in the manifest of each package");
+        return Err(vec![error]);
+    }
+    Ok(Clippy {
+        driver,
+        config: true,
+        members,
+    })
+}
+
+/// What an action needs of another action before it starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Artifact {
+    /// The metadata of a library.
+    Metadata,
+    /// A complete library.
+    Library,
+    /// A complete build script.
+    Executable,
+    /// The end of a run: its outputs and the cfgs, flags, and variables that it discovers.
+    Run,
+    /// A complete artifact file.
+    File,
+}
+
+/// One edge of the action graph: the action that is needed, and what of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Need {
+    /// The action, by its index in the plan.
+    pub action: u32,
+    /// What the action needs of it.
+    pub artifact: Artifact,
+}
+
+/// The fields of the execution contract of an action. An action writes only `Out`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Contract {
+    /// What it reads beyond its needs: the directory of its package, as the path after `Root`.
+    pub reads: String,
+    /// Whether its code can start processes: a linker, a build script, or a proc macro.
+    pub processes: bool,
+    /// Why the result never enters a shared tier.
+    pub uncached: Option<&'static str>,
+}
+
+const UNLISTED: &str = "the linker writes no list of the files that it reads";
+const INCREMENTAL: &str = "an incremental compile reads the private state of its slot";
+
+/// The digest of an output that a consumer reads, from the action and the text after its symbol.
+pub(crate) type Outputs<'a> = &'a dyn Fn(u32, &str) -> B3;
+
+/// What a run discovered, by its action.
+pub(crate) type Founds<'a> = &'a dyn Fn(u32) -> Option<Arc<Found>>;
+
+/// The closure digest of a library, by its action, for a consumer that reads its metadata or not.
+pub(crate) type Closures<'a> = &'a dyn Fn(u32, bool) -> B3;
+
+/// The tags for arguments, variables, loaded libraries, and the end of an invocation key.
+const ARGUMENT: u8 = 0;
+const VARIABLE: u8 = 1;
+const END: u8 = 2;
+const LOADED: u8 = 3;
+const CANDIDATE: u8 = 4;
+const EXTERNAL_PACKAGE: u8 = 6;
+
+impl Lowering {
+    /// The twin of each host library: the library of the target role of the same crate, with the
+    /// same features, cfg, and settings, and inputs that are the same units or their twins. The plan gives a host library
+    /// the `debug` and the `lto` of such a library when the host class defers its `debug`. `sharing` is `false` when
+    /// the request names a target. A host library lowers to the invocation of its twin, with the emit of its own mode,
+    /// and an incremental twin gives it its slot. In a build, both thus have one key, and the host library needs its
+    /// twin, so it takes the result of the twin (`needs`). In a check, the twin checks, so the two keys differ, as in
+    /// Cargo. The host library keeps one key in each mode, so a check and a build share its compile. A host library
+    /// links object code, so a twin emits it beside the bitcode that LTO reads ([`Lowering::shared`]). Cargo also
+    /// compiles one unit for both.
+    fn twins(&mut self, units: &Units, sharing: bool) {
+        self.twins = vec![None; units.units.len()];
+        self.shared = vec![false; units.units.len()];
+        if !sharing {
+            return;
+        }
+        let library = |u: &Unit| u.kind == CrateKind::Lib && !u.harness;
+        let mut targets: FastMap<(Sym, Sym, Sym), Vec<usize>> = FastMap::default();
+        for (index, u) in units.units.iter().enumerate() {
+            if u.role == Role::Target && library(u) {
+                targets.entry((u.package, u.dir, u.krate)).or_default().push(index);
+            }
+        }
+        // Units follow their inputs, so each input of a host library has its twin already.
+        for (index, u) in units.units.iter().enumerate() {
+            if u.role != Role::Host || !library(u) {
+                continue;
+            }
+            let same = |a: &Input, b: &Input| match (*a, *b) {
+                (
+                    Input::Link { name, unit },
+                    Input::Link {
+                        name: other,
+                        unit: twin,
+                    },
+                ) => name == other && self.twin(unit.index()) == twin.index(),
+                (Input::Run(build), Input::Run(other)) => build == other,
+                _ => false,
+            };
+            let twin = |other: &usize| {
+                let t = &units.units[*other];
+                (t.codegen, t.place, t.triple, &t.cfg) == (u.codegen, u.place, u.triple, &u.cfg)
+                    && (t.features.iter().map(|feature| feature.0)).eq(u.features.iter().map(|feature| feature.0))
+                    && t.inputs.len() == u.inputs.len()
+                    && u.inputs.iter().zip(&t.inputs).all(|(a, b)| same(a, b))
+            };
+            let found = (targets.get(&(u.package, u.dir, u.krate)).into_iter().flatten()).find(|other| twin(other));
+            if let Some(&other) = found {
+                self.shared[other] = true;
+            }
+            self.twins[index] = found.map(|&other| u32::try_from(other).unwrap_or(u32::MAX));
+        }
+    }
+
+    /// One run for each build script and each context that needs it: the triple and the settings of the unit, or of its
+    /// twin. A host library and its twin thus share the run of their build script.
+    fn runs(&mut self, units: &Units) {
+        self.run_of = vec![None; units.units.len()];
+        let mut contexts = FastMap::default();
+        for (consumer, unit) in Id::range(units.units.len()).zip(&units.units) {
+            let context = self.twins[consumer.index()].map_or(consumer, Id::from_raw);
+            let settings = &units.units[context.index()];
+            for input in &unit.inputs {
+                if let Input::Run(build) = *input {
+                    let next = u32::try_from(units.units.len() + self.runs.len()).unwrap_or(u32::MAX);
+                    let run = *contexts
+                        .entry((build, settings.triple, settings.codegen))
+                        .or_insert(next);
+                    if run == next {
+                        self.runs.push((build, context));
+                    }
+                    self.run_of[consumer.index()] = Some(run);
+                }
+            }
+        }
+    }
+
+    /// Facts, output names, and full compiles required by artifact edges, also in check mode. A unit of `checks` only
+    /// checks, also in build mode.
+    async fn artifacts(
+        &mut self,
+        cx: &mut Cx<'_>,
+        units: &Units,
+        selection: Selection,
+        checks: &[bool],
+    ) -> Result<(), Failure> {
+        self.builds = (units.units.iter().zip(checks))
+            .map(|(unit, &checks)| (self.mode == Mode::Build && !checks) || unit.role == Role::Host)
+            .collect();
+        for unit in &units.units {
+            let sanitizer = self.sanitizer_of(unit);
+            let held = |(triple, facts): &(Sym, Facts)| *triple == unit.triple && facts.sanitizer == sanitizer;
+            if !self.facts.iter().any(held) {
+                let triple = cx.names().read().text(unit.triple).to_owned();
+                let facts = cx
+                    .get::<toolchain::Target>(&(selection.clone(), triple, sanitizer))
+                    .await?;
+                self.facts.push((unit.triple, (*facts).clone()));
+            }
+            let mut variables = FastMap::default();
+            for input in &unit.inputs {
+                if let Input::File { name, unit: producer } = *input {
+                    let artifact = &units.units[producer.index()];
+                    self.builds[producer.index()] = true;
+                    let variable = {
+                        let names = cx.names().read();
+                        artifact_variable(artifact.kind, names.text(name), names.text(artifact.krate))
+                    };
+                    if let Some(earlier) = variables.insert(variable.clone(), producer)
+                        && earlier != producer
+                    {
+                        let message = format!("artifact files share the variable `{variable}`");
+                        return Err(vec![
+                            Diagnostic::error("SR1006", message)
+                                .help("use distinct dependency aliases for these files"),
+                        ]);
+                    }
+                    if !self
+                        .files
+                        .iter()
+                        .any(|(triple, kind, _)| *triple == artifact.triple && *kind == artifact.kind)
+                    {
+                        let triple = cx.names().read().text(artifact.triple).to_owned();
+                        let file = cx
+                            .get::<toolchain::ArtifactName>(&(selection.clone(), triple, artifact.kind))
+                            .await?;
+                        self.files.push((artifact.triple, artifact.kind, (*file).clone()));
+                    }
+                }
+            }
+            cx.cooperate().await;
+        }
+        // A complete artifact needs the code of its Rust dependencies, through the same unit graph.
+        for (index, unit) in units.units.iter().enumerate().rev() {
+            if self.builds[index] {
+                for input in &unit.inputs {
+                    if let Input::Link { unit, .. } = *input {
+                        self.builds[unit.index()] = true;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether each action is one of `starts` or one that such an action needs, also through another action.
+    #[must_use]
+    pub(crate) fn wanted(&self, units: &Units, starts: impl IntoIterator<Item = usize>) -> Vec<bool> {
+        let mut wanted = vec![false; self.len()];
+        let mut stack: Vec<usize> = starts.into_iter().collect();
+        while let Some(index) = stack.pop() {
+            if !std::mem::replace(&mut wanted[index], true) {
+                stack.extend(self.needs(units, index).iter().map(|need| need.action as usize));
+            }
+        }
+        wanted
+    }
+
+    /// What action `index` needs before it starts.
+    #[must_use]
+    pub fn needs(&self, units: &Units, index: usize) -> Vec<Need> {
+        let (unit, run) = self.unit(index);
+        let u = &units.units[unit];
+        let mut needs = Vec::new();
+        if run {
+            needs.push(Need {
+                action: u32::try_from(unit).unwrap_or(u32::MAX),
+                artifact: Artifact::Executable,
+            });
+            for input in &u.inputs {
+                if let Input::File { unit, .. } = *input {
+                    needs.push(Need {
+                        action: unit.raw(),
+                        artifact: Artifact::File,
+                    });
+                }
+            }
+            // The runs of the packages with `links` that its context links give it `DEP_<links>_<key>`.
+            let consumer = self.runs[index - units.units.len()].1;
+            for input in &units.units[consumer.index()].inputs {
+                if let Input::Link { unit: library, .. } = *input
+                    && self.abi[self.package[library.index()] as usize].links.is_some()
+                    && let Some(action) = self.run_of[library.index()]
+                {
+                    needs.push(Need {
+                        action,
+                        artifact: Artifact::Run,
+                    });
+                }
+            }
+            return needs;
+        }
+        for input in &u.inputs {
+            match *input {
+                Input::Link { unit: library, .. } => {
+                    let proc_macro = units.units[library.index()].kind == CrateKind::ProcMacro;
+                    let metadata = self.pipelined && !proc_macro && self.reads_metadata(units, unit);
+                    needs.push(Need {
+                        action: library.raw(),
+                        artifact: if metadata {
+                            Artifact::Metadata
+                        } else {
+                            Artifact::Library
+                        },
+                    });
+                }
+                Input::Run(_) => needs.extend(self.run_of[unit].map(|action| Need {
+                    action,
+                    artifact: Artifact::Run,
+                })),
+                Input::File { unit, .. } => needs.push(Need {
+                    action: unit.raw(),
+                    artifact: Artifact::File,
+                }),
+                // A test reads only the path of a binary.
+                Input::Exe(_) => {}
+            }
+        }
+        // A host library whose twin builds has the key of its twin, so it waits for the result of the twin and takes it
+        // from the store. An incremental compile takes no claim, so without this need both would compile.
+        if let Some(twin) = self.twins[unit].filter(|&twin| !self.checks(twin as usize)) {
+            needs.push(Need {
+                action: twin,
+                artifact: Artifact::Library,
+            });
+        }
+        needs
+    }
+
+    /// The symbolic key of an action with no pending artifact inputs.
+    #[must_use]
+    pub fn key<'a>(&'a self, units: &'a Units, names: &'a Interner, needs: &[Need]) -> Option<Key<'a>> {
+        needs
+            .is_empty()
+            .then(|| self.invocation(units, names, None, None, None))
+    }
+
+    /// A plan can print a complete key when each input is known before execution.
+    pub(crate) fn planned_key<'a>(
+        &'a self,
+        units: &'a Units,
+        names: &'a Interner,
+        index: usize,
+        needs: &[Need],
+    ) -> Option<Key<'a>> {
+        self.key(units, names, needs)
+            .filter(|_| !self.observes_native(units, names, index, |_| None))
+    }
+
+    /// Whether a build action needs native observations in addition to compiler dep-info.
+    pub(crate) fn observes_native(
+        &self,
+        units: &Units,
+        names: &Interner,
+        index: usize,
+        found: impl Fn(u32) -> Option<Arc<Found>>,
+    ) -> bool {
+        self.processes(units, names, index)
+            || self.searches(units, names, index, found)
+            || units.units[self.unit(index).0].kind == CrateKind::Ui
+    }
+
+    /// The invocation digest of an action: a sink for its invocation. An `Output` symbol encodes
+    /// the action digest from `outputs` and the text after the symbol. That text names an output file. Empty text
+    /// names the whole output directory. `found` gives what each run discovered.
+    #[must_use]
+    pub(crate) fn invocation<'a>(
+        &'a self,
+        units: &'a Units,
+        names: &'a Interner,
+        outputs: Option<Outputs<'a>>,
+        found: Option<Founds<'a>>,
+        closures: Option<Closures<'a>>,
+    ) -> Key<'a> {
+        let mut e = Encoder::new(Domain::Invocation);
+        e.digest(&self.toolchain);
+        e.u32(crate::format::trace::OBSERVATION);
+        Key {
+            e,
+            lowering: self,
+            units,
+            names,
+            outputs,
+            found,
+            closures,
+        }
+    }
+
+    /// Whether action `index` can start processes. Includes build script runs, compiles that link, compiles that can
+    /// load a proc macro or a selected backend, and Clippy compiles that run `cargo metadata`. Re-exported proc macros count.
+    pub(crate) fn processes(&self, units: &Units, names: &Interner, index: usize) -> bool {
+        let (unit, run) = self.unit(index);
+        run || (!self.checks(unit) && linked(&units.units[unit]))
+            || self.expands[unit]
+            || self.asks_cargo(unit)
+            || self.explicit_backend(units, names, unit)
+    }
+
+    /// Whether action `index` links a final file that no compile or sr run reads. Includes
+    /// binaries, tests, examples, benches, `cdylib`, and `staticlib`.
+    pub(crate) fn final_link(&self, units: &Units, index: usize) -> bool {
+        let (unit, run) = self.unit(index);
+        let u = &units.units[unit];
+        !run && !self.checks(unit) && linked(u) && !matches!(u.kind, CrateKind::ProcMacro | CrateKind::Build)
+    }
+
+    /// The execution contract of action `index`.
+    #[must_use]
+    pub fn contract(&self, units: &Units, names: &Interner, index: usize) -> Contract {
+        let dir = names.text(units.units[self.unit(index).0].dir);
+        Contract {
+            reads: format!("{}{dir}", slash(dir)),
+            processes: self.processes(units, names, index),
+            uncached: (self.listing(units, index) == Some(Listing::None))
+                .then_some(UNLISTED)
+                .or_else(|| self.slot(units, names, index).map(|_| INCREMENTAL)),
+        }
+    }
+}
+
+/// The invocation digest of an action: the sink hashes each part as lowering writes it.
+pub struct Key<'a> {
+    e: Encoder<Hashing>,
+    lowering: &'a Lowering,
+    units: &'a Units,
+    names: &'a Interner,
+    outputs: Option<Outputs<'a>>,
+    found: Option<Founds<'a>>,
+    closures: Option<Closures<'a>>,
+}
+
+impl std::fmt::Debug for Key<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Key").finish_non_exhaustive()
+    }
+}
+
+impl Key<'_> {
+    /// The digest.
+    #[must_use]
+    pub fn finish(mut self) -> B3 {
+        self.e.tag(END);
+        self.e.finish()
+    }
+
+    /// A private check needs a result that proved its reads under the same saved workspace and draft rules. The key
+    /// holds no path of the private copy, so each copy of one saved workspace shares the result of an equal action.
+    pub(crate) fn candidate(&mut self, saved: &Path, document: Option<&Path>) {
+        self.e.tag(CANDIDATE);
+        self.e.bytes(&native::bytes(saved.as_os_str()));
+        self.e
+            .option(document.as_ref(), |e, path| e.bytes(&native::bytes(path.as_os_str())));
+    }
+
+    /// Binds the absolute package path that rustc can embed through `file!()`.
+    pub(crate) fn external_package(&mut self, dir: &Path) {
+        self.e.tag(EXTERNAL_PACKAGE);
+        self.e.bytes(&native::bytes(dir.as_os_str()));
+    }
+
+    /// Keys the code that a build script or procedural macro loads from this Rust dynamic library.
+    pub(crate) fn loads(&mut self, library: Id<Unit>) {
+        if let Some(outputs) = self.outputs {
+            self.lowering
+                .file(self.units, self.names, library.index(), false, |parts| {
+                    if !matches!(parts.last().copied(), Some(".rlib" | ".rmeta")) {
+                        let file = parts.concat();
+                        self.e.tag(LOADED);
+                        self.e.str(&file);
+                        self.e.digest(&outputs(library.raw(), &file));
+                    }
+                });
+        }
+    }
+
+    fn value(&mut self, value: Arg<'_>) {
+        match value {
+            Arg::Text(text) => {
+                self.e.tag(0);
+                self.e.str(text);
+            }
+            Arg::At { before, at, after } => {
+                self.e.tag(1);
+                self.e.str(before);
+                self.e.str(at.name());
+                match at {
+                    Symbol::Exe(bin) => self.e.str(self.names.text(self.units.units[bin.index()].krate)),
+                    Symbol::Clippy => {
+                        if let Some(clippy) = &self.lowering.clippy {
+                            self.e.digest(&clippy.driver);
+                        }
+                    }
+                    Symbol::Closure(unit) => self.closure(unit),
+                    Symbol::Output(action) | Symbol::Link(action) => {
+                        if let Some(outputs) = self.outputs {
+                            self.e.digest(&outputs(action, after));
+                        }
+                    }
+                    _ => {}
+                }
+                self.e.str(after);
+            }
+        }
+    }
+
+    /// Keys the libraries that the search path supplies beyond the direct externs. With `closures`, it keys the closure
+    /// digest of each library that the unit links. Otherwise it keys each library file in the order of unit IDs, so
+    /// another package selection keeps the key.
+    fn closure(&mut self, unit: Id<Unit>) {
+        let Some(outputs) = self.outputs else {
+            return;
+        };
+        let u = &self.units.units[unit.index()];
+        let metadata = self.lowering.reads_metadata(self.units, unit.index());
+        if let Some(closures) = self.closures {
+            let digests: Vec<B3> = (u.inputs.iter())
+                .filter_map(|input| match *input {
+                    Input::Link { unit: library, .. } => Some(closures(library.raw(), metadata)),
+                    Input::File { .. } | Input::Run(_) | Input::Exe(_) => None,
+                })
+                .collect();
+            self.e.seq(&digests, |e, digest| e.digest(digest));
+            return;
+        }
+        let mut libraries: Vec<_> = self
+            .units
+            .libraries(unit.index())
+            .iter()
+            .filter(|&library| {
+                !u.inputs
+                    .iter()
+                    .any(|input| matches!(input, Input::Link { unit, .. } if *unit == library))
+            })
+            .collect();
+        // A host library with a twin takes the ID of its twin.
+        let id = |library: Id<Unit>| *self.units.units[self.lowering.twin(library.index())].id.as_bytes();
+        libraries.sort_unstable_by_key(|&library| id(library));
+        let mut file = String::new();
+        self.e.seq(&libraries, |e, &library| {
+            self.lowering
+                .file(self.units, self.names, library.index(), metadata, |parts| {
+                    file.clear();
+                    for part in parts {
+                        file.push_str(part);
+                    }
+                    e.str(&file);
+                    e.digest(&outputs(library.raw(), &file));
+                });
+        });
+    }
+}
+
+impl Sink for Key<'_> {
+    fn program(&mut self, program: Arg<'_>) {
+        self.value(program);
+    }
+
+    fn dir(&mut self, dir: Arg<'_>) {
+        self.value(dir);
+    }
+
+    fn arg(&mut self, arg: Arg<'_>) {
+        self.e.tag(ARGUMENT);
+        self.value(arg);
+    }
+
+    fn var(&mut self, name: &str, value: Arg<'_>) {
+        self.e.tag(VARIABLE);
+        self.e.str(name);
+        self.value(value);
+    }
+
+    /// No invocation holds the variable. The dep-info of a compile keys it when the compile reads it, and the run of
+    /// a build script keys each variable that it gets.
+    fn unkeyed(&mut self, _: &str, _: Option<&str>) {}
+
+    fn found(&self, run: u32) -> Option<Arc<Found>> {
+        self.found?(run)
+    }
+}

@@ -1,0 +1,11 @@
+--- a/crates/bevy_color/src/srgba.rs
++++ b/crates/bevy_color/src/srgba.rs
+@@ -497,7 +497,7 @@
+
+     #[test]
+     fn hex_color() {
+-        assert_eq!(Srgba::hex("FFF"), Ok(Srgba::WHITE));
++        assert_eq!(Srgba::hex(" FFF "), Ok(Srgba::WHITE));
+         assert_eq!(Srgba::hex("FFFF"), Ok(Srgba::WHITE));
+         assert_eq!(Srgba::hex("FFFFFF"), Ok(Srgba::WHITE));
+         assert_eq!(Srgba::hex("FFFFFFFF"), Ok(Srgba::WHITE));

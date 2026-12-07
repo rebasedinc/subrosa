@@ -1,0 +1,50 @@
+{
+  "macos": {
+    "platform": "aarch64-apple-darwin",
+    "archive": "subrosa-aarch64-apple-darwin.tar.gz",
+    "sha256": "ab55fbf7de6cddd356585aa495c8b09f3f558e7a5f9fa40bd1a155901c3f70c6",
+    "program_sha256": "2a8b460daa720dc5b87039841a6c64a20945e6814214597f71b0d89514cae74f",
+    "bytes": 10595742,
+    "revision": "3530ef3a32b8cc5a63eb60fef1498a561a46b0d8",
+    "version": "subrosa 0.1.0 (3530ef3a32b8cc5a63eb60fef1498a561a46b0d8)",
+    "release_entry": "0.1.0 3530ef3a32b8cc5a63eb60fef1498a561a46b0d8",
+    "license_matches_source": true,
+    "starts_with_empty_path": true
+  },
+  "linux-x64": {
+    "platform": "x86_64-unknown-linux-gnu",
+    "archive": "subrosa-x86_64-unknown-linux-gnu.tar.gz",
+    "sha256": "298f589e4f93bb2d01661eff40142b8c1b5f884beca8bfed5764c9bdcbc752c2",
+    "program_sha256": "76f5fb8c4cbb1cc1ccd5a969360b36e4ca81336a5739047e1c71ed7d2dbee441",
+    "bytes": 12179302,
+    "revision": "3530ef3a32b8cc5a63eb60fef1498a561a46b0d8",
+    "version": "subrosa 0.1.0 (3530ef3a32b8cc5a63eb60fef1498a561a46b0d8)",
+    "release_entry": "0.1.0 3530ef3a32b8cc5a63eb60fef1498a561a46b0d8",
+    "license_matches_source": true,
+    "starts_with_empty_path": true
+  },
+  "linux-arm64": {
+    "platform": "aarch64-unknown-linux-gnu",
+    "archive": "subrosa-aarch64-unknown-linux-gnu.tar.gz",
+    "sha256": "e9e2366fbddf80126d8aa98dfca7d63d252698e0d884403f31109d13b38d53b3",
+    "program_sha256": "1a0923222c782a7a90096bea3c3150ca751fcb53082e66b2755739d76328d7fe",
+    "bytes": 11094921,
+    "revision": "3530ef3a32b8cc5a63eb60fef1498a561a46b0d8",
+    "version": "subrosa 0.1.0 (3530ef3a32b8cc5a63eb60fef1498a561a46b0d8)",
+    "release_entry": "0.1.0 3530ef3a32b8cc5a63eb60fef1498a561a46b0d8",
+    "license_matches_source": true,
+    "starts_with_empty_path": true
+  },
+  "windows": {
+    "platform": "x86_64-pc-windows-msvc",
+    "archive": "subrosa-x86_64-pc-windows-msvc.zip",
+    "sha256": "13732691a047e74ff352c2e5118ac831b1c1de05bada9d019fe5cd7a4798d026",
+    "program_sha256": "c3eefb6df56b08bf67a4e7de6cd1c504f2edc8a31cd3452336d2ea444322fd10",
+    "bytes": 14001058,
+    "revision": "3530ef3a32b8cc5a63eb60fef1498a561a46b0d8",
+    "version": "subrosa 0.1.0 (3530ef3a32b8cc5a63eb60fef1498a561a46b0d8)",
+    "release_entry": "0.1.0 3530ef3a32b8cc5a63eb60fef1498a561a46b0d8",
+    "license_matches_source": true,
+    "starts_with_empty_path": true
+  }
+}

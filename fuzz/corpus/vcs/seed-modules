@@ -1,0 +1,5 @@
+[submodule "a \"b\""]
+	path = "a b" # c
+	url = u\
+ v
+	update = none

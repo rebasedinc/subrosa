@@ -1,0 +1,22 @@
+sr debug — Tools for developing subrosa
+
+Usage: sr debug <command> [options]
+
+Commands
+  hash       Print a file's content digest
+  reference  Print a reference page as Markdown
+  schema     Print the JSON schema of `subrosa.toml`
+  surface    Print the surface table as JSON
+
+Options
+  -h, --help             Show help
+  -V, --version          Show version
+      --format <format>  human or json
+      --color <when>     auto, always, or never
+      --set <key=value>  Override a configuration key for this run
+      --offline          Use no network, and name what the store lacks
+  -j, --jobs <n>         Run at most this many actions and tool threads at once
+                         (the machine key `jobs`)
+      --trace <file>     Write a Chrome trace of the command to this file
+
+Run `sr debug <command> --help` for details.

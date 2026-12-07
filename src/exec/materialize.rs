@@ -1,0 +1,535 @@
+//! Final artifacts: the files of a build that the user gets in `target/`. Each one is a store file with no new blocks
+//! where the volume allows, else a copy.
+
+use std::{
+    env,
+    ffi::OsString,
+    io,
+    path::{Path, PathBuf},
+};
+
+use super::{Built, executor, target_dir};
+use crate::{
+    diagnostic::Diagnostic,
+    digest::B3,
+    engine::{Cx, Failure, Query, inputs::Written},
+    format::state::persist,
+    model::{
+        Id,
+        hash::{FastMap, FastSet},
+    },
+    plan::{Lowered, Plan, Request, Role, Unit, Units},
+    project::{self, CrateKind, Root},
+    store::Store,
+    sys::{
+        self,
+        fs::{Holder, Stat},
+    },
+    toolchain::{Mode, lower},
+};
+
+/// The final files of a build, each placed from the store unless `target/` holds it already. It reads `Built` first,
+/// so after a build that ran, the check of its inputs stops there and reads no final file before its write.
+#[derive(Debug)]
+pub struct Materialized;
+
+/// The final files that one crate places: its main file first, unless another crate places it, then each file that its
+/// link wrote beside it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Placed {
+    /// The crate, by its name as declared.
+    pub krate: String,
+    /// What the crate builds.
+    pub kind: CrateKind,
+    /// The triple of its role.
+    pub triple: String,
+    package: String,
+    /// Its files.
+    pub files: Vec<Final>,
+    /// Each final file that another crate placed in the place of a file of this crate: its path, and the index of that
+    /// crate in the value. The store keeps the file of this crate.
+    shared: Vec<(PathBuf, usize)>,
+}
+
+/// One final file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Final {
+    /// Its path in `target/`.
+    pub path: PathBuf,
+    /// Its file in the store, relative to the store.
+    source: String,
+    /// The value of `Written` once subrosa wrote it.
+    written: Option<B3>,
+}
+
+/// Files may share their sealed storage. A packed debug bundle publishes one complete directory.
+#[derive(Clone, Copy)]
+enum Placement {
+    File(Option<(Stat, Holder)>),
+    Directory,
+}
+
+impl Placement {
+    async fn written(self, cx: &mut Cx<'_>, path: &PathBuf, refresh: bool) -> Result<Option<B3>, Failure> {
+        let value = match (self, refresh) {
+            (Self::Directory, true) => cx.renew::<Written<true>>(path).await?,
+            (Self::Directory, false) => cx.get::<Written<true>>(path).await?,
+            (Self::File(_), true) => cx.renew::<Written>(path).await?,
+            (Self::File(_), false) => cx.get::<Written>(path).await?,
+        };
+        Ok(*value)
+    }
+}
+
+impl Query for Materialized {
+    const NAME: &'static str = "Materialized";
+    // The final files of a build hold paths of their outputs (debug maps), so its outputs stay roots.
+    const KEPT: bool = true;
+    type Key = (Root, Request, (Mode, PathBuf));
+    type Value = Vec<Placed>;
+
+    async fn compute(cx: &mut Cx<'_>, key: &Self::Key) -> Result<Vec<Placed>, Failure> {
+        let (root, request, (_, store)) = key;
+        let outcome = cx.get::<Built>(key).await?;
+        let units = cx.get::<Plan>(&Plan::key(root, request)).await?;
+        let real = project::real(cx, root).await?;
+        let previous = cx.previous::<Self>().await;
+        let kept: FastMap<&PathBuf, &Final> = (previous.iter())
+            .flat_map(|placed| placed.iter().flat_map(|placed| &placed.files))
+            .map(|file| (&file.path, file))
+            .collect();
+        let store = Store::new(store.clone());
+        let mut crates = Vec::new();
+        let scratch;
+        {
+            let names = cx.names().read();
+            let profile = names.text(units.profile);
+            // Cargo creates the scratch directory of a test or a bench crate (`CARGO_TARGET_TMPDIR`) when it builds one,
+            // so a test binary that runs outside `sr test` finds it.
+            let tested = (units.roots.iter())
+                .any(|root| matches!(units.units[root.index()].kind, CrateKind::Test | CrateKind::Bench));
+            let out = root.out_of(&real);
+            scratch = tested.then(|| self::scratch(&target_dir(&out, request.target.as_deref(), profile)));
+            for unit in shown(&units, request.tests) {
+                let (u, Some(done)) = (&units.units[unit], &outcome.actions[unit]) else {
+                    continue;
+                };
+                if done.artifacts.is_empty() {
+                    continue;
+                }
+                let target = request.target.as_deref().filter(|_| u.role == Role::Target);
+                let mut dir = target_dir(&out, target, profile);
+                if u.kind == CrateKind::Example {
+                    dir.push("examples");
+                }
+                // subrosa reads again a library, a proc macro, and a test binary, so the link of each one is read-only.
+                // Only the user reads the file of another link, which takes a writable link.
+                let holder = match matches!(u.kind, CrateKind::Lib | CrateKind::ProcMacro) || u.test_binary() {
+                    true => Holder::Subrosa,
+                    false => Holder::User,
+                };
+                let mut files = Vec::new();
+                for (main, _) in &done.artifacts {
+                    if u.kind == CrateKind::Lib && main.ends_with(".rmeta") {
+                        continue;
+                    }
+                    for (name, primary) in beside(main) {
+                        let path = dir.join(lower::final_name(&names, u, &name, primary));
+                        let held = held(done, &name, holder);
+                        files.push((path, format!("{}/{name}", done.dir), primary, Placement::File(held)));
+                    }
+                    if lower::linked(u) {
+                        let binary = dir.join(lower::final_name(&names, u, main, true));
+                        files.push((
+                            binary.with_added_extension("dSYM"),
+                            format!("{}/{main}.dSYM", done.dir),
+                            false,
+                            Placement::Directory,
+                        ));
+                    }
+                }
+                let placed = Placed {
+                    krate: names.text(u.krate).to_owned(),
+                    kind: u.kind,
+                    triple: names.text(u.triple).to_owned(),
+                    package: names.text(u.package).to_owned(),
+                    files: Vec::new(),
+                    shared: Vec::new(),
+                };
+                crates.push((placed, files));
+            }
+        }
+        if let Some(scratch) = scratch {
+            let made = scratch.clone();
+            (cx.runtime().blocking(0, move || std::fs::create_dir_all(made)).await)
+                .map_err(|error| vec![unwritten(&scratch, &error)])?;
+        }
+        // One crate places each final file that two crates give: the first in this order.
+        // The sort is stable, so the plan orders two crates of one kind and one package.
+        let mut order: Vec<usize> = (0..crates.len()).collect();
+        order.sort_by_key(|&at| (rank(crates[at].0.kind), crates[at].0.package.as_str()));
+        // A slot for each file of each crate, so the files of a crate keep their order, and each file by its crate and
+        // its slot, in the order above.
+        let mut slots: Vec<Vec<Option<Final>>> = (crates.iter()).map(|(_, files)| vec![None; files.len()]).collect();
+        let mut pending = Vec::new();
+        for at in order {
+            let files = std::mem::take(&mut crates[at].1).into_iter().enumerate();
+            pending.extend(files.map(|(slot, (path, source, main, held))| (at, slot, path, source, (main, held))));
+        }
+        // The crate of each placed path, and the first placed path of each fold (`sys::fs::folded`).
+        let mut owners: FastMap<PathBuf, usize> = FastMap::default();
+        let mut firsts: FastMap<Vec<u8>, PathBuf> = FastMap::default();
+        let mut untagged = Some(root.out_of(&real));
+        // On a volume that ignores case, two paths of one fold name one file, so two copies of them at once would
+        // share one temporary file. Each round thus copies at most one new path of each fold. A later path of a fold
+        // names the file of the first path, or on a volume that keeps case, a file of its own, as under Cargo.
+        while !pending.is_empty() {
+            let (mut copies, mut later, mut copying) = (Vec::new(), Vec::new(), FastSet::default());
+            for (at, slot, path, source, (main, held)) in pending {
+                let fold = sys::fs::folded(&path);
+                if !owners.contains_key(&path) && copying.contains(&fold) {
+                    later.push((at, slot, path, source, (main, held)));
+                    continue;
+                }
+                // The placed file that this file would replace: by its path, or by the first path of its fold.
+                let mut owner = owners.get(&path).map(|&owner| (path.clone(), owner));
+                if owner.is_none()
+                    && let Some(first) = firsts.get(&fold)
+                {
+                    let (one, two) = (first.clone(), path.clone());
+                    if cx.runtime().blocking(0, move || sys::fs::same(&one, &two)).await {
+                        owner = Some((first.clone(), owners[first]));
+                    }
+                }
+                if owner.is_none()
+                    && let Some(old) = kept.get(&path).filter(|old| old.source == source)
+                    && held.written(cx, &path, false).await? == old.written
+                {
+                    owners.insert(path.clone(), at);
+                    firsts.entry(fold).or_insert(path);
+                    slots[at][slot] = Some((*old).clone());
+                    continue;
+                }
+                if !main {
+                    match cx.runtime().metadata(store.path(&source)).await.1 {
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                        Err(error) => return Err(vec![unwritten(&path, &error)]),
+                        Ok(entry) if matches!(held, Placement::Directory) && entry.kind != sys::fs::EntryKind::Dir => {
+                            return Err(vec![unwritten(
+                                &path,
+                                &io::Error::other("the debug bundle is not a directory"),
+                            )]);
+                        }
+                        Ok(_) => {}
+                    }
+                }
+                if let Some(owner) = owner {
+                    crates[at].0.shared.push(owner);
+                    continue;
+                }
+                owners.insert(path.clone(), at);
+                firsts.entry(fold.clone()).or_insert_with(|| path.clone());
+                copying.insert(fold);
+                copies.push((at, slot, path, source, held));
+            }
+            // The first copy can make the output directory, which is a write of the build. It puts the cache
+            // directory tag there.
+            if !copies.is_empty() {
+                cx.wrote(&root.out_of(&real))?;
+                cx.wrote(&root.out())?;
+            }
+            // A copy moves each byte of its file, so it never runs on the root. The copies of a round run at once on
+            // the file workers.
+            let jobs = (copies.iter()).map(|(.., path, source, held)| {
+                let (from, to, target, store) = (source.clone(), path.clone(), untagged.take(), store.clone());
+                let held = *held;
+                cx.runtime().blocking(usize::MAX, move || {
+                    let placed = match held {
+                        Placement::File(Some(held)) => store.share(&from, &to, held)?,
+                        Placement::File(None) => store.materialize(&from, &to).map(|()| true)?,
+                        Placement::Directory => store.materialize_directory(&from, &to).map(|()| true)?,
+                    };
+                    target.map_or(Ok(()), |target| sys::fs::tag(&target))?;
+                    Ok(placed)
+                })
+            });
+            let copied = crate::sys::rt::all(jobs.collect()).await;
+            for ((at, slot, path, source, placement), copied) in copies.into_iter().zip(copied) {
+                if !copied.map_err(|error: io::Error| vec![unwritten(&path, &error)])? {
+                    return Err(vec![changed(&path)]);
+                }
+                // The check above, or the verification of this query, read the stat of the file that the copy
+                // replaced. The next build compares with the stat of the copy.
+                let written = placement.written(cx, &path, true).await?;
+                slots[at][slot] = Some(Final { path, source, written });
+            }
+            pending = later;
+        }
+        let placed = (crates.into_iter().zip(slots))
+            .map(|((mut each, _), slots)| {
+                each.files = slots.into_iter().flatten().collect();
+                each
+            })
+            .collect();
+        Ok(placed)
+    }
+}
+
+impl Materialized {
+    /// SR5053 for each final file that two crates give. It names the crate
+    /// that placed the file, and the crate whose file stays in the store.
+    pub(crate) fn warnings(placed: &[Placed]) -> Vec<Diagnostic> {
+        let named = |each: &Placed| {
+            format!(
+                "crate `{}` ({}) of package `{}`",
+                each.krate,
+                each.kind.as_str(),
+                each.package
+            )
+        };
+        let mut warnings = Vec::new();
+        for kept in placed {
+            for (path, owner) in &kept.shared {
+                let warning =
+                    Diagnostic::warning("SR5053", format!("two crates give the final file `{}`", path.display()))
+                        .note(format!("{} places it", named(&placed[*owner])))
+                        .note(format!("{} keeps its file in the store", named(kept)))
+                        .help("give the crates names that differ in more than case, or build them in two runs");
+                warnings.push(warning);
+            }
+        }
+        warnings
+    }
+}
+
+/// The order in which crates of one final file take it: a binary, an
+/// example, a fuzz crate, a `cdylib`, then a `staticlib`. A user runs and debugs the binary, and it finds its PDB by
+/// its file name.
+fn rank(kind: CrateKind) -> u8 {
+    match kind {
+        CrateKind::Bin => 0,
+        CrateKind::Example => 1,
+        CrateKind::Fuzz => 2,
+        CrateKind::Cdylib => 3,
+        _ => 4,
+    }
+}
+
+/// The archive of a package in `target/package/`: a copy of its blob, by a clone where the
+/// volume clones and one rename. It writes only when its blob or the `Written` stat of its file changed, so a warm
+/// `sr package` writes nothing. The key is the file and the blob.
+#[derive(Debug)]
+pub(crate) struct Packed;
+
+impl Query for Packed {
+    const NAME: &'static str = "Packed";
+    type Key = (PathBuf, PathBuf);
+    type Value = Option<B3>;
+
+    async fn compute(cx: &mut Cx<'_>, (path, blob): &Self::Key) -> Result<Option<B3>, Failure> {
+        let (from, to) = (blob.clone(), path.clone());
+        // `target/package/<file>`: the first write puts the cache directory tag in `target/`.
+        let target = path.parent().and_then(Path::parent).map(Path::to_path_buf);
+        // The write can make `target/` in the root, which is a write of the run.
+        if let Some(target) = &target {
+            cx.wrote(target)?;
+        }
+        cx.runtime()
+            .blocking(usize::MAX, move || {
+                sys::fs::materialize(&from, &to, None)?;
+                target.map_or(Ok(()), |target| sys::fs::tag(&target))
+            })
+            .await
+            .map_err(|error| vec![unwritten(path, &error)])?;
+        Ok(*cx.renew::<Written>(path).await?)
+    }
+}
+
+/// What `sr run` runs: the binary that the request names, once `Materialized` placed it.
+/// `None` when the plan has no root: its package does not enable each feature that its `requires` names.
+#[derive(Debug)]
+pub struct Program;
+
+/// A program to run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Run {
+    /// Its final file.
+    pub path: PathBuf,
+    /// Each variable that it takes beside those of subrosa.
+    pub env: Vec<(OsString, OsString)>,
+    /// The directories of dynamic libraries that come before those of the user.
+    pub libraries: Vec<PathBuf>,
+    /// The tools of the toolchain, which come first in `PATH`, on a host that holds the toolchain.
+    pub tools: Option<PathBuf>,
+    /// The runner of its target: its program, absolute, and its arguments, which come before
+    /// the program to run.
+    pub runner: Option<(PathBuf, Vec<String>)>,
+}
+
+impl Query for Program {
+    const NAME: &'static str = "Program";
+    type Key = (Root, Request, (Mode, PathBuf));
+    type Value = Option<Run>;
+
+    async fn compute(cx: &mut Cx<'_>, key: &Self::Key) -> Result<Option<Run>, Failure> {
+        let (root, request, (mode, store)) = key;
+        let outcome = cx.get::<Built>(key).await?;
+        let placed = cx.get::<Materialized>(key).await?;
+        let units = cx.get::<Plan>(&Plan::key(root, request)).await?;
+        let (Some(file), Some(unit)) = (
+            placed.first().and_then(|placed| placed.files.first()),
+            units.roots.first().map(|root| root.index()),
+        ) else {
+            return Ok(None);
+        };
+        let lowering = cx.get::<Lowered>(&(root.clone(), request.clone(), *mode)).await?;
+        let mut exec = executor(cx, (root, request, store), (&units, &lowering)).await?;
+        exec.done.clone_from(&outcome.actions);
+        let (env, libraries) = exec.program(unit, None);
+        let triple = units.units[unit].triple;
+        let runner = (exec.runners.iter())
+            .find(|runner| runner.triple == triple)
+            .map(|runner| (runner.program.clone(), runner.args.clone()));
+        Ok(Some(Run {
+            path: file.path.clone(),
+            env,
+            libraries,
+            tools: Some(exec.tools()),
+            runner,
+        }))
+    }
+}
+
+impl Run {
+    /// Each variable of the program after those of the user, which `user` reads: its own, `PATH` with the tools of the
+    /// toolchain first, as rustup gives them to `cargo run`, and the search variable of dynamic libraries. Windows
+    /// also searches `PATH` for dynamic libraries, so there the tools come after the directories of the program.
+    #[must_use]
+    pub fn vars(&self, user: impl Fn(&str) -> Option<OsString>) -> Vec<(OsString, OsString)> {
+        let mut vars = self.env.clone();
+        let mut own = self.libraries.clone();
+        if cfg!(windows) {
+            own.extend(self.tools.clone());
+        } else if let Some(tools) = &self.tools {
+            let path = user("PATH").unwrap_or_default();
+            let tools = std::iter::once(tools.clone()).chain(env::split_paths(&path));
+            if let Ok(path) = env::join_paths(tools) {
+                vars.push(("PATH".into(), path));
+            }
+        }
+        let (name, libraries) = libraries(own, &user);
+        if let Ok(libraries) = env::join_paths(libraries) {
+            vars.push((name.into(), libraries));
+        }
+        vars
+    }
+}
+
+/// The scratch directory of the tests of the output directory `target` of a profile: `tmp` beside each profile, as
+/// Cargo names it (`Layout::tmp`, `target/tmp` or `target/<triple>/tmp`).
+pub(super) fn scratch(target: &Path) -> PathBuf {
+    target.parent().unwrap_or(target).join("tmp")
+}
+
+/// The search variable of dynamic libraries of the host and its value. Prepends `own` unless the value of the user,
+/// which `user` reads, already starts with it. Oracle: Cargo's `fill_env`. On macOS with no value, the defaults of the
+/// dynamic linker follow, because a set value replaces them.
+#[must_use]
+pub fn libraries(own: Vec<PathBuf>, user: impl Fn(&str) -> Option<OsString>) -> (&'static str, Vec<PathBuf>) {
+    let name = match () {
+        () if cfg!(windows) => "PATH",
+        () if cfg!(target_os = "macos") => "DYLD_FALLBACK_LIBRARY_PATH",
+        () => "LD_LIBRARY_PATH",
+    };
+    let set: Vec<PathBuf> = user(name)
+        .map(|value| env::split_paths(&value).collect())
+        .unwrap_or_default();
+    if set.starts_with(&own) {
+        return (name, set);
+    }
+    let mut paths = own;
+    if cfg!(target_os = "macos") && set.is_empty() {
+        paths.extend(user("HOME").map(|home| PathBuf::from(home).join("lib")));
+        paths.extend(["/usr/local/lib", "/usr/lib"].map(PathBuf::from));
+    }
+    paths.extend(set);
+    (name, paths)
+}
+
+/// The public products that the request selects and the binaries that tests or benches run, in plan order.
+/// A library with explicit output types publishes those products. A test request runs fuzz targets from `deps/` and only checks that examples link.
+fn shown(units: &Units, tests: bool) -> Vec<usize> {
+    let roots = (units.roots.iter().map(|root| root.index())).filter(|&unit| {
+        let u = &units.units[unit];
+        let consumed = match u.kind {
+            CrateKind::Bin | CrateKind::Cdylib | CrateKind::Staticlib => true,
+            CrateKind::Lib => !tests && !u.crate_types.0.is_empty(),
+            CrateKind::Example | CrateKind::Fuzz | CrateKind::ProcMacro => !tests,
+            _ => false,
+        };
+        !u.harness && consumed
+    });
+    let run = (units.units.iter().flat_map(Unit::exes)).map(Id::index);
+    let mut shown: Vec<usize> = roots.chain(run).collect();
+    shown.sort_unstable();
+    shown.dedup();
+    shown
+}
+
+/// The name of the PDB that an MSVC link writes beside its file `main`, which the binary holds.
+pub(super) fn pdb(main: &str) -> String {
+    let stem = main.split_once('.').map_or(main, |(stem, _)| stem);
+    format!("{stem}.pdb")
+}
+
+/// Returns the linked artifact and its optional files. MSVC can produce a PDB and an import library.
+/// A packed ELF link can produce a DWARF package. The boolean identifies the primary artifact.
+pub(super) fn beside(main: &str) -> [(String, bool); 4] {
+    [
+        (main.to_owned(), true),
+        (pdb(main), false),
+        (format!("{main}.lib"), false),
+        (format!("{main}.dwp"), false),
+    ]
+}
+
+/// How a path in `target/` shares the file `name` of the output directory of `done` for `holder` ([`Store::share`]):
+/// with its stat at the seal, when its record holds one.
+pub(super) fn held(done: &super::Done, name: &str, holder: Holder) -> Option<(Stat, Holder)> {
+    let sealed = done.shared.iter().find(|(shared, _)| shared == name)?.1;
+    Some((sealed, holder))
+}
+
+/// SR5073: a write through the hard link `path` changed its file in the store.
+pub(super) fn changed(path: &std::path::Path) -> Diagnostic {
+    Diagnostic::error(
+        "SR5073",
+        format!("`{}` changed through its link to the store", path.display()),
+    )
+    .note("the store dropped the file, so the next build makes it again")
+}
+
+/// SR5013: the final file at `path` cannot be written.
+fn unwritten(path: &std::path::Path, error: &io::Error) -> Diagnostic {
+    Diagnostic::error("SR5013", format!("cannot write `{}`: {error}", path.display()))
+        .note("the store keeps the file, and the next build writes it again")
+}
+
+persist!(Placed {
+    krate,
+    kind,
+    triple,
+    package,
+    files,
+    shared
+});
+
+persist!(Run {
+    path,
+    env,
+    libraries,
+    tools,
+    runner
+});
+
+persist!(Final { path, source, written });

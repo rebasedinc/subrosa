@@ -1,0 +1,1879 @@
+//! The commands of `sr` and their options.
+
+use super::{Arg, Command, Group, Opt};
+
+/// `--help`, `-h`.
+pub(crate) const HELP: Opt = Opt {
+    long: "help",
+    short: Some('h'),
+    value: None,
+    values: &[],
+    repeatable: false,
+    summary: "Show help",
+};
+
+/// `--version`, `-V`.
+pub(crate) const VERSION: Opt = Opt {
+    long: "version",
+    short: Some('V'),
+    value: None,
+    values: &[],
+    repeatable: false,
+    summary: "Show version",
+};
+
+/// `--format <format>`.
+pub(crate) const FORMAT: Opt = Opt {
+    long: "format",
+    short: None,
+    value: Some("format"),
+    values: &["human", "json"],
+    repeatable: false,
+    summary: "human or json",
+};
+
+/// `--color <when>`.
+pub(crate) const COLOR: Opt = Opt {
+    long: "color",
+    short: None,
+    value: Some("when"),
+    values: &["auto", "always", "never"],
+    repeatable: false,
+    summary: "auto, always, or never",
+};
+
+/// `--unstable <gate>`, `-Z`.
+pub(crate) const UNSTABLE: Opt = Opt {
+    long: "unstable",
+    short: Some('Z'),
+    value: Some("gate"),
+    values: &[],
+    repeatable: true,
+    summary: "Enable an unstable feature (subrosa has none)",
+};
+
+/// `--set <key=value>`.
+pub(crate) const SET: Opt = Opt {
+    long: "set",
+    short: None,
+    value: Some("key=value"),
+    values: &[],
+    repeatable: true,
+    summary: "Override a configuration key for this run",
+};
+
+/// `--offline`: the machine key `offline` for this run.
+pub(crate) const OFFLINE: Opt = Opt {
+    long: "offline",
+    short: None,
+    value: None,
+    values: &[],
+    repeatable: false,
+    summary: "Use no network, and name what the store lacks",
+};
+
+/// `--jobs <n>`, `-j`: the machine key `jobs` for this run.
+pub(crate) const JOBS: Opt = Opt {
+    long: "jobs",
+    short: Some('j'),
+    value: Some("n"),
+    values: &[],
+    repeatable: false,
+    summary: "Run at most this many actions and tool threads at once (the machine key `jobs`)",
+};
+
+/// `--trace <file>`.
+pub(crate) const TRACE: Opt = Opt {
+    long: "trace",
+    short: None,
+    value: Some("file"),
+    values: &[],
+    repeatable: false,
+    summary: "Write a Chrome trace of the command to this file",
+};
+
+/// The detail of each command that runs as a trial (overview §3.3, "Trial").
+const TRIAL: &str = "In a Cargo checkout with no `subrosa.toml`, the command is a trial. It reads the Cargo files as \
+                     `sr import` does. It writes only below its own output directory. With `--locked`, `Cargo.lock` \
+                     must exist and must not change, as with Cargo.";
+
+/// `--explain`.
+const EXPLAIN: Opt = Opt {
+    long: "explain",
+    short: None,
+    value: None,
+    values: &[],
+    repeatable: false,
+    summary: "Show what was recomputed and read, and why",
+};
+
+/// The package, the table, and the condition of the entry of `sr add` and `sr remove`.
+const ENTRY: [Opt; 4] = [
+    Opt {
+        long: "package",
+        short: Some('p'),
+        value: Some("name"),
+        values: &[],
+        repeatable: false,
+        summary: "The package to edit (the member of this directory when none)",
+    },
+    Opt {
+        long: "test",
+        short: None,
+        value: None,
+        values: &[],
+        repeatable: false,
+        summary: "Edit `[test-deps]`, not `[deps]`",
+    },
+    Opt {
+        long: "build",
+        short: None,
+        value: None,
+        values: &[],
+        repeatable: false,
+        summary: "Edit `[build-deps]`, not `[deps]`",
+    },
+    Opt {
+        long: "when",
+        short: None,
+        value: Some("condition"),
+        values: &[],
+        repeatable: false,
+        summary: "Edit the entry of this `cfg(…)` condition (the entry of each target when none)",
+    },
+];
+
+/// The options of `sr add`.
+const ADD: [Opt; 13] = [
+    ENTRY[0],
+    ENTRY[1],
+    ENTRY[2],
+    ENTRY[3],
+    Opt {
+        long: "features",
+        short: Some('F'),
+        value: Some("list"),
+        values: &[],
+        repeatable: true,
+        summary: "Enable these features of the dependency, separated by commas",
+    },
+    Opt {
+        long: "no-default-features",
+        short: None,
+        value: None,
+        values: &[],
+        repeatable: false,
+        summary: "Disable the default features of the dependency",
+    },
+    Opt {
+        long: "optional",
+        short: None,
+        value: None,
+        values: &[],
+        repeatable: false,
+        summary: "Make the dependency optional, for a `dep:` feature",
+    },
+    Opt {
+        long: "registry",
+        short: None,
+        value: Some("name"),
+        values: &[],
+        repeatable: false,
+        summary: "The registry of the dependency (crates-io when none)",
+    },
+    Opt {
+        long: "path",
+        short: None,
+        value: Some("dir"),
+        values: &[],
+        repeatable: false,
+        summary: "The directory of the dependency, relative to the manifest",
+    },
+    Opt {
+        long: "git",
+        short: None,
+        value: Some("url"),
+        values: &[],
+        repeatable: false,
+        summary: "The git repository of the dependency, with `--rev`, `--tag`, or `--branch`",
+    },
+    Opt {
+        long: "rev",
+        short: None,
+        value: Some("commit"),
+        values: &[],
+        repeatable: false,
+        summary: "The commit of `--git`",
+    },
+    Opt {
+        long: "tag",
+        short: None,
+        value: Some("tag"),
+        values: &[],
+        repeatable: false,
+        summary: "The tag of `--git`",
+    },
+    Opt {
+        long: "branch",
+        short: None,
+        value: Some("branch"),
+        values: &[],
+        repeatable: false,
+        summary: "The branch of `--git`",
+    },
+];
+
+/// The package options of `sr new` and `sr init`.
+const CREATE: [Opt; 2] = [
+    Opt {
+        long: "lib",
+        short: None,
+        value: None,
+        values: &[],
+        repeatable: false,
+        summary: "Create a library, not a binary",
+    },
+    Opt {
+        long: "name",
+        short: None,
+        value: Some("name"),
+        values: &[],
+        repeatable: false,
+        summary: "The package name (the directory name when none)",
+    },
+];
+
+/// The argument of `sr editor project` and `sr editor check`.
+const EDITOR: [Arg; 1] = [Arg {
+    name: "path",
+    summary: "A file or directory of the project, or the argument of rust-analyzer (the current directory when none)",
+    required: false,
+    values: &[],
+    rest: false,
+    many: false,
+}];
+
+/// The kinds of root crates of a plan (`--kind`).
+pub(crate) const KINDS: &[&str] = &["lib", "bin", "test", "bench", "example", "cdylib", "staticlib", "fuzz"];
+
+/// `--locked`.
+pub(in crate::cli) const LOCKED: Opt = Opt {
+    long: "locked",
+    short: None,
+    value: None,
+    values: &[],
+    repeatable: false,
+    summary: "Fail when a lock needs a change",
+};
+
+/// The options of `sr ci`.
+const CI: [Opt; 7] = [
+    LOCKED,
+    Opt {
+        long: "plan",
+        short: None,
+        value: None,
+        values: &[],
+        repeatable: false,
+        summary: "Print the items of the required checks and their shards, and run nothing",
+    },
+    Opt {
+        long: "shards",
+        short: None,
+        value: Some("count"),
+        values: &[],
+        repeatable: false,
+        summary: "Give the plan at most this many shards (1 by default)",
+    },
+    Opt {
+        long: "weights",
+        short: None,
+        value: Some("record"),
+        values: &[],
+        repeatable: true,
+        summary: "Weigh each item of the plan by its work in this shard record of an earlier run",
+    },
+    Opt {
+        long: "partition",
+        short: None,
+        value: Some("k/n"),
+        values: &[],
+        repeatable: false,
+        summary: "Run shard k of n of the plan of `--plan-file`. A shard past the plan is empty",
+    },
+    Opt {
+        long: "plan-file",
+        short: None,
+        value: Some("file"),
+        values: &[],
+        repeatable: false,
+        summary: "The JSON output of `sr ci --plan` that `--partition` runs",
+    },
+    Opt {
+        long: "record",
+        short: None,
+        value: Some("file"),
+        values: &[],
+        repeatable: false,
+        summary: "Also write the shard record of `--partition` to this file",
+    },
+];
+
+/// `--sanitize`: the sanitizer of each unit of the target, with the toolchain of the `nightly` role.
+const SANITIZE: Opt = Opt {
+    long: "sanitize",
+    short: None,
+    value: Some("kind"),
+    values: SANITIZERS,
+    repeatable: false,
+    summary: "Build each unit of the target with this sanitizer, on the nightly toolchain",
+};
+
+/// The sanitizers of `--sanitize`, in the order of `toolchain::Sanitizer::ALL`.
+pub(crate) const SANITIZERS: &[&str] = &["address", "leak"];
+
+/// `--since`: the work that the changes since a base commit can affect.
+const SINCE: Opt = Opt {
+    long: "since",
+    short: None,
+    value: Some("revision"),
+    values: &[],
+    repeatable: false,
+    summary: "Run only the work that the changes since this revision can affect (`<revision>...` for the merge base)",
+};
+
+/// `--lock`: the lock of the document of `sr query inventory`.
+const LOCK: Opt = Opt {
+    long: "lock",
+    short: None,
+    value: Some("file"),
+    values: &[],
+    repeatable: false,
+    summary: "Print the packages of this lock alone, such as subrosa.lock",
+};
+
+/// `--registry`: the registry of `sr package` and `sr publish`.
+const REGISTRY: Opt = Opt {
+    long: "registry",
+    short: None,
+    value: Some("name"),
+    values: &[],
+    repeatable: false,
+    summary: "The registry to use when `publish` names more than one",
+};
+
+/// `--token`: the token of a registry for `sr publish` and `sr yank`.
+const TOKEN: Opt = Opt {
+    long: "token",
+    short: None,
+    value: Some("token"),
+    values: &[],
+    repeatable: false,
+    summary: "Use this registry token, not its variable or credential provider",
+};
+
+/// `--workspace` selects every member, including those outside the project's defaults.
+const WORKSPACE: Opt = Opt {
+    long: "workspace",
+    short: None,
+    value: None,
+    values: &[],
+    repeatable: false,
+    summary: "Select each member, and ignore `--package`",
+};
+
+/// The options of a plan request, `--plan` and `--explain` for the commands that print plans, and
+/// `--since`.
+const PLAN: [Opt; 16] = [
+    Opt {
+        long: "package",
+        short: Some('p'),
+        value: Some("name"),
+        values: &[],
+        repeatable: true,
+        summary: "Select this package (when none: the member of this directory, else the default members)",
+    },
+    WORKSPACE,
+    Opt {
+        long: "kind",
+        short: None,
+        value: Some("kind"),
+        values: KINDS,
+        repeatable: true,
+        summary: "Select this kind of root crate (lib and bin when none). `sr build` builds lib in each of its kinds",
+    },
+    Opt {
+        long: "target",
+        short: None,
+        value: Some("target"),
+        values: &[],
+        repeatable: false,
+        summary: "The target (the host when none)",
+    },
+    Opt {
+        long: "profile",
+        short: None,
+        value: Some("name"),
+        values: &[],
+        repeatable: false,
+        summary: "The profile (dev when none)",
+    },
+    Opt {
+        long: "release",
+        short: Some('r'),
+        value: None,
+        values: &[],
+        repeatable: false,
+        summary: "Use the release profile, as `--profile release`",
+    },
+    Opt {
+        long: "features",
+        short: Some('F'),
+        value: Some("list"),
+        values: &[],
+        repeatable: true,
+        summary: "Enable these features of the root packages, separated by commas",
+    },
+    Opt {
+        long: "all-features",
+        short: None,
+        value: None,
+        values: &[],
+        repeatable: false,
+        summary: "Enable each feature of the root packages",
+    },
+    Opt {
+        long: "no-default-features",
+        short: None,
+        value: None,
+        values: &[],
+        repeatable: false,
+        summary: "Disable the default features of the root packages",
+    },
+    Opt {
+        long: "isolated",
+        short: None,
+        value: None,
+        values: &[],
+        repeatable: false,
+        summary: "Give third-party packages only the features that this request enables",
+    },
+    Opt {
+        long: "plan",
+        short: None,
+        value: None,
+        values: &[],
+        repeatable: false,
+        summary: "Print the plan and run nothing",
+    },
+    Opt {
+        summary: "With `--plan`, show the cause of each feature, and the needs, key, and environment of each action",
+        ..EXPLAIN
+    },
+    Opt {
+        long: "fail-fast",
+        short: None,
+        value: None,
+        values: &[],
+        repeatable: false,
+        summary: "Start no action after the first failure",
+    },
+    LOCKED,
+    SINCE,
+    SANITIZE,
+];
+
+/// The options of `sr build`: those of a plan request, and `--deps`.
+const BUILD: [Opt; 17] = [
+    PLAN[0],
+    PLAN[1],
+    PLAN[2],
+    PLAN[3],
+    PLAN[4],
+    PLAN[5],
+    PLAN[6],
+    PLAN[7],
+    PLAN[8],
+    PLAN[9],
+    PLAN[10],
+    PLAN[11],
+    PLAN[12],
+    PLAN[13],
+    PLAN[14],
+    PLAN[15],
+    Opt {
+        long: "deps",
+        short: None,
+        value: None,
+        values: &[],
+        repeatable: false,
+        summary: "Build only the third-party units, from the manifests and the lock",
+    },
+];
+
+/// The options of `sr doc`: those of a plan request but `--kind` and `--since`, `--no-deps`,
+/// `--document-private-items`, and `--open`.
+const DOC: [Opt; 16] = [
+    PLAN[0],
+    PLAN[1],
+    PLAN[3],
+    PLAN[4],
+    PLAN[5],
+    PLAN[6],
+    PLAN[7],
+    PLAN[8],
+    PLAN[9],
+    PLAN[10],
+    PLAN[11],
+    PLAN[12],
+    PLAN[13],
+    Opt {
+        long: "no-deps",
+        short: None,
+        value: None,
+        values: &[],
+        repeatable: false,
+        summary: "Document the root crates only, not the libraries that they link",
+    },
+    Opt {
+        long: "document-private-items",
+        short: None,
+        value: None,
+        values: &[],
+        repeatable: false,
+        summary: "Document the private items of each root crate",
+    },
+    Opt {
+        long: "open",
+        short: None,
+        value: None,
+        values: &[],
+        repeatable: false,
+        summary: "Open the page of the first root crate after a success",
+    },
+];
+
+/// The options of `sr check`: those of a plan request, `--all-contexts`, `--msrv`, and those
+/// of a candidate.
+const CHECK: [Opt; 20] = [
+    PLAN[0],
+    PLAN[1],
+    PLAN[2],
+    PLAN[3],
+    PLAN[4],
+    PLAN[5],
+    PLAN[6],
+    PLAN[7],
+    PLAN[8],
+    PLAN[9],
+    PLAN[10],
+    PLAN[11],
+    PLAN[12],
+    PLAN[13],
+    PLAN[14],
+    SANITIZE,
+    Opt {
+        long: "all-contexts",
+        short: None,
+        value: None,
+        values: &[],
+        repeatable: false,
+        summary: "Check each feature context that the feature policy of a root package declares",
+    },
+    Opt {
+        long: "msrv",
+        short: None,
+        value: None,
+        values: &[],
+        repeatable: false,
+        summary: "Check each feature context of each root package that states `rust-version`, with that exact rustc",
+    },
+    CANDIDATE[0],
+    CANDIDATE[1],
+];
+
+/// `--edits` and `--accept` of `sr check` and `sr test`.
+const CANDIDATE: [Opt; 2] = [
+    Opt {
+        long: "edits",
+        short: None,
+        value: Some("file"),
+        values: &[],
+        repeatable: false,
+        summary: "Check a candidate: the project with the edit set of this JSON Lines file (`-` for standard input)",
+    },
+    Opt {
+        long: "accept",
+        short: None,
+        value: None,
+        values: &[],
+        repeatable: false,
+        summary: "Write the edit set into the project when the candidate passes",
+    },
+];
+
+/// `--package` of a command that checks the whole project when it names no package.
+const PACKAGE_OF_PROJECT: Opt = Opt {
+    summary: "Select this package (each member when none)",
+    ..PLAN[0]
+};
+
+/// The invariants read the policy contexts of the selected packages, which select their own features and crate kinds.
+const INVARIANTS: [Opt; 5] = [PACKAGE_OF_PROJECT, WORKSPACE, PLAN[3], PLAN[4], PLAN[5]];
+
+/// `sr fix` takes the options of the required check, and `--baseline`.
+const FIX: [Opt; 6] = [
+    PACKAGE_OF_PROJECT,
+    WORKSPACE,
+    PLAN[3],
+    PLAN[4],
+    PLAN[5],
+    Opt {
+        long: "baseline",
+        short: None,
+        value: None,
+        values: &[],
+        repeatable: false,
+        summary: "Allow each unused dependency in the root manifest, and write no other fix",
+    },
+];
+
+/// Evidence reads the same unit contexts as a build. It has no execution options.
+const EVIDENCE: [Opt; 12] = [
+    PACKAGE_OF_PROJECT,
+    WORKSPACE,
+    PLAN[2],
+    PLAN[3],
+    PLAN[4],
+    PLAN[5],
+    PLAN[6],
+    PLAN[7],
+    PLAN[8],
+    PLAN[9],
+    Opt {
+        long: "mode",
+        short: None,
+        value: Some("mode"),
+        values: &["check", "build"],
+        repeatable: false,
+        summary: "The producer mode (check when none)",
+    },
+    Opt {
+        long: "fact",
+        short: None,
+        value: Some("kind"),
+        values: crate::evidence::KINDS,
+        repeatable: true,
+        summary: "A requested fact kind (native-output facts when none)",
+    },
+];
+
+/// The options of `sr test`: those of a build request but `--kind`, `--plan`, and `--explain`, those of
+/// a candidate, and those of the plans and the shards of `sr ci` for the obligation `test`.
+/// The profile is `test` when none.
+const TEST: [Opt; 31] = [
+    PLAN[0],
+    PLAN[1],
+    PLAN[3],
+    Opt {
+        summary: "The profile (test when none)",
+        ..PLAN[4]
+    },
+    PLAN[5],
+    PLAN[6],
+    PLAN[7],
+    PLAN[8],
+    PLAN[9],
+    PLAN[12],
+    LOCKED,
+    Opt {
+        long: "no-capture",
+        short: None,
+        value: None,
+        values: &[],
+        repeatable: false,
+        summary: "Give each libtest harness `--nocapture`, and print the output of each run, also when it passed",
+    },
+    Opt {
+        long: "no-run",
+        short: None,
+        value: None,
+        values: &[],
+        repeatable: false,
+        summary: "Build each selected test binary, and run no test",
+    },
+    SINCE,
+    Opt {
+        long: "junit",
+        short: None,
+        value: Some("file"),
+        values: &[],
+        repeatable: false,
+        summary: "Write a JUnit report of each run to this file, also when a run failed",
+    },
+    Opt {
+        long: "failed",
+        short: None,
+        value: None,
+        values: &[],
+        repeatable: false,
+        summary: "Run only the tests that failed last time or have no recorded outcome",
+    },
+    Opt {
+        long: "seed",
+        short: None,
+        value: Some("seed"),
+        values: &[],
+        repeatable: false,
+        summary: "Seed the entropy of each test with this value of 1 to 16 hex digits",
+    },
+    Opt {
+        long: "verify-reuse",
+        short: None,
+        value: None,
+        values: &[],
+        repeatable: false,
+        summary: "Run each test whose recorded pass would stand for its run, and compare the two outcomes",
+    },
+    CANDIDATE[0],
+    CANDIDATE[1],
+    Opt {
+        long: "bless",
+        short: None,
+        value: None,
+        values: &[],
+        repeatable: false,
+        summary: "Write each expected file of a compile-fail case that is missing or differs, and pass its case",
+    },
+    Opt {
+        summary: "Print the items of the tests and their shards, and run nothing",
+        ..CI[1]
+    },
+    CI[2],
+    CI[3],
+    CI[4],
+    Opt {
+        summary: "The JSON output of `sr test --plan` that `--partition` runs",
+        ..CI[5]
+    },
+    CI[6],
+    Opt {
+        long: "coverage",
+        short: None,
+        value: Some("format"),
+        values: COVERAGE,
+        repeatable: true,
+        summary: "Run the tests with the coverage profile, then write this coverage report below target/",
+    },
+    SANITIZE,
+    Opt {
+        long: "bundle",
+        short: None,
+        value: Some("file"),
+        values: &[],
+        repeatable: false,
+        summary: "Build the tests, then write their plan and each file that they need to this file, and run nothing",
+    },
+    Opt {
+        long: "run-bundle",
+        short: None,
+        value: Some("file"),
+        values: &[],
+        repeatable: false,
+        summary: "Run the tests of this bundle with no compile: the shard of `--partition`, else each test",
+    },
+];
+
+/// The reports of `sr test --coverage`, in the order of `exec::Coverage::ALL`.
+pub(crate) const COVERAGE: &[&str] = &["lcov", "json", "html"];
+
+/// The options of `sr bench`: those of `sr test`, with the profile `bench` when none.
+const BENCH: [Opt; 12] = [
+    TEST[0],
+    TEST[1],
+    TEST[2],
+    Opt {
+        summary: "The profile (bench when none)",
+        ..TEST[3]
+    },
+    TEST[4],
+    TEST[5],
+    TEST[6],
+    TEST[7],
+    TEST[8],
+    TEST[9],
+    TEST[10],
+    SANITIZE,
+];
+
+/// The options of `sr fuzz`: those of a request of `sr test` but `--workspace`, `--release`, and
+/// `--isolated`, with the profile `fuzz` and the sanitizer `address` when none, the budget and the seed of each
+/// campaign, the file of one input (One input), `--minimize` (Minimization), and `--no-capture`.
+const FUZZ: [Opt; 15] = [
+    PLAN[0],
+    PLAN[3],
+    Opt {
+        summary: "The profile (fuzz when none)",
+        ..PLAN[4]
+    },
+    PLAN[6],
+    PLAN[7],
+    PLAN[8],
+    PLAN[12],
+    LOCKED,
+    Opt {
+        summary: "The sanitizer of each unit of the target (address when none)",
+        ..SANITIZE
+    },
+    Opt {
+        long: "runs",
+        short: None,
+        value: Some("count"),
+        values: &[],
+        repeatable: false,
+        summary: "Run each campaign for this many inputs, from an empty scratch corpus, with the seed 1 when none",
+    },
+    Opt {
+        long: "seconds",
+        short: None,
+        value: Some("count"),
+        values: &[],
+        repeatable: false,
+        summary: "Run each campaign for this many seconds, from the scratch corpus of the last one",
+    },
+    Opt {
+        long: "seed",
+        short: None,
+        value: Some("seed"),
+        values: &[],
+        repeatable: false,
+        summary: "The seed of libFuzzer for each campaign",
+    },
+    Opt {
+        long: "input",
+        short: None,
+        value: Some("file"),
+        values: &[],
+        repeatable: false,
+        summary: "Run the fuzz crate once on this file, in place of a campaign, and print its output",
+    },
+    Opt {
+        long: "minimize",
+        short: None,
+        value: None,
+        values: &[],
+        repeatable: false,
+        summary: "Write the smallest corpus of equal coverage into the corpus of each fuzz crate, in place of a campaign",
+    },
+    Opt {
+        summary: "Print the kept output of each campaign, also when it passed: the head and the tail of each stream",
+        ..TEST[11]
+    },
+];
+
+/// The options of `sr run`: those of a build request but `--workspace`, `--kind`, `--plan`, and
+/// `--explain`, and the crate to run.
+const RUN: [Opt; 13] = [
+    PLAN[0],
+    PLAN[3],
+    PLAN[4],
+    PLAN[5],
+    PLAN[6],
+    PLAN[7],
+    PLAN[8],
+    PLAN[9],
+    PLAN[12],
+    LOCKED,
+    Opt {
+        long: "bin",
+        short: None,
+        value: Some("name"),
+        values: &[],
+        repeatable: false,
+        summary: "The binary to run",
+    },
+    Opt {
+        long: "example",
+        short: None,
+        value: Some("name"),
+        values: &[],
+        repeatable: false,
+        summary: "The example to run",
+    },
+    SANITIZE,
+];
+
+/// The most bytes of the summary of a command. A command list then fits 80 columns, beside the longest name.
+pub(super) const SUMMARY: usize = 60;
+
+/// Whether the summary of each command of `commands`, and of each command below it, has at most [`SUMMARY`] bytes.
+const fn brief(commands: &[Command]) -> bool {
+    let mut at = 0;
+    while at < commands.len() {
+        if commands[at].summary.len() > SUMMARY || !brief(commands[at].subcommands) {
+            return false;
+        }
+        at += 1;
+    }
+    true
+}
+
+const _: () = assert!(
+    brief(COMMANDS),
+    "shorten the summary of a command, and put the rest in its detail"
+);
+
+/// Each top-level command.
+pub(super) const COMMANDS: &[Command] = &[
+    Command {
+        name: "init",
+        summary: "Create a package in an existing directory",
+        detail: "Existing source files stay.",
+        group: Group::Project,
+        hidden: false,
+        options: &CREATE,
+        args: &[Arg {
+            name: "path",
+            summary: "The package directory (the current directory when none)",
+            required: false,
+            values: &[],
+            rest: false,
+            many: false,
+        }],
+        subcommands: &[],
+    },
+    Command {
+        name: "new",
+        summary: "Create a package in a new directory",
+        detail: "The package becomes a member of the workspace above it.",
+        group: Group::Project,
+        hidden: false,
+        options: &CREATE,
+        args: &[Arg {
+            name: "path",
+            summary: "The new directory",
+            required: true,
+            values: &[],
+            rest: false,
+            many: false,
+        }],
+        subcommands: &[],
+    },
+    Command {
+        name: "import",
+        summary: "Write native manifests for a Cargo workspace",
+        detail: "",
+        group: Group::Project,
+        hidden: false,
+        options: &[Opt {
+            long: "check",
+            short: None,
+            value: None,
+            values: &[],
+            repeatable: false,
+            summary: "Write nothing: import into a private copy, build it, and report",
+        }],
+        args: &[],
+        subcommands: &[],
+    },
+    Command {
+        name: "export",
+        summary: "Write the Cargo files of the project",
+        detail: "The native files of the project are the source.",
+        group: Group::Project,
+        hidden: false,
+        options: &[
+            Opt {
+                long: "check",
+                short: None,
+                value: None,
+                values: &[],
+                repeatable: false,
+                summary: "Write no file, and fail when a Cargo file that git tracks differs from its export",
+            },
+            LOCKED,
+        ],
+        args: &[],
+        subcommands: &[],
+    },
+    Command {
+        name: "build",
+        summary: "Build the project",
+        detail: TRIAL,
+        group: Group::Build,
+        hidden: false,
+        options: &BUILD,
+        args: &[],
+        subcommands: &[],
+    },
+    Command {
+        name: "check",
+        summary: "Check the project",
+        detail: TRIAL,
+        group: Group::Build,
+        hidden: false,
+        options: &CHECK,
+        args: &[],
+        subcommands: &[],
+    },
+    Command {
+        name: "run",
+        summary: "Build a binary and run it",
+        detail: TRIAL,
+        group: Group::Build,
+        hidden: false,
+        options: &RUN,
+        args: &[Arg {
+            name: "args",
+            summary: "The arguments of the program, after `--`",
+            required: false,
+            values: &[],
+            rest: true,
+            many: false,
+        }],
+        subcommands: &[],
+    },
+    Command {
+        name: "test",
+        summary: "Build the tests and run them",
+        detail: TRIAL,
+        group: Group::Build,
+        hidden: false,
+        options: &TEST,
+        args: &[
+            Arg {
+                name: "selector",
+                summary: "Terms that select the tests, such as `crate:main`, `kind:doctest`, `!test:slow*`, or a \
+                          part of a name",
+                required: false,
+                values: &[],
+                rest: false,
+                many: true,
+            },
+            Arg {
+                name: "args",
+                summary: "The arguments of each test harness, after `--`",
+                required: false,
+                values: &[],
+                rest: true,
+                many: false,
+            },
+        ],
+        subcommands: &[],
+    },
+    Command {
+        name: "bench",
+        summary: "Build the benches and run each one alone",
+        detail: "",
+        group: Group::Build,
+        hidden: false,
+        options: &BENCH,
+        args: &[Arg {
+            name: "args",
+            summary: "The arguments of each bench, after `--`",
+            required: false,
+            values: &[],
+            rest: true,
+            many: false,
+        }],
+        subcommands: &[],
+    },
+    Command {
+        name: "fuzz",
+        summary: "Fuzz each fuzz crate",
+        detail: "The build uses the coverage of libFuzzer and a sanitizer. A run fuzzes each crate, runs one input, \
+                 or minimizes each corpus.",
+        group: Group::Build,
+        hidden: false,
+        options: &FUZZ,
+        args: &[Arg {
+            name: "crate",
+            summary: "A fuzz crate to fuzz (each fuzz crate of the root packages when none), or the one fuzz crate \
+                      of `--input`",
+            required: false,
+            values: &[],
+            rest: false,
+            many: true,
+        }],
+        subcommands: &[],
+    },
+    Command {
+        name: "doc",
+        summary: "Document the project with rustdoc",
+        detail: TRIAL,
+        group: Group::Build,
+        hidden: false,
+        options: &DOC,
+        args: &[],
+        subcommands: &[],
+    },
+    Command {
+        name: "fmt",
+        summary: "Format each crate of the project with rustfmt",
+        detail: "",
+        group: Group::Build,
+        hidden: false,
+        options: &[
+            Opt {
+                long: "check",
+                short: None,
+                value: None,
+                values: &[],
+                repeatable: false,
+                summary: "Change no file, and fail when a crate needs formatting",
+            },
+            Opt {
+                long: "stdin",
+                short: None,
+                value: Some("path"),
+                values: &[],
+                repeatable: false,
+                summary: "Print standard input as `sr fmt` formats the file or directory `path`. For \
+                          `rust-analyzer.rustfmt.overrideCommand`, give `.`",
+            },
+            Opt {
+                summary: "Each crate of the project (the default)",
+                ..WORKSPACE
+            },
+        ],
+        args: &[],
+        subcommands: &[],
+    },
+    Command {
+        name: "fix",
+        summary: "Write each confirmed fix, then check again",
+        detail: "Every required context must confirm a fix. The command then checks each context again.",
+        group: Group::Build,
+        hidden: false,
+        options: &FIX,
+        args: &[],
+        subcommands: &[],
+    },
+    Command {
+        name: "ci",
+        summary: "Run each required check",
+        detail: "The root `[policy] required` names the checks.",
+        group: Group::Build,
+        hidden: false,
+        options: &CI,
+        args: &[],
+        subcommands: &[Command {
+            name: "verify",
+            summary: "Check that shard records cover a plan",
+            detail: "The records must cover each assignment of the plan.",
+            group: Group::Build,
+            hidden: false,
+            options: &[
+                Opt {
+                    long: "base",
+                    short: None,
+                    value: Some("record"),
+                    values: &[],
+                    repeatable: true,
+                    summary: "Compare with this shard record of the base commit, and name each failure that it has \
+                              too",
+                },
+                Opt {
+                    long: "native",
+                    short: None,
+                    value: None,
+                    values: &[],
+                    repeatable: false,
+                    summary: "Require that each shard of a bundle ran on a host of its target",
+                },
+            ],
+            args: &[
+                Arg {
+                    name: "plan",
+                    summary: "The JSON output of `sr ci --plan`, or a bundle of `sr test --bundle`",
+                    required: true,
+                    values: &[],
+                    rest: false,
+                    many: false,
+                },
+                Arg {
+                    name: "record",
+                    summary: "The JSON output of `sr ci --partition` for a shard of the plan",
+                    required: false,
+                    values: &[],
+                    rest: false,
+                    many: true,
+                },
+            ],
+            subcommands: &[],
+        }],
+    },
+    Command {
+        name: "preinstantiate",
+        summary: "Preview a helper that compiles selected async methods",
+        detail: "The helper is private. The JSON output gives the edit set for `sr test --edits`.",
+        group: Group::Build,
+        hidden: false,
+        options: &[Opt {
+            long: "output",
+            short: None,
+            value: Some("file"),
+            values: &[],
+            repeatable: false,
+            summary: "Save the exact edit set to a new file for `sr test --edits`",
+        }],
+        args: &[
+            Arg {
+                name: "crate-root",
+                summary: "The consuming library or binary source file",
+                required: true,
+                values: &[],
+                rest: false,
+                many: false,
+            },
+            Arg {
+                name: "method",
+                summary: "A direct dependency method as dependency::Type::method/N (count self among the arguments)",
+                required: true,
+                values: &[],
+                rest: false,
+                many: true,
+            },
+        ],
+        subcommands: &[],
+    },
+    Command {
+        name: "self",
+        summary: "Manage the installed sr executable",
+        detail: "",
+        group: Group::Setup,
+        hidden: false,
+        options: &[],
+        args: &[],
+        subcommands: &[
+            Command {
+                name: "update",
+                summary: "Install a verified release",
+                detail: "Run `sr self rollback` to restore the previous executable.",
+                group: Group::Setup,
+                hidden: false,
+                options: &[],
+                args: &[Arg {
+                    name: "version",
+                    summary: "Version of the release. The default is the latest release",
+                    required: false,
+                    values: &[],
+                    rest: false,
+                    many: false,
+                }],
+                subcommands: &[],
+            },
+            Command {
+                name: "rollback",
+                summary: "Restore the previous release",
+                detail: "",
+                group: Group::Setup,
+                hidden: false,
+                options: &[],
+                args: &[],
+                subcommands: &[],
+            },
+        ],
+    },
+    Command {
+        name: "query",
+        summary: "Show the facts of the project",
+        detail: "",
+        group: Group::Inspect,
+        hidden: false,
+        options: &[
+            Opt {
+                long: "package",
+                short: Some('p'),
+                value: Some("name"),
+                values: &[],
+                repeatable: false,
+                summary: "Only this package",
+            },
+            Opt {
+                long: "crate",
+                short: None,
+                value: Some("name"),
+                values: &[],
+                repeatable: false,
+                summary: "Only crates with this name",
+            },
+            Opt {
+                long: "field",
+                short: None,
+                value: Some("field"),
+                values: crate::view::FIELDS,
+                repeatable: false,
+                summary: "Only this field of each package",
+            },
+            Opt {
+                long: "target",
+                short: None,
+                value: Some("target"),
+                values: &[],
+                repeatable: false,
+                summary: "Only dependencies that can apply on this target",
+            },
+            Opt {
+                long: "view",
+                short: None,
+                value: Some("view"),
+                values: &["declared", "resolved", "contexts", "skeleton"],
+                repeatable: false,
+                summary: "Declared facts, resolved locks, required feature contexts, or the files of `sr build --deps`",
+            },
+            Opt {
+                long: "out",
+                short: None,
+                value: Some("dir"),
+                values: &[],
+                repeatable: false,
+                summary: "The directory that `--view skeleton` writes its files to",
+            },
+            EXPLAIN,
+        ],
+        args: &[],
+        subcommands: &[
+            Command {
+                name: "evidence",
+                summary: "Show known compiler facts and missing work",
+                detail: "The command compiles nothing.",
+                group: Group::Inspect,
+                hidden: false,
+                options: &EVIDENCE,
+                args: &[],
+                subcommands: &[],
+            },
+            Command {
+                name: "invariants",
+                summary: "Check the invariants of each package",
+                detail: "The command reads the retained facts and compiles nothing.",
+                group: Group::Inspect,
+                hidden: false,
+                options: &INVARIANTS,
+                args: &[],
+                subcommands: &[],
+            },
+            Command {
+                name: "config",
+                summary: "Show the effective configuration",
+                detail: "",
+                group: Group::Inspect,
+                hidden: false,
+                options: &[Opt {
+                    summary: "Show where each value comes from",
+                    ..EXPLAIN
+                }],
+                args: &[],
+                subcommands: &[],
+            },
+            Command {
+                name: "toolchain",
+                summary: "Show the selected Rust toolchain",
+                detail: "",
+                group: Group::Inspect,
+                hidden: false,
+                options: &[],
+                args: &[],
+                subcommands: &[],
+            },
+            Command {
+                name: "inventory",
+                summary: "Print the packages of the locks",
+                detail: "The output is one document that dependency tools read.",
+                group: Group::Inspect,
+                hidden: false,
+                options: &[LOCKED, LOCK],
+                args: &[Arg {
+                    name: "format",
+                    summary: "The document to print",
+                    required: true,
+                    values: &["github", "cyclonedx", "spdx"],
+                    rest: false,
+                    many: false,
+                }],
+                subcommands: &[],
+            },
+            Command {
+                name: "timings",
+                summary: "Show the timings of the last build",
+                detail: "",
+                group: Group::Inspect,
+                hidden: false,
+                options: &[],
+                args: &[],
+                subcommands: &[],
+            },
+        ],
+    },
+    Command {
+        name: "why",
+        summary: "Explain a plan or a build",
+        detail: "The answer tells why a plan has something, or why a build ran it.",
+        group: Group::Inspect,
+        hidden: false,
+        options: &[],
+        args: &[],
+        subcommands: &[
+            Command {
+                name: "feature",
+                summary: "Show why each unit has a feature",
+                detail: "",
+                group: Group::Inspect,
+                hidden: false,
+                options: PLAN.split_at(10).0,
+                args: &[Arg {
+                    name: "feature",
+                    summary: "A feature, as `package/feature` or `feature`",
+                    required: true,
+                    values: &[],
+                    rest: false,
+                    many: false,
+                }],
+                subcommands: &[],
+            },
+            Command {
+                name: "lock",
+                summary: "Show what a resolve would change, and why",
+                detail: "",
+                group: Group::Inspect,
+                hidden: false,
+                options: &[],
+                args: &[],
+                subcommands: &[],
+            },
+            Command {
+                name: "package",
+                summary: "Show why the lock has a package",
+                detail: "The answer also tells why the package has its version.",
+                group: Group::Inspect,
+                hidden: false,
+                options: &[],
+                args: &[Arg {
+                    name: "name",
+                    summary: "A package of a lock",
+                    required: true,
+                    values: &[],
+                    rest: false,
+                    many: false,
+                }],
+                subcommands: &[],
+            },
+            Command {
+                name: "rebuild",
+                summary: "Show why the last build ran a crate",
+                detail: "The answer gives the cause of each action of the crate.",
+                group: Group::Inspect,
+                hidden: false,
+                options: &[],
+                args: &[Arg {
+                    name: "crate",
+                    summary: "A crate of the last build",
+                    required: true,
+                    values: &[],
+                    rest: false,
+                    many: false,
+                }],
+                subcommands: &[],
+            },
+        ],
+    },
+    Command {
+        name: "editor",
+        summary: "Give an editor what a file needs",
+        detail: "",
+        group: Group::Inspect,
+        hidden: false,
+        options: &[],
+        args: &[],
+        subcommands: &[
+            Command {
+                name: "project",
+                summary: "Print the rust-analyzer project of a file",
+                detail: "The project file holds the packages of the file.",
+                group: Group::Inspect,
+                hidden: false,
+                options: &[],
+                args: &EDITOR,
+                subcommands: &[],
+            },
+            Command {
+                name: "check",
+                summary: "Check the packages of a file",
+                detail: "The command prints each rustc diagnostic once. A JSON request with path and version reads the unsaved buffer from standard input.",
+                group: Group::Inspect,
+                hidden: false,
+                options: &[],
+                args: &EDITOR,
+                subcommands: &[],
+            },
+        ],
+    },
+    Command {
+        name: "lock",
+        summary: "Resolve each domain and write its lock",
+        detail: "A lock that records the current inputs stays as it is.",
+        group: Group::Dependencies,
+        hidden: false,
+        options: &[LOCKED],
+        args: &[],
+        subcommands: &[],
+    },
+    Command {
+        name: "update",
+        summary: "Take newer versions of locked packages",
+        detail: "The command resolves each lock again, for one package or for each package.",
+        group: Group::Dependencies,
+        hidden: false,
+        options: &[Opt {
+            long: "precise",
+            short: None,
+            value: Some("version|revision"),
+            values: &[],
+            repeatable: false,
+            summary: "Take this version of the package, or this revision of its git source",
+        }],
+        args: &[Arg {
+            name: "package",
+            summary: "The package whose versions move (each package when none)",
+            required: false,
+            values: &[],
+            rest: false,
+            many: false,
+        }],
+        subcommands: &[],
+    },
+    Command {
+        name: "add",
+        summary: "Add dependencies to a manifest, then lock",
+        detail: "The edit keeps each other byte of the manifest.",
+        group: Group::Dependencies,
+        hidden: false,
+        options: &ADD,
+        args: &[Arg {
+            name: "dep",
+            summary: "A dependency: `name`, or `name@requirement`",
+            required: true,
+            values: &[],
+            rest: false,
+            many: true,
+        }],
+        subcommands: &[],
+    },
+    Command {
+        name: "remove",
+        summary: "Remove dependencies from a manifest, then lock",
+        detail: "The command also removes the feature entries that name them.",
+        group: Group::Dependencies,
+        hidden: false,
+        options: &ENTRY,
+        args: &[Arg {
+            name: "dep",
+            summary: "The name of a dependency",
+            required: true,
+            values: &[],
+            rest: false,
+            many: true,
+        }],
+        subcommands: &[],
+    },
+    Command {
+        name: "fetch",
+        summary: "Fetch each source and toolchain into the store",
+        detail: "The store then holds what a build can need, so the project builds offline.",
+        group: Group::Dependencies,
+        hidden: false,
+        options: &[LOCKED],
+        args: &[],
+        subcommands: &[],
+    },
+    Command {
+        name: "vendor",
+        summary: "Write locked sources into the vendor directory",
+        detail: "Each build then reads that directory.",
+        group: Group::Dependencies,
+        hidden: false,
+        options: &[LOCKED],
+        args: &[],
+        subcommands: &[],
+    },
+    Command {
+        name: "package",
+        summary: "Write the archive of each package",
+        detail: "Each archive is for the registry of its package. It holds the files that the crates and the build of \
+                 the package read. With `include`, it holds the selected files and the declared readme and license file.",
+        group: Group::Publish,
+        hidden: false,
+        options: &[
+            Opt {
+                long: "package",
+                short: Some('p'),
+                value: Some("name"),
+                values: &[],
+                repeatable: true,
+                summary: "A package to archive (the member of this directory, else each member with `publish`)",
+            },
+            REGISTRY,
+            Opt {
+                long: "list",
+                short: None,
+                value: None,
+                values: &[],
+                repeatable: false,
+                summary: "Print the files of each archive, and write no archive",
+            },
+            Opt {
+                long: "no-verify",
+                short: None,
+                value: None,
+                values: &[],
+                repeatable: false,
+                summary: "Do not build each archive as a consumer gets it",
+            },
+        ],
+        args: &[],
+        subcommands: &[],
+    },
+    Command {
+        name: "publish",
+        summary: "Publish each package to its registry",
+        detail: "The command packages each package and sends each archive once. Then it waits for the index of the \
+                 registry.",
+        group: Group::Publish,
+        hidden: false,
+        options: &[
+            Opt {
+                long: "package",
+                short: Some('p'),
+                value: Some("name"),
+                values: &[],
+                repeatable: true,
+                summary: "A package to publish (the member of this directory, else each member with `publish`)",
+            },
+            REGISTRY,
+            TOKEN,
+            Opt {
+                long: "no-verify",
+                short: None,
+                value: None,
+                values: &[],
+                repeatable: false,
+                summary: "Do not build each archive as a consumer gets it",
+            },
+        ],
+        args: &[],
+        subcommands: &[],
+    },
+    Command {
+        name: "yank",
+        summary: "Yank a version of a package",
+        detail: "`--undo` takes the yank back. The command waits for the index of the registry.",
+        group: Group::Publish,
+        hidden: false,
+        options: &[
+            Opt {
+                long: "undo",
+                short: None,
+                value: None,
+                values: &[],
+                repeatable: false,
+                summary: "Take the yank of the version back",
+            },
+            REGISTRY,
+            TOKEN,
+        ],
+        args: &[Arg {
+            name: "name@version",
+            summary: "The version to yank",
+            required: true,
+            values: &[],
+            rest: false,
+            many: false,
+        }],
+        subcommands: &[],
+    },
+    Command {
+        name: "help",
+        summary: "Show help for subrosa or a command",
+        detail: "",
+        group: Group::Help,
+        hidden: false,
+        options: &[],
+        args: &[Arg {
+            name: "command",
+            summary: "The command to describe",
+            required: false,
+            values: &[],
+            rest: false,
+            many: true,
+        }],
+        subcommands: &[],
+    },
+    Command {
+        name: "explain",
+        summary: "Explain a diagnostic code",
+        detail: "",
+        group: Group::Help,
+        hidden: false,
+        options: &[],
+        args: &[Arg {
+            name: "code",
+            summary: "A diagnostic code, such as SR0002",
+            required: true,
+            values: &[],
+            rest: false,
+            many: false,
+        }],
+        subcommands: &[],
+    },
+    Command {
+        name: "completions",
+        summary: "Print a shell completion script",
+        detail: "",
+        group: Group::Setup,
+        hidden: false,
+        options: &[],
+        args: &[Arg {
+            name: "shell",
+            summary: "The shell to complete for",
+            required: true,
+            values: &["bash", "zsh", "fish", "powershell"],
+            rest: false,
+            many: false,
+        }],
+        subcommands: &[],
+    },
+    Command {
+        name: "clean",
+        summary: "Remove the build state of this workspace",
+        detail: "The command removes the state, the incremental slots, and `target/`. In a Cargo checkout with no \
+                 `subrosa.toml`, it removes the output directory of the trial, and `target/` of Cargo stays. It keeps \
+                 each output that the store shares.",
+        group: Group::Setup,
+        hidden: false,
+        options: &[],
+        args: &[],
+        subcommands: &[],
+    },
+    Command {
+        name: "store",
+        summary: "Manage the store of this machine",
+        detail: "",
+        group: Group::Setup,
+        hidden: false,
+        options: &[],
+        args: &[],
+        subcommands: &[
+            Command {
+                name: "gc",
+                summary: "Remove what no workspace holds",
+                detail: "The command then removes the oldest items until the store is in its budget.",
+                group: Group::Setup,
+                hidden: false,
+                options: &[Opt {
+                    long: "ci",
+                    short: None,
+                    value: None,
+                    values: &[],
+                    repeatable: false,
+                    summary: "Keep outputs and records, and remove blobs and sources by age and budget, because CI \
+                              fetches them again",
+                }],
+                args: &[],
+                subcommands: &[],
+            },
+            Command {
+                name: "stats",
+                summary: "Count the bytes of each store class",
+                detail: "The classes are logical, physical, pinned, and reclaimable.",
+                group: Group::Setup,
+                hidden: false,
+                options: &[],
+                args: &[],
+                subcommands: &[],
+            },
+            Command {
+                name: "verify",
+                summary: "Verify each record, tree, and file",
+                detail: "The command stops at the first one that does not verify.",
+                group: Group::Setup,
+                hidden: false,
+                options: &[],
+                args: &[],
+                subcommands: &[],
+            },
+        ],
+    },
+    Command {
+        name: "debug",
+        summary: "Tools for developing subrosa",
+        detail: "",
+        group: Group::Debug,
+        hidden: true,
+        options: &[],
+        args: &[],
+        subcommands: &[
+            Command {
+                name: "hash",
+                summary: "Print a file's content digest",
+                detail: "",
+                group: Group::Debug,
+                hidden: false,
+                options: &[],
+                args: &[Arg {
+                    name: "file",
+                    summary: "The file to hash",
+                    required: true,
+                    values: &[],
+                    rest: false,
+                    many: false,
+                }],
+                subcommands: &[],
+            },
+            Command {
+                name: "reference",
+                summary: "Print a reference page as Markdown",
+                detail: "",
+                group: Group::Debug,
+                hidden: false,
+                options: &[Opt {
+                    long: "site",
+                    short: None,
+                    value: Some("dir"),
+                    values: &[],
+                    repeatable: false,
+                    summary: "Write the pages for the website below this directory, one file for each command or code",
+                }],
+                args: &[Arg {
+                    name: "page",
+                    summary: "The page to print",
+                    required: true,
+                    values: &["commands", "codes", "manifest-keys", "configuration", "environment"],
+                    rest: false,
+                    many: false,
+                }],
+                subcommands: &[],
+            },
+            Command {
+                name: "schema",
+                summary: "Print the JSON schema of `subrosa.toml`",
+                detail: "",
+                group: Group::Debug,
+                hidden: false,
+                options: &[],
+                args: &[],
+                subcommands: &[],
+            },
+            Command {
+                name: "surface",
+                summary: "Print the surface table as JSON",
+                detail: "",
+                group: Group::Debug,
+                hidden: false,
+                options: &[],
+                args: &[],
+                subcommands: &[],
+            },
+        ],
+    },
+];

@@ -1,0 +1,69 @@
+--- a/crates/globset/src/lib.rs
++++ b/crates/globset/src/lib.rs
+@@ -438,21 +438,22 @@
+     /// were matched, then `into` will be empty.
+     ///
+     /// This takes a Candidate as input, which can be used to amortize the
+-    /// cost of preparing a path for matching.
++    /// cost of preparing a path for matching. Returns true if any glob matched.
+     pub fn matches_candidate_into(
+         &self,
+         path: &Candidate<'_>,
+         into: &mut Vec<usize>,
+-    ) {
++    ) -> bool {
+         into.clear();
+         if self.is_empty() {
+-            return;
++            return false;
+         }
+         for strat in &self.strats {
+             strat.matches_into(path, into);
+         }
+         into.sort();
+         into.dedup();
++        !into.is_empty()
+     }
+
+     /// Builds a new matcher from a collection of Glob patterns.
+@@ -792,7 +793,10 @@
+         if candidate.ext.is_empty() {
+             return false;
+         }
+-        self.0.contains_key(candidate.ext.as_bytes())
++        let ext = candidate.ext.as_bytes();
++        self.0.contains_key(ext)
++            || (ext.iter().any(u8::is_ascii_uppercase)
++                && self.0.contains_key(ext.to_ascii_lowercase().as_slice()))
+     }
+
+     fn matches_all(&self, candidate: &Candidate<'_>) -> bool {
+@@ -808,7 +812,14 @@
+         if candidate.ext.is_empty() {
+             return;
+         }
+-        if let Some(hits) = self.0.get(candidate.ext.as_bytes()) {
++        let ext = candidate.ext.as_bytes();
++        let hits = self.0.get(ext).or_else(|| {
++            ext.iter()
++                .any(u8::is_ascii_uppercase)
++                .then(|| self.0.get(ext.to_ascii_lowercase().as_slice()))
++                .flatten()
++        });
++        if let Some(hits) = hits {
+             matches.extend(hits);
+         }
+     }
+--- a/crates/ignore/src/gitignore.rs
++++ b/crates/ignore/src/gitignore.rs
+@@ -267,7 +267,9 @@
+         let path = path.as_ref();
+         let mut matches = self.matches.as_ref().unwrap().get();
+         let candidate = Candidate::new(path);
+-        self.set.matches_candidate_into(&candidate, &mut *matches);
++        if !self.set.matches_candidate_into(&candidate, &mut *matches) {
++            return Match::None;
++        }
+         for &i in matches.iter().rev() {
+             let glob = &self.globs[i];
+             if !glob.is_only_dir() || is_dir {

@@ -1,0 +1,15 @@
+[package]
+name = "semver-oracle"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+description = "Generates tests/fixtures/semver from the crates.io index, with the semver crate as the oracle."
+
+# A standalone workspace: `semver` never enters subrosa's lockfile.
+[workspace]
+
+[dependencies]
+semver = "=1.0.28"
+# Only for reading index lines and writing fixtures; never for expected values.
+subrosa = { path = "../.." }

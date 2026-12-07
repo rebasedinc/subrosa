@@ -1,0 +1,183 @@
+# Contributing
+
+## Setup
+
+Install [rustup](https://rustup.rs). CI uses the release that `.github/actions/rust` pins.
+Then install the pinned toolchain once:
+
+```sh
+rustup toolchain install     # reads rust-toolchain.toml
+cargo xtask tools            # installs the pinned cargo-nextest, cargo-deny, and old compiler
+cargo xtask tools-check      # proves the toolchain, components, and tools, installing nothing
+```
+
+Live fuzzing also needs a C++ compiler: the Xcode command-line tools on macOS, `build-essential` on Linux.
+
+`cargo xtask test` checks each completion script with its own shell, and fails if a shell is missing:
+
+- Unix: bash, zsh, and fish (`brew install fish` on macOS, `apt-get install zsh fish` on Linux).
+- Windows: PowerShell 7 (`pwsh`).
+
+## Commands
+
+`cargo xtask` is the one command front door. It is a `--locked` alias in `.cargo/config.toml`.
+
+```sh
+cargo xtask fix -p subrosa          # daily: format each workspace, then lint and fix the selected packages
+cargo xtask test -p subrosa         # daily: tests of the selected packages; accepts Nextest filters with -E
+cargo xtask gate                    # the full gate, once at the end of the work: each fix, then each check
+cargo xtask gate --check            # the same with no writes, as CI runs it
+cargo xtask tools                   # install or repair the pinned tools
+cargo xtask tools-check             # verify the toolchain and tools without installing anything
+cargo xtask sha256 <file>...         # print SHA-256 digests through rscrypto
+cargo xtask update [--check]        # the only command that changes lockfiles
+cargo xtask update --workspace      # lock manifest changes and keep compatible dependency revisions
+cargo xtask fuzz --all --seconds 60 # open-ended fuzzing (--runs N --seed S reproduces a CI run)
+cargo xtask oracle --corpus         # compare the builds and test outcomes of subrosa and Cargo on the pinned corpus
+cargo xtask mutants --since HEAD~1 --file 'src/store/**' # include changed fields and functions in the store
+cargo xtask self-host               # subrosa formats, checks, builds, and tests this repository, then Cargo does
+cargo xtask bench gzip <manifest>   # compress each archive of a pinned path list, with hashes and raw timings
+cargo xtask lab check ripgrep       # a daily workflow against Cargo or --against TOOL (benches/README.md)
+cargo xtask bench report            # the tables of the daily workflows from the records of each lab run
+cargo xtask soak --seed 1 --hours 168 # the soak of parallel agent work, a long gate (--until STEP replays a seed)
+cargo run --locked -- --help        # the `sr` binary
+SUBROSA_BLESS=1 cargo test --locked --lib cli::   # rewrite CLI snapshots after an intended output change
+```
+
+Select the `build`, `cli`, or `formats` integration test binary with `--test`.
+The CLI and format suites use their module names as case prefixes.
+For example, `cargo xtask test -p subrosa --test cli -E 'test(/^lock::/)'` runs the lock suite.
+
+`fix`, `test`, and `gate` share one implementation. Doctests run in the gate.
+
+Rehearse the release from the pushed commit under review. Set `BRANCH` to its branch and `CAND` to its full Git commit.
+
+```sh
+gh workflow run release.yml --repo rebasedinc/subrosa --ref "$BRANCH" -f sha="$CAND" -f dry_run=true
+```
+
+The rehearsal runs each CI lane and self-hosting. GitHub supplies the native runners.
+The same run builds and verifies four native archives. Download its `release-bundle` artifact.
+For a release, dispatch from `main` with the same reviewed commit and `dry_run=false`.
+After the checks pass, the workflow tags the commit with the version in `subrosa.toml`, such as `subrosa-v0.1.0`.
+The archive workflow stages the archives and installers in a GitHub draft.
+Verify the archive revisions, sign each checksum, and add the four signatures to the draft.
+Run `cargo xtask dist publish <tag>` to verify the signatures and publish the standalone executables.
+
+`cargo xtask gate` runs these steps, in order:
+
+1. **Toolchain and tools.** The active toolchain is the `rust-toolchain.toml` pin, with each component that it
+   lists. The tools are the versions pinned in `xtask/src/toolchain.rs`. The step reports each version and
+   each ignored override.
+2. **Fuzz workspace and members.** Each target in `fuzz/Cargo.toml` has a committed corpus, and each corpus has a
+   target. The fuzz workspace and `tools/semver-oracle` pin the same exact `semver`. Each member of the main
+   workspace inherits the workspace lints. The gate runs `sr test --locked --profile replay kind:fuzz`.
+   The replay profile uses line tables to reduce compiler memory use on Windows.
+3. **Checks.** fmt and clippy over each workspace, which first write their fixes unless `--check` is given. Between
+   them, the check of `xtask/src/test_only.rs` fails on each public item of the library that only tests name. The
+   Cargo files of `sr export`, written first in the same way. Tests and doctests with `sr test`, whose `[test]` is the
+   import of `.config/nextest.toml` (no retries, flaky results fail, each failure reported). rustdoc over public and
+   private items, with warnings denied. cargo-deny (advisories, licenses, bans, sources) over each workspace.
+4. **Live fuzzing (Unix).** Each fuzz target runs under AddressSanitizer, from a new scratch corpus, for a
+   fixed number of executions with a fixed seed. `SUBROSA_FUZZ_RUNS` and `SUBROSA_FUZZ_SEED` override the defaults in
+   `xtask/src/gate.rs` and `xtask/src/fuzz.rs`. A value that is not a number stops the gate. A failure reproduces
+   exactly with `cargo xtask fuzz <target> --runs N --seed S`. With `SUBROSA_FUZZ_RUNS` unset, the gate fuzzes
+   nothing until the readiness campaign ([Long gates](#long-gates)). The campaign sets `SUBROSA_FUZZ_RUNS=20000`.
+   The CI lanes set `SUBROSA_FUZZ_RUNS=0`. `cargo xtask fuzz --all --runs push` gives each target its count of `PUSH`
+   in `xtask/src/fuzz.rs`: 2,000,000, or about 60 s of a slower target. A manual run of
+   `.github/workflows/fuzz.yml` runs 2,000,000 executions of each target.
+5. **Lockfiles.** No `Cargo.lock` changed.
+
+## Determinism contract
+
+- **Toolchain.** The nightly pinned in `rust-toolchain.toml`, everywhere: local, CI, fuzzing, benchmarks, and
+  releases. Advance the date only after you review each release note in between and get a clean
+  `cargo xtask gate`. There is no `rust-version`, because a release number cannot express a nightly
+  requirement.
+- **Environment.** Each Cargo command that xtask runs follows these rules:
+  - It removes the variables selected by `run::overrides`, including ambient profile variables and target compiler flags.
+    It cannot bless snapshots. Empty `RUSTFLAGS` and `RUSTDOCFLAGS` override flags in Cargo configuration.
+  - It selects Cargo through `rustup run` with the repository pin. Version probes use the same selection.
+  - It sets `RUSTUP_TOOLCHAIN` to the pin, so `rustc` runs from dependency directories cannot fall back to
+    another toolchain. It also sets `RUSTUP_AUTO_INSTALL=0`.
+  - It runs no `rustc` wrapper, also when `~/.cargo/config.toml` configures one. `cargo xtask oracle` alone runs
+    xtask as the wrapper of Cargo, and a copy of it as the `rustc` of the toolchain of subrosa, which record each rustc
+    run.
+  - `cargo xtask oracle` gives the Cargo of each project copy the configuration of that project, as `sr import`
+    reads it: a private `CARGO_HOME` with no configuration of the user, no `RUSTFLAGS`, and no inherited `CARGO_*`
+    variable.
+  - xtask sets the few flags that it needs explicitly.
+- **Lockfiles.** Each workspace commits its `Cargo.lock`. The workspaces are in `WORKSPACES` in
+  `xtask/src/run.rs`: the main one, `fuzz/`, and `tools/semver-oracle/`. Routine commands use `--locked`. Only
+  `cargo xtask update` changes resolution.
+- **Bytes.** `.gitattributes` makes each text file LF and keeps conformance fixtures and fuzz corpora
+  byte-exact. rustfmt writes LF.
+- **Generated files** say how to generate them again: `src/cli/width_table.rs`
+  (`cargo xtask unicode <ucd-dir>`), `tests/fixtures/semver/` (`tools/semver-oracle`), and CLI snapshots
+  (`SUBROSA_BLESS=1`). Generated workspaces and benchmark checkouts use a git with no global configuration, a fixed
+  identity and fixed dates, and no line-ending conversion.
+- **Nightly capabilities in use.** `-Zsanitizer=address`, owned by `xtask fuzz` and validated by each Unix
+  `cargo xtask gate`. The `Allocator` API, which needs no gate from 1.101, owned by `sys::rt::Charge`. No
+  `#![feature]` gates.
+
+## Lanes
+
+The lane matrix of `.github/workflows/ci.yml` is the one authority. The lanes are Linux x64 and ARM64 with glibc, and
+Windows x64 MSVC, on GitHub-hosted runners. A static `sr` is no product: a test that
+starts `sr` needs the tracer in that `sr` (owner, 2026-11-25). `deny.toml` checks the graph of
+each lane target, of the local macOS lane, and of the run-only tier. macOS AArch64 is qualified by `cargo xtask gate`
+on the local development machine, never in CI. A lane that has not run is not qualified.
+
+Pushes compare with the last main commit that passed CI. Pull requests compare with their base commit.
+Changes limited to the recorded terminal demo and its replay guide skip the platform checks.
+Manual validation and release rehearsals run every lane and self-hosting.
+
+## Long gates
+
+The native CI lanes replay the committed fuzz inputs. Run the two long workflows on the reviewed commit.
+Each workflow uses GitHub-hosted Ubuntu x64 runners. Each allows four simultaneous workers and keeps results for 14 days.
+
+1. Run `gh workflow run fuzz.yml --ref main`. Each target runs two million inputs with seed 1.
+   Set `-f target=<name>` to check one target. Each target returns its result file. A finding, timeout, or missing report leaves the check open.
+2. Run `gh workflow run mutation.yml --ref main -f since=<last-qualified-commit> -f owner=all`.
+   Use `since=initial` when the branch has no qualified ancestor. Add `-f plan_only=true` to inspect the selection first.
+   Select one named owner to bound a run. Release qualification requires results for every owner.
+   The workflow tests the unmodified baseline in every shard and compares the combined outcomes with the original selection.
+   A missed mutation, timeout, or missing outcome fails the audit.
+3. Run `cargo xtask soak` for the approved time on the approved hosts. Keep its records outside Git.
+   Use the same seed and `--until <step>` to replay a difference.
+
+`benches/` contains the executable benchmark, pinned inputs, and reproduction commands.
+`benchmarks/` contains the current measurements and reports.
+Use `cargo xtask` for contributor checks. The workflows use the helper scripts under `.github/`.
+The release archives include the public installers from `installer/`. The registry tool in `registry/` builds the signed package index.
+
+## Tools
+
+The pinned toolchain, rustup, two tools, and an old compiler. `TOOLS` in `xtask/src/toolchain.rs` pins the tools and
+is the only authority for their versions. `cargo xtask tools` installs them from source with the pinned nightly and
+`--locked`. `OLD_RUSTC` in the same file pins the old stable compiler that tests of an older toolchain use (rustc
+1.78.0). `cargo xtask tools` installs it through rustup, and `cargo xtask tools-check` requires it.
+
+| Tool | Configuration |
+| --- | --- |
+| cargo-nextest | `.config/nextest.toml` (its `nextest-version` is checked against the pin) |
+| cargo-deny | `deny.toml` |
+
+`sr` compiles no C or C++: `deny.toml` bans the crates that build or link it.
+
+## Guides
+
+`docs/guides/` holds the public guides for Rust developers and their agents, in plain Markdown. `README.md` is their
+index, and `llms.txt` is the same index for agents.
+
+1. Write in ASD-STE100 Issue 9: one idea in each sentence, the active voice, and the imperative for instructions.
+2. Give each page one job. Its title names the job.
+3. Under the title, write one sentence that tells what the page does for the reader.
+4. Write each procedure as numbered steps. Give each step one command.
+5. Show the exact command and its exact output in a `console` block.
+6. Keep a guide to its task. Link the reference for each detail, and do not copy the detail.
+7. Put each limit on the page where it applies, with its code. `reference/support.md` lists each limit.
+8. End each guide with `## Next`, with at most three links.
+9. Do not edit a generated page. Change its source, then write the page again with its command.
+10. Give each page the same description in `README.md` and in `llms.txt`.

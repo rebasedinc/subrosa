@@ -1,0 +1,86 @@
+name: Install Rust
+description: >-
+  rustup-init pinned by version and SHA-256, then the toolchain pinned by
+  rust-toolchain.toml.
+inputs:
+  host-triple:
+    description: The host rustup-init is built for
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Make room for native builds on the temporary Linux runner
+      if: runner.environment == 'github-hosted' && runner.os == 'Linux'
+      shell: bash
+      run: |
+        df -h "$GITHUB_WORKSPACE"
+        # These SDKs ship in the runner image. The Rust gate uses none of them.
+        sudo rm -rf -- /usr/local/lib/android /usr/local/.ghcup /usr/share/dotnet /usr/share/swift /opt/hostedtoolcache/CodeQL
+        df -h "$GITHUB_WORKSPACE"
+
+    # The rustup-init release, and the SHA-256 of its build for each host.
+    - name: Pin rustup-init
+      id: rustup
+      shell: bash
+      env:
+        HOST: ${{ inputs.host-triple }}
+      run: |
+        case "$HOST" in
+          x86_64-unknown-linux-gnu) sha256=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55 ;;
+          aarch64-unknown-linux-gnu) sha256=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282 ;;
+          x86_64-pc-windows-msvc) sha256=38027d51d69a5d05493627a0634dbea52d6cd793c8f072d2373d3f4163eec7db ;;
+          aarch64-apple-darwin) sha256=63752a1919a3a4793173ec70f8f212621a7ce38ba6a246095984482f4de20f9f ;;
+          *) echo "::error::no rustup-init digest for $HOST"; exit 1 ;;
+        esac
+        echo "version=1.29.3" >> "$GITHUB_OUTPUT"
+        echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+
+    # The release workflow builds the macOS release on a GitHub-hosted runner. No lane runs on macOS.
+    - name: Install Rust (Linux and macOS)
+      if: runner.os != 'Windows'
+      shell: bash
+      env:
+        RUSTUP_VERSION: ${{ steps.rustup.outputs.version }}
+        HOST: ${{ inputs.host-triple }}
+        SHA256: ${{ steps.rustup.outputs.sha256 }}
+      run: |
+        set -euo pipefail
+        sum=sha256sum
+        if [ "$RUNNER_OS" = macOS ]; then
+          sum="shasum -a 256"
+        else
+          sudo apt-get update -qq
+          # zsh and fish: `cargo xtask gate` checks every completion script with its shell.
+          sudo apt-get install -y -qq --no-install-recommends build-essential curl ca-certificates zsh fish
+        fi
+        curl --disable --proto '=https' --proto-redir '=https' -sSfL -o rustup-init \
+          "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/$HOST/rustup-init"
+        echo "$SHA256  rustup-init" | $sum -c -
+        chmod +x rustup-init
+        ./rustup-init -y --no-modify-path --profile minimal --default-toolchain none
+        rm rustup-init
+        echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+        "$HOME/.cargo/bin/rustup" toolchain install
+
+    - name: Install Rust (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        RUSTUP_VERSION: ${{ steps.rustup.outputs.version }}
+        SHA256: ${{ steps.rustup.outputs.sha256 }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        # The image preinstalls Rust under C:\Rust and points CARGO_HOME and
+        # RUSTUP_HOME there. Own both homes, for this step and every later one,
+        # so none of that installation leaks in.
+        $env:CARGO_HOME = "$env:USERPROFILE\.cargo"
+        $env:RUSTUP_HOME = "$env:USERPROFILE\.rustup"
+        "CARGO_HOME=$env:CARGO_HOME", "RUSTUP_HOME=$env:RUSTUP_HOME" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+        $installer = Join-Path $env:RUNNER_TEMP 'rustup-init.exe'
+        Invoke-WebRequest "https://static.rust-lang.org/rustup/archive/$env:RUSTUP_VERSION/x86_64-pc-windows-msvc/rustup-init.exe" -OutFile $installer
+        if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne $env:SHA256) { throw 'rustup-init.exe digest mismatch' }
+        & $installer -y --no-modify-path --profile minimal --default-toolchain none
+        if ($LASTEXITCODE -ne 0) { throw 'rustup-init failed' }
+        "$env:USERPROFILE\.cargo\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+        & "$env:USERPROFILE\.cargo\bin\rustup.exe" toolchain install
+        if ($LASTEXITCODE -ne 0) { throw 'toolchain install failed' }

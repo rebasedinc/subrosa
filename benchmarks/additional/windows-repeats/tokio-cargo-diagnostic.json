@@ -1,0 +1,19 @@
+{
+  "command": [
+    "cargo",
+    "+nightly-2026-11-25",
+    "check",
+    "--workspace",
+    "--all-targets",
+    "--locked",
+    "--offline",
+    "--quiet"
+  ],
+  "exit": 101,
+  "errors": [
+    "error[E0601]: `main` function not found in crate `fs`",
+    "error: could not compile `benches` (bench \"fs\") due to 1 previous error",
+    "error[E0601]: `main` function not found in crate `signal`",
+    "error: could not compile `benches` (bench \"signal\") due to 1 previous error"
+  ]
+}

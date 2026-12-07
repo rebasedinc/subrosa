@@ -1,0 +1,17 @@
+name: Install mutation tools
+description: Install the pinned Rust toolchain and cargo-mutants.
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/rust
+      with:
+        host-triple: x86_64-unknown-linux-gnu
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: ~/.cargo/bin/cargo-mutants
+        key: cargo-mutants-27.1.0-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+    - shell: bash
+      run: |
+        if [[ $(cargo mutants --version 2>/dev/null || true) != 'cargo-mutants 27.1.0' ]]; then
+          cargo install --locked cargo-mutants --version '=27.1.0'
+        fi

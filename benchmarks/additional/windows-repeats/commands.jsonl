@@ -1,0 +1,15 @@
+{"name": "cargo-tokio", "command": ["cargo", "xtask", "bench", "cargo", "--project", "tokio"], "exit": 1, "seconds": 169.424}
+{"name": "cargo-ws-10000-f4-k3", "command": ["cargo", "xtask", "bench", "cargo", "--project", "ws-10000-f4-k3"], "exit": 0, "seconds": 648.956}
+{"name": "cargo-uv", "command": ["cargo", "xtask", "bench", "cargo", "--project", "uv"], "exit": 0, "seconds": 24.794}
+{"name": "cargo-zed", "command": ["cargo", "xtask", "bench", "cargo", "--project", "zed"], "exit": 0, "seconds": 233.612}
+{"name": "cargo-iggy", "command": ["cargo", "xtask", "bench", "cargo", "--project", "iggy"], "exit": 0, "seconds": 53.289}
+{"name": "worktree", "command": ["cargo", "xtask", "lab", "worktree", "--runs", "5"], "exit": 124, "seconds": 1150.054}
+{"name": "check", "command": ["cargo", "xtask", "lab", "check", "--runs", "5", "ripgrep"], "exit": 0, "seconds": 471.761}
+{"name": "test", "command": ["cargo", "xtask", "lab", "test", "--runs", "5", "semver"], "exit": 124, "seconds": 780.159}
+{"name": "doc", "command": ["cargo", "xtask", "lab", "doc", "--runs", "5", "ripgrep"], "exit": 0, "seconds": 431.421}
+{"name": "since", "command": ["cargo", "xtask", "lab", "since", "--runs", "5", "ripgrep"], "exit": 0, "seconds": 80.211}
+{"name": "lock", "command": ["cargo", "xtask", "lab", "lock", "--runs", "5", "ripgrep"], "exit": 0, "seconds": 30.752}
+{"name": "observer", "command": ["cargo", "xtask", "lab", "observer", "--runs", "5", "ripgrep"], "exit": 0, "seconds": 354.278}
+{"name": "coverage", "command": ["cargo", "xtask", "lab", "coverage", "--runs", "5", "semver"], "exit": 0, "seconds": 262.832}
+{"name": "edit", "command": ["cargo", "xtask", "lab", "edit", "--runs", "5"], "exit": 1, "seconds": 0.581}
+{"name": "build", "command": ["cargo", "xtask", "lab", "build", "--runs", "5", "ripgrep"], "exit": 124, "seconds": 1049.046}

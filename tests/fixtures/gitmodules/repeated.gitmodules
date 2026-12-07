@@ -1,0 +1,6 @@
+[submodule "r"]
+	path = first
+	path = second
+	url = u
+[submodule "r"]
+	url = later

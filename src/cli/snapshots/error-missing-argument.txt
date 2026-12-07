@@ -1,0 +1,2 @@
+error[SR0006]: `sr explain` needs <code>
+  = help: run `sr explain --help` for its usage

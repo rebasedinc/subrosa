@@ -1,0 +1,11 @@
+error[SR1003]: unknown key `dependecies` in `[package]`
+ --> subrosa.toml:3:1
+  |
+1 | [package]
+  | --------- in this table
+2 | name = "demo"
+3 | dependecies = { serde = "1" }
+  | ^^^^^^^^^^^ not a package key
+  |
+  = note: manifest keys are checked strictly in native projects
+  = help: did you mean `[deps]`?

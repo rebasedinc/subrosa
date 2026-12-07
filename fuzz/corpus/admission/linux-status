@@ -1,0 +1,9 @@
+Name:	cc1
+Umask:	0022
+State:	S (sleeping)
+VmRSS:	    1008 kB
+RssAnon:	       3 kB
+RssFile:	    1000 kB
+RssShmem:	       5 kB
+VmSwap:	       7 kB
+Threads:	1

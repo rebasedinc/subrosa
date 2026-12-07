@@ -1,0 +1,126 @@
+# Parallel work
+
+Work in several worktrees and branches with one store.
+
+## One store for the machine
+
+Worktrees and projects on the same machine can use one store. They reuse an output when subrosa verifies its compiler, configuration, and inputs.
+The machine key `store` names its directory ([Configuration](reference/configuration.md)).
+
+`sr store stats` counts the bytes of the store, by class:
+
+```console
+$ sr store stats
+class         logical   physical     pinned  reclaimable
+outputs      19.4 MiB   19.6 MiB   19.6 MiB     24.0 KiB
+sources       2.5 MiB    3.1 MiB    2.3 MiB    804.0 KiB
+blobs             0 B        0 B        0 B          0 B
+logs        151.7 KiB  192.0 KiB  192.0 KiB          0 B
+incremental  72.5 KiB  112.0 KiB        0 B    112.0 KiB
+staging       1.0 KiB   40.0 KiB        0 B     40.0 KiB
+toolchains  457.9 MiB  463.1 MiB  463.1 MiB     12.0 KiB
+abandoned         0 B        0 B        0 B          0 B
+store  /private/tmp/sr-guides/store · 486.2 MiB of 231.5 GiB · working set 486.2 MiB · 230.9 GiB free
+```
+
+## A second worktree
+
+These steps use the `semver` project of [First steps](first-steps.md), after its first build.
+
+1. Add a worktree.
+
+   ```console
+   $ git worktree add --quiet ../semver-review
+   ```
+
+2. Enter it.
+
+   ```console
+   $ cd ../semver-review
+   ```
+
+3. Build it. This run reused both compiles. The build script ran again.
+
+   ```console
+   $ sr build
+   build        passed     83ms  1 unit compiled · 2 units reused
+   ```
+
+## A branch switch
+
+The store can retain outputs across branch switches. Each build checks whether its previous outputs still apply.
+
+1. Build the branch `topic`, which changes `src/lib.rs`.
+
+   ```console
+   $ sr build
+   build        passed    1.46s  1 unit compiled · 2 units reused
+   ```
+
+2. Switch to `main`.
+
+   ```console
+   $ git switch main
+   Switched to branch 'main'
+   ```
+
+3. Build `main`.
+
+   ```console
+   $ sr build
+   build        passed     17ms  3 units reused
+   ```
+
+4. Switch back to `topic`.
+
+   ```console
+   $ git switch topic
+   Switched to branch 'topic'
+   ```
+
+5. Build `topic`.
+
+   ```console
+   $ sr build
+   build        passed     15ms  3 units reused
+   ```
+
+## Several commands at once
+
+Several `sr` commands, and several agents, can run at once, in one worktree or in many. Each command asks the
+admission service of the machine for CPU slots and memory. So the commands share the machine, and no command
+overloads it. Work that waits for admission names the cause (SR5029). A command that writes the workspace, such as an
+edit or `sr import`, waits for the lock of the workspace (SR5048).
+
+If the operating system reports a cleanup error, commands waiting for that process tree receive the error.
+Subrosa holds its CPU slots until the operating system confirms that the tree has stopped.
+
+On Windows, `sr import` and `sr fetch` release their store files before returning. You can then move a private store.
+The shared admission service stays available for other commands.
+
+On Linux, builds under the same delegated memory controller share one limit for their action processes.
+The build processes keep memory outside that limit. An action can run again after memory pressure kills it.
+
+The variable `SUBROSA_ADMISSION` gives a command another admission service
+([Environment variables](reference/environment.md)).
+
+## Limits
+
+The build script of a workspace package runs once in each worktree, because its process gets the path of that worktree.
+A compile that takes a path into the result of that run, as a `DEP_<links>_<key>` value, compiles again there.
+So does a workspace package whose proc macro can read the worktree: a file, a variable, the whole environment, or its
+own directory. A registry or git package gets no such path, so it builds once for all worktrees.
+
+The first edit of a crate in a new worktree can need a full compile. A supported nightly toolchain can reuse unchanged compiler work from another worktree.
+When the path of a generated source file changes, rustc can discard the previous compiler session.
+On Linux, the store keeps the original debug files for reused objects. A stable toolchain starts the first edit with an empty compiler cache.
+
+`sr clean` removes the build state and `target/` of an idle worktree.
+When a build or test holds the target, cleanup leaves it in place and reports `SR5022`.
+Use the updated executable for both commands when they use different stores.
+Other worktrees keep their state, and the store keeps each shared output.
+
+## Next
+
+- [Agents](agent-workflows.md)
+- [CI](ci.md)

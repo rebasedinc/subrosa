@@ -1,0 +1,752 @@
+//! The command line: parse against the surface table, run, render.
+//!
+//! Status and diagnostics go to stderr, results to stdout. With
+//! `--format json`, stdout carries JSON records only, each tagged with its
+//! `type`, help and completion scripts included, and nothing is decorated.
+//! `records` holds the record types.
+
+pub(crate) mod args;
+mod ci;
+mod complete;
+mod edit;
+mod editor;
+mod evidence;
+mod export;
+mod fmt;
+mod github;
+mod help;
+mod import;
+mod junit;
+mod live;
+mod lock;
+mod package;
+mod plan;
+mod program;
+mod publish;
+mod query;
+mod records;
+mod release;
+pub mod render;
+mod store;
+pub(crate) mod surface;
+pub mod term;
+mod timings;
+mod width_table;
+
+use std::{
+    ffi::OsString,
+    io::{self, IsTerminal, Read, Write},
+    path::{Path, PathBuf},
+    pin::Pin,
+    process::{self, ExitCode},
+};
+
+use crate::{
+    diagnostic::Diagnostic,
+    engine::{
+        Engine,
+        inputs::{Variables, unreadable},
+    },
+    exec::Class,
+    sys::rt,
+    toolchain::Mode,
+};
+use args::Parsed;
+use surface::{Command, Opt, SURFACE, Surface};
+use term::{ColorChoice, Style};
+
+/// How results and diagnostics are written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Format {
+    /// For people.
+    Human,
+    /// JSON records, one per line, on stdout.
+    Json,
+}
+
+/// What a run produced besides its stdout: text for stderr, and the exit code.
+#[derive(Debug, Default)]
+pub(crate) struct Output {
+    /// Written to stderr after stdout.
+    pub(crate) stderr: String,
+    pub(crate) code: u8,
+    /// The summary line of an operation, or the message of its last error: the last program status report.
+    pub(crate) summary: String,
+    /// The program of `sr run`, which runs in place of subrosa once its output is written.
+    pub(crate) program: Option<process::Command>,
+}
+
+/// How `sr` ends: with an exit code, or with a program in its place: that of `sr run`, or an extension.
+#[derive(Debug)]
+pub enum Exit {
+    /// The exit code of subrosa.
+    Code(ExitCode),
+    /// The program, which runs once the runtime of subrosa ends.
+    Run(Box<process::Command>),
+    /// An interrupt stopped the command, so subrosa ends as its signal ends a process.
+    Interrupted,
+}
+
+/// Bytes of stdout buffered before a write. Results stream through it, so no command retains its whole output.
+const STDOUT_BUFFER: usize = 64 * 1024;
+/// Bytes of human stderr text that a command holds before it writes them after the results of stdout (see [`spill`]).
+const STDERR_BUFFER: usize = 64 * 1024;
+
+pub(crate) const EXIT_OK: u8 = 0;
+pub(crate) const EXIT_FAILED: u8 = 1;
+/// Exit code for usage and configuration errors, where nothing ran.
+pub(crate) const EXIT_USAGE: u8 = 2;
+/// Whether this `sr` is the release of the run-only tier (`deny.toml` targets). It runs the tests of a bundle and
+/// checks shard records, and SR0019 refuses each other command that does work.
+const RUN_ONLY: bool = cfg!(any(
+    target_arch = "riscv64",
+    target_arch = "powerpc64",
+    target_arch = "s390x"
+));
+
+/// Runs `sr` with `args` (without the program name) and writes the result, or gives the extension that `args` names.
+/// An interrupt stops the command and discards its unwritten output. The trace ends either way.
+pub async fn main(runtime: &rt::Context, args: &[OsString]) -> Exit {
+    if let Some(program) = args::extension(&SURFACE, args).and_then(args::program) {
+        return extension(runtime, program, &args[1..]).await;
+    }
+    let (environment, format) = (environment(args), format(args));
+    // A wait that work starts says so at once (SR5048).
+    runtime.notify(move |notice| live::warn(notice, environment, format));
+    // Each write takes the lock of stdout, so another thread can write between two writes.
+    let mut stdout = io::BufWriter::with_capacity(STDOUT_BUFFER, io::stdout());
+    let trace = early_value(args, &surface::TRACE).map(|path| (path, runtime.start_trace(Path::new(path))));
+    let output = runtime
+        .interruptible(run(runtime, &SURFACE, args, environment, &mut stdout))
+        .await;
+    let stopped = trace.and_then(|(path, started)| {
+        let error = started.err().or_else(|| runtime.end_trace());
+        error.map(|error| (path, error))
+    });
+    match output {
+        Some(mut output) => {
+            if let Some((path, error)) = stopped {
+                let warning = Diagnostic::warning("SR0015", format!("cannot write the trace `{path}`: {error}"));
+                report(&mut output.stderr, &mut stdout, &warning, format, environment);
+            }
+            if live::working() {
+                let state = if output.code == EXIT_OK { "done" } else { "error" };
+                output.stderr.push_str(&term::status(state, None, &output.summary));
+            }
+            let code = finish(stdout, &mut output);
+            match output.program {
+                Some(program) => Exit::Run(Box::new(program)),
+                None => Exit::Code(code),
+            }
+        }
+        None => {
+            // The bytes that the command wrote into its store count for the next sweep.
+            crate::store::keep_growth();
+            drop(stdout.into_parts());
+            Exit::Interrupted
+        }
+    }
+}
+
+/// Gives the extension `program`, with each word of `args` as it is. `SUBROSA` names the subrosa that runs, and
+/// `SUBROSA_ROOT` the root of the project of the working directory. Outside a project, `SUBROSA_ROOT` is unset. A new engine finds
+/// the root, so the start reads no state and no store. SR5004 when subrosa cannot find its own path.
+async fn extension(runtime: &rt::Context, program: PathBuf, args: &[OsString]) -> Exit {
+    let mut command = process::Command::new(&program);
+    command.args(args);
+    let mut engine = Engine::new(runtime, Variables::default());
+    match crate::project::find(runtime, &mut engine, Path::new(".")).await {
+        Ok(root) if root.trial.is_none() => command.env("SUBROSA_ROOT", &*root.dir),
+        _ => command.env_remove("SUBROSA_ROOT"),
+    };
+    match std::env::current_exe() {
+        Ok(sr) => {
+            command.env("SUBROSA", sr);
+            Exit::Run(Box::new(command))
+        }
+        Err(failed) => {
+            let message = format!(
+                "cannot run `{}`: subrosa cannot find its own path: {failed}",
+                program.display()
+            );
+            Exit::Code(error(&[], &Diagnostic::error("SR5004", message)))
+        }
+    }
+}
+
+/// Ends subrosa or launches its final program. JSON mode streams the output of `sr run`.
+pub fn end(args: &[OsString], exit: Exit) -> ExitCode {
+    match exit {
+        Exit::Code(code) => code,
+        Exit::Interrupted => crate::sys::rt::end_interrupted(),
+        Exit::Run(program) => {
+            let path = Path::new(program.get_program()).display().to_string();
+            // An extension owns each word after its name, so subrosa reads none of them.
+            let own = args::extension(&SURFACE, args).map_or(args, |_| &[]);
+            let failed = match format(own) {
+                Format::Human => crate::sys::process::replace(*program),
+                Format::Json => match program::run(*program) {
+                    Ok(code) => return code,
+                    // A consumer that closed stdout ended the stream.
+                    Err(error) if error.kind() == io::ErrorKind::BrokenPipe => return ExitCode::SUCCESS,
+                    Err(error) => error,
+                },
+            };
+            error(
+                own,
+                &Diagnostic::error("SR5004", format!("cannot run `{path}`: {failed}")),
+            )
+        }
+    }
+}
+
+/// Reports a failure that prevents a command from starting.
+pub fn error(args: &[OsString], diagnostic: &Diagnostic) -> ExitCode {
+    let mut stderr = String::new();
+    let mut stdout = io::stdout().lock();
+    report(&mut stderr, &mut stdout, diagnostic, format(args), environment(args));
+    finish(
+        stdout,
+        &mut Output {
+            stderr,
+            code: EXIT_FAILED,
+            ..Output::default()
+        },
+    )
+}
+
+/// The output format selected before full argument parsing.
+fn format(args: &[OsString]) -> Format {
+    match early_value(args, &surface::FORMAT) {
+        Some("json") => Format::Json,
+        _ => Format::Human,
+    }
+}
+
+/// Reads terminal facts once for a command line.
+fn environment(args: &[OsString]) -> Environment {
+    let color = ColorChoice::parse(early_value(args, &surface::COLOR).unwrap_or("auto")).unwrap_or(ColorChoice::Auto);
+    // The variables of the terminal. `Variables::of_process` reads those of an operation.
+    let env = |name: &str| std::env::var_os(name);
+    let human = format(args) == Format::Human;
+    let actions = human && env("GITHUB_ACTIONS").is_some_and(|value| value == "true");
+    let terminal = io::stderr().is_terminal();
+    let stdout = io::stdout().is_terminal();
+    #[cfg(windows)]
+    let (stdout, ansi) = (
+        stdout && crate::sys::terminal_escapes(&io::stdout()),
+        terminal && crate::sys::terminal_escapes(&io::stderr()),
+    );
+    #[cfg(not(windows))]
+    let ansi = terminal;
+    let live = !actions && ansi && env("TERM").is_none_or(|term| term != "dumb");
+    Environment {
+        stdout_color: color.enabled(stdout, env),
+        stderr_color: color.enabled(ansi, env),
+        width: term::width(env("COLUMNS").as_deref().and_then(std::ffi::OsStr::to_str)),
+        live,
+        plain_progress: human
+            && !live
+            && (actions || terminal && !ansi || env("CI").is_some_and(|value| value == "true")),
+        accent: human && live && env("COLORTERM").is_some_and(|value| value == "truecolor" || value == "24bit"),
+        cases: false,
+        check: None,
+        github: actions.then(|| {
+            let summary = env("GITHUB_STEP_SUMMARY").filter(|path| !path.is_empty());
+            github::Github::process(summary.map(PathBuf::from))
+        }),
+    }
+}
+
+/// Writes the rest of stdout, then stderr, and returns the exit code.
+fn finish(mut stdout: impl Write, output: &mut Output) -> ExitCode {
+    written(&mut stdout, &mut output.stderr);
+    ExitCode::from(output.code)
+}
+
+/// Writes command output. A failed output stream does not change the command result.
+fn emit(out: &mut impl Write, bytes: &[u8]) {
+    drop(out.write_all(bytes));
+}
+
+/// Writes a formatted line under the command output policy of [`emit`].
+fn emit_line(out: &mut impl Write, args: std::fmt::Arguments<'_>) {
+    drop(writeln!(out, "{args}"));
+}
+
+/// Writes the results that `stdout` holds, then the text of `stderr`, and empties `stderr`. Returns whether stdout is
+/// open. A closed pipe (`sr help | head`) is not an error worth reporting, and stderr has nowhere else to go, so a
+/// closed stdout drops the text.
+fn written(stdout: &mut impl Write, stderr: &mut String) -> bool {
+    let open = stdout.flush().is_ok();
+    if open {
+        emit(&mut io::stderr(), stderr.as_bytes());
+    }
+    stderr.clear();
+    open
+}
+
+/// [`written`], when `stderr` holds more than [`STDERR_BUFFER`] bytes. So a command holds a bounded part of its human
+/// text, also with thousands of diagnostics, and each text still comes after each result that stdout got before it.
+fn spill(stdout: &mut impl Write, stderr: &mut String) {
+    if stderr.len() > STDERR_BUFFER {
+        written(stdout, stderr);
+    }
+}
+
+/// [`written`], then the bytes of the file at `path` as they are, in parts of [`STDERR_BUFFER`] bytes, then a line
+/// break when they end with none. So no output of a test run is in memory whole. A file that subrosa cannot read gives what
+/// subrosa read of it.
+fn streamed(stdout: &mut impl Write, stderr: &mut String, path: &Path) {
+    let file = written(stdout, stderr)
+        .then(|| std::fs::File::open(path).ok())
+        .flatten();
+    let Some(mut file) = file else {
+        return;
+    };
+    let (mut part, mut last) = (vec![0; STDERR_BUFFER], b'\n');
+    let mut out = io::stderr().lock();
+    while let Ok(read @ 1..) = file.read(&mut part) {
+        if out.write_all(&part[..read]).is_err() {
+            return;
+        }
+        last = part[read - 1];
+    }
+    if last != b'\n' {
+        emit(&mut out, b"\n");
+    }
+}
+
+/// Facts about the terminal, decided once so `run` stays deterministic.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Environment {
+    pub(crate) stdout_color: bool,
+    pub(crate) stderr_color: bool,
+    /// The wrap width.
+    pub(crate) width: usize,
+    /// Whether stderr supports a live progress line.
+    pub(crate) live: bool,
+    /// Whether a plain output stream gets progress during a slow operation.
+    pub(crate) plain_progress: bool,
+    /// Whether the live terminal supports the true-color accent.
+    pub(crate) accent: bool,
+    /// Whether the user asked for the output of each test.
+    pub(crate) cases: bool,
+    /// The required check of `sr ci` that owns this output.
+    pub(crate) check: Option<&'static str>,
+    /// The GitHub output of human output, when `GITHUB_ACTIONS` is `true`.
+    pub(crate) github: Option<&'static github::Github>,
+}
+
+/// Parses and runs a command line against `surface`. Results stream into `stdout`.
+/// A write error, such as a closed pipe, ends the output without failing the command.
+pub(crate) async fn run(
+    runtime: &rt::Context,
+    surface: &'static Surface,
+    args: &[OsString],
+    environment: Environment,
+    stdout: &mut impl Write,
+) -> Output {
+    let format = format(args);
+    let mut output = Output {
+        code: EXIT_OK,
+        ..Output::default()
+    };
+    let parsed = match args::parse(surface, args) {
+        Ok(parsed) => parsed,
+        Err(diagnostic) => {
+            report(&mut output.stderr, stdout, &diagnostic, format, environment);
+            output.code = EXIT_USAGE;
+            return output;
+        }
+    };
+    let environment = Environment {
+        cases: parsed.flag("no-capture"),
+        ..environment
+    };
+    match dispatch(
+        runtime,
+        surface,
+        &parsed,
+        format,
+        environment,
+        stdout,
+        (&mut output.stderr, &mut output.program),
+    )
+    .await
+    {
+        Ok(()) => output.summary = output.stderr.lines().last().unwrap_or_default().to_owned(),
+        Err((diagnostics, code)) => {
+            reports(&diagnostics, format, environment, (stdout, &mut output.stderr));
+            output.code = code;
+            output.summary = diagnostics.last().map_or_else(
+                || output.stderr.lines().last().unwrap_or_default().to_owned(),
+                |last| last.message.clone(),
+            );
+        }
+    }
+    if let Some(github) = environment.github {
+        let command: Vec<&str> = parsed.commands.iter().map(|command| command.name).collect();
+        if let Some(warning) = github.summary(&command.join(" "), output.code) {
+            report(&mut output.stderr, stdout, &warning, format, environment);
+        }
+        output.stderr.push_str(&github.notice());
+    }
+    output
+}
+
+async fn dispatch(
+    runtime: &rt::Context,
+    surface: &'static Surface,
+    parsed: &Parsed,
+    format: Format,
+    environment: Environment,
+    stdout: &mut impl Write,
+    output: (&mut String, &mut Option<process::Command>),
+) -> Result<(), Failed> {
+    let text = respond(runtime, surface, parsed, format, environment, stdout, output).await?;
+    emit(stdout, text.as_bytes());
+    Ok(())
+}
+
+/// The text of a command. Commands with large results stream them into `stdout` and return no text.
+/// Operations add their summary line to `stderr`. `sr run` gives its program to `program`.
+async fn respond(
+    runtime: &rt::Context,
+    surface: &'static Surface,
+    parsed: &Parsed,
+    format: Format,
+    environment: Environment,
+    stdout: &mut impl Write,
+    (stderr, program): (&mut String, &mut Option<process::Command>),
+) -> Result<String, Failed> {
+    let style = Style {
+        color: environment.stdout_color,
+    };
+    if parsed.flag(surface::VERSION.long) {
+        return Ok(match format {
+            Format::Human => match crate::REVISION {
+                Some(revision) => format!("{} {} ({revision})\n", crate::NAME, crate::VERSION),
+                None => format!("{} {}\n", crate::NAME, crate::VERSION),
+            },
+            Format::Json => records::version(),
+        });
+    }
+    let help = |commands: &[&Command]| match format {
+        Format::Human => help::render(surface, commands, crate::VERSION, style, environment.width),
+        Format::Json => records::help(surface, commands),
+    };
+    if parsed.flag(surface::HELP.long) {
+        return Ok(help(&parsed.commands));
+    }
+    if parsed.commands.is_empty() {
+        return Ok(match format {
+            Format::Human => help::start(style, environment.width),
+            Format::Json => records::help(surface, &[]),
+        });
+    }
+    // After the help return, so `sr explain --help` shows help.
+    if let Some(diagnostic) = args::missing_argument(parsed) {
+        return Err(fail(diagnostic, EXIT_USAGE));
+    }
+    let command = parsed.commands.iter().map(|command| command.name).collect::<Vec<_>>();
+    let named = parsed.command_path();
+    let surface_only = matches!(command.as_slice(), ["help"] | ["explain"] | ["completions"]);
+    if RUN_ONLY && !surface_only && command != ["ci", "verify"] && !(command == ["test"] && parsed.flag("run-bundle")) {
+        let error = Diagnostic::error("SR0019", format!("this release of subrosa does not run `{named}`"))
+            .note("the release for riscv64gc, powerpc64le, and s390x Linux runs only `sr test --run-bundle` and `sr ci verify`")
+            .help("bundle the tests with `sr test --bundle --target <triple>` on a host of a full release");
+        return Err(fail(error, EXIT_USAGE));
+    }
+    boundary(runtime, &command, parsed).await?;
+    if !surface_only && !matches!(command.as_slice(), ["self", ..]) {
+        runtime.admit(environment.live, &named).await.map_err(|error| {
+            fail(
+                Diagnostic::error("SR5023", format!("cannot start machine admission: {error}")),
+                EXIT_FAILED,
+            )
+        })?;
+    }
+    // An unoptimized build gives each awaited arm a stack slot of its own, so one poll held the futures of each command
+    // at once and overflowed the root stack on Windows. So each command that awaits makes its future in a box of its
+    // own, and this frame holds one pointer. `boxed!(handler, args...)` is the box of the future of
+    // `handler(runtime, args..., format, environment, (stdout, stderr))`.
+    macro_rules! boxed {
+        ($handler:path, $($arg:expr),+) => {
+            Box::pin(async move { $handler(runtime, $($arg,)+ format, environment, (stdout, stderr)).await })
+        };
+    }
+    let response: Pin<Box<dyn Future<Output = Result<(), Failed>> + '_>> = match command.as_slice() {
+        ["self", "update"] => return release::update(runtime, parsed, format).await,
+        ["self", "rollback"] => return release::rollback(format),
+        ["help"] => return help_for(surface, parsed, &help),
+        // `explain` and `completions` require their argument, so `missing_argument`
+        // guarantees the `parsed.args[0]` reads below.
+        ["explain"] => return explain(surface, &parsed.args[0], format, style, environment.width),
+        // The parser accepted the shell from the surface table, and a test
+        // checks that every shell there has a script.
+        ["completions"] => {
+            return complete::script(surface, &parsed.args[0])
+                .map(|script| match format {
+                    Format::Human => script,
+                    Format::Json => records::completions(&parsed.args[0], &script),
+                })
+                .ok_or_else(|| {
+                    let diagnostic = Diagnostic::error(
+                        "SR9001",
+                        format!("internal error: no completion script for `{}`", parsed.args[0]),
+                    )
+                    .help("report this bug in subrosa");
+                    fail(diagnostic, EXIT_FAILED)
+                });
+        }
+        ["query"] => boxed!(query::declared, parsed),
+        ["query", "evidence"] => boxed!(evidence::run, parsed),
+        ["query", "invariants"] => boxed!(evidence::invariants, parsed),
+        ["query", "config"] => boxed!(query::config, parsed),
+        ["query", "toolchain"] => boxed!(query::toolchain, parsed),
+        ["query", "inventory"] => boxed!(query::inventory, parsed),
+        ["query", "timings"] => boxed!(timings::run, parsed),
+        ["build"] => boxed!(plan::plan, (parsed, None), Mode::Build),
+        ["doc" | "check"] => boxed!(plan::plan, (parsed, None), Mode::Check),
+        ["ci", "verify"] => return ci::verify(parsed, format, environment, stdout).map(|()| String::new()),
+        ["ci"] => boxed!(ci::ci, (parsed, None)),
+        ["fmt"] => match parsed.value("stdin") {
+            Some(path) => boxed!(fmt::stdin, parsed, (path, parsed.flag("check"))),
+            None => boxed!(fmt::fmt, (parsed, None), parsed.flag("check")),
+        },
+        ["test"] if ci::sharded(parsed) => boxed!(ci::ci, (parsed, Some("test"))),
+        ["test"] => boxed!(plan::test, (parsed, None), Class::Shared),
+        ["bench"] => boxed!(plan::test, (parsed, None), Class::Exclusive),
+        ["fuzz"] => boxed!(plan::fuzz, parsed),
+        ["run"] => Box::pin(async move {
+            *program = Some(plan::run(runtime, parsed, format, environment, (stdout, stderr)).await?);
+            Ok(())
+        }),
+        ["editor", "project"] => boxed!(editor::project, parsed),
+        ["editor", "check"] => boxed!(editor::check, parsed),
+        ["why", "feature"] => boxed!(plan::why, parsed),
+        ["why", "rebuild"] => boxed!(timings::rebuild, parsed),
+        ["why", "package"] => boxed!(lock::why, parsed),
+        ["why", "lock"] => boxed!(lock::draft, parsed),
+        ["lock"] => boxed!(lock::run, parsed, false),
+        ["update"] => boxed!(lock::run, parsed, true),
+        ["add"] => boxed!(edit::add, parsed),
+        ["remove"] => boxed!(edit::remove, parsed),
+        [name @ ("new" | "init")] => boxed!(edit::new, parsed, name),
+        ["preinstantiate"] => boxed!(edit::preinstantiate, parsed),
+        ["fix"] => boxed!(plan::contexts, (parsed, None), plan::Set::Fix),
+        ["vendor"] => boxed!(lock::vendor, parsed),
+        ["export"] => boxed!(export::export, parsed),
+        ["package"] => boxed!(package::package, parsed),
+        ["publish"] => boxed!(publish::publish, parsed),
+        ["yank"] => boxed!(publish::yank, parsed),
+        ["clean"] => boxed!(store::clean, parsed),
+        ["store", "gc"] => boxed!(store::gc, parsed),
+        ["store", "stats"] => boxed!(store::stats, parsed),
+        ["store", "verify"] => boxed!(store::verify, parsed),
+        ["fetch"] => boxed!(lock::fetch, parsed),
+        ["import"] => boxed!(import::run, parsed),
+        ["debug", "hash"] => return hash(runtime, &parsed.args[0], format).await,
+        ["debug", "reference"] => {
+            if let Some(out) = parsed.value("site") {
+                return site(surface, &parsed.args[0], Path::new(out));
+            }
+            let page = match parsed.args[0].as_str() {
+                "commands" => help::commands(surface),
+                "codes" => help::codes(surface),
+                "manifest-keys" => help::manifest_keys(surface),
+                "configuration" => help::configuration(surface),
+                _ => help::environment(surface),
+            };
+            return Ok(match format {
+                Format::Human => page,
+                Format::Json => records::reference(&parsed.args[0], &page),
+            });
+        }
+        ["debug", "schema"] => {
+            return Ok(match format {
+                Format::Human => crate::project::schema() + "\n",
+                Format::Json => records::schema(&crate::project::schema()),
+            });
+        }
+        ["debug", "surface"] => return Ok(records::surface(surface)),
+        // A command with subcommands but none given: show its help.
+        _ => return Ok(help(&parsed.commands)),
+    };
+    response.await.map(|()| String::new())
+}
+
+/// The boundary of the trial (overview §3.3, "Trial"). In a Cargo checkout with no `subrosa.toml`, `check`, `build`,
+/// `test`, `run`, `doc`, and `query --view skeleton` run as a trial, and `clean` removes its output directory. `init`
+/// and `import` give their own answer. Each command that needs no project runs as outside a project. Each other command
+/// needs native manifests, so it stops with SR1010 before machine admission and before any effect. `sr new`,
+/// `sr fmt --stdin`, and each subcommand of `sr editor` find their project from a path, so their handlers ask
+/// [`native`] at that path. A command that this table does not name stops with SR1010 until the owner of the boundary
+/// gives it a class.
+async fn boundary(runtime: &rt::Context, command: &[&str], parsed: &Parsed) -> Result<(), Failed> {
+    match command {
+        ["check" | "build" | "test" | "run" | "doc" | "clean"]
+        | ["init" | "import" | "new" | "help" | "explain" | "completions" | "yank" | "why" | "editor"]
+        | ["self" | "store" | "debug", ..]
+        | ["query", "config"]
+        | ["ci", "verify"]
+        | ["editor", _] => Ok(()),
+        ["fmt"] if parsed.flag("stdin") => Ok(()),
+        ["query"] if parsed.value("view") == Some("skeleton") => Ok(()),
+        _ => native(runtime, Path::new(".")).await,
+    }
+}
+
+/// SR1010 when the project of the directory `start` is a Cargo checkout with no `subrosa.toml`: a trial. A new engine
+/// finds the root, so the check reads no state and no store, and it lowers no trial. Each error of the discovery stays
+/// for the command to give.
+async fn native(runtime: &rt::Context, start: &Path) -> Result<(), Failed> {
+    let mut engine = Engine::new(runtime, Variables::of_process());
+    match crate::project::find(runtime, &mut engine, start).await {
+        Ok(root) if root.trial.is_some() => Err((vec![crate::project::cargo_project(&root.dir)], EXIT_FAILED)),
+        _ => Ok(()),
+    }
+}
+
+/// What a failed command reports: its diagnostics and exit code.
+type Failed = (Vec<Diagnostic>, u8);
+
+fn fail(diagnostic: Diagnostic, code: u8) -> Failed {
+    (vec![diagnostic], code)
+}
+
+/// `sr debug hash <file>`: the file's content digest.
+async fn hash(runtime: &rt::Context, path: &str, format: Format) -> Result<String, Failed> {
+    let digest = runtime
+        .digest(PathBuf::from(path), None, None)
+        .await
+        .map_err(|error| (unreadable(Path::new(path), &error), EXIT_FAILED))?;
+    Ok(match format {
+        Format::Human => format!("{digest}  {path}\n"),
+        Format::Json => records::hash(path, digest),
+    })
+}
+
+/// `sr debug reference --site <dir> <page>`: writes the pages of the website below `out`, which it makes when it is
+/// not there. It removes no other file of `out`. SR0020 for a file that it cannot write.
+fn site(surface: &Surface, page: &str, out: &Path) -> Result<String, Failed> {
+    for (path, text) in help::site(surface, page) {
+        let file = out.join(path);
+        let written =
+            (file.parent().map_or(Ok(()), std::fs::create_dir_all)).and_then(|()| std::fs::write(&file, text));
+        if let Err(error) = written {
+            let diagnostic = Diagnostic::error("SR0020", format!("cannot write `{}`: {error}", file.display()));
+            return Err(fail(diagnostic, EXIT_FAILED));
+        }
+    }
+    Ok(String::new())
+}
+
+/// `sr help [command...]`: help for the named command path.
+fn help_for(
+    surface: &'static Surface,
+    parsed: &Parsed,
+    help: &dyn Fn(&[&Command]) -> String,
+) -> Result<String, Failed> {
+    let mut commands: Vec<&'static Command> = Vec::new();
+    for word in &parsed.args {
+        let command =
+            args::find_command(surface, &commands, word).map_err(|diagnostic| fail(diagnostic, EXIT_USAGE))?;
+        commands.push(command);
+    }
+    Ok(help(&commands))
+}
+
+fn explain(surface: &Surface, code: &str, format: Format, style: Style, width: usize) -> Result<String, Failed> {
+    let Some(entry) = surface.code(code) else {
+        let diagnostic = Diagnostic::error("SR0007", format!("`{code}` is not a subrosa diagnostic code"))
+            .help("codes look like `SR0002` and appear in brackets after `error`");
+        return Err(fail(diagnostic, EXIT_USAGE));
+    };
+    Ok(match format {
+        Format::Human => {
+            let mut out = String::new();
+            style.push(&mut out, term::Paint::Bold, &entry.title());
+            out.push_str("\n\n");
+            out.push_str(&term::wrap(entry.explanation, width, ""));
+            out.push('\n');
+            out
+        }
+        Format::Json => records::code(entry),
+    })
+}
+
+/// Human diagnostics go to stderr after the results. In GitHub Actions, each one is its workflow command, whose message
+/// the log shows. JSON diagnostics are records in stdout, in order.
+fn report(
+    stderr: &mut String,
+    stdout: &mut impl Write,
+    diagnostic: &Diagnostic,
+    format: Format,
+    environment: Environment,
+) {
+    match format {
+        Format::Human => {
+            let text = match environment.github {
+                Some(github) => github.diagnostic(diagnostic),
+                None => render::human(
+                    diagnostic,
+                    Style {
+                        color: environment.stderr_color,
+                    },
+                ),
+            };
+            stderr.push_str(&text);
+            spill(stdout, stderr);
+        }
+        Format::Json => emit_line(stdout, format_args!("{}", render::json(diagnostic))),
+    }
+}
+
+/// Reports each diagnostic of `diagnostics`, in order.
+fn reports(
+    diagnostics: &[Diagnostic],
+    format: Format,
+    environment: Environment,
+    (stdout, stderr): (&mut impl Write, &mut String),
+) {
+    for diagnostic in diagnostics {
+        report(stderr, stdout, diagnostic, format, environment);
+    }
+}
+
+/// The text of a diagnostic of rustc for stderr, as rustc rendered it. In GitHub Actions, an error or a warning is its
+/// workflow command, whose message the log shows. A relative file of rustc is below `root`.
+fn reported(given: &crate::exec::Given, root: Option<&Path>, environment: Environment) -> String {
+    let text = render::reported(given, environment.stderr_color);
+    match environment.github {
+        Some(github) => github.given(given, root, &text),
+        None => text,
+    }
+}
+
+/// The value of `opt` (by its long name) before full parsing, so usage errors
+/// also show in the requested format and color. It stops at `--`. It skips a
+/// word that is not UTF-8, so the error for that word obeys a later `--format
+/// json`.
+fn early_value<'a>(args: &'a [OsString], opt: &Opt) -> Option<&'a str> {
+    let name = format!("--{}", opt.long);
+    let mut words = args
+        .iter()
+        .map(|arg| arg.to_str())
+        .take_while(|word| *word != Some("--"));
+    while let Some(word) = words.next() {
+        let Some(word) = word else { continue };
+        if word == name {
+            return words.next().flatten();
+        }
+        if let Some(value) = word.strip_prefix(name.as_str()).and_then(|rest| rest.strip_prefix('=')) {
+            return Some(value);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests;

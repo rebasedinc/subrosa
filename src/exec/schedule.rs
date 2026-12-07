@@ -1,0 +1,2933 @@
+//! The scheduler: the phase of each action, its priority, and the loop that starts ready actions under
+//! tokens. The engine lane takes one step at a time, while each process and each publication runs beside it.
+
+use std::{
+    cell::RefCell,
+    cmp::Reverse,
+    collections::{BinaryHeap, VecDeque},
+    future::{Future, poll_fn},
+    io,
+    ops::ControlFlow,
+    path::{Path, PathBuf},
+    pin::{Pin, pin},
+    sync::{Arc, Weak},
+    task::{Context, Poll, Wake, Waker},
+    time::Instant,
+};
+
+use super::{
+    Asked, Done, Feed, Header, Report, Weights,
+    action::{Exec, Failed, Heard, InvocationClaim, Miss, Publication, Ran, Released, Stage, Stop},
+    doc, report, reuse,
+    runner::{self, Class, Tested, Tests},
+    store_error,
+    trace::{TRACED, Tracing},
+};
+use crate::{
+    diagnostic::Diagnostic,
+    digest::B3,
+    engine::Cx,
+    format::{
+        events::{Action, End, Event, Kind, Log, Wait, Why},
+        rustc::{Message, Reported},
+    },
+    model::{Id, Interner, hash::FastMap},
+    plan::{Artifact, Need, Unit},
+    store::{self, Look, Recorded, Store},
+    sys::{
+        fs::At,
+        process::{ProcessResult, Status},
+        rt::{self, Listing, Mutex, Paid, Token},
+    },
+};
+
+/// Where an action is, with what it holds there. A failure stops its process or removes its output directory through
+/// this phase.
+#[derive(Debug)]
+enum Phase {
+    /// It waits for this many needs.
+    Waiting(u32),
+    /// It waits for the engine lane, which keys it.
+    Keying,
+    /// It waits for claim capacity, then for the invocation lock.
+    Unclaimed(B3),
+    /// A native helper takes its invocation lock.
+    Claiming(B3),
+    /// A file worker validates a shared copy of offered metadata.
+    Inspecting,
+    /// It waits for its full-result claim, after metadata inspection.
+    Completing(B3),
+    /// A native helper takes its full-result claim.
+    Checking(B3),
+    /// Its old work ends before it retries against validated producer metadata.
+    Resetting,
+    /// It must run, and waits for a token.
+    Queued(Box<Miss>),
+    /// A run unit that waits for a token.
+    Due,
+    /// Its process runs, since `started`. It holds the diagnostics and the artifacts that rustc reports.
+    /// A build script that declares a variable that it did not get runs again in this phase.
+    Running {
+        started: Option<Instant>,
+        emitted: Emitted,
+    },
+    /// The engine lane reads what its run observed.
+    Observing,
+    /// Its output directory is sealed beside the lane, and a producer that released it has not published.
+    Sealing,
+    /// It waits for the producers that released it to publish, with what it kept.
+    Parked(Parked),
+    /// Its records are created beside the lane, then the lane takes the record that won.
+    Publishing,
+    Done,
+    /// It failed, an action that it needs failed, or `--fail-fast` stopped it.
+    Failed,
+}
+
+impl Phase {
+    /// A process that runs since `started`, and has reported nothing yet.
+    fn running(started: Option<Instant>) -> Self {
+        Self::Running {
+            started,
+            emitted: Emitted::default(),
+        }
+    }
+}
+
+/// Compiler output retained until its action validates and publishes.
+#[derive(Debug, Default)]
+pub(super) struct Emitted {
+    pub(super) rendered: Vec<Reported>,
+    artifacts: Vec<PathBuf>,
+    /// Each line that rustc wrote outside its JSON messages, within [`SAID`] bytes, and the bytes of the lines past them.
+    said: (String, usize),
+}
+
+/// The most bytes of the lines that one compile writes outside its JSON messages, which its failure shows.
+const SAID: usize = 16 * 1024;
+
+impl Emitted {
+    pub(super) fn say(&mut self, line: &str) {
+        let (said, past) = &mut self.said;
+        if *past == 0 && said.len() + line.len() < SAID {
+            said.push_str(line);
+            said.push('\n');
+        } else {
+            *past += line.len() + 1;
+        }
+    }
+
+    /// What a compile that failed as `status` says outside its error diagnostics, for the note of SR5003: how it ended,
+    /// and each line that rustc wrote outside its JSON messages. `None` when it wrote no such line and gave an error
+    /// diagnostic. A panic of rustc, an internal compiler error, or a signal can fail a compile with no JSON error.
+    pub(super) fn unsaid(self, status: Status) -> Option<String> {
+        let (said, past) = self.said;
+        let said = said.trim_matches('\n');
+        if said.is_empty() && self.rendered.iter().any(Reported::is_error) {
+            return None;
+        }
+        let ended = status.ended(None);
+        Some(match (said.is_empty(), past) {
+            (true, _) => format!("failed with no error diagnostic: {ended}"),
+            (false, 0) => format!("failed: {ended}. rustc wrote this outside its diagnostics:\n{said}"),
+            (false, past) => {
+                format!("failed: {ended}. rustc wrote this outside its diagnostics:\n{said}\n(and {past} bytes more)")
+            }
+        })
+    }
+}
+
+/// A step of the engine lane, for one action.
+enum Step {
+    /// Key an action: take an earlier result, or prepare its run.
+    Prepare(usize, Option<InvocationClaim>),
+    /// Read the run's observations. Publish beside the lane with its token, diagnostics, artifacts, process duration,
+    /// time before metadata, and process output.
+    Observe(usize, Box<Miss>, (Emitted, (u64, u64)), (ProcessResult, Token)),
+    /// Take the record that wins the published run's key, with the run's invocation and observed digests. Read its
+    /// output directory for each consumer.
+    Adopt(usize, (B3, B3), Box<Recorded>, Option<Box<Listing>>),
+    /// Read the failed build-script output. Retry with the run's token and each declared variable that subrosa has but the
+    /// run lacks. Else it fails, and names each path that its write rule refused ([`Ran::refused`]).
+    Failed(usize, Box<Miss>, (ProcessResult, Vec<PathBuf>), Token),
+    /// Take up a node of a doc request.
+    Doc(usize, doc::Work),
+    /// Give a run unit the tracer of its cases.
+    Tracer(usize, rt::Sender<Option<reuse::Traced>>),
+}
+
+impl Step {
+    const fn action(&self) -> usize {
+        match self {
+            Self::Prepare(index, ..)
+            | Self::Observe(index, ..)
+            | Self::Adopt(index, ..)
+            | Self::Failed(index, ..)
+            | Self::Doc(index, _)
+            | Self::Tracer(index, _) => *index,
+        }
+    }
+}
+
+/// What a step of the lane gives.
+enum Stepped<'r> {
+    /// The action takes its invocation claim before it reads earlier results.
+    Unclaimed(usize, B3),
+    /// The action has a result: an earlier one, or that of its run.
+    Done(usize, Done, End),
+    /// The action must run, for this reason.
+    Miss(usize, Miss, Why),
+    /// The publication of the run of the action, beside the lane.
+    Publish(usize, Beside<'r>),
+    /// The run of a build script declared a variable that subrosa has and that it did not get. It runs again at once with
+    /// it, in its emptied output directory, with its token.
+    Again(usize, Miss, Token),
+    Failed(usize, Failed),
+    /// What a node of a doc request does next.
+    Doc(usize, doc::Next),
+    /// A run unit has the tracer of its cases.
+    Given,
+}
+
+/// Work beside the lane that has ended.
+enum Finished {
+    /// An invocation claim, or why its wait ended.
+    Claimed(usize, std::io::Result<InvocationClaim>),
+    /// The operation and its shared copy of provisional metadata, if one validates.
+    Offered(usize, B3, std::io::Result<(Arc<store::Operation>, Option<Released>)>),
+    /// An action that has its token, readied to start ([`Exec::ready`]), or why it is not.
+    Ready(usize, Miss, Token, std::io::Result<()>),
+    Ran(usize, Miss, Ran),
+    /// The digest of the `.rmeta` file `name` of a running library.
+    Metadata(usize, String, std::io::Result<B3>),
+    /// A publication, with the invocation and observed digests of the run.
+    Published(usize, B3, B3, std::io::Result<Stage>),
+    /// The output directory of a failed run is gone.
+    Removed,
+    Tested(usize, Tested),
+    /// The process of a step of a doc request ended, with each message of rustdoc.
+    Documented(usize, Miss, Ran, Vec<Message>),
+    /// The pass of the evictor that a build waited for ended, with what it did ([`super::Room`]).
+    Room(Option<store::Evicted>),
+}
+
+impl Finished {
+    /// The action that owns this work. Store cleanup belongs to the operation.
+    const fn action(&self) -> Option<usize> {
+        match self {
+            Self::Claimed(index, _)
+            | Self::Offered(index, ..)
+            | Self::Ready(index, ..)
+            | Self::Ran(index, ..)
+            | Self::Metadata(index, ..)
+            | Self::Published(index, ..)
+            | Self::Tested(index, _)
+            | Self::Documented(index, ..) => Some(*index),
+            Self::Removed | Self::Room(_) => None,
+        }
+    }
+}
+
+/// What an action keeps while it waits for a producer that released it to publish: an earlier result, or its sealed
+/// run.
+#[derive(Debug)]
+enum Parked {
+    Reused(Done),
+    Sealed(Box<Publication>),
+    Failed(PendingFailure),
+}
+
+/// A failure whose provisional producer can still change its inputs.
+#[derive(Debug)]
+struct PendingFailure {
+    errors: Failed,
+    process: bool,
+    /// What a failed compile says outside its error diagnostics ([`Emitted::unsaid`]), and the paths that its write rule
+    /// refused ([`Exec::refusal`]): each a note that follows the name of its crate.
+    unsaid: Vec<String>,
+}
+
+/// The longest remaining path from each action. A metadata edge takes only the time before the producer releases its metadata.
+/// Visit each consumer before its producers. A chain can cross any number of build-script runs.
+fn priorities(weights: &[u64], fronts: &[u64], dependents: &[Vec<(usize, bool)>]) -> Result<Vec<u64>, Vec<usize>> {
+    let order = crate::plan::dependency_order(dependents, |&(next, _)| next)?;
+    let mut priority = weights.to_vec();
+    for index in order {
+        let paths = dependents[index].iter().map(|&(next, metadata)| {
+            let own = if metadata { fronts[index] } else { weights[index] };
+            own.saturating_add(priority[next])
+        });
+        priority[index] = paths.fold(weights[index], u64::max);
+    }
+    Ok(priority)
+}
+
+/// A piece of work beside the lane.
+type Beside<'r> = Pin<Box<dyn Future<Output = Finished> + 'r>>;
+
+/// A listed run that waits for its complete thread grant. It retains no CPU token.
+struct Waiting {
+    index: usize,
+    most: Option<usize>,
+    whole: bool,
+    send: rt::Sender<runner::Grant>,
+}
+
+/// The work beside the lane. Each piece has a waker of its own, so a wake polls only the pieces that woke.
+#[derive(Default)]
+struct Work<'r> {
+    /// Each piece, by its place. A place whose piece ended holds `None` until a new piece takes it.
+    pieces: Vec<Option<(Option<usize>, Beside<'r>)>>,
+    wakers: Vec<Waker>,
+    free: Vec<usize>,
+    woken: Arc<Woken>,
+    /// The places that a poll takes from `woken`.
+    polled: Vec<usize>,
+}
+
+/// The places whose piece woke, and the waker of the task that polls the work.
+#[derive(Default)]
+struct Woken {
+    places: Mutex<Vec<usize>>,
+    task: Mutex<Option<Waker>>,
+}
+
+/// The waker of one place of the work.
+struct Place {
+    at: usize,
+    woken: Arc<Woken>,
+}
+
+impl Wake for Place {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        let woken = &self.woken;
+        woken.places.lock().push(self.at);
+        if let Some(task) = woken.task.lock().as_ref() {
+            task.wake_by_ref();
+        }
+    }
+}
+
+impl<'r> Work<'r> {
+    /// Adds `piece`, which the next poll polls once.
+    fn push(&mut self, action: Option<usize>, piece: Beside<'r>) {
+        let at = self.free.pop().unwrap_or_else(|| {
+            let at = self.pieces.len();
+            let woken = Arc::clone(&self.woken);
+            self.pieces.push(None);
+            self.wakers.push(Waker::from(Arc::new(Place { at, woken })));
+            at
+        });
+        self.pieces[at] = Some((action, piece));
+        (self.woken.places.lock()).push(at);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.free.len() == self.pieces.len()
+    }
+
+    /// Whether work from the current attempt of `action` still runs.
+    fn pending(&self, action: usize) -> bool {
+        self.pieces.iter().flatten().any(|(owner, _)| *owner == Some(action))
+    }
+
+    /// Polls each piece that woke since the last poll, and keeps `waker` for the next wake. Each piece that ended moves
+    /// into `finished`.
+    fn poll(&mut self, waker: &Waker, finished: &mut Vec<Finished>) {
+        {
+            let mut task = self.woken.task.lock();
+            if !task.as_ref().is_some_and(|task| task.will_wake(waker)) {
+                *task = Some(waker.clone());
+            }
+        }
+        std::mem::swap(&mut self.polled, &mut self.woken.places.lock());
+        for at in self.polled.drain(..) {
+            let Some((action, piece)) = &mut self.pieces[at] else {
+                continue;
+            };
+            if let Poll::Ready(done) = piece.as_mut().poll(&mut Context::from_waker(&self.wakers[at])) {
+                assert_eq!(*action, done.action());
+                finished.push(done);
+                self.pieces[at] = None;
+                self.free.push(at);
+            }
+        }
+    }
+}
+
+impl<'r> Extend<Beside<'r>> for Work<'r> {
+    fn extend<I: IntoIterator<Item = Beside<'r>>>(&mut self, pieces: I) {
+        for piece in pieces {
+            self.push(None, piece);
+        }
+    }
+}
+
+/// What a node of the schedule runs: an action of the plan, or a run unit, which follows the actions.
+/// The nodes of a doc request follow the actions too, as a doc request has no run unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Runs {
+    Action,
+    /// The run unit at this place among the run units.
+    Test(usize),
+    /// A node of a doc request: a step, the key or the seal of the group, or the decision of the doc directory.
+    Doc(doc::Node),
+}
+
+/// One action of the schedule.
+struct Node {
+    runs: Runs,
+    phase: Phase,
+    /// The actions that need it, and whether each one needs only its metadata.
+    dependents: Vec<(usize, bool)>,
+    /// Whether its metadata released the actions that need only it, before its end.
+    released: bool,
+    /// The producers that released it and have not published. It publishes after them.
+    ahead: u32,
+    /// The peer metadata that released its consumers before this action validates its full result.
+    borrowed: Option<(String, B3)>,
+    /// A retry waits for full peer results instead of speculating again.
+    offer: bool,
+    /// The publisher lives only while its run owns the native claim.
+    publisher: Weak<store::claim::Publisher>,
+    /// Whether this action contributes to the compiled-action count.
+    ran: bool,
+    /// The weight of the longest path of dependents from it, itself included.
+    priority: u64,
+    /// Whether the request names its crate.
+    root: bool,
+    /// How long its process ran.
+    duration: u64,
+    /// How long its process ran before its metadata was ready, or 0.
+    front: u64,
+    /// A confirmed OOM raises the next admission weight once. Other process endings leave it unchanged.
+    memory: u64,
+    oom_retried: bool,
+    wait: Option<Wait>,
+}
+
+/// One build script owns its package directory until its active run ends.
+struct ScriptGroup {
+    active: usize,
+    waiting: VecDeque<usize>,
+}
+
+/// The phases of the actions and run units, and their queues for the lane and tokens.
+struct Schedule<'p> {
+    nodes: Vec<Node>,
+    /// The number of actions of the plan: the index of the first run unit.
+    actions: usize,
+    /// Whether each run unit starts once its binary links. Else it waits for the next run of the scheduler.
+    starts: Vec<bool>,
+    /// Whether each run unit lists first: a case of its last recorded run failed.
+    first: Vec<bool>,
+    /// The actions whose last producer published, with what they kept.
+    resumed: Vec<(usize, Parked)>,
+    /// Each action that a failure ends after it starts, with the phase that it leaves.
+    /// The loop stops its process or removes its output.
+    doomed: Vec<(usize, Phase)>,
+    lane: VecDeque<Step>,
+    /// Each action that must run, by priority, then roots first, then plan order.
+    queue: BinaryHeap<(u64, bool, Reverse<usize>)>,
+    /// Each run unit that waits for the preceding list to assign its threads: each one that failed last, then by
+    /// priority, then plan order.
+    lists: BinaryHeap<(bool, u64, Reverse<usize>)>,
+    /// The run unit whose list has CPU admission.
+    listing: Option<usize>,
+    /// Each action that needs a claim, in the same priority order as the CPU queue.
+    claims: BinaryHeap<(u64, bool, Reverse<usize>)>,
+    /// Full-result checks follow metadata readiness, so upstream checks precede dependent checks.
+    completions: VecDeque<usize>,
+    /// Actions whose old work must end before they restart.
+    retries: Vec<usize>,
+    /// Each hot step of a doc rebuild that waits until the base of the doc directory is copied.
+    held_docs: Vec<usize>,
+    /// The seal of the group of a doc request, while it waits for the end of the decision. So the decision copies the
+    /// tree of the group before the seal protects it, and a stop that skips the decision does not skip the seal.
+    held_seal: Option<usize>,
+    /// The script and target of each run, borrowed from the plan after its compile actions.
+    runs: &'p [(Id<Unit>, Id<Unit>)],
+    /// Each script with a run in admission, execution, or publication.
+    scripts: FastMap<Id<Unit>, ScriptGroup>,
+    /// `--fail-fast` saw a failure, so no other action starts.
+    stopped: bool,
+    /// The node of each shared step of a doc request, in plan order. A failure of one fails the others.
+    group: Vec<usize>,
+    clock: Instant,
+    log: Log,
+    /// The place in the log of each node that the log names ([`Exec::logged`]).
+    logged: Vec<Option<u32>>,
+    feed: Option<Arc<Feed>>,
+}
+
+impl<'p> Schedule<'p> {
+    /// The production needs of an action or run unit. Exclusive run units also wait for the previous run unit.
+    fn needs(exec: &Exec<'_>, index: usize, exclusive: bool) -> Vec<Need> {
+        match exec.runs(index) {
+            Runs::Test(test) => {
+                let mut needs = exec.scheduled[test].needs.clone();
+                if test > 0 && exclusive {
+                    let action = u32::try_from(index - 1).unwrap_or(u32::MAX);
+                    needs.push(Need {
+                        action,
+                        artifact: Artifact::Run,
+                    });
+                }
+                needs
+            }
+            Runs::Action => exec.lowering.needs(exec.units, index),
+            Runs::Doc(node) => doc::needs(exec, node),
+        }
+    }
+
+    /// The schedule of `exec`, with the weights of `weights`, recorded when `recorded` holds. An action that has a
+    /// result is done, an action that `wanted` does not hold never starts, and a run unit starts only where `starts`
+    /// holds. `earlier` is the log of an earlier run of the scheduler in this operation, which this run goes on.
+    fn new(
+        exec: &Exec<'p>,
+        ((weights, fronts, failed), recorded): (Weights<'_>, bool),
+        (feed, earlier): (Option<Arc<Feed>>, Option<(Log, Instant)>),
+        (starts, exclusive, wanted): (Vec<bool>, bool, Option<&[bool]>),
+        logged: Vec<Option<u32>>,
+    ) -> Result<Self, Diagnostic> {
+        let actions = exec.lowering.len();
+        let count = exec.nodes();
+        let mut dependents = vec![Vec::new(); count];
+        let mut waiting = Vec::with_capacity(count);
+        let (mut log, clock) = earlier.unwrap_or_else(|| {
+            let log = Log {
+                operation: exec.shared.id.clone(),
+                generation: 1,
+                tokens: u32::try_from(exec.jobs).unwrap_or(u32::MAX),
+                tests: u32::try_from(exec.scheduled.len()).unwrap_or(u32::MAX),
+                ..Log::default()
+            };
+            (log, Instant::now())
+        });
+        let goes_on = !log.actions.is_empty();
+        let names = exec.names.read();
+        let mut named: FastMap<String, u32> = (log.names.iter().enumerate())
+            .filter(|_| !goes_on)
+            .map(|(at, name)| (name.clone(), u32::try_from(at).unwrap_or(u32::MAX)))
+            .collect();
+        let mut entries: Vec<(&str, Vec<u32>)> = Vec::new();
+        for index in 0..count {
+            let needs = Self::needs(exec, index, exclusive);
+            // No producer wakes an action that does not run.
+            for need in needs.iter().filter(|_| wants(wanted, index)) {
+                dependents[need.action as usize].push((index, need.artifact == Artifact::Metadata));
+            }
+            let open = (needs.iter()).filter(|need| exec.done.get(need.action as usize).is_none_or(Option::is_none));
+            waiting.push(u32::try_from(open.count()).unwrap_or(u32::MAX));
+            if !goes_on
+                && logged[index].is_some()
+                && let Some(krate) = krate(exec, &names, index)
+            {
+                let needs = needs.iter().filter_map(|need| logged[need.action as usize]);
+                entries.push((krate, needs.collect()));
+            }
+        }
+        for (krate, needs) in entries {
+            let name = *named.entry(krate.to_owned()).or_insert_with(|| {
+                log.names.push(krate.to_owned());
+                u32::try_from(log.names.len() - 1).unwrap_or(u32::MAX)
+            });
+            log.actions.push(Action { name, needs });
+        }
+        drop(names);
+        if let Some(feed) = &feed {
+            feed.header.get_or_init(|| Header {
+                operation: log.operation.clone(),
+                generation: log.generation,
+                crates: (log.actions.iter())
+                    .map(|action| log.names[action.name as usize].clone())
+                    .collect(),
+                weights: recorded.then(|| {
+                    (weights.iter().zip(&logged))
+                        .filter_map(|(&weight, place)| place.map(|_| weight))
+                        .collect()
+                }),
+                root: feed.workspace.get().cloned().unwrap_or_else(|| exec.root.clone()),
+                store: exec.store.root().to_path_buf(),
+            });
+        }
+        let priority = priorities(weights, fronts, &dependents).map_err(|cycle| {
+            let names = exec.names.read();
+            let crates: Vec<_> = cycle
+                .into_iter()
+                .map(|i| krate(exec, &names, i).unwrap_or("rustdoc"))
+                .collect();
+            Diagnostic::error("SR4002", format!("the actions of {} form a cycle", crates.join(" → ")))
+        })?;
+        let roots = exec.units.root_set();
+        let nodes = (dependents.into_iter().zip(waiting).zip(priority).enumerate())
+            .map(|(index, ((dependents, needs), priority))| {
+                let runs = exec.runs(index);
+                let root = match runs {
+                    Runs::Test(_) => true,
+                    Runs::Action => {
+                        let (unit, run) = exec.lowering.unit(index);
+                        !run && Id::from_index(unit).is_some_and(|unit| roots.contains(unit))
+                    }
+                    Runs::Doc(_) => false,
+                };
+                let done = runs == Runs::Action && exec.done[index].is_some();
+                Node {
+                    runs,
+                    phase: if done { Phase::Done } else { Phase::Waiting(needs) },
+                    dependents,
+                    released: false,
+                    ahead: 0,
+                    borrowed: None,
+                    offer: true,
+                    publisher: Weak::new(),
+                    ran: false,
+                    priority,
+                    root,
+                    duration: 0,
+                    front: 0,
+                    memory: 0,
+                    oom_retried: false,
+                    wait: None,
+                }
+            })
+            .collect();
+        let mut schedule = Self {
+            nodes,
+            actions,
+            starts,
+            first: failed.to_vec(),
+            resumed: Vec::new(),
+            doomed: Vec::new(),
+            lane: VecDeque::new(),
+            queue: BinaryHeap::new(),
+            lists: BinaryHeap::new(),
+            listing: None,
+            claims: BinaryHeap::new(),
+            completions: VecDeque::new(),
+            retries: Vec::new(),
+            held_docs: Vec::new(),
+            held_seal: None,
+            runs: &exec.lowering.runs,
+            scripts: FastMap::default(),
+            stopped: false,
+            group: (exec.docs.as_ref())
+                .map_or_else(Vec::new, |docs| docs.shared().iter().map(|&at| actions + at).collect()),
+            clock,
+            log,
+            logged,
+            feed,
+        };
+        // The log announces each action, so each action that took its result before the build ends now. The
+        // log of an earlier run already ends each of its actions.
+        for index in (0..actions).filter(|&index| !goes_on && exec.done[index].is_some()) {
+            schedule.event(index, Kind::End(End::Reused, 0));
+        }
+        for index in 0..count {
+            if matches!(schedule.nodes[index].phase, Phase::Waiting(0)) && wants(wanted, index) {
+                schedule.start(index);
+            }
+        }
+        Ok(schedule)
+    }
+
+    /// Makes `index` ready: an action waits for the lane, which keys it, and a run unit waits for a token. A run unit
+    /// that this run does not start waits.
+    fn start(&mut self, index: usize) {
+        let step = match self.nodes[index].runs {
+            Runs::Test(test) => {
+                if self.starts[test] {
+                    self.nodes[index].phase = Phase::Due;
+                    self.enqueue(index);
+                }
+                return;
+            }
+            Runs::Action => Step::Prepare(index, None),
+            Runs::Doc(node) => Step::Doc(index, doc::Work::Ready(node)),
+        };
+        self.nodes[index].phase = Phase::Keying;
+        self.event(index, Kind::Wait(Wait::Lane));
+        self.lane.push_back(step);
+    }
+
+    /// Records the event `kind` of node `index`. A node that the log does not name has no event.
+    fn event(&mut self, index: usize, kind: Kind) {
+        let Some(action) = self.logged[index] else {
+            return;
+        };
+        match kind {
+            Kind::Wait(reason) => {
+                if self.nodes[index].wait == Some(reason) {
+                    return;
+                }
+                self.nodes[index].wait = Some(reason);
+            }
+            Kind::Start | Kind::End(..) => self.nodes[index].wait = None,
+            Kind::Metadata => {}
+        }
+        let event = Event {
+            at: rt::elapsed(self.clock),
+            action,
+            kind,
+        };
+        self.log.events.push(event);
+        if let Some(feed) = &self.feed {
+            feed.push(event);
+        }
+    }
+
+    /// `full`, with the crate of each action that a stop now skips: each whose process has not started, as it waits for
+    /// its needs, its lane, a claim, or a token. A run unit that this run does not start is not one of them.
+    fn skipped(&self, full: Diagnostic) -> Diagnostic {
+        let mut crates: Vec<&str> = Vec::new();
+        for (node, &place) in self.nodes.iter().zip(&self.logged) {
+            let Some(place) = place else {
+                continue;
+            };
+            let runs = matches!(
+                node.phase,
+                Phase::Running { .. }
+                    | Phase::Observing
+                    | Phase::Sealing
+                    | Phase::Parked(_)
+                    | Phase::Publishing
+                    | Phase::Done
+                    | Phase::Failed
+                    | Phase::Resetting
+            );
+            let unstarted = matches!(node.runs, Runs::Test(test) if !self.starts[test]);
+            let name = self.log.name(place);
+            if !runs && !unstarted && !crates.contains(&name) {
+                crates.push(name);
+            }
+        }
+        let skipped = crate::cli::term::count(crates.len(), "crate");
+        full.note(format!(
+            "the build starts no more actions · it skips {skipped} ({})",
+            crates.join(", ")
+        ))
+    }
+
+    /// Whether `index` started and has no result yet.
+    fn started(&self, index: usize) -> bool {
+        !matches!(
+            self.nodes[index].phase,
+            Phase::Waiting(_) | Phase::Done | Phase::Failed | Phase::Resetting
+        )
+    }
+
+    fn failed(&self, index: usize) -> bool {
+        matches!(self.nodes[index].phase, Phase::Failed)
+    }
+
+    /// Whether `index` is a run unit.
+    fn tests(&self, index: usize) -> bool {
+        matches!(self.nodes[index].runs, Runs::Test(_))
+    }
+
+    /// Whether the current attempt has no further result to keep.
+    fn aborted(&self, index: usize) -> bool {
+        matches!(self.nodes[index].phase, Phase::Failed | Phase::Resetting)
+    }
+
+    /// Queues the run of `index`, which waits for a token. Runs of one build script wait for earlier runs. Each can
+    /// write its package directory, so they never overlap. A `cc` compile of MSVC writes its object there.
+    fn enqueue(&mut self, index: usize) {
+        let wait = if matches!(self.nodes[index].phase, Phase::Unclaimed(_)) {
+            Wait::Claim
+        } else {
+            Wait::Token
+        };
+        self.event(index, Kind::Wait(wait));
+        if let Some(script) = self.script(index) {
+            let group = self.scripts.entry(script).or_insert_with(|| ScriptGroup {
+                active: index,
+                waiting: VecDeque::new(),
+            });
+            if group.active != index {
+                group.waiting.push_back(index);
+                return;
+            }
+        }
+        self.ready(index);
+    }
+
+    /// Queues `index` for its next admission: a claim or a CPU token.
+    fn ready(&mut self, index: usize) {
+        let node = &self.nodes[index];
+        let key = (node.priority, node.root, Reverse(index));
+        match (&node.phase, node.runs) {
+            (Phase::Unclaimed(_), _) => self.claims.push(key),
+            (Phase::Due, Runs::Test(test)) => self.lists.push((self.first[test], node.priority, Reverse(index))),
+            _ => self.queue.push(key),
+        }
+    }
+
+    /// Admits one list once the lane is empty, so that each run unit that the lane makes ready competes for it. Other
+    /// lists hold no CPU token while this run assigns its threads.
+    fn next_list(&mut self) {
+        if self.listing.is_none()
+            && self.lane.is_empty()
+            && let Some((_, priority, Reverse(index))) = self.lists.pop()
+        {
+            self.listing = Some(index);
+            self.queue.push((priority, self.nodes[index].root, Reverse(index)));
+        }
+    }
+
+    /// Releases the next list after `index` assigns its threads or fails to list.
+    fn listed(&mut self, index: usize) {
+        if self.listing == Some(index) {
+            self.listing = None;
+            self.next_list();
+        }
+    }
+
+    fn script(&self, index: usize) -> Option<Id<Unit>> {
+        let run = index.checked_sub(self.actions - self.runs.len())?;
+        self.runs.get(run).map(|&(script, _)| script)
+    }
+
+    /// Transfers ownership to the first live waiter. A cancelled waiter leaves with its place in the queue.
+    fn follow(&mut self, index: usize) {
+        let Some(script) = self.script(index) else { return };
+        let Some(group) = self.scripts.get_mut(&script) else {
+            return;
+        };
+        if group.active != index {
+            return;
+        }
+        while let Some(next) = group.waiting.pop_front() {
+            if matches!(self.nodes[next].phase, Phase::Unclaimed(_) | Phase::Queued(_)) {
+                group.active = next;
+                self.ready(next);
+                return;
+            }
+        }
+        self.scripts.remove(&script);
+    }
+
+    /// Queues a keyed action. An action that needs a trace fails when the build has no tracer for it
+    /// ([`Tracing::Failed`]).
+    fn queue_action(&mut self, exec: &Exec<'_>, index: usize) {
+        match (&exec.tracer, exec.needs_trace(index)) {
+            (Tracing::Failed, true) => self.fail(index, End::Failed),
+            _ => self.enqueue(index),
+        }
+    }
+
+    /// Takes the run of the queued action `index`, whose process runs from now.
+    fn run(&mut self, index: usize) -> Option<Miss> {
+        let phase = &mut self.nodes[index].phase;
+        match std::mem::replace(phase, Phase::running(Some(Instant::now()))) {
+            Phase::Queued(miss) => Some(*miss),
+            other => {
+                *phase = other;
+                None
+            }
+        }
+    }
+
+    /// Takes the duration and front-end time, diagnostics, and artifacts of the process of `index` when it ends.
+    /// The action then observes its run.
+    fn ended(&mut self, index: usize) -> ((u64, u64), Emitted) {
+        let node = &mut self.nodes[index];
+        match std::mem::replace(&mut node.phase, Phase::Observing) {
+            Phase::Running { started, emitted } => {
+                node.duration = started.map_or(0, rt::elapsed);
+                ((node.duration, node.front), emitted)
+            }
+            other => {
+                node.phase = other;
+                ((node.duration, node.front), Emitted::default())
+            }
+        }
+    }
+
+    /// Checks provisional metadata against the full result before any consumer can publish.
+    fn validate(&mut self, exec: &mut Exec<'_>, index: usize, done: &Done) {
+        let Some(expected) = self.nodes[index].borrowed.take() else {
+            return;
+        };
+        exec.closures.borrow_mut()[index] = [None; 2];
+        exec.sizes.borrow_mut()[index] = [None; 2];
+        let descendants = self.descendants(index);
+        for &after in descendants.iter().skip(1) {
+            if let Some(count) = exec.speculative.get_mut(after) {
+                *count = count.saturating_sub(1);
+            }
+        }
+        let metadata = done.artifacts.iter().find(|(name, _)| name.ends_with(".rmeta"));
+        exec.released[index] = metadata.map(|(name, digest)| Released {
+            dir: done.dir.clone(),
+            name: name.clone(),
+            digest: *digest,
+        });
+        if metadata == Some(&expected) {
+            return;
+        }
+        self.reset(descendants.into_iter().skip(1));
+    }
+
+    /// Ends unpublished work before its subgraph restarts. Each caller selects the nodes whose inputs no longer hold.
+    fn reset(&mut self, actions: impl Iterator<Item = usize>) {
+        for after in actions {
+            if matches!(self.nodes[after].phase, Phase::Done | Phase::Failed | Phase::Resetting) {
+                continue;
+            }
+            let started = self.started(after);
+            let left = std::mem::replace(&mut self.nodes[after].phase, Phase::Resetting);
+            if started {
+                self.doomed.push((after, left));
+            }
+            self.retries.push(after);
+        }
+        self.retries.sort_unstable();
+        self.lane
+            .retain(|step| self.retries.binary_search(&step.action()).is_err());
+        self.resumed
+            .retain(|(after, _)| self.retries.binary_search(after).is_err());
+    }
+
+    /// Restarts a changed metadata subgraph only after each piece of its old work ends.
+    fn restart(
+        &mut self,
+        exec: &mut Exec<'_>,
+        work: &Work<'_>,
+        stops: &[Stop],
+        exclusive: bool,
+        wanted: Option<&[bool]>,
+    ) -> Vec<usize> {
+        if self.retries.is_empty() || self.retries.iter().any(|&index| work.pending(index)) {
+            return Vec::new();
+        }
+        let mut retries = std::mem::take(&mut self.retries);
+        retries.retain(|&index| matches!(self.nodes[index].phase, Phase::Resetting));
+        for group in self.scripts.values_mut() {
+            group
+                .waiting
+                .retain(|&index| !matches!(self.nodes[index].phase, Phase::Resetting | Phase::Failed));
+        }
+        for node in &mut self.nodes {
+            node.dependents
+                .retain(|(after, _)| retries.binary_search(after).is_err());
+        }
+        for &index in &retries {
+            if !matches!(self.nodes[index].phase, Phase::Resetting) {
+                continue;
+            }
+            self.follow(index);
+            stops[index].reset();
+            let node = &mut self.nodes[index];
+            node.phase = Phase::Waiting(0);
+            node.released = false;
+            node.ahead = 0;
+            node.borrowed = None;
+            node.offer = false;
+            node.publisher = Weak::new();
+            node.duration = 0;
+            node.front = 0;
+            if node.runs == Runs::Action {
+                exec.done[index] = None;
+                exec.released[index] = None;
+                exec.closures.borrow_mut()[index] = [None; 2];
+                exec.sizes.borrow_mut()[index] = [None; 2];
+                exec.bases.remove(&index);
+                exec.deferred.borrow_mut().remove(&index);
+                let identity = exec.identity(index);
+                exec.impure.remove(&identity);
+            }
+        }
+        let mut failed = Vec::new();
+        for &index in &retries {
+            if !matches!(self.nodes[index].phase, Phase::Waiting(_)) {
+                continue;
+            }
+            let mut waiting = 0;
+            let mut ahead = 0;
+            for need in Self::needs(exec, index, exclusive) {
+                let producer = need.action as usize;
+                if matches!(self.nodes[producer].phase, Phase::Done) {
+                    continue;
+                }
+                if self.failed(producer) {
+                    failed.push(index);
+                    continue;
+                }
+                let metadata = need.artifact == Artifact::Metadata;
+                if metadata && self.nodes[producer].released && exec.released[producer].is_some() {
+                    ahead += 1;
+                } else {
+                    waiting += 1;
+                }
+                self.nodes[producer].dependents.push((index, metadata));
+            }
+            self.nodes[index].ahead = ahead;
+            self.nodes[index].phase = Phase::Waiting(waiting);
+        }
+        exec.speculative.fill(0);
+        for index in 0..self.actions {
+            if self.nodes[index].borrowed.is_some() {
+                for after in self.descendants(index).into_iter().skip(1) {
+                    if let Some(count) = exec.speculative.get_mut(after) {
+                        *count += 1;
+                    }
+                }
+            }
+        }
+        for index in failed {
+            self.fail(index, End::Skipped);
+        }
+        for &index in &retries {
+            if matches!(self.nodes[index].phase, Phase::Waiting(0)) && wants(wanted, index) {
+                self.start(index);
+            }
+        }
+        retries
+    }
+
+    /// Keeps a speculative failure until its producers validate. Other failures commit in the same owner.
+    fn failure(&mut self, index: usize, failure: PendingFailure, speculative: bool) {
+        if speculative && self.nodes[index].ahead != 0 {
+            self.park(index, Parked::Failed(failure));
+        } else {
+            self.resumed.push((index, Parked::Failed(failure)));
+        }
+    }
+
+    /// Starts each action that needs only the metadata of `index`, which released it.
+    /// Each one publishes after `index`.
+    fn release(&mut self, index: usize) {
+        self.nodes[index].released = true;
+        for at in 0..self.nodes[index].dependents.len() {
+            let (next, metadata) = self.nodes[index].dependents[at];
+            let node = &mut self.nodes[next];
+            if metadata && let Phase::Waiting(needs) = &mut node.phase {
+                *needs -= 1;
+                node.ahead += 1;
+                if *needs == 0 {
+                    self.start(next);
+                }
+            }
+        }
+    }
+
+    /// Records the result of `index` (`end`), and starts each dependent that needs nothing more. A dependent that
+    /// `index` released and that waits for nothing else now takes what it kept.
+    fn done(&mut self, index: usize, end: End) {
+        self.event(index, Kind::End(end, self.nodes[index].duration));
+        self.nodes[index].phase = Phase::Done;
+        self.follow(index);
+        let released = self.nodes[index].released;
+        for (next, metadata) in std::mem::take(&mut self.nodes[index].dependents) {
+            let node = &mut self.nodes[next];
+            if matches!(node.phase, Phase::Failed) {
+                continue;
+            }
+            if metadata && released {
+                node.ahead -= 1;
+                if node.ahead == 0
+                    && let Phase::Parked(_) = node.phase
+                    && let Phase::Parked(parked) = std::mem::replace(&mut node.phase, Phase::Publishing)
+                {
+                    self.resumed.push((next, parked));
+                }
+            } else if let Phase::Waiting(needs) = &mut node.phase {
+                *needs -= 1;
+                if *needs == 0 {
+                    self.start(next);
+                }
+            }
+        }
+    }
+
+    /// Waits for the producers that released `index`, with what it keeps.
+    fn park(&mut self, index: usize, parked: Parked) {
+        self.event(index, Kind::Wait(Wait::Producer));
+        self.nodes[index].phase = Phase::Parked(parked);
+    }
+
+    /// Each node reached from `index`, with each node once.
+    fn descendants(&self, index: usize) -> Vec<usize> {
+        let mut reached = vec![false; self.nodes.len()];
+        let mut pending = vec![index];
+        let mut nodes = Vec::new();
+        while let Some(index) = pending.pop() {
+            if std::mem::replace(&mut reached[index], true) {
+                continue;
+            }
+            nodes.push(index);
+            pending.extend(self.nodes[index].dependents.iter().map(|&(after, _)| after));
+        }
+        nodes
+    }
+
+    /// Fails `index` (`end`), and skips each action that needs it, through each path. A shared step of a doc request
+    /// that fails fails its group, and each other shared step that has not ended. Each started action leaves its phase
+    /// to the loop, which stops its process or removes its output.
+    fn fail(&mut self, index: usize, end: End) {
+        let mut failed = self.descendants(index);
+        if failed.iter().any(|next| self.group.binary_search(next).is_ok()) {
+            let rest: Vec<usize> = (self.group.iter().copied())
+                .filter(|step| !failed.contains(step))
+                .filter(|&step| !matches!(self.nodes[step].phase, Phase::Done | Phase::Failed))
+                .collect();
+            for step in rest {
+                failed.extend(self.descendants(step));
+            }
+        }
+        for next in failed {
+            let end = if next == index { end } else { End::Skipped };
+            if self.failed(next) {
+                continue;
+            }
+            let started = self.started(next);
+            self.event(next, Kind::End(end, self.nodes[next].duration));
+            let left = std::mem::replace(&mut self.nodes[next].phase, Phase::Failed);
+            if started {
+                self.doomed.push((next, left));
+            }
+            self.nodes[next].dependents.clear();
+        }
+    }
+
+    /// Fails each queued action, each that waits behind a run of its build script, and each hot doc step that waits
+    /// for the base, for `--fail-fast`.
+    fn stop(&mut self) {
+        self.stopped = true;
+        while let Some(index) = self
+            .queue
+            .pop()
+            .or_else(|| self.claims.pop())
+            .map(|(_, _, Reverse(index))| index)
+        {
+            self.fail(index, End::Skipped);
+        }
+        for index in std::mem::take(&mut self.held_docs) {
+            self.fail(index, End::Skipped);
+        }
+        while let Some(index) = self.completions.pop_front() {
+            self.fail(index, End::Skipped);
+        }
+        let claiming: Vec<usize> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, node)| {
+                matches!(
+                    node.phase,
+                    Phase::Unclaimed(_)
+                        | Phase::Queued(_)
+                        | Phase::Claiming(_)
+                        | Phase::Checking(_)
+                        | Phase::Inspecting
+                )
+                .then_some(index)
+            })
+            .collect();
+        for index in claiming {
+            self.fail(index, End::Skipped);
+        }
+    }
+}
+
+/// The output directory of each node that has one and has not published, and the paying owner of each run. Each entry
+/// names one node that writes its directory. When a build drops before its end, each directory goes after native
+/// cleanup of each run that writes it.
+struct Unpublished {
+    store: Store,
+    dirs: Vec<Option<String>>,
+    paid: Vec<Option<Paid>>,
+    /// The root, which waits for the removals that start when the scheduler drops.
+    runtime: rt::Context,
+}
+
+impl Unpublished {
+    /// Removes the output directory of node `index`, when it has one that did not publish, and no other node holds it.
+    /// So a directory that several nodes write goes with the last of them.
+    fn discard<'r>(&mut self, runtime: &'r rt::Context, index: usize) -> Option<Beside<'r>> {
+        let dir = self.dirs[index].take()?;
+        if self.dirs.iter().any(|held| held.as_ref() == Some(&dir)) {
+            return None;
+        }
+        let store = self.store.clone();
+        Some(Box::pin(async move {
+            runtime.blocking(0, move || store.remove_out(&dir)).await;
+            Finished::Removed
+        }))
+    }
+
+    /// As [`Unpublished::discard`], once the token of the run of node `index` went. While unconfirmed native cleanup
+    /// retains its paying owner, the directory stays for each node that holds it, so no successor reuses its name. Store
+    /// GC removes it later.
+    fn release<'r>(&mut self, runtime: &'r rt::Context, index: usize) -> Option<Beside<'r>> {
+        if self.paid[index].as_ref().is_some_and(Paid::retained) {
+            let dir = self.dirs[index].take()?;
+            for held in &mut self.dirs {
+                if held.as_ref() == Some(&dir) {
+                    *held = None;
+                }
+            }
+        }
+        self.discard(runtime, index)
+    }
+}
+
+impl Drop for Unpublished {
+    /// Removes each directory once native cleanup releases each owner that paid for a run that writes it. Each entry of
+    /// a directory names one such run. A directory whose cleanup stays unconfirmed for one second stays for store GC.
+    fn drop(&mut self) {
+        let mut left: FastMap<String, Vec<Paid>> = FastMap::default();
+        for (dir, paid) in self.dirs.iter_mut().zip(&mut self.paid) {
+            if let Some(dir) = dir.take() {
+                left.entry(dir).or_default().extend(paid.take());
+            }
+        }
+        if left.is_empty() {
+            return;
+        }
+        let store = self.store.clone();
+        self.runtime.detach(move || {
+            for _ in 0..100 {
+                left.retain(|dir, owners| {
+                    let kept = owners.iter().any(Paid::retained);
+                    if !kept {
+                        store.remove_out(dir);
+                    }
+                    kept
+                });
+                if left.is_empty() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        });
+    }
+}
+
+/// SR5020 when the filesystem of `store` has fewer free bytes than its floor, a quarter of `store-free` of `budget`.
+fn short(store: &store::Store, budget: crate::store::Budgets) -> Option<Diagnostic> {
+    let (filesystem, left) = crate::sys::fs::free(store.root()).ok()?;
+    let floor = budget.free(filesystem) / 4;
+    (left < floor).then(|| super::full(("store", store.root()), left, floor))
+}
+
+/// Runs each action of `exec` that `wanted` holds, each action when `None`, with the weights of `weights`. `wanted`
+/// holds each action that an action of it needs. Returns the coded errors. A failed compile names its crate in the
+/// `Report`, and each action without a result keeps `None`.
+///
+/// The loop awaits only through [`drive`] and [`wait`], which poll each piece of work beside the lane that woke.
+/// Unpolled work can hold a slot granted by a fair semaphore. A step that waits for that slot would then wait
+/// forever.
+pub(super) async fn run(
+    exec: &mut Exec<'_>,
+    cx: &mut Cx<'_>,
+    weights: Weights<'_>,
+    (recorded, wanted): (bool, Option<&[bool]>),
+) -> Vec<Diagnostic> {
+    let runtime = cx.runtime();
+    // The build runs work, so it marks itself once, until its command writes its log.
+    let logs = cx
+        .lent::<Report>()
+        .and_then(|report| report.logs.clone().filter(|_| report.mark.is_none()));
+    if let Some(dir) = logs {
+        let operation = exec.shared.id.clone();
+        let mark = runtime.blocking(0, move || super::Mark::start(&dir, &operation)).await;
+        if let Some(report) = cx.lent::<Report>() {
+            report.mark = Some(mark);
+        }
+    }
+    let fail_fast = cx.lent::<Report>().is_some_and(|report| report.fail_fast);
+    let floor = Floor {
+        budget: cx.lent::<Report>().and_then(|report| report.budget),
+        room: cx.lent::<Report>().and_then(|report| report.room.clone()),
+        floored: false,
+        waiting: false,
+        spent: false,
+        asked: None,
+    };
+    let feed = cx.lent::<Report>().and_then(|report| report.feed.clone());
+    // A run of the scheduler after another in the operation goes on with its log, which names the same nodes.
+    let (count, logged) = (exec.nodes(), exec.logged(wanted));
+    let logs = logged.iter().flatten().count();
+    let earlier = cx.lent::<Report>().and_then(|report| {
+        let started = report.started.filter(|_| report.log.actions.len() == logs)?;
+        Some((std::mem::take(&mut report.log), started))
+    });
+    // A run unit starts once its binary and each binary that its tests run link. One that ran
+    // in the build does not run again. One of the exclusive class runs only after the build.
+    let tests = cx.lent::<Report>().and_then(|report| report.tests.as_ref());
+    let ran = |test: usize| tests.is_some_and(|tests| tests.ran.iter().any(|&(unit, _)| unit == test));
+    let exclusive = tests.is_some_and(|tests| tests.class == Class::Exclusive);
+    let starts: Vec<bool> = (0..exec.scheduled.len())
+        .map(|test| !ran(test) && (exec.built || !exclusive))
+        .collect();
+    let starting = starts.contains(&true);
+    // A run unit places its binary in the output directory, so it can make that directory, which is a write of the run.
+    if starting {
+        for target in [exec.project.out_of(&exec.root), exec.project.out()] {
+            if let Err(errors) = cx.wrote(&target) {
+                return errors;
+            }
+        }
+    }
+    // A run unit writes its output into the operation, which no action may begin.
+    if starting && exec.operation.is_none() {
+        let shared = Arc::clone(&exec.shared);
+        match runtime.blocking(0, move || shared.operation()).await {
+            Ok(operation) => exec.operation = Some(operation),
+            Err(error) => return vec![store_error(&error)],
+        }
+    }
+    let schedule = match Schedule::new(
+        exec,
+        (weights, recorded),
+        (feed, earlier),
+        (starts, exclusive, wanted),
+        logged,
+    ) {
+        Ok(schedule) => schedule,
+        Err(error) => return vec![error],
+    };
+    // Whether an action of the plan needs a trace (`Exec::traced`). A run unit that starts takes the tracer for the
+    // reuse of its cases, also when no action needs it. With no tracer, its cases run with no trace.
+    let needed = exec.candidate.is_some()
+        || !exec.lowering.steps.is_empty()
+        || (0..exec.lowering.len()).any(|index| exec.lowering.processes(exec.units, &exec.names.read(), index));
+    let tracing = needed || starting || crate::sys::tracer::traced();
+    let unpublished = Unpublished {
+        store: exec.store.clone(),
+        dirs: vec![None; count],
+        paid: vec![None; count],
+        runtime: runtime.clone(),
+    };
+    let mut errors = Vec::new();
+    // A build that traces takes its tracer before its first action: the library in the store, or else its write. So
+    // no action waits for it. A build with no tracer reports why once, and each action that needs a trace fails.
+    if tracing && matches!(exec.tracer, Tracing::Unneeded) {
+        exec.tracer = match TRACED {
+            true => match exec.take_tracer(runtime).await {
+                Ok(tracer) => Tracing::Ready(Some(Arc::new(tracer))),
+                Err(failure) if needed => {
+                    errors.extend(failure);
+                    Tracing::Failed
+                }
+                // Only the outer run asks for the trace. Its tracer enters each process of the build itself, or keeps a
+                // gap for a process that it cannot enter. The build runs each action as with no outer run, so the
+                // failure is no error of the build.
+                Err(_) => Tracing::Ready(None),
+            },
+            false => Tracing::Ready(None),
+        };
+    }
+    let shared = Shared {
+        heard: Heard::default(),
+        admission: RefCell::new(Vec::new()),
+        listed: RefCell::default(),
+        requests: reuse::Requests::default(),
+        stops: (0..count).map(|_| Stop::default()).collect(),
+        claims: rt::Claims::new(exec.jobs),
+        completions: rt::Claims::new(1),
+        cap: runner::cap(cx, exec.jobs),
+    };
+    let turn = Turn {
+        serving: None,
+        token_for: None,
+        granted: None,
+        token: None,
+        finished: Vec::new(),
+        preparing_metadata: FastMap::default(),
+        beside: Work::default(),
+        grants: VecDeque::new(),
+        errors,
+        unpublished,
+        schedule,
+        exec,
+        cx,
+        runtime,
+        shared: &shared,
+        floor,
+        memory_wait: false,
+        backfilled: false,
+        fail_fast,
+        exclusive,
+        wanted,
+    };
+    turn.run().await
+}
+
+/// What the work beside the lane of [`run`] borrows. It outlives each piece of that work.
+struct Shared {
+    heard: Heard,
+    /// Why each admission request waits.
+    admission: RefCell<Vec<(usize, crate::format::admission::Wait)>>,
+    /// Each run unit that listed its cases and asks for the tokens of their run.
+    listed: RefCell<Vec<runner::Ready>>,
+    /// Each request of a run unit for the tracer of its cases, which the build took before its first action.
+    requests: reuse::Requests,
+    /// Whether the process of each action must stop, because an action that it needs failed.
+    stops: Vec<Stop>,
+    /// The helpers of the claim waits and of the completion waits.
+    claims: rt::Claims,
+    completions: rt::Claims,
+    /// `--test-threads` or `RUST_TEST_THREADS` caps the tokens of the test runs.
+    cap: Option<(usize, Arc<tokio::sync::Semaphore>)>,
+}
+
+/// The floor of the filesystem of the store. Below it, the build waits while the evictor frees room, and else starts no
+/// more actions.
+struct Floor {
+    budget: Option<crate::store::Budgets>,
+    room: Option<Arc<super::Room>>,
+    /// Whether the floor stopped the build.
+    floored: bool,
+    /// Whether the build waits for a pass of the evictor.
+    waiting: bool,
+    /// Whether a pass freed nothing, and either nothing is left or the wait passed its bound.
+    spent: bool,
+    /// When the build first asked for room since the filesystem last had it, and what the last pass did.
+    asked: Option<(Instant, Option<store::Evicted>)>,
+}
+
+/// The state of the loop of [`run`]. Each turn takes a step of the lane, then each class of event in order. Fields drop
+/// in order, so the work beside the lane, which kills each process tree, drops before the output directories that it
+/// writes.
+struct Turn<'x, 'e, 'c, 'r> {
+    /// The jobserver of the operation, which the first run serves.
+    serving: Option<rt::Serving<'r>>,
+    /// The node of the admission request, the request, and its grant.
+    token_for: Option<usize>,
+    granted: Option<io::Result<Acquired>>,
+    token: Option<Admission<'r>>,
+    finished: Vec<Finished>,
+    /// The file worker protects each announced metadata file before its producer can seal the output directory.
+    preparing_metadata: FastMap<usize, Option<(Miss, Ran)>>,
+    beside: Work<'r>,
+    /// Each listed run unit that waits for the tokens of its cases, in the order of its request.
+    grants: VecDeque<Waiting>,
+    errors: Vec<Diagnostic>,
+    unpublished: Unpublished,
+    schedule: Schedule<'e>,
+    exec: &'x mut Exec<'e>,
+    cx: &'x mut Cx<'c>,
+    runtime: &'r rt::Context,
+    shared: &'r Shared,
+    floor: Floor,
+    /// Whether the admission request of the head waits for memory, and whether other ready actions joined it.
+    memory_wait: bool,
+    backfilled: bool,
+    fail_fast: bool,
+    exclusive: bool,
+    wanted: Option<&'x [bool]>,
+}
+
+impl<'r> Turn<'_, '_, '_, 'r> {
+    /// Runs turns until no work is left. Returns the coded errors.
+    async fn run(mut self) -> Vec<Diagnostic> {
+        loop {
+            if let Some(step) = self.schedule.lane.pop_front()
+                && self.step(step).await.is_break()
+            {
+                continue;
+            }
+            self.heard();
+            if self.fail_fast && self.cx.lent::<Report>().is_some_and(|report| !report.failed.is_empty()) {
+                self.schedule.stop();
+            }
+            self.requested();
+            for work in std::mem::take(&mut self.finished) {
+                self.finished(work);
+            }
+            self.resumed();
+            self.doomed();
+            self.claim();
+            self.notices();
+            self.schedule.next_list();
+            if self.granted().is_break() || self.serve().is_break() {
+                continue;
+            }
+            self.request();
+            self.backfill();
+            self.held_docs();
+            if let Some(seal) = self.schedule.held_seal
+                && self.decided()
+            {
+                self.schedule.held_seal = None;
+                self.schedule.start(seal);
+            }
+            if !self.schedule.lane.is_empty() || self.granted.is_some() {
+                continue;
+            }
+            if self.beside.is_empty() && self.token.is_none() {
+                return self.end();
+            }
+            wait(self.side()).await;
+        }
+    }
+
+    /// What [`drive`] and [`wait`] poll.
+    fn side(&mut self) -> Side<'_, 'r> {
+        Side {
+            beside: &mut self.beside,
+            finished: &mut self.finished,
+            shared: self.shared,
+            token: &mut self.token,
+            granted: &mut self.granted,
+        }
+    }
+
+    /// Fails node `index` with `errors`, and stops the build on `--fail-fast`.
+    fn fail(&mut self, index: usize, errors: impl IntoIterator<Item = Diagnostic>) {
+        self.errors.extend(errors);
+        self.schedule.fail(index, End::Failed);
+        if self.fail_fast {
+            self.schedule.stop();
+        }
+    }
+
+    /// Removes the output directory of node `index` beside the lane ([`Unpublished::discard`]).
+    fn discard(&mut self, index: usize) {
+        self.beside.extend(self.unpublished.discard(self.runtime, index));
+    }
+
+    /// As [`Turn::discard`], once the token of the run of node `index` went ([`Unpublished::release`]).
+    fn release(&mut self, index: usize) {
+        self.beside.extend(self.unpublished.release(self.runtime, index));
+    }
+
+    /// A script whose native cleanup still holds its token cannot share its package directory with a later run.
+    fn retire(&mut self, index: usize, token: Token) {
+        drop(token);
+        if let Some(script) = self.schedule.script(index)
+            && self.unpublished.paid[index].as_ref().is_some_and(Paid::retained)
+        {
+            let first = self.schedule.actions - self.schedule.runs.len();
+            for (at, &(other, _)) in self.schedule.runs.iter().enumerate() {
+                let next = first + at;
+                if other == script
+                    && next != index
+                    && !matches!(self.schedule.nodes[next].phase, Phase::Done | Phase::Failed)
+                {
+                    self.schedule.fail(next, End::Skipped);
+                }
+            }
+        }
+        self.release(index);
+    }
+
+    /// Takes a step of the lane. Breaks when the turn ends at once.
+    async fn step(&mut self, step: Step) -> ControlFlow<()> {
+        // After a stop, the decision of a doc request does not start. So the doc directory and its state stay as they
+        // were before the run.
+        if let Step::Doc(index, doc::Work::Ready(doc::Node::Decision)) = step
+            && self.schedule.stopped
+        {
+            self.schedule.fail(index, End::Skipped);
+            return ControlFlow::Break(());
+        }
+        if let Step::Doc(index, doc::Work::Ready(doc::Node::Seal)) = step
+            && !self.decided()
+        {
+            self.schedule.held_seal = Some(index);
+            return ControlFlow::Continue(());
+        }
+        // A run whose producers have not all published stops at its seal.
+        let record = self.schedule.nodes[step.action()].ahead == 0;
+        let step = self.exec.step(self.runtime, self.cx, step, record);
+        let side = Side {
+            beside: &mut self.beside,
+            finished: &mut self.finished,
+            shared: self.shared,
+            token: &mut self.token,
+            granted: &mut self.granted,
+        };
+        match drive(step, side).await {
+            Stepped::Unclaimed(index, _) if self.schedule.stopped => self.schedule.fail(index, End::Skipped),
+            Stepped::Unclaimed(index, invocation) => {
+                self.schedule.nodes[index].phase = Phase::Unclaimed(invocation);
+                self.schedule.queue_action(self.exec, index);
+            }
+            Stepped::Done(index, done, end) => {
+                self.schedule.validate(self.exec, index, &done);
+                self.exec.flush_diagnostics(self.cx, index);
+                if end == End::Reused && self.schedule.nodes[index].ahead > 0 {
+                    self.schedule.park(index, Parked::Reused(done));
+                } else {
+                    self.exec.done[index] = Some(done);
+                    self.schedule.done(index, end);
+                }
+            }
+            Stepped::Miss(index, miss, _) if self.schedule.stopped => {
+                self.unpublished.dirs[index] = Some(miss.dir);
+                self.schedule.fail(index, End::Skipped);
+                self.discard(index);
+            }
+            Stepped::Miss(index, miss, why) => {
+                let reason = self.schedule.logged[index].map(|place| (place, why));
+                self.schedule.log.reasons.extend(reason);
+                self.unpublished.dirs[index] = Some(miss.dir.clone());
+                self.schedule.nodes[index].phase = Phase::Queued(Box::new(miss));
+                self.schedule.queue_action(self.exec, index);
+            }
+            Stepped::Publish(index, work) => {
+                self.schedule.nodes[index].phase = if record { Phase::Publishing } else { Phase::Sealing };
+                self.beside.push(Some(index), work);
+            }
+            Stepped::Again(index, mut miss, token) => {
+                // The action runs once, in two processes, and its duration holds both.
+                report(self.cx, |report| report.ran = report.ran.saturating_sub(1));
+                self.schedule.nodes[index].ran = false;
+                if let Some(serving) = &self.serving {
+                    let first = std::time::Duration::from_micros(self.schedule.nodes[index].duration);
+                    self.schedule.nodes[index].phase = Phase::running(Instant::now().checked_sub(first));
+                    let shared = self.shared;
+                    let work = self.exec.start(
+                        (self.runtime, &shared.heard, &shared.stops[index]),
+                        index,
+                        &mut miss,
+                        token,
+                        serving.makeflags(),
+                    );
+                    self.beside.push(
+                        Some(index),
+                        Box::pin(async move { Finished::Ran(index, miss, work.await) }),
+                    );
+                }
+            }
+            Stepped::Given => {}
+            Stepped::Doc(index, next) => self.doc(index, next),
+            Stepped::Failed(index, failure) => {
+                let failure = PendingFailure {
+                    errors: failure,
+                    process: false,
+                    unsaid: Vec::new(),
+                };
+                self.schedule.failure(index, failure, self.exec.speculative[index] != 0);
+                self.discard(index);
+            }
+        }
+        ControlFlow::Continue(())
+    }
+
+    /// Takes what a node of a doc request does next.
+    fn doc(&mut self, index: usize, next: doc::Next) {
+        match next {
+            doc::Next::End { end, recorded } => {
+                match recorded {
+                    true => self.unpublished.dirs[index] = None,
+                    false => self.release(index),
+                }
+                self.schedule.done(index, end);
+            }
+            // After a stop of `--fail-fast`, no doc node starts work, as no action does.
+            doc::Next::Run { miss, holds, .. } if self.schedule.stopped => {
+                if holds {
+                    self.unpublished.dirs[index] = Some(miss.dir);
+                }
+                self.schedule.fail(index, End::Skipped);
+                self.discard(index);
+            }
+            doc::Next::Seal(publication, invocation, observed) => {
+                self.schedule.nodes[index].phase = Phase::Publishing;
+                let work = publish(self.runtime, self.exec, index, publication, (invocation, observed));
+                self.beside.push(Some(index), work);
+            }
+            doc::Next::Claim(_) | doc::Next::Hold if self.schedule.stopped => self.schedule.fail(index, End::Skipped),
+            doc::Next::Hold => self.schedule.held_docs.push(index),
+            doc::Next::Run { miss, holds, why } => {
+                self.schedule.log.reasons.extend(self.schedule.logged[index].zip(why));
+                if holds {
+                    self.unpublished.dirs[index] = Some(miss.dir.clone());
+                }
+                self.schedule.nodes[index].phase = Phase::Queued(miss);
+                self.schedule.queue_action(self.exec, index);
+            }
+            doc::Next::Claim(invocation) => {
+                self.schedule.nodes[index].phase = Phase::Unclaimed(invocation);
+                self.schedule.ready(index);
+            }
+            doc::Next::Miss(dir) => {
+                // The seal of the group holds its directory until its records, or until the group fails.
+                self.unpublished.dirs[self.exec.node(doc::Node::Seal)] = Some(dir);
+                self.schedule.done(index, End::Ran);
+            }
+            doc::Next::Failed(failed) => {
+                self.fail(index, failed);
+                self.release(index);
+            }
+        }
+    }
+
+    /// Takes the messages of each run. They come before its end, which the same poll can give.
+    fn heard(&mut self) {
+        for (index, message) in self.shared.heard.take() {
+            if self.schedule.aborted(index) {
+                continue;
+            }
+            let node = &mut self.schedule.nodes[index];
+            let running = match &mut node.phase {
+                Phase::Running { started, emitted } => Some((*started, emitted)),
+                _ => None,
+            };
+            let mut ready = false;
+            match message {
+                Message::Diagnostic(text) => {
+                    self.exec.rendered(self.cx, index, std::slice::from_ref(&text), None);
+                    if let Some((_, emitted)) = running {
+                        emitted.rendered.push(text);
+                    }
+                }
+                Message::Text(line) => {
+                    if let Some((_, emitted)) = running {
+                        emitted.say(&line);
+                    }
+                }
+                Message::Artifact(path) => {
+                    // rustc names each artifact through the link of its slot, which a later compile points elsewhere. The
+                    // output directory names it for good.
+                    let path = match (&self.unpublished.dirs[index], Path::new(&path).file_name()) {
+                        (Some(dir), Some(name)) => self.exec.artifact(index, dir).join(name),
+                        _ => PathBuf::from(&path),
+                    };
+                    let metadata = path.extension().is_some_and(|extension| extension == "rmeta");
+                    if let Some((started, emitted)) = running {
+                        // The front end of rustc ended. Its time weighs the edges that need only metadata.
+                        if metadata {
+                            node.front = started.map_or(0, rt::elapsed);
+                            ready = true;
+                        }
+                        // The metadata of a library releases each action that needs only it.
+                        if ready
+                            && self.exec.released[index].is_none()
+                            && (node.dependents.iter().any(|&(_, metadata)| metadata)
+                                || node.publisher.strong_count() != 0)
+                            && let Some(dir) = self.unpublished.dirs[index].clone()
+                            && let std::collections::hash_map::Entry::Vacant(pending) =
+                                self.preparing_metadata.entry(index)
+                        {
+                            pending.insert(None);
+                            let work = digest(self.runtime, index, path.clone(), dir, node.publisher.clone());
+                            self.beside.push(Some(index), work);
+                        }
+                        emitted.artifacts.push(path);
+                    }
+                }
+            }
+            if ready {
+                self.schedule.event(index, Kind::Metadata);
+            }
+        }
+    }
+
+    /// Takes each request of a run unit: for the tracer of its cases, which takes its turn in the lane, and for the
+    /// tokens of its cases, which waits in the order in which it came.
+    fn requested(&mut self) {
+        for (test, send) in self.shared.requests.take() {
+            self.schedule
+                .lane
+                .push_back(Step::Tracer(self.schedule.actions + test, send));
+        }
+        for ready in self.shared.listed.take() {
+            let index = self.schedule.actions + ready.test;
+            drop(ready.token);
+            // A request of no token gives back the list token of its run, and its answer comes at once.
+            if ready.most == Some(0) {
+                ready.send.send(runner::Grant {
+                    tokens: Vec::new(),
+                    cap: None,
+                    count: 0,
+                });
+                self.schedule.listed(index);
+                continue;
+            }
+            self.grants.push_back(Waiting {
+                index,
+                most: ready.most,
+                whole: ready.whole,
+                send: ready.send,
+            });
+        }
+    }
+
+    /// Takes a piece of work beside the lane that ended.
+    fn finished(&mut self, work: Finished) {
+        match work {
+            Finished::Claimed(index, _) | Finished::Offered(index, ..) if self.schedule.aborted(index) => {}
+            Finished::Claimed(index, Err(error)) => self.fail(index, [store_error(&error)]),
+            Finished::Claimed(index, Ok(claim)) => self.claimed(index, claim),
+            Finished::Offered(index, invocation, Ok((operation, metadata))) => {
+                self.exec.operation.get_or_insert(operation);
+                if let Some(metadata) = metadata {
+                    for after in self.schedule.descendants(index).into_iter().skip(1) {
+                        if let Some(count) = self.exec.speculative.get_mut(after) {
+                            *count += 1;
+                        }
+                    }
+                    self.schedule.nodes[index].borrowed = Some((metadata.name.clone(), metadata.digest));
+                    self.exec.released[index] = Some(metadata);
+                    self.schedule.event(index, Kind::Metadata);
+                    self.schedule.release(index);
+                }
+                self.schedule.nodes[index].phase = Phase::Completing(invocation);
+                self.schedule.completions.push_back(index);
+            }
+            Finished::Offered(index, _, Err(error)) => self.fail(index, [store_error(&error)]),
+            Finished::Ready(index, ..) if self.schedule.aborted(index) => {
+                self.schedule.follow(index);
+                self.discard(index);
+            }
+            Finished::Ready(index, _, _, Err(error)) => {
+                self.fail(index, [store_error(&error)]);
+                self.discard(index);
+            }
+            Finished::Ready(index, miss, token, Ok(())) => self.ready(index, miss, token),
+            Finished::Ran(index, miss, ran) => self.ran(index, miss, ran),
+            Finished::Documented(index, miss, ran, messages) => {
+                // A step that a failure skipped gives nothing.
+                if self.schedule.aborted(index) {
+                    self.retire(index, ran.token);
+                    return;
+                }
+                let ((duration, _), _) = self.schedule.ended(index);
+                let work = doc::Work::Ended(Box::new(miss), Box::new(ran), messages, duration);
+                self.schedule.lane.push_back(Step::Doc(index, work));
+            }
+            Finished::Tested(index, tested) => {
+                let failed = tested.failed();
+                runner::keep(self.cx, index - self.schedule.actions, tested);
+                if self.schedule.started(index) {
+                    self.schedule.ended(index);
+                    self.schedule.done(index, if failed { End::Failed } else { End::Ran });
+                }
+                if failed && self.fail_fast {
+                    self.schedule.stop();
+                }
+                self.schedule.listed(index);
+            }
+            Finished::Metadata(index, name, result) => {
+                if self.schedule.started(index)
+                    && let Ok(digest) = result
+                    && let Some(dir) = self.unpublished.dirs[index].clone()
+                {
+                    self.exec.released[index] = Some(Released { dir, name, digest });
+                    if !self.schedule.nodes[index].released {
+                        self.schedule.release(index);
+                    }
+                }
+                // A failed early read leaves the consumers waiting for the complete result.
+                if let Some(Some((miss, ran))) = self.preparing_metadata.remove(&index) {
+                    self.ran(index, miss, ran);
+                }
+            }
+            Finished::Removed => {}
+            // A pass that freed nothing ends the wait when nothing is left, or when items wait for operations of other
+            // processes past the bound of the wait.
+            Finished::Room(evicted) => {
+                let floor = &mut self.floor;
+                floor.waiting = false;
+                let first = floor.asked.map_or_else(Instant::now, |(first, _)| first);
+                floor.asked = Some((first, evicted));
+                floor.spent = evicted.is_none_or(|evicted| {
+                    evicted.removed == 0 && (evicted.left == 0 || first.elapsed() > super::Room::WAIT)
+                });
+            }
+            // The seal of the group of a doc request takes the end of its publication on the lane.
+            Finished::Published(index, invocation, observed, stage)
+                if matches!(self.schedule.nodes[index].runs, Runs::Doc(_)) =>
+            {
+                if self.schedule.aborted(index) {
+                    return;
+                }
+                self.schedule.nodes[index].phase = Phase::Keying;
+                let work = doc::Work::Sealed(Box::new((invocation, observed, stage)));
+                self.schedule.lane.push_back(Step::Doc(index, work));
+            }
+            Finished::Published(index, _, _, Ok(Stage::Sealed(_))) if self.schedule.aborted(index) => {
+                self.discard(index)
+            }
+            Finished::Published(index, invocation, observed, Ok(Stage::Sealed(publication))) => {
+                if self.schedule.nodes[index].ahead == 0 {
+                    self.schedule.nodes[index].phase = Phase::Publishing;
+                    let work = publish(self.runtime, self.exec, index, publication, (invocation, observed));
+                    self.beside.push(Some(index), work);
+                } else {
+                    self.schedule.park(index, Parked::Sealed(publication));
+                }
+            }
+            Finished::Published(index, invocation, observed, Ok(Stage::Recorded(winner, tree, written, listing))) => {
+                self.recorded(index, (invocation, observed), (winner, tree, written), listing);
+            }
+            Finished::Published(index, _, _, Err(error)) => {
+                self.unpublished.dirs[index] = None;
+                self.fail(index, [store_error(&error)]);
+            }
+        }
+    }
+
+    /// Takes the invocation claim of node `index`: an offer of the metadata that another process provisionally released,
+    /// or the claim, after which the node is keyed.
+    fn claimed(&mut self, index: usize, claim: InvocationClaim) {
+        if matches!(claim.held(), store::claim::Acquired::Offered(_)) {
+            let invocation = match self.schedule.nodes[index].phase {
+                Phase::Claiming(invocation) | Phase::Checking(invocation) => Some(invocation),
+                _ => None,
+            }
+            .expect("a native result belongs to its pending claim");
+            let file = match claim.into_inner() {
+                store::claim::Acquired::Offered(file) => Some(file),
+                store::claim::Acquired::Held(_) => None,
+            }
+            .expect("an offered claim owns its metadata gate");
+            self.schedule.nodes[index].phase = Phase::Inspecting;
+            let work = offered(self.runtime, self.exec, index, invocation, file);
+            self.beside.push(Some(index), work);
+        } else {
+            self.schedule.nodes[index].publisher = claim.held().publisher();
+            self.schedule.nodes[index].phase = Phase::Keying;
+            self.schedule.event(index, Kind::Wait(Wait::Lane));
+            let step = match self.schedule.nodes[index].runs {
+                Runs::Doc(_) => Step::Doc(index, doc::Work::Claimed(claim)),
+                Runs::Action | Runs::Test(_) => Step::Prepare(index, Some(claim)),
+            };
+            self.schedule.lane.push_back(step);
+        }
+    }
+
+    /// Starts the process of node `index`, which its token readied, under the jobserver.
+    fn ready(&mut self, index: usize, mut miss: Miss, token: Token) {
+        let Some(serving) = &self.serving else {
+            return;
+        };
+        let (runtime, shared) = (self.runtime, self.shared);
+        let work: Beside<'r> = match self.schedule.nodes[index].runs {
+            Runs::Doc(_) => {
+                let work = self
+                    .exec
+                    .start_step((runtime, &shared.stops[index]), index, (&mut miss, token));
+                Box::pin(async move {
+                    let (ran, messages) = work.await;
+                    Finished::Documented(index, miss, ran, messages)
+                })
+            }
+            Runs::Action | Runs::Test(_) => {
+                let work = self.exec.start(
+                    (runtime, &shared.heard, &shared.stops[index]),
+                    index,
+                    &mut miss,
+                    token,
+                    serving.makeflags(),
+                );
+                Box::pin(async move { Finished::Ran(index, miss, work.await) })
+            }
+        };
+        self.beside.push(Some(index), work);
+    }
+
+    fn ran(&mut self, index: usize, miss: Miss, ran: Ran) {
+        if let Some(pending) = self.preparing_metadata.get_mut(&index) {
+            *pending = Some((miss, ran));
+            return;
+        }
+        let Ran { ended, token, refused } = ran;
+        if self.schedule.aborted(index) {
+            if let Err(error) = ended {
+                self.fail(index, [error]);
+            }
+            self.retire(index, token);
+            self.schedule.follow(index);
+            return;
+        }
+        let (timing, emitted) = self.schedule.ended(index);
+        // A tree that reached its share of the action capacity beside other work, or that an ancestor limit or the host
+        // killed, runs once more, alone: its demand is the action capacity. A tree that reached its own limit with all of
+        // the capacity gets no more room alone, so it fails.
+        let killed = ended
+            .as_ref()
+            .is_ok_and(|result| result.memory.oom && !result.memory.limited);
+        if killed && !self.schedule.nodes[index].oom_retried {
+            let peak = ended.as_ref().map_or(0, |result| result.memory.peak);
+            let estimate = token.memory_estimate().unwrap_or(512 * 1024 * 1024);
+            self.schedule.nodes[index].memory = rt::capacity().unwrap_or_else(|| estimate.max(peak).saturating_mul(2));
+            self.schedule.nodes[index].oom_retried = true;
+            let affected = self.schedule.descendants(index);
+            self.schedule.reset(affected.into_iter());
+            drop((miss, token, emitted));
+            return;
+        }
+        if !std::mem::replace(&mut self.schedule.nodes[index].ran, true) {
+            report(self.cx, |report| report.ran += 1);
+        }
+        let run = self.exec.lowering.unit(index).1;
+        let failure = match ended {
+            Ok(result) if self.exec.gives(index, result.status) => {
+                let heard = (emitted, timing);
+                let step = Step::Observe(index, Box::new(miss), heard, (result, token));
+                self.schedule.lane.push_back(step);
+                return;
+            }
+            Ok(result) if run => {
+                let step = Step::Failed(index, Box::new(miss), (result, refused), token);
+                self.schedule.lane.push_back(step);
+                return;
+            }
+            Err(error) => PendingFailure {
+                errors: vec![error],
+                process: false,
+                unsaid: Vec::new(),
+            },
+            Ok(result) => PendingFailure {
+                errors: Vec::new(),
+                process: true,
+                unsaid: match result.memory.oom {
+                    true => Some(format!(
+                        "the kernel killed it for memory at a peak of {} MiB, with no more room alone",
+                        result.memory.peak.div_ceil(1024 * 1024)
+                    )),
+                    false => emitted.unsaid(result.status),
+                }
+                .into_iter()
+                .chain(self.exec.refusal(index, &refused))
+                .collect(),
+            },
+        };
+        self.schedule.failure(index, failure, self.exec.speculative[index] != 0);
+        self.retire(index, token);
+    }
+
+    /// Takes the records of the publication of node `index`: the directory of the winner, the tree of this run, and the
+    /// files that it wrote. A finding is a tree that differs from the tree of the winner, with no cause of the build.
+    fn recorded(
+        &mut self,
+        index: usize,
+        (invocation, observed): (B3, B3),
+        (winner, tree, written): (Recorded, B3, Vec<PathBuf>),
+        listing: Option<Listing>,
+    ) {
+        let dir = self.unpublished.dirs[index].take();
+        self.exec.written.extend(written);
+        // Incremental compiles depend on slot state, and rustc renames objects on every run, so different trees for
+        // equal keys are no findings. A link that names its directory gives another tree in another directory, so a run
+        // again after its invocation record went is no finding.
+        let moved = dir.is_some_and(|dir| dir != winner.dir)
+            && self
+                .exec
+                .lowering
+                .names_its_directory(self.exec.units, &self.exec.names.read(), index);
+        if winner.tree != tree
+            && !moved
+            && (self.exec.lowering)
+                .slot(self.exec.units, &self.exec.names.read(), index)
+                .is_none()
+        {
+            report(self.cx, |report| report.findings.push((index, winner.tree, tree)));
+        }
+        if let Some(trace) = self.runtime.trace() {
+            let key = winner
+                .publication_key(&invocation, &self.exec.workspace)
+                .map(|key| key.hex());
+            trace.span("execution", "executed", trace.now(), |args| {
+                args.key("action");
+                args.u64(u64::try_from(index).unwrap_or(u64::MAX));
+                args.key("invocation");
+                args.string(invocation.hex().digits(64));
+                args.key("key");
+                args.string(key.as_ref().map_or("", |key| key.digits(64)));
+                args.key("directory");
+                args.string(&winner.dir);
+            });
+        }
+        self.schedule.lane.push_back(Step::Adopt(
+            index,
+            (invocation, observed),
+            Box::new(winner),
+            listing.map(Box::new),
+        ));
+    }
+
+    /// Resumes each action whose last producer published: it takes what it kept. Its result can resume others.
+    fn resumed(&mut self) {
+        while let Some((index, parked)) = self.schedule.resumed.pop() {
+            match parked {
+                Parked::Reused(done) => {
+                    self.exec.flush_diagnostics(self.cx, index);
+                    self.exec.done[index] = Some(done);
+                    self.schedule.done(index, End::Reused);
+                }
+                Parked::Failed(failure) => {
+                    self.exec.flush_diagnostics(self.cx, index);
+                    if failure.process {
+                        let exec = &*self.exec;
+                        let unit = exec.lowering.unit(index).0;
+                        let name = exec.names.read().text(exec.units.units[unit].krate).to_owned();
+                        let path =
+                            (!exec.units.units[unit].member()).then(|| exec.units.path(&exec.names.read(), unit));
+                        let unsaid: Vec<String> = (failure.unsaid.iter())
+                            .map(|unsaid| format!("`{name}` {unsaid}"))
+                            .collect();
+                        report(self.cx, |report| {
+                            report.failed.push(name);
+                            report.dependencies.extend(path);
+                            report.unsaid.extend(unsaid);
+                        });
+                    }
+                    self.fail(index, failure.errors);
+                    self.discard(index);
+                }
+                Parked::Sealed(publication) => {
+                    let digests = (publication.miss.invocation, publication.observed.digest());
+                    let work = publish(self.runtime, self.exec, index, publication, digests);
+                    self.beside.push(Some(index), work);
+                }
+            }
+        }
+    }
+
+    /// Stops each node that a failure skips: its process at once, and each output that waits. Work on its way, such as
+    /// a seal, removes its output when it ends.
+    fn doomed(&mut self) {
+        if self.backfilled && !self.schedule.doomed.is_empty() {
+            // A replaced claim needs a new admission request, including when the head stays ready.
+            (self.token, self.granted, self.token_for) = (None, None, None);
+        }
+        for (index, left) in std::mem::take(&mut self.schedule.doomed) {
+            self.grants.retain(|grant| grant.index != index);
+            self.exec.deferred.borrow_mut().remove(&index);
+            let schedule = &mut self.schedule;
+            // A cancelled process keeps its script until the native work returns.
+            if !matches!(left, Phase::Running { .. })
+                || (schedule.script(index).is_some() && !self.beside.pending(index))
+            {
+                schedule.follow(index);
+            }
+            match left {
+                Phase::Running { .. } | Phase::Claiming(_) | Phase::Checking(_) => self.shared.stops[index].set(),
+                Phase::Completing(_) => schedule.completions.retain(|&queued| queued != index),
+                Phase::Inspecting | Phase::Resetting => {}
+                Phase::Unclaimed(_) => schedule.claims.retain(|&(_, _, Reverse(queued))| queued != index),
+                Phase::Keying | Phase::Observing => {
+                    schedule.lane.retain(|step| step.action() != index);
+                    self.discard(index);
+                }
+                Phase::Queued(_) => {
+                    schedule.queue.retain(|&(_, _, Reverse(queued))| queued != index);
+                    self.discard(index);
+                }
+                Phase::Due => {
+                    schedule.queue.retain(|&(_, _, Reverse(queued))| queued != index);
+                    schedule.lists.retain(|&(_, _, Reverse(queued))| queued != index);
+                }
+                Phase::Parked(_) => self.discard(index),
+                Phase::Sealing | Phase::Publishing | Phase::Waiting(_) | Phase::Done | Phase::Failed => {}
+            }
+        }
+        // A group of a doc request that failed lets the claim of its key go at once, with its unit of claim capacity.
+        // Its directory goes when its last step ends.
+        if let Some(seal) = self.exec.docs.is_some().then(|| self.exec.node(doc::Node::Seal))
+            && matches!(self.schedule.nodes[seal].phase, Phase::Failed)
+        {
+            self.exec.docs_mut().failed();
+            self.discard(seal);
+        }
+        let restarted =
+            (self.schedule).restart(self.exec, &self.beside, &self.shared.stops, self.exclusive, self.wanted);
+        for index in restarted {
+            self.discard(index);
+        }
+    }
+
+    /// Starts the claim waits and the completion waits.
+    fn claim(&mut self) {
+        let (runtime, shared) = (self.runtime, self.shared);
+        // Claim waits run beside the lane. They hold neither a CPU token nor a file-worker slot. They start once the
+        // lane is empty: each action that is ready then waits for its claim, so the claims go in the order of the queue.
+        while self.schedule.lane.is_empty()
+            && let Some(&(_, _, Reverse(index))) = self.schedule.claims.peek()
+        {
+            let node = &self.schedule.nodes[index];
+            let Phase::Unclaimed(invocation) = node.phase else {
+                self.schedule.claims.pop();
+                continue;
+            };
+            let store = self.exec.store.clone();
+            let metadata = node.offer && node.dependents.iter().any(|&(_, metadata)| metadata);
+            // The key of the group of a doc request says when it waits for another `sr doc`.
+            let key = node.runs == Runs::Doc(doc::Node::Key);
+            let busy = key.then(|| (runtime.notices(), doc::waits()));
+            let open = move || {
+                let acquisition = store.pipeline_claim(&invocation, metadata)?;
+                if let (rt::Acquisition::Wait(_), Some((notices, warning))) = (&acquisition, &busy) {
+                    notices.write(warning);
+                }
+                Ok(acquisition)
+            };
+            let Some(wait) = shared.claims.work(runtime, open, shared.stops[index].wait()) else {
+                break;
+            };
+            self.schedule.claims.pop();
+            self.schedule.nodes[index].phase = Phase::Claiming(invocation);
+            self.beside.push(
+                Some(index),
+                Box::pin(async move { Finished::Claimed(index, wait.await) }),
+            );
+        }
+        // Completion waits use one separate helper. They cannot retain admission needed by metadata consumers.
+        while let Some(&index) = self.schedule.completions.front() {
+            let Phase::Completing(invocation) = self.schedule.nodes[index].phase else {
+                self.schedule.completions.pop_front();
+                continue;
+            };
+            let store = self.exec.store.clone();
+            let Some(wait) = shared.completions.work(
+                runtime,
+                move || store.pipeline_claim(&invocation, false),
+                shared.stops[index].wait(),
+            ) else {
+                break;
+            };
+            self.schedule.completions.pop_front();
+            self.schedule.nodes[index].phase = Phase::Checking(invocation);
+            self.beside.push(
+                Some(index),
+                Box::pin(async move { Finished::Claimed(index, wait.await) }),
+            );
+        }
+    }
+
+    /// Logs why each admission request waits.
+    fn notices(&mut self) {
+        for (index, reason) in self.shared.admission.borrow_mut().drain(..) {
+            if self.token_for != Some(index) && !matches!(self.schedule.nodes[index].phase, Phase::Queued(_)) {
+                continue;
+            }
+            let reason = match reason {
+                crate::format::admission::Wait::Cpu => Wait::Cpu,
+                crate::format::admission::Wait::Memory => {
+                    self.memory_wait |= self.token_for == Some(index);
+                    Wait::Memory
+                }
+                crate::format::admission::Wait::Pressure => Wait::Pressure,
+                crate::format::admission::Wait::Exclusive => Wait::Exclusive,
+            };
+            self.schedule.event(index, Kind::Wait(reason));
+        }
+    }
+
+    /// The node that the next admission request is for: the head of the queue, unless it is a run unit while a listed
+    /// run unit waits for its tokens. Then the first of those.
+    fn head(&self) -> Option<usize> {
+        (self.schedule.queue.peek())
+            .map(|&(_, _, Reverse(index))| index)
+            .filter(|&index| !self.schedule.tests(index) || self.grants.is_empty())
+            .or_else(|| self.grants.front().map(|grant| grant.index))
+    }
+
+    /// Takes the grant of the admission request. Breaks when the turn ends at once.
+    fn granted(&mut self) -> ControlFlow<()> {
+        if self.token_for != self.head() {
+            self.memory_wait = false;
+            self.token = None;
+            self.granted = None;
+            self.token_for = None;
+        }
+        if let Some(Err(error)) = self.granted.take_if(|result| result.is_err()) {
+            self.errors
+                .push(Diagnostic::error("SR5023", format!("cannot admit work: {error}")));
+            self.schedule.stop();
+            return ControlFlow::Break(());
+        }
+        if let Some(Ok(Acquired::Threads(held))) =
+            (self.granted).take_if(|result| matches!(result, Ok(Acquired::Threads(_))))
+        {
+            self.token_for = None;
+            if let Some(grant) = self.grants.pop_front() {
+                grant.send.send(held);
+                self.schedule.listed(grant.index);
+            }
+        }
+        // A token goes out only when the lane is empty, so each ready action is keyed and queued by its priority.
+        if self.schedule.lane.is_empty()
+            && let Some(Ok(Acquired::Action(index, acquired))) = self.granted.take()
+            && self.serving.is_some()
+        {
+            self.token_for = None;
+            return self.start(index, acquired);
+        }
+        ControlFlow::Continue(())
+    }
+
+    /// Starts node `index` on its token `acquired`, when the filesystem of the store has room. Breaks when the turn
+    /// ends at once.
+    fn start(&mut self, index: usize, acquired: Token) -> ControlFlow<()> {
+        let node = &self.schedule.nodes[index];
+        let key = (node.priority, node.root, Reverse(index));
+        if self.schedule.queue.peek() == Some(&key) {
+            self.schedule.queue.pop();
+        } else if matches!(node.phase, Phase::Queued(_)) {
+            self.schedule.queue.retain(|entry| *entry != key);
+        } else {
+            // A failed prerequisite can cancel an action while the machine grants it.
+            return ControlFlow::Break(());
+        }
+        // After the floor stopped the build, a run unit can still reach the queue, from a list or from a binary that
+        // linked since. It does not start. A stop of `--fail-fast` lets it start, so it lists its cases.
+        if self.floor.floored {
+            self.schedule.fail(index, End::Skipped);
+            self.schedule.listed(index);
+            return ControlFlow::Break(());
+        }
+        if let Some(error) = self.floor.budget.and_then(|budget| short(&self.exec.store, budget)) {
+            self.schedule.queue.push(key);
+            match self.floor.room.clone().filter(|_| !self.floor.spent) {
+                Some(room) => {
+                    let after = room.ask();
+                    self.floor.waiting = true;
+                    self.floor.asked.get_or_insert_with(|| (Instant::now(), None));
+                    self.beside
+                        .push(None, Box::pin(async move { Finished::Room(room.after(after).await) }));
+                }
+                None => {
+                    let evicted = self.floor.asked.and_then(|(_, evicted)| evicted);
+                    self.errors.push(self.schedule.skipped(super::live(error, evicted)));
+                    self.schedule.stop();
+                    self.floor.floored = true;
+                }
+            }
+            return ControlFlow::Break(());
+        }
+        // The filesystem has room again.
+        self.floor.asked = None;
+        let (runtime, shared) = (self.runtime, self.shared);
+        if let Runs::Test(test) = self.schedule.nodes[index].runs {
+            self.schedule.nodes[index].phase = Phase::running(Some(Instant::now()));
+            self.schedule.event(index, Kind::Start);
+            let empty = Tests::default();
+            let tests = (self.cx.lent::<Report>().and_then(|report| report.tests.as_ref())).unwrap_or(&empty);
+            // A test that ends gives its line to human output, and a campaign its progress under its action.
+            let feed = (self.schedule.feed.clone())
+                .filter(|feed| !feed.json)
+                .zip(self.schedule.logged[index]);
+            let work = self.exec.test(
+                (runtime, &shared.stops[index], &shared.listed, &shared.requests),
+                test,
+                (tests, acquired, feed),
+            );
+            self.beside.push(
+                Some(index),
+                Box::pin(async move { Finished::Tested(index, work.await) }),
+            );
+        } else if let Some(miss) = self.schedule.run(index) {
+            self.schedule.event(index, Kind::Start);
+            let acquired = acquired.with_invocation(miss.claim.as_ref().and_then(|claim| claim.held().lease()));
+            self.unpublished.paid[index] = Some(acquired.paid());
+            let ready = self
+                .exec
+                .ready(runtime, index, miss, self.floor.budget.unwrap_or_default());
+            self.beside.push(
+                Some(index),
+                Box::pin(async move {
+                    let (miss, readied) = ready.await;
+                    Finished::Ready(index, miss, acquired, readied)
+                }),
+            );
+        }
+        ControlFlow::Continue(())
+    }
+
+    /// Serves the pool as the jobserver of the operation, which lives in its private directory, once an action is
+    /// queued. Breaks when the turn ends at once.
+    fn serve(&mut self) -> ControlFlow<()> {
+        if self.serving.is_none()
+            && !self.schedule.queue.is_empty()
+            && let Some(operation) = self.exec.operation.clone()
+        {
+            match (self.runtime.serve(operation.dir(), operation.id(), self.exec.jobs)).at(operation.dir()) {
+                Ok(served) => self.serving = Some(served),
+                Err(error) => {
+                    self.errors.push(store_error(&error));
+                    self.schedule.stop();
+                    return ControlFlow::Break(());
+                }
+            }
+        }
+        ControlFlow::Continue(())
+    }
+
+    /// Asks for the admission of the head, when no request is open.
+    fn request(&mut self) {
+        let Some(index) = self.head() else {
+            return;
+        };
+        if self.token.is_some() || self.granted.is_some() || self.serving.is_none() || self.floor.waiting {
+            return;
+        }
+        let (runtime, shared) = (self.runtime, self.shared);
+        let mut demand = runtime.tokens().demand(self.schedule.nodes[index].memory);
+        self.exec.admission(index, &mut demand);
+        demand.priority = self.schedule.nodes[index].priority;
+        if self.exclusive && self.schedule.tests(index) {
+            demand.class = crate::format::admission::Class::Exclusive;
+        }
+        let jobs = self.exec.jobs;
+        let threads = self.grants.front().filter(|grant| grant.index == index).map(|grant| {
+            let count = grant.most.unwrap_or(jobs).min(jobs);
+            (
+                shared.cap.as_ref().map_or(count, |(most, _)| count.min(*most)),
+                grant.whole,
+            )
+        });
+        let cap = (shared.cap.as_ref())
+            .filter(|_| threads.is_some())
+            .map(|(_, cap)| Arc::clone(cap));
+        let admission = &shared.admission;
+        self.token_for = Some(index);
+        (self.memory_wait, self.backfilled) = (false, false);
+        self.token = Some(Box::pin(async move {
+            let exclusive = demand.class == crate::format::admission::Class::Exclusive;
+            if exclusive {
+                admission
+                    .borrow_mut()
+                    .push((index, crate::format::admission::Wait::Exclusive));
+            }
+            // An exclusive run takes its CPU slots first, and then the machine reservation, which stops flushes. So a
+            // run that waits for the machine stops no flush.
+            let reservation = async {
+                match exclusive {
+                    true => runtime.exclusive().await,
+                    false => Ok(None),
+                }
+            };
+            let wait = move |reason| admission.borrow_mut().push((index, reason));
+            match threads {
+                // A grant of a test run waits for the cap first, then for its tokens. So no wait for the cap holds a
+                // token.
+                Some((count, whole)) => {
+                    let cap = match cap {
+                        Some(cap) => {
+                            let units = u32::try_from(count).unwrap_or(u32::MAX);
+                            Some(cap.acquire_many_owned(units).await.map_err(io::Error::other)?)
+                        }
+                        None => None,
+                    };
+                    let tokens = (runtime.tokens())
+                        .grant((count, whole), demand, wait, reservation)
+                        .await?;
+                    Ok(Acquired::Threads(runner::Grant { tokens, cap, count }))
+                }
+                None => {
+                    let token = runtime.tokens().request(demand, wait).await?;
+                    Ok(Acquired::Action(index, token.with_reservation(reservation.await?)))
+                }
+            }
+        }));
+    }
+
+    /// When the first action waits for memory, lets the machine admit another ready action that fits. Each request
+    /// needs its full reservation. A later link must leave room for a waiting link.
+    fn backfill(&mut self) {
+        if !self.memory_wait || self.backfilled {
+            return;
+        }
+        let Some(head) = self.token_for else {
+            return;
+        };
+        if !matches!(self.schedule.nodes[head].runs, Runs::Action) || self.schedule.queue.len() <= 1 {
+            return;
+        }
+        let Some(primary) = self.token.take() else {
+            return;
+        };
+        let exec = &*self.exec;
+        let link_waits = exec.lowering.listing(exec.units, head).is_some();
+        let nodes = &self.schedule.nodes;
+        let mut ready: Vec<_> = (self.schedule.queue.iter().copied())
+            .filter(|&(_, _, Reverse(at))| {
+                at != head
+                    && matches!(nodes[at].runs, Runs::Action)
+                    && matches!(nodes[at].phase, Phase::Queued(_))
+                    && (!link_waits || exec.lowering.listing(exec.units, at).is_none())
+            })
+            .collect();
+        ready.sort_unstable_by(|a, b| b.cmp(a));
+        let (runtime, notices) = (self.runtime, &self.shared.admission);
+        let mut requests = vec![primary];
+        for (priority, _, Reverse(index)) in ready {
+            let mut demand = runtime.tokens().demand(self.schedule.nodes[index].memory);
+            self.exec.admission(index, &mut demand);
+            demand.priority = priority;
+            requests.push(Box::pin(async move {
+                let wait = |reason| notices.borrow_mut().push((index, reason));
+                runtime
+                    .tokens()
+                    .request(demand, wait)
+                    .await
+                    .map(|token| Acquired::Action(index, token))
+            }));
+        }
+        self.token = Some(Box::pin(poll_fn(move |cx| {
+            requests
+                .iter_mut()
+                .find_map(|request| match request.as_mut().poll(cx) {
+                    Poll::Ready(result) => Some(result),
+                    Poll::Pending => None,
+                })
+                .map_or(Poll::Pending, Poll::Ready)
+        })));
+        self.backfilled = true;
+    }
+
+    /// Whether the decision of the doc request ended, as done or failed.
+    fn decided(&self) -> bool {
+        let decision = self.exec.node(doc::Node::Decision);
+        matches!(self.schedule.nodes[decision].phase, Phase::Done | Phase::Failed)
+    }
+
+    /// Starts each held step of a doc rebuild once: a hot step once the base is copied, or once each cold step ended
+    /// with no base.
+    fn held_docs(&mut self) {
+        let first = self.exec.lowering.len();
+        let nodes = &self.schedule.nodes;
+        if !self.schedule.held_docs.is_empty()
+            && (self.exec.docs_mut()).released(|at| matches!(nodes[first + at].phase, Phase::Done | Phase::Failed))
+        {
+            for index in std::mem::take(&mut self.schedule.held_docs) {
+                if !matches!(self.schedule.nodes[index].phase, Phase::Failed) {
+                    self.schedule.start(index);
+                }
+            }
+        }
+    }
+
+    /// The end of the run, once no work is left: its errors, and its log in the report.
+    fn end(mut self) -> Vec<Diagnostic> {
+        // No step can end a hold now.
+        if !self.schedule.held_docs.is_empty() {
+            self.errors.extend(doc::waits_at_the_end());
+        }
+        self.unpublished.dirs.clear();
+        let (log, started) = (std::mem::take(&mut self.schedule.log), self.schedule.clock);
+        report(self.cx, |report| {
+            report.log = log;
+            report.started = Some(started);
+        });
+        std::mem::take(&mut self.errors)
+    }
+}
+
+/// Whether the node `index` runs: each node when `wanted` is `None`, and each run unit, which follows the actions.
+fn wants(wanted: Option<&[bool]>, index: usize) -> bool {
+    wanted.is_none_or(|wanted| wanted.get(index).is_none_or(|&wanted| wanted))
+}
+
+/// A complete admission grant for an action or the threads of one test body.
+enum Acquired {
+    Action(usize, Token),
+    Threads(runner::Grant),
+}
+
+/// A pending request for action or test admission.
+type Admission<'r> = Pin<Box<dyn Future<Output = io::Result<Acquired>> + 'r>>;
+
+/// Work beside the lane: running and completed work, process messages, and the token wait with its granted token.
+struct Side<'s, 'r> {
+    beside: &'s mut Work<'r>,
+    finished: &'s mut Vec<Finished>,
+    shared: &'s Shared,
+    token: &'s mut Option<Admission<'r>>,
+    granted: &'s mut Option<io::Result<Acquired>>,
+}
+
+impl Side<'_, '_> {
+    /// Polls each piece of work that woke, and the token wait. Each piece that ended moves into `finished`.
+    fn poll(&mut self, waker: &mut Context<'_>) {
+        self.beside.poll(waker.waker(), self.finished);
+        if let Some(acquire) = self.token
+            && let Poll::Ready(acquired) = acquire.as_mut().poll(waker)
+        {
+            *self.granted = Some(acquired);
+            *self.token = None;
+        }
+    }
+
+    /// Whether a piece of work ended, a process gave a message, or a token came.
+    fn woke(&self) -> bool {
+        !self.finished.is_empty()
+            || !self.shared.heard.borrow().is_empty()
+            || !self.shared.admission.borrow().is_empty()
+            || self.granted.is_some()
+            || !self.shared.listed.borrow().is_empty()
+            || !self.shared.requests.borrow().is_empty()
+    }
+}
+
+/// The crate of node `index` of the schedule of `exec`, which the log names. That is the crate of the unit of its
+/// action, of its run unit, or of its step. The key, the seal, and the decision of a doc request have none.
+fn krate<'e>(exec: &'e Exec<'_>, names: &'e Interner, index: usize) -> Option<&'e str> {
+    let unit = match exec.runs(index) {
+        Runs::Test(test) => return Some(&exec.scheduled[test].krate),
+        Runs::Action => exec.lowering.unit(index).0,
+        Runs::Doc(doc::Node::Step(at)) => exec.lowering.steps[at].unit.index(),
+        Runs::Doc(doc::Node::Key | doc::Node::Seal | doc::Node::Decision) => return None,
+    };
+    Some(names.text(exec.units.units[unit].krate))
+}
+
+/// Polls `step` and what waits beside the lane, until `step` ends.
+async fn drive<T>(step: impl Future<Output = T>, mut side: Side<'_, '_>) -> T {
+    let mut step = pin!(step);
+    poll_fn(|waker| {
+        side.poll(waker);
+        step.as_mut().poll(waker)
+    })
+    .await
+}
+
+/// Polls what waits beside the lane, until a piece of work ends, a process gives a message, or a token comes.
+async fn wait(mut side: Side<'_, '_>) {
+    poll_fn(|waker| {
+        side.poll(waker);
+        if side.woke() { Poll::Ready(()) } else { Poll::Pending }
+    })
+    .await;
+}
+
+/// Protects the metadata at `path` before any consumer can use its name or digest.
+fn digest(
+    runtime: &rt::Context,
+    index: usize,
+    path: PathBuf,
+    dir: String,
+    publisher: Weak<store::claim::Publisher>,
+) -> Beside<'_> {
+    Box::pin(async move {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let file = name.clone();
+        let digest = runtime
+            .blocking(usize::MAX, move || {
+                crate::sys::fs::protect(&path, &std::fs::metadata(&path)?, false)?;
+                let digest = crate::sys::fs::digest(&path)?;
+                if let Some(publisher) = publisher.upgrade() {
+                    publisher.publish(&crate::format::claim::Metadata {
+                        dir,
+                        name: file,
+                        digest,
+                    })?;
+                }
+                Ok(digest)
+            })
+            .await;
+        Finished::Metadata(index, name, digest)
+    })
+}
+
+/// Validates a peer's shared metadata copy. The operation pins it through consumer completion.
+fn offered<'r>(
+    runtime: &'r rt::Context,
+    exec: &Exec<'_>,
+    index: usize,
+    invocation: B3,
+    file: crate::sys::fs::Lock,
+) -> Beside<'r> {
+    let (store, shared) = (exec.store.clone(), Arc::clone(&exec.shared));
+    Box::pin(async move {
+        let result = runtime
+            .blocking(usize::MAX, move || {
+                let operation = shared.operation()?;
+                let metadata = store::claim::accept(&store, &operation, file)?.map(|(dir, metadata)| Released {
+                    dir,
+                    name: metadata.name,
+                    digest: metadata.digest,
+                });
+                Ok((operation, metadata))
+            })
+            .await;
+        Finished::Offered(index, invocation, result)
+    })
+}
+
+/// Creates the records of the sealed run `publication` of action `index`, whose producers published. It holds no
+/// token: the records are small writes. `digests` are its invocation and observed digests. The seal of the group of a
+/// doc request also seals its tree here first, with the spare tokens.
+fn publish<'r>(
+    runtime: &'r rt::Context,
+    exec: &Exec<'_>,
+    index: usize,
+    publication: Box<Publication>,
+    (invocation, observed): (B3, B3),
+) -> Beside<'r> {
+    let work = exec.publish(runtime, publication, None, true);
+    Box::pin(async move { Finished::Published(index, invocation, observed, work.await) })
+}
+
+impl<'p> Exec<'p> {
+    /// What node `index` of the schedule runs: an action, else a node of a doc request when the request has steps,
+    /// else a run unit.
+    pub(super) fn runs(&self, index: usize) -> Runs {
+        match index.checked_sub(self.lowering.len()) {
+            None => Runs::Action,
+            Some(at) if !self.lowering.steps.is_empty() => Runs::Doc(doc::Node::at(at, self.lowering.steps.len())),
+            Some(test) => Runs::Test(test),
+        }
+    }
+
+    /// The place in the log of each node, in plan order. The log names each action, run unit, and
+    /// step of a doc request that `wanted` holds. An action that no step of a doc request needs is no action of the
+    /// build, so the log does not name it. Neither does it name a node with no crate: the key, the seal, and the
+    /// decision of a doc request.
+    fn logged(&self, wanted: Option<&[bool]>) -> Vec<Option<u32>> {
+        let mut places = 0;
+        let names = self.names.read();
+        (0..self.nodes())
+            .map(|index| {
+                if !wants(wanted, index) || krate(self, &names, index).is_none() {
+                    return None;
+                }
+                places += 1;
+                u32::try_from(places - 1).ok()
+            })
+            .collect()
+    }
+
+    /// The number of nodes of the schedule: each action and each run unit of the plan, then each step, the key, the seal,
+    /// and the decision of a doc request.
+    pub(super) fn nodes(&self) -> usize {
+        self.lowering.len() + self.scheduled.len() + doc::nodes(self.lowering.steps.len())
+    }
+
+    /// Takes one step of the engine lane. A publication creates its records only when `record` holds.
+    async fn step<'r>(&mut self, runtime: &'r rt::Context, cx: &mut Cx<'_>, step: Step, record: bool) -> Stepped<'r> {
+        match step {
+            Step::Prepare(index, None) => {
+                let invocation = self.invocation(index);
+                match self.cached(cx, index, invocation).await {
+                    Ok(Ok(done)) => Stepped::Done(index, done, End::Reused),
+                    Ok(Err(claim)) => Stepped::Unclaimed(index, claim),
+                    Err(failure) => Stepped::Failed(index, failure),
+                }
+            }
+            Step::Prepare(index, claim) => match self.prepare(cx, index, claim).await {
+                Ok(Ok(done)) => Stepped::Done(index, done, End::Reused),
+                Ok(Err((miss, why))) => Stepped::Miss(index, miss, why),
+                Err(failure) => Stepped::Failed(index, failure),
+            },
+            Step::Observe(index, miss, (emitted, timing), (result, token)) => {
+                let (rendered, artifacts) = (emitted.rendered, emitted.artifacts);
+                let observed = match self.lowering.unit(index).1 {
+                    true => match self.ran(cx, index, &miss, result).await {
+                        Ok(Ok((observed, said))) => {
+                            self.rendered(cx, index, &said.warnings, None);
+                            Ok((observed, said.warnings, Some(said.found)))
+                        }
+                        Ok(Err(again)) => return self.again(runtime, cx, index, (miss, token), again).await,
+                        Err(failure) => Err(failure),
+                    },
+                    false => {
+                        let failed = result.status != Status::Exited(0);
+                        (self.observe(cx, index, &miss, (&artifacts, failed)).await)
+                            .map(|observed| (observed, rendered, None))
+                    }
+                };
+                let observed = match observed {
+                    // A process that found another entry than a stat finds now saw it move.
+                    Ok(((observed, purity, (traced, opens)), rendered, found)) => {
+                        (self.drifted(cx, &miss, &observed, &opens).await).map(|drifted| {
+                            (
+                                (observed, purity),
+                                rendered,
+                                found,
+                                traced.map(|path| (path, true)).or(drifted),
+                            )
+                        })
+                    }
+                    Err(failure) => Err(failure),
+                };
+                match observed {
+                    Ok((observed, rendered, found, drifted)) => {
+                        self.asked(cx, index, &observed.0);
+                        let (invocation, digest) = (miss.invocation, observed.0.digest());
+                        let verified = drifted.is_none();
+                        self.drift.extend(drifted.map(|(path, moved)| (index, path, moved)));
+                        let released = (self.released[index].as_ref())
+                            .filter(|released| released.dir == miss.dir)
+                            .map(|released| (released.name.clone(), released.digest));
+                        let named = (self.lowering.final_link(self.units, index) && !self.opaque_backend(index))
+                            .then(|| store::key(&invocation, &digest));
+                        let publication = Publication::new(
+                            *miss,
+                            observed,
+                            (artifacts, rendered, timing),
+                            found,
+                            (verified, released, named, self.shares(index)),
+                        );
+                        let work = self.publish(runtime, publication, Some(token), record);
+                        Stepped::Publish(
+                            index,
+                            Box::pin(async move { Finished::Published(index, invocation, digest, work.await) }),
+                        )
+                    }
+                    Err(failure) => Stepped::Failed(index, failure),
+                }
+            }
+            Step::Failed(index, miss, (result, refused), token) => {
+                match self.failed_run(cx, index, &miss, result, &refused).await {
+                    Ok(again) => self.again(runtime, cx, index, (miss, token), again).await,
+                    Err(failure) => Stepped::Failed(index, failure),
+                }
+            }
+            Step::Doc(index, work) => Stepped::Doc(index, doc::step(self, cx, index, work).await),
+            Step::Tracer(_, send) => {
+                send.send(self.traced_cases(cx).await);
+                Stepped::Given
+            }
+            Step::Adopt(index, (invocation, observed), winner, listing) => {
+                let mut winner = *winner;
+                let since = cx.mark();
+                // The seal listed the output directory, so the outcome takes that listing and lists it no more.
+                if let Some(listing) = listing {
+                    cx.listed(self.store.path(&winner.dir), *listing).await;
+                }
+                // A warm build must check each shared file even when the first build linked it from scratch.
+                if let Err(failure) = self.rewritten(cx, &winner, true).await {
+                    return Stepped::Failed(index, failure);
+                }
+                if let Err(failure) = self.kept(cx, &store::key(&invocation, &observed), &winner, true).await {
+                    return Stepped::Failed(index, failure);
+                }
+                let (key, tree) = (winner.publication_key(&invocation, &self.workspace), winner.tree);
+                // `Exec::done` keeps no observed path, so the set takes the names of the winner.
+                let set = std::mem::take(&mut winner.observed).into_path_set();
+                let done = self.done(index, (invocation, observed), winner);
+                match self
+                    .remember_run(cx, index, (&done, key, tree), (&set, observed), since)
+                    .await
+                {
+                    Ok(()) => Stepped::Done(index, done, End::Ran),
+                    Err(failure) => Stepped::Failed(index, failure),
+                }
+            }
+        }
+    }
+}
+
+impl Exec<'_> {
+    /// Keeps each question of the observed set `observed` of action `index` in the report of the build: each query that
+    /// subrosa answered, and each Cargo file that it served.
+    fn asked(&self, cx: &mut Cx<'_>, index: usize, observed: &store::Observed) {
+        let mut questions = (observed.paths.iter())
+            .filter(|(_, look, _)| matches!(look, Look::Answer | Look::Served))
+            .peekable();
+        if questions.peek().is_none() {
+            return;
+        }
+        let (named, run) = (self.named(index), self.lowering.unit(index).1);
+        let asked = questions.map(|(question, look, _)| Asked {
+            package: named.package.clone(),
+            version: named.version.clone(),
+            run,
+            question: question.to_string_lossy().into_owned(),
+            served: *look == Look::Served,
+        });
+        report(cx, |report| report.asked.extend(asked));
+    }
+
+    /// Retries the build script of `miss` immediately, for `again`. Keeps its token, empties its output
+    /// directory, and adds each declared variable. A run on a private copy of its package gets a new copy there.
+    async fn again<'r>(
+        &mut self,
+        runtime: &'r rt::Context,
+        cx: &mut Cx<'_>,
+        index: usize,
+        (mut miss, token): (Box<Miss>, Token),
+        again: super::run::Again,
+    ) -> Stepped<'r> {
+        if again.sources
+            && let Err(errors) = self.complete_metadata(cx, &mut miss).await
+        {
+            return Stepped::Failed(index, errors);
+        }
+        miss.declared.extend(again.declared);
+        let (store, dir) = (self.store.clone(), miss.dir.clone());
+        let copy = miss.copy.map(|_| self.copy(index, &self.store.path(&miss.dir)));
+        // A copy moves the bytes of a package, so it never runs on the root.
+        let bytes = if copy.is_some() { usize::MAX } else { 0 };
+        let emptied = move || {
+            store.clear_out(&dir)?;
+            let copied = copy.map(|(tree, package, copy)| {
+                crate::sys::fs::copy_stored(&tree, &package, &copy).at(&copy)?;
+                crate::sys::fs::stamp(&copy).at(&copy)
+            });
+            copied.transpose()
+        };
+        match runtime.blocking(bytes, emptied).await {
+            Ok(stamp) => {
+                miss.copy = stamp;
+                Stepped::Again(index, *miss, token)
+            }
+            Err(error) => Stepped::Failed(index, vec![store_error(&error)]),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// A worker publishes independent metadata before a consumer opens it.
+    /// The next compiler session replaces the slot name, as rustc does with a new file and a rename, and the published
+    /// bytes and digest stay.
+    /// The original file bytes supply the digest. The trace must name the file worker so a slow hash cannot
+    /// block the root.
+    #[test]
+    fn metadata_hashing_runs_on_a_file_worker() {
+        use std::{fs, sync::Weak};
+
+        use crate::{digest::B3, sys::rt};
+
+        let scratch = crate::scratch::Scratch::new("metadata-worker").unwrap();
+        let path = scratch.join("lib.rmeta");
+        let slot = scratch.join("metadata.rmeta");
+        let trace = scratch.join("trace");
+        let bytes = vec![b'm'; 128 * 1024];
+        fs::write(&path, &bytes).unwrap();
+        fs::hard_link(&path, &slot).unwrap();
+        let (index, name, digest) = rt::Runtime::new().unwrap().run(async |runtime| {
+            runtime.start_trace(&trace).unwrap();
+            let finished = super::digest(runtime, 7, path.clone(), "out/1".into(), Weak::new()).await;
+            assert!(runtime.end_trace().is_none());
+            let super::Finished::Metadata(index, name, digest) = finished else {
+                panic!("metadata hashing returns its digest");
+            };
+            (index, name, digest.unwrap())
+        });
+        assert_eq!((index, name.as_str(), digest), (7, "lib.rmeta", B3::of(&bytes)));
+        let next = scratch.join("metadata.rmeta.next");
+        fs::write(&next, b"next compiler session").unwrap();
+        fs::rename(&next, &slot).unwrap();
+        assert_eq!(crate::sys::fs::digest(&path).unwrap(), digest);
+        assert!(fs::metadata(&path).unwrap().permissions().readonly());
+        let spans = rt::tests::spans(&fs::read(trace).unwrap());
+        let jobs: Vec<_> = spans.iter().filter(|span| span.category == "job").collect();
+        assert_eq!(
+            jobs.iter().map(|span| span.name.as_str()).collect::<Vec<_>>(),
+            ["state"]
+        );
+        let lane = jobs[0].lane;
+        let thread = spans
+            .iter()
+            .find(|span| span.name == "thread_name" && span.lane == lane)
+            .unwrap();
+        assert_eq!(thread.args, [("name".to_owned(), "sr-worker".to_owned())]);
+    }
+
+    /// Contract: a metadata edge uses the producer's time before metadata. A full edge uses its whole duration. Catches
+    /// whole-duration weights on metadata edges, which start code-generation-heavy libraries too early. Oracle
+    /// (research R5, by hand, in seconds): `a` runs for 30 and produces metadata at 5. A chain of 20 needs only that
+    /// metadata, so the path is 30. `b` runs 10, and a binary of 40 links it, so its path is 50.
+    #[test]
+    fn a_path_through_metadata_takes_the_time_before_the_metadata() {
+        let dependents = [vec![(1, true)], vec![], vec![(3, false)], vec![]];
+        let priorities = super::priorities(&[30, 20, 10, 40], &[5, 20, 10, 40], &dependents).unwrap();
+        assert_eq!(priorities, [30, 20, 50, 40]);
+    }
+}

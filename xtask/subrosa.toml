@@ -1,0 +1,11 @@
+[package]
+name = "xtask"
+version = "0.0.0"
+
+# First-party only: fixtures edit manifests with subrosa's span-preserving
+# TOML reader, and benchmarks write records with its JSON writer.
+[deps]
+subrosa = true
+
+[cfg]
+fuzzing = []

@@ -1,0 +1,10 @@
+{"name": "verified-aa", "command": ["cargo", "xtask", "lab", "build", "--runs", "10", "--against", "scripts/remote/sr", "ripgrep"], "exit": 0, "seconds": 1036.071}
+{"name": "test", "command": ["cargo", "xtask", "lab", "test", "--runs", "5", "semver"], "exit": 0, "seconds": 532.706}
+{"name": "doc", "command": ["cargo", "xtask", "lab", "doc", "--runs", "5", "ripgrep"], "exit": 0, "seconds": 116.503}
+{"name": "since", "command": ["cargo", "xtask", "lab", "since", "--runs", "5", "ripgrep"], "exit": 0, "seconds": 30.991}
+{"name": "lock", "command": ["cargo", "xtask", "lab", "lock", "--runs", "5", "ripgrep"], "exit": 0, "seconds": 11.427}
+{"name": "coverage", "command": ["cargo", "xtask", "lab", "coverage", "--runs", "5", "semver"], "exit": 0, "seconds": 122.047}
+{"name": "edit", "command": ["cargo", "xtask", "lab", "edit", "--runs", "5"], "exit": 0, "seconds": 54.118}
+{"name": "build", "command": ["cargo", "xtask", "lab", "build", "--runs", "5", "ripgrep"], "exit": 0, "seconds": 435.933}
+{"name": "release", "command": ["cargo", "xtask", "lab", "build", "--runs", "5", "--profile", "release", "ripgrep"], "exit": 0, "seconds": 147.636}
+{"name": "replay", "command": ["cargo", "xtask", "lab", "replay", "--runs", "5", "ripgrep"], "exit": 0, "seconds": 350.544}

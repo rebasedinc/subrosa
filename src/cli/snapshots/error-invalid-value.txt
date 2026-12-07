@@ -1,0 +1,2 @@
+error[SR0004]: `tcsh` is not a valid <shell>
+  = help: use one of: bash, zsh, fish, powershell

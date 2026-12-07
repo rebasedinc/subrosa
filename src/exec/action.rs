@@ -1,0 +1,3153 @@
+//! One action: its invocation and key, an earlier result of its key, its process, and the publication
+//! of its run. Keying and observation read the engine. The rest owns its data, so the scheduler polls it while the
+//! engine lane takes another step.
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::hash_map::Entry,
+    ffi::{OsStr, OsString},
+    future::{Future, poll_fn},
+    path::{Path, PathBuf},
+    sync::Arc,
+    task::{Poll, Waker},
+};
+
+use super::{BUILD_FACTS, CARGO_REPORT, Done, HOST, run, schedule::Runs, store_error, trace};
+use crate::{
+    diagnostic::Diagnostic,
+    digest::{self, B3, Domain, Encoder},
+    engine::{
+        Cx, Failure, Mark, Query,
+        inputs::{Digest, DirEntries, EnvOs, NativeBatch, NativeMetadata, PathKind, Queried, Rights, Tree},
+    },
+    format::{
+        admission::Work,
+        depinfo,
+        events::Why,
+        native,
+        rustc::{Message, Reported, message},
+        state::{Decoder, Persist, Writer},
+    },
+    model::{
+        Id, Interner, Names,
+        hash::{FastMap, FastSet},
+    },
+    plan::{Input, Unit, Units},
+    project::{CrateKind, Root},
+    store::{self, Look, Observed, Operation, PathSet, Purity, Recorded, Sealed, Slot, Store},
+    sys::{
+        fs::{At, slashed},
+        process::{self, ProcessResult, ProcessSpec},
+        rt::{self, Budget, Listing, Token, Tokens},
+    },
+    toolchain::{Arg, Found, Lowering, Mode, Sink, Symbol, Xcode, lower::SlotPlan, on_path},
+    view,
+};
+
+/// The longest command line of a compile on Unix, in bytes: Linux takes at most 128 KiB in one argument.
+const LINE: usize = 128 * 1024;
+
+/// What a computation of `Built` knows of the plan and the machine, and the result of each action so far.
+pub(super) struct Exec<'p> {
+    pub(super) units: &'p Units,
+    /// Rust dynamic libraries in this plan, in stable unit ID order.
+    pub(super) dylibs: Vec<Id<Unit>>,
+    pub(super) lowering: &'p Lowering,
+    pub(super) names: Arc<Names>,
+    pub(super) store: Store,
+    /// The real path of the project root: the working directory of each action.
+    pub(super) root: PathBuf,
+    /// The root of the project, which keys its facts.
+    pub(super) project: Root,
+    /// The saved root when this execution builds a candidate in a private copy.
+    pub(super) candidate: Option<Arc<crate::engine::inputs::Candidate>>,
+    /// subrosa itself: the `$CARGO` of build-time code.
+    pub(super) sr: PathBuf,
+    /// Whether the reports of the operation hold the facts of the project.
+    pub(super) facts: bool,
+    /// The directory of the Cargo files that subrosa serves to a traced run, once it holds them.
+    pub(super) served: Option<PathBuf>,
+    /// The directory of the final artifacts of the request.
+    pub(super) target: PathBuf,
+    pub(super) rustc: PathBuf,
+    /// The sysroot of the toolchain, whose identity keys each file in it.
+    pub(super) sysroot: PathBuf,
+    /// Whether the toolchain is a nightly: a build script that sets `RUSTC_BOOTSTRAP` then gets a warning, not an error,
+    /// as in Cargo.
+    pub(super) nightly: bool,
+    /// Whether this rustdoc can write and combine per-crate index metadata.
+    pub(super) doc_parts: bool,
+    /// Whether the stable compiler writes symbol-ordered rows in a Stringdex search index.
+    pub(super) native_doc_index: bool,
+    /// Whether native GNU doctests select the system linker for a reusable pass.
+    pub(super) system_doctest_linker: bool,
+    /// The host of the toolchain: that of rustc, of rustdoc, and of each build script, which the tracer must serve.
+    pub(super) toolchain_host: String,
+    /// The tools of Xcode on a macOS host, with the SDK of `SDKROOT` when the user names one.
+    pub(super) xcode: Option<Xcode>,
+    /// The C and C++ drivers of a Mac build script. An embedding caller can use the drivers in `/usr/bin`.
+    pub(super) apple_drivers: Option<PathBuf>,
+    /// Whether a user variable read by a build script names each tool kind: `CC`, `CXX`, or `AR`. subrosa supplies no tool
+    /// of a named kind.
+    pub(super) named: [bool; 3],
+    /// The number of jobs that a build script can run: the tokens of the root.
+    pub(super) jobs: usize,
+    /// The variables of the host that start the tools of an action ([`super::HOST`]).
+    pub(super) host: Vec<(OsString, OsString)>,
+    /// The root `[env]`, each path absolute. A compile keys an entry only where it reads it. The run of a build script
+    /// keys each one ([`Exec::supplied`]).
+    pub(super) entries: Vec<(OsString, OsString)>,
+    /// Each variable of the root `[env]` that holds the commit of `HEAD`, unset for a checkout with no commit. Only a
+    /// compile gets it, and keys it where it reads it. So a commit runs no build script and no test again.
+    pub(super) revisions: Vec<(String, Value)>,
+    /// The runner of each target whose `[target]` entry names one.
+    pub(super) runners: Vec<super::runner::Runner>,
+    pub(super) done: Vec<Option<Done>>,
+    /// Each run unit of the plan, when the operation runs tests.
+    pub(super) tests: Vec<super::runner::RunUnit>,
+    /// What the scheduler reads of each run unit of `tests`, in their order, or of `bundled`.
+    pub(super) scheduled: Vec<super::runner::Scheduled>,
+    /// The run units of a bundle, in place of those of the plan.
+    pub(super) bundled: Vec<(
+        (super::runner::Harness, crate::project::CrateKind),
+        crate::format::bundle::RunUnit,
+    )>,
+    /// The corpus of each fuzz crate of `tests`, by its unit, as `runner::corpora` gives it.
+    pub(super) corpora: FastMap<usize, (bool, Result<Vec<String>, String>)>,
+    /// Whether the build ended and `target/` holds its final files: this run of the scheduler follows the build.
+    pub(super) built: bool,
+    /// The metadata of each running library that released the actions that need only it.
+    pub(super) released: Vec<Option<Released>>,
+    /// The provisional producers whose metadata can still change. Their consumers defer diagnostics and publication.
+    pub(super) speculative: Vec<u32>,
+    /// Diagnostics held until the provisional producers validate.
+    pub(super) deferred: RefCell<FastMap<usize, Vec<super::Deferred>>>,
+    /// Each library's closure digest for library consumers and metadata consumers. Available once each library in its
+    /// closure has a result.
+    pub(super) closures: RefCell<Vec<[Option<B3>; 2]>>,
+    /// The size of each library's file and of its metadata in the store, once it has a result ([`Exec::mapped`]).
+    pub(super) sizes: RefCell<Vec<[Option<u64>; 2]>>,
+    /// The invocation and observed digests of the previous result of each unit, by whether the action runs its build
+    /// script, for the reason of a rebuild.
+    pub(super) before: FastMap<(B3, bool), (B3, B3)>,
+    pub(super) places: FastMap<u64, (B3, B3)>,
+    /// The store operation of the command, which the write of the tracer shares.
+    pub(super) shared: Arc<super::Shared>,
+    /// Whether this run ends its operation: no command lent one.
+    pub(super) ends: bool,
+    /// The workspace ID of the root, which names its incremental slots.
+    pub(super) workspace: Arc<str>,
+    /// Test processes run beside the resolved manifest, which a link can place outside the named project directory.
+    pub(super) test_workspace: std::cell::OnceCell<Arc<str>>,
+    /// The operation, from the first write to the store.
+    pub(super) operation: Option<Arc<Operation>>,
+    /// Each file that the operation wrote, for its flush.
+    pub(super) written: Vec<PathBuf>,
+    /// The history note of each `ui` crate that this run read, by its key, so that each note reads once.
+    pub(super) notes: Arc<super::runner::Notes>,
+    /// The places of each group of the root `[test]` that sets `threads`.
+    pub(super) group_places: Arc<super::runner::Places>,
+    pub(super) room: Arc<super::runner::Room>,
+    /// Each action whose input changed while it ran, with the path of that input, and whether the
+    /// input moved ([`Cx::changed`]).
+    pub(super) drift: Vec<(usize, PathBuf, bool)>,
+    /// The top of the checkout of the root ([`Exec::checkout`]), once a run of the build named a path.
+    pub(super) checkout: std::cell::OnceCell<Option<PathBuf>>,
+    /// The directories beside its own that each action may write, then the entries of the root that an action of a unit
+    /// of the workspace may write ([`Exec::writes`]), once one starts.
+    pub(super) writable: std::cell::OnceCell<(Vec<PathBuf>, Vec<PathBuf>)>,
+    /// Whether an action that takes a write rule started on a host whose kernel keeps none (SR5078).
+    pub(super) unruled: Cell<bool>,
+    pub(super) tracer: trace::Tracing,
+    /// Why the earlier result of each unit was not tracked, by whether the action runs its build script.
+    pub(super) impure: FastMap<(B3, bool), String>,
+    /// The Cargo identity of the unit of each action that gave a diagnostic, by the action.
+    pub(super) identities: RefCell<FastMap<usize, Arc<super::Named>>>,
+    /// The sources of each running action for JSON records, from the digests that keying took from the newest path set.
+    pub(super) bases: FastMap<usize, super::Sources>,
+    /// The diagnostics of each compile of a compile-fail case that has a result in this build, which its run unit
+    /// compares.
+    pub(super) cases: FastMap<usize, Vec<Reported>>,
+    /// The doc request of the build while it runs, with the claim of its doc directory.
+    pub(super) docs: Option<super::doc::Docs>,
+}
+
+/// The exact value of a variable that an action gets, or `None` when it is unset.
+pub(super) type Value = Option<OsString>;
+
+/// The digest now of the path `name` below `root`, which a run observed as `look`: its content, its
+/// tree, its entries, its kind, its rights, the program that a search of `PATH` finds, the SDK that `xcrun` finds, or
+/// the answer of subrosa to the project.
+pub(super) async fn observed_digest(
+    cx: &mut Cx<'_>,
+    (root, project): (&Path, &Root),
+    name: &OsStr,
+    look: Look,
+    trace: Option<&trace::Trace>,
+) -> Result<Option<B3>, Failure> {
+    let path = trace::path(root, name);
+    Ok(match look {
+        Look::Content => *cx.get::<Digest>(&path).await?,
+        Look::Tree => *cx.get::<Tree>(&(path, true)).await?,
+        Look::Entries => (*cx.get::<DirEntries>(&path).await?).as_ref().map(|entries| {
+            super::reuse::listing(entries.into_iter().map(|entry| (native::bytes(entry.name), entry.kind)))
+        }),
+        Look::Kind => (*cx.get::<PathKind>(&path).await?).map(|kind| B3::of(&kind.to_le_bytes())),
+        Look::Rights => *cx.get::<Rights>(&path).await?,
+        Look::Metadata(crate::format::trace::Call::Listing) => *cx.get::<Queried>(&path).await?,
+        Look::Metadata(call) => {
+            NativeMetadata::observed(
+                cx,
+                (path, call),
+                trace.and_then(|trace| trace.metadata(name, call)).map(Some),
+            )
+            .await?
+        }
+        Look::Search => (on_path(cx, name).await?).map(|(found, _)| B3::of(&native::bytes(found.as_os_str()))),
+        Look::Sdk => crate::toolchain::sdk_answer(cx, name).await?,
+        // subrosa names each answer and each served file with its own text.
+        Look::Answer | Look::Served => {
+            *cx.get::<view::Answer>(&(project.clone(), look, name.to_string_lossy().into_owned()))
+                .await?
+        }
+    })
+}
+
+/// Reads the current value of each observed path in record order. The caller adds its environment.
+pub(super) async fn observed_paths(
+    cx: &mut Cx<'_>,
+    (real, root): (&Path, &Root),
+    set: &PathSet,
+) -> Result<Observed, Failure> {
+    let mut paths = Vec::with_capacity(set.paths.len());
+    for chunk in set.paths.chunks(rt::STAT_INPUT_BATCH) {
+        let lookups = chunk.iter().enumerate().filter_map(|(at, (name, look))| match look {
+            Look::Metadata(call) if *call != crate::format::trace::Call::Listing => {
+                Some((at, (trace::path(real, name), *call)))
+            }
+            _ => None,
+        });
+        let longest = chunk.iter().map(|(name, _)| name.len()).max().unwrap_or(0);
+        let mut batch = NativeBatch::read(cx, lookups, real.as_os_str().len() + 1 + longest).await;
+        for (at, (name, look)) in chunk.iter().enumerate() {
+            let value = match batch.as_mut().and_then(|batch| batch.take(at)) {
+                Some((key, reply)) => NativeMetadata::observed(cx, key, Some(reply)).await?,
+                None => observed_digest(cx, (real, root), name, *look, None).await?,
+            };
+            paths.push((name.clone(), *look, value));
+        }
+    }
+    Ok(Observed { paths, env: Vec::new() })
+}
+
+/// Why an action has no result: coded errors, or none when rustc reported its errors itself.
+pub(super) type Failed = Vec<Diagnostic>;
+
+/// Whether a result lookup can repair records and replay diagnostics.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Access {
+    Build,
+    Cached,
+    Read,
+}
+
+/// A validated earlier result and the record that binds it.
+pub(super) struct Reused {
+    pub(super) done: Done,
+    pub(super) key: B3,
+    pub(super) tree: B3,
+}
+
+/// The observed sets and the next output name of an action whose key has no result.
+#[derive(Debug)]
+pub(super) struct Keyed {
+    pub(super) invocation: B3,
+    pub(super) prediction: B3,
+    pub(super) sets: Vec<PathSet>,
+    pub(super) checked: Vec<Observed>,
+}
+
+/// The metadata of a running library: its output directory, and the name and
+/// digest of its `.rmeta` file. A consumer reads it in place before the library publishes.
+#[derive(Debug)]
+pub(super) struct Released {
+    pub(super) dir: String,
+    pub(super) name: String,
+    pub(super) digest: B3,
+}
+
+/// A cacheable invocation's native claim and metadata publisher.
+pub(super) type InvocationClaim = rt::Claim<store::claim::Acquired>;
+
+/// An action that must run: its invocation, its new output directory, and the digests that its key consumed.
+#[derive(Debug)]
+pub(super) struct Miss {
+    pub(super) invocation: B3,
+    /// The claim, held through publication: of the invocation, or of the prediction of an incremental compile.
+    pub(super) claim: Option<InvocationClaim>,
+    /// Each observed path that keying read before the run.
+    pub(super) captured: FastSet<OsString>,
+    /// When its process started, in ns since the Unix epoch.
+    pub(super) started: i64,
+    pub(super) dir: String,
+    pub(super) consumed: Vec<B3>,
+    /// The output directory of each run of a build script that it consumed, which its record names
+    /// ([`Recorded::runs`]).
+    pub(super) runs: Vec<String>,
+    pub(super) operation: Arc<Operation>,
+    /// The invocation as text, for its invocation record.
+    pub(super) lines: Vec<String>,
+    /// Each variable that the run of a build script declared and that subrosa has, with its exact value.
+    pub(super) declared: Vec<(String, OsString)>,
+    /// The private report directory and complete Cargo view for one metadata retry.
+    pub(super) metadata: Option<Box<ScriptView>>,
+    /// The stamp of the private copy of its package in its output directory that the run of a build script of a package
+    /// of the store goes on ([`crate::sys::fs::stamp`]).
+    pub(super) copy: Option<B3>,
+    /// The place of the incremental slot of a compile, and what the plan decides for it.
+    pub(super) place: Option<(PathBuf, SlotPlan)>,
+    /// The incremental slot of a compile. Its process also holds it until native cleanup ends.
+    pub(super) slot: Option<Arc<Slot>>,
+    /// The workspace-relative output link that the compiler receives. Its kind is no input of the action.
+    pub(super) relative_out: Option<PathBuf>,
+    /// The prefix of the records of the trace of its run.
+    pub(super) trace: Option<PathBuf>,
+    /// The workspace ID of the root, which the key of a local result holds.
+    pub(super) workspace: Arc<str>,
+    /// The path sets of the invocation record, newest first, which keying read: the run adds its own set to them.
+    pub(super) sets: Vec<PathSet>,
+    /// Whether the run only proves that its unit links ([`Lowering::proves`]): it writes into [`PROOF`] of its output
+    /// directory, which goes before the seal.
+    pub(super) proof: bool,
+}
+
+#[derive(Debug)]
+pub(super) struct ScriptView {
+    pub(super) reports: PathBuf,
+    served: PathBuf,
+}
+
+/// The directory of the output directory where a link that only proves that it links writes ([`Symbol::Proof`]).
+const PROOF: &str = "proof";
+
+/// What the run of an action left: what its process gave, and the token of the action, which pays for its publication
+/// too.
+#[derive(Debug)]
+pub(super) struct Ran {
+    pub(super) ended: Result<ProcessResult, Diagnostic>,
+    pub(super) token: Token,
+    /// Each path outside the write rule whose write the kernel refused, when the process failed under the rule
+    /// ([`refused`]).
+    pub(super) refused: Vec<PathBuf>,
+}
+
+/// Each message of rustc that the running processes gave, with its action, in order.
+pub(super) type Heard = RefCell<Vec<(usize, Message)>>;
+
+/// The stop of one action's process. The scheduler sets it when a producer fails.
+/// One task waits for it, on the scheduler's thread.
+#[derive(Default)]
+pub(super) struct Stop {
+    set: Cell<bool>,
+    waker: Cell<Option<Waker>>,
+}
+
+impl Stop {
+    /// Resets the stop after every task of the old attempt ends.
+    pub(super) fn reset(&self) {
+        self.set.set(false);
+        drop(self.waker.take());
+    }
+
+    /// Stops the process and wakes its task.
+    pub(super) fn set(&self) {
+        self.set.set(true);
+        if let Some(waker) = self.waker.take() {
+            waker.wake();
+        }
+    }
+
+    /// Ends when the stop is set. A pending poll keeps the latest waker.
+    pub(super) fn wait(&self) -> impl Future<Output = ()> + '_ {
+        poll_fn(|cx| {
+            if self.set.get() {
+                return Poll::Ready(());
+            }
+            let kept = self.waker.take().filter(|waker| waker.will_wake(cx.waker()));
+            self.waker.set(Some(kept.unwrap_or_else(|| cx.waker().clone())));
+            Poll::Pending
+        })
+    }
+}
+
+/// A run before its records. Holds its observations, reports, and
+/// output-directory seal when available.
+#[derive(Debug)]
+pub(super) struct Publication {
+    pub(super) miss: Miss,
+    pub(super) observed: Observed,
+    artifacts: Vec<PathBuf>,
+    diagnostics: Vec<Reported>,
+    /// What a run of a build script discovered. Its tree is its one artifact, with an empty name.
+    found: Option<Found>,
+    /// The microseconds that its process ran, and those before the metadata of its compile was ready.
+    duration: u64,
+    front: u64,
+    /// Whether its inputs held while it ran. Only then, and only for a run that is not impure, does
+    /// its key get a result record.
+    verified: bool,
+    purity: Purity,
+    /// The name and digest of its `.rmeta` file, which its release hashed.
+    released: Option<(String, B3)>,
+    /// The action key of a final link, which names each of its files of more than one leaf.
+    named: Option<B3>,
+    /// Whether a path in `target/` can share a file that it links ([`Exec::shares`]).
+    shares: bool,
+    sealed: Option<Sealed>,
+}
+
+/// How far a publication went: to the seal of its output directory, or to its records.
+#[derive(Debug)]
+#[expect(clippy::large_enum_variant, reason = "each run moves one stage once")]
+pub(super) enum Stage {
+    Sealed(Box<Publication>),
+    /// The result stored for the key, the run's tree, and its written files. Also holds the sealed output listing
+    /// when the result is its own.
+    Recorded(Recorded, B3, Vec<PathBuf>, Option<Listing>),
+}
+
+impl Publication {
+    pub(super) fn new(
+        miss: Miss,
+        (observed, purity): (Observed, Purity),
+        (artifacts, diagnostics, (duration, front)): (Vec<PathBuf>, Vec<Reported>, (u64, u64)),
+        found: Option<Found>,
+        (verified, released, named, shares): (bool, Option<(String, B3)>, Option<B3>, bool),
+    ) -> Box<Self> {
+        Box::new(Self {
+            miss,
+            observed,
+            artifacts,
+            diagnostics,
+            found,
+            duration,
+            front,
+            verified,
+            purity,
+            released,
+            named,
+            shares,
+            sealed: None,
+        })
+    }
+
+    /// Seals the output directory (steps 4 and 5) with the spare tokens of `tokens`: the dep-info file goes, then each
+    /// file becomes read-only. A file with another name, which a later write can reach through that name, gets a file
+    /// of its own.
+    fn seal(&self, store: &Store, admission: (&Tokens, &Budget)) -> std::io::Result<Sealed> {
+        // The dep-info file names the output directory, so it leaves before the seal. A library then builds the same
+        // tree in each directory.
+        if let Some(depinfo) = (self.artifacts.iter()).find(|path| path.extension() == Some(OsStr::new("d"))) {
+            std::fs::remove_file(depinfo)?;
+        }
+        // A link that proves that it links keeps no binary.
+        if self.miss.proof {
+            std::fs::remove_dir_all(store.path(&self.miss.dir).join(PROOF))?;
+        }
+        let known = (self.released.as_ref(), self.named.as_ref());
+        self.miss.operation.seal(
+            store,
+            &self.miss.dir,
+            admission,
+            known,
+            (self.found.is_some(), self.miss.slot.as_deref()),
+        )
+    }
+
+    /// Creates the result and invocation records of the run, whose directory is `sealed` (step 6). The record that
+    /// the key has wins. A local result takes the key of its workspace. An impure run or a run with changed inputs
+    /// creates no result record. Its own result supplies the key's result.
+    fn record(self: Box<Self>, store: &Store, sealed: Sealed, tokens: &Tokens) -> std::io::Result<Stage> {
+        let Self {
+            miss,
+            observed,
+            artifacts,
+            diagnostics,
+            found,
+            duration,
+            front,
+            verified,
+            purity,
+            shares,
+            ..
+        } = *self;
+        let dir = miss.dir.clone();
+        let operation = &miss.operation;
+        // Whether an artifact of the run has the name `file`.
+        let named = |file: &str| {
+            (artifacts.iter()).any(|path| path.file_name().is_some_and(|name| name.to_string_lossy() == file))
+        };
+        let artifacts: Vec<(String, B3)> = match found {
+            Some(_) => vec![(String::new(), sealed.tree)],
+            None => (sealed.files.into_iter()).filter(|(file, _)| named(file)).collect(),
+        };
+        // A final path can share a linked artifact or a companion file. Its stat identifies a later write through that path.
+        let out = store.path(&dir);
+        let shared = (artifacts.iter().filter(|_| shares))
+            .flat_map(|(main, _)| super::materialize::beside(main))
+            .filter_map(|(name, _)| {
+                let sealed = crate::sys::fs::metadata(&out.join(&name)).ok()?.stat();
+                Some((name, sealed))
+            })
+            .collect();
+        let set = observed.path_set();
+        let recorded = Recorded {
+            dir: miss.dir,
+            tree: sealed.tree,
+            artifacts,
+            shared,
+            consumed: miss.consumed,
+            runs: miss.runs,
+            observed,
+            diagnostics,
+            found,
+            duration,
+            front,
+            purity,
+            operation: operation.id().to_owned(),
+        };
+        let mut written = sealed.written;
+        let key = recorded.publication_key(&miss.invocation, &miss.workspace);
+        let winner = match key.filter(|_| verified) {
+            Some(key) => {
+                let (winner, record) = operation.record(store, (&key, &miss.invocation), recorded)?;
+                written.push(record);
+                winner
+            }
+            None => recorded,
+        };
+        written.extend(operation.observe(store, &miss.invocation, (miss.sets, set), &miss.lines)?);
+        // rustc validates its own state. A result that the store keeps, also for one workspace, keeps the slot.
+        if verified
+            && winner.dir == dir
+            && !matches!(winner.purity, Purity::Impure(_))
+            && let Some(slot) = &miss.slot
+        {
+            // A slot that cannot retain its record is optional. The completed output still holds.
+            drop(operation.complete_slot(slot, Some(tokens)));
+        }
+        let listing = sealed.listing.filter(|_| winner.dir == dir);
+        Ok(Stage::Recorded(winner, sealed.tree, written, listing))
+    }
+}
+
+/// The last result of one action that a lookup took from the store ([`Exec::lookup`]) or that a tracked run gave. The
+/// build remembers it with the reads that keyed it. The key holds the root, the store, and the mode. It also holds the
+/// unit of the action, and for a run of a build script the unit whose context the run is in. A later build takes the
+/// result with no read of the store while none of those reads changes. The invocation must also be the same, and each
+/// variable of the set must have the same value.
+#[derive(Debug)]
+pub(crate) struct Recall;
+
+impl Query for Recall {
+    const NAME: &'static str = "Recall";
+    type Key = (Root, (PathBuf, Mode), (B3, Option<B3>));
+    type Value = Recalled;
+
+    /// Only a build gives a value. A record whose read changed has none until a build remembers it again, so each
+    /// reader of the record is changed.
+    async fn compute(_: &mut Cx<'_>, _: &Self::Key) -> Result<Recalled, Failure> {
+        Err(Vec::new())
+    }
+}
+
+/// What a build remembers of the result of one action ([`Recall`]).
+#[derive(Debug)]
+pub(crate) struct Recalled {
+    /// The result, the key of its record, and the tree of its output directory.
+    done: Done,
+    key: B3,
+    tree: B3,
+    /// The variables of the observed set that the result matched, and the digest of their values in that lookup.
+    env: Vec<String>,
+    values: B3,
+}
+
+impl Persist for Recalled {
+    fn encode(&self, e: &mut Writer<'_, impl digest::Sink>) {
+        self.done.encode(e);
+        e.digest(&self.key);
+        e.digest(&self.tree);
+        self.env.encode(e);
+        e.digest(&self.values);
+    }
+
+    fn decode(d: &mut Decoder<'_>) -> Option<Self> {
+        Some(Self {
+            done: Done::decode(d)?,
+            key: d.digest()?,
+            tree: d.digest()?,
+            env: Persist::decode(d)?,
+            values: d.digest()?,
+        })
+    }
+}
+
+/// The digest of the values `env` of the variables of an observed set, which a recall compares ([`Recalled`]).
+fn values(env: Vec<(String, Value)>) -> B3 {
+    Observed { paths: Vec::new(), env }.digest()
+}
+
+impl Exec<'_> {
+    /// Whether the compiler's backend can read loader inputs that the action cannot certify.
+    pub(super) fn opaque_backend(&self, index: usize) -> bool {
+        let (unit, run) = self.lowering.unit(index);
+        !run && index < self.lowering.len() && self.lowering.explicit_backend(self.units, &self.names.read(), unit)
+    }
+
+    /// Checks each observed set of the invocation digest `invocation` of action `index` against its inputs, and gives
+    /// an earlier result or the checked sets. A build or a check first recalls the result of the last lookup
+    /// ([`Recall`]).
+    pub(super) async fn lookup(
+        &mut self,
+        cx: &mut Cx<'_>,
+        (index, invocation): (usize, B3),
+        access: Access,
+    ) -> Result<Result<Reused, Keyed>, Failed> {
+        if self.opaque_backend(index) {
+            return Ok(Err(Keyed {
+                invocation,
+                prediction: invocation,
+                sets: Vec::new(),
+                checked: Vec::new(),
+            }));
+        }
+        let recall = self.recall(index).filter(|_| access != Access::Read);
+        if let Some(key) = &recall
+            && let Some(reused) = self.recalled(cx, (index, invocation), key).await?
+        {
+            return Ok(Ok(reused));
+        }
+        let start = cx.runtime().trace().map(|trace| trace.now());
+        let looked = self.looked(cx, (index, invocation), access, recall.as_ref()).await;
+        if let (Some(trace), Some(start)) = (cx.runtime().trace(), start) {
+            let (unit, run) = self.lowering.unit(index);
+            let names = self.names.read();
+            let unit = &self.units.units[unit];
+            trace.span("lookup", names.text(unit.package), start, |w| {
+                w.key("crate");
+                w.string(names.text(unit.krate));
+                w.key("run");
+                w.bool(run);
+            });
+        }
+        looked
+    }
+
+    /// The lookup of [`Exec::lookup`] in the store. A result with no diagnostics that it takes, with `recall` as its
+    /// key, is remembered with each read of the lookup. A build that reuses a result with diagnostics renders them from
+    /// its record.
+    async fn looked(
+        &mut self,
+        cx: &mut Cx<'_>,
+        (index, invocation): (usize, B3),
+        access: Access,
+        recall: Option<&<Recall as Query>::Key>,
+    ) -> Result<Result<Reused, Keyed>, Failed> {
+        let since = cx.mark();
+        if access == Access::Read {
+            cx.get::<Digest>(&self.store.invocation_path(&invocation)).await?;
+        }
+        let store = self.store.clone();
+        let sets = cx.runtime().blocking(0, move || store.sets(&invocation)).await;
+        let mut prediction = invocation;
+        let mut checked = Vec::with_capacity(sets.len());
+        for (newest, set) in sets.iter().enumerate() {
+            let now = self.now(cx, index, set).await?;
+            let observed = now.digest();
+            let key = store::key(&invocation, &observed);
+            if newest == 0 {
+                prediction = key;
+            }
+            for key in [key, store::local(&key, &self.workspace)] {
+                let Some(reused) = self.reuse(cx, index, (invocation, observed), key, access).await else {
+                    continue;
+                };
+                let now = if let Some(view) = &self.candidate {
+                    let (view, root) = (Arc::clone(view), self.root.clone());
+                    cx.runtime()
+                        .blocking(0, move || {
+                            if let Some(refused) = now
+                                .paths
+                                .iter()
+                                .find_map(|(name, look, _)| view.alias(&root, name, *look))
+                            {
+                                return Err(vec![refused]);
+                            }
+                            Ok(now)
+                        })
+                        .await?
+                } else {
+                    now
+                };
+                if let Some(recall) = recall {
+                    let result = (&reused.done, reused.key, reused.tree);
+                    self.remember(cx, recall, result, (&set.env, now.env), since).await?;
+                }
+                return Ok(Ok(reused));
+            }
+            checked.push(now);
+        }
+        Ok(Err(Keyed {
+            invocation,
+            prediction: self.bound_key(index, prediction),
+            sets,
+            checked,
+        }))
+    }
+
+    /// The key of the result that a build remembers for action `index` ([`Recall`]). `None` for a step of a doc
+    /// request, and for a compile of a compile-fail case, whose diagnostics are its outcome.
+    fn recall(&self, index: usize) -> Option<<Recall as Query>::Key> {
+        // A recalled result omits the observed paths that a private check must admit again.
+        if self.candidate.is_some() || index >= self.lowering.len() || self.ui(index) {
+            return None;
+        }
+        let (unit, _) = self.lowering.unit(index);
+        // One build script can run in more than one context.
+        let context = (index.checked_sub(self.lowering.package.len()))
+            .and_then(|run| self.lowering.runs.get(run))
+            .map(|&(_, context)| self.units.units[context.index()].id);
+        let place = (self.store.root().to_path_buf(), self.lowering.mode);
+        Some((self.project.clone(), place, (self.units.units[unit].id, context)))
+    }
+
+    /// The result that the last lookup of action `index` took, with no read of the store ([`Recall`]). `None` when a
+    /// read of that lookup changed, when the invocation is not `invocation`, or when a variable of its set has another
+    /// value now.
+    async fn recalled(
+        &self,
+        cx: &mut Cx<'_>,
+        (index, invocation): (usize, B3),
+        key: &<Recall as Query>::Key,
+    ) -> Result<Option<Reused>, Failed> {
+        let same = |recalled: &Recalled| recalled.done.invocation == invocation;
+        let Some(recalled) = cx.recall::<Recall>(key, same).await? else {
+            return Ok(None);
+        };
+        // The variables of the host, of the root `[env]`, and of Xcode are reads of the build, not of the lookup.
+        if values(self.env_now(cx, index, &recalled.env).await?) != recalled.values {
+            return Ok(None);
+        }
+        Ok(Some(Reused {
+            done: recalled.done.clone(),
+            key: recalled.key,
+            tree: recalled.tree,
+        }))
+    }
+
+    /// Remembers `done`, a result whose record has the key `key` and whose output directory has the tree `tree`, at
+    /// `recall` for the next build ([`Recall`]). Its reads are those after `since`. A result with diagnostics stays
+    /// out: a build that reuses it renders them from its record.
+    async fn remember(
+        &self,
+        cx: &mut Cx<'_>,
+        recall: &<Recall as Query>::Key,
+        (done, key, tree): (&Done, B3, B3),
+        (names, env): (&[String], Vec<(String, Value)>),
+        since: Mark,
+    ) -> Result<(), Failure> {
+        if done.diagnostics {
+            return Ok(());
+        }
+        let recalled = Recalled {
+            done: done.clone(),
+            key,
+            tree,
+            env: names.to_vec(),
+            values: values(env),
+        };
+        cx.remember::<Recall>(recall, recalled, since).await
+    }
+
+    /// Remembers `done`, the result of a run of action `index`, for the next build ([`Recall`]). A run with no record,
+    /// a run whose input changed while it ran, and a set that reads another digest now stay out.
+    pub(super) async fn remember_run(
+        &self,
+        cx: &mut Cx<'_>,
+        index: usize,
+        (done, key, tree): (&Done, Option<B3>, B3),
+        (set, observed): (&PathSet, B3),
+        since: Mark,
+    ) -> Result<(), Failure> {
+        let (Some(recall), Some(key)) = (self.recall(index), key) else {
+            return Ok(());
+        };
+        if self.drift.iter().any(|&(at, ..)| at == index) {
+            return Ok(());
+        }
+        let now = self.now(cx, index, set).await?;
+        if now.digest() != observed {
+            return Ok(());
+        }
+        self.remember(cx, &recall, (done, key, tree), (&set.env, now.env), since)
+            .await
+    }
+
+    /// Creates the package of a compile-fail case before checking the files that the compiler observed.
+    async fn case_project(&self, cx: &mut Cx<'_>, index: usize) {
+        // The project of trybuild of a case exists before the check of its sets, so a result whose macro found no file
+        // there answers no build that writes the file. A write that fails here fails at the start of the
+        // case, which writes it again.
+        if let (unit, false) = self.lowering.unit(index)
+            && self.units.units[unit].set.is_some()
+        {
+            let project = self.project(&self.names.read(), unit);
+            let created = cx
+                .runtime()
+                .blocking(project.1.len(), move || super::cases::create(&project));
+            created.await.unwrap_or_default();
+        }
+    }
+
+    /// Reuses a previous invocation before taking its publication lock, or gives the key of the claim that the action
+    /// takes before it runs. A miss is checked again under the lock. An action with no incremental slot claims its
+    /// invocation. An incremental compile claims its prediction: the key of its newest path set with the inputs that
+    /// it has now. So builds of equal inputs compile the unit once (P8-1), also in two worktrees, and a build after an
+    /// edit waits for no compile of the earlier text. With no path set yet, the prediction is the invocation. An action
+    /// whose result serves its workspace alone takes its claim in that workspace ([`Exec::bound_key`]).
+    pub(super) async fn cached(
+        &mut self,
+        cx: &mut Cx<'_>,
+        index: usize,
+        invocation: B3,
+    ) -> Result<Result<Done, B3>, Failed> {
+        let identity = self.identity(index);
+        let slot = self.lowering.slot(self.units, &self.names.read(), index).is_some();
+        let impure = self.impure.contains_key(&identity);
+        if impure || !slot && self.before.get(&identity).is_none_or(|&(key, _)| key != invocation) {
+            return Ok(Err(self.bound_key(index, invocation)));
+        }
+        self.case_project(cx, index).await;
+        Ok(match self.lookup(cx, (index, invocation), Access::Cached).await? {
+            Ok(reused) => Ok(reused.done),
+            Err(keyed) if slot => Err(keyed.prediction),
+            Err(_) => Err(self.bound_key(index, invocation)),
+        })
+    }
+
+    /// Keys action `index`. Each path set of its invocation, with the digests
+    /// and the values that it has now, gives a key. An earlier result of one ends it. Otherwise its output directory is
+    /// created from the prediction, the key of its newest set, and it must run, for the reason that it gives.
+    pub(super) async fn prepare(
+        &mut self,
+        cx: &mut Cx<'_>,
+        index: usize,
+        claim: Option<InvocationClaim>,
+    ) -> Result<Result<Done, (Miss, Why)>, Failed> {
+        self.case_project(cx, index).await;
+        let earlier = self.lookup(cx, (index, self.invocation(index)), Access::Build).await?;
+        let Keyed {
+            invocation,
+            prediction,
+            sets,
+            checked,
+        } = match earlier {
+            Ok(reused) => return Ok(Ok(reused.done)),
+            Err(keyed) => keyed,
+        };
+        if let Some(view) = &self.candidate {
+            let names = self.names.read();
+            let unit = self.lowering.unit(index).0;
+            let codegen = self.units.units[self.lowering.twin(unit)].codegen;
+            // Project flags can select an output file even when rustc runs no other process.
+            if self.lowering.processes(self.units, &names, index)
+                || !self.units.codegen[codegen.index()].rustflags.is_empty()
+            {
+                let refused = match process::protects_saved_files() {
+                    true if self.others(index) => None,
+                    // The rule of the code of the user keeps the saved paths ([`Exec::keeps`]), so it keeps no saved
+                    // file that has another name.
+                    true => view.other_name(),
+                    false => {
+                        let package = names.text(self.units.units[unit].package);
+                        let message = format!("this host cannot isolate writes for the draft of package `{package}`");
+                        Some(Diagnostic::error("SR5038", message).help("save the document and run `sr check`"))
+                    }
+                };
+                if let Some(refused) = refused {
+                    return Err(vec![refused]);
+                }
+            }
+        }
+        let lines = self.text(index);
+        let consumed = self.consumed(index);
+        let mut runs: Vec<String> = (consumed.iter())
+            .filter(|&&(producer, _)| self.lowering.unit(producer as usize).1)
+            .filter_map(|&(producer, _)| self.dir(producer as usize).map(str::to_owned))
+            .collect();
+        runs.sort_unstable();
+        runs.dedup();
+        // A run gets each variable that its newest set declares, with its exact value now.
+        let mut declared = Vec::new();
+        if let (true, Some(newest)) = (self.lowering.unit(index).1, sets.first()) {
+            for name in newest.env.iter().filter(|name| self.given(name).is_none()) {
+                let now = self.current(cx, index, name, &mut None).await?;
+                declared.extend(now.flatten().map(|value| (name.clone(), value)));
+            }
+        }
+        let why = self.why(cx, index, invocation, &checked, (&lines, &consumed)).await;
+        // The digests of the newest set are the base of each source that a diagnostic of the run names. A file that
+        // changes while the run reads it has another digest, so an edit on that base is refused, never applied wrong.
+        if cx.lent::<super::Report>().is_some_and(|report| report.needs_sources())
+            && let Some(sources) = checked.first().and_then(super::sources)
+        {
+            self.bases.insert(index, sources);
+        }
+        let captured = (checked.into_iter())
+            .flat_map(|now| now.paths.into_iter().map(|(path, _, _)| path))
+            .collect();
+        let operation = self.begun(cx).await?;
+        if self.asks(index) {
+            self.link_facts(cx, &operation).await?;
+        }
+        // The slot of a unit is in its workspace: `incr-v1/<workspace-id>/<unit>-<mode>`. The action takes it with its token.
+        let place = (self.lowering.slot(self.units, &self.names.read(), index)).map(|plan| {
+            (
+                Path::new(self.workspace.as_ref()).join(plan.unit.hex().digits(64)),
+                plan,
+            )
+        });
+        let store = self.store.clone();
+        let dir = cx
+            .runtime()
+            .blocking(0, move || store.create_out(&prediction))
+            .await
+            .map_err(|error| vec![store_error(&error)])?;
+        Ok(Err((
+            Miss {
+                invocation,
+                claim,
+                captured,
+                started: 0,
+                dir,
+                consumed: consumed.iter().map(|&(_, digest)| digest).collect(),
+                runs,
+                operation,
+                lines,
+                declared,
+                metadata: None,
+                copy: None,
+                place,
+                slot: None,
+                relative_out: None,
+                trace: None,
+                workspace: self.workspace.clone(),
+                sets,
+                proof: self.proves(index),
+            },
+            why,
+        )))
+    }
+
+    /// Readies the start of `miss` once the action has its token: it takes the incremental slot of a compile, and
+    /// copies the package of a run of a build script of a tree of the store. The copy runs beside the lane of the
+    /// engine.
+    pub(super) fn ready<'r>(
+        &self,
+        runtime: &'r rt::Context,
+        index: usize,
+        mut miss: Miss,
+        disk: store::Budgets,
+    ) -> impl Future<Output = (Miss, std::io::Result<()>)> + use<'r> {
+        let libraries = match &miss.place {
+            Some((_, plan)) if plan.libraries => self.library_files(self.lowering.unit(index).0),
+            _ => Vec::new(),
+        };
+        let (unit, run) = self.lowering.unit(index);
+        let stored = run && crate::toolchain::lower::base(&self.units.units[unit]) == Symbol::Store;
+        let copy = stored.then(|| self.copy(index, &self.store.path(&miss.dir)));
+        let store = self.store.clone();
+        let relative = miss.place.as_ref().and_then(|(_, plan)| {
+            if !plan.seed || !plan.through {
+                return None;
+            }
+            let stable = plan.split;
+            #[cfg(target_os = "macos")]
+            let stable = stable
+                || crate::sys::process::program().is_some()
+                    && self.xcode.is_some()
+                    && self.lowering.mac_debug_link(self.units, &self.names.read(), index);
+            #[cfg(windows)]
+            let stable = stable || self.lowering.msvc_debug(self.units, unit);
+            stable.then(|| self.root.clone()).zip(self.project.links())
+        });
+        async move {
+            if let Some((tree, package, copy)) = copy {
+                let copied = move || {
+                    crate::sys::fs::copy_stored(&tree, &package, &copy).at(&copy)?;
+                    crate::sys::fs::stamp(&copy).at(&copy)
+                };
+                return match runtime.blocking(usize::MAX, copied).await {
+                    Ok(stamp) => {
+                        miss.copy = Some(stamp);
+                        (miss, Ok(()))
+                    }
+                    Err(error) => (miss, Err(error)),
+                };
+            }
+            let Some((place, plan)) = miss.place.take() else {
+                return (miss, Ok(()));
+            };
+            let (operation, dir) = (Arc::clone(&miss.operation), miss.dir.clone());
+            let taken = runtime
+                .blocking(usize::MAX, move || {
+                    let out = plan.through.then_some(dir.as_str());
+                    let slot = operation.slot(
+                        store,
+                        (&place, plan.mode, plan.seed),
+                        (out, plan.split),
+                        &libraries,
+                        disk,
+                    )?;
+                    let relative_out = match (relative, &slot.out) {
+                        (Some((root, links)), Some(out)) => {
+                            super::link::relative_output(&root, &links, slot.store.root(), out).ok()
+                        }
+                        _ => None,
+                    };
+                    Ok((slot, relative_out))
+                })
+                .await;
+            match taken {
+                Ok((slot, relative_out)) => {
+                    miss.slot = Some(Arc::new(slot));
+                    miss.relative_out = relative_out;
+                    (miss, Ok(()))
+                }
+                Err(error) => (miss, Err(error)),
+            }
+        }
+    }
+
+    pub(super) fn invocation(&self, index: usize) -> B3 {
+        self.encode(index, None)
+    }
+
+    /// Each output read by action `index`, with its producer, in invocation order. The run record holds these values.
+    /// Only an action that must run needs it.
+    pub(super) fn consumed(&self, index: usize) -> Vec<(u32, B3)> {
+        let consumed = RefCell::new(Vec::new());
+        self.encode(index, Some(&consumed));
+        consumed.into_inner()
+    }
+
+    /// Encodes the invocation of action `index`. Without `consumed`, the closure of a compile enters as closure
+    /// digests, and the digest keys the action. With `consumed`, the closure enters as individual library files. Each
+    /// consumed output adds its digest and producer to `consumed`.
+    fn encode(&self, index: usize, consumed: Option<&RefCell<Vec<(u32, B3)>>>) -> B3 {
+        let outputs = |action: u32, after: &str| {
+            let name = after.trim_start_matches('/');
+            let digest = (self.output(action as usize, name)).unwrap_or_else(|| B3::of(after.as_bytes()));
+            if let Some(consumed) = consumed {
+                consumed.borrow_mut().push((action, digest));
+            }
+            digest
+        };
+        let found = |run: u32| self.found(run);
+        let names = self.names.read();
+        let closures = |library: u32, metadata: bool| self.closure_digest(&names, library as usize, metadata);
+        let closures = consumed.is_none().then_some(&closures as &dyn Fn(u32, bool) -> B3);
+        let mut key = (self.lowering).invocation(self.units, &names, Some(&outputs), Some(&found), closures);
+        let (unit, _) = self.lowering.unit(index);
+        let (place, [_, dir]) = crate::toolchain::lower::package_dir(&names, &self.units.units[unit], None);
+        if place == Symbol::ExternalRoot {
+            key.external_package(&crate::sys::fs::normal(&self.root.join(dir)));
+        }
+        self.lowering.lower(self.units, &names, index, &mut key);
+        super::doc::arguments(self.lowering, index, self.doc_parts, &mut key);
+        if let Some(view) = &self.candidate {
+            key.candidate(&view.saved, view.document.as_ref().map(|(_, path)| path.as_path()));
+        }
+        for library in self.loaded(index) {
+            key.loads(library);
+        }
+        key.finish()
+    }
+
+    /// The closure digest of `library`. Uses metadata when `metadata` holds. Includes the
+    /// consumed file and its digest, then each linked library's closure digest. A proc macro holds its own
+    /// dependencies, so its digest ends at its own file. The build keeps each digest whose libraries all have
+    /// results, so a key costs its direct libraries, not its closure.
+    fn closure_digest(&self, names: &Interner, library: usize, metadata: bool) -> B3 {
+        let slot = usize::from(metadata);
+        let mut kept = self.closures.borrow_mut();
+        if let Some(digest) = kept[library][slot] {
+            return digest;
+        }
+        let mut fresh: FastMap<usize, B3> = FastMap::default();
+        // A walk without recursion: a library leaves the stack once each library that it links has a digest.
+        let mut stack = vec![library];
+        while let Some(&at) = stack.last() {
+            if kept[at][slot].is_some() || fresh.contains_key(&at) {
+                stack.pop();
+                continue;
+            }
+            let links = self.links(at);
+            let known = |next: &usize| kept[*next][slot].or_else(|| fresh.get(next).copied());
+            let Some(digests) = links.iter().map(known).collect::<Option<Vec<B3>>>() else {
+                stack.extend(links.iter().filter(|next| known(next).is_none()));
+                continue;
+            };
+            stack.pop();
+            let mut e = Encoder::new(Domain::Closure);
+            self.lowering.file(self.units, names, at, metadata, |parts| {
+                let file = parts.concat();
+                e.str(&file);
+                e.digest(
+                    &self
+                        .output(at, file.trim_start_matches('/'))
+                        .unwrap_or_else(|| B3::of(file.as_bytes())),
+                );
+            });
+            e.seq(&digests, |e, digest| e.digest(digest));
+            let digest = e.finish();
+            if self.done[at].is_some() && links.iter().all(|&next| kept[next][slot].is_some()) {
+                kept[at][slot] = Some(digest);
+            } else {
+                fresh.insert(at, digest);
+            }
+        }
+        (kept[library][slot].or_else(|| fresh.get(&library).copied())).expect("the walk gives each library a digest")
+    }
+
+    /// The libraries that the compile of unit `at` links. A proc macro holds its own dependencies, so it names none.
+    fn links(&self, at: usize) -> Vec<usize> {
+        let unit = &self.units.units[at];
+        (unit.inputs.iter())
+            .filter(|_| unit.kind != CrateKind::ProcMacro)
+            .filter_map(|input| match *input {
+                Input::Link { unit, .. } => Some(unit.index()),
+                Input::File { .. } | Input::Run(_) | Input::Exe(_) => None,
+            })
+            .collect()
+    }
+
+    /// The bytes of the library files that the compile of `index` reads. A metadata consumer counts only metadata.
+    /// Each library counts once. A file without a result yet adds its current size, if available.
+    fn mapped(&self, index: usize) -> u64 {
+        let metadata = self.lowering.reads_metadata(self.units, index);
+        let slot = usize::from(metadata);
+        let names = self.names.read();
+        let mut sizes = self.sizes.borrow_mut();
+        let mut bytes = 0u64;
+        for library in &self.units.libraries(index) {
+            let at = library.index();
+            let size = sizes[at][slot].unwrap_or_else(|| {
+                let mut size = 0u64;
+                if let Some(dir) = self.dir(at) {
+                    self.lowering.file(self.units, &names, at, metadata, |parts| {
+                        let file = self.store.path(dir).join(parts.concat().trim_start_matches('/'));
+                        size = size.saturating_add(std::fs::metadata(file).map_or(0, |file| file.len()));
+                    });
+                }
+                if self.done[at].is_some() {
+                    sizes[at][slot] = Some(size);
+                }
+                size
+            });
+            bytes = bytes.saturating_add(size);
+        }
+        bytes
+    }
+
+    /// What the run of action `run` discovered, once it has a result.
+    pub(super) fn found(&self, run: u32) -> Option<Arc<Found>> {
+        self.done.get(run as usize)?.as_ref()?.found.clone()
+    }
+
+    /// The operation of the build: the one that its first write began, else a new one.
+    pub(super) async fn begun(&mut self, cx: &mut Cx<'_>) -> Result<Arc<Operation>, Failed> {
+        if let Some(operation) = &self.operation {
+            return Ok(Arc::clone(operation));
+        }
+        let shared = Arc::clone(&self.shared);
+        let begun = cx.runtime().blocking(0, move || shared.operation()).await;
+        let operation = begun.map_err(|error| vec![store_error(&error)])?;
+        self.operation = Some(Arc::clone(&operation));
+        Ok(operation)
+    }
+
+    /// Links the facts of the project into the reports of `operation`, once ([`Operation::reports`]), where build-time
+    /// code finds them beside the report of `$CARGO`. The first operation that needs the view publishes it. A project
+    /// whose facts do not render gives none, and subrosa as `$CARGO` then answers nothing.
+    async fn link_facts(&mut self, cx: &mut Cx<'_>, operation: &Operation) -> Result<(), Failed> {
+        if self.facts {
+            return Ok(());
+        }
+        self.facts = true;
+        if let Ok(facts) = cx.get::<view::Facts>(&self.project).await {
+            self.served = Some(self.place_facts(cx, facts, &operation.reports()).await?);
+        }
+        Ok(())
+    }
+
+    /// Publishes a complete view under a new report directory. Concurrent scripts keep their original view.
+    pub(super) async fn complete_metadata(&mut self, cx: &mut Cx<'_>, miss: &mut Miss) -> Result<(), Failed> {
+        let facts = view::complete(cx, &self.project, self.store.root()).await?;
+        let reports = miss.operation.report("metadata");
+        let directory = reports.clone();
+        cx.runtime()
+            .blocking(0, move || std::fs::create_dir(&directory).at(&directory))
+            .await
+            .map_err(|error| vec![store_error(&error)])?;
+        let served = self.place_facts(cx, facts, &reports).await?;
+        miss.metadata = Some(Box::new(ScriptView { reports, served }));
+        Ok(())
+    }
+
+    fn served<'a>(&'a self, miss: &'a Miss) -> Option<&'a PathBuf> {
+        miss.metadata.as_ref().map(|view| &view.served).or(self.served.as_ref())
+    }
+
+    /// Links immutable facts beside the command report and returns the matching directory of Cargo files.
+    async fn place_facts(
+        &mut self,
+        cx: &mut Cx<'_>,
+        facts: crate::engine::Value<String>,
+        reports: &Path,
+    ) -> Result<PathBuf, Failed> {
+        let record = facts.lines().next().unwrap_or_default();
+        let tree = self.store.path(&store::view_dir(record));
+        self.store.hold(&tree);
+        let served = tree.join("cargo");
+        // The link is new: a running build script can read it, so no later action of this build links it again. An
+        // earlier build of the operation can leave its link, as each context of `sr check --all-contexts` does, and
+        // a round of `sr fix` can change the facts. Those builds run one after another, so the old link goes first:
+        // on Windows a rename cannot replace a read-only file, and each file of the store is read-only.
+        let path = reports.join("facts");
+        let link = |tree: &Path, path: &Path| {
+            match std::fs::remove_file(path) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                removed => removed,
+            }
+            .and_then(|()| std::fs::hard_link(tree.join("facts"), path))
+            .at(path)
+        };
+        let (dir, at, bytes) = (tree.clone(), path.clone(), facts.len());
+        let linked = match cx.runtime().blocking(0, move || link(&dir, &at)).await {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let last = self.store.path(&store::last_view(&self.workspace));
+                let budget = cx.runtime().buffers().clone();
+                let published = move || {
+                    let files = view::publish(budget, &tree, &facts, &last)?;
+                    link(&tree, &path).map(|()| files)
+                };
+                cx.runtime().blocking(bytes, published).await
+            }
+            linked => linked.map(|()| Vec::new()),
+        };
+        self.written.extend(linked.map_err(|error| vec![store_error(&error)])?);
+        Ok(served)
+    }
+
+    /// Whether action `index` runs traced: it needs a trace ([`Exec::needs_trace`]), or the tracer of an outer run traces
+    /// this subrosa, which then gives that tracer what each action did (`trace::delegate`).
+    pub(super) fn traced(&self, index: usize) -> bool {
+        crate::sys::tracer::traced() || self.needs_trace(index)
+    }
+
+    /// Whether action `index` needs a trace of its own: it starts processes, or compiles with search directories from a
+    /// run or `rustflags`. Each compile of a compile-fail case does too: only a complete trace keeps the result of its
+    /// failure. Each step of a doc request does: rustdoc writes no dep-info. A build with no tracer fails each such
+    /// action. An action that only an outer run traces runs with no trace then, as it runs with no outer run: what
+    /// observes a build never changes its outcome.
+    pub(super) fn needs_trace(&self, index: usize) -> bool {
+        self.candidate.is_some()
+            || matches!(self.runs(index), Runs::Doc(_))
+            || self
+                .lowering
+                .observes_native(self.units, &self.names.read(), index, |run| self.found(run))
+    }
+
+    /// Whether action `index` compiles a compile-fail case.
+    pub(super) fn ui(&self, index: usize) -> bool {
+        let (unit, run) = self.lowering.unit(index);
+        !run && self.units.units[unit].kind == CrateKind::Ui
+    }
+
+    /// Whether the process of action `index`, which ended with `status`, gives a result: it exited with 0, or it
+    /// compiled a compile-fail case and exited, as rustc exits after an error.
+    pub(super) fn gives(&self, index: usize, status: process::Status) -> bool {
+        match status {
+            process::Status::Exited(0) => true,
+            process::Status::Exited(_) => self.ui(index),
+            _ => false,
+        }
+    }
+
+    /// Whether action `index` can run build-time code: a run of a build script, or a compile that needs a trace. It gets
+    /// the facts and `$CARGO`. The tracer of an outer run changes neither.
+    fn asks(&self, index: usize) -> bool {
+        self.lowering.unit(index).1 || self.needs_trace(index)
+    }
+
+    /// The paths of `set`, which action `index` observed, with the digests that they have now, and its variables with
+    /// their values now ([`Exec::current`]). Each path becomes an input of the outcome.
+    pub(super) async fn now(&self, cx: &mut Cx<'_>, index: usize, set: &PathSet) -> Result<Observed, Failure> {
+        let mut observed = observed_paths(cx, (&self.root, &self.project), set).await?;
+        observed.env = self.env_now(cx, index, &set.env).await?;
+        Ok(observed)
+    }
+
+    /// Each of the variables `names` that action `index` gets now, with its value now ([`Exec::current`]).
+    async fn env_now(&self, cx: &mut Cx<'_>, index: usize, names: &[String]) -> Result<Vec<(String, Value)>, Failure> {
+        let mut env = Vec::with_capacity(names.len());
+        let mut unkeyed = None;
+        for name in names {
+            if let Some(now) = self.current(cx, index, name, &mut unkeyed).await? {
+                env.push((name.clone(), now));
+            }
+        }
+        Ok(env)
+    }
+
+    /// The value of the variable `name` that action `index` gets now, when subrosa gives it now. Host and Xcode tool
+    /// variables, and each build-script declaration, take their current values. Compile variables that name worktree
+    /// paths take their current values, so another worktree recompiles a crate that embeds one with
+    /// `env!("CARGO_MANIFEST_DIR")`. `CARGO_PRIMARY_PACKAGE`, which the invocation does not key, has its value for the
+    /// request, also unset, so a crate that reads it keys it. Other compile variables give `None`: the invocation sets
+    /// or omits them, and its digest keys that choice. `unkeyed` keeps the variables of the invocation whose values its
+    /// key does not hold.
+    async fn current(
+        &self,
+        cx: &mut Cx<'_>,
+        index: usize,
+        name: &String,
+        unkeyed: &mut Option<UnkeyedEnv>,
+    ) -> Result<Option<Value>, Failure> {
+        let tool = || super::link::xcode_var(&self.xcode_vars(index), name);
+        if let Some(given) = self.given(name).or_else(tool) {
+            return Ok(Some(given));
+        }
+        if self.lowering.unit(index).1 {
+            return Ok(Some((*cx.get::<EnvOs>(name).await?).clone()));
+        }
+        let unkeyed = unkeyed.get_or_insert_with(|| self.unkeyed_env(index));
+        let now = (unkeyed.paths.iter().chain(&unkeyed.selected)).find(|(known, _)| known == name);
+        Ok(now.map(|(_, now)| now.clone()))
+    }
+
+    /// Whether the process of action `index` gets a path of the worktree: in a variable of its invocation, or in an
+    /// entry of the root `[env]`. Code of the project, a build script or a proc macro, can take such a path from its
+    /// whole environment with no read of a name, so its result serves this workspace alone. A package of the store
+    /// gets no such path from its invocation, and each project shares its result.
+    fn names_worktree(&self, index: usize) -> bool {
+        !self.unkeyed_env(index).paths.is_empty()
+            || (self.entries.iter()).any(|(_, value)| Path::new(value).starts_with(&self.root))
+    }
+
+    /// Whether the result of action `index` can serve this workspace alone: the action runs code of the project, a
+    /// build script or a proc macro that its compile can load, and its process gets a path of the worktree
+    /// ([`Exec::names_worktree`]). Such a run of a build script binds its result, and the trace of such a compile
+    /// decides ([`Exec::binds`]).
+    pub(super) fn bound(&self, index: usize) -> bool {
+        let (unit, run) = self.lowering.unit(index);
+        (run || self.lowering.expands[unit]) && self.names_worktree(index)
+    }
+
+    /// Whether the compile of action `index`, whose trace is `trace`, binds its result to this workspace: it can
+    /// ([`Exec::bound`]), and a proc macro learned where it runs ([`trace::Asked`]), or it read a file below the root
+    /// that its dep-info does not name (`undeclared`), or no trace shows what it learned. rustc asks for its working
+    /// directory and its environment itself, and dep-info states the spelling of each file that rustc read. No record
+    /// states the spelling of a read of a proc macro: an absolute name of one worktree reads that file in each other one.
+    pub(super) fn binds(&self, index: usize, trace: Option<&trace::Trace>, undeclared: bool) -> bool {
+        self.bound(index) && (undeclared || trace.is_none_or(|trace| trace.asked.loaded))
+    }
+
+    /// The key of the claim and of the output directory of action `index`, from `key`. The run of a build script that can
+    /// bind its result binds it: no record states the spelling of a file that it read. It takes them in its workspace,
+    /// so it waits for no run of another worktree, whose result it cannot take.
+    fn bound_key(&self, index: usize, key: B3) -> B3 {
+        match self.lowering.unit(index).1 && self.bound(index) {
+            true => store::local(&key, &self.workspace),
+            false => key,
+        }
+    }
+
+    /// The variables that the run of the build script of action `index` keys: each one of `read`, and each one that the
+    /// run gets with a value that its invocation does not hold. A program of the project can take each one from its
+    /// whole environment with no read of a name.
+    pub(super) fn supplied(&self, index: usize, read: Option<&FastSet<String>>) -> FastSet<String> {
+        let given = (self.host.iter().chain(&self.entries)).filter_map(|(name, _)| Some(name.to_str()?.to_owned()));
+        let tools = self.xcode_vars(index).into_iter().map(|(name, _)| name);
+        let selected = self.unkeyed_env(index).selected.into_iter().map(|(name, _)| name);
+        (read.into_iter().flatten().cloned())
+            .chain(given)
+            .chain(tools)
+            .chain(selected)
+            .collect()
+    }
+
+    /// The sink that resolves an invocation with the output directory `out` and the slot `slot`. It starts with the
+    /// variables `env`.
+    fn resolved<'e>(
+        &'e self,
+        names: &'e Interner,
+        (out, slot): (&'e Path, Option<&'e Slot>),
+        env: Vec<(OsString, OsString)>,
+    ) -> Resolved<'e> {
+        Resolved {
+            exec: self,
+            names,
+            out,
+            slot,
+            program: PathBuf::new(),
+            dir: PathBuf::new(),
+            args: Vec::new(),
+            env,
+        }
+    }
+
+    /// The variables of the invocation of action `index` whose values its key does not hold, with their values now.
+    fn unkeyed_env(&self, index: usize) -> UnkeyedEnv {
+        let names = self.names.read();
+        let mut unkeyed = Unkeyed {
+            resolved: self.resolved(&names, (Path::new(""), None), Vec::new()),
+            env: UnkeyedEnv::default(),
+        };
+        self.lowering.lower(self.units, &names, index, &mut unkeyed);
+        if !self.lowering.unit(index).1 {
+            unkeyed.env.selected.extend(self.revisions.iter().cloned());
+        }
+        unkeyed.env
+    }
+
+    /// The variables of the host and of the root `[env]` that the process of an action starts with. A compile also gets
+    /// the commit of `HEAD` ([`Exec::revisions`]).
+    fn started(&self, compile: bool) -> Vec<(OsString, OsString)> {
+        let revisions = (self.revisions.iter().filter(|_| compile))
+            .filter_map(|(name, value)| Some((OsString::from(name), value.clone()?)));
+        (self.host.iter().chain(&self.entries).cloned())
+            .chain(revisions)
+            .collect()
+    }
+
+    /// The digest of the path `name` now, which a run observed as `look`.
+    pub(super) async fn digest(&self, cx: &mut Cx<'_>, name: &OsStr, look: Look) -> Result<Option<B3>, Failure> {
+        observed_digest(cx, (&self.root, &self.project), name, look, None).await
+    }
+
+    /// The variable `name` of the host or of the root `[env]` as an action receives it. An observed set keeps that
+    /// value, not the value that the tool read: rustc on Windows puts the library directory of its target first in
+    /// `PATH`.
+    pub(super) fn given(&self, name: &str) -> Option<Value> {
+        match (self.host.iter().chain(&self.entries)).find(|(known, _)| known.to_str() == Some(name)) {
+            Some((_, value)) => Some(Some(value.clone())),
+            None => HOST.contains(&name).then_some(None),
+        }
+    }
+
+    /// Whether a path in `target/` can share a file that action `index` writes ([`Store::share`]): a test binary, a
+    /// final file that no compile reads, or a library that a build places. Such a library is a proc macro of a member,
+    /// or a library of a member with declared output types.
+    pub(super) fn shares(&self, index: usize) -> bool {
+        let (unit, run) = self.lowering.unit(index);
+        let u = &self.units.units[unit];
+        let library =
+            u.member() && (u.kind == CrateKind::ProcMacro || u.kind == CrateKind::Lib && !u.crate_types.0.is_empty());
+        !run && !self.lowering.checks(unit) && (u.test_binary() || library)
+            || self.lowering.final_link(self.units, index)
+    }
+
+    /// Whether action `index` is a link that only proves that its unit links ([`Lowering::proves`]).
+    fn proves(&self, index: usize) -> bool {
+        let (unit, run) = self.lowering.unit(index);
+        !run && self.lowering.proves(&self.units.units[unit])
+    }
+
+    /// The directory where action `index`, whose output directory is `dir`, writes its artifacts: the output directory,
+    /// or for a link that only proves that it links, its [`PROOF`] directory.
+    pub(super) fn artifact(&self, index: usize, dir: &str) -> PathBuf {
+        let out = self.store.path(dir);
+        match self.proves(index) {
+            true => out.join(PROOF),
+            false => out,
+        }
+    }
+
+    /// The earlier result of `key` for action `index`, when its record validates and its output directory lists. A
+    /// record whose directory is gone goes, because the record of a key that exists wins.
+    async fn reuse(
+        &mut self,
+        cx: &mut Cx<'_>,
+        index: usize,
+        (invocation, observed): (B3, B3),
+        key: B3,
+        access: Access,
+    ) -> Option<Reused> {
+        if access == Access::Read {
+            cx.get::<Digest>(&self.store.result_path(&key)).await.ok()?;
+        }
+        let store = self.store.clone();
+        let recorded = cx
+            .runtime()
+            .blocking(0, move || match access {
+                Access::Build => store.result(&key),
+                Access::Read | Access::Cached => store.read_result(&key).ok().flatten(),
+            })
+            .await?;
+        if !self.kept(cx, &key, &recorded, false).await.ok()? {
+            if access == Access::Build {
+                let store = self.store.clone();
+                cx.runtime().blocking(0, move || store.forget(&key)).await;
+            }
+            return None;
+        }
+        // A final file can be a hard link in `target/` (`sys::fs::share`). A write through the link changed the file of
+        // the store, so its output goes, and the action runs again.
+        if access != Access::Read && self.rewritten(cx, &recorded, false).await.ok()? {
+            if access == Access::Cached {
+                return None;
+            }
+            let (store, dir) = (self.store.clone(), recorded.dir);
+            let dropped = move || {
+                store.forget(&key);
+                crate::sys::fs::remove_protected(&store.path(&dir))
+            };
+            // A directory that does not go names the record that goes, so the next build makes it again.
+            drop(cx.runtime().blocking(0, dropped).await);
+            return None;
+        }
+        if access != Access::Read {
+            self.rendered(cx, index, &recorded.diagnostics, Some(&recorded.observed));
+        }
+        let tree = recorded.tree;
+        Some(Reused {
+            done: self.done(index, (invocation, observed), recorded),
+            key,
+            tree,
+        })
+    }
+
+    /// The result of action `index` that `recorded` holds, for its invocation and its observed digests. A record in the
+    /// store holds a tracked run, so only a run of this build can be impure. The diagnostics of a compile-fail case are
+    /// its outcome, which its run unit compares, so the build gives none of them.
+    pub(super) fn done(&mut self, index: usize, (invocation, observed): (B3, B3), recorded: Recorded) -> Done {
+        let (unit, run) = self.identity(index);
+        let ui = self.ui(index);
+        let diagnostics = !ui && recorded.diagnostics.iter().any(Reported::renders);
+        if ui {
+            self.cases.insert(index, recorded.diagnostics);
+        }
+        Done {
+            invocation,
+            observed,
+            unit,
+            run,
+            place: self.place(index),
+            dir: recorded.dir,
+            artifacts: recorded.artifacts,
+            shared: recorded.shared,
+            diagnostics,
+            found: recorded.found.map(Arc::new),
+            duration: recorded.duration,
+            front: recorded.front,
+            impure: match recorded.purity {
+                Purity::Impure(reason) => Some(reason),
+                Purity::Tracked | Purity::ToolBound | Purity::Local(_) => None,
+            },
+        }
+    }
+
+    /// Whether a file of `recorded` that a path in `target/` can share changed after its seal
+    /// ([`Rewritten`](crate::engine::inputs::Rewritten)). `ran` holds after the run of the action, which made each file
+    /// again, so each one takes its stat again.
+    pub(super) async fn rewritten(&self, cx: &mut Cx<'_>, recorded: &Recorded, ran: bool) -> Result<bool, Failure> {
+        let dir = self.store.path(&recorded.dir);
+        let mut rewritten = false;
+        for (name, sealed) in &recorded.shared {
+            let key = (dir.join(name), *sealed);
+            rewritten |= match ran {
+                true => *cx.renew::<crate::engine::inputs::Rewritten>(&key).await?,
+                false => *cx.get::<crate::engine::inputs::Rewritten>(&key).await?,
+            };
+        }
+        Ok(rewritten)
+    }
+
+    /// Reads `recorded` for `key` as outcome inputs: the output directory, that of each run that the record names, and
+    /// the record when it holds diagnostics. So a warm build runs an action again when one of them is gone, and the
+    /// state of the workspace roots each one in a sweep (`Engine::watched`). Gives whether each directory lists. `ran`
+    /// holds after the run of the action, which can make again a directory that this build read before.
+    pub(super) async fn kept(
+        &self,
+        cx: &mut Cx<'_>,
+        key: &B3,
+        recorded: &Recorded,
+        ran: bool,
+    ) -> Result<bool, Failure> {
+        let dir = self.store.path(&recorded.dir);
+        let listed = match ran {
+            true => cx.renew::<DirEntries>(&dir).await?,
+            false => cx.get::<DirEntries>(&dir).await?,
+        };
+        if listed.is_none() {
+            return Ok(false);
+        }
+        for run in &recorded.runs {
+            if cx.get::<DirEntries>(&self.store.path(run)).await?.is_none() {
+                return Ok(false);
+            }
+        }
+        if recorded.diagnostics.iter().any(Reported::renders) {
+            cx.get::<Digest>(&self.store.result_path(key)).await?;
+        }
+        Ok(true)
+    }
+
+    /// The digest of the file `name` that action `index` wrote: an artifact of its result, or its released metadata. A
+    /// consumer of a run keys its whole tree, for each name.
+    fn output(&self, index: usize, name: &str) -> Option<B3> {
+        match (&self.done[index], &self.released[index]) {
+            (Some(done), _) if done.found.is_some() => done.artifacts.first().map(|&(_, digest)| digest),
+            (Some(done), _) => (done.artifacts.iter()).find_map(|(file, digest)| (file == name).then_some(*digest)),
+            (None, Some(released)) => (released.name == name).then_some(released.digest),
+            (None, None) => None,
+        }
+    }
+
+    /// The output directory of action `index`, relative to the store: that of its result, or else that in which it
+    /// runs and released its metadata.
+    pub(super) fn dir(&self, index: usize) -> Option<&str> {
+        let done = self.done[index].as_ref().map(|done| done.dir.as_str());
+        done.or_else(|| self.released[index].as_ref().map(|released| released.dir.as_str()))
+    }
+
+    /// The root source file of the unit of action `index`.
+    pub(super) fn source(&self, index: usize) -> PathBuf {
+        let unit = self.lowering.unit(index).0;
+        let names = self.names.read();
+        self.package_dir(unit, &names)
+            .join(names.text(self.units.units[unit].path))
+    }
+
+    /// `OUT_DIR` of the run of action `run`, whose output directory is `dir`. It has the spelling
+    /// that the run gets ([`Resolved::text`]).
+    pub(super) fn out_dir(&self, names: &Interner, run: usize, dir: &Path) -> PathBuf {
+        let (mut out, action) = (dir.as_os_str().to_owned(), u32::try_from(run).unwrap_or(u32::MAX));
+        let below = |parts: &[&str]| out.push(&*native(&parts.concat()));
+        self.lowering.out_dir(self.units, names, action, below);
+        PathBuf::from(out)
+    }
+
+    /// The directory of the package of the unit `unit`: in the root, or a tree of the store. After a run
+    /// of its build script that changed its private copy of the package, it is that copy. The lowering owns its
+    /// place.
+    pub(super) fn package_dir(&self, unit: usize, names: &Interner) -> PathBuf {
+        let copy = self.lowering.copy(unit, |run| self.found(run));
+        self.package_at(names, unit, copy, Path::new(""))
+    }
+
+    /// The directory of the package of the unit `unit`, or with `copy` its private copy in the output directory that
+    /// `copy` names.
+    fn package_at(&self, names: &Interner, unit: usize, copy: Option<Symbol>, out: &Path) -> PathBuf {
+        let (place, below) = crate::toolchain::lower::package_dir(names, &self.units.units[unit], copy);
+        PathBuf::from(self.path(names, place, out, None, &below.concat()))
+    }
+
+    /// The doc directory, when action `index` is a local step of `sr doc`. The
+    /// step writes there, so its trace leaves out that directory and each path below it.
+    fn skipped(&self, index: usize) -> Option<PathBuf> {
+        let step = (index.checked_sub(self.lowering.len())).and_then(|at| self.lowering.steps.get(at));
+        step.filter(|step| !step.shared).map(|_| self.doc_dir())
+    }
+
+    /// Whether action `index` runs the code of others, which takes a write rule ([`Exec::writes`]): a build script of a
+    /// dependency, or a compile that loads a proc macro. A build script of the workspace is the code of its user, and a
+    /// compile with no proc macro runs only the toolchain, so neither pays the rule at each start.
+    fn others(&self, index: usize) -> bool {
+        let (unit, run) = self.lowering.unit(index);
+        let unit = &self.units.units[unit];
+        match run {
+            true => crate::toolchain::lower::base(unit) == Symbol::Store,
+            false => (unit.inputs.iter()).any(|input| match *input {
+                Input::Link { unit, .. } => self.units.units[unit.index()].kind == CrateKind::ProcMacro,
+                _ => false,
+            }),
+        }
+    }
+
+    /// The directories that each process of an action of the unit `unit` in `miss` may write below
+    /// ([`ProcessSpec::writes`]): the output directory, the incremental slot of a compile, the temporary directory and
+    /// the reports of the operation, the private directory of the machine admission, and the devices. So no process
+    /// writes the store beside them, also through a link. A unit of the workspace also writes the workspace, but no
+    /// store below it ([`beside`]).
+    fn writes(&self, unit: usize, miss: &Miss) -> Vec<PathBuf> {
+        let (each, workspace) = self.writable.get_or_init(|| {
+            let mut each: Vec<PathBuf> = crate::sys::rt::process_namespace().into_iter().collect();
+            if cfg!(unix) {
+                each.push(PathBuf::from("/dev"));
+            }
+            (each, beside(&self.root, self.store.root()))
+        });
+        let mut writes = vec![
+            self.store.path(&miss.dir),
+            miss.operation.temporary(),
+            miss.operation.reports(),
+        ];
+        writes.extend(miss.slot.as_ref().map(|slot| slot.state.clone()));
+        writes.extend_from_slice(each);
+        if crate::toolchain::lower::base(&self.units.units[unit]) == Symbol::Root {
+            writes.extend_from_slice(workspace);
+        }
+        writes
+    }
+
+    /// The directories that the kernel keeps read-only to action `index` ([`ProcessSpec::keeps`]): the saved workspace
+    /// of a draft, for the code of its user. A host that cannot keep the workspace starts no such code
+    /// ([`process::protects_saved_files`]).
+    fn keeps(&self, index: usize) -> Vec<PathBuf> {
+        match &self.candidate {
+            Some(view) if !self.others(index) && process::protects_saved_files() => vec![view.saved.clone()],
+            _ => Vec::new(),
+        }
+    }
+
+    /// The note of the failure of action `index`, whose write the kernel refused for its write rule at each path of
+    /// `refused` ([`Ran::refused`]): the paths, and what the rule lets the action write. `None` with no path. The note of
+    /// a compile follows the name of its crate.
+    pub(super) fn refusal(&self, index: usize, refused: &[PathBuf]) -> Option<String> {
+        let paths: Vec<String> = refused.iter().map(|path| format!("`{}`", path.display())).collect();
+        if paths.is_empty() {
+            return None;
+        }
+        let paths = paths.join(", ");
+        let (unit, run) = self.lowering.unit(index);
+        let member = crate::toolchain::lower::base(&self.units.units[unit]) == Symbol::Root;
+        // The rule of Windows keeps only the store ([`ProcessSpec::writes`]).
+        let rule = match (run, member, cfg!(windows)) {
+            (true, _, false) => {
+                "a build script of a dependency writes only its package, `OUT_DIR`, and its temporary directory"
+            }
+            (true, _, true) => {
+                "in the store, a build script of a dependency writes only its package, `OUT_DIR`, and its temporary \
+                 directory"
+            }
+            (false, true, false) => {
+                "such a compile writes only the workspace outside the store, its output directory, and its temporary \
+                 directory"
+            }
+            (false, false, false) => {
+                "such a compile of a dependency writes only its output directory and its temporary directory"
+            }
+            (false, _, true) => {
+                "in the store, such a compile writes only its output directory and its temporary directory"
+            }
+        };
+        Some(match run {
+            true => format!("the write rule refused its write of {paths}: {rule}"),
+            false => format!("loads a proc macro, and the write rule refused its write of {paths}: {rule}"),
+        })
+    }
+
+    /// What the private copy of the package of the run of action `index` needs.
+    /// It gives the tree of the store that holds the package, then the directory of the package in that tree.
+    /// Last is the place of the copy in `out`, the output directory of the run.
+    pub(super) fn copy(&self, index: usize, out: &Path) -> (PathBuf, PathBuf, PathBuf) {
+        let unit = self.lowering.unit(index).0;
+        let names = self.names.read();
+        let dir = names.text(self.units.units[unit].dir);
+        let tree = self.store.path(store::git_tree_of(dir).unwrap_or(dir));
+        let package = self.package_at(&names, unit, None, out);
+        (tree, package, self.package_at(&names, unit, Some(Symbol::Out), out))
+    }
+
+    /// The ID of the unit of action `index`, and whether the action runs its build script.
+    pub(super) fn identity(&self, index: usize) -> (B3, bool) {
+        let (unit, run) = self.lowering.unit(index);
+        (self.units.units[unit].id, run)
+    }
+
+    /// Sets the memory demand and the unit of work of node `index` before the machine grants it a slot.
+    pub(super) fn admission(&self, index: usize, demand: &mut crate::format::admission::Demand) {
+        let work = match self.runs(index) {
+            Runs::Test(test) => {
+                demand.unit = Some(self.scheduled[test].admission);
+                return;
+            }
+            Runs::Action if index >= self.units.units.len() => Work::Script,
+            Runs::Action if self.lowering.checks(index) => Work::Check,
+            Runs::Action if self.lowering.listing(self.units, index).is_some() => Work::Link,
+            Runs::Action => Work::Compile,
+            Runs::Doc(_) => Work::Doc,
+        };
+        let bytes = match work {
+            // Windows charges each whole copy-on-write view against the commit limit.
+            Work::Check | Work::Compile | Work::Link if cfg!(windows) => self.mapped(index),
+            // On Unix the input bytes estimate the working set. An estimate above capacity runs alone.
+            Work::Link => self.mapped(index).min(rt::capacity().unwrap_or(u64::MAX)),
+            _ => 0,
+        };
+        // A Linux fuzz link combines instrumented code and the sanitizer runtime. Reserve its measured working set
+        // before the machine starts it. GNU ld on the other Linux architectures needs the larger allowance.
+        let unit = self.lowering.unit(index).0;
+        let bytes = if cfg!(target_os = "linux")
+            && matches!(work, Work::Link | Work::Compile)
+            && self.units.units[unit].kind == CrateKind::Fuzz
+        {
+            bytes
+                .max(if cfg!(target_arch = "x86_64") { 3 << 30 } else { 4 << 30 })
+                .min(rt::capacity().unwrap_or(u64::MAX))
+        } else {
+            bytes
+        };
+        demand.memory = demand.memory.max(bytes);
+        demand.unit = Some(crate::format::admission::Unit {
+            key: self.units.units[unit].id,
+            work,
+        });
+    }
+
+    /// The process of action `index` in the directory of `miss`, and its argument file, when its arguments fit one.
+    /// It holds `token`, and takes more from the jobserver that `makeflags` names. Each message of rustc
+    /// goes to `heard`. The process stops once `stop` wakes it. `miss` records when it starts.
+    pub(super) fn start<'r>(
+        &self,
+        (runtime, heard, stop): (&'r rt::Context, &'r Heard, &'r Stop),
+        index: usize,
+        miss: &mut Miss,
+        token: Token,
+        makeflags: &str,
+    ) -> impl Future<Output = Ran> + use<'r> {
+        miss.started = crate::sys::fs::changes_from();
+        if let Some(trace) = runtime.trace() {
+            trace.span("execution", "attempt", trace.now(), |args| {
+                args.key("action");
+                args.u64(u64::try_from(index).unwrap_or(u64::MAX));
+                args.key("invocation");
+                args.string(miss.invocation.hex().digits(64));
+                args.key("directory");
+                args.string(&miss.dir);
+            });
+        }
+        // An incremental compile writes through the link of its slot, where it has one.
+        let slot = miss.slot.as_deref();
+        let out = (slot.and_then(|slot| slot.out.clone())).unwrap_or_else(|| self.store.path(&miss.dir));
+        #[cfg(target_os = "macos")]
+        let fallback = crate::sys::process::program().is_none()
+            || self.xcode.is_none()
+            || slot.is_none_or(|slot| slot.out.is_none());
+        #[cfg(target_os = "macos")]
+        let out = if fallback
+            && self.lowering.macos(&self.units.units[self.lowering.unit(index).0])
+            && self.lowering.listing(self.units, index) == Some(crate::toolchain::lower::Listing::Traced)
+        {
+            self.store.path(&miss.dir)
+        } else {
+            out
+        };
+        let ((unit, run), traced, asks) = (self.lowering.unit(index), self.traced(index), self.asks(index));
+        // `xcode_vars`, `traced`, and `asks` read the names themselves, so they run before this guard.
+        let tools = self.xcode_vars(index).into_iter();
+        let names = self.names.read();
+        let relative_out = miss.relative_out.as_deref();
+        // Rustc hashes its working-directory flag. Preserve it even when the workspace has no output link.
+        // A relative path lets the debug output match its own remap inside the workspace.
+        let debug_output = slot.is_some()
+            && (self.lowering.splits(self.units, &names, unit)
+                || cfg!(windows) && self.lowering.msvc_debug(self.units, unit));
+        let compiler_out = match relative_out {
+            Some(link) => link,
+            None if debug_output => out.strip_prefix(&self.root).unwrap_or(&out),
+            None => &out,
+        };
+        let mut resolved = self.resolved(&names, (compiler_out, slot), self.started(!run));
+        match miss.copy.is_some() {
+            true => (self.lowering).lower_copy(self.units, &names, index, &mut resolved),
+            false => self.lowering.lower(self.units, &names, index, &mut resolved),
+        }
+        let Resolved {
+            program,
+            dir,
+            mut args,
+            mut env,
+            ..
+        } = resolved;
+        let skipped = relative_out.map(|path| self.root.join(path));
+        #[cfg(target_os = "macos")]
+        let linker = self.mac_linker(index, miss, &names, &mut env);
+        #[cfg(windows)]
+        let msvc = self.msvc_linker(index, &names, &out, skipped.as_deref(), &mut env);
+        let archive = self.rust_archive(index, &names, &out);
+        #[cfg(target_os = "macos")]
+        if fallback && let Some(slot) = slot {
+            let mut option = OsString::from("linker=");
+            option.push(slot.dir.with_extension("link"));
+            let private = [OsString::from("-C"), option];
+            if let Some(at) = args.windows(2).position(|pair| pair == private) {
+                args.drain(at..at + 2);
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if self.lowering.macos(&self.units.units[unit]) && self.lowering.listing(self.units, index).is_some() {
+            super::link::debug_tool_path(self.xcode.as_ref(), &mut env);
+        }
+        self.linker(index, &names, &mut args);
+        env.extend(tools.filter_map(|(name, path)| Some((name.into(), path?.into_os_string()))));
+        env.extend(["CARGO_MAKEFLAGS", "MAKEFLAGS"].map(|name| (name.into(), OsString::from(makeflags))));
+        if run {
+            // Build scripts find selected toolchain tools first. User `rustc` or rustup proxies earlier
+            // in the original `PATH` cannot override them.
+            if let Some((_, path)) = env.iter_mut().find(|(name, _)| name == "PATH") {
+                let tools = std::iter::once(self.tools()).chain(std::env::split_paths(path));
+                *path = std::env::join_paths(tools).unwrap_or_else(|_| path.clone());
+            }
+            env.extend(miss.declared.iter().map(|(name, value)| (name.into(), value.clone())));
+        }
+        self.loader(self.loaded(index), &mut env);
+        // The private copy of the package of a run, whose each write the trace holds.
+        let source = miss
+            .copy
+            .map(|_| self.package_at(&names, unit, Some(Symbol::Out), &out));
+        // Build-time code receives action facts. subrosa `$CARGO` answers from operation facts and writes to the action
+        // report. No key holds these paths, and the key holds each fact of the file.
+        let facts = asks.then(|| {
+            let path = miss.operation.dir().join(format!("{index}.facts"));
+            env.push((CARGO_REPORT.into(), run::cargo_report(miss, index).into_os_string()));
+            env.push((BUILD_FACTS.into(), path.clone().into_os_string()));
+            // The package of a run on its private copy is that copy, which no result names yet.
+            let dir = |at| match (&source, at == unit) {
+                (Some(copy), true) => copy.clone(),
+                _ => self.package_dir(at, &names),
+            };
+            let facts = (self.lowering).build_facts(self.units, &names, index, (self.root.as_path(), &dir));
+            (path, facts)
+        });
+        // A build script gets `OUT_DIR` at the depth that Cargo gives it, below a cache directory tag. So a script that
+        // walks up from `OUT_DIR`, or to the nearest tag, stays in the output directory of its run.
+        let made = run.then(|| (out.clone(), self.out_dir(&names, index, &out)));
+        // rustc writes the dep-info file before it makes its output directory.
+        let proof = miss.proof.then(|| out.join(PROOF));
+        // A case of a `ui` crate builds in the project of trybuild, which its `CARGO_MANIFEST_DIR` names.
+        let project = (!run && self.units.units[unit].set.is_some()).then(|| self.project(&names, unit));
+        // Each process of a traced run writes its record under a new prefix. No key holds the variables.
+        miss.trace = None;
+        let observer = if let trace::Tracing::Ready(Some(tracer)) = &self.tracer
+            && traced
+        {
+            let prefix = miss.operation.report("");
+            env.retain(|(name, _)| name.to_str().is_none_or(|name| !trace::temporary(name)));
+            env.extend(tracer.env(
+                &miss.operation.temporary(),
+                (source.as_deref(), skipped.as_deref()),
+                None,
+            ));
+            if let Some(id) = self.candidate.as_ref().and_then(|view| view.source_identity()) {
+                env.push(("SUBROSA_TRACE_DOCUMENT".into(), id.to_string().into()));
+            }
+            #[cfg(unix)]
+            if run && let Some((private, _)) = self.candidate.as_ref().and_then(|view| view.document.as_ref()) {
+                env.push(("SUBROSA_TRACE_DRAFT".into(), private.as_os_str().to_owned()));
+            }
+            if let Some(served) = self.served(miss) {
+                let mut serve = self.root.clone().into_os_string();
+                serve.push("\n");
+                serve.push(served);
+                env.push(("SUBROSA_TRACE_SERVE".into(), serve));
+            }
+            miss.trace = Some(prefix.clone());
+            Some((tracer.library(), prefix))
+        } else {
+            None
+        };
+        #[cfg(windows)]
+        let draft = self
+            .candidate
+            .as_ref()
+            .filter(|_| !run && program == self.rustc && miss.trace.is_some())
+            .and_then(|view| {
+                view.project(
+                    &self
+                        .package_dir(unit, &names)
+                        .join(names.text(self.units.units[unit].path)),
+                )
+            });
+        let candidate = match (&self.candidate, &miss.trace, &self.tracer) {
+            (Some(saved), Some(prefix), trace::Tracing::Ready(Some(tracer))) => Some((
+                saved.clone(),
+                prefix.clone(),
+                Arc::clone(tracer),
+                self.root.clone(),
+                self.served(miss).cloned(),
+            )),
+            _ => None,
+        };
+        // A compile on Windows takes its arguments from a file: a command line there holds 32,767 characters. Elsewhere
+        // only a long command line does (`ARG_MAX`), so no compile writes a file. A run takes no argument.
+        let file = match run {
+            true => None,
+            false => argument_file(&miss.operation, &mut args),
+        };
+        // A process that no tracer enters takes the private temporary directory too, which its rule lets it write. So
+        // does a traced action of a build with no tracer, such as one that only an outer run traces.
+        if miss.trace.is_none() {
+            env.retain(|(name, _)| name.to_str().is_none_or(|name| !trace::temporary(name)));
+            env.extend(trace::temporaries(&miss.operation.temporary()));
+        }
+        // rustc writes each message to its standard error, so only a build script needs its standard output.
+        let writes = match self.others(index) || self.candidate.is_some() {
+            true => self.writes(unit, miss),
+            false => Vec::new(),
+        };
+        if !writes.is_empty() && !process::contains() {
+            self.unruled.set(true);
+        }
+        let candidate = candidate.map(|candidate| (candidate, writes.clone()));
+        let keeps = self.keeps(index);
+        // A process that fails under the write rule, which the kernel of the host keeps, names each path that the rule
+        // refused it. A compile-fail case fails by its contract, so it reads no trace for that. The rule of Windows
+        // keeps only the store.
+        let rule = (miss.trace.clone())
+            .filter(|_| !writes.is_empty() && process::contains() && !self.ui(index))
+            .map(|prefix| {
+                let kept = match cfg!(windows) {
+                    true => vec![self.store.root().to_path_buf()],
+                    false => keeps.clone(),
+                };
+                (prefix, writes.clone(), kept)
+            });
+        let output = miss
+            .slot
+            .as_ref()
+            .map(|slot| Box::new((Arc::clone(slot), Arc::clone(&miss.operation))) as Box<dyn Send>);
+        #[cfg(windows)]
+        let writes = {
+            let mut writes = writes;
+            // The token uses the stable slot identity. A refused write names the private path of this attempt.
+            if let Some(slot) = &miss.slot
+                && let Some(path) = writes.iter_mut().find(|path| **path == slot.state)
+            {
+                path.clone_from(&slot.dir);
+            }
+            writes
+        };
+        let mut spec = ProcessSpec {
+            stdout: run,
+            writes,
+            keeps,
+            ..ProcessSpec::new(program, args, env, dir)
+        };
+        if let Some((library, prefix)) = observer {
+            spec.observe(library, &prefix);
+        }
+        async move {
+            let ended = async {
+                #[cfg(target_os = "macos")]
+                if let Some((source, link)) = linker {
+                    runtime
+                        .blocking(0, move || crate::sys::fs::relink(&source, &link, false))
+                        .await?;
+                }
+                for (path, text) in facts.into_iter().chain(file) {
+                    runtime.blocking(text.len(), move || std::fs::write(path, text)).await?;
+                }
+                if let Some((top, out_dir)) = made {
+                    // The output directory is new and empty, so each directory from it down to `OUT_DIR` is new.
+                    let make = move || {
+                        let mut dirs: Vec<&Path> = out_dir.ancestors().take_while(|dir| *dir != top).collect();
+                        dirs.reverse();
+                        for dir in dirs {
+                            std::fs::create_dir(dir).at(dir)?;
+                        }
+                        crate::sys::fs::tag(&top).at(&top)
+                    };
+                    runtime.blocking(0, make).await?;
+                }
+                if let Some(proof) = proof {
+                    runtime
+                        .blocking(0, move || std::fs::create_dir(&proof).at(&proof))
+                        .await?;
+                }
+                if let Some(project) = project {
+                    runtime
+                        .blocking(project.1.len(), move || super::cases::create(&project))
+                        .await?;
+                }
+                // The standard error of a build script is not rustc, so it gives no message.
+                #[cfg(windows)]
+                let projection = match &draft {
+                    Some(source) => source.prepare(runtime, stop.wait()).await,
+                    None => None,
+                };
+                let result = process::run_holding_output(
+                    runtime,
+                    &spec,
+                    &token,
+                    stop.wait(),
+                    |line| {
+                        if !run && let Some(message) = message(line) {
+                            heard.borrow_mut().push((index, message));
+                        }
+                    },
+                    output,
+                    #[cfg(windows)]
+                    projection,
+                )
+                .await;
+                #[cfg(windows)]
+                if result.as_ref().is_ok_and(|result| result.cleaned)
+                    && let Some(msvc) = msvc
+                {
+                    runtime.blocking(0, move || msvc.remove()).await?;
+                }
+                result
+            }
+            .await
+            .map_err(|error| {
+                let name = match run {
+                    true => "the build script".to_owned(),
+                    false => format!("`{}`", spec.program.display()),
+                };
+                Diagnostic::error("SR5004", format!("cannot start {name}: {error}"))
+            });
+            // A process that the scheduler stopped gives no result, and the scheduler starts it again. The stop ends
+            // its trace early, so the trace shows no fault of the draft.
+            let ended = match (ended, candidate) {
+                (Ok(result), Some(((saved, prefix, tracer, root, served), writes)))
+                    if result.cleaned && result.status != process::Status::Cancelled =>
+                {
+                    let keeps = spec.keeps;
+                    let refused = runtime
+                        .blocking(0, move || {
+                            let mut refused = None;
+                            let trace = trace::read(
+                                &tracer,
+                                &prefix,
+                                (&root, None),
+                                &[],
+                                (source.as_deref(), skipped.as_deref(), served.as_deref()),
+                                trace::Scope::Candidate(
+                                    &saved,
+                                    (&writes, &keeps),
+                                    &mut refused,
+                                    !run,
+                                    #[cfg(windows)]
+                                    draft.as_deref(),
+                                ),
+                            );
+                            refused.or_else(|| {
+                                trace
+                                    .paths
+                                    .iter()
+                                    .find_map(|(name, look)| saved.alias(&root, name, *look))
+                            })
+                        })
+                        .await;
+                    refused.map_or(Ok(result), Err)
+                }
+                (ended, _) => ended,
+            };
+            let ended = match (ended, archive) {
+                (Ok(result), Some(archive))
+                    if result.cleaned && matches!(result.status, process::Status::Exited(0)) =>
+                {
+                    runtime.blocking(usize::MAX, archive).await.map(|()| result)
+                }
+                (ended, _) => ended,
+            };
+            let refused = match (&ended, rule) {
+                (Ok(result), Some((prefix, writes, kept))) if result.status != process::Status::Exited(0) => {
+                    let budget = runtime.buffers().clone();
+                    let read = move || refused(&trace::refused(&prefix, &budget), &writes, &kept);
+                    runtime.blocking(0, read).await
+                }
+                _ => Vec::new(),
+            };
+            Ran { ended, token, refused }
+        }
+    }
+
+    /// The rustdoc of step `index`, after the actions ([`Lowering::lower`]), in the output directory of `miss`, under
+    /// the tracer. The trace of a local step also leaves out the doc directory, which it writes. The process stops once
+    /// `stop` wakes it, and ends with the build, as for each action.
+    pub(super) fn start_step<'r>(
+        &self,
+        (runtime, stop): (&'r rt::Context, &'r Stop),
+        index: usize,
+        (miss, token): (&mut Miss, Token),
+    ) -> impl Future<Output = (Ran, Vec<Message>)> + use<'r> {
+        miss.started = crate::sys::fs::changes_from();
+        let skip = self.skipped(index);
+        let out = self.store.path(&miss.dir);
+        let names = self.names.read();
+        let mut resolved = self.resolved(&names, (&out, None), self.started(true));
+        self.lowering.lower(self.units, &names, index, &mut resolved);
+        super::doc::arguments(self.lowering, index, self.doc_parts, &mut resolved);
+        let Resolved {
+            program,
+            dir,
+            mut args,
+            mut env,
+            ..
+        } = resolved;
+        self.loader(self.loaded(index), &mut env);
+        miss.trace = None;
+        let observer = if let trace::Tracing::Ready(Some(tracer)) = &self.tracer {
+            let prefix = miss.operation.report("");
+            env.retain(|(name, _)| name.to_str().is_none_or(|name| !trace::temporary(name)));
+            env.extend(tracer.env(&miss.operation.temporary(), (None, skip.as_deref()), None));
+            miss.trace = Some(prefix.clone());
+            Some((tracer.library(), prefix))
+        } else {
+            None
+        };
+        // rustdoc takes its arguments from a file where a compile does ([`LINE`]).
+        let file = argument_file(&miss.operation, &mut args);
+        let mut spec = ProcessSpec {
+            stdout: false,
+            ..ProcessSpec::new(program, args, env, dir)
+        };
+        if let Some((library, prefix)) = observer {
+            spec.observe(library, &prefix);
+        }
+        async move {
+            let mut messages = Vec::new();
+            let ended = async {
+                if let Some((path, text)) = file {
+                    runtime.blocking(text.len(), move || std::fs::write(path, text)).await?;
+                }
+                process::run(runtime, &spec, &token, stop.wait(), |line| {
+                    messages.extend(message(line))
+                })
+                .await
+            }
+            .await
+            .map_err(|error| {
+                Diagnostic::error("SR5004", format!("cannot start `{}`: {error}", spec.program.display()))
+            });
+            let refused = Vec::new();
+            (Ran { ended, token, refused }, messages)
+        }
+    }
+
+    /// Inputs observed by action `index` in `miss`, its purity, a path that changed while it ran, and what the open of
+    /// each read gave of its file ([`trace::Opens`]). A traced run
+    /// observed its trace, and each path of the dep-info file among `artifacts` must be in it. Elsewhere it observed
+    /// each path of that file. Each variable of the dep-info file that the invocation does not key counts, with its
+    /// value now ([`Exec::current`]). Each path has its digest now, once. Store and sysroot paths stay out, also by
+    /// their real paths, because keys already hold them. A compile that `failed` keeps its result only with a complete
+    /// trace: each process wrote its record, proc macros included, with no gap and no other effect. rustc writes no
+    /// dep-info when it stops before the expansion of the crate ends, as at a parse error, so the trace of a failed
+    /// compile holds each read. A step of a doc request writes no dep-info, so its trace alone gives what it observed.
+    pub(super) async fn observe(
+        &self,
+        cx: &mut Cx<'_>,
+        index: usize,
+        miss: &Miss,
+        (artifacts, failed): (&[PathBuf], bool),
+    ) -> Result<(Observed, Purity, (Option<PathBuf>, trace::Opens)), Failure> {
+        let info = match (artifacts.iter()).find(|path| path.extension() == Some(OsStr::new("d"))) {
+            Some(file) => {
+                let bytes = read(cx, file).await?;
+                let text = std::str::from_utf8(&bytes).map_err(|error| unreadable(file, &error))?;
+                depinfo::parse(text).ok_or_else(|| unreadable(file, &"it is not dep-info"))?
+            }
+            None if failed || matches!(self.runs(index), Runs::Doc(_)) => depinfo::DepInfo::default(),
+            None => return Err(unreadable(Path::new("dep-info"), &"rustc wrote none")),
+        };
+        // A tool can name a path of the store by its real path, as Clippy names its configuration.
+        let store = self.store.path("");
+        let real = (cx.runtime().real_path(store.clone()).await).unwrap_or_else(|_| store.clone());
+        let skipped = [store, real, self.sysroot.clone()];
+        // A variable that the invocation keys stays out of the set.
+        let (mut env, mut unkeyed) = (Vec::with_capacity(info.env.len()), None);
+        for (name, _) in info.env {
+            if let Some(value) = self.current(cx, index, &name, &mut unkeyed).await? {
+                env.push((name, value));
+            }
+        }
+        let mut trace = self.trace(cx, index, miss, &info.paths).await?;
+        let top = self.checkout(cx).await;
+        // Each file of dep-info by its observed name, in the order of rustc: the root of the crate comes first. `rank`
+        // gives the place of each name in that order.
+        let mut files: Vec<OsString> = Vec::with_capacity(info.paths.len());
+        let mut rank: FastMap<OsString, usize> = FastMap::default();
+        // Each absolute dep-info name below the checkout, keyed by its trace name.
+        let mut fixed: FastMap<OsString, OsString> = FastMap::default();
+        for path in &info.paths {
+            // A canonical path has the `\\?\` prefix on Windows.
+            let absolute = crate::sys::fs::plain(self.root.join(path));
+            if skipped.iter().any(|dir| absolute.starts_with(dir)) {
+                continue;
+            }
+            let place = (self.root.as_path(), top.as_deref());
+            let traced = trace::name(place, &absolute);
+            // Clippy names its configuration by its real path. It finds the file from the worktree of the compile,
+            // so the name follows the worktree, and another worktree checks its own file.
+            let config = matches!(
+                absolute.file_name().and_then(OsStr::to_str),
+                Some("clippy.toml" | ".clippy.toml")
+            );
+            let name = match config && self.lowering.runs_clippy(self.lowering.unit(index).0) {
+                true => traced.clone(),
+                false => trace::dependency(place, &self.root, Path::new(path)),
+            };
+            if traced != name {
+                fixed.insert(traced, name.clone());
+            }
+            if let Entry::Vacant(entry) = rank.entry(name) {
+                files.push(entry.key().clone());
+                entry.insert(files.len() - 1);
+            }
+        }
+        // Whether a process read a file below the root that dep-info does not name ([`Exec::binds`]).
+        let mut undeclared = false;
+        let (mut names, purity) = match &mut trace {
+            Some(trace) => {
+                env.extend(self.variables(index, &trace.variables, &env));
+                let mut names = std::mem::take(&mut trace.paths);
+                // A traced compile keeps the order of its dep-info, as a compile with no trace does. Each other path
+                // follows in name order. So a trace changes no reason that the order gives, such as the change that
+                // `--since` names.
+                let order = |name: &OsString| rank.get(fixed.get(name).unwrap_or(name)).copied();
+                // A search names a program, and no file.
+                undeclared = (names.iter()).any(|(name, look)| {
+                    matches!(look, Look::Content | Look::Entries)
+                        && !Path::new(name).is_absolute()
+                        && order(name).is_none()
+                });
+                names.sort_by_cached_key(|(name, _)| order(name).unwrap_or(usize::MAX));
+                (names, trace.purity.clone())
+            }
+            None => (
+                files.into_iter().map(|name| (name, Look::Content)).collect(),
+                Purity::Tracked,
+            ),
+        };
+        // rustc looked for the other file of each module that it found: `a/m/mod.rs` beside `a/m.rs`, and the reverse.
+        // Both make an error, so an untraced compile keys the kind of the other. The first file of dep-info is the root
+        // of the crate, which has no other file.
+        if trace.is_none() {
+            let twins: Vec<OsString> = (names.iter().skip(1))
+                .filter_map(|(name, _)| Some(twin(name.to_str()?)?.into()))
+                .collect();
+            for twin in twins {
+                if let Entry::Vacant(entry) = rank.entry(twin) {
+                    names.push((entry.key().clone(), Look::Kind));
+                    entry.insert(names.len() - 1);
+                }
+            }
+        }
+        let mut paths = Vec::with_capacity(names.len());
+        for (name, look) in names {
+            let digest = observed_digest(cx, (&self.root, &self.project), &name, look, trace.as_ref()).await?;
+            paths.push((name, look, digest));
+        }
+        let drifted = (trace.as_ref())
+            .and_then(|trace| trace.drifted(&paths))
+            .map(|name| trace::path(&self.root, name));
+        let mut opens = trace
+            .as_mut()
+            .map(|trace| std::mem::take(&mut trace.opens))
+            .unwrap_or_default();
+        // Validate each reply under its trace name. Then save the absolute path that rustc used for the file.
+        if trace.is_some() && !fixed.is_empty() {
+            for (name, _, _) in &mut paths {
+                if let Some(absolute) = fixed.get(name) {
+                    if let Some(held) = opens.remove(name) {
+                        opens.insert(absolute.clone(), held);
+                    }
+                    name.clone_from(absolute);
+                }
+            }
+        }
+        paths.extend(self.answers(cx, index, miss).await?);
+        let purity = if self.opaque_backend(index) {
+            Purity::Impure("the selected backend has unverified loader inputs".to_owned())
+        } else {
+            purity
+        };
+        let purity = match (purity, failed, trace.is_some()) {
+            (Purity::Tracked, true, false) => Purity::Impure("it failed with no trace".to_owned()),
+            (Purity::ToolBound, true, _) => Purity::Impure("it failed, and a process of it wrote no record".to_owned()),
+            (Purity::Local(reason), true, _) => Purity::Impure(reason),
+            (purity, ..) => purity,
+        };
+        // No key holds the path of a worktree or of the private copy of a draft, so a compile that can hold that path
+        // serves this workspace alone: one whose proc macro learned where it runs or read a file ([`Exec::binds`]), and
+        // one that read a file of the worktree by an absolute path. No record shows whether the compile of another
+        // worktree reads the same file or its own.
+        let purity = match !fixed.is_empty() || self.binds(index, trace.as_ref(), undeclared) {
+            true => purity.in_workspace(),
+            false => purity,
+        };
+        Ok((Observed { paths, env }, purity, (drifted, opens)))
+    }
+
+    /// Queries that subrosa answers as `$CARGO` during action `index` in `miss`. Each answer has its current
+    /// digest. A read of `RUST_BUILD_FACTS` needs no key: the key holds each fact of the file.
+    pub(super) async fn answers(
+        &self,
+        cx: &mut Cx<'_>,
+        index: usize,
+        miss: &Miss,
+    ) -> Result<Vec<(OsString, Look, Option<B3>)>, Failure> {
+        if !self.asks(index) {
+            return Ok(Vec::new());
+        }
+        let queries = run::reported(miss, index, '+');
+        let mut answers = Vec::with_capacity(queries.len());
+        for query in queries {
+            let query = OsString::from(query);
+            let digest = self.digest(cx, &query, Look::Answer).await?;
+            answers.push((query, Look::Answer, digest));
+        }
+        Ok(answers)
+    }
+
+    /// The trace of the run of action `index` in `miss`, when it ran under the tracer. Each path of
+    /// `needed`, relative to the root or absolute, must be in it. Each path that the run wrote is a write of this build,
+    /// and the engine takes each input that it linked as linked.
+    ///
+    /// # Errors
+    ///
+    /// SR0013 when the graph class cannot admit a written or a linked path.
+    pub(super) async fn trace(
+        &self,
+        cx: &mut Cx<'_>,
+        index: usize,
+        miss: &Miss,
+        needed: &[String],
+    ) -> Result<Option<trace::Trace>, Failure> {
+        let (Some(prefix), trace::Tracing::Ready(Some(tracer))) = (&miss.trace, &self.tracer) else {
+            return Ok(None);
+        };
+        let needed: Vec<PathBuf> = needed.iter().map(|path| self.root.join(path)).collect();
+        let top = self.checkout(cx).await;
+        let (tracer, prefix, root) = (Arc::clone(tracer), prefix.clone(), self.root.clone());
+        let served = self.served(miss).cloned();
+        let source = miss.copy.map(|_| self.copy(index, &self.store.path(&miss.dir)).2);
+        let skip = self
+            .skipped(index)
+            .or_else(|| miss.relative_out.as_ref().map(|path| self.root.join(path)));
+        let run = self.lowering.unit(index).1;
+        let trace = (cx.runtime())
+            .blocking(0, move || {
+                let place = (root.as_path(), top.as_deref());
+                let scope = match run {
+                    true => trace::Scope::Action,
+                    false => trace::Scope::Compile,
+                };
+                trace::read(
+                    &tracer,
+                    &prefix,
+                    place,
+                    &needed,
+                    (source.as_deref(), skip.as_deref(), served.as_deref()),
+                    scope,
+                )
+            })
+            .await;
+        // A write earlier in the build cannot reconcile two different replies to this action.
+        if let Some(name) = trace.conflicting() {
+            super::report(cx, |report| {
+                report.changed.get_or_insert_with(|| trace::path(&self.root, name));
+            });
+        }
+        // The real root names observed paths, and the root of the request names those of the plan. A process names a
+        // path from its working directory, and on Unix `..` after a link names the parent of the target of the link.
+        // So the real path of the entry, or of its directory when the entry is gone, names the file that it wrote.
+        for name in &trace.written {
+            let path = trace::path(&self.root, name);
+            let real = match cx.runtime().real_path(path.clone()).await {
+                Ok(real) => real,
+                Err(_) => match (path.parent(), path.file_name()) {
+                    (Some(dir), Some(file)) => (cx.runtime().real_path(dir.to_path_buf()).await)
+                        .map_or_else(|_| path.clone(), |dir| dir.join(file)),
+                    _ => path.clone(),
+                },
+            };
+            cx.wrote(&real)?;
+            cx.wrote(&self.project.dir.join(name))?;
+        }
+        // An input that a process linked, at the path that the check of its run takes.
+        for name in &trace.linked {
+            cx.linked(&trace::path(&self.root, name))?;
+        }
+        Ok(Some(trace))
+    }
+
+    /// The top of the checkout of the root ([`crate::sys::fs::checkout`]), which the name of a path of an observed
+    /// set needs. The first run of the build that names a path finds it. So a build that runs
+    /// nothing looks for no checkout.
+    pub(super) async fn checkout(&self, cx: &mut Cx<'_>) -> Option<PathBuf> {
+        if let Some(top) = self.checkout.get() {
+            return top.clone();
+        }
+        let root = self.root.clone();
+        let find = move || crate::sys::fs::checkout(&root).map(Path::to_path_buf);
+        let top = cx.runtime().blocking(0, find).await;
+        self.checkout.get_or_init(|| top).clone()
+    }
+
+    /// Host and Xcode tool variables read by action `index` among `variables`, with their received values, and each
+    /// variable that its invocation does not key at all, such as `CARGO_PRIMARY_PACKAGE` that a proc macro reads.
+    /// Excludes names in `env` and names the trace does not key.
+    pub(super) fn variables(
+        &self,
+        index: usize,
+        variables: &FastSet<String>,
+        env: &[(String, Value)],
+    ) -> Vec<(String, Value)> {
+        let (mut unkeyed, tools) = (None, self.xcode_vars(index));
+        let mut read: Vec<(String, Value)> = (variables.iter())
+            .filter(|name| trace::keyed(name) && env.iter().all(|(known, _)| known != *name))
+            .filter_map(|name| {
+                let tool = || super::link::xcode_var(&tools, name);
+                let selected = || {
+                    let unkeyed: &UnkeyedEnv = unkeyed.get_or_insert_with(|| self.unkeyed_env(index));
+                    Some(unkeyed.selected.iter().find(|(known, _)| known == name)?.1.clone())
+                };
+                Some((name.clone(), self.given(name).or_else(tool).or_else(selected)?))
+            })
+            .collect();
+        read.sort();
+        read
+    }
+
+    /// The first input of `observed` that changed while the run of `miss` ran, or that cannot show that it did not,
+    /// and whether it moved ([`Cx::changed`]). A path that keying read before the run must read
+    /// the same. Another path must show no change since the start of the run, or, for a file of `opens`, since the
+    /// run opened it. An input that moved comes first.
+    pub(super) async fn drifted(
+        &self,
+        cx: &mut Cx<'_>,
+        miss: &Miss,
+        observed: &Observed,
+        opens: &trace::Opens,
+    ) -> Result<Option<(PathBuf, bool)>, Failure> {
+        let (mut files, mut dirs, mut listed, mut kinds, mut rights) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for (name, look, _) in &observed.paths {
+            let known = miss.captured.contains(name);
+            let path = trace::path(&self.root, name);
+            match look {
+                Look::Content => files.push((path, known, opens.get(name).copied())),
+                Look::Tree => dirs.push(((path, true), known)),
+                Look::Entries => listed.push((path, known)),
+                Look::Kind => kinds.push((path, known)),
+                Look::Rights => rights.push((path, known)),
+                // The trace checked the native result after execution. The engine checks its value again at publication.
+                Look::Metadata(_) => {}
+                // `PATH` is a variable of the host, which a run reads at its start. An answer and a served file come
+                // from the facts of the build. An SDK comes from the developer directory, which an install changes.
+                Look::Search | Look::Answer | Look::Served | Look::Sdk => {}
+            }
+        }
+        let start = miss.started;
+        let found = [
+            cx.changed::<Digest>(files.iter().map(|(path, known, held)| (path, *known, *held)), start)
+                .await?,
+            cx.changed::<DirEntries>(listed.iter().map(|(path, known)| (path, *known, None)), start)
+                .await?,
+            cx.changed::<PathKind>(kinds.iter().map(|(path, known)| (path, *known, None)), start)
+                .await?,
+            cx.changed::<Rights>(rights.iter().map(|(path, known)| (path, *known, None)), start)
+                .await?,
+            cx.changed::<Tree>(dirs.iter().map(|(key, known)| (key, *known, None)), start)
+                .await?,
+        ];
+        Ok(found.into_iter().flatten().min_by_key(|(_, moved)| !moved))
+    }
+
+    /// SR5012: the input `path` of action `index` changed while the action ran. A path below a
+    /// spelling of the root (`sys::fs::below`) is relative to it.
+    pub(super) fn drift(&self, index: usize, path: &Path) -> Diagnostic {
+        let (unit, run) = self.lowering.unit(index);
+        let (unit, names) = (&self.units.units[unit], self.names.read());
+        let action = match (run, matches!(self.runs(index), Runs::Doc(_))) {
+            (true, _) => format!("the build script of `{}`", names.text(unit.package)),
+            (false, true) => format!("rustdoc of `{}`", names.text(unit.krate)),
+            (false, false) => format!("the compile of `{}`", names.text(unit.krate)),
+        };
+        let path = crate::sys::fs::below(&self.project.dir, &self.root, path)
+            .map_or_else(|| path.display().to_string(), slashed);
+        let path = if path.is_empty() { "." } else { &path };
+        Diagnostic::warning("SR5012", format!("`{path}` changed while {action} ran"))
+            .note("subrosa keeps no result of that run, so the next build runs it again")
+    }
+
+    /// Takes `publication` on: it seals the output directory, unless it is sealed, and creates the records when
+    /// `record` holds. A run whose producer has not published stops at its seal. `token`, while the action holds it,
+    /// returns at the end.
+    pub(super) fn publish<'r>(
+        &self,
+        runtime: &'r rt::Context,
+        mut publication: Box<Publication>,
+        token: Option<Token>,
+        record: bool,
+    ) -> impl Future<Output = std::io::Result<Stage>> + use<'r> {
+        let (store, tokens, budget) = (self.store.clone(), runtime.tokens().clone(), runtime.buffers().clone());
+        async move {
+            let _token = token;
+            let job = move || {
+                let sealed = match publication.sealed.take() {
+                    Some(sealed) => sealed,
+                    None => publication.seal(&store, (&tokens, &budget))?,
+                };
+                if record {
+                    publication.record(&store, sealed, &tokens)
+                } else {
+                    if let Some(claim) = &mut publication.miss.claim {
+                        claim.park();
+                    }
+                    publication.sealed = Some(sealed);
+                    Ok(Stage::Sealed(publication))
+                }
+            };
+            // The seal reads each output, which can be large, so it never runs on the root.
+            runtime.blocking(usize::MAX, job).await
+        }
+    }
+
+    /// The file of each artifact of each library in the input closure of `unit` that its link reads, for the slot of its
+    /// compile, or none while a library has no result.
+    fn library_files(&self, unit: usize) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        let names = self.names.read();
+        for library in &self.units.libraries(unit) {
+            let Some(done) = &self.done[library.index()] else {
+                return Vec::new();
+            };
+            let dir = self.store.path(&done.dir);
+            self.lowering.file(self.units, &names, library.index(), false, |parts| {
+                files.push(dir.join(parts[1..].concat()));
+            });
+        }
+        files
+    }
+
+    /// The `bin` directory of the sysroot, which holds the tools of the toolchain.
+    pub(super) fn tools(&self) -> PathBuf {
+        self.sysroot.join("bin")
+    }
+
+    /// The scratch directory of the tests and benches of the request, which `CARGO_TARGET_TMPDIR` names.
+    pub(super) fn scratch(&self) -> PathBuf {
+        super::materialize::scratch(&self.target)
+    }
+
+    pub(super) fn tool(&self, name: &str) -> PathBuf {
+        self.tools().join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+    }
+
+    /// The path of `symbol` for the action whose output directory is `out`, with its incremental slot `slot`. A compile
+    /// that reads its libraries in its slot reads each library that it links there.
+    fn path(&self, names: &Interner, symbol: Symbol, out: &Path, slot: Option<&Slot>, after: &str) -> OsString {
+        let libraries = slot.and_then(|slot| slot.libraries.as_deref());
+        let after = native(after);
+        let mut value = match symbol {
+            Symbol::Root => self.root.clone().into_os_string(),
+            Symbol::ExternalRoot => {
+                // Lowering supplies one separator before the declared package path, which can have its own root.
+                let package = after.strip_prefix(std::path::MAIN_SEPARATOR).unwrap_or(&after);
+                return crate::sys::fs::normal(&self.root.join(package)).into_os_string();
+            }
+            Symbol::Store => self.store.root().as_os_str().to_owned(),
+            Symbol::Out => out.as_os_str().to_owned(),
+            Symbol::Proof => out.join(PROOF).into_os_string(),
+            Symbol::SlotLinker => slot
+                .map(|slot| slot.dir.with_extension("link").into_os_string())
+                .unwrap_or_default(),
+            Symbol::Incremental => slot.map(|slot| slot.state.as_os_str().to_owned()).unwrap_or_default(),
+            // With no directory of its unit, each name stays in the output directory of the run.
+            Symbol::Split => {
+                let mut remap = out.as_os_str().to_owned();
+                remap.push("=");
+                remap.push(slot.and_then(|slot| slot.split.as_deref()).unwrap_or(out));
+                remap
+            }
+            Symbol::Link(_) if let Some(libraries) = libraries => libraries.as_os_str().to_owned(),
+            Symbol::Output(action) | Symbol::Link(action) => (self.dir(action as usize))
+                .map(|dir| self.store.path(dir).into_os_string())
+                .unwrap_or_default(),
+            // `Resolved::arg` gives each directory of the closure its own argument.
+            Symbol::Closure(_) => OsString::new(),
+            Symbol::Exe(unit) => self.exe(names, unit).into_os_string(),
+            Symbol::Scratch => self.scratch().into_os_string(),
+            Symbol::Doc => self.doc_dir().into_os_string(),
+            Symbol::Jobs => OsString::from(self.jobs.to_string()),
+            Symbol::Cargo => self.sr.clone().into_os_string(),
+            Symbol::ToolchainCargo => self.tool("cargo").into_os_string(),
+            Symbol::Rustc => self.rustc.clone().into_os_string(),
+            Symbol::Rustdoc => self.tool("rustdoc").into_os_string(),
+            Symbol::Rustfmt => self.tool("rustfmt").into_os_string(),
+            Symbol::Clippy => self.tool("clippy-driver").into_os_string(),
+            Symbol::Sysroot => self.sysroot.clone().into_os_string(),
+        };
+        value.push(&*after);
+        value
+    }
+
+    /// The Rust dynamic libraries that an executable or procedural macro can load.
+    pub(super) fn dynamic(&self, inputs: &[Input]) -> Vec<Id<Unit>> {
+        if self.dylibs.is_empty() {
+            return Vec::new();
+        }
+        let closure = self.units.closure(inputs);
+        self.dylibs.iter().copied().filter(|id| closure.contains(*id)).collect()
+    }
+
+    /// A build script loads its linked libraries. A compiler loads those of its procedural macros.
+    fn loaded(&self, index: usize) -> Vec<Id<Unit>> {
+        let (unit, run) = self.lowering.unit(index);
+        self.host_libraries(&self.units.units[unit].inputs, run)
+    }
+
+    /// The host libraries loaded by a build script or by procedural macros in a compiler or rustdoc process.
+    fn host_libraries(&self, inputs: &[Input], build_script: bool) -> Vec<Id<Unit>> {
+        if self
+            .dylibs
+            .iter()
+            .all(|id| self.units.units[id.index()].role != crate::plan::Role::Host)
+        {
+            return Vec::new();
+        }
+        if build_script {
+            return self.dynamic(inputs);
+        }
+        let mut libraries = Vec::new();
+        for id in &self.units.closure(inputs) {
+            let library = &self.units.units[id.index()];
+            if library.kind == CrateKind::ProcMacro {
+                libraries.extend(self.dynamic(&library.inputs));
+            }
+        }
+        libraries.sort_unstable_by_key(|id| self.units.units[id.index()].id);
+        libraries.dedup();
+        libraries
+    }
+
+    /// Adds the search paths for code that runs on the compiler host.
+    fn loader(&self, libraries: Vec<Id<Unit>>, env: &mut Vec<(OsString, OsString)>) {
+        if libraries.is_empty() {
+            return;
+        }
+        let dirs = libraries
+            .into_iter()
+            .filter_map(|id| Some(self.store.path(self.dir(id.index())?)));
+        let sysroot = self.sysroot_libraries(&self.toolchain_host);
+        let (name, dirs) = super::materialize::libraries(dirs.chain([sysroot]).collect(), |name| {
+            env.iter()
+                .rev()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone())
+        });
+        if let Ok(paths) = std::env::join_paths(dirs) {
+            env.push((name.into(), paths));
+        }
+    }
+
+    /// The environment and library directories for a binary or the doctests of `unit`.
+    /// A doctest links its test dependencies and can expand procedural macros on the host.
+    pub(super) fn program(&self, unit: usize, doctest: Option<&[Input]>) -> (Vec<(OsString, OsString)>, Vec<PathBuf>) {
+        let names = self.names.read();
+        let mut resolved = self.resolved(&names, (Path::new(""), None), self.entries.clone());
+        self.lowering.program(self.units, &names, unit, &mut resolved);
+        let u = &self.units.units[unit];
+        let triple = names.text(u.triple);
+        let inputs = doctest.unwrap_or(&u.inputs);
+        let macros = doctest.map_or_else(Vec::new, |inputs| self.host_libraries(inputs, false));
+        let host =
+            (!macros.is_empty() && triple != self.toolchain_host).then(|| self.sysroot_libraries(&self.toolchain_host));
+        let dynamic = self
+            .dynamic(inputs)
+            .into_iter()
+            .chain(macros)
+            .filter_map(|id| Some(self.store.path(self.dir(id.index())?)));
+        let libraries = (resolved.args.into_iter().map(PathBuf::from))
+            .chain(dynamic)
+            .chain([self.target.clone(), self.sysroot_libraries(triple)])
+            .chain(host)
+            .collect();
+        (resolved.env, libraries)
+    }
+
+    fn sysroot_libraries(&self, triple: &str) -> PathBuf {
+        self.sysroot.join("lib/rustlib").join(triple).join("lib")
+    }
+
+    /// What the compile of `unit` gets: each `--cfg` value in order, each variable, and its working
+    /// directory. A variable that names the output of an action with no result is left out.
+    pub(super) fn compile(&self, names: &Interner, unit: usize) -> Compiled {
+        let mut compiled = Compiling {
+            resolved: self.resolved(names, (Path::new(""), None), Vec::new()),
+            cfg: Vec::new(),
+            after: false,
+        };
+        self.lowering.lower(self.units, names, unit, &mut compiled);
+        Compiled {
+            cfg: compiled.cfg,
+            env: compiled.resolved.env,
+            dir: compiled.resolved.dir,
+        }
+    }
+
+    /// The `rustdoc --test` of the doctests at `at` of `Units::doctests`: its program, directory, arguments,
+    /// and variables. It reads its standard output. A default Mac link takes the `clang` of Xcode and its SDK, as the
+    /// compile of the library does ([`Exec::linker`]). Else rustc runs `/usr/bin/cc` and `/usr/bin/xcrun`, SIP programs
+    /// that write no record, so no run of the doctests is reused.
+    pub(super) fn doctest(&self, at: usize) -> ProcessSpec {
+        let names = self.names.read();
+        let mut resolved = self.resolved(&names, (Path::new(""), None), Vec::new());
+        let (lib, inputs) = &self.units.doctests[at];
+        self.lowering.doctest(
+            self.units,
+            &names,
+            (lib.index(), inputs),
+            self.system_doctest_linker,
+            &mut resolved,
+        );
+        let u = &self.units.units[lib.index()];
+        #[cfg(target_os = "macos")]
+        if self.lowering.macos(u) {
+            super::link::debug_tool_path(self.xcode.as_ref(), &mut resolved.env);
+        }
+        if let Some(xcode) = &self.xcode
+            && self.lowering.macos(u)
+            && self.units.codegen[u.codegen.index()].linker.is_none()
+        {
+            let mut option = OsString::from("linker=");
+            option.push(&xcode.clang);
+            resolved.args.splice(0..0, ["-C".into(), option]);
+            resolved
+                .env
+                .push(("SDKROOT".into(), xcode.sdk.clone().into_os_string()));
+        }
+        ProcessSpec::new(resolved.program, resolved.args, resolved.env, resolved.dir)
+    }
+
+    /// The path that the binary of `unit` takes among the final artifacts.
+    pub(super) fn exe(&self, names: &Interner, unit: Id<Unit>) -> PathBuf {
+        self.target.join(self.lowering.exe(self.units, names, unit.index()))
+    }
+}
+
+/// The variables of an invocation whose values its key does not hold, with their values now.
+#[derive(Default)]
+struct UnkeyedEnv {
+    /// Each that names a path of the worktree: its root, its `target/tmp`, or a binary in its `target/`. A read that
+    /// dep-info shows keys its value. A read that only a trace shows keys none: a tool of the toolchain reads such a
+    /// variable to find a file, whose name follows the worktree. Code of the project that gets one serves its
+    /// workspace alone ([`Exec::names_worktree`]).
+    paths: Vec<(String, Value)>,
+    /// Each that the invocation does not key at all, with its value for the request, also unset. Each read keys its
+    /// value.
+    selected: Vec<(String, Value)>,
+}
+
+/// A sink of the variables of an invocation whose values its key does not hold.
+struct Unkeyed<'e> {
+    resolved: Resolved<'e>,
+    env: UnkeyedEnv,
+}
+
+impl Sink for Unkeyed<'_> {
+    fn program(&mut self, _: Arg<'_>) {}
+
+    fn dir(&mut self, _: Arg<'_>) {}
+
+    fn arg(&mut self, _: Arg<'_>) {}
+
+    fn var(&mut self, name: &str, value: Arg<'_>) {
+        if let Arg::At {
+            at: Symbol::Root | Symbol::Scratch | Symbol::Exe(_),
+            ..
+        } = value
+        {
+            self.env.paths.push((name.to_owned(), Some(self.resolved.text(value))));
+        }
+    }
+
+    fn unkeyed(&mut self, name: &str, value: Option<&str>) {
+        self.env.selected.push((name.to_owned(), value.map(OsString::from)));
+    }
+
+    fn found(&self, run: u32) -> Option<Arc<Found>> {
+        self.resolved.found(run)
+    }
+}
+
+/// What a compile gets, for the project file of an editor.
+pub(super) struct Compiled {
+    /// Each `--cfg` value, in order.
+    pub(super) cfg: Vec<OsString>,
+    pub(super) env: Vec<(OsString, OsString)>,
+    pub(super) dir: PathBuf,
+}
+
+/// The sink of [`Exec::compile`].
+struct Compiling<'e> {
+    resolved: Resolved<'e>,
+    cfg: Vec<OsString>,
+    /// Whether the last argument was `--cfg`.
+    after: bool,
+}
+
+impl Sink for Compiling<'_> {
+    fn program(&mut self, _: Arg<'_>) {}
+
+    fn dir(&mut self, dir: Arg<'_>) {
+        self.resolved.dir(dir);
+    }
+
+    fn arg(&mut self, arg: Arg<'_>) {
+        if std::mem::take(&mut self.after) {
+            self.cfg.push(self.resolved.text(arg));
+        }
+        self.after = arg == Arg::Text("--cfg");
+    }
+
+    fn var(&mut self, name: &str, value: Arg<'_>) {
+        if let Arg::At {
+            at: Symbol::Output(action) | Symbol::Link(action),
+            ..
+        } = value
+            && self.resolved.exec.dir(action as usize).is_none()
+        {
+            return;
+        }
+        self.resolved.var(name, value);
+    }
+
+    fn found(&self, run: u32) -> Option<Arc<Found>> {
+        self.resolved.found(run)
+    }
+}
+
+/// The argument file that the command line `args` takes, in `operation`: its path and its text. A command line takes
+/// one on Windows, and elsewhere when it is longer than [`LINE`], if each argument is one line of text. `args` then
+/// names the file.
+fn argument_file(operation: &Operation, args: &mut Vec<OsString>) -> Option<(PathBuf, String)> {
+    if !cfg!(windows) && args.iter().map(|arg| arg.len() + 1).sum::<usize>() <= LINE {
+        return None;
+    }
+    let lines: Option<Vec<&str>> = (args.iter())
+        .map(|arg| arg.to_str().filter(|arg| !arg.contains('\n')))
+        .collect();
+    let text = lines?.join("\n");
+    let path = operation.file("args");
+    let mut at = OsString::from("@");
+    at.push(&path);
+    *args = vec![at];
+    Some((path, text))
+}
+
+/// The entries at or below `root` that hold no path of the store at `store`: `root` itself when the store is not below
+/// it, else each other entry of each directory from `root` down to the store. Both take their real paths. An entry that
+/// a directory of that walk gains later is in none of them, and a directory that does not list gives none.
+fn beside(root: &Path, store: &Path) -> Vec<PathBuf> {
+    let real = |path: &Path| crate::sys::fs::real(path).unwrap_or_else(|_| path.to_path_buf());
+    let (root, store) = (real(root), real(store));
+    let Ok(below) = store.strip_prefix(&root) else {
+        return vec![root];
+    };
+    let (mut entries, mut dir) = (Vec::new(), root.clone());
+    for level in below.components() {
+        let listed = std::fs::read_dir(&dir).into_iter().flatten().flatten();
+        entries.extend(
+            listed
+                .filter(|entry| entry.file_name() != level.as_os_str())
+                .map(|entry| entry.path()),
+        );
+        dir.push(level);
+    }
+    entries
+}
+
+/// The real path of each path of `paths` below no directory of `writes`, which the write rule of an action lets it write
+/// ([`ProcessSpec::writes`]): the kernel refused its write for the rule. The rights of a path below them refused it. A
+/// rule that keeps only the directories of `kept`, as that of Windows keeps the store and that of a draft keeps the
+/// saved workspace, refuses no path outside them either. The kernel checks the real path, so a path into the output
+/// directory can lead through a link into a tree of the store.
+pub(super) fn refused(paths: &[PathBuf], writes: &[PathBuf], kept: &[PathBuf]) -> Vec<PathBuf> {
+    let real = |path: &Path| match (crate::sys::fs::real(path), path.parent(), path.file_name()) {
+        (Ok(real), ..) => real,
+        (Err(_), Some(dir), Some(name)) => {
+            crate::sys::fs::real(dir).map_or_else(|_| path.to_path_buf(), |dir| dir.join(name))
+        }
+        (Err(_), ..) => path.to_path_buf(),
+    };
+    let [writes, kept] = [writes, kept].map(|dirs| dirs.iter().map(|dir| real(dir)).collect::<Vec<PathBuf>>());
+    let mut outside: Vec<PathBuf> = Vec::new();
+    for path in paths.iter().map(|path| real(path)) {
+        let ruled = (kept.is_empty() || kept.iter().any(|dir| path.starts_with(dir)))
+            && !writes.iter().any(|dir| path.starts_with(dir));
+        if ruled && !outside.contains(&path) {
+            outside.push(path);
+        }
+    }
+    outside
+}
+
+/// The other file of the module file `name`, which rustc also looks for: `a/m/mod.rs` for `a/m.rs`, and `a/m.rs` for
+/// `a/m/mod.rs`. The separator before the last name stays. `None` for a name that is no Rust source.
+fn twin(name: &str) -> Option<String> {
+    let stem = name.strip_suffix(".rs")?;
+    let (dir, file) = stem.rsplit_once(['/', '\\']).unwrap_or(("", stem));
+    let separator = (stem.chars().rev()).find(|c| matches!(c, '/' | '\\')).unwrap_or('/');
+    match file {
+        "mod" if dir.is_empty() => None,
+        "mod" => Some(format!("{dir}.rs")),
+        _ => Some(format!("{stem}{separator}mod.rs")),
+    }
+}
+
+/// SR5002: the file at `path`, which a run wrote, does not read for `reason`.
+pub(super) fn unreadable(path: &Path, reason: &dyn std::fmt::Display) -> Failed {
+    vec![Diagnostic::error(
+        "SR5002",
+        format!("the store failed: cannot read `{}`: {reason}", path.display()),
+    )]
+}
+
+pub(super) async fn read(cx: &mut Cx<'_>, path: &Path) -> Result<rt::Bytes, Failure> {
+    let (_, read) = cx.runtime().read(path.to_path_buf()).await;
+    (read.map_err(|error| unreadable(path, &error))?.1).ok_or_else(|| unreadable(path, &"not a file"))
+}
+
+/// A sink that gives each symbol its path on this machine: the invocation that runs.
+struct Resolved<'e> {
+    exec: &'e Exec<'e>,
+    names: &'e Interner,
+    out: &'e Path,
+    slot: Option<&'e Slot>,
+    program: PathBuf,
+    dir: PathBuf,
+    args: Vec<OsString>,
+    env: Vec<(OsString, OsString)>,
+}
+
+impl Resolved<'_> {
+    fn text(&self, value: Arg<'_>) -> OsString {
+        match value {
+            Arg::Text(text) => OsString::from(text),
+            Arg::At { before, at, after } => {
+                let mut text = OsString::from(before);
+                text.push(self.exec.path(self.names, at, self.out, self.slot, after));
+                text
+            }
+        }
+    }
+}
+
+/// The text after a symbol. Text that starts with `/` is a path suffix. Lowering uses `/` separators. Windows
+/// converts them to backslashes, as Cargo passes paths.
+pub(super) fn native(after: &str) -> std::borrow::Cow<'_, str> {
+    match cfg!(windows) && after.starts_with('/') {
+        true => after.replace('/', "\\").into(),
+        false => after.into(),
+    }
+}
+
+impl Sink for Resolved<'_> {
+    fn program(&mut self, program: Arg<'_>) {
+        self.program = PathBuf::from(self.text(program));
+    }
+
+    fn dir(&mut self, dir: Arg<'_>) {
+        self.dir = PathBuf::from(self.text(dir));
+    }
+
+    /// The closure repeats the option before it for each directory after the first: `-L dependency=a -L
+    /// dependency=b`.
+    fn arg(&mut self, arg: Arg<'_>) {
+        let Arg::At {
+            before,
+            at: Symbol::Closure(unit),
+            after,
+        } = arg
+        else {
+            let text = self.text(arg);
+            self.args.push(text);
+            return;
+        };
+        let after = native(after);
+        let argument = |dir: &Path| {
+            let mut text = OsString::from(before);
+            text.push(dir);
+            text.push(&*after);
+            text
+        };
+        if let Some(dir) = self.slot.and_then(|slot| slot.libraries.as_deref()) {
+            self.args.push(argument(dir));
+            return;
+        }
+        let option = self.args.len().checked_sub(1);
+        let libraries = self.exec.units.libraries(unit.index());
+        let dirs = libraries.iter().filter_map(|library| self.exec.dir(library.index()));
+        for (index, dir) in dirs.enumerate() {
+            if index > 0 {
+                self.args
+                    .push(option.map(|at| self.args[at].clone()).unwrap_or_default());
+            }
+            self.args.push(argument(&self.exec.store.path(dir)));
+        }
+    }
+
+    fn var(&mut self, name: &str, value: Arg<'_>) {
+        let value = self.text(value);
+        self.env.push((OsString::from(name), value));
+    }
+
+    fn found(&self, run: u32) -> Option<Arc<Found>> {
+        self.exec.found(run)
+    }
+}
+
+#[cfg(test)]
+mod stop_tests {
+    use std::{
+        future::Future,
+        pin::pin,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        task::{Context, Poll, Wake, Waker},
+    };
+
+    use super::Stop;
+
+    /// A stop wakes its latest waiter and stays ready. A missing wake or a stale waker violates this contract.
+    /// The two poll tasks supply wake counters. Only the last counter must advance, once.
+    #[test]
+    fn a_stop_wakes_its_latest_waiter_and_stays_ready() {
+        #[derive(Default)]
+        struct Wakes(AtomicUsize);
+
+        impl Wake for Wakes {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        let first = Arc::new(Wakes::default());
+        let last = Arc::new(Wakes::default());
+        let wakers = [Waker::from(first.clone()), Waker::from(last.clone())];
+        let stop = Stop::default();
+        let mut waiting = pin!(stop.wait());
+        for waker in &wakers {
+            assert_eq!(waiting.as_mut().poll(&mut Context::from_waker(waker)), Poll::Pending);
+        }
+        stop.set();
+        assert_eq!(first.0.load(Ordering::Relaxed), 0);
+        assert_eq!(last.0.load(Ordering::Relaxed), 1);
+        let mut cx = Context::from_waker(&wakers[1]);
+        assert_eq!(waiting.as_mut().poll(&mut cx), Poll::Ready(()));
+        stop.set();
+        assert_eq!(last.0.load(Ordering::Relaxed), 1);
+        assert_eq!(pin!(stop.wait()).as_mut().poll(&mut cx), Poll::Ready(()));
+    }
+}

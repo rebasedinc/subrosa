@@ -1,0 +1,4 @@
+{"name": "multi", "vers": "0.52.0", "deps": [], "cksum": "1b3741520b29f4307c0adcb1ae3ecefc42610e0b3f0dcb0b83b6946529cd4894", "features": {}, "yanked": false, "pubtime": "2025-01-01T00:00:00Z", "features2": {"f": []}, "v": 2}
+{"name": "multi", "vers": "0.59.0", "deps": [], "cksum": "2e9c4b6b8e641e95b9bbd4e2e67565d5e1ea766b9d6033529b1fea88ebdc4906", "features": {}, "yanked": false, "pubtime": "2025-01-01T00:00:00Z", "features2": {"f": []}, "v": 2}
+{"name": "multi", "vers": "0.61.2", "deps": [], "cksum": "23a70b55cac0548349d7182e7fa70e9b6ff39919abcd7bb4b58b6c11f646bc7c", "features": {}, "yanked": false, "pubtime": "2025-01-01T00:00:00Z", "features2": {"f": []}, "v": 2}
+{"name": "multi", "vers": "0.101.0", "deps": [], "cksum": "0d5cb48278d774b99548298a9972b78853db20cca38f59e618645ff30a1a9550", "features": {}, "yanked": false, "pubtime": "2025-01-01T00:00:00Z", "features2": {"f": []}, "v": 2}

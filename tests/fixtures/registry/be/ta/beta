@@ -1,0 +1,2 @@
+{"name":"beta","vers":"0.3.0","deps":[{"name":"alpha","req":"^1","features":[],"optional":false,"default_features":true,"target":null,"kind":"normal"}],"cksum":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa4","features":{},"yanked":false,"pubtime":"2026-01-02T00:00:00Z"}
+{"name":"beta","vers":"0.3.1","deps":[{"name":"alpha","req":"^1","features":[],"optional":false,"default_features":true,"target":null,"kind":"normal"}],"cksum":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa5","features":{},"yanked":false,"pubtime":"2026-01-03T00:00:00Z"}

@@ -1,0 +1,12 @@
+# Private unsafe functions have safety contracts too.
+check-private-items = true
+
+# Panics provide useful failure output in tests; production remains strict.
+allow-panic-in-tests = true
+allow-unwrap-in-tests = true
+
+# Each in-memory table hashes with `FastState` (`model::hash`), which resists hash flooding at a fraction of the cost.
+disallowed-types = [
+    { path = "std::collections::HashMap", reason = "use `FastMap` of `model::hash`" },
+    { path = "std::collections::HashSet", reason = "use `FastSet` of `model::hash`" },
+]

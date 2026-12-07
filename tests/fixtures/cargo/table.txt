@@ -1,0 +1,365 @@
+# The surface of Cargo that subrosa names, at the pinned toolchain: cargo 1.101.0-nightly (3960fa69b 2026-10-12).
+# By hand, from doc/book/src/reference of Cargo at 3960fa69b: config.md (each key, with `<platform>` for `<tuple>` and
+# `<cfg>`, and one item for the keys of a profile), environment-variables.md (each variable that Cargo reads, but
+# `RUSTC`, `RUSTDOC`, the wrappers, `RUSTDOCFLAGS`, the encoded flags, and `CARGO_TARGET_DIR`, which take the row of
+# their key), manifest.md, cargo-targets.md, profiles.md, workspaces.md, features.md, and specifying-dependencies.md.
+# Also the keys of unstable.md that `import::table` names, the toolchain file and `RUSTUP_TOOLCHAIN` of the rustup book,
+# and the commands and flags that `import::table` names, from `cargo --list` and `cargo <command> --help` (`*` for each
+# command that takes the flag).
+# Each line: the kind, the item, the code of its line (`-` for none, `same` for a flag that subrosa takes with its
+# spelling), and a sample in the syntax of its file, with `\n` between two lines. After ` => ` comes the native text
+# that the import writes for the sample, and a last `$` ends the text of the file. An item with more than one form has
+# one line for each form.
+command add -
+command bench -
+command build -
+command check -
+command clean -
+command clippy SR3008
+command doc -
+command fetch -
+command fix SR3003
+command fmt -
+command generate-lockfile -
+command info SR3003
+command install SR3003
+command login SR3003
+command logout SR3003
+command metadata -
+command new -
+command owner SR3003
+command package -
+command publish -
+command remove -
+command run -
+command rustdoc SR3003
+command search SR3003
+command test -
+command tree -
+command uninstall SR3003
+command update -
+command vendor -
+command yank -
+flag * --all SR0002
+flag * --all-targets SR0002
+flag * --all-features same
+flag * --benches SR0002
+flag * --bins SR0002
+flag * --color same
+flag * --config SR0002
+flag * --examples SR0002
+flag * --features same
+flag * --exclude SR0002
+flag * --frozen SR0002
+flag * --ignore-rust-version SR0002
+flag * --jobs same
+flag * --keep-going SR0002
+flag * --lib SR0002
+flag * --locked same
+flag * --manifest-path SR0002
+flag * --message-format SR0002
+flag * --no-default-features same
+flag * --offline same
+flag * --package same
+flag * --profile same
+flag * --quiet SR0002
+flag * --release same
+flag * --target same
+flag * --target-dir SR0002
+flag * --tests SR0002
+flag * --timings SR0002
+flag * --unit-graph SR0002
+flag * --verbose SR0002
+flag * --workspace same
+flag * -F same
+flag * -j same
+flag * -p same
+flag * -q SR0002
+flag * -r same
+flag * -v SR0002
+flag bench -- same
+flag bench --all-targets SR0002
+flag bench --benches SR0002
+flag bench --bins SR0002
+flag bench --examples SR0002
+flag bench --lib SR0002
+flag bench --tests SR0002
+flag clippy -- SR0002
+flag doc --document-private-items same
+flag doc --no-deps same
+flag doc --open same
+flag fmt -- SR0002
+flag new --lib same
+flag run -- same
+flag run --bin same
+flag run --example same
+flag test -- same
+flag test --all-targets SR0002
+flag test --benches SR0002
+flag test --bins SR0002
+flag test --examples SR0002
+flag test --lib SR0002
+flag test --tests SR0002
+config alias.<name> SR3009 alias.xtask = "run --package xtask --"
+config build.build-dir SR3008 build.build-dir = "out"
+config build.dep-info-basedir SR3002 build.dep-info-basedir = "."
+config build.incremental SR3008 build.incremental = false
+config build.jobs SR3006 build.jobs = 4
+config build.pipelining SR3002 build.pipelining = true
+config build.profile SR3009 build.profile = "release"
+config build.rustc SR3002 build.rustc = "/opt/rust/bin/rustc"
+config build.rustc-wrapper SR3008 build.rustc-wrapper = "sccache"
+config build.rustc-workspace-wrapper SR3008 build.rustc-workspace-wrapper = "clippy-driver"
+config build.rustdoc SR3002 build.rustdoc = "/opt/rust/bin/rustdoc"
+config build.rustdocflags SR3003 build.rustdocflags = ["--cfg", "docsrs"]
+config build.rustflags - build.rustflags = ["-C", "symbol-mangling-version=v0"] => [target."cfg(all())"]\nrustflags = ["-C", "symbol-mangling-version=v0"]
+config build.target - build.target = "wasm32-unknown-unknown" => default-target = "wasm32-unknown-unknown"
+config build.target-dir SR3008 build.target-dir = "out"
+config build.warnings SR3003 build.warnings = "deny"
+config cache.auto-clean-frequency SR3008 cache.auto-clean-frequency = "1 day"
+config cargo-new.email SR3002 cargo-new.email = "a@example.com"
+config cargo-new.name SR3002 cargo-new.name = "a"
+config cargo-new.vcs SR3002 cargo-new.vcs = "none"
+config credential-alias.<name> SR3003 credential-alias.corp = "cargo-credential-corp"
+config doc.browser SR3003 doc.browser = "firefox"
+config env.<name> - env.SQLX_OFFLINE = "true" => SQLX_OFFLINE = "true"
+config future-incompat-report.frequency SR3002 future-incompat-report.frequency = "never"
+config http.cainfo SR3006 http.cainfo = "/etc/ssl/ca.pem"
+config http.check-revoke SR3008 http.check-revoke = false
+config http.debug SR3002 http.debug = true
+config http.low-speed-limit SR3008 http.low-speed-limit = 5
+config http.multiplexing SR3008 http.multiplexing = false
+config http.proxy SR3006 http.proxy = "proxy.example:8080"
+config http.proxy-cainfo SR3003 http.proxy-cainfo = "/etc/ssl/proxy.pem"
+config http.ssl-version SR3002 http.ssl-version = "tlsv1.2"
+config http.timeout SR3008 http.timeout = 60
+config http.user-agent SR3002 http.user-agent = "corp"
+config include SR3003 include = ["more.toml"]
+config install.profile SR3003 install.profile = "tool"
+config install.root SR3003 install.root = "/opt/tools"
+config net.git-fetch-with-cli SR3008 net.git-fetch-with-cli = true
+config net.offline SR3006 net.offline = true
+config net.retry SR3008 net.retry = 5
+config net.ssh.known-hosts SR3008 net.ssh.known-hosts = ["git.example ssh-ed25519 AAAA"]
+config patch.<source>.<name> - patch.crates-io.b = { path = "b" } => [patch]\nb = { path = "b" }
+config paths SR3004 paths = ["b"]
+config profile.<name>.<key> - profile.release.lto = true => [profile.release]\nlto = "fat"
+config registries.<name>.credential-provider SR3006 registries.corp.credential-provider = "cargo:token-from-stdout corp-token"
+config registries.<name>.index - registries.corp.index = "sparse+https://corp.example/index/" => [registries]\ncorp = { index = "sparse+https://corp.example/index/" }
+config registries.<name>.min-publish-age - registries.corp.min-publish-age = "1 day" => [policy]\nunify-exempt = ["*"]\nmin-publish-age = "1 day"
+config registries.<name>.token SR3002 registries.corp.token = "t"
+config registries.crates-io.protocol SR3002 registries.crates-io.protocol = "git"
+config registry.credential-provider SR3006 registry.credential-provider = "cargo:libsecret"
+config registry.default SR3009 registry.default = "corp"
+config registry.global-credential-providers SR3003 registry.global-credential-providers = ["cargo:token"]
+config registry.global-min-publish-age - registry.global-min-publish-age = "3 days" => [policy]\nunify-exempt = ["*"]\nmin-publish-age = "3 days"
+config registry.index SR3002 registry.index = "https://example.com/index"
+config registry.token SR3002 registry.token = "t"
+config resolver.feature-unification - resolver.feature-unification = "workspace"
+config resolver.incompatible-publish-age SR3008 resolver.incompatible-publish-age = "allow"
+config resolver.incompatible-rust-versions SR3008 resolver.incompatible-rust-versions = "fallback"
+config resolver.lockfile-path SR3002 resolver.lockfile-path = "locks/Cargo.lock"
+config source.<name>.branch SR3002 source = { crates-io = { replace-with = "g" }, g = { git = "https://example.com/index", branch = "main" } }
+config source.<name>.directory SR3004 source = { crates-io = { replace-with = "v" }, v = { directory = "vendor" } }
+config source.<name>.git SR3002 source = { crates-io = { replace-with = "g" }, g = { git = "https://example.com/index" } }
+config source.<name>.local-registry SR3004 source = { crates-io = { replace-with = "l" }, l = { local-registry = "registry" } }
+config source.<name>.registry SR3006 source = { crates-io = { replace-with = "m" }, m = { registry = "sparse+https://mirror.example/index/" } }
+config source.<name>.replace-with SR3006 source = { crates-io = { replace-with = "m" }, m = { registry = "sparse+https://mirror.example/index/" } }
+config source.<name>.rev SR3002 source = { crates-io = { replace-with = "g" }, g = { git = "https://example.com/index", rev = "0a1b2c3" } }
+config source.<name>.tag SR3002 source = { crates-io = { replace-with = "g" }, g = { git = "https://example.com/index", tag = "v1" } }
+config target.<platform>.<links> SR3002 target.x86_64-unknown-linux-gnu.z = { rustc-link-lib = ["z"] }
+config target.<platform>.ar SR3002 target.x86_64-unknown-linux-gnu.ar = "ar"
+config target.<platform>.linker - target.aarch64-apple-darwin.linker = "clang" => [target.aarch64-apple-darwin]\nlinker = "clang"
+config target.<platform>.runner SR3004 target.x86_64-unknown-linux-gnu.runner = "tools/run --quiet" => [target.x86_64-unknown-linux-gnu]\nrunner = ["tools/run", "--quiet"]
+config target.<platform>.rustdocflags SR3003 target.x86_64-unknown-linux-gnu.rustdocflags = ["--cfg", "docsrs"]
+config target.<platform>.rustflags - target.x86_64-pc-windows-msvc.rustflags = ["-C", "target-feature=+crt-static"] => [target.x86_64-pc-windows-msvc]\nrustflags = ["-C", "target-feature=+crt-static"]
+config term.color SR3009 term.color = "always"
+config term.hyperlinks SR3008 term.hyperlinks = true
+config term.progress.term-integration SR3008 term.progress.term-integration = false
+config term.progress.when SR3008 term.progress.when = "never"
+config term.progress.width SR3008 term.progress.width = 80
+config term.quiet SR3008 term.quiet = true
+config term.unicode SR3008 term.unicode = false
+config term.verbose SR3008 term.verbose = true
+config unstable.<name> SR3002 unstable.gitoxide = true
+config unstable.bindeps SR3008 unstable.bindeps = true
+config unstable.build-std SR3003 unstable.build-std = ["std"]
+config unstable.feature-unification - unstable.feature-unification = true
+config unstable.gc SR3008 unstable.gc = true
+variable BROWSER - BROWSER=firefox
+variable CARGO SR3008 CARGO=/opt/cargo/bin/cargo
+variable CARGO_CACHE_RUSTC_INFO SR3008 CARGO_CACHE_RUSTC_INFO=0
+variable CARGO_HOME SR3008 CARGO_HOME=/opt/cargo
+variable CARGO_INCREMENTAL SR3008 CARGO_INCREMENTAL=0
+variable CARGO_LOG SR3002 CARGO_LOG=debug
+variable HTTPS_PROXY - HTTPS_PROXY=proxy.example:8080
+variable HTTP_TIMEOUT SR3008 HTTP_TIMEOUT=60
+variable RUSTFLAGS SR3002 RUSTFLAGS=-C target-cpu=native
+variable RUSTFMT SR3002 RUSTFMT=/opt/rust/bin/rustfmt
+variable RUSTUP_TOOLCHAIN SR3002 RUSTUP_TOOLCHAIN=nightly
+variable TERM - TERM=dumb
+variable http_proxy - http_proxy=proxy.example:8080
+variable https_proxy - https_proxy=proxy.example:8080
+manifest badges SR3002 badges.maintenance = { status = "none" }
+manifest bench.bench SR3002 bench = [{ name = "x", path = "src/x.rs", bench = false }]
+manifest bench.doc SR3002 bench = [{ name = "x", path = "src/x.rs", doc = true }]
+manifest bench.doctest SR3002 bench = [{ name = "x", path = "src/x.rs", doctest = true }]
+manifest bench.edition - bench = [{ name = "x", path = "src/x.rs", edition = "2018" }] => [crates.x]\nkind = "bench"\npath = "src/x.rs"\nedition = "2018"
+manifest bench.harness - bench = [{ name = "x", path = "src/x.rs", harness = false }] => [crates.x]\nkind = "bench"\npath = "src/x.rs"\n$
+manifest bench.name - bench = [{ name = "x", path = "src/x.rs" }] => [crates.x]\nkind = "bench"\npath = "src/x.rs"
+manifest bench.path - bench = [{ name = "x", path = "src/x.rs" }] => [crates.x]\nkind = "bench"\npath = "src/x.rs"
+manifest bench.plugin SR3002 bench = [{ name = "x", path = "src/x.rs", plugin = true }]
+manifest bench.required-features - bench = [{ name = "x", path = "src/x.rs", required-features = ["f"] }]\nfeatures.f = [] => [crates.x]\nkind = "bench"\npath = "src/x.rs"\nharness = true\nrequires = ["f"]
+manifest bench.test - bench = [{ name = "x", path = "src/x.rs", test = true }] => [crates.x]\nkind = "bench"\npath = "src/x.rs"\nharness = true\ntest = true
+manifest bin.bench SR3002 bin = [{ name = "x", path = "src/x.rs", bench = true }]
+manifest bin.doc - bin = [{ name = "x", path = "src/x.rs", doc = false }] => [crates.x]\nkind = "bin"\npath = "src/x.rs"\ndoc = false
+manifest bin.doctest SR3002 bin = [{ name = "x", path = "src/x.rs", doctest = true }]
+manifest bin.edition - bin = [{ name = "x", path = "src/x.rs", edition = "2018" }] => [crates.x]\nkind = "bin"\npath = "src/x.rs"\nedition = "2018"
+manifest bin.harness SR3002 bin = [{ name = "x", path = "src/x.rs", harness = false }]
+manifest bin.name - bin = [{ name = "x", path = "src/x.rs" }] => [crates.x]\nkind = "bin"\npath = "src/x.rs"
+manifest bin.path - bin = [{ name = "x", path = "src/x.rs" }] => [crates.x]\nkind = "bin"\npath = "src/x.rs"
+manifest bin.plugin SR3002 bin = [{ name = "x", path = "src/x.rs", plugin = true }]
+manifest bin.required-features - bin = [{ name = "x", path = "src/x.rs", required-features = ["f"] }]\nfeatures.f = [] => [crates.x]\nkind = "bin"\npath = "src/x.rs"\nrequires = ["f"]
+manifest bin.test - bin = [{ name = "x", path = "src/x.rs", test = false }] => [crates.x]\nkind = "bin"\npath = "src/x.rs"\ntest = false
+manifest build-dependencies.<name> - build-dependencies.b = { path = "b" } => [build-deps]\nb = { path = "b" }
+manifest cargo-features SR3002 cargo-features = ["test-dummy-unstable"]
+manifest dependencies.<name>.artifact - dependencies.b = { path = "b", artifact = "bin" }
+manifest dependencies.<name>.branch - dependencies.g = { git = "https://example.com/g", branch = "main" } => g = { git = "https://example.com/g", branch = "main" }
+manifest dependencies.<name>.default-features - dependencies.b = { path = "b", default-features = false } => b = { path = "b", default-features = false }
+manifest dependencies.<name>.features - dependencies.b = { path = "b", features = ["f"] } => b = { path = "b", features = ["f"] }
+manifest dependencies.<name>.git - dependencies.g = { git = "https://example.com/g", tag = "v1" } => g = { git = "https://example.com/g", tag = "v1" }
+manifest dependencies.<name>.lib - dependencies.b = { path = "b", artifact = "bin", lib = true }
+manifest dependencies.<name>.optional - dependencies.b = { path = "b", optional = true } => b = { path = "b", optional = true }
+manifest dependencies.<name>.package - dependencies.lg = { version = "0.4", package = "log" } => lg = { version = "0.4", package = "log" }
+manifest dependencies.<name>.path - dependencies.b = { path = "b" } => [deps]\nb = { path = "b" }
+manifest dependencies.<name>.registry - dependencies.log = { version = "0.4", registry = "corp" } => log = { version = "0.4", registry = "corp" }
+manifest dependencies.<name>.rev - dependencies.g = { git = "https://example.com/g", rev = "0123456789abcdef0123456789abcdef01234567" } => g = { git = "https://example.com/g", rev = "0123456789abcdef0123456789abcdef01234567" }
+manifest dependencies.<name>.tag - dependencies.g = { git = "https://example.com/g", tag = "v1" } => g = { git = "https://example.com/g", tag = "v1" }
+manifest dependencies.<name>.target - dependencies.b = { path = "b", artifact = "bin", target = "wasm32-unknown-unknown" }
+manifest dependencies.<name>.version - dependencies.log = { version = "0.4" } => [deps]\nlog = "0.4"
+manifest dependencies.<name>.workspace - dependencies.b.workspace = true\nworkspace.dependencies.b = { path = "b", version = "0.1.0" } => [deps]\nb = true
+manifest dev-dependencies.<name> - dev-dependencies.b = { path = "b" } => [test-deps]\nb = { path = "b" }
+manifest example.bench SR3002 example = [{ name = "x", path = "src/x.rs", bench = true }]
+manifest example.crate-type - example = [{ name = "x", path = "src/x.rs", crate-type = ["staticlib"] }] => [crates.x]\nkind = "example"\npath = "src/x.rs"\ncrate-type = ["staticlib"]
+manifest example.doc SR3002 example = [{ name = "x", path = "src/x.rs", doc = true }]
+manifest example.doctest SR3002 example = [{ name = "x", path = "src/x.rs", doctest = true }]
+manifest example.edition - example = [{ name = "x", path = "src/x.rs", edition = "2018" }] => [crates.x]\nkind = "example"\npath = "src/x.rs"\nedition = "2018"
+manifest example.harness SR3002 example = [{ name = "x", path = "src/x.rs", harness = false }]
+manifest example.name - example = [{ name = "x", path = "src/x.rs" }] => [crates.x]\nkind = "example"\npath = "src/x.rs"
+manifest example.path - example = [{ name = "x", path = "src/x.rs" }] => [crates.x]\nkind = "example"\npath = "src/x.rs"
+manifest example.plugin SR3002 example = [{ name = "x", path = "src/x.rs", plugin = true }]
+manifest example.required-features - example = [{ name = "x", path = "src/x.rs", required-features = ["f"] }]\nfeatures.f = [] => [crates.x]\nkind = "example"\npath = "src/x.rs"\nrequires = ["f"]
+manifest example.test - example = [{ name = "x", path = "src/x.rs", test = true }] => [crates.x]\nkind = "example"\npath = "src/x.rs"\ntest = true
+manifest features.<name> - features.f = [] => [features]\nf = []
+manifest hints SR3002 hints.mostly-unused = true
+manifest lib.bench SR3002 lib = { path = "src/x.rs", bench = true }
+manifest lib.crate-type - lib = { path = "src/x.rs", crate-type = ["cdylib"], test = false } => [crates.a]\nkind = "cdylib"\npath = "src/x.rs"\ntest = false
+manifest lib.doc - lib = { path = "src/x.rs", doc = false } => [crates.a]\nkind = "lib"\npath = "src/x.rs"\ndoc = false
+manifest lib.doctest - lib = { path = "src/x.rs", doctest = false } => [crates.a]\nkind = "lib"\npath = "src/x.rs"\ndoctest = false
+manifest lib.edition - lib = { path = "src/x.rs", edition = "2018" } => [crates.a]\nkind = "lib"\npath = "src/x.rs"\nedition = "2018"
+manifest lib.harness SR3002 lib = { path = "src/x.rs", harness = false }
+manifest lib.name - lib = { name = "core", path = "src/x.rs" } => [crates.core]\nkind = "lib"\npath = "src/x.rs"
+manifest lib.path - lib = { path = "src/x.rs" } => [crates.a]\nkind = "lib"\npath = "src/x.rs"
+manifest lib.plugin SR3002 lib = { path = "src/x.rs", plugin = true }
+manifest lib.proc-macro - lib = { path = "src/x.rs", proc-macro = true } => [crates.a]\nkind = "proc-macro"\npath = "src/x.rs"
+manifest lib.test - lib = { path = "src/x.rs", test = false } => [crates.a]\nkind = "lib"\npath = "src/x.rs"\ntest = false
+manifest lints.<tool>.<name> - lints.rust.unsafe_code = "forbid" => [lints]\nunsafe_code = "forbid"
+manifest lints.workspace - lints.workspace = true\nworkspace.lints.rust.unsafe_code = "forbid" => [lints]\nunsafe_code = "forbid"
+manifest package.authors SR3002 package.authors = ["A"]
+manifest package.autobenches - package.autobenches = false => discover = ["lib", "bin", "test", "example", "build"]
+manifest package.autobins - package.autobins = false => discover = ["lib", "test", "bench", "example", "build"]
+manifest package.autoexamples - package.autoexamples = false => discover = ["lib", "bin", "test", "bench", "build"]
+manifest package.autolib - package.autolib = false => discover = ["bin", "test", "bench", "example", "build"]
+manifest package.autotests - package.autotests = false => discover = ["lib", "bin", "bench", "example", "build"]
+manifest package.build - package.build = "gen.rs" => [crates.build-script-gen]\nkind = "build"\npath = "gen.rs"
+manifest package.categories - package.categories = ["development-tools"] => categories = ["development-tools"]
+manifest package.default-run - package.default-run = "a" => default-run = "a"
+manifest package.description - package.description = "A tool" => description = "A tool"
+manifest package.documentation - package.documentation = "https://docs.example/a" => documentation = "https://docs.example/a"
+manifest package.edition - package.edition = "2024" => edition = "2024"
+manifest package.exclude - package.exclude = ["tests/data"] => exclude = ["tests/data"]
+manifest package.homepage - package.homepage = "https://example.com" => homepage = "https://example.com"
+manifest package.include - package.include = ["src"] => include = ["src"]
+manifest package.keywords - package.keywords = ["build"] => keywords = ["build"]
+manifest package.license - package.license = "MIT" => license = "MIT"
+manifest package.license-file - package.license-file = "LICENSE" => license-file = "LICENSE"
+manifest package.links - package.links = "z"\npackage.build = "gen.rs" => links = "z"
+manifest package.metadata.<name> - package.metadata.docs.rs = { all-features = true } => [package.metadata.docs.rs]\nall-features = true
+manifest package.name - package.name = "renamed" => name = "renamed"
+manifest package.publish - package.publish = true\npackage.license = "MIT"\npackage.description = "A" => publish = true
+manifest package.readme - package.readme = false => readme = false
+manifest package.repository - package.repository = "https://example.com/a" => repository = "https://example.com/a"
+manifest package.resolver SR3004 package.resolver = "2"
+manifest package.rust-version - package.rust-version = "1.80" => rust-version = "1.80"
+manifest package.version - package.version = "2.0.0" => version = "2.0.0"
+manifest package.workspace SR3008 package.workspace = "."
+manifest patch.<source>.<name> SR3003 patch."https://example.com/r".b = { path = "b" }
+manifest patch.crates-io.<name> - patch.crates-io.b = { path = "b" } => [patch]\nb = { path = "b" }
+manifest profile.<name>.build-override - profile.release.build-override = { opt-level = 2 } => [profile.release.host]\nopt-level = 2
+manifest profile.<name>.codegen-units - profile.release.codegen-units = 4 => [profile.release]\ncodegen-units = 4
+manifest profile.<name>.debug - profile.release.debug = 0 => [profile.release]\ndebug = "none"
+manifest profile.<name>.debug - profile.release.debug = 1 => [profile.release]\ndebug = "limited"
+manifest profile.<name>.debug - profile.release.debug = 2 => [profile.release]\ndebug = "full"
+manifest profile.<name>.debug - profile.release.debug = true => [profile.release]\ndebug = "full"
+manifest profile.<name>.debug - profile.release.debug = false => [profile.release]\ndebug = "none"
+manifest profile.<name>.debug - profile.release.debug = "none" => [profile.release]\ndebug = "none"
+manifest profile.<name>.debug - profile.release.debug = "line-directives-only" => [profile.release]\ndebug = "line-directives"
+manifest profile.<name>.debug - profile.release.debug = "line-tables-only" => [profile.release]\ndebug = "line-tables"
+manifest profile.<name>.debug - profile.release.debug = "limited" => [profile.release]\ndebug = "limited"
+manifest profile.<name>.debug - profile.release.debug = "full" => [profile.release]\ndebug = "full"
+manifest profile.<name>.debug-assertions - profile.release.debug-assertions = true => [profile.release]\ndebug-assertions = true
+manifest profile.<name>.incremental SR3008 profile.dev.incremental = false
+manifest profile.<name>.inherits - profile.fast.inherits = "release" => [profile.fast]\ninherits = "release"
+manifest profile.<name>.lto - profile.release.lto = "thin" => [profile.release]\nlto = "thin"
+manifest profile.<name>.opt-level - profile.dev.opt-level = 1 => [profile.dev]\nopt-level = 1
+manifest profile.<name>.overflow-checks - profile.release.overflow-checks = true => [profile.release]\noverflow-checks = true
+manifest profile.<name>.package - profile.release.package.b = { opt-level = 2 } => [profile.release.packages.b]\nopt-level = 2
+manifest profile.<name>.panic - profile.release.panic = "abort" => [profile.release]\npanic = "abort"
+manifest profile.<name>.rpath SR3002 profile.release.rpath = true
+manifest profile.<name>.split-debuginfo - profile.release.split-debuginfo = "off" => [profile.release]\nsplit-debuginfo = "off"
+manifest profile.<name>.split-debuginfo - profile.release.split-debuginfo = "packed" => [profile.release]\nsplit-debuginfo = "packed"
+manifest profile.<name>.split-debuginfo - profile.release.split-debuginfo = "unpacked" => [profile.release]\nsplit-debuginfo = "unpacked"
+manifest profile.<name>.strip - profile.release.strip = true => [profile.release]\nstrip = true
+manifest profile.<name>.trim-paths SR3008 profile.release.trim-paths = "all"
+manifest replace SR3004 replace."b:0.1.0" = { path = "b" } => [patch]\nb = { path = "b" }
+manifest target.<platform>.build-dependencies.<name> - target.'cfg(unix)'.build-dependencies.b = { path = "b" } => [build-deps]\nb = { path = "b", when = "cfg(unix)" }
+manifest target.<platform>.dependencies.<name> - target.'cfg(unix)'.dependencies.b = { path = "b" } => [deps]\nb = { path = "b", when = "cfg(unix)" }
+manifest target.<platform>.dev-dependencies.<name> - target.'cfg(unix)'.dev-dependencies.b = { path = "b" } => [test-deps]\nb = { path = "b", when = "cfg(unix)" }
+manifest test.bench SR3002 test = [{ name = "x", path = "src/x.rs", bench = true }]
+manifest test.doc SR3002 test = [{ name = "x", path = "src/x.rs", doc = true }]
+manifest test.doctest SR3002 test = [{ name = "x", path = "src/x.rs", doctest = true }]
+manifest test.edition - test = [{ name = "x", path = "src/x.rs", edition = "2018" }] => [crates.x]\nkind = "test"\npath = "src/x.rs"\nedition = "2018"
+manifest test.harness - test = [{ name = "x", path = "src/x.rs", harness = false }] => [crates.x]\nkind = "test"\npath = "src/x.rs"\nharness = false
+manifest test.name - test = [{ name = "x", path = "src/x.rs" }] => [crates.x]\nkind = "test"\npath = "src/x.rs"
+manifest test.path - test = [{ name = "x", path = "src/x.rs" }] => [crates.x]\nkind = "test"\npath = "src/x.rs"
+manifest test.plugin SR3002 test = [{ name = "x", path = "src/x.rs", plugin = true }]
+manifest test.required-features - test = [{ name = "x", path = "src/x.rs", required-features = ["f"] }]\nfeatures.f = [] => [crates.x]\nkind = "test"\npath = "src/x.rs"\nrequires = ["f"]
+manifest test.test - test = [{ name = "x", path = "src/x.rs", test = false }] => [crates.x]\nkind = "test"\npath = "src/x.rs"\ntest = false
+manifest workspace.default-members - workspace.default-members = ["."] => default-members = ["a"]
+manifest workspace.dependencies.<name> - workspace.dependencies.log = "0.4" => [workspace.deps]\nlog = "0.4"
+manifest workspace.exclude - workspace.exclude = ["b"] => [workspace]\nmembers = ["!b"]
+manifest workspace.lints.<tool>.<name> - workspace.lints.rust.unsafe_code = "forbid"\nlints.workspace = true => [lints]\nunsafe_code = "forbid"
+manifest workspace.members - workspace.members = ["b"] => [workspace]\nmembers = ["b"]
+manifest workspace.metadata.<name> - workspace.metadata.docs = { all = true } => [workspace.metadata.docs]\nall = true
+manifest workspace.package.authors SR3002 workspace.package.authors = ["A"]
+manifest workspace.package.categories - workspace.package.categories = ["development-tools"]\npackage.categories.workspace = true => categories = ["development-tools"]
+manifest workspace.package.description - workspace.package.description = "W"\npackage.description.workspace = true => description = "W"
+manifest workspace.package.documentation - workspace.package.documentation = "https://docs.example/w"\npackage.documentation.workspace = true => documentation = "https://docs.example/w"
+manifest workspace.package.edition - workspace.package.edition = "2024"\npackage.edition.workspace = true => edition = "2024"
+manifest workspace.package.exclude - workspace.package.exclude = ["tests/data"]\npackage.exclude.workspace = true => exclude = ["tests/data"]
+manifest workspace.package.homepage - workspace.package.homepage = "https://example.com"\npackage.homepage.workspace = true => homepage = "https://example.com"
+manifest workspace.package.include - workspace.package.include = ["src"]\npackage.include.workspace = true => include = ["src"]
+manifest workspace.package.keywords - workspace.package.keywords = ["build"]\npackage.keywords.workspace = true => keywords = ["build"]
+manifest workspace.package.license - workspace.package.license = "MIT"\npackage.license.workspace = true => license = "MIT"
+manifest workspace.package.license-file - workspace.package.license-file = "LICENSE"\npackage.license-file.workspace = true => license-file = "LICENSE"
+manifest workspace.package.publish - workspace.package.publish = true\npackage.publish.workspace = true\npackage.license = "MIT"\npackage.description = "A" => publish = true
+manifest workspace.package.readme - workspace.package.readme = "R.md"\npackage.readme.workspace = true => readme = "R.md"
+manifest workspace.package.repository - workspace.package.repository = "https://example.com/w"\npackage.repository.workspace = true => repository = "https://example.com/w"
+manifest workspace.package.rust-version - workspace.package.rust-version = "1.80"\npackage.rust-version.workspace = true => rust-version = "1.80"
+manifest workspace.package.version - workspace.package.version = "3.0.0"\npackage.version.workspace = true => version = "3.0.0"
+manifest workspace.resolver SR3004 workspace.resolver = "2"
+toolchain toolchain.channel - toolchain.channel = "1.90.0" => [toolchain]\nchannel = "1.90.0"
+toolchain toolchain.components - toolchain.components = ["clippy"] => [toolchain]\ncomponents = ["clippy"]
+toolchain toolchain.path SR3006 toolchain.path = "/opt/rust"
+toolchain toolchain.profile SR3008 toolchain.profile = "minimal"
+toolchain toolchain.targets - toolchain.targets = ["wasm32-unknown-unknown"] => [toolchain]\nstd = ["wasm32-unknown-unknown"]

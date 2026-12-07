@@ -1,0 +1,147 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run: ${{ steps.select.outputs.run }}
+    steps:
+      - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the public file list
+        shell: python
+        run: |
+          import os, pathlib, subprocess
+          private_files = {"agents.md", "architecture.md", "claude.md", "justfile"}
+          private_docs = {"design", "distribution", "evidence", "specs", "tasks"}
+          for name in subprocess.check_output(["git", "ls-files", "-z"]).split(b"\0")[:-1]:
+              path = pathlib.PurePosixPath(os.fsdecode(name).lower())
+              if (path.name in private_files or {".agents", ".claude"}.intersection(path.parts)
+                      or (len(path.parts) > 1 and path.parts[0] == "docs" and path.parts[1] in private_docs)):
+                  raise SystemExit(f"Private file in Git: {path}")
+      - id: passed
+        if: github.event_name == 'push'
+        uses: ./.github/actions/passed
+        with:
+          workflow: ci.yml
+      - id: select
+        name: Select platform checks
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || steps.passed.outputs.sha }}
+        run: |
+          run=true
+          if [[ -n "$BASE" ]] && git diff --quiet --no-renames "$BASE" HEAD -- . \
+            ':(exclude)assets/*.cast.gz' ':(exclude)assets/subrosa-demo.*' ':(exclude)docs/guides/replay-the-demo.md'; then
+            run=false
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+  ci:
+    name: ${{ matrix.lane }}
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    strategy:
+      fail-fast: false
+      # The supported lanes. deny.toml checks the graph of each target here.
+      matrix:
+        include:
+          - lane: linux-x64-gnu
+            runner: ubuntu-24.04
+            host: x86_64-unknown-linux-gnu
+          - lane: linux-arm64-gnu
+            runner: ubuntu-24.04-arm
+            host: aarch64-unknown-linux-gnu
+          - lane: windows-x64-msvc
+            runner: windows-2025
+            host: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    steps:
+      - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/rust
+        with:
+          host-triple: ${{ matrix.host }}
+
+      - uses: ./.github/actions/tools
+        with:
+          host-triple: ${{ matrix.host }}
+
+      - name: cargo xtask gate --check
+        shell: bash
+        env:
+          # A lane never fuzzes live. Live fuzzing waits for the readiness
+          # campaign of v0.1. Each lane replays the corpus.
+          SUBROSA_FUZZ_RUNS: "0"
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then set -- .github/run-with-memory; fi
+          "$@" cargo xtask gate --check
+
+      - name: Keep test reports
+        if: failure()
+        uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
+        with:
+          name: ci-${{ matrix.lane }}
+          path: target/nextest/ci/junit.xml
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # subrosa formats, checks, builds, and tests this repository, then Cargo runs the same steps, each one timed.
+  # A push takes a warm store from the cache. self-host.yml runs the job each day with a cold store.
+  self-host:
+    name: self-host
+    needs: [plan, ci]
+    if: needs.plan.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/rust
+        with:
+          host-triple: x86_64-unknown-linux-gnu
+
+      # `sr test` runs the tests of an older toolchain, which need the old compiler `OLD_RUSTC` of
+      # xtask/src/toolchain.rs.
+      - uses: ./.github/actions/tools
+        with:
+          host-triple: x86_64-unknown-linux-gnu
+
+      - uses: "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" # v6.1.0
+        with:
+          path: ~/.cache/sr-self-host
+          key: self-host-${{ github.sha }}
+          restore-keys: self-host-
+
+      - name: cargo xtask self-host
+        shell: bash
+        run: .github/run-with-memory cargo xtask self-host --store ~/.cache/sr-self-host

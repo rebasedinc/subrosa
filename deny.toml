@@ -1,0 +1,115 @@
+# cargo-deny: advisories, licenses, bans, and sources over the locked graph of
+# each member of every workspace (main with xtask, fuzz/, tools/semver-oracle/).
+# The version is pinned in xtask/src/toolchain.rs; `cargo xtask gate` runs
+# `cargo deny --workspace --locked check all`.
+
+[graph]
+# Every supported target: the lanes of the ci.yml matrix, the local macOS lane,
+# and the run-only tier.
+targets = [
+  "aarch64-apple-darwin",
+  "aarch64-unknown-linux-gnu",
+  "powerpc64le-unknown-linux-gnu",
+  "riscv64gc-unknown-linux-gnu",
+  "s390x-unknown-linux-gnu",
+  "x86_64-pc-windows-msvc",
+  "x86_64-unknown-linux-gnu",
+]
+
+[advisories]
+yanked = "deny"
+unmaintained = "all"
+unsound = "all"
+unused-ignored-advisory = "deny"
+
+[licenses]
+# subrosa is Apache-2.0 and ships as a binary; every crate in the
+# graph must be usable under one of these.
+allow = ["Apache-2.0", "MIT"]
+confidence-threshold = 0.93
+# One policy covers three workspaces; the libfuzzer-sys exception applies only
+# to fuzz/, so it is expected to be unmatched in the other two.
+unused-license-exception = "allow"
+
+# libFuzzer is LLVM code under NCSA. It is dev-only (the fuzz workspace) and
+# never linked into `sr`.
+[[licenses.exceptions]]
+crate = "libfuzzer-sys"
+allow = ["NCSA"]
+
+# The certificate checks of rustls (overview §13.5, owner approval 2026-10-22).
+[[licenses.exceptions]]
+crate = "rustls-webpki"
+allow = ["ISC"]
+
+[[licenses.exceptions]]
+crate = "untrusted"
+allow = ["ISC"]
+
+[[licenses.exceptions]]
+crate = "subtle"
+allow = ["BSD-3-Clause"]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# The fuzz and oracle workspaces depend on subrosa by path, with no version.
+# Allowed only because every crate here is private (`publish = false`).
+allow-wildcard-paths = true
+highlight = "all"
+# subrosa compiles no C or C++, and links no native library other than the C library of the system (owner,
+# 2026-10-08). Only the fuzz workspace builds C++: libfuzzer-sys builds libFuzzer with cc. So only the deny run of
+# the fuzz workspace checks that each wrapper is used (`cargo xtask gate`).
+deny = [
+  { crate = "cc", wrappers = ["libfuzzer-sys"], reason = "a build that compiles C" },
+  { crate = "cmake", reason = "a build that compiles C" },
+  { crate = "bindgen", reason = "bindings to a C library" },
+  { crate = "pkg-config", reason = "a link to a native library" },
+  { crate = "vcpkg", reason = "a link to a native library" },
+  # TLS runs on one crypto provider, rscrypto-rustls (owner, 2026-10-17), with entropy from `sys` (owner,
+  # 2026-10-22). Only the fuzz workspace links getrandom: jobserver, of the build of libFuzzer, takes it.
+  { crate = "ring", reason = "a second crypto provider, built from C" },
+  { crate = "aws-lc-rs", reason = "a second crypto provider, built from C" },
+  { crate = "aws-lc-sys", reason = "a second crypto provider, built from C" },
+  { crate = "getrandom", wrappers = ["jobserver"], reason = "subrosa takes entropy from `sys`" },
+]
+
+# rscrypto (overview §13.5) is linked with exactly these features; its closure
+# is rscrypto alone. `parallel` would bring rayon. The TLS primitives come
+# through rscrypto-rustls (owner approval 2026-10-22).
+[[bans.features]]
+crate = "rscrypto"
+allow = [
+  "aes-gcm",
+  "alloc",
+  "blake3",
+  "chacha20poly1305",
+  "crc32",
+  "ecdsa-p256",
+  "ecdsa-p384",
+  "ed25519",
+  "hkdf",
+  "hmac",
+  "ml-kem",
+  "p256-ecdh",
+  "p384-ecdh",
+  "rapidhash",
+  "rsa",
+  "sha2",
+  "sha3",
+  "siphash",
+  "std",
+  "x25519",
+]
+exact = true
+
+[bans.std-replacements]
+scope = "workspace"
+level = "warn"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# Owned libraries come from their Git main branch.
+allow-git = ["https://github.com/loadingalias/rscrypto", "https://github.com/loadingalias/rsasync"]

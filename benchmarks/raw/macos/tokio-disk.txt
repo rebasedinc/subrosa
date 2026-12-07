@@ -1,0 +1,5 @@
+worktree 1 commit aa611c6b958339da2f3543186301901b14259e89 wall 39.317s Exited(0)
+worktree 1: 236 integration tests, 806792272 distinct binary bytes across all commits
+worktree 2 commit 993c0172df3cdd6955fa393b19bf3d9fcf9d252c wall 35.904s Exited(0)
+worktree 2: 236 integration tests, 1613584544 distinct binary bytes across all commits
+idle live build bytes 0, pinned 416718848, physical 416731136, budget 536870912

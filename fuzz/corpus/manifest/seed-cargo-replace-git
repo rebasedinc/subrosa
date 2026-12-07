@@ -1,0 +1,10 @@
+€[package]
+name = "a"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+b = "0.1"
+
+[replace]
+"git+https://example.com/b?tag=v1#b:0.1.0" = { path = "b" }

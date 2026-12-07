@@ -1,0 +1,1272 @@
+//! The export of a native project: the Cargo files that `sr export` writes from the native files, and one
+//! line for each native item that the export leaves out, or that Cargo reads with another meaning.
+
+use std::{borrow::Cow, fmt::Write as _, io, path::Path};
+
+use super::{HeldLock, Members, entry, lock_text, locked, manifest, members, membership, workspace_metadata};
+use crate::{
+    diagnostic::Diagnostic,
+    digest::{B3, Domain, Encoder},
+    format::{
+        lock::Lock,
+        semver::{Bucket, Version},
+        toml,
+    },
+    model::{
+        Interner, Names,
+        hash::{FastMap, FastSet},
+    },
+    plan::profile::{Codegen, Packages, chain, resolve},
+    project::{
+        BUILTIN_PROFILES, CrateKind, GitRef, Lint, Outline, ProfileSettings, Settings, Source, THIRD_PARTY,
+        TestSettings, between,
+    },
+    sys::fs::normal,
+    view::read::{Dep, Package, Target, View},
+};
+
+/// The first line of each `Cargo.toml` and of `rust-toolchain.toml` of the export.
+pub(crate) const HEADER: &str =
+    "# sr export writes this file from subrosa.toml. Edit subrosa.toml, then run sr export.\n";
+
+/// One profile, by its name, with the built-in profile that it starts from, the effective settings of each class
+/// (first-party, dependency, host), and the settings of each package.
+pub(crate) type Resolved = (String, &'static str, [Codegen; 3], Packages);
+
+/// What the export reads beside the view.
+#[derive(Debug)]
+pub(crate) struct Inputs<'i> {
+    /// The names of the resolved compiler flags.
+    names: &'i Interner,
+    pub(crate) settings: &'i Settings,
+    /// The root `[test]`.
+    pub(crate) test: &'i TestSettings,
+    /// Each built-in profile, then each custom profile ([`profiles`]).
+    pub(crate) profiles: &'i [Resolved],
+    pub(crate) domains: usize,
+    /// Whether a lock holds a solution other than `default`.
+    pub(crate) solutions: bool,
+    /// The locked release: that of the build toolchain of `subrosa.lock`, else that of a root `[toolchain] channel` that
+    /// names a version. `None` for another channel, which gives the forms of a new Cargo. The export reads only declared
+    /// inputs, so two machines give one export.
+    pub(crate) release: Option<Version>,
+    /// The root `Cargo.lock` that the project holds, or an empty one with no such file. The export keeps its text when
+    /// it binds the packages of the export, each short git `rev` of it, and with `[toolchain] targets` each of its
+    /// packages that only the lock rule of Cargo needs.
+    pub(crate) held: &'i HeldLock,
+}
+
+impl<'i> Inputs<'i> {
+    /// The inputs of the export of the project of `outline`, with its root `[test]`, the profiles `profiles` of its root
+    /// settings, and the lock of each of its domains, the default domain first. The export reads no toolchain and no
+    /// channel manifest.
+    pub(crate) fn of<'l>(
+        names: &'i Interner,
+        outline: &'i Outline,
+        test: &'i TestSettings,
+        (profiles, held): (&'i [Resolved], &'i HeldLock),
+        locks: impl IntoIterator<Item = &'l Lock>,
+    ) -> Self {
+        let locks: Vec<&Lock> = locks.into_iter().collect();
+        let channel = (outline.settings.toolchain.as_ref()).and_then(|toolchain| toolchain.channel.as_deref());
+        Self {
+            names,
+            settings: &outline.settings,
+            test,
+            profiles,
+            domains: outline.domains.len(),
+            solutions: locks.iter().any(|lock| !lock.solutions.is_empty()),
+            release: (locks.first().and_then(|lock| lock.build.as_ref()))
+                .map(|build| build.release.clone())
+                .or_else(|| crate::resolve::release(channel?)),
+            held,
+        }
+    }
+}
+
+/// The export of a project: each file by its path from the root, in path order, with its text, and the lines.
+#[derive(Debug)]
+pub(crate) struct Export {
+    pub(crate) files: Vec<(String, String)>,
+    pub(crate) lines: Vec<Diagnostic>,
+}
+
+/// The path of each file of the export, with `/`, in the order that the export renders them:
+/// the `Cargo.toml` of each member of `dirs`, the directory of each member but the root, then the root `Cargo.toml`,
+/// `Cargo.lock`, and `rust-toolchain.toml` when the root `[toolchain]` names a channel.
+pub(crate) fn paths<'d>(dirs: impl IntoIterator<Item = &'d str>, settings: &Settings) -> Vec<String> {
+    let channel = (settings.toolchain.as_ref()).is_some_and(|toolchain| toolchain.channel.is_some());
+    let root = ["Cargo.toml", "Cargo.lock"]
+        .into_iter()
+        .chain(channel.then_some("rust-toolchain.toml"));
+    (dirs.into_iter().map(|dir| format!("{dir}/Cargo.toml")))
+        .chain(root.map(str::to_owned))
+        .collect()
+}
+
+/// The lines of `bytes`: its text split at each LF, with one CR at the end of a line gone, and no
+/// line after the last LF, as in `str::lines`. So CRLF endings and a last line with no ending hold the lines of LF
+/// ones.
+fn lines_of(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+    (bytes.split_inclusive(|&byte| byte == b'\n')).map(|line| match line.strip_suffix(b"\n") {
+        Some(line) => line.strip_suffix(b"\r").unwrap_or(line),
+        None => line,
+    })
+}
+
+/// The digest of the lines of `bytes`: two files have one digest when they hold the same lines ([`lines_of`]).
+pub(crate) fn digest(bytes: &[u8]) -> B3 {
+    let mut e = Encoder::new(Domain::Fingerprint);
+    for line in lines_of(bytes) {
+        e.bytes(line);
+    }
+    e.finish()
+}
+
+/// The first line where two texts differ: its number from 1, then that line of each, `None` past its last line.
+pub(crate) type Change<'l> = (usize, Option<&'l [u8]>, Option<&'l [u8]>);
+
+/// The first line where the lines of `held` and those of `text` differ, for two texts whose [`digest`] differs. Two texts
+/// with the same lines ([`lines_of`]) give the line after the last.
+pub(crate) fn first_change<'l>(held: &'l [u8], text: &'l str) -> Change<'l> {
+    let (mut held, mut text) = (lines_of(held), lines_of(text.as_bytes()));
+    let mut at = 0;
+    loop {
+        at += 1;
+        match (held.next(), text.next()) {
+            (one, other) if one != other || one.is_none() => return (at, one, other),
+            _ => {}
+        }
+    }
+}
+
+/// Each built-in profile, then each custom profile of `settings`, with its effective settings. Each flag is a symbol of
+/// `names`. Cargo has no use of the built-in `coverage` or `fuzz`, because cargo-llvm-cov and cargo-fuzz give their own
+/// flags. So each comes only when a declared profile is it or inherits it.
+///
+/// # Errors
+///
+/// The names cannot take a flag.
+pub(crate) fn profiles(names: &Names, settings: &Settings) -> io::Result<Vec<Resolved>> {
+    let declared = &settings.profiles;
+    let chains: Vec<_> = (declared.iter())
+        .filter_map(|profile| chain(declared, &profile.name))
+        .collect();
+    let covered = chains.iter().any(|(_, covered, _)| *covered);
+    let fuzzed = chains.iter().any(|(base, ..)| *base == "fuzz");
+    let custom = (declared.iter())
+        .map(|profile| profile.name.as_str())
+        .filter(|name| !BUILTIN_PROFILES.contains(name));
+    (BUILTIN_PROFILES.iter().copied())
+        .filter(|name| match *name {
+            "coverage" => covered,
+            "fuzz" => fuzzed,
+            _ => true,
+        })
+        .chain(custom)
+        .filter_map(|name| {
+            let resolved = resolve(names, &settings.profiles, name).transpose()?;
+            Some(resolved.map(|(base, classes, packages)| (name.to_owned(), base, classes, packages)))
+        })
+        .collect()
+}
+
+/// The export of `view` with `inputs`.
+///
+/// # Errors
+///
+/// SR3014 for each item with no Cargo form: a package with two library crates, two domains that bind two versions of
+/// one compatibility line, and two entries of one dependency of a package that differ.
+pub(crate) fn export(view: &View, inputs: &Inputs<'_>) -> Result<Export, Vec<Diagnostic>> {
+    let built = short(built(view), inputs.held);
+    Ok(Export {
+        files: files_of(&built, inputs)?,
+        lines: lines(view, &built, inputs),
+    })
+}
+
+/// The view of the files of the export, which gives back the Cargo layout that the import read. The package of
+/// cargo-fuzz (`cargo-fuzz = true` in `[package.metadata]`) that was the root of its own workspace is in a domain of its
+/// own: it is no Cargo member, so `exclude` names its directory, and its own Cargo files and `Cargo.lock` stay. One of
+/// the root workspace stays a member, with each fuzz crate as the `[[bin]]` of cargo-fuzz. Cargo builds no fuzz crate of
+/// another package, so it keeps no fuzz crate and no dependency that only a fuzz crate declares, and a member of fuzz
+/// crates alone is no Cargo member.
+/// Then each lock binds no record of such a dependency, and each record that no binding reaches goes, so Cargo writes no
+/// lock again.
+fn built(view: &View) -> Cow<'_, View> {
+    // The package of cargo-fuzz that was the root of its own Cargo workspace: the import takes that workspace as a
+    // domain of its own, and the package keeps `cargo-fuzz = true` of its `[package.metadata]`.
+    let own = |package: &Package| {
+        package.cargo_fuzz()
+            && (view.members.iter()).any(|member| member.name == package.name && member.domain != "default")
+    };
+    let fuzzed = |package: &&Package| {
+        package.member
+            && (own(package) || (!package.cargo_fuzz() && package.crates.iter().any(|krate| krate.kind == "fuzz")))
+    };
+    if !view.packages.iter().any(|package| fuzzed(&package)) {
+        return Cow::Borrowed(view);
+    }
+    let mut built = view.clone();
+    let mut apart = Vec::new();
+    for package in built.packages.iter_mut().filter(|package| package.member) {
+        if own(package) {
+            apart.push((package.dir.clone(), package.name.clone()));
+            continue;
+        }
+        // A package of cargo-fuzz in the root workspace keeps each fuzz crate as the `[[bin]]` of cargo-fuzz.
+        if package.cargo_fuzz() {
+            continue;
+        }
+        let fuzz: Vec<String> = (package.crates.iter())
+            .filter(|krate| krate.kind == "fuzz")
+            .map(|krate| krate.name.clone())
+            .collect();
+        if !fuzz.is_empty() && fuzz.len() == package.crates.len() {
+            apart.push((package.dir.clone(), package.name.clone()));
+        }
+        package.crates.retain(|krate| krate.kind != "fuzz");
+        package
+            .deps
+            .retain(|dep| dep.scope.as_ref().is_none_or(|scope| !fuzz.contains(scope)));
+    }
+    for (dir, name) in &apart {
+        built
+            .packages
+            .retain(|package| !package.member || package.name != *name);
+        built.members.retain(|member| member.name != *name);
+        built.members_form.retain(|entry| entry != dir);
+        if !built.exclude.contains(dir) {
+            built.exclude.push(dir.clone());
+        }
+    }
+    let names: FastMap<&str, &str> = (view.records.iter())
+        .map(|record| (record.id.as_str(), record.name.as_str()))
+        .collect();
+    let (packages, members) = (&built.packages, &mut built.members);
+    for member in members.iter_mut() {
+        let Some(package) = (packages.iter()).find(|package| package.member && package.name == member.name) else {
+            continue;
+        };
+        let wanted = |name: &str| {
+            (package.deps.iter()).any(|dep| matches!(&dep.target, Target::External(held, ..) if held == name))
+        };
+        member
+            .deps
+            .retain(|id| names.get(id.as_str()).is_none_or(|name| wanted(name)));
+    }
+    // An identity names a record of one lock, so each domain reaches its own records.
+    let edges: FastMap<(&str, &str), &[String]> = (view.records.iter())
+        .map(|record| ((record.domain.as_str(), record.id.as_str()), &record.deps[..]))
+        .collect();
+    let mut reached = FastSet::default();
+    let mut pending: Vec<_> = built
+        .members
+        .iter()
+        .flat_map(|member| member.deps.iter().map(|id| (member.domain.as_str(), id.as_str())))
+        .collect();
+    while let Some((domain, id)) = pending.pop() {
+        if reached.insert((domain, id))
+            && let Some(deps) = edges.get(&(domain, id))
+        {
+            pending.extend(deps.iter().map(|dep| (domain, dep.as_str())));
+        }
+    }
+    built
+        .records
+        .retain(|record| reached.contains(&(record.domain.as_str(), record.id.as_str())));
+    Cow::Owned(built)
+}
+
+/// `view` with the short `rev` of each git source that the `Cargo.lock` `held` of the project writes short. A native
+/// `rev` names a full revision, so the import writes it so. Cargo keeps the `rev` of the manifest in the source of the
+/// lock, and refuses a lock of another `rev` with `--locked`. So a `rev` of the URL and the full revision of such a source
+/// takes its short form again, in each manifest and in the lock.
+fn short<'v>(view: Cow<'v, View>, held: &HeldLock) -> Cow<'v, View> {
+    if held.short.is_empty() {
+        return view;
+    }
+    let mut view = view.into_owned();
+    let shorten = |source: &mut Source| {
+        if let Source::Git {
+            url,
+            reference: GitRef::Rev(rev),
+        } = source
+            && let Some(written) = held.short_rev(url, rev)
+        {
+            *rev = written.to_owned();
+        }
+    };
+    for package in &mut view.packages {
+        for dep in &mut package.deps {
+            if let Target::External(_, _, source) = &mut dep.target {
+                shorten(source);
+            }
+        }
+    }
+    for record in &mut view.records {
+        shorten(&mut record.source);
+    }
+    Cow::Owned(view)
+}
+
+/// Each file of the export of `view` with `inputs`, by its path from the root, in path order, with its text. It gives
+/// no line of an item that the export leaves out.
+///
+/// # Errors
+///
+/// SR3014 for each item with no Cargo form, as [`export`] gives it.
+pub(crate) fn files(view: &View, inputs: &Inputs<'_>) -> Result<Vec<(String, String)>, Vec<Diagnostic>> {
+    files_of(&short(built(view), inputs.held), inputs)
+}
+
+/// Each file of the export of `view`, the view of the files ([`built`]), with `inputs`, as [`files`] gives it.
+fn files_of(view: &View, inputs: &Inputs<'_>) -> Result<Vec<(String, String)>, Vec<Diagnostic>> {
+    let form = Form::of(view, inputs);
+    let mut errors = no_form(view);
+    let dirs = (view.packages.iter())
+        .filter(|package| package.member && !package.dir.is_empty())
+        .map(|package| package.dir.as_str());
+    let mut files = Vec::new();
+    for path in paths(dirs, inputs.settings) {
+        match form.file(view, inputs, &path) {
+            Some(Ok(text)) => files.push((path, text)),
+            Some(Err(error)) => errors.push(error),
+            None => {}
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    files.sort();
+    Ok(files)
+}
+
+/// The text of each file of `paths` of the export of `view` with `inputs`, in the order of `paths`. It serves the notes
+/// of the files that differ from their export, with one render of the view. A path that is no file of the export, or a file
+/// with no Cargo form, gives an empty text.
+pub(crate) fn exported(view: &View, inputs: &Inputs<'_>, paths: &[&str]) -> Vec<String> {
+    let view = short(built(view), inputs.held);
+    let form = Form::of(&view, inputs);
+    (paths.iter())
+        .map(|path| (form.file(&view, inputs, path).and_then(Result::ok)).unwrap_or_default())
+        .collect()
+}
+
+/// What each file of the export reads of the view beside the inputs: each member by its name, and each member but the
+/// root by its directory. Then whether the oldest Cargo that it serves refuses resolver 3, and the format of the lock
+/// that this Cargo writes.
+struct Form<'v> {
+    members: Members<'v>,
+    dirs: Members<'v>,
+    old: bool,
+    lock: u8,
+}
+
+impl<'v> Form<'v> {
+    /// The form of the export of `view` with `inputs`. The locked release and the oldest `rust-version` of a member give
+    /// the oldest Cargo.
+    fn of(view: &'v View, inputs: &Inputs<'_>) -> Self {
+        let oldest = (view.packages.iter())
+            .filter(|package| package.member)
+            .filter_map(|package| crate::resolve::release(package.rust_version.as_deref()?))
+            .min();
+        let release = inputs.release.as_ref();
+        let below = |minor: u64| {
+            oldest
+                .as_ref()
+                .is_some_and(|oldest| *oldest < Version::new(1, minor, 0))
+        };
+        let older = |minor: u64| release.is_some_and(|release| *release < Version::new(1, minor, 0));
+        let dirs = (view.packages.iter())
+            .filter(|package| package.member && !package.dir.is_empty())
+            .map(|package| (package.dir.as_str(), package))
+            .collect();
+        Self {
+            members: members(view),
+            dirs,
+            // Cargo before 1.84 refuses resolver 3.
+            old: below(84) || older(84),
+            // The Cargo of the locked toolchain writes format 4 from 1.83, and format 3 below a `rust-version` of 1.78.
+            lock: if older(83) || below(78) { 3 } else { 4 },
+        }
+    }
+
+    /// The text of the file `path` of the export of `view` with `inputs`. `None` for a path that is no file of the
+    /// export.
+    ///
+    /// # Errors
+    ///
+    /// SR3014 for a manifest with two entries of one dependency of one table that differ.
+    fn file(&self, view: &View, inputs: &Inputs<'_>, path: &str) -> Option<Result<String, Diagnostic>> {
+        Some(match path {
+            "Cargo.toml" => root(view, &self.members, inputs, self.old),
+            "Cargo.lock" => Ok(lock_text(&export_lock(view, inputs), inputs.held, self.lock)),
+            "rust-toolchain.toml" => {
+                let toolchain = inputs.settings.toolchain.as_ref()?;
+                let mut text = format!(
+                    "{HEADER}[toolchain]\nchannel = {}\n",
+                    toml::quote(toolchain.channel.as_ref()?)
+                );
+                for (key, items) in [("components", &toolchain.components), ("targets", &toolchain.std)] {
+                    if !items.is_empty() {
+                        writeln!(text, "{key} = {}", toml::string_array(items)).unwrap_or_default();
+                    }
+                }
+                Ok(text)
+            }
+            path => {
+                let package = self.dirs.get(path.strip_suffix("/Cargo.toml")?)?;
+                member(&self.members, package, inputs.settings).map(|text| format!("{HEADER}{text}"))
+            }
+        })
+    }
+}
+
+/// SR3014 for each member with two library crates, and for two domains that bind two versions of one compatibility line
+/// of a package.
+fn no_form(view: &View) -> Vec<Diagnostic> {
+    let mut errors = Vec::new();
+    for package in view.packages.iter().filter(|package| package.member) {
+        let mut libraries: Vec<&str> = (package.crates.iter())
+            .filter(|krate| CrateKind::parse(&krate.kind).is_some_and(CrateKind::is_library))
+            .map(|krate| krate.name.as_str())
+            .collect();
+        libraries.sort_unstable();
+        libraries.dedup();
+        if libraries.len() > 1 {
+            let message = format!(
+                "`{}`: the package `{}` has the library crates `{}`, and a Cargo package holds one library",
+                manifest_of(&package.dir),
+                package.name,
+                libraries.join("`, `")
+            );
+            errors.push(no_cargo_form(message).help("make each other library crate a member package"));
+        }
+    }
+    let mut bound: Vec<(&str, Bucket, &str, &str)> = (view.records.iter())
+        .filter_map(|record| {
+            let version = Version::parse(&record.version).ok()?;
+            let line = version.compat_bucket();
+            Some((
+                record.name.as_str(),
+                line,
+                record.version.as_str(),
+                record.domain.as_str(),
+            ))
+        })
+        .collect();
+    bound.sort_unstable();
+    bound.dedup();
+    /// The name and the compatibility line of a binding.
+    fn line<'b>(binding: &(&'b str, Bucket, &str, &str)) -> (&'b str, Bucket) {
+        (binding.0, binding.1)
+    }
+    for pair in bound.windows(2) {
+        let [a, b] = pair else {
+            continue;
+        };
+        let ((name, _, one, first), (_, _, two, second)) = (a, b);
+        if line(a) == line(b) && one != two && first != second {
+            let message = format!(
+                "`{}`: the domains `{first}` and `{second}` bind `{name}` {one} and {two}, two versions of one \
+                 compatibility line, and one resolve of Cargo holds one",
+                crate::MANIFEST
+            );
+            errors.push(no_cargo_form(message).help(format!("give each domain one version of `{name}`")));
+        }
+    }
+    errors
+}
+
+/// SR3014 with `message`.
+fn no_cargo_form(message: String) -> Diagnostic {
+    Diagnostic::error("SR3014", message).note("the project has no Cargo form, so `sr export` writes nothing")
+}
+
+/// The native manifest of the package in `dir`, from the root.
+fn manifest_of(dir: &str) -> String {
+    match dir {
+        "" => crate::MANIFEST.to_owned(),
+        dir => format!("{dir}/{}", crate::MANIFEST),
+    }
+}
+
+/// The `Cargo.toml` of the member `package`, with no header: the served form, with `version = "0.0.0"`
+/// for a member with no version, with no artifact dependency, with one entry for each dependency of a table, and with
+/// its lints. The served form names the version of each member that a normal or a build edge names.
+///
+/// # Errors
+///
+/// SR3014 for two entries of one dependency of one table that differ: the `deps` of two crates of the package.
+fn member(members: &Members<'_>, package: &Package, settings: &Settings) -> Result<String, Diagnostic> {
+    let mut kept = package.clone();
+    kept.version.get_or_insert_with(|| "0.0.0".to_owned());
+    kept.deps.retain(|dep| !dep.artifact && super::cargo_edge(dep));
+    // The `deps` of each crate join the table of their class: the first entry of each key stays.
+    let first = {
+        let mut written: Vec<(Key<'_>, String)> = Vec::new();
+        let mut first = Vec::with_capacity(kept.deps.len());
+        for dep in &kept.deps {
+            let text = entry(members, package, dep);
+            match written.iter().find(|(held, _)| *held == key(dep)) {
+                Some((_, held)) if *held != text => {
+                    let message = format!(
+                        "`{}`: two entries of the dependency `{}` differ, and a Cargo package holds one entry of each \
+                         name",
+                        manifest_of(&package.dir),
+                        dep.name
+                    );
+                    return Err(no_cargo_form(message).help(format!("give each crate one entry of `{}`", dep.name)));
+                }
+                Some(_) => first.push(false),
+                None => {
+                    written.push((key(dep), text));
+                    first.push(true);
+                }
+            }
+        }
+        first
+    };
+    let mut first = first.into_iter();
+    kept.deps.retain(|_| first.next().unwrap_or(false));
+    let mut text = manifest(&kept, |dep| entry(members, package, dep));
+    text.push_str(&member_lints(package, &settings.lints));
+    Ok(text)
+}
+
+/// The root `Cargo.toml`: the header, the package of the root, if any, then `[workspace]` with each other member, each
+/// `!` entry of `members` as `exclude`, and the resolver, `[workspace.lints]`, `[patch]`, and `[profile]`. `old` gives
+/// resolver 2.
+fn root(view: &View, members: &Members<'_>, inputs: &Inputs<'_>, old: bool) -> Result<String, Diagnostic> {
+    let mut text = HEADER.to_owned();
+    if let Some(package) = (view.packages.iter()).find(|package| package.member && package.dir.is_empty()) {
+        text.push_str(&member(members, package, inputs.settings)?);
+        text.push('\n');
+    }
+    text.push_str("[workspace]\n");
+    text.push_str(&membership(view));
+    let resolver = if old { 2 } else { 3 };
+    writeln!(text, "resolver = \"{resolver}\"").unwrap_or_default();
+    text.push_str(&workspace_metadata(view));
+    let lints: Vec<Entry<'_>> = inputs.settings.lints.iter().map(of_root).collect();
+    text.push_str(&lint_tables("workspace.lints", &lints, &[]));
+    text.push_str(&patches(view, inputs.settings, inputs.held));
+    text.push_str(&profile_tables(view, inputs));
+    Ok(text)
+}
+
+/// The table, the condition, and the name of a dependency entry: one entry of a Cargo package holds each.
+type Key<'d> = (&'d str, Option<&'d str>, &'d str);
+
+fn key(dep: &Dep) -> Key<'_> {
+    (dep.class.as_str(), dep.when.as_deref(), dep.name.as_str())
+}
+
+/// One lint: its tool (`None` for rustc), its name, its level, and its priority.
+type Entry<'l> = (Option<&'l str>, &'l str, &'l str, i64);
+
+fn of_root(lint: &Lint) -> Entry<'_> {
+    (lint.tool, &lint.name, lint.level, lint.priority)
+}
+
+/// The lints of a member: `workspace = true` when it has no lint and no `[cfg]` of its own, else its effective lints:
+/// the entries of the root, with each entry of the member over them by tool and name. Cargo joins no table of its own
+/// with `workspace = true`. A member that takes no lint of the root (`[lints] workspace = false`) has its own entries
+/// alone, and no table with none.
+fn member_lints(package: &Package, root: &[Lint]) -> String {
+    let root = if package.apart { &[] } else { root };
+    if package.lints.is_empty() && package.cfgs.is_empty() {
+        return match root.is_empty() {
+            true => String::new(),
+            false => "\n[lints]\nworkspace = true\n".to_owned(),
+        };
+    }
+    let mut lints: Vec<Entry<'_>> = root.iter().map(of_root).collect();
+    for lint in &package.lints {
+        let own: Entry<'_> = (lint.tool.as_deref(), &lint.name, &lint.level, lint.priority);
+        match lints
+            .iter_mut()
+            .find(|(tool, name, ..)| (*tool, *name) == (own.0, own.1))
+        {
+            Some(held) => *held = own,
+            None => lints.push(own),
+        }
+    }
+    lint_tables("lints", &lints, &package.cfgs)
+}
+
+/// The tables `[<prefix>.rust]`, `[<prefix>.clippy]`, and `[<prefix>.rustdoc]` of `lints`. Each cfg of `cfgs` joins the
+/// `check-cfg` of `unexpected_cfgs`, which takes the level `warn` when no lint names it.
+fn lint_tables(prefix: &str, lints: &[Entry<'_>], cfgs: &[(String, Vec<String>)]) -> String {
+    let checked: Vec<String> = (cfgs.iter())
+        .map(|(name, values)| match values.as_slice() {
+            [] => format!("cfg({name})"),
+            values => {
+                let values: Vec<String> = values.iter().map(|value| format!("\"{value}\"")).collect();
+                format!("cfg({name}, values({}))", values.join(", "))
+            }
+        })
+        .collect();
+    let mut lints = lints.to_vec();
+    if !checked.is_empty()
+        && !lints
+            .iter()
+            .any(|(tool, name, ..)| tool.is_none() && *name == "unexpected_cfgs")
+    {
+        lints.push((None, "unexpected_cfgs", "warn", 0));
+    }
+    let mut text = String::new();
+    for tool in [None, Some("clippy"), Some("rustdoc")] {
+        let entries: Vec<String> = (lints.iter().filter(|(of, ..)| *of == tool))
+            .map(|&(_, name, level, priority)| {
+                let checks = tool.is_none() && name == "unexpected_cfgs" && !checked.is_empty();
+                let value = match (priority, checks) {
+                    (0, false) => toml::quote(level),
+                    _ => {
+                        let mut parts = vec![format!("level = {}", toml::quote(level))];
+                        if priority != 0 {
+                            parts.push(format!("priority = {priority}"));
+                        }
+                        if checks {
+                            parts.push(format!("check-cfg = {}", toml::string_array(&checked)));
+                        }
+                        format!("{{ {} }}", parts.join(", "))
+                    }
+                };
+                format!("{} = {value}\n", toml::key(name))
+            })
+            .collect();
+        if !entries.is_empty() {
+            write!(text, "\n[{prefix}.{}]\n{}", tool.unwrap_or("rust"), entries.concat()).unwrap_or_default();
+        }
+    }
+    text
+}
+
+/// The `[patch.<source>]` tables of the root `[patch]`: each entry in `[patch.crates-io]`, and in the table of each
+/// registry of `[registries]` that a dependency of its name names.
+fn patches(view: &View, settings: &Settings, held: &HeldLock) -> String {
+    let mut tables: Vec<(&str, String)> = vec![("crates-io", String::new())];
+    tables.extend(
+        settings
+            .registries
+            .iter()
+            .map(|(name, _)| (name.as_str(), String::new())),
+    );
+    for patch in &settings.patches {
+        // Cargo checks the version of a path or a git patch against the package of its source.
+        let version = (patch.version.as_ref()).map_or_else(String::new, |version| {
+            format!("version = {}, ", toml::quote(&version.to_string()))
+        });
+        let value = match &patch.source {
+            Source::Path(dir) => format!(
+                "{{ {version}path = {} }}",
+                toml::quote(&between("", &normal(Path::new(dir))))
+            ),
+            Source::Git { url, reference } => {
+                // The short `rev` of the `Cargo.lock` of the project stays, as in a dependency (`short`).
+                let short = match reference {
+                    GitRef::Rev(rev) => held.short_rev(url, rev).map(|rev| GitRef::Rev(rev.to_owned())),
+                    GitRef::Tag(_) | GitRef::Branch(_) => None,
+                };
+                let reference = super::cargo_ref(short.as_ref().unwrap_or(reference))
+                    .map_or_else(String::new, |(kind, value)| {
+                        format!(", {kind} = {}", toml::quote(value))
+                    });
+                format!("{{ {version}git = {}{reference} }}", toml::quote(url))
+            }
+            Source::Registry(registry) => {
+                let version = patch
+                    .version
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| "*".to_owned());
+                format!(
+                    "{{ version = {}, registry = {} }}",
+                    toml::quote(&version),
+                    toml::quote(registry)
+                )
+            }
+        };
+        let names = |registry: &str| {
+            (view
+                .packages
+                .iter()
+                .filter(|package| package.member)
+                .flat_map(|package| &package.deps))
+            .any(|dep| {
+                matches!(&dep.target, Target::External(name, _, Source::Registry(source))
+                    if *name == patch.name && &**source == registry)
+            })
+        };
+        for (registry, text) in &mut tables {
+            if *registry == "crates-io" || names(registry) {
+                writeln!(text, "{} = {value}", toml::key(&patch.name)).unwrap_or_default();
+            }
+        }
+    }
+    (tables.into_iter())
+        .filter(|(_, text)| !text.is_empty())
+        .map(|(registry, text)| format!("\n[patch.{}]\n{text}", toml::key(registry)))
+        .collect()
+}
+
+/// The TOML value of Cargo of the `opt-level` `level`: a number, or `"s"` or `"z"`.
+fn opt_level(level: &str) -> String {
+    match level.bytes().all(|byte| byte.is_ascii_digit()) {
+        true => level.to_owned(),
+        false => toml::quote(level),
+    }
+}
+
+/// The TOML value of Cargo of the native `debug` value `debug`.
+fn debug(debug: &str) -> String {
+    match debug {
+        "none" => "false".to_owned(),
+        "line-directives" => toml::quote("line-directives-only"),
+        "line-tables" => toml::quote("line-tables-only"),
+        "limited" => toml::quote("limited"),
+        _ => "true".to_owned(),
+    }
+}
+
+/// The keys of Cargo of `codegen`, each with its TOML value. Automatic codegen units give no key.
+fn keys(names: &Interner, codegen: &Codegen) -> Vec<(&'static str, String)> {
+    let lto = match codegen.lto {
+        "off" => "false".to_owned(),
+        lto => toml::quote(lto),
+    };
+    let mut keys = vec![
+        ("opt-level", opt_level(codegen.opt_level)),
+        ("debug", debug(codegen.debug)),
+        ("lto", lto),
+    ];
+    if let Some(layout) = crate::project::split_debug(codegen.flags(names))
+        .0
+        .or(codegen.split_debuginfo)
+    {
+        keys.push(("split-debuginfo", toml::quote(layout)));
+    }
+    if codegen.codegen_units != 0 {
+        keys.push(("codegen-units", codegen.codegen_units.to_string()));
+    }
+    keys.extend([
+        ("panic", toml::quote(codegen.panic)),
+        ("strip", codegen.strip.to_string()),
+        ("overflow-checks", codegen.overflow_checks.to_string()),
+        ("debug-assertions", codegen.debug_assertions.to_string()),
+    ]);
+    keys
+}
+
+/// The keys of Cargo that the layers of one package set, the last layer over the first. A package table takes no `lto`
+/// and no `panic`.
+fn package_keys(layers: &[ProfileSettings]) -> Vec<(&'static str, String)> {
+    let last = |key: fn(&ProfileSettings) -> Option<String>| layers.iter().rev().find_map(key);
+    let keys: [(&'static str, Option<String>); 7] = [
+        ("opt-level", last(|layer| layer.opt_level.map(opt_level))),
+        ("debug", last(|layer| layer.debug.map(debug))),
+        (
+            "split-debuginfo",
+            last(|layer| {
+                crate::project::split_debug(layer.rustflags.iter().map(String::as_str))
+                    .0
+                    .map(toml::quote)
+            })
+            .or_else(|| last(|layer| layer.split_debuginfo.map(toml::quote))),
+        ),
+        (
+            "codegen-units",
+            last(|layer| {
+                layer
+                    .codegen_units
+                    .filter(|units| *units != 0)
+                    .map(|units| units.to_string())
+            }),
+        ),
+        ("strip", last(|layer| layer.strip.map(|strip| strip.to_string()))),
+        (
+            "overflow-checks",
+            last(|layer| layer.overflow_checks.map(|checks| checks.to_string())),
+        ),
+        (
+            "debug-assertions",
+            last(|layer| layer.debug_assertions.map(|checks| checks.to_string())),
+        ),
+    ];
+    (keys.into_iter())
+        .filter_map(|(key, value)| Some((key, value?)))
+        .collect()
+}
+
+/// The keys of `class` that differ from `base`, with no `lto` and no `panic`, which a class table of Cargo does not take.
+fn differ(names: &Interner, class: &Codegen, base: &Codegen) -> Vec<(&'static str, String)> {
+    let base = keys(names, base);
+    (keys(names, class).into_iter())
+        .filter(|(key, _)| !matches!(*key, "lto" | "panic"))
+        .filter(|key| !base.contains(key))
+        .collect()
+}
+
+/// The `inherits` of the profile `name` in the export: the declared one, else `release` for `dist`, `profiling`, and
+/// `fuzz`, and `test` for `coverage`, because Cargo has no such built-in profile.
+fn inherits<'i>(inputs: &Inputs<'i>, name: &str) -> Option<&'i str> {
+    let declared = (inputs.settings.profiles.iter()).find(|declared| declared.name == name);
+    (declared.and_then(|declared| declared.inherits.as_deref())).or(match name {
+        "dist" | "profiling" | "fuzz" => Some("release"),
+        "coverage" => Some("test"),
+        _ => None,
+    })
+}
+
+/// The profile whose class and package tables Cargo merges into the profile `name`: `dev` for `test`, `release` for
+/// `bench`, else the `inherits` of the export.
+fn parent<'i>(inputs: &Inputs<'i>, name: &str) -> Option<&'i str> {
+    match name {
+        "test" => Some("dev"),
+        "bench" => Some("release"),
+        name => inherits(inputs, name),
+    }
+}
+
+/// A class or package table of a Cargo profile.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Table<'p> {
+    /// `package."*"`: each dependency.
+    Dependencies,
+    /// `build-override`: each host unit.
+    Host,
+    /// `package.<name>`: each unit of one package.
+    Package(&'p str),
+}
+
+/// The keys of a class or package table, in the order that the export writes them. Such a table takes no `lto` and no
+/// `panic`.
+const TABLE_KEYS: [&str; 7] = [
+    "opt-level",
+    "debug",
+    "split-debuginfo",
+    "codegen-units",
+    "strip",
+    "overflow-checks",
+    "debug-assertions",
+];
+
+/// The tables of the profile `resolved`, each with the keys that it writes on its own: the dependency settings that
+/// differ from the first-party ones, with the keys of the table of each third-party package, the host settings that
+/// differ from what Cargo gives with no key, and the keys that each table of a package sets.
+fn own_tables<'p>(names: &Interner, resolved: &'p Resolved) -> Vec<(Table<'p>, Vec<&'static str>)> {
+    let (_, _, [first, dependency, host], packages) = resolved;
+    let fresh = Codegen {
+        opt_level: "0",
+        debug: "none",
+        codegen_units: 0,
+        ..first.clone()
+    };
+    let named =
+        |keys: Vec<(&'static str, String)>| -> Vec<&'static str> { keys.into_iter().map(|(key, _)| key).collect() };
+    let mut tables = vec![
+        (Table::Dependencies, named(differ(names, dependency, first))),
+        (Table::Host, named(differ(names, host, &fresh))),
+    ];
+    for (package, layers) in packages {
+        match package.as_str() {
+            // Cargo has one table for both: `package."*"`.
+            THIRD_PARTY => tables[0].1.extend(named(package_keys(layers))),
+            package => tables.push((Table::Package(package), named(package_keys(layers)))),
+        }
+    }
+    tables
+}
+
+/// The `[profile.<name>]` tables of each profile: the effective first-party settings, then each class and package table.
+/// Cargo merges the class and package tables of a profile into each profile that inherits it ([`parent`]). So a table
+/// also writes each key that a table of a parent writes, with the value of its own profile.
+fn profile_tables(view: &View, inputs: &Inputs<'_>) -> String {
+    let own: Vec<_> = inputs
+        .profiles
+        .iter()
+        .map(|profile| own_tables(inputs.names, profile))
+        .collect();
+    let mut text = String::new();
+    for (at, (name, _, [first, dependency, host], packages)) in inputs.profiles.iter().enumerate() {
+        let profile = toml::key(name);
+        writeln!(text, "\n[profile.{profile}]").unwrap_or_default();
+        if let Some(inherits) = inherits(inputs, name) {
+            writeln!(text, "inherits = {}", toml::quote(inherits)).unwrap_or_default();
+        }
+        // Cargo ignores `panic` in `test` and `bench`, with a warning at each run.
+        let tested = matches!(name.as_str(), "test" | "bench");
+        for (key, value) in keys(inputs.names, first)
+            .into_iter()
+            .filter(|(key, _)| !(tested && *key == "panic"))
+        {
+            writeln!(text, "{key} = {value}").unwrap_or_default();
+        }
+        let mut tables = own[at].clone();
+        let mut next = parent(inputs, name);
+        while let Some(at) = next.and_then(|up| inputs.profiles.iter().position(|(held, ..)| held == up)) {
+            for (table, keys) in &own[at] {
+                match tables.iter().position(|(held, _)| held == table) {
+                    Some(held) => tables[held].1.extend(keys),
+                    None => tables.push((*table, keys.clone())),
+                }
+            }
+            next = parent(inputs, &inputs.profiles[at].0);
+        }
+        // The value of the profile for `key` in `table`. A third-party package takes the table of each third-party
+        // package before the dependency settings.
+        let value = |table: Table<'_>, key: &str| {
+            let class = |codegen: &Codegen| keys(inputs.names, codegen).into_iter().find(|(held, _)| *held == key);
+            let set = |package: &str| {
+                let layers = (packages.iter()).find(|(held, _)| held == package);
+                let set = package_keys(layers.map_or(&[][..], |(_, layers)| layers.as_slice()));
+                set.into_iter().find(|(held, _)| *held == key)
+            };
+            let member = |package: &str| (view.packages.iter()).any(|held| held.member && held.name == package);
+            match table {
+                Table::Dependencies => set(THIRD_PARTY).or_else(|| class(dependency)),
+                Table::Host => class(host),
+                Table::Package(package) if member(package) => set(package).or_else(|| class(first)),
+                Table::Package(package) => (set(package).or_else(|| set(THIRD_PARTY))).or_else(|| class(dependency)),
+            }
+        };
+        for (table, written) in tables {
+            let lines: Vec<String> = (TABLE_KEYS.iter())
+                .filter(|key| written.contains(key))
+                .filter_map(|key| value(table, key))
+                .map(|(key, value)| format!("{key} = {value}\n"))
+                .collect();
+            let header = match table {
+                Table::Dependencies => "package.\"*\"".to_owned(),
+                Table::Host => "build-override".to_owned(),
+                Table::Package(package) => format!("package.{}", toml::key(package)),
+            };
+            if !lines.is_empty() {
+                write!(text, "\n[profile.{profile}.{header}]\n{}", lines.concat()).unwrap_or_default();
+            }
+        }
+    }
+    text
+}
+
+/// SR3012 for the item `item` of the native file `file` that the export leaves out, with what Cargo does.
+fn left_out(file: &str, item: &str, cargo: &str) -> Diagnostic {
+    Diagnostic::warning("SR3012", format!("`{file}`: the export leaves out {item}")).note(cargo.to_owned())
+}
+
+/// SR3004 for the item `item` of the native file `file`, which Cargo reads with another meaning.
+fn changed(file: &str, item: &str, cargo: &str) -> Diagnostic {
+    Diagnostic::warning("SR3004", format!("`{file}`: Cargo reads {item} with another meaning")).note(cargo.to_owned())
+}
+
+/// The note of the SR3004 line of the feature unification of a workspace with more than one member.
+pub(crate) const UNIFIED: &str = "Cargo unifies the features of a dependency over the packages that one command selects. \
+                                  subrosa unifies them over each member of the domain.";
+
+/// The note of a table that Cargo reads from `.cargo/config.toml`.
+const CONFIG: &str = "Cargo reads it from `.cargo/config.toml`, which the export does not write";
+
+/// One line for each native item that the export leaves out, or that Cargo reads with another meaning: the items of the
+/// root, then those of each member, then each package that Cargo needs and `subrosa.lock` lacks.
+fn lines(view: &View, built: &View, inputs: &Inputs<'_>) -> Vec<Diagnostic> {
+    let (settings, root) = (inputs.settings, crate::MANIFEST);
+    let mut lines = Vec::new();
+    let members: Vec<&Package> = view.packages.iter().filter(|package| package.member).collect();
+    let exported = built.packages.iter().filter(|package| package.member).count();
+    if exported > 1 {
+        lines.push(changed(root, "the features of each dependency", UNIFIED));
+    }
+    for (name, base, [first, dependency, host], _) in inputs.profiles {
+        // A built-in default is no native item, so each line names a key that a declared table of the chain sets.
+        let declared = chain(&settings.profiles, name)
+            .map(|(.., declared)| declared)
+            .unwrap_or_default();
+        let layers: Vec<&ProfileSettings> = (declared.iter())
+            .flat_map(|table| [&table.own, &table.deps, &table.host])
+            .collect();
+        // A table of a package sets frame pointers and flags too.
+        let tables = || {
+            (layers.iter().copied())
+                .chain((declared.iter()).flat_map(|table| table.packages.iter().map(|(_, layer)| layer)))
+        };
+        let profile = format!("`[profile.{name}]`");
+        if tables().any(|layer| layer.frame_pointers == Some(true)) {
+            lines.push(left_out(
+                root,
+                &format!("`frame-pointers` of {profile}"),
+                "Cargo has no key for frame pointers.",
+            ));
+        }
+        if first.coverage {
+            lines.push(left_out(
+                root,
+                &format!("the coverage instrumentation of {profile}"),
+                "Cargo has no key for coverage instrumentation.",
+            ));
+        }
+        // cargo-fuzz gives the flags of the profile `fuzz` through `RUSTFLAGS`.
+        if *base == "fuzz" {
+            lines.push(left_out(
+                root,
+                &format!("the flags of libFuzzer of {profile}"),
+                "Cargo has no key for the flags of libFuzzer.",
+            ));
+        }
+        if tables().any(|layer| crate::project::split_debug(layer.rustflags.iter().map(String::as_str)).1) {
+            let cargo = "Cargo reads the flags of a profile only with `-Z profile-rustflags`.";
+            lines.push(left_out(root, &format!("`rustflags` of {profile}"), cargo));
+        }
+        let set: Vec<&str> = (layers.iter())
+            .flat_map(|layer| package_keys(std::slice::from_ref(*layer)))
+            .map(|(key, _)| key)
+            .collect();
+        // A key of the table of each third-party package reaches the host units of a dependency in both tools.
+        let third_party: Vec<&str> = (declared.iter())
+            .flat_map(|table| table.packages.iter().filter(|(package, _)| package == THIRD_PARTY))
+            .flat_map(|(_, layer)| package_keys(std::slice::from_ref(layer)))
+            .map(|(key, _)| key)
+            .collect();
+        for (key, value) in differ(inputs.names, dependency, first)
+            .into_iter()
+            .filter(|(key, _)| set.contains(key) && !third_party.contains(key))
+        {
+            if keys(inputs.names, host)
+                .iter()
+                .any(|(held, other)| *held == key && *other != value)
+            {
+                let cargo = "Cargo gives a host unit of a dependency the settings of `package.\"*\"` before those of \
+                             `build-override`.";
+                lines.push(changed(root, &format!("`{key}` of `[profile.{name}.host]`"), cargo));
+            }
+        }
+    }
+    let policy = "Cargo runs no check of the policy. `sr ci` runs it.";
+    for (key, set) in [
+        ("duplicates", settings.duplicates.is_some()),
+        ("required", !settings.required.is_empty()),
+        ("min-publish-age", settings.min_publish_age.is_some()),
+        ("allow", !settings.allow.is_empty()),
+    ] {
+        if set {
+            lines.push(left_out(root, &format!("`[policy] {key}`"), policy));
+        }
+    }
+    if settings.domain_features() {
+        for exempt in &settings.unify_exempt {
+            let cargo =
+                format!("Cargo unifies the features of `{exempt}`. subrosa gives it the features of each request.");
+            lines.push(changed(root, &format!("`{exempt}` of `[policy] unify-exempt`"), &cargo));
+        }
+    }
+    if *inputs.test != TestSettings::default() {
+        lines.push(left_out(
+            root,
+            "`[test]`",
+            "Cargo has no timeout, slow test, retry, or test group.",
+        ));
+    }
+    if let Some(toolchain) = &settings.toolchain {
+        if toolchain.nightly.is_some() {
+            let cargo = "Cargo builds each unit with one toolchain, so it has no toolchain of the `nightly` role.";
+            lines.push(left_out(root, "`[toolchain] nightly`", cargo));
+        }
+        // The export writes `rust-toolchain.toml` only for a channel, so rustup installs nothing else for Cargo.
+        let unwritten = toolchain.channel.is_none();
+        for (key, items, what) in [
+            ("components", &toolchain.components, "no component"),
+            ("std", &toolchain.std, "no standard library of a target"),
+        ] {
+            if unwritten && !items.is_empty() {
+                let cargo = format!(
+                    "With no `channel`, the export writes no `rust-toolchain.toml`, so rustup installs \
+                                     {what} for Cargo."
+                );
+                lines.push(left_out(root, &format!("`[toolchain] {key}`"), &cargo));
+            }
+        }
+    }
+    for (table, set) in [
+        ("default-target", settings.default_target.is_some()),
+        ("[env]", !settings.env.is_empty()),
+        ("[target]", !settings.targets.is_empty()),
+        ("[registries]", !settings.registries.is_empty()),
+        ("[vendor]", settings.vendor.is_some()),
+    ] {
+        if set {
+            lines.push(left_out(root, &format!("`{table}`"), CONFIG));
+        }
+    }
+    for bang in &view.unexcluded {
+        let cargo = "Cargo never excludes a path below a member that `members` names by its path.";
+        lines.push(left_out(root, &format!("the `!` entry `{bang}`"), cargo));
+    }
+    // A domain whose members the export leaves out each is no part of the Cargo workspace.
+    let kept: FastSet<&str> = (built.members.iter()).map(|member| member.domain.as_str()).collect();
+    let gone: FastSet<&str> = (view.members.iter())
+        .map(|member| member.domain.as_str())
+        .filter(|domain| !kept.contains(domain))
+        .collect();
+    if inputs.domains.saturating_sub(gone.len()) > 1 {
+        let cargo = "Cargo resolves each member in one workspace, with one lock.";
+        lines.push(left_out(root, "`[domains]`", cargo));
+    }
+    if inputs.solutions {
+        let cargo = "`Cargo.lock` holds the `default` solution of each domain.";
+        lines.push(left_out(crate::LOCK, "each solution but `default`", cargo));
+    }
+    for package in &members {
+        let file = manifest_of(&package.dir);
+        // A `ui` crate that replaces a test needs no line: `cargo test` runs the test.
+        let mut sets: Vec<&str> = (package.crates.iter())
+            .filter_map(|krate| krate.set.as_deref())
+            .filter(|set| !package.replaced.iter().any(|replaced| replaced == set))
+            .collect();
+        sets.sort_unstable();
+        sets.dedup();
+        for set in sets {
+            let cargo = "Cargo runs none of its cases. `sr test` runs each one.";
+            lines.push(left_out(&file, &format!("the `ui` crate `{set}`"), cargo));
+        }
+        // A fuzz crate that the export leaves out: each one of a package that the Cargo workspace does not hold, and
+        // each one but the `[[bin]]` of a package of cargo-fuzz of the root workspace ([`built`]).
+        let kept = (built.packages.iter()).find(|kept| kept.member && kept.name == package.name);
+        let fuzz = (package.crates.iter()).filter(|krate| {
+            krate.kind == "fuzz"
+                && kept.is_none_or(|kept| {
+                    !kept
+                        .crates
+                        .iter()
+                        .any(|held| held.name == krate.name && held.kind == "fuzz")
+                })
+        });
+        for krate in fuzz.clone() {
+            let cargo = "Cargo builds no fuzz crate of a package. cargo-fuzz takes its own package.";
+            lines.push(left_out(&file, &format!("the fuzz crate `{}`", krate.name), cargo));
+        }
+        for group in &package.groups {
+            let cargo = "Cargo can enable two features of one group.";
+            lines.push(left_out(&file, &format!("the feature group `{group}`"), cargo));
+        }
+        if package.policy {
+            lines.push(left_out(&file, "`[policy] features`", policy));
+        }
+        // The `deps` of a fuzz crate go with it.
+        let mut scopes: Vec<&str> = (package.deps.iter())
+            .filter_map(|dep| dep.scope.as_deref())
+            .filter(|scope| !fuzz.clone().any(|krate| krate.name == *scope))
+            .collect();
+        scopes.sort_unstable();
+        scopes.dedup();
+        for scope in scopes {
+            let cargo = "Cargo gives each dependency of a package to each crate of the package.";
+            lines.push(changed(&file, &format!("the `deps` of the crate `{scope}`"), cargo));
+        }
+        for dep in &package.deps {
+            if dep.artifact {
+                let cargo = "Cargo stable builds no artifact dependency, so the export leaves the dependency out.";
+                lines.push(left_out(
+                    &file,
+                    &format!("the artifact dependency `{}`", dep.name),
+                    cargo,
+                ));
+            }
+            if dep.public {
+                let cargo = "Cargo stable checks no public dependency, and warns of `public` at each run.";
+                lines.push(left_out(
+                    &file,
+                    &format!("`public` of the dependency `{}`", dep.name),
+                    cargo,
+                ));
+            }
+            if !dep.cfg.is_empty() {
+                let cargo = "Cargo passes no `--cfg` to one dependency.";
+                lines.push(left_out(
+                    &file,
+                    &format!("`cfg` of the dependency `{}`", dep.name),
+                    cargo,
+                ));
+            }
+        }
+    }
+    lines.extend(missing(built, inputs));
+    lines
+}
+
+/// Keep existing Cargo bindings for platforms outside the configured native targets.
+fn export_lock<'a>(view: &'a View, inputs: &Inputs<'a>) -> Vec<super::Locked<'a>> {
+    let restricted = inputs
+        .settings
+        .toolchain
+        .as_ref()
+        .is_some_and(|toolchain| !toolchain.targets.is_empty());
+    locked(view, if restricted { &inputs.held.packages } else { &[] })
+}
+
+/// SR3015 for each edge that Cargo resolves and that the `Cargo.lock` of the export does not bind: an edge of a member,
+/// and a normal or build edge of the tree of a record that is not optional. A record of a `default` solution binds an
+/// edge, and so does a package that the export keeps from the `Cargo.lock` of the project.
+fn missing(view: &View, inputs: &Inputs<'_>) -> Vec<Diagnostic> {
+    let packages = export_lock(view, inputs);
+    // Whether the lock of the export binds `dep` for `package` at `version`, at each version with `None`.
+    let kept = |package: &str, version: Option<&str>, dep: &str| {
+        (packages.iter()).any(|locked| {
+            locked.name == package
+                && version.is_none_or(|version| locked.version == version)
+                && locked.deps.iter().any(|&at| packages[at].name == dep)
+        })
+    };
+    let help = match (inputs.settings)
+        .toolchain
+        .as_ref()
+        .is_some_and(|toolchain| !toolchain.targets.is_empty())
+    {
+        true => "remove `[toolchain] targets`, so that `subrosa.lock` covers each platform",
+        false => "run `sr lock`, so that `subrosa.lock` binds each edge",
+    };
+    let named = |ids: &[String], name: &str| {
+        (ids.iter()).any(|id| (view.records.iter()).any(|record| record.id == *id && record.name == name))
+    };
+    let mut lines = Vec::new();
+    let mut lacks = |package: &str, dep: &str| {
+        let message = format!("`Cargo.lock`: Cargo needs `{dep}` for `{package}`, which `subrosa.lock` lacks");
+        lines.push(
+            Diagnostic::warning("SR3015", message)
+                .note("so `cargo metadata --locked` fails on the export")
+                .help(help),
+        );
+    };
+    for package in view.packages.iter().filter(|package| package.member) {
+        let bound = (view.members.iter()).find(|member| member.name == package.name);
+        let ids = bound.map_or(&[][..], |member| &member.deps);
+        for dep in package.deps.iter().filter(|dep| !dep.artifact) {
+            if let Target::External(name, _, _) = &dep.target
+                && !named(ids, name)
+                && !kept(&package.name, None, name)
+            {
+                lacks(&package.name, name);
+            }
+        }
+    }
+    for tree in view.packages.iter().filter(|package| package.tree) {
+        let record = (view.records.iter())
+            .find(|record| record.name == tree.name && Some(&record.version) == tree.version.as_ref());
+        let Some(record) = record else {
+            continue;
+        };
+        // CargoLock resolves weak optional edges before this check of required edges.
+        for dep in (tree.deps.iter()).filter(|dep| dep.class != "test" && !dep.optional) {
+            if let Target::External(name, _, _) = &dep.target
+                && !named(&record.deps, name)
+                && !kept(&tree.name, tree.version.as_deref(), name)
+            {
+                lacks(&tree.name, name);
+            }
+        }
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests;

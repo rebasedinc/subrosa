@@ -1,0 +1,17 @@
+[workspace]
+members = ["m"]
+
+[test.groups.none]
+threads = 1
+
+[test.groups.empty]
+tests = ["crate:x"]
+
+[test.groups.bad]
+tests = ["kind:nope", 3]
+threads = 0
+cores = "some"
+limit = 1
+
+[test.groups]
+flat = 1

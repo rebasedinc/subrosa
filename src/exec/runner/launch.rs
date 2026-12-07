@@ -806,6 +806,22 @@ impl<'r> Launch<'r> {
             })
     }
 
+    /// Runs the harness to list its cases. A launch error ends the run before it can report any cases.
+    async fn list_process(
+        &mut self,
+        token: &Token,
+        spec: &ProcessSpec,
+        started: Instant,
+    ) -> Result<crate::sys::process::ProcessResult, Done> {
+        executed((self.runtime, self.stop, token), spec, (false, self.draft.as_ref()))
+            .await
+            .map_err(|error| {
+                self.tested.status = Err(unstarted(&self.spec.program, &error));
+                self.tested.duration = rt::elapsed(started);
+                Done
+            })
+    }
+
     /// The cases of the binary of `identity`: from the note of an earlier list of the same libtest binary, from the inputs
     /// of the corpus of a fuzz crate, or from its list on `token`.
     async fn list(&mut self, token: &Token, identity: Option<&str>, started: Instant) -> Result<Listed, Done> {
@@ -851,9 +867,9 @@ impl<'r> Launch<'r> {
         } else if listed && !unlisted {
             let mut list = self.spec.clone();
             list.args.extend_from_slice(&self.listing);
-            let ran = executed((self.runtime, self.stop, token), &list, (false, self.draft.as_ref())).await;
-            match ran.map(|result| (listed_cases(&result.stdout, self.doctest), result)) {
-                Ok((Some(cases), result)) if result.status == Status::Exited(0) => {
+            let result = self.list_process(token, &list, started).await?;
+            match listed_cases(&result.stdout, self.doctest) {
+                Some(cases) if result.status == Status::Exited(0) => {
                     if let Some(key) = note.clone() {
                         let payload = list_note(&cases, false);
                         let store = self.store.clone();
@@ -865,7 +881,7 @@ impl<'r> Launch<'r> {
                     }
                     self.tested.cases = cases;
                 }
-                Ok((cases, result)) => {
+                cases => {
                     // A list that is not one of libtest fails the run, as a list that fails does.
                     if cases.is_none() {
                         self.tested.cases = vec![(self.tested.krate.clone(), Case::Failed)];
@@ -876,11 +892,6 @@ impl<'r> Launch<'r> {
                         .timeout
                         .map(|seconds| (seconds, self.settings.table(None)));
                     ended(self.runtime, &mut self.tested, result, self.blobs.clone(), timeout).await;
-                    return Err(Done);
-                }
-                Err(error) => {
-                    self.tested.status = Err(unstarted(&self.spec.program, &error));
-                    self.tested.duration = rt::elapsed(started);
                     return Err(Done);
                 }
             }
@@ -975,15 +986,7 @@ impl<'r> Launch<'r> {
             (None, true) => {
                 let mut list = self.spec.clone();
                 list.args.extend(self.args.iter().chain(&self.listing).cloned());
-                let watched = (false, self.draft.as_ref());
-                let result = match executed((self.runtime, self.stop, token), &list, watched).await {
-                    Ok(result) => result,
-                    Err(error) => {
-                        self.tested.status = Err(unstarted(&self.spec.program, &error));
-                        self.tested.duration = rt::elapsed(started);
-                        return Err(Done);
-                    }
-                };
+                let result = self.list_process(token, &list, started).await?;
                 let Some(selected) = (result.status == Status::Exited(0))
                     .then(|| listed_cases(&result.stdout, false))
                     .flatten()

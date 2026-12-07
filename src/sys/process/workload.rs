@@ -137,12 +137,7 @@ impl Workload {
     #[cfg(unix)]
     pub(super) fn started(&self, pid: u32) {
         if self.samples() {
-            let mut family = self.family.borrow_mut();
-            if let Some((_, birth)) = native::parentage(pid) {
-                family.known.insert(pid, birth);
-            } else {
-                family.incomplete = true;
-            }
+            self.family.borrow_mut().started(pid);
         }
     }
 
@@ -239,6 +234,14 @@ struct Family {
 
 #[cfg(unix)]
 impl Family {
+    fn started(&mut self, pid: u32) {
+        if let Some((_, birth)) = native::parentage(pid) {
+            self.known.insert(pid, birth);
+        } else {
+            self.incomplete = true;
+        }
+    }
+
     fn sample(&mut self) {
         if self.incomplete || self.last.is_some_and(|last| last.elapsed() < super::SAMPLING) {
             return;

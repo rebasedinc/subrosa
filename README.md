@@ -43,16 +43,16 @@ Your build scripts and tests still run. The summary shows what compiled, what pa
 
 ## Standalone download size
 
-Each platform ran the executable from its v0.1 rehearsal archive at `a93c438b`. The comparison uses the Cargo executable in the pinned Rust toolchain.
+Each platform ran the executable from its v0.1 rehearsal archive at `ba27fda6`. The comparison uses the Cargo executable in the pinned Rust toolchain.
 
 | Platform | Subrosa executable | Cargo executable | Difference | Subrosa download |
 | --- | ---: | ---: | ---: | ---: |
-| macOS Arm64 | 21.18 MiB | 30.51 MiB | -30.6% | 10.10 MiB |
+| macOS Arm64 | 21.20 MiB | 30.51 MiB | -30.5% | 10.11 MiB |
 | Linux x64 | 26.39 MiB | 34.72 MiB | -24.0% | 11.62 MiB |
 | Linux Arm64 | 21.78 MiB | 34.25 MiB | -36.4% | 10.58 MiB |
 | Windows x64 | 37.55 MiB | 26.29 MiB | +42.8% | 13.35 MiB |
 
-These four archives precede the macOS debug-symbol correction on `4955fb52`. [Exact bytes and archive checksums](benchmarks/release/README.md)
+[Exact bytes and archive checksums](benchmarks/release/README.md)
 
 ## What a second worktree costs
 

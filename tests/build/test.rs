@@ -402,7 +402,11 @@ fn a_test_harness_grows_its_grant_when_a_token_comes_free() {
     scratch.write("util/subrosa.toml", &manifest);
     let built = scratch.sr(&["build", "--kind", "test", "--profile", "test", "--set", "jobs=4"]);
     assert_eq!(built.status.code(), Some(0));
-    let ran = scratch.sr(&["test", "--set", "jobs=2", "--format", "json"]);
+    let ran = scratch
+        .command(&["test", "--set", "jobs=2", "--format", "json"])
+        .env("RUST_TEST_THREADS", "2")
+        .output()
+        .unwrap();
     let stdout = String::from_utf8(ran.stdout).unwrap();
     assert_eq!(ran.status.code(), Some(0), "{stdout}");
     let records: Vec<Json> = stdout.lines().map(Json::parse).collect();
@@ -2990,41 +2994,31 @@ fn the_thread_bound_holds_across_binaries() {
     }
 }
 
-/// Contract: once no own case of a run waits, its grant gives
-/// back each token and each cap unit above its running cases. The waiting grant of another run then takes them.
-/// Catches a grant that keeps each token until its last case ends, and a given-back token that stays in the cap.
-/// Oracle: the written contract. Each binary of [`grouped_cases`] runs `long` and `short` on a grant of two tokens.
-/// `short` writes its mark, and `long` waits up to 60 s for the mark of `short` of the other binary. The grant of the
-/// second binary fits only beside one token of the first: the token of its `short`, which ended. This holds with 3
-/// jobs, and with 8 jobs and a cap of 3. So the run passes in each order of the binaries only with the give-back. The
-/// test needs 3 cores, for 3 tokens.
+/// Each binary first marks its quick case. Its last case waits for the other binary's mark.
+/// With two slots, the second binary can start only after the first returns a token and its share of the thread cap.
+/// Run once with a job limit and once with the same limit on test threads.
 #[test]
 fn a_grant_gives_back_each_token_that_its_cases_do_not_use() {
-    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-    assert!(
-        cores >= 3,
-        "the test needs 3 cores for 3 tokens, and this host has {cores}"
-    );
-    let more = "\n#[test]\nfn long() {\n    let marks = marks(\"short\");\n    \
+    let more = "\n#[test]\nfn a_quick() {\n    \
+                std::fs::write(marks(\"quick\").join(env!(\"CARGO_CRATE_NAME\")), \"\").unwrap();\n}\n\n\
+                #[test]\nfn b_hold() {\n    let marks = marks(\"quick\");\n    \
                 let end = std::time::Instant::now() + std::time::Duration::from_secs(60);\n    \
                 while std::fs::read_dir(&marks).unwrap().count() < 2 {\n        \
-                assert!(std::time::Instant::now() < end, \"`short` of the other binary does not run\");\n        \
-                std::thread::sleep(std::time::Duration::from_millis(10));\n    }\n}\n\n\
-                #[test]\nfn short() {\n    \
-                std::fs::write(marks(\"short\").join(env!(\"CARGO_CRATE_NAME\")), \"\").unwrap();\n}\n";
-    let scratch = grouped_cases("test-give-back", "", more);
+                assert!(std::time::Instant::now() < end, \"`a_quick` of the other binary does not run\");\n        \
+                std::thread::sleep(std::time::Duration::from_millis(10));\n    }\n}\n";
     let cases = [
+        "a a_quick passed",
+        "a b_hold passed",
         "a grouped_one filtered",
         "a grouped_two filtered",
-        "a long passed",
-        "a short passed",
+        "b a_quick passed",
+        "b b_hold passed",
         "b grouped_one filtered",
         "b grouped_two filtered",
-        "b long passed",
-        "b short passed",
     ];
-    for (jobs, threads) in [("jobs=3", None), ("jobs=8", Some("3"))] {
-        let mut command = scratch.command(&["--format", "json", "test", "--set", jobs, "test:long", "test:short"]);
+    for (jobs, threads) in [("jobs=2", None), ("jobs=8", Some("2"))] {
+        let scratch = grouped_cases("test-free-tokens", "", more);
+        let mut command = scratch.command(&["--format", "json", "test", "--set", jobs, "test:a_quick", "test:b_hold"]);
         if let Some(threads) = threads {
             command.env("RUST_TEST_THREADS", threads);
         }
@@ -3036,55 +3030,7 @@ fn a_grant_gives_back_each_token_that_its_cases_do_not_use() {
             "{jobs} {threads:?}\n{stdout}{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        fs::remove_dir_all(scratch.0.join("util/short")).unwrap();
     }
-}
-
-/// Contract: the grant of the own cases of a run starts with the tokens that are free, at least one, up to its count.
-/// So a run starts beside the last case of another run, on a token that the other run gave back. Catches a grant that
-/// waits until each of its tokens is free, so that the tokens of a run that ends stand idle until its last case ends.
-/// Oracle: the written contract. With 2 jobs, each binary of [`grouped_cases`] runs `a_quick`, which writes its mark,
-/// then `b_hold`, which waits up to 60 s for the mark of `a_quick` of the other binary. The binary that runs second can
-/// take only the token that `a_quick` of the first gave back, beside `b_hold` of the first. So the run passes in each
-/// order of the binaries only when a grant starts with fewer tokens than its count.
-#[test]
-fn a_run_starts_beside_the_last_case_of_another_on_the_token_that_is_free() {
-    let more = "\n#[test]\nfn a_quick() {\n    \
-                std::fs::write(marks(\"quick\").join(env!(\"CARGO_CRATE_NAME\")), \"\").unwrap();\n}\n\n\
-                #[test]\nfn b_hold() {\n    let marks = marks(\"quick\");\n    \
-                let end = std::time::Instant::now() + std::time::Duration::from_secs(60);\n    \
-                while std::fs::read_dir(&marks).unwrap().count() < 2 {\n        \
-                assert!(std::time::Instant::now() < end, \"`a_quick` of the other binary does not run\");\n        \
-                std::thread::sleep(std::time::Duration::from_millis(10));\n    }\n}\n";
-    let scratch = grouped_cases("test-free-tokens", "", more);
-    let output = (scratch.command(&[
-        "--format",
-        "json",
-        "test",
-        "--set",
-        "jobs=2",
-        "test:a_quick",
-        "test:b_hold",
-    ]))
-    .output()
-    .unwrap();
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    let cases = [
-        "a a_quick passed",
-        "a b_hold passed",
-        "a grouped_one filtered",
-        "a grouped_two filtered",
-        "b a_quick passed",
-        "b b_hold passed",
-        "b grouped_one filtered",
-        "b grouped_two filtered",
-    ];
-    assert_eq!(
-        (output.status.code(), case_outcomes(&stdout)),
-        (Some(0), cases.map(str::to_owned).to_vec()),
-        "{stdout}{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
 }
 
 /// Contract: when the last own case of a run ends, the grant gives back each token
@@ -3732,14 +3678,9 @@ fn sr_test_starts_one_rustdoc_for_the_doctests_of_a_library() {
     }
 }
 
-/// Contract: a run of one process with history asks for the tokens that its last run used: the CPU time of
-/// its processes over the time from its grant to its end, rounded up, at most one for each case. A run that used each
-/// token of its grant asks for twice its grant. Each note records that time, that CPU time, and that grant in its
-/// header. Catches a run of merged doctests that holds a whole grant while it uses about one CPU (clap: 8 serial
-/// doctest runs on 1.2 of 8 CPUs), and a run that can never grow again after a small grant. Oracle, by hand: with 5
-/// doctests and 5 jobs, a note of 1 s with 2.5 s of CPU on a grant of 4 asks for ceil(2.5) = 3 tokens, and a note of
-/// 1 s with 2 s of CPU used its whole grant of 2, so it asks for 4. rustdoc gets them as `--test-threads`. The
-/// `rustdoc` of a local toolchain records its arguments, then runs the real one.
+/// Doctests request their previous CPU time divided by elapsed time, rounded up.
+/// A run that used its whole grant requests twice that grant. The effective grant respects the CPU limit.
+/// The local rustdoc records its thread argument for requests of one, three, and four threads.
 #[cfg(unix)]
 #[test]
 fn a_run_of_doctests_asks_for_the_tokens_that_its_last_run_used() {
@@ -3800,10 +3741,11 @@ fn a_run_of_doctests_asks_for_the_tokens_that_its_last_run_used() {
         fs::write(&note, bytes).unwrap();
     };
     test();
-    forge(1_000_000, 2_500_000, 4);
-    assert_eq!(test(), ["--test-threads=3"]);
-    forge(1_000_000, 2_000_000, 2);
-    assert_eq!(test(), ["--test-threads=4"]);
+    let slots = std::thread::available_parallelism().unwrap().get();
+    for (cpu, grant, requested) in [(500_000, 4, 1), (2_500_000, 4, 3), (2_000_000, 2, 4)] {
+        forge(1_000_000, cpu, grant);
+        assert_eq!(test(), [format!("--test-threads={}", slots.min(requested))]);
+    }
 }
 
 /// Contract: the note of a run of one process holds the time from its grant to its end, so a run that

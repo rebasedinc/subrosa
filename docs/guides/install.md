@@ -163,8 +163,7 @@ gh attestation verify "$archive" --repo rebasedinc/subrosa \
   --source-ref "refs/tags/$tag" --source-digest "$commit"
 ```
 
-The provenance names the GitHub-hosted job that publishes the archives. The self-hosted runners that build the Linux
-and Windows archives do not appear in it.
+The attestation identifies the GitHub workflow that verified the archive digests.
 
 ## Update or roll back
 

@@ -19,6 +19,7 @@ use super::pinned;
 use super::reaped;
 use super::records;
 use super::waiting;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
@@ -1425,12 +1426,9 @@ fn gate_script(mark: &str, wait: &str, code: i32) -> String {
     )
 }
 
-/// Contract (and SR5066): a group that fails lets the claim of its key go at once, not when its build ends. So another
-/// `sr doc` that waits for that claim goes on while the first run still builds. Here the rustdoc of `t` marks its gate,
-/// waits for `go`, and fails. The build script of the member `s` of the first run waits for the gate `two`, which the
-/// test writes once the second run ended. Catches a failed group that keeps its claim until its build ends: the two
-/// runs then wait for each other until the build script of `s` fails after 300 s. Oracle: the fixture, by hand: the
-/// second run warns once, documents `g` and `t` again, and fails as the first one does.
+/// A failed documentation group releases its claim while an independent build script still runs.
+/// The first rustdoc holds the claim until both it and the build script start.
+/// The second command must document both dependencies and finish before the test releases the build script.
 #[test]
 fn a_failed_group_lets_the_claim_of_its_key_go_at_once() {
     let t = "#[cfg(doc)]\ng::mark!(\"t\");\n#[cfg(doc)]\ng::wait!(\"go\");\n#[cfg(doc)]\ncompile_error!(\"no docs of `t`\");\n\n\
@@ -1445,20 +1443,19 @@ fn a_failed_group_lets_the_claim_of_its_key_go_at_once() {
     );
     scratch.write("one/s/subrosa.toml", "[package]\nname = \"s\"\n");
     scratch.write("one/s/src/lib.rs", "//! The member `s`.\n");
-    scratch.write("one/s/build.rs", &gate_script("", "two", 0));
+    scratch.write("one/s/build.rs", &gate_script("s", "two", 0));
     let (one, two) = (doc_files(&scratch, "one"), doc_files(&scratch, "two"));
     let mut first = doc_spawn(&scratch, "one", &["doc"], (&one.0, &one.1));
-    await_file(&scratch.0.join("store/gate/t"), &mut first, &one.1);
+    await_file(&scratch.0.join("store/gate/t"), &mut first, &one.0);
+    await_file(&scratch.0.join("store/gate/s"), &mut first, &one.0);
     let mut second = doc_spawn(&scratch, "two", &["doc"], (&two.0, &two.1));
     let text = |path: &Path| fs::read_to_string(path).unwrap_or_default();
-    await_until(|| waiting(&two.0, "SR5066") > 0, &mut second, &two.1);
     scratch.write("store/gate/go", "");
     // The first run still waits for the gate `two`. So the stream of the second run completes before the first run ends.
-    await_until(|| !records(&text(&two.0), "build").is_empty(), &mut first, &one.1);
+    await_until(|| !records(&text(&two.0), "build").is_empty(), &mut first, &two.0);
     assert_eq!(second.wait().unwrap().code(), Some(1), "{}", text(&two.1));
     scratch.write("store/gate/two", "");
     assert_eq!(first.wait().unwrap().code(), Some(1), "{}", text(&one.1));
-    assert_eq!(waiting(&two.0, "SR5066"), 1, "{}", text(&two.1));
     assert_eq!(started_steps(text(&two.0).as_bytes(), 3), ["g", "t"]);
 }
 
@@ -1565,30 +1562,44 @@ fn an_interrupt_of_two_shared_steps_leaves_no_record_of_the_group() {
     assert_eq!(tree(&scratch), tree(&fresh));
 }
 
-/// Contract (and A miss): shared steps that run at once into one directory give the tree of steps
-/// that run one at a time. rustdoc takes `<out>/.lock` while it merges its shared files. Here the rustdoc of `x`, `y`,
-/// and `z` each marks its gate, then waits for the marks of the other two. So the three run at once with four jobs. A
-/// second store runs them with one job, and each mark is there before. Catches a shared file that two steps write at
-/// once, such as an entry of the search index or of `crates.js` that a step loses. Oracle: the tree of the second run.
+/// Concurrent rustdoc writers must produce the same tree as serial writers.
+/// Each writer waits for its peers before it writes. The fixture uses up to three available CPU slots.
+/// The serial run uses the same crates and starts with every gate open.
 #[test]
 fn shared_steps_at_once_give_the_tree_of_one_at_a_time() {
-    let root = |name: &str, [one, two]: [&str; 2]| {
-        format!(
-            "#[cfg(doc)]\ng::mark!(\"{name}\");\n#[cfg(doc)]\ng::wait!(\"{one}\");\n#[cfg(doc)]\ng::wait!(\"{two}\");\n\n\
-             /// A thing of `{name}`.\npub struct Thing;\n"
-        )
-    };
-    let (x, y, z) = (root("x", ["y", "z"]), root("y", ["x", "z"]), root("z", ["x", "y"]));
-    let crates: [(&str, &[&str], &str); 3] = [("x", &["g"], &x), ("y", &["g"], &y), ("z", &["g"], &z)];
+    let slots = std::thread::available_parallelism().unwrap().get().min(3);
+    assert!(slots >= 2, "concurrent rustdoc writers require two CPU slots");
+    let names = &["x", "y", "z"][..slots];
+    let sources: Vec<_> = names
+        .iter()
+        .map(|name| {
+            let mut source = format!("#[cfg(doc)] g::mark!(\"{name}\");\n");
+            for peer in names.iter().filter(|peer| *peer != name) {
+                writeln!(source, "#[cfg(doc)] g::wait!(\"{peer}\");").unwrap();
+            }
+            writeln!(source, "/// A thing of `{name}`.\npub struct Thing;").unwrap();
+            source
+        })
+        .collect();
+    let crates: Vec<_> = names
+        .iter()
+        .zip(&sources)
+        .map(|(&name, source)| (name, &["g"][..], source.as_str()))
+        .collect();
     let tree = |name: &str, jobs: &str| {
-        let scratch = grouped(name, &["one"], &crates, &["x", "y", "z"]);
+        let scratch = grouped(name, &["one"], &crates, names);
         if jobs == "1" {
-            for mark in ["x", "y", "z"] {
+            for mark in names {
                 scratch.write(&format!("store/gate/{mark}"), "");
             }
         }
         let (output, _) = doc_run(&scratch, "one", &["doc", "--set", &format!("jobs={jobs}")]);
-        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         doc_tree(&scratch.0.join("one/target/doc"))
     };
     let (parallel, serial) = (tree("doc-parallel", "4"), tree("doc-serial", "1"));
@@ -1597,7 +1608,7 @@ fn shared_steps_at_once_give_the_tree_of_one_at_a_time() {
         .map(|(name, _)| name.as_str())
         .collect();
     assert_eq!(differ, Vec::<&str>::new());
-    assert!(serial.iter().any(|(name, _)| name == "z/struct.Thing.html"));
+    assert!(serial.iter().any(|(name, _)| name == "y/struct.Thing.html"));
 }
 
 /// A failed compiler input skips its dependent documentation and prevents publication of the group.

@@ -2434,16 +2434,35 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 // A grant of a test run waits for the cap first, then for its tokens. So no wait for the cap holds a
                 // token.
                 Some((count, whole)) => {
-                    let cap = match cap {
+                    let mut cap = match cap {
                         Some(cap) => {
-                            let units = u32::try_from(count).unwrap_or(u32::MAX);
-                            Some(cap.acquire_many_owned(units).await.map_err(io::Error::other)?)
+                            let units = u32::try_from(count).map_err(io::Error::other)?;
+                            let first = if whole || exclusive { units } else { 1 };
+                            let mut held = Arc::clone(&cap)
+                                .acquire_many_owned(first)
+                                .await
+                                .map_err(io::Error::other)?;
+                            let extra = (count - held.num_permits()).min(cap.available_permits());
+                            if extra > 0
+                                && let Ok(free) =
+                                    cap.try_acquire_many_owned(u32::try_from(extra).map_err(io::Error::other)?)
+                            {
+                                held.merge(free);
+                            }
+                            Some(held)
                         }
                         None => None,
                     };
-                    let tokens = (runtime.tokens())
+                    let mut tokens = (runtime.tokens())
                         .grant((count, whole), demand, wait, reservation)
                         .await?;
+                    if let Some(held) = &mut cap {
+                        // A running test thread needs both a token and a place under the thread cap.
+                        for token in tokens.drain(held.num_permits().min(tokens.len())..) {
+                            token.give_back();
+                        }
+                        drop(held.split(held.num_permits() - tokens.len()));
+                    }
                     Ok(Acquired::Threads(runner::Grant { tokens, cap, count }))
                 }
                 None => {

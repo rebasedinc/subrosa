@@ -195,12 +195,27 @@ pub(super) async fn each(
             {
                 let growth = more.get_or_insert_with(|| {
                     let first = held.tokens[0].retained();
-                    Box::pin(async move { first.more().await })
+                    let cap = held.cap.as_ref().map(|permit| Arc::clone(permit.semaphore()));
+                    Box::pin(async move {
+                        let place = match cap {
+                            Some(cap) => Some(cap.acquire_owned().await.map_err(std::io::Error::other)?),
+                            None => None,
+                        };
+                        Ok(first.more().await?.map(|token| (token, place)))
+                    })
                 });
                 if let Poll::Ready(grown) = growth.as_mut().poll(cx) {
                     more = None;
                     match grown {
-                        Ok(Some(token)) => held.tokens.push(token),
+                        Ok(Some((token, place))) => {
+                            if let Some(place) = place {
+                                held.cap
+                                    .as_mut()
+                                    .expect("growth belongs to the same thread cap")
+                                    .merge(place);
+                            }
+                            held.tokens.push(token);
+                        }
                         // A grant that takes no token runs its cases on the tokens that it holds.
                         Ok(None) | Err(_) => held.count = held.tokens.len(),
                     }
@@ -350,7 +365,8 @@ struct Queued {
 type Piece<'r> = Pin<Box<dyn Future<Output = (usize, Option<Ran>, bool)> + 'r>>;
 
 /// The request of a grant of [`each`] for one more token ([`Token::more`]).
-type Growth = Pin<Box<dyn Future<Output = std::io::Result<Option<Token>>>>>;
+type Growth = Pin<Box<dyn Future<Output = std::io::Result<Option<ExtraThread>>>>>;
+type ExtraThread = (Token, Option<tokio::sync::OwnedSemaphorePermit>);
 
 /// What the processes of one case gave: its outcome, the attempt that passed after a failure, the key and the entropy of
 /// its last run, how its last process ended, the time of its processes and of the longest one, their highest peak

@@ -244,17 +244,6 @@ fn private_dir(path: &Path, uid: libc::uid_t) -> io::Result<()> {
 /// Returns the path and the error if the process cannot open or create the private root.
 #[cfg(target_os = "macos")]
 pub fn short_temporary() -> Result<Option<PathBuf>, (PathBuf, io::Error)> {
-    short_root("sr")
-}
-
-/// Test processes create and remove entries here while a compiler can list the workspace's ancestors.
-#[cfg(target_os = "macos")]
-pub(crate) fn short_case_temporary() -> Result<Option<PathBuf>, (PathBuf, io::Error)> {
-    short_root("st")
-}
-
-#[cfg(target_os = "macos")]
-fn short_root(prefix: &str) -> Result<Option<PathBuf>, (PathBuf, io::Error)> {
     let mut default = [0_u8; libc::PATH_MAX as usize];
     // SAFETY: `confstr` writes at most `default.len()` bytes into the buffer, with the terminating NUL.
     #[expect(unsafe_code, reason = "the default temporary directory of the user")]
@@ -273,7 +262,7 @@ fn short_root(prefix: &str) -> Result<Option<PathBuf>, (PathBuf, io::Error)> {
         return Ok(None);
     }
     let uid = user();
-    let root = PathBuf::from(format!("/tmp/{prefix}-{uid}"));
+    let root = PathBuf::from(format!("/tmp/sr-{uid}"));
     match private_dir(&root, uid) {
         Ok(()) => Ok(Some(root)),
         Err(error) => Err((root, error)),

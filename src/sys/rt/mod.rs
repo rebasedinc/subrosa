@@ -12,8 +12,6 @@ pub(crate) use machine::helper_program;
 pub(crate) use machine::private_root;
 pub(crate) use machine::process_namespace;
 #[cfg(target_os = "macos")]
-pub(crate) use machine::short_case_temporary;
-#[cfg(target_os = "macos")]
 pub use machine::short_temporary;
 pub(crate) use machine::{Holder, ROOT as ADMISSION_ROOT, capacity, flush, holders, memory, record, waiting};
 mod tokens;
@@ -77,7 +75,8 @@ pub(crate) fn io_thread() -> std::thread::Builder {
     thread
 }
 
-/// Input workers, measured with `cargo xtask bench engine`.
+/// The workers that read inputs, by measurement on the reference host (`bench/baselines/*/workers-20261126.jsonl`,
+/// `cargo xtask bench engine`).
 const WORKERS: usize = 2;
 /// Heavy computations cannot occupy the two blocking workers.
 const COMPUTE_WORKERS: usize = 1;

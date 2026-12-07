@@ -1890,9 +1890,13 @@ impl Exec<'_> {
             }
         }
         #[cfg(target_os = "macos")]
-        if self.lowering.macos(&self.units.units[unit]) && self.lowering.listing(self.units, index).is_some() {
-            super::link::debug_tool_path(self.xcode.as_ref(), &mut env);
-        }
+        let bundle_info =
+            if self.lowering.macos(&self.units.units[unit]) && self.lowering.listing(self.units, index).is_some() {
+                super::link::debug_tool_path(self.xcode.as_ref(), &mut env);
+                Some(self.store.path(&miss.dir).join("Info.plist"))
+            } else {
+                None
+            };
         self.linker(index, &names, &mut args);
         env.extend(tools.filter_map(|(name, path)| Some((name.into(), path?.into_os_string()))));
         env.extend(["CARGO_MAKEFLAGS", "MAKEFLAGS"].map(|name| (name.into(), OsString::from(makeflags))));
@@ -2049,7 +2053,14 @@ impl Exec<'_> {
                         .blocking(0, move || crate::sys::fs::relink(&source, &link, false))
                         .await?;
                 }
-                for (path, text) in facts.into_iter().chain(file) {
+                let files = facts.into_iter().chain(file);
+                #[cfg(target_os = "macos")]
+                let files = files.chain(
+                    bundle_info
+                        .clone()
+                        .map(|path| (path, super::link::BUNDLE_INFO.to_owned())),
+                );
+                for (path, text) in files {
                     runtime.blocking(text.len(), move || std::fs::write(path, text)).await?;
                 }
                 if let Some((top, out_dir)) = made {
@@ -2095,6 +2106,12 @@ impl Exec<'_> {
                     projection,
                 )
                 .await;
+                #[cfg(target_os = "macos")]
+                if let Some(path) = bundle_info {
+                    runtime
+                        .blocking(0, move || std::fs::remove_file(&path).at(&path))
+                        .await?;
+                }
                 #[cfg(windows)]
                 if result.as_ref().is_ok_and(|result| result.cleaned)
                     && let Some(msvc) = msvc

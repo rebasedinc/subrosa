@@ -115,13 +115,17 @@ fn a_mac_project_can_select_its_linker_by_flavor() {
 }
 
 /// A packed Apple build places its complete debug bundle beside the declared binary.
-/// A missing nested DWARF file must return on the next build.
+/// The identifier uses the executable name even inside another bundle. A missing DWARF file must return on the next build.
 /// The stored debug bundle supplies the expected members. Publishing only its top directory would lose the
 /// nested symbols.
 #[cfg(target_os = "macos")]
 #[test]
 fn packed_debug_symbols_follow_the_binary() {
     let scratch = Scratch::new("packed-symbols");
+    scratch.write(
+        "Info.plist",
+        r#"<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>unrelated.ancestor</string></dict></plist>"#,
+    );
     let root = fs::read_to_string(scratch.0.join("subrosa.toml")).unwrap();
     scratch.write(
         "subrosa.toml",
@@ -160,6 +164,11 @@ fn packed_debug_symbols_follow_the_binary() {
         }
     };
     build();
+    let plist = fs::read_to_string(bundle.join("Contents/Info.plist")).unwrap();
+    assert!(
+        plist.contains("<string>com.apple.xcode.dsym.packed_app</string>"),
+        "{plist}"
+    );
     fs::remove_file(&dwarf).unwrap();
     build();
 }

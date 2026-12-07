@@ -375,14 +375,14 @@ pub(super) struct Ran {
 const TEMPORARY: &[&str] = if cfg!(windows) { &["TMP", "TEMP"] } else { &["TMPDIR"] };
 
 /// Makes a new private temporary directory of a case process: `sr-<process>-<count>` in
-/// the temporary directory of subrosa, or `<count>` in the short root of macOS (`rt::short_case_temporary`). The path
+/// the temporary directory of subrosa, or `<count>` in the short root of macOS (`rt::short_temporary`). The path
 /// stays short, because the path of a Unix socket holds at most 104 bytes on macOS, and a test binds sockets in its
 /// temporary directory. A name that a directory of an earlier process, or of another process of the short root,
 /// holds takes the next count, up to 4096 names. The error names the directory.
 pub(super) fn private_temporary() -> Result<PathBuf, (PathBuf, std::io::Error)> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     #[cfg(target_os = "macos")]
-    let short = rt::short_case_temporary()?;
+    let short = rt::short_temporary()?;
     #[cfg(not(target_os = "macos"))]
     let short: Option<PathBuf> = None;
     let mut remaining = 4096;

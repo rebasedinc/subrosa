@@ -101,6 +101,12 @@ pub(super) fn apple_drivers(
     Ok(dir)
 }
 
+/// The empty identifier stops dsymutil's search at the private compiler output.
+/// The tool then uses the executable name for the dSYM identifier, as it does outside an application bundle.
+#[cfg(target_os = "macos")]
+pub(super) const BUNDLE_INFO: &str =
+    r#"<plist version="1.0"><dict><key>CFBundleIdentifier</key><string></string></dict></plist>"#;
+
 /// Rustc runs `dsymutil` by name. Use the selected Xcode tool before the system launcher.
 /// Keep earlier user tools in their search order. Only native compiler and rustdoc links receive this path.
 #[cfg(target_os = "macos")]

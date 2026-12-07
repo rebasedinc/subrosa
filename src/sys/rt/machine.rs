@@ -24,8 +24,6 @@ pub(crate) use host::helper_program;
 #[cfg(unix)]
 pub(crate) use host::private_root;
 #[cfg(target_os = "macos")]
-pub(crate) use host::short_case_temporary;
-#[cfg(target_os = "macos")]
 pub use host::short_temporary;
 
 use std::{

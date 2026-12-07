@@ -720,19 +720,6 @@ async fn executor<'p>(
     exec.system_doctest_linker = reuse
         && toolchain.host == "x86_64-unknown-linux-gnu"
         && (toolchain.release.major, toolchain.release.minor) >= (1, 90);
-    // Create the short test root before a compiler can list its parent while linking debug symbols.
-    #[cfg(target_os = "macos")]
-    if !exec.tests.is_empty() {
-        cx.runtime()
-            .blocking(0, rt::short_case_temporary)
-            .await
-            .map_err(|(path, error)| {
-                vec![Diagnostic::error(
-                    "SR5002",
-                    format!("cannot prepare test directory `{}`: {error}", path.display()),
-                )]
-            })?;
-    }
     // A native test can write even while it lists cases. UI cases only compare compiler diagnostics. A host that keeps
     // the saved workspace read-only to each process of a test runs the test under that rule (`runner::Draft`). The
     // rule keeps a path, so it keeps no saved file that has another name.

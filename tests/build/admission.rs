@@ -98,6 +98,94 @@ fn machine_lease_a_wait_for_the_machine_names_its_holder_and_outlives_the_servic
     assert_eq!(Command::new(app).output().unwrap().stdout, b"hi\n");
 }
 
+/// A test with a saved pass checks its inputs while another build holds memory. Fresh verification needs admission.
+/// A recorded peak above capacity makes the test process run alone without allocating that memory in the fixture.
+/// The held compiler leaves other CPU slots free. On one core even the input check must wait for CPU.
+#[test]
+fn a_cached_test_needs_process_memory_only_if_it_runs() {
+    use std::time::{Duration, Instant};
+    use subrosa::format::admission::{self, Message, Work};
+
+    let test = Scratch::new("cached-admission");
+    test.write(
+        "util/subrosa.toml",
+        "[package]\nname = \"util\"\n[crates.util]\nkind = \"lib\"\ndoctest = false\n",
+    );
+    test.write("util/src/lib.rs", "#[test] fn sum() { assert_eq!(2 + 2, 4); }\n");
+    let root = test.0.parent().unwrap().join("m");
+    let run = |fixture: &Scratch, args: &[&str]| {
+        let mut command = fixture.command(args);
+        command.env("SUBROSA_ADMISSION", &root);
+        command
+    };
+    let args = ["--format", "json", "test", "-p", "util"];
+    let first = bounded(&mut run(&test, &args));
+    assert_eq!(
+        first.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    settled(&test.0.join("store"));
+    scratch::end_services(&root).unwrap();
+    let namespace = fs::read_dir(&root).unwrap().next().unwrap().unwrap().path();
+    let path = namespace.join("history");
+    let Some(Message::History(mut samples)) = admission::read(&fs::read(&path).unwrap()) else {
+        panic!("the first run records its process samples");
+    };
+    let mut tests = samples.iter_mut().filter(|sample| sample.unit.work == Work::Test);
+    tests.next().expect("the harness list ran").peak = u64::MAX;
+    assert!(tests.next().is_none(), "the fixture has one test unit");
+    fs::write(path, admission::write(&Message::History(samples)).unwrap()).unwrap();
+
+    let holder = Scratch::new("held-compile");
+    let mut gate = Gate::new(&holder);
+    let mut build = reaped::Reaped(Some(run(&holder, &["build", "-j", "1"]).spawn().unwrap()));
+    gate.reached();
+    let start = |name: &str, extra: &[&str]| {
+        let log = test.0.join(name);
+        let mut command = run(&test, &args);
+        let child = command
+            .args(extra)
+            .stdout(fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap();
+        (reaped::Reaped(Some(child)), log)
+    };
+    let (mut cached, cached_log) = start("cached.jsonl", &[]);
+    let (mut verify, verify_log) = start("verify.jsonl", &["--verify-reuse"]);
+    let one_cpu = std::thread::available_parallelism().unwrap().get() == 1;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let memory = r#""reason":"memory""#;
+    let (cached_state, verify_state) = loop {
+        let cache = fs::read_to_string(&cached_log).unwrap();
+        let fresh = fs::read_to_string(&verify_log).unwrap();
+        if cache.contains(memory)
+            || (one_cpu && cache.contains(r#""reason":"cpu""#))
+            || (cached.0.as_mut().unwrap().try_wait().unwrap().is_some() && fresh.contains(memory))
+        {
+            break (cache, fresh);
+        }
+        assert!(Instant::now() < deadline, "cached: {cache}\nverify: {fresh}");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    gate.open();
+    for child in [&mut build, &mut cached, &mut verify] {
+        assert_eq!(
+            super::exit_of(child.0.take().unwrap(), "the released command").code(),
+            Some(0)
+        );
+    }
+    scratch::end_services(&root).unwrap();
+    assert!(!cached_state.contains(memory), "{cached_state}");
+    if !one_cpu {
+        assert!(cached_state.contains(r#""origin":"this machine""#), "{cached_state}");
+        assert!(verify_state.contains(memory), "{verify_state}");
+    }
+    let fresh = fs::read_to_string(verify_log).unwrap();
+    assert!(fresh.contains(r#""verified":1,"differed":0"#), "{fresh}");
+}
+
 /// Contract (`SUBROSA_ADMISSION`, `src/sys/rt/machine.rs`): a command that names another admission root waits for no
 /// command of this one, and sees none of them. Catches one root that each command of the user shares, so that a bench
 /// that holds the whole machine makes each other command wait (SR5029). Oracle: while an exclusive bench in another

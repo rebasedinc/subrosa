@@ -1205,15 +1205,19 @@ pub(super) async fn run_tests(
     }
 }
 
-/// A request of a run for a grant. `most` limits the grant. `None` takes each idle token, and
-/// `Some(0)` takes none, so the scheduler answers at once. `token` is the list token of the run, which its first
-/// request gives back.
+/// The process that needs the next grant of a test run.
+#[derive(Clone, Copy)]
+pub(super) enum Slots {
+    /// Admit the first process of the run. Until the body gets its threads, the run keeps its list order.
+    Process,
+    /// The body of the run. `None` takes up to the job count. A whole grant waits for all its slots.
+    Cases { most: Option<usize>, whole: bool },
+}
+
+/// The run gives back its current token before waiting for its next grant.
 pub(super) struct Ready {
     pub(super) test: usize,
-    pub(super) most: Option<usize>,
-    /// Whether the grant waits until each of its tokens is free. Else it starts with the tokens that are free, at least
-    /// one, and takes more as they come free ([`Token::more`]): the grant of the own cases of a run of case processes.
-    pub(super) whole: bool,
+    pub(super) slots: Slots,
     pub(super) token: Option<Token>,
     pub(super) send: rt::Sender<Grant>,
 }

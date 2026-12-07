@@ -1,8 +1,8 @@
 //! The cases that run alone: each case of a libtest binary in its own process, with its own grant and its own trace.
 
 use super::{
-    Alone, Blob, Case, Differed, Draft, Entropy, Fresh, Grant, Places, Ready, Room, Tested, Verified, blobs, executed,
-    gave, observed, outcome, outcomes, timed_out, unmarked, unstarted, without_threads,
+    Alone, Blob, Case, Differed, Draft, Entropy, Fresh, Grant, Places, Ready, Room, Slots, Tested, Verified, blobs,
+    executed, gave, observed, outcome, outcomes, timed_out, unmarked, unstarted, without_threads,
 };
 use crate::{
     diagnostic::Diagnostic,
@@ -115,8 +115,10 @@ async fn grouped(
     let (ready, test) = lone.ready;
     ready.borrow_mut().push(Ready {
         test,
-        most: Some(settings.tokens()),
-        whole: true,
+        slots: Slots::Cases {
+            most: Some(settings.tokens()),
+            whole: true,
+        },
         token: None,
         send,
     });
@@ -826,8 +828,10 @@ pub(super) async fn shared_passes(
     let (send, mut receive) = rt::channel();
     ready.borrow_mut().push(Ready {
         test,
-        most: Some(tested.cases.len()),
-        whole: false,
+        slots: Slots::Cases {
+            most: Some(tested.cases.len()),
+            whole: false,
+        },
         token: None,
         send,
     });

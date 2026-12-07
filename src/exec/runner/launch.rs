@@ -2,10 +2,10 @@
 
 use super::{
     Case, Class, Described, Draft, Entropy, FinalFile, Fuzzing, Grant, Harness, History, Lone, Notes, Owned, Places,
-    Ready, Recorded, Replay, Room, RunUnit, Tested, Tests, Tree, Verifying, alone_args, attempts, cancelled, corpus,
-    doctest_words, each, ended, exactly, executed, fuzzed, identity_of, kept, lines, list_note, listed_cases, noted,
-    noted_cases, of_case, private_temporary, recorded, remember, replayed, runner_identity, shared_passes, unmarked,
-    unnamed, unstarted, within, without_threads,
+    Ready, Recorded, Replay, Room, RunUnit, Slots, Tested, Tests, Tree, Verifying, alone_args, attempts, cancelled,
+    corpus, doctest_words, each, ended, exactly, executed, fuzzed, identity_of, kept, lines, list_note, listed_cases,
+    noted, noted_cases, of_case, private_temporary, recorded, remember, replayed, runner_identity, shared_passes,
+    unmarked, unnamed, unstarted, within, without_threads,
 };
 use crate::{
     diagnostic::Diagnostic,
@@ -367,6 +367,12 @@ struct Launch<'r> {
     tested: Tested,
 }
 
+/// The initial CPU slot. The first process needs the full memory reservation of this test unit.
+struct TestSlot {
+    held: Option<Token>,
+    process: bool,
+}
+
 /// What the list of a run unit gave.
 struct Listed {
     /// The key of the note of the list of a libtest binary: its identity.
@@ -588,6 +594,10 @@ impl<'r> Launch<'r> {
     /// its body waits. An exclusive run asks for each idle token.
     async fn run(mut self, token: Token) -> Tested {
         let started = Instant::now();
+        let mut slot = TestSlot {
+            held: Some(token),
+            process: self.class == Class::Exclusive,
+        };
         if let Some((path, case)) = self.case.take() {
             return self.ui(path, case, started).await;
         }
@@ -597,9 +607,12 @@ impl<'r> Launch<'r> {
             return self.tested;
         }
         if let Some(campaign) = self.campaign.take() {
-            return self.campaign(campaign, token, started).await;
+            if self.admit(&mut slot, false, started).await.is_err() {
+                return self.tested;
+            }
+            return self.campaign(campaign, slot.held, started).await;
         }
-        match self.cases(token, started).await {
+        match self.cases(slot, started).await {
             Ok(()) | Err(Done) => {
                 self.tested.refused = self.draft.and_then(Draft::refused);
                 self.tested
@@ -683,15 +696,16 @@ impl<'r> Launch<'r> {
         self.runtime.blocking(usize::MAX, place).await
     }
 
-    /// Runs a campaign of `sr fuzz`. It takes one token, as libFuzzer runs one thread. Its request gives back `token`,
-    /// the list token, so the next run unit lists while it runs.
-    async fn campaign(mut self, campaign: Fuzzing, token: Token, started: Instant) -> Tested {
+    /// Runs a campaign of `sr fuzz` on one thread. Its request returns the process token so the next run can list.
+    async fn campaign(mut self, campaign: Fuzzing, token: Option<Token>, started: Instant) -> Tested {
         let (send, mut receive) = rt::channel();
         self.ready.borrow_mut().push(Ready {
             test: self.test,
-            most: Some(1),
-            whole: true,
-            token: Some(token),
+            slots: Slots::Cases {
+                most: Some(1),
+                whole: true,
+            },
+            token,
             send,
         });
         let Some(held) = receive.next().await else {
@@ -712,13 +726,13 @@ impl<'r> Launch<'r> {
         tested
     }
 
-    /// Lists, chooses, checks, and runs the cases of the run unit on `token`, its list token.
-    async fn cases(&mut self, token: Token, started: Instant) -> Result<(), Done> {
+    /// Lists and selects cases. A valid saved pass releases the slot without starting a process.
+    async fn cases(&mut self, mut slot: TestSlot, started: Instant) -> Result<(), Done> {
         let identity = self.identity(started).await?;
-        let listed = self.list(&token, identity.as_deref(), started).await?;
+        let listed = self.list(&mut slot, identity.as_deref(), started).await?;
         let earlier = self.earlier().await;
         let selection = self.selection(earlier.as_ref(), listed.listed, started)?;
-        let mut chosen = (self.choose(&token, (&listed, earlier.as_ref()), selection.as_deref(), started)).await?;
+        let mut chosen = (self.choose(&mut slot, (&listed, earlier.as_ref()), selection.as_deref(), started)).await?;
         let checked = (self.checked((&listed, earlier.as_ref()), &mut chosen, started)).await?;
         // A run of one process of a libtest binary that chose some of its cases runs them by their exact names, and
         // its tree takes them in its key, so a pass of each case in one process stands for no run of fewer.
@@ -740,7 +754,8 @@ impl<'r> Launch<'r> {
         ))
         .await?;
         let (width, known) = self.width(listed.unlisted, earlier.as_ref(), chosen.chosen.len());
-        let (held, place) = (self.grant(token, (&listed, &chosen, run), (width, known), started)).await?;
+        self.admit(&mut slot, listed.listed, started).await?;
+        let (held, place) = (self.grant(slot.held, (&listed, &chosen, run), (width, known), started)).await?;
         // The history of a run counts its time from its grant, so a wait for the grant takes no token from it.
         let (granted, tokens) = (Instant::now(), u64::try_from(held.tokens.len()).unwrap_or(u64::MAX));
         self.spec.args.extend(std::mem::take(&mut self.args));
@@ -806,13 +821,35 @@ impl<'r> Launch<'r> {
             })
     }
 
+    /// Exchanges the inspection slot for a machine grant before a list or a body can start a process.
+    async fn admit(&mut self, slot: &mut TestSlot, listed: bool, started: Instant) -> Result<(), Done> {
+        if !slot.process {
+            let (send, mut receive) = rt::channel();
+            self.ready.borrow_mut().push(Ready {
+                test: self.test,
+                slots: Slots::Process,
+                token: slot.held.take(),
+                send,
+            });
+            let Some(mut grant) = receive.next().await else {
+                cancelled(&mut self.tested, listed, started);
+                return Err(Done);
+            };
+            slot.held = Some(grant.tokens.pop().expect("a process grant has one token"));
+            slot.process = true;
+        }
+        Ok(())
+    }
+
     /// Runs the harness to list its cases. A launch error ends the run before it can report any cases.
     async fn list_process(
         &mut self,
-        token: &Token,
+        slot: &mut TestSlot,
         spec: &ProcessSpec,
         started: Instant,
     ) -> Result<crate::sys::process::ProcessResult, Done> {
+        self.admit(slot, true, started).await?;
+        let token = slot.held.as_ref().expect("the harness list has one process slot");
         executed((self.runtime, self.stop, token), spec, (false, self.draft.as_ref()))
             .await
             .map_err(|error| {
@@ -822,9 +859,8 @@ impl<'r> Launch<'r> {
             })
     }
 
-    /// The cases of the binary of `identity`: from the note of an earlier list of the same libtest binary, from the inputs
-    /// of the corpus of a fuzz crate, or from its list on `token`.
-    async fn list(&mut self, token: &Token, identity: Option<&str>, started: Instant) -> Result<Listed, Done> {
+    /// Gets cases from a saved harness list, from the fuzz corpus, or by running the harness.
+    async fn list(&mut self, slot: &mut TestSlot, identity: Option<&str>, started: Instant) -> Result<Listed, Done> {
         let note = identity.map(str::to_owned).filter(|_| self.harness == Harness::Libtest);
         let listed = self.harness != Harness::Custom;
         // Each case takes its settings from the groups of `[test]`. A run unit that no group can take checks no name of
@@ -867,7 +903,7 @@ impl<'r> Launch<'r> {
         } else if listed && !unlisted {
             let mut list = self.spec.clone();
             list.args.extend_from_slice(&self.listing);
-            let result = self.list_process(token, &list, started).await?;
+            let result = self.list_process(slot, &list, started).await?;
             match listed_cases(&result.stdout, self.doctest) {
                 Some(cases) if result.status == Status::Exited(0) => {
                     if let Some(key) = note.clone() {
@@ -959,11 +995,11 @@ impl<'r> Launch<'r> {
         }
     }
 
-    /// The cases that the run chooses: those of `selection`, those that the arguments select in a list with them on
-    /// `token`, or each case. The words of `sr test` then select by name, and a replaced test runs no case.
+    /// Selects cases from an earlier selection, a filtered harness list, or the full list.
+    /// The words of `sr test` then select by name. A replaced test runs no case.
     async fn choose(
         &mut self,
-        token: &Token,
+        slot: &mut TestSlot,
         (listed, earlier): (&Listed, Option<&History>),
         selection: Option<&[(String, Case)]>,
         started: Instant,
@@ -986,7 +1022,7 @@ impl<'r> Launch<'r> {
             (None, true) => {
                 let mut list = self.spec.clone();
                 list.args.extend(self.args.iter().chain(&self.listing).cloned());
-                let result = self.list_process(token, &list, started).await?;
+                let result = self.list_process(slot, &list, started).await?;
                 let Some(selected) = (result.status == Status::Exited(0))
                     .then(|| listed_cases(&result.stdout, false))
                     .flatten()
@@ -1352,12 +1388,11 @@ impl<'r> Launch<'r> {
     /// cannot grow.
     async fn grant(
         &mut self,
-        token: Token,
+        mut token: Option<Token>,
         (listed, chosen, run): (&Listed, &Chosen, CaseSettings),
         (width, known): (usize, bool),
         started: Instant,
     ) -> Result<(Grant, Option<(OwnedSemaphorePermit, usize)>), Done> {
-        let mut token = Some(token);
         let mut place = None;
         if let (false, Some((group, threads))) = (chosen.alone, run.threads)
             && let Some(places) = self.group_places[group].clone()
@@ -1365,8 +1400,10 @@ impl<'r> Launch<'r> {
             let (send, mut receive) = rt::channel();
             self.ready.borrow_mut().push(Ready {
                 test: self.test,
-                most: Some(0),
-                whole: true,
+                slots: Slots::Cases {
+                    most: Some(0),
+                    whole: true,
+                },
                 token: token.take(),
                 send,
             });
@@ -1396,8 +1433,10 @@ impl<'r> Launch<'r> {
         let (send, mut receive) = rt::channel();
         self.ready.borrow_mut().push(Ready {
             test: self.test,
-            most,
-            whole: !chosen.alone && known,
+            slots: Slots::Cases {
+                most,
+                whole: !chosen.alone && known,
+            },
             token,
             send,
         });

@@ -87,10 +87,13 @@ The store can retain outputs across branch switches. Each build checks whether i
 
 ## Several commands at once
 
-Several `sr` commands, and several agents, can run at once, in one worktree or in many. Each command asks the
-admission service of the machine for CPU slots and memory. So the commands share the machine, and no command
-overloads it. Work that waits for admission names the cause (SR5029). A command that writes the workspace, such as an
-edit or `sr import`, waits for the lock of the workspace (SR5048).
+Several agents can run `sr` commands in one worktree or across many worktrees. Their commands share CPU slots and a memory budget.
+When a command waits for either resource, SR5029 names the cause.
+
+`sr test` uses a CPU slot to check saved results. It requests memory for a test process only when it must list or run tests.
+`sr test --verify-reuse` runs the tests again and can wait for that memory.
+
+A command that writes the workspace, such as `sr import`, waits for the workspace lock (SR5048).
 
 If the operating system reports a cleanup error, commands waiting for that process tree receive the error.
 Subrosa holds its CPU slots until the operating system confirms that the tree has stopped.

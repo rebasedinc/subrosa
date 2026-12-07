@@ -127,7 +127,7 @@ pub(crate) fn admission_services() -> io::Result<Vec<(u32, PathBuf)>> {
 /// Kills each admission service whose root is inside `scope`, as a kept trial of the lab leaves one, and waits for each
 /// namespace of its root ([`ended`]). A service exits only at its next client, and Windows removes no root whose
 /// service runs.
-fn end_services(scope: &Path) -> io::Result<()> {
+pub(crate) fn end_services(scope: &Path) -> io::Result<()> {
     for (process, root) in admission_services()? {
         if !root.starts_with(scope) {
             continue;

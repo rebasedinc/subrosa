@@ -19,7 +19,7 @@ use super::{
     Asked, Done, Feed, Header, Report, Weights,
     action::{Exec, Failed, Heard, InvocationClaim, Miss, Publication, Ran, Released, Stage, Stop},
     doc, report, reuse,
-    runner::{self, Class, Tested, Tests},
+    runner::{self, Class, Slots, Tested, Tests},
     store_error,
     trace::{TRACED, Tracing},
 };
@@ -265,11 +265,10 @@ fn priorities(weights: &[u64], fronts: &[u64], dependents: &[Vec<(usize, bool)>]
 /// A piece of work beside the lane.
 type Beside<'r> = Pin<Box<dyn Future<Output = Finished> + 'r>>;
 
-/// A listed run that waits for its complete thread grant. It retains no CPU token.
+/// A run that returned its token and waits for a process or case grant.
 struct Waiting {
     index: usize,
-    most: Option<usize>,
-    whole: bool,
+    slots: Slots,
     send: rt::Sender<runner::Grant>,
 }
 
@@ -776,6 +775,16 @@ impl<'p> Schedule<'p> {
         {
             self.listing = Some(index);
             self.queue.push((priority, self.nodes[index].root, Reverse(index)));
+        }
+    }
+
+    /// Starts the process clock once. An entirely reused run reaches this point when its input checks finish.
+    fn test_start(&mut self, index: usize) {
+        if let Phase::Running { started, .. } = &mut self.nodes[index].phase
+            && started.is_none()
+        {
+            *started = Some(Instant::now());
+            self.event(index, Kind::Start);
         }
     }
 
@@ -1735,7 +1744,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             let index = self.schedule.actions + ready.test;
             drop(ready.token);
             // A request of no token gives back the list token of its run, and its answer comes at once.
-            if ready.most == Some(0) {
+            if matches!(ready.slots, Slots::Cases { most: Some(0), .. }) {
                 ready.send.send(runner::Grant {
                     tokens: Vec::new(),
                     cap: None,
@@ -1746,8 +1755,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             }
             self.grants.push_back(Waiting {
                 index,
-                most: ready.most,
-                whole: ready.whole,
+                slots: ready.slots,
                 send: ready.send,
             });
         }
@@ -1800,6 +1808,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 let failed = tested.failed();
                 runner::keep(self.cx, index - self.schedule.actions, tested);
                 if self.schedule.started(index) {
+                    self.schedule.test_start(index);
                     self.schedule.ended(index);
                     self.schedule.done(index, if failed { End::Failed } else { End::Ran });
                 }
@@ -2236,6 +2245,9 @@ impl<'r> Turn<'_, '_, '_, 'r> {
         if let Some(Err(error)) = self.granted.take_if(|result| result.is_err()) {
             self.errors
                 .push(Diagnostic::error("SR5023", format!("cannot admit work: {error}")));
+            if let Some(index) = self.token_for.take() {
+                self.schedule.fail(index, End::Failed);
+            }
             self.schedule.stop();
             return ControlFlow::Break(());
         }
@@ -2244,8 +2256,11 @@ impl<'r> Turn<'_, '_, '_, 'r> {
         {
             self.token_for = None;
             if let Some(grant) = self.grants.pop_front() {
+                match grant.slots {
+                    Slots::Process => self.schedule.test_start(grant.index),
+                    Slots::Cases { .. } => self.schedule.listed(grant.index),
+                }
                 grant.send.send(held);
-                self.schedule.listed(grant.index);
             }
         }
         // A token goes out only when the lane is empty, so each ready action is keyed and queued by its priority.
@@ -2302,8 +2317,12 @@ impl<'r> Turn<'_, '_, '_, 'r> {
         self.floor.asked = None;
         let (runtime, shared) = (self.runtime, self.shared);
         if let Runs::Test(test) = self.schedule.nodes[index].runs {
-            self.schedule.nodes[index].phase = Phase::running(Some(Instant::now()));
-            self.schedule.event(index, Kind::Start);
+            self.schedule.nodes[index].phase = Phase::running(None);
+            if self.exclusive {
+                self.schedule.test_start(index);
+            } else {
+                self.schedule.event(index, Kind::Wait(Wait::Lane));
+            }
             let empty = Tests::default();
             let tests = (self.cx.lent::<Report>().and_then(|report| report.tests.as_ref())).unwrap_or(&empty);
             // A test that ends gives its line to human output, and a campaign its progress under its action.
@@ -2365,21 +2384,31 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             return;
         }
         let (runtime, shared) = (self.runtime, self.shared);
+        let slots = self
+            .grants
+            .front()
+            .filter(|grant| grant.index == index)
+            .map(|grant| grant.slots);
         let mut demand = runtime.tokens().demand(self.schedule.nodes[index].memory);
-        self.exec.admission(index, &mut demand);
+        // The initial shared test slot reads the inventory and pass records. Only a child needs its process estimate.
+        if slots.is_some() || self.exclusive || !self.schedule.tests(index) {
+            self.exec.admission(index, &mut demand);
+        }
         demand.priority = self.schedule.nodes[index].priority;
         if self.exclusive && self.schedule.tests(index) {
             demand.class = crate::format::admission::Class::Exclusive;
         }
         let jobs = self.exec.jobs;
-        let threads = self.grants.front().filter(|grant| grant.index == index).map(|grant| {
-            let count = grant.most.unwrap_or(jobs).min(jobs);
-            (
-                shared.cap.as_ref().map_or(count, |(most, _)| count.min(*most)),
-                grant.whole,
-            )
-        });
-        let cap = (shared.cap.as_ref())
+        let threads = match slots {
+            Some(Slots::Cases { most, whole }) => {
+                let count = most.unwrap_or(jobs).min(jobs);
+                Some((shared.cap.as_ref().map_or(count, |(limit, _)| count.min(*limit)), whole))
+            }
+            _ => None,
+        };
+        let cap = shared
+            .cap
+            .as_ref()
             .filter(|_| threads.is_some())
             .map(|(_, cap)| Arc::clone(cap));
         let admission = &shared.admission;
@@ -2419,7 +2448,15 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 }
                 None => {
                     let token = runtime.tokens().request(demand, wait).await?;
-                    Ok(Acquired::Action(index, token.with_reservation(reservation.await?)))
+                    let token = token.with_reservation(reservation.await?);
+                    Ok(match slots {
+                        Some(Slots::Process) => Acquired::Threads(runner::Grant {
+                            tokens: vec![token],
+                            cap: None,
+                            count: 1,
+                        }),
+                        _ => Acquired::Action(index, token),
+                    })
                 }
             }
         }));

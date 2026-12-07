@@ -18,7 +18,6 @@ use super::live;
 use super::pinned;
 use super::reaped;
 use super::records;
-use super::waiting;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
@@ -1396,7 +1395,14 @@ fn a_key_that_waited_for_an_interrupted_run_documents_the_dependencies() {
     let mut first = doc_spawn(&scratch, "one", &["doc"], (&one.0, &one.1));
     await_file(&scratch.0.join("store/gate/t"), &mut first, &one.1);
     let mut second = doc_spawn(&scratch, "two", &["doc"], (&two.0, &two.1));
-    await_until(|| waiting(&two.0, "SR5066") > 0, &mut second, &two.1);
+    let waits = || {
+        let stream = fs::read_to_string(&two.0).unwrap();
+        records(&stream, "waiting")
+            .into_iter()
+            .filter(|line| line.contains(r#""code":"SR5066""#))
+            .count()
+    };
+    await_until(|| waits() > 0, &mut second, &two.1);
     super::signal(first.id(), "INT");
     let status = exit_of(first, "the first `sr doc` after SIGINT");
     let signal = std::os::unix::process::ExitStatusExt::signal(&status);
@@ -1404,7 +1410,7 @@ fn a_key_that_waited_for_an_interrupted_run_documents_the_dependencies() {
     scratch.write("store/gate/go", "");
     let stderr = || fs::read_to_string(&two.1).unwrap();
     assert_eq!(second.wait().unwrap().code(), Some(0), "{}", stderr());
-    assert_eq!(waiting(&two.0, "SR5066"), 1, "{}", stderr());
+    assert_eq!(waits(), 1, "{}", stderr());
     let started: Vec<String> = (started_steps(&fs::read(&two.0).unwrap(), 3).into_iter())
         .filter(|krate| krate != "a")
         .collect();

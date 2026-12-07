@@ -33,7 +33,7 @@ use fuzz::{bounded, exit_of, grouped_cases, grouped_root, owned};
 use host::UNTRACKED;
 use jobs::Gate;
 use output::editor_scratch;
-use since::{compiled, invariants, old_rustc, records, selections, unused, unused_externs, unused_findings, waiting};
+use since::{compiled, invariants, old_rustc, records, selections, unused, unused_externs, unused_findings};
 use sources::{CFG_IF, CFG_IF_ARCHIVE, TABLE, archived, packaged, publishable};
 use store::live;
 use test::{await_file, await_until, diagnostics_of, edit_line, keys, settled};

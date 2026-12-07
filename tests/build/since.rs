@@ -252,14 +252,6 @@ pub(super) fn records<'s>(stdout: &'s str, kind: &str) -> Vec<&'s str> {
     stdout.lines().filter(|line| line.starts_with(&start)).collect()
 }
 
-/// The count of the `waiting` records of the code `code` in the JSON Lines of the file `path`.
-pub(super) fn waiting(path: &Path, code: &str) -> usize {
-    let stdout = fs::read_to_string(path).unwrap_or_default();
-    (records(&stdout, "waiting").into_iter())
-        .filter(|record| Json::parse(record).get("code").text() == code)
-        .count()
-}
-
 /// Each `selection` record of `stdout` as `<crate> <kind> <selected or omitted> <reason> <cause>`, sorted. The kind of a
 /// test harness is followed by `test`. The cause of a dependent is the crate of the unit that it needs.
 pub(super) fn selections(stdout: &str) -> Vec<String> {

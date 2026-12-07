@@ -686,7 +686,7 @@ fn a_case_runs_sr_while_its_body_holds_each_thread() {
     args.push("check".to_owned());
     let mut cases = format!(
         "#[test]\nfn nested() {{\n    let checked = std::process::Command::new({:?})\n        .args({args:?})\n        \
-         .current_dir({:?})\n        .env_remove(\"SUBROSA_JOBSERVER\")\n        .output()\n        .unwrap();\n    \
+         .current_dir({:?})\n        .env_remove(\"SUBROSA_JOBSERVER\").env_remove(\"CARGO_MAKEFLAGS\").env_remove(\"MAKEFLAGS\")\n        .output()\n        .unwrap();\n    \
          assert!(checked.status.success(), \"{{}}\", String::from_utf8_lossy(&checked.stderr));\n}}\n",
         env!("CARGO_BIN_EXE_sr"),
         inner.0.display().to_string(),

@@ -46,7 +46,11 @@ impl Children {
             Backing::Inherited(..) => 0,
         };
         let scope = machine::Scope::new(&client, exclusive)?;
-        let (pool, flags, lender) = if fixed > 0 || matches!(&parent, Backing::Inherited(..)) {
+        let private = match &parent {
+            Backing::Machine(lease) => lease.cores() == 0 || fixed > 0,
+            Backing::Inherited(..) => true,
+        };
+        let (pool, flags, lender) = if private {
             let (pool, flags) = host::Pool::child(&scope.dir, scope.name(), (fixed, count))?;
             (pool, flags, None)
         } else {
@@ -310,6 +314,7 @@ impl Token {
                 Held::Served(server) | Held::LocalGrant(server, _) => server.count,
                 Held::Grant(tokens) => tokens.len(),
                 Held::Permit(..) => self.owner.root.count(),
+                Held::Case(_) => 1,
             };
             let exclusive =
                 self.owner.reservation.is_some() || matches!(parent, Backing::Inherited(parent, _) if parent.exclusive);

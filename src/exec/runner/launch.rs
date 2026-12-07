@@ -2,10 +2,10 @@
 
 use super::{
     Case, Class, Described, Draft, Entropy, FinalFile, Fuzzing, Grant, Harness, History, Lone, Notes, Owned, Places,
-    Ready, Recorded, Replay, Room, RunUnit, Slots, Tested, Tests, Tree, Verifying, alone_args, attempts, cancelled,
-    corpus, doctest_words, each, ended, exactly, executed, fuzzed, identity_of, kept, lines, list_note, listed_cases,
-    noted, noted_cases, of_case, private_temporary, recorded, remember, replayed, runner_identity, shared_passes,
-    unmarked, unnamed, unstarted, within, without_threads,
+    Ready, Recorded, Replay, Room, RunUnit, Slots, TestAdmission, Tested, Tests, Tree, Verifying, alone_args, attempts,
+    cancelled, corpus, doctest_words, each, ended, exactly, executed, fuzzed, identity_of, kept, lines, list_note,
+    listed_cases, noted, noted_cases, of_case, private_temporary, recorded, remember, replayed, runner_identity,
+    shared_passes, unmarked, unnamed, unstarted, within, without_threads,
 };
 use crate::{
     diagnostic::Diagnostic,
@@ -45,12 +45,13 @@ impl Exec<'_> {
         io: (&'r rt::Context, &'r Stop, &'r RefCell<Vec<Ready>>, &'r reuse::Requests),
         test: usize,
         (tests, token, feed): (&Tests, Token, Option<(Arc<Feed>, u32)>),
+        admission: TestAdmission<'r>,
     ) -> impl Future<Output = Tested> + use<'r> {
         let described = match self.bundled.get(test) {
             Some(bundled) => self.unbundled(bundled),
             None => self.describe(test),
         };
-        Launch::new(self, io, (test, described), (tests, feed)).run(token)
+        Launch::new(self, io, (test, described), (tests, feed), admission).run(token)
     }
 
     /// What the run unit `test` runs, once its binary and each binary that its tests run have linked.
@@ -300,6 +301,7 @@ type TracedTree = (reuse::Traced, B3, Option<u64>);
 /// A run of a run unit, prepared from its description ([`Launch::new`]). It owns its data, and each method takes one
 /// phase of [`Launch::run`].
 struct Launch<'r> {
+    admission: TestAdmission<'r>,
     runtime: &'r rt::Context,
     stop: &'r Stop,
     ready: &'r RefCell<Vec<Ready>>,
@@ -420,6 +422,7 @@ impl<'r> Launch<'r> {
         (runtime, stop, ready, requests): (&'r rt::Context, &'r Stop, &'r RefCell<Vec<Ready>>, &'r reuse::Requests),
         (test, described): (usize, Described),
         (tests, feed): (&Tests, Option<(Arc<Feed>, u32)>),
+        admission: TestAdmission<'r>,
     ) -> Self {
         let (feed, action) = feed.unzip();
         let Described {
@@ -532,6 +535,7 @@ impl<'r> Launch<'r> {
         };
         let draft = (exec.candidate.as_ref()).map(|view| Draft::new((exec, view), &mut spec, tested.named()));
         Self {
+            admission,
             runtime,
             stop,
             ready,
@@ -594,7 +598,7 @@ impl<'r> Launch<'r> {
     /// its body waits. An exclusive run asks for each idle token.
     async fn run(mut self, token: Token) -> Tested {
         let started = Instant::now();
-        let mut slot = TestSlot {
+        let slot = TestSlot {
             held: Some(token),
             process: self.class == Class::Exclusive,
         };
@@ -607,9 +611,6 @@ impl<'r> Launch<'r> {
             return self.tested;
         }
         if let Some(campaign) = self.campaign.take() {
-            if self.admit(&mut slot, false, started).await.is_err() {
-                return self.tested;
-            }
             return self.campaign(campaign, slot.held, started).await;
         }
         match self.cases(slot, started).await {
@@ -714,7 +715,7 @@ impl<'r> Launch<'r> {
         };
         // A campaign keeps no history, so its bytes are the share of its token.
         let bytes = self.room.take(self.runtime, (None, false), (1, self.jobs)).await;
-        let ran = (self.runtime, self.stop, &held.tokens[0]);
+        let ran = (self.runtime, self.stop, &held.tokens[0], self.admission);
         let live = self.feed.as_deref().zip(self.action);
         let halt = self.halt.as_deref();
         let mut tested = fuzzed(ran, (self.spec, campaign), self.tested, self.blobs, (halt, live)).await;
@@ -754,7 +755,6 @@ impl<'r> Launch<'r> {
         ))
         .await?;
         let (width, known) = self.width(listed.unlisted, earlier.as_ref(), chosen.chosen.len());
-        self.admit(&mut slot, listed.listed, started).await?;
         let (held, place) = (self.grant(slot.held, (&listed, &chosen, run), (width, known), started)).await?;
         // The history of a run counts its time from its grant, so a wait for the grant takes no token from it.
         let (granted, tokens) = (Instant::now(), u64::try_from(held.tokens.len()).unwrap_or(u64::MAX));
@@ -1455,6 +1455,7 @@ impl<'r> Launch<'r> {
         started: Instant,
     ) {
         let lone = Lone {
+            admission: self.admission,
             spec: &self.spec,
             named: chosen.named,
             exact: self.exact,
@@ -1579,6 +1580,7 @@ impl<'r> Launch<'r> {
             },
             None => None,
         };
+        let process_context = (self.runtime, self.stop, &held.tokens[0], self.admission);
         let (ran, slowest) = match self.harness {
             Harness::Fuzz => {
                 let replay = Replay {
@@ -1590,8 +1592,7 @@ impl<'r> Launch<'r> {
                     halt: self.halt.as_deref(),
                     blobs: self.blobs.clone(),
                 };
-                let ran = (self.runtime, self.stop, &held.tokens[0]);
-                let (ran, slowest) = replayed(ran, &replay, &mut self.tested, chosen).await;
+                let (ran, slowest) = replayed(process_context, &replay, &mut self.tested, chosen).await;
                 (ran.map(|()| None), slowest)
             }
             _ => {
@@ -1606,9 +1607,8 @@ impl<'r> Launch<'r> {
                     run.retries
                 };
                 let (ran, retried) = ((&mut self.tested, tree.as_mut(), verifying.as_mut()), (retries, again));
-                let token = &held.tokens[0];
                 let process = (&mut self.spec, self.listing.as_slice(), self.draft.as_ref());
-                let (ran, slowest) = attempts((self.runtime, self.stop, token), process, ran, retried).await;
+                let (ran, slowest) = attempts(process_context, process, ran, retried).await;
                 (ran.map(Some), slowest)
             }
         };
@@ -1638,8 +1638,8 @@ impl<'r> Launch<'r> {
         match ran {
             Ok(Some(result)) => ended(self.runtime, &mut self.tested, result, self.blobs.clone(), timeout).await,
             Ok(None) => {}
-            Err(error) => {
-                self.tested.status = Err(unstarted(&self.spec.program, &error));
+            Err(status) => {
+                self.tested.status = status;
                 return Err(Done);
             }
         }

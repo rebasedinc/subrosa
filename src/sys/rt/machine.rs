@@ -34,7 +34,7 @@ use std::{
 };
 
 use crate::{
-    format::admission::{self, Message},
+    format::admission::{self, Message, WIRE},
     sys::{fs, process},
 };
 
@@ -76,11 +76,26 @@ const SERVE: &str = "--sr-admission-serve";
 /// memory. A test fixture names one of its own, so that no other command waits for it or sees it.
 pub(crate) const ROOT: &str = "SUBROSA_ADMISSION";
 
-/// The version of the admission wire: the messages, the ledger, and the files of a namespace, which each process of the
-/// namespace shares. The name of the namespace holds it ([`namespace`]). So a command of another version starts a
-/// service of its own, also while a service of this version waits for its next client. A change of a source of the wire
-/// raises it (`tests::the_admission_wire_version_pins_its_sources`).
-const WIRE: u32 = 15;
+/// The service records each native lease's resource as a little-endian u64 at byte 24 of its ledger row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u64)]
+enum Resource {
+    Cpu = 0,
+    TestMemory = 1,
+    Exclusive = 2,
+}
+
+impl Resource {
+    fn of(demand: &admission::Demand) -> Self {
+        if demand.class == admission::Class::Exclusive {
+            Self::Exclusive
+        } else if demand.cores == 0 {
+            Self::TestMemory
+        } else {
+            Self::Cpu
+        }
+    }
+}
 
 /// The name of the namespace directory of this boot and of [`WIRE`] below an admission root.
 fn namespace() -> String {
@@ -215,7 +230,7 @@ pub(crate) struct Holder {
     pub(crate) bytes: u64,
 }
 
-/// Each root that holds CPU slots of the machine, the most slots first. A root whose record does not read, as the
+/// Each root that holds machine CPU or memory, the most CPU slots first. A root whose record does not read, as the
 /// root of an older subrosa, has no name. Status only: this grants no resource.
 pub(crate) fn holders() -> Vec<Holder> {
     let Ok(namespace) = host::Namespace::open() else {
@@ -239,7 +254,8 @@ pub(crate) fn holders() -> Vec<Holder> {
             bytes,
         })
     };
-    let mut holders: Vec<Holder> = bank.holders().into_iter().filter_map(named).collect();
+    let Ok(held) = bank.holders() else { return Vec::new() };
+    let mut holders: Vec<Holder> = held.into_iter().filter_map(named).collect();
     holders.sort_by_key(|holder| std::cmp::Reverse((holder.slots, holder.bytes)));
     holders
 }

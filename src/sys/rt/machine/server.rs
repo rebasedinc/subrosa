@@ -333,22 +333,23 @@ impl<'r> Service<'r> {
     ) -> io::Result<Self> {
         let header = bank.header()?;
         let cores = usize::from(header.cores);
-        let claims = Claims::new(CLIENTS + cores);
+        let claims = Claims::new(CLIENTS + rt::MOST_TOKENS);
         let mut watching = Vec::new();
-        let mut foreign = vec![false; cores];
-        for (slot, held) in foreign.iter_mut().enumerate() {
+        let reserve = super::reserve(header.memory);
+        let mut policy = Policy::new(cores, history(namespace)?, header.memory.saturating_sub(reserve));
+        for slot in 0..header.rows {
             let file = fs::Lock::from(namespace.file(&format!("cpu-{slot:04}.lock"))?);
             match fs::try_lock(&file) {
-                Ok(()) => bank.release(slot),
+                Ok(()) => bank.release(usize::from(slot)),
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    *held = true;
+                    policy.hold(slot, bank.resource(usize::from(slot))?);
                     watch(
                         runtime,
                         &claims,
                         &mut watching,
                         file,
                         Arc::clone(&bank),
-                        Watched::Slot(u16::try_from(slot).map_err(io::Error::other)?),
+                        Watched::Slot(slot),
                     );
                 }
                 Err(error) => return Err(error),
@@ -382,13 +383,11 @@ impl<'r> Service<'r> {
                 Err(error) => return Err(error),
             }
         }
-        let history = history(namespace)?;
         let mut flushes = flush::Flushes::new(namespace, Arc::clone(&events))?;
         flushes.recover(namespace, runtime.graph())?;
-        let reserve = super::reserve(header.memory);
         Ok(Self {
             peers: FastMap::default(),
-            policy: Policy::new(cores, foreign, history, header.memory.saturating_sub(reserve)),
+            policy,
             flushes,
             watching,
             claims,
@@ -589,7 +588,7 @@ impl<'r> Service<'r> {
                     }
                 }
             }
-            Event::Slot(slot) => self.policy.foreign(slot, false),
+            Event::Slot(slot) => self.policy.freed(slot),
             // The loop of the service ends at `Closed` before it takes the event.
             Event::Root | Event::Wake | Event::Closed => {}
             Event::Tick => self.memory = self.runtime.blocking(usize::MAX, host::memory).await?,
@@ -605,12 +604,9 @@ impl<'r> Service<'r> {
         while let Some(grant) = self.policy.next(&free, self.memory.pressure) {
             let Some(&slot) = grant.slots.first() else { break };
             let peer = self.peers.get(&grant.key.client);
-            // The holder comes first, so the ledger counts the grant under the limit of its root.
-            if let Some(row) = peer.and_then(|peer| peer.root) {
-                grant
-                    .slots
-                    .iter()
-                    .for_each(|&slot| self.bank.hold(usize::from(slot), row));
+            let holder = peer.and_then(|peer| peer.root);
+            for &slot in &grant.slots {
+                self.bank.hold(usize::from(slot), holder, grant.resource);
             }
             if !self.bank.take(usize::from(slot), grant.memory) {
                 grant
@@ -793,7 +789,7 @@ fn release<'a>(
         match fs::try_lock(&file) {
             Ok(()) => bank.release(usize::from(slot)),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                policy.foreign(slot, true);
+                policy.hold(slot, bank.resource(usize::from(slot))?);
                 watch(runtime, claims, watching, file, Arc::clone(bank), Watched::Slot(slot));
             }
             Err(error) => return Err(error),

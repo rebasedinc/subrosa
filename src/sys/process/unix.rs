@@ -274,6 +274,14 @@ impl Tree {
         self.memory.sample(self.group, context);
     }
 
+    /// A delegated Linux memory group already includes the nested action groups.
+    pub(super) fn counts_descendants(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.memory.path().is_some();
+        #[cfg(target_os = "macos")]
+        false
+    }
+
     /// The peak of the memory of the tree up to now, in the measure of [`Tree::memory`].
     pub(super) fn footprint(&self) -> u64 {
         self.memory.peak()

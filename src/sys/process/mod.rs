@@ -1136,7 +1136,17 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
         woken: AtomicBool::new(true),
         task: Mutex::new(None),
     });
+    #[cfg(unix)]
+    let family = id
+        .filter(|_| token.test_memory() && !held.tree.as_ref().is_some_and(Tree::counts_descendants))
+        .map(|pid| {
+            let mut family = workload::Family::default();
+            family.started(pid);
+            family
+        });
     let supervisor = Supervisor {
+        #[cfg(unix)]
+        family,
         context,
         token,
         exit: Box::pin(async move {
@@ -1263,6 +1273,13 @@ impl<S: Future<Output = ()>, L: FnMut(&[u8])> Child<'_, S, L> {
         let cpu = tree.cpu().unwrap_or_default();
         let status = supervisor.ending.unwrap_or_else(|| status(exit));
         let mut memory = tree.memory(status);
+        #[cfg(unix)]
+        if let Some(family) = &supervisor.family
+            && family.peak() > memory.peak
+        {
+            memory.peak = family.peak();
+            memory.measure = crate::format::admission::Measure::ResidentSample;
+        }
         if supervisor.ending.is_some() {
             memory.oom = false;
         }
@@ -1371,6 +1388,9 @@ struct Supervisor<'c, S> {
     /// The enclosing lab trial takes its counters when the last client exits.
     workload: Option<&'c Workload>,
     id: Option<u32>,
+    /// A delegated test can start another process group. One outer sample includes all nested groups.
+    #[cfg(unix)]
+    family: Option<workload::Family>,
     /// A bounded native sample observes quiet processes too.
     sampling: Pin<Box<Sleep>>,
     /// The pipe of the standard input, with the bytes that it has yet to take. The drop of the pipe closes the input.
@@ -1431,7 +1451,13 @@ impl<S: Future<Output = ()>> Supervisor<'_, S> {
                 workload.sample();
             } else {
                 tree.sample(self.context);
-                self.token.grow(tree.footprint());
+                let footprint = tree.footprint();
+                #[cfg(unix)]
+                let footprint = self.family.as_mut().map_or(footprint, |family| {
+                    family.sample();
+                    footprint.max(family.peak())
+                });
+                self.token.grow(footprint);
             }
             self.sampling.as_mut().reset(Instant::now() + SAMPLING);
         }

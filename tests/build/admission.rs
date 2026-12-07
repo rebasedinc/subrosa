@@ -153,9 +153,13 @@ fn a_cached_test_needs_process_memory_only_if_it_runs() {
     let [unit] = units.as_slice() else {
         panic!("expected one test harness in {stdout}");
     };
+    let mut case = subrosa::digest::Encoder::new(subrosa::digest::Domain::Case);
+    case.str("test process memory");
+    case.digest(&unit.get("id").text().parse().unwrap());
+    case.str("sum");
     let sample = Sample {
         unit: Unit {
-            key: unit.get("id").text().parse().unwrap(),
+            key: case.finish(),
             work: Work::Test,
         },
         peak: u64::MAX,
@@ -185,7 +189,7 @@ fn a_cached_test_needs_process_memory_only_if_it_runs() {
         (reaped::Reaped(Some(child)), log)
     };
     let (mut cached, cached_log) = start("cached.jsonl", &[]);
-    let (mut verify, verify_log) = start("verify.jsonl", &["--verify-reuse"]);
+    let (mut verify, mut verify_log) = start("verify.jsonl", &["--verify-reuse"]);
     let one_cpu = std::thread::available_parallelism().unwrap().get() == 1;
     let deadline = Instant::now() + Duration::from_secs(30);
     let memory = r#""reason":"memory""#;
@@ -201,6 +205,26 @@ fn a_cached_test_needs_process_memory_only_if_it_runs() {
         assert!(Instant::now() < deadline, "cached: {cache}\nverify: {fresh}");
         std::thread::sleep(Duration::from_millis(10));
     };
+    if !one_cpu {
+        let light = Scratch::new("fresh-light");
+        let result = light.0.join("ran");
+        light.write(
+            "util/src/lib.rs",
+            &format!("#[test] fn light() {{ std::fs::write({result:?}, b\"fresh\").unwrap(); }}"),
+        );
+        let light = bounded(&mut run(&light, &args));
+        assert_eq!(
+            light.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&light.stderr)
+        );
+        assert_eq!(fs::read(result).unwrap(), b"fresh");
+        assert_eq!(verify.0.as_mut().unwrap().try_wait().unwrap(), None);
+        verify.0.as_mut().unwrap().kill().unwrap();
+        assert!(!verify.0.take().unwrap().wait().unwrap().success());
+        (verify, verify_log) = start("retried.jsonl", &["--verify-reuse"]);
+    }
     gate.open();
     for child in [&mut build, &mut cached, &mut verify] {
         assert_eq!(
@@ -216,6 +240,88 @@ fn a_cached_test_needs_process_memory_only_if_it_runs() {
     }
     let fresh = fs::read_to_string(verify_log).unwrap();
     assert!(fresh.contains(r#""verified":1,"differed":0"#), "{fresh}");
+}
+
+/// Two worktrees can each run a case on local CPU quota. Each case keeps its machine memory until native cleanup.
+/// An exclusive benchmark must see both holders and must acquire both case locks after one exit and one cancellation.
+#[test]
+fn machine_lease_live_test_memory_survives_cpu_handoff_and_cancel() {
+    use std::time::{Duration, Instant};
+
+    let left = Scratch::new("case-memory-left");
+    let right = Scratch::new("case-memory-right");
+    let probe = Scratch::new("case-memory-probe");
+    let root = left.0.parent().unwrap().join("m");
+    let run = |fixture: &Scratch, args: &[&str]| {
+        let mut command = fixture.command(args);
+        command.env("SUBROSA_ADMISSION", &root);
+        command
+    };
+    let start = |fixture: &Scratch| {
+        fixture.write(
+            "util/subrosa.toml",
+            "[package]\nname = \"util\"\n[crates.util]\nkind = \"lib\"\ndoctest = false\n",
+        );
+        let [lock, ready, release] = ["held", "ready", "release"].map(|name| fixture.0.join(name));
+        fixture.write(
+            "util/src/lib.rs",
+            &format!(
+                "#[test] fn holds() {{\n    let lock = std::fs::File::create({lock:?}).unwrap();\n    \
+                 lock.lock().unwrap();\n    std::fs::write({ready:?}, []).unwrap();\n    \
+                 let end = std::time::Instant::now() + std::time::Duration::from_secs(60);\n    \
+                 while !std::path::Path::new({release:?}).exists() {{\n        assert!(std::time::Instant::now() < end);\n        \
+                 std::thread::sleep(std::time::Duration::from_millis(10));\n    }}\n}}\n"
+            ),
+        );
+        let mut child = reaped::Reaped(Some(run(fixture, &["test", "-p", "util", "-j", "1"]).spawn().unwrap()));
+        started(child.0.as_mut().unwrap(), &ready);
+        child
+    };
+    let mut first = start(&left);
+    let mut second = start(&right);
+    let locks = [left.0.join("held"), right.0.join("held")];
+    probe.write(
+        "util/subrosa.toml",
+        "[package]\nname = \"util\"\n[crates.probe]\nkind = \"bench\"\npath = \"probe.rs\"\nharness = false\n",
+    );
+    probe.write(
+        "util/probe.rs",
+        &format!(
+            "fn main() {{ for path in {locks:?} {{ std::fs::File::open(path).unwrap().try_lock().unwrap(); }} }}\n"
+        ),
+    );
+    let log = probe.0.join("waiting.jsonl");
+    let mut command = run(&probe, &["--format", "json", "bench", "-p", "util"]);
+    let mut bench = reaped::Reaped(Some(command.stdout(fs::File::create(&log).unwrap()).spawn().unwrap()));
+    let holders =
+        [&first, &second].map(|child| format!("process {} holds 0 CPU slots and ", child.0.as_ref().unwrap().id()));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let notes = fs::read_to_string(&log).unwrap();
+        if holders.iter().all(|holder| notes.contains(holder)) {
+            break;
+        }
+        assert_eq!(bench.0.as_mut().unwrap().try_wait().unwrap(), None, "{notes}");
+        assert!(Instant::now() < deadline, "{notes}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let services = admission_services(&root);
+    let [service] = services.as_slice() else {
+        panic!("expected one service in the test namespace: {services:?}")
+    };
+    assert!(kill(service), "the waiting benchmark must recover both case leases");
+    fs::write(left.0.join("release"), []).unwrap();
+    assert_eq!(
+        super::exit_of(first.0.take().unwrap(), "the released case").code(),
+        Some(0)
+    );
+    second.0.as_mut().unwrap().kill().unwrap();
+    assert!(!second.0.take().unwrap().wait().unwrap().success());
+    assert_eq!(
+        super::exit_of(bench.0.take().unwrap(), "the exclusive probe").code(),
+        Some(0)
+    );
+    scratch::end_services(&root).unwrap();
 }
 
 /// Contract (`SUBROSA_ADMISSION`, `src/sys/rt/machine.rs`): a command that names another admission root waits for no
@@ -485,10 +591,14 @@ fn admission_namespaces() -> Vec<PathBuf> {
 /// the directory `dir`. The record of a dead root stays in its free row, and a process ID comes back, so the directory
 /// names the root too.
 fn ledger_row(process: u32, dir: &Path) -> Option<(PathBuf, usize)> {
+    find_row(process, dir, admission_namespaces())
+}
+
+fn find_row(process: u32, dir: &Path, namespaces: impl IntoIterator<Item = PathBuf>) -> Option<(PathBuf, usize)> {
     let dir = fs::canonicalize(dir).unwrap();
     let names =
         |(holder, _, at): (u32, String, PathBuf)| holder == process && fs::canonicalize(at).is_ok_and(|at| at == dir);
-    for namespace in admission_namespaces() {
+    for namespace in namespaces {
         for entry in fs::read_dir(&namespace).into_iter().flatten().flatten() {
             let name = entry.file_name().into_string().unwrap_or_default();
             let row = name.strip_prefix("root-").and_then(|row| row.strip_suffix(".holder"));
@@ -524,14 +634,180 @@ fn credits(namespace: &Path, row: usize) -> [u64; 4] {
 /// The slot rows follow the 4096 root rows. Each 64-byte slot starts with its estimate, holder, and observed footprint.
 fn grants(namespace: &Path, row: usize) -> Vec<(u64, u64)> {
     let mut file = fs::File::open(namespace.join("ledger")).unwrap();
-    let [cores] = ledger_words(&mut file, 16);
     let slots = (subrosa::format::admission::LEDGER_HEADER + 4096 * 64) as u64;
-    (0..cores)
+    let [rows] = ledger_words(&mut file, 24);
+    (0..rows)
         .filter_map(|slot| {
             let [estimate, holder, observed] = ledger_words(&mut file, slots + slot * 64);
             (holder == row as u64 + 1).then_some((estimate, observed))
         })
         .collect()
+}
+
+/// Holds a real case until the service records a positive footprint. Short cases can finish between samples.
+fn measured_case(command: &mut Command, fixture: &Scratch, began: &Path, release: &Path, root: &Path) -> PathBuf {
+    use std::time::{Duration, Instant};
+    let mut run = reaped::Reaped(Some(command.spawn().unwrap()));
+    let child = run.0.as_mut().unwrap();
+    started(child, began);
+    let namespaces = fs::read_dir(root).unwrap().map(|entry| entry.unwrap().path());
+    let (namespace, row) = find_row(child.id(), &fixture.0, namespaces).expect("the warm case owns a native row");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !grants(&namespace, row).iter().any(|&(_, observed)| observed > 0) {
+        assert!(Instant::now() < deadline, "the live case has no footprint");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    fs::write(release, []).unwrap();
+    assert_eq!(
+        super::exit_of(run.0.take().unwrap(), "the measured warm case").code(),
+        Some(0)
+    );
+    namespace
+}
+
+/// Cases of one binary have separate native charges. A delegated command stays in its caller's charge.
+/// The heavy case holds 32 MiB while its nested build script holds 128 MiB in another process group.
+/// On a multicore host a second case holds 16 MiB. Its exit must release only its own charge.
+#[test]
+fn machine_lease_overlapping_cases_charge_nested_memory_once() {
+    use super::pinned;
+    use std::time::{Duration, Instant};
+
+    const MIB: u64 = 1 << 20;
+    let outer = Scratch::new("nested-case-memory");
+    let inner = Scratch::new("nested-case-memory-inner");
+    outer.root(&["util"], "\n[test]\ntimeout = 90\n");
+    outer.write(
+        "util/subrosa.toml",
+        "[package]\nname = \"util\"\n[crates.util]\nkind = \"lib\"\ndoctest = false\n",
+    );
+    let [armed, light, done] = ["armed", "light", "release-light"].map(|name| outer.0.join("store").join(name));
+    let [heavy, release] = ["heavy", "release-heavy"].map(|name| inner.0.join("store").join(name));
+    let parallel = std::thread::available_parallelism().unwrap().get() > 1;
+    let warm = outer.0.join("store/warm");
+    let release_warm = outer.0.join("store/release-warm");
+    let support = r#"
+fn fill(mib: usize) -> Vec<u8> {
+    let mut bytes = vec![0; mib << 20];
+    for page in bytes.chunks_mut(4096) { page[0] = 1; }
+    bytes
+}
+fn hold(ready: &str, release: &str) {
+    std::fs::write(ready, []).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !std::path::Path::new(release).exists() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+"#;
+    inner.write("util/build.rs", &format!("{support}\nfn main() {{ let bytes = fill(128); hold({heavy:?}, {release:?}); std::hint::black_box(bytes); }}"));
+    let mut args = vec!["--set".to_owned(), format!("store={}", inner.0.join("store").display())];
+    for (key, value) in pinned::keys(pinned::channel(), pinned::sysroot()) {
+        args.extend(["--set".to_owned(), format!("{key}={value}")]);
+    }
+    args.push("check".to_owned());
+    let sr = env!("CARGO_BIN_EXE_sr");
+    let pidfile = outer.0.join("store/nested-pid");
+    let dir = &inner.0;
+    outer.write(
+        "util/src/lib.rs",
+        &format!(
+            r#"{support}
+#[test] fn heavy() {{
+    if !std::path::Path::new({armed:?}).exists() {{ hold({warm:?}, {release_warm:?}); return; }}
+    let bytes = fill(32);
+    let mut nested = std::process::Command::new({sr:?}).args({args:?}).current_dir({dir:?})
+        .env_remove("SUBROSA_JOBSERVER").env_remove("CARGO_MAKEFLAGS").env_remove("MAKEFLAGS").spawn().unwrap();
+    std::fs::write({pidfile:?}, nested.id().to_string()).unwrap();
+    assert!(nested.wait().unwrap().success());
+    std::hint::black_box(bytes);
+}}
+#[test] fn light() {{
+    if !std::path::Path::new({armed:?}).exists() {{ return; }}
+    let bytes = fill(16);
+    if {parallel} {{ hold({light:?}, {done:?}); }}
+    std::hint::black_box(bytes);
+}}
+"#
+        ),
+    );
+    let args = ["--format", "json", "test", "-p", "util", "-j", "2"];
+    let namespace = measured_case(
+        &mut outer.command(&args),
+        &outer,
+        &warm,
+        &release_warm,
+        &scratch::admission().unwrap().1,
+    );
+    fs::write(armed, []).unwrap();
+    let log = outer.0.join("verify.jsonl");
+    let mut command = outer.command(&args);
+    let mut run = reaped::Reaped(Some(
+        command
+            .arg("--verify-reuse")
+            .stdout(fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap(),
+    ));
+    let child = run.0.as_mut().unwrap();
+    started(child, &heavy);
+    if parallel {
+        started(child, &light);
+    }
+    let (_, row) = find_row(child.id(), &outer.0, [namespace.clone()]).expect("the live test command owns a row");
+    let wait_for = |count: usize, minimum: u64| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let mut live = grants(&namespace, row);
+            live.sort_by_key(|&(_, observed)| observed);
+            if live.len() == count && live.last().is_some_and(|&(_, observed)| observed >= minimum) {
+                return live;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "expected {count} case charges with a peak of at least {minimum}, saw {live:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let concurrent = wait_for(1 + usize::from(parallel), 160 * MIB);
+    let nested_pid = fs::read_to_string(pidfile).unwrap().parse().unwrap();
+    let (nested_namespace, nested_row) =
+        ledger_row(nested_pid, &inner.0).expect("the nested command registers its runtime");
+    assert_eq!(nested_namespace, namespace);
+    assert!(
+        grants(&namespace, nested_row).is_empty(),
+        "the nested action acquired a second native grant"
+    );
+    let &(estimate, peak) = concurrent.last().unwrap();
+    assert!(
+        peak > estimate,
+        "the 160 MiB case must grow beyond its own warm estimate: {concurrent:?}"
+    );
+    if parallel {
+        assert!(
+            concurrent[0].1 >= 16 * MIB,
+            "the light case has its own 16 MiB charge: {concurrent:?}"
+        );
+        fs::write(done, []).unwrap();
+        wait_for(1, 160 * MIB);
+    }
+    fs::write(release, []).unwrap();
+    assert_eq!(
+        super::exit_of(run.0.take().unwrap(), "both verified cases").code(),
+        Some(0)
+    );
+    assert!(
+        grants(&namespace, row).is_empty(),
+        "the completed cases still hold memory"
+    );
+    let output = fs::read_to_string(log).unwrap();
+    assert_eq!(
+        super::case_outcomes(&output),
+        ["util heavy passed", "util light passed"],
+        "{output}"
+    );
 }
 
 /// Contract: the ledger counts the grant of an action by the footprint of its process tree, which its root samples,

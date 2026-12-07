@@ -725,15 +725,15 @@ fn answer(core: &Arc<Core>, message: Message) -> bool {
                 demand.cores
             };
             let held = (|| {
-                if slots.len() != usize::from(expected) || slots.iter().any(|&slot| slot >= core.ledger.cores) {
+                if slots.len() != usize::from(expected.max(1)) {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
-                        "the service gives an invalid CPU grant",
+                        "the service gives an invalid native lease count",
                     ));
                 }
-                let (cores, slot) = (slots.len(), usize::from(slots.first().copied().unwrap_or_default()));
+                let slot = usize::from(slots[0]);
                 core.custody()?.grant(request, slots)?;
-                Ok((cores, slot))
+                Ok((usize::from(expected), slot))
             })();
             match held {
                 Ok((cores, slot)) => {

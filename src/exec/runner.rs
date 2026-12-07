@@ -1205,6 +1205,39 @@ pub(super) async fn run_tests(
     }
 }
 
+/// A process that cannot start reports cancellation or the diagnostic of its launch failure.
+type LaunchResult<T> = Result<T, Result<Status, Diagnostic>>;
+
+/// Memory admission for the processes of one run unit. Each named case has its own peak history.
+#[derive(Clone, Copy)]
+pub(super) struct TestAdmission<'a> {
+    pub(super) unit: crate::format::admission::Unit,
+    pub(super) index: usize,
+    pub(super) priority: u64,
+    pub(super) waits: &'a std::cell::RefCell<Vec<(usize, Option<crate::format::admission::Wait>)>>,
+}
+
+impl TestAdmission<'_> {
+    async fn process(&self, token: &Token, stop: &Stop, name: &str, program: &std::path::Path) -> LaunchResult<Token> {
+        use crate::digest::{Domain, Encoder};
+        let mut key = Encoder::new(Domain::Case);
+        key.str("test process memory");
+        key.digest(&self.unit.key);
+        key.str(name);
+        let unit = crate::format::admission::Unit {
+            key: key.finish(),
+            ..self.unit
+        };
+        let wait = |reason| self.waits.borrow_mut().push((self.index, Some(reason)));
+        let token = rt::until(stop.wait(), token.test_process(unit, self.priority, wait))
+            .await
+            .map_err(|()| Ok(Status::Cancelled))?
+            .map_err(|error| Err(unstarted(program, &error)))?;
+        self.waits.borrow_mut().push((self.index, None));
+        Ok(token)
+    }
+}
+
 /// The process that needs the next grant of a test run.
 #[derive(Clone, Copy)]
 pub(super) enum Slots {
@@ -1326,22 +1359,27 @@ async fn executed(
 /// follows. `draft` watches each process of a
 /// draft. Gives the last process and the longest time of a process.
 async fn attempts(
-    (runtime, stop, token): (&rt::Context, &Stop, &Token),
+    (runtime, stop, token, admission): (&rt::Context, &Stop, &Token, TestAdmission<'_>),
     (spec, listing, draft): (&mut ProcessSpec, &[OsString], Option<&Draft>),
     (tested, mut tree, mut verifying): (&mut Tested, Option<&mut Tree>, Option<&mut Verifying>),
     (retries, again): (u32, impl Fn(&[(String, Case)]) -> Vec<OsString>),
-) -> (std::io::Result<process::ProcessResult>, Duration) {
+) -> (LaunchResult<process::ProcessResult>, Duration) {
     let listed = tested.harness != Harness::Custom;
     let total = retries.saturating_add(1);
     let mut slowest = Duration::ZERO;
     let mut attempt = 1;
     loop {
+        let child = match admission.process(token, stop, "", &spec.program).await {
+            Ok(child) => child,
+            Err(status) => return (Err(status), slowest),
+        };
         let begun = Instant::now();
-        let ran = start((runtime, stop, token), (spec, draft), tree.as_deref_mut()).await;
+        let ran = start((runtime, stop, &child), (spec, draft), tree.as_deref_mut()).await;
+        drop(child);
         slowest = slowest.max(begun.elapsed());
         let result = match ran {
             Ok(result) => result,
-            Err(error) => return (Err(error), slowest),
+            Err(error) => return (Err(Err(unstarted(&spec.program, &error))), slowest),
         };
         (tested.leaked, tested.peak) = (tested.leaked | result.leaked, tested.peak.max(observed(&result)));
         tested.cpu = Some((tested.cpu.unwrap_or(0)).saturating_add(crate::sys::rt::micros(result.cpu)));
@@ -1359,7 +1397,11 @@ async fn attempts(
             let mut list = spec.clone();
             list.args.extend_from_slice(listing);
             let doctests = tested.harness == Harness::Doctest;
-            let selected = (executed((runtime, stop, token), &list, (false, draft)).await)
+            let child = match admission.process(token, stop, "", &list.program).await {
+                Ok(child) => child,
+                Err(status) => return (Err(status), slowest),
+            };
+            let selected = (executed((runtime, stop, &child), &list, (false, draft)).await)
                 .ok()
                 .filter(|result| result.status == Status::Exited(0))
                 .and_then(|result| listed_cases(&result.stdout, doctests));

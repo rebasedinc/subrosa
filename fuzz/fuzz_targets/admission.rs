@@ -66,14 +66,16 @@ fn run(data: &[u8]) {
         },
     };
     let mut header = [0; 64];
-    header[..8].copy_from_slice(b"sr-ledg2");
+    header[..8].copy_from_slice(b"sr-ledg3");
     header[8..16].copy_from_slice(&(sample.peak + 1).to_le_bytes());
     header[16..24].copy_from_slice(&(u64::from(byte(2)) + 1).to_le_bytes());
+    header[24..32].copy_from_slice(&u64::from(byte(3)).to_le_bytes());
     assert_eq!(
         ledger(&header),
         Some(Ledger {
             memory: sample.peak + 1,
-            cores: u16::from(byte(2)) + 1
+            cores: u16::from(byte(2)) + 1,
+            rows: u16::from(byte(3)),
         })
     );
     let proc = format!("MemAvailable: {} kB\n", sample.peak);
@@ -84,7 +86,11 @@ fn run(data: &[u8]) {
         2 => Message::Ask(
             id,
             Demand {
-                cores: u16::from(byte(2)) + 1,
+                cores: if sample.unit.work == Work::Test && byte(5) % 3 != 2 && byte(6) % 2 == 0 {
+                    0
+                } else {
+                    u16::from(byte(2)) + 1
+                },
                 memory: sample.peak,
                 priority: u64::from(byte(4)) * 1000,
                 class: match byte(5) % 3 {

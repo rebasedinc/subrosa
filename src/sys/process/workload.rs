@@ -225,7 +225,7 @@ impl Workload {
 /// PID and birth time keep a sampled descendant in the family after reparenting.
 #[cfg(unix)]
 #[derive(Default)]
-struct Family {
+pub(super) struct Family {
     known: BTreeMap<u32, u64>,
     last: Option<Instant>,
     peak: u64,
@@ -234,7 +234,12 @@ struct Family {
 
 #[cfg(unix)]
 impl Family {
-    fn started(&mut self, pid: u32) {
+    /// The largest simultaneous sum that a completed scan observed.
+    pub(super) fn peak(&self) -> u64 {
+        self.peak
+    }
+
+    pub(super) fn started(&mut self, pid: u32) {
         if let Some((_, birth)) = native::parentage(pid) {
             self.known.insert(pid, birth);
         } else {
@@ -242,7 +247,7 @@ impl Family {
         }
     }
 
-    fn sample(&mut self) {
+    pub(super) fn sample(&mut self) {
         if self.incomplete || self.last.is_some_and(|last| last.elapsed() < super::SAMPLING) {
             return;
         }

@@ -43,7 +43,7 @@ fn take(policy: &mut Policy, free: u64) -> (u64, Vec<u16>, u64) {
 /// Oracle: the literal grant order follows those two bounds, with one CPU slot returned after each grant.
 #[test]
 fn preference_and_critical_paths_have_a_starvation_bound() {
-    let mut policy = Policy::new(1, vec![false], Vec::new(), 1000);
+    let mut policy = Policy::new(1, Vec::new(), 1000);
     policy.ask(key(1), demand(Class::Ordinary, 1, 0), Vec::new()).unwrap();
     for request in 2..=6 {
         policy
@@ -69,7 +69,7 @@ fn preference_and_critical_paths_have_a_starvation_bound() {
         policy.release(key(selected));
     }
     assert_eq!(order, [11, 12, 13, 14, 15, 16, 17, 18, 10]);
-    let mut policy = Policy::new(1, vec![false], Vec::new(), 1000);
+    let mut policy = Policy::new(1, Vec::new(), 1000);
     for request in 1..=2 {
         policy
             .ask(key(request), demand(Class::Interactive, 1, 0), Vec::new())
@@ -96,7 +96,8 @@ fn preference_and_critical_paths_have_a_starvation_bound() {
 /// 128/256-byte demands and grants.
 #[test]
 fn native_leases_and_memory_constrain_exclusive_work() {
-    let mut policy = Policy::new(2, vec![true, false], Vec::new(), 256);
+    let mut policy = Policy::new(2, Vec::new(), 256);
+    policy.hold(0, Resource::Cpu);
     policy
         .ask(key(1), demand(Class::Ordinary, 10, 128), Vec::new())
         .unwrap();
@@ -122,7 +123,7 @@ fn native_leases_and_memory_constrain_exclusive_work() {
     assert_eq!(take(&mut policy, 128), (1, vec![1], 128));
     assert!(policy.next(&room(256), false).is_none());
     assert_eq!(policy.release(key(1)), [1]);
-    policy.foreign(0, false);
+    policy.freed(0);
     assert_eq!(take(&mut policy, 256), (2, vec![0, 1], 256));
     policy.ask(key(3), demand(Class::Ordinary, 100, 0), Vec::new()).unwrap();
     assert_eq!(reasons(&policy, &room(256), false), [(key(3), Wait::Exclusive)]);
@@ -166,7 +167,7 @@ fn an_estimate_is_the_peak_of_its_own_unit_or_the_default() {
         key: B3::from_bytes([id; 32]),
         work,
     };
-    let mut policy = Policy::new(1, vec![false], Vec::new(), 4096 * MIB);
+    let mut policy = Policy::new(1, Vec::new(), 4096 * MIB);
     for (id, peak, measure) in [
         (1, 100 * MIB, Measure::ResidentSample),
         (2, 2000 * MIB, Measure::CommittedKernel),
@@ -205,7 +206,7 @@ fn an_estimate_is_the_peak_of_its_own_unit_or_the_default() {
 fn cold_links_wait_for_memory_while_cpu_slots_are_free() {
     const MIB: u64 = 1024 * 1024;
     let mut free = 44 * 1024 * MIB;
-    let mut policy = Policy::new(32, vec![false; 32], Vec::new(), free);
+    let mut policy = Policy::new(32, Vec::new(), free);
     for request in 1..=8u8 {
         let unit = Unit {
             key: B3::from_bytes([request; 32]),
@@ -239,7 +240,7 @@ fn a_link_with_a_sample_reserves_its_peak_and_not_its_inputs_again() {
         key: B3::from_bytes([1; 32]),
         work: Work::Link,
     };
-    let mut policy = Policy::new(2, vec![false; 2], Vec::new(), 1024 * MIB);
+    let mut policy = Policy::new(2, Vec::new(), 1024 * MIB);
     let mut link = demand(Class::Ordinary, 0, 160 * MIB);
     link.unit = Some(unit);
     for (measure, peak, memory) in [
@@ -277,7 +278,7 @@ fn a_full_history_keeps_the_newest_sample_of_each_unit_and_drops_the_lightest() 
             measure: Measure::ResidentSample,
         });
     };
-    let mut policy = Policy::new(1, vec![false], Vec::new(), 4096 * MIB);
+    let mut policy = Policy::new(1, Vec::new(), 4096 * MIB);
     let (small, heavy) = (unit(1), unit(2));
     observe(&mut policy, small, 100 * MIB);
     observe(&mut policy, heavy, 2048 * MIB);
@@ -323,7 +324,7 @@ fn an_estimate_above_the_capacity_runs_alone_with_the_capacity() {
         key: B3::from_bytes([1; 32]),
         work: Work::Compile,
     };
-    let mut policy = Policy::new(2, vec![false; 2], Vec::new(), 1024 * MIB);
+    let mut policy = Policy::new(2, Vec::new(), 1024 * MIB);
     policy.observe(Sample {
         unit: heavy,
         peak: 1000 * MIB,
@@ -390,7 +391,7 @@ fn an_estimate_above_the_capacity_runs_alone_with_the_capacity() {
 #[test]
 fn a_demand_at_the_capacity_runs_alone_beside_the_credits_of_live_runtimes() {
     const MIB: u64 = 1024 * 1024;
-    let mut policy = Policy::new(2, vec![false; 2], Vec::new(), 1024 * MIB);
+    let mut policy = Policy::new(2, Vec::new(), 1024 * MIB);
     policy
         .ask(key(1), demand(Class::Ordinary, 0, 8 * MIB), Vec::new())
         .unwrap();
@@ -415,7 +416,7 @@ fn a_demand_at_the_capacity_runs_alone_beside_the_credits_of_live_runtimes() {
 /// new exclusive request, and wins after eight of them.
 #[test]
 fn the_oldest_request_for_the_whole_machine_wins_when_no_grant_runs() {
-    let mut policy = Policy::new(2, vec![false; 2], Vec::new(), 1000);
+    let mut policy = Policy::new(2, Vec::new(), 1000);
     policy.ask(key(1), demand(Class::Exclusive, 0, 0), Vec::new()).unwrap();
     policy
         .ask(key(2), demand(Class::Ordinary, 0, 1000), Vec::new())
@@ -452,7 +453,7 @@ fn the_oldest_request_for_the_whole_machine_wins_when_no_grant_runs() {
 /// slots and runs alone, and then request 3 starts.
 #[test]
 fn a_request_that_waits_withholds_no_capacity() {
-    let mut policy = Policy::new(2, vec![false; 2], Vec::new(), 1000);
+    let mut policy = Policy::new(2, Vec::new(), 1000);
     policy.ask(key(1), demand(Class::Ordinary, 0, 600), Vec::new()).unwrap();
     assert_eq!(take(&mut policy, 1000), (1, vec![0], 600));
     policy.ask(key(2), demand(Class::Exclusive, 0, 0), Vec::new()).unwrap();
@@ -482,7 +483,7 @@ fn a_request_that_waits_withholds_no_capacity() {
 /// Requests 11 to 19 have priority 100, and one comes for each grant on slot 1. Request 3 takes the ninth grant.
 #[test]
 fn the_oldest_waiter_that_fits_wins_beside_one_that_does_not() {
-    let mut policy = Policy::new(2, vec![false; 2], Vec::new(), 1000);
+    let mut policy = Policy::new(2, Vec::new(), 1000);
     policy.ask(key(1), demand(Class::Ordinary, 0, 0), Vec::new()).unwrap();
     assert_eq!(take(&mut policy, 1000), (1, vec![0], 0));
     policy.ask(key(2), demand(Class::Exclusive, 0, 0), Vec::new()).unwrap();
@@ -508,7 +509,7 @@ fn the_oldest_waiter_that_fits_wins_beside_one_that_does_not() {
 /// for a slot, and no slot is spare. When it goes, slot 1 is spare again. A running exclusive grant leaves none.
 #[test]
 fn only_a_wait_for_a_cpu_slot_withholds_optional_work() {
-    let mut policy = Policy::new(2, vec![false; 2], Vec::new(), 1000);
+    let mut policy = Policy::new(2, Vec::new(), 1000);
     policy.ask(key(1), demand(Class::Ordinary, 0, 600), Vec::new()).unwrap();
     assert_eq!(take(&mut policy, 1000), (1, vec![0], 600));
     assert_eq!((policy.spare(&room(400)), policy.contended(&room(400))), (1, false));
@@ -530,4 +531,62 @@ fn only_a_wait_for_a_cpu_slot_withholds_optional_work() {
     assert_eq!(policy.release(key(1)), [0]);
     assert_eq!(take(&mut policy, 1000), (2, vec![0, 1], 0));
     assert_eq!((policy.spare(&room(1000)), policy.contended(&room(1000))), (0, false));
+}
+
+/// One running compiler can use the last CPU while a case takes memory from the same controller.
+/// Pressure or 63 MiB of controller room must block a 64 MiB case, even with 512 MiB free on the host.
+/// A recovered exclusive row must block the same request until native cleanup releases it.
+#[test]
+fn test_memory_respects_each_limit_while_the_last_cpu_is_busy() {
+    const MIB: u64 = 1 << 20;
+    let mut policy = Policy::new(1, Vec::new(), 1024 * MIB);
+    let parent = Limit {
+        id: 3,
+        bytes: 768 * MIB,
+    };
+    let child = Limit {
+        id: 4,
+        bytes: 512 * MIB,
+    };
+    let unit = Unit {
+        key: B3::from_bytes([9; 32]),
+        work: Work::Test,
+    };
+    policy.observe(Sample {
+        unit,
+        peak: 48 * MIB,
+        measure: Measure::ResidentSample,
+    });
+    policy.hold(0, Resource::Cpu);
+    let test = Demand {
+        cores: 0,
+        unit: Some(unit),
+        ..demand(Class::Ordinary, 1, 0)
+    };
+    policy.ask(key(1), test.clone(), vec![parent, child]).unwrap();
+    for (host, outer, inner) in [(63, 512, 256), (512, 63, 256), (512, 256, 63)] {
+        let room = Room {
+            host: host * MIB,
+            limits: vec![(parent, outer * MIB), (child, inner * MIB)],
+        };
+        assert!(policy.next(&room, false).is_none());
+        assert_eq!(reasons(&policy, &room, false), [(key(1), Wait::Memory)]);
+    }
+    let room = room(64 * MIB);
+    assert!(policy.next(&room, true).is_none());
+    assert_eq!(reasons(&policy, &room, true), [(key(1), Wait::Pressure)]);
+    let grant = policy.next(&room, false).unwrap();
+    assert_eq!(
+        (grant.resource, grant.memory, &grant.slots[..]),
+        (Resource::TestMemory, 64 * MIB, &[1][..])
+    );
+    policy.start(&grant);
+    assert_eq!(policy.release(key(1)), [1]);
+    policy.freed(0);
+    policy.hold(0, Resource::Exclusive);
+    policy.ask(key(2), test, vec![parent, child]).unwrap();
+    assert!(policy.next(&room, false).is_none());
+    assert_eq!(reasons(&policy, &room, false), [(key(2), Wait::Exclusive)]);
+    policy.freed(0);
+    assert_eq!(take(&mut policy, 64 * MIB), (2, vec![0], 64 * MIB));
 }

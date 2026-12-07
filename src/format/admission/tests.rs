@@ -26,21 +26,32 @@ fn a_delegation_name_never_selects_another_directory() {
 
 /// Contract: the shared ledger has a fixed ABI, bounded CPU count, and zero reserved words.
 /// Catches native-endian fields, a changed offset, accepted reserved data, and truncated mappings.
-/// Oracle: 64 bytes with `sr-ledg2`, 128 little-endian memory bytes, two little-endian CPU slots, then zeros.
+/// Oracle: 64 bytes with `sr-ledg3`, 128 little-endian memory bytes, two CPU slots, seven native rows, then zeros.
 #[test]
 fn a_ledger_header_names_one_bounded_layout() {
     let mut bytes = [0; 64];
-    bytes[..8].copy_from_slice(b"sr-ledg2");
+    bytes[..8].copy_from_slice(b"sr-ledg3");
     bytes[8] = 128;
     bytes[16] = 2;
-    assert_eq!(ledger(&bytes), Some(Ledger { memory: 128, cores: 2 }));
+    bytes[24] = 7;
+    assert_eq!(
+        ledger(&bytes),
+        Some(Ledger {
+            memory: 128,
+            cores: 2,
+            rows: 7
+        })
+    );
+    let mut oversized = bytes;
+    oversized[24..32].copy_from_slice(&4097u64.to_le_bytes());
+    assert_eq!(ledger(&oversized), None);
     let mut old = bytes;
-    old[..8].copy_from_slice(b"sr-ledg1");
+    old[..8].copy_from_slice(b"sr-ledg2");
     assert_eq!(ledger(&old), None);
     for end in 0..64 {
         assert_eq!(ledger(&bytes[..end]), None);
     }
-    for offset in 24..64 {
+    for offset in 32..64 {
         let mut changed = bytes;
         changed[offset] = 1;
         assert_eq!(ledger(&changed), None, "reserved byte {offset}");
@@ -171,7 +182,26 @@ fn a_holder_record_keeps_its_process_command_and_directory() {
 /// Oracle: version-1 bytes written by hand. The integers 128 and 300 encode as `80 01` and `ac 02`.
 #[test]
 fn admission_messages_have_one_bounded_encoding() {
+    let memory_only = [&b"sr-admit\x01\x02\x07\x00\x00\x00\x00\x01"[..], &[0; 32], &[4]].concat();
+    let exclusive_memory = [&b"sr-admit\x01\x02\x07\x00\x00\x00\x02\x01"[..], &[0; 32], &[4]].concat();
+    let compile_without_cpu = [&b"sr-admit\x01\x02\x07\x00\x00\x00\x00\x01"[..], &[0; 32], &[1]].concat();
     let cases = [
+        (
+            memory_only.as_slice(),
+            Message::Ask(
+                7,
+                Demand {
+                    cores: 0,
+                    memory: 0,
+                    priority: 0,
+                    class: Class::Ordinary,
+                    unit: Some(Unit {
+                        key: B3::from_bytes([0; 32]),
+                        work: Work::Test,
+                    }),
+                },
+            ),
+        ),
         (&b"sr-admit\x01\x00\x2a\x00\x01"[..], Message::Hello(42, 0, true)),
         (&b"sr-admit\x01\x01\x02\x80\x01\x2a"[..], Message::Welcome(2, 128, 42)),
         (
@@ -261,6 +291,8 @@ fn admission_messages_have_one_bounded_encoding() {
         assert_eq!(read(&trailing), None);
     }
     for bytes in [
+        exclusive_memory.as_slice(),
+        compile_without_cpu.as_slice(),
         &b"sr-admit\x02\x04\x07"[..],
         &b"sr-admit\x01\x12"[..],
         &b"sr-admit\x01\x15"[..],

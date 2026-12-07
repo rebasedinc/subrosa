@@ -1373,7 +1373,7 @@ pub(super) async fn run(
 struct Shared {
     heard: Heard,
     /// Why each admission request waits.
-    admission: RefCell<Vec<(usize, crate::format::admission::Wait)>>,
+    admission: RefCell<Vec<(usize, Option<crate::format::admission::Wait>)>>,
     /// Each run unit that listed its cases and asks for the tokens of their run.
     listed: RefCell<Vec<runner::Ready>>,
     /// Each request of a run unit for the tracer of its cases, which the build took before its first action.
@@ -2209,7 +2209,17 @@ impl<'r> Turn<'_, '_, '_, 'r> {
     /// Logs why each admission request waits.
     fn notices(&mut self) {
         for (index, reason) in self.shared.admission.borrow_mut().drain(..) {
-            if self.token_for != Some(index) && !matches!(self.schedule.nodes[index].phase, Phase::Queued(_)) {
+            let Some(reason) = reason else {
+                self.schedule.test_start(index);
+                continue;
+            };
+            let node = &self.schedule.nodes[index];
+            // Once any process runs, a sibling memory wait does not stop the whole action's clock.
+            let test = matches!(
+                (&node.runs, &node.phase),
+                (Runs::Test(_), Phase::Running { started: None, .. })
+            );
+            if self.token_for != Some(index) && !test && !matches!(node.phase, Phase::Queued(_)) {
                 continue;
             }
             let reason = match reason {
@@ -2333,6 +2343,12 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 (runtime, &shared.stops[index], &shared.listed, &shared.requests),
                 test,
                 (tests, acquired, feed),
+                runner::TestAdmission {
+                    unit: self.exec.scheduled[test].admission,
+                    index,
+                    priority: key.0,
+                    waits: &shared.admission,
+                },
             );
             self.beside.push(
                 Some(index),
@@ -2419,7 +2435,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             if exclusive {
                 admission
                     .borrow_mut()
-                    .push((index, crate::format::admission::Wait::Exclusive));
+                    .push((index, Some(crate::format::admission::Wait::Exclusive)));
             }
             // An exclusive run takes its CPU slots first, and then the machine reservation, which stops flushes. So a
             // run that waits for the machine stops no flush.
@@ -2429,7 +2445,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                     false => Ok(None),
                 }
             };
-            let wait = move |reason| admission.borrow_mut().push((index, reason));
+            let wait = move |reason| admission.borrow_mut().push((index, Some(reason)));
             match threads {
                 // A grant of a test run waits for the cap first, then for its tokens. So no wait for the cap holds a
                 // token.
@@ -2515,7 +2531,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             self.exec.admission(index, &mut demand);
             demand.priority = priority;
             requests.push(Box::pin(async move {
-                let wait = |reason| notices.borrow_mut().push((index, reason));
+                let wait = |reason| notices.borrow_mut().push((index, Some(reason)));
                 runtime
                     .tokens()
                     .request(demand, wait)

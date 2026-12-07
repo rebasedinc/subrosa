@@ -1,8 +1,8 @@
 //! The cases that run alone: each case of a libtest binary in its own process, with its own grant and its own trace.
 
 use super::{
-    Alone, Blob, Case, Differed, Draft, Entropy, Fresh, Grant, Places, Ready, Room, Slots, Tested, Verified, blobs,
-    executed, gave, observed, outcome, outcomes, timed_out, unmarked, unstarted, without_threads,
+    Alone, Blob, Case, Differed, Draft, Entropy, Fresh, Grant, Places, Ready, Room, Slots, TestAdmission, Tested,
+    Verified, blobs, executed, gave, observed, outcome, outcomes, timed_out, unmarked, unstarted, without_threads,
 };
 use crate::{
     diagnostic::Diagnostic,
@@ -43,6 +43,7 @@ use std::{
 /// `places`. Then it asks for a grant of its own through the queue of `ready`, as the run unit at its index. `jobs` is
 /// the most cases of a group with no `threads` that start at once.
 pub(super) struct Lone<'s> {
+    pub(super) admission: TestAdmission<'s>,
     pub(super) spec: &'s ProcessSpec,
     pub(super) named: Vec<String>,
     pub(super) exact: bool,
@@ -507,8 +508,16 @@ async fn attempts_alone(
     loop {
         let run = traced.map(|(traced, _)| traced_spec(traced, spec.clone(), temporary, (given, &unit)));
         let (process, seed) = run.as_ref().map_or((&spec, None), |(run, _, seed)| (run, *seed));
+        let child = match lone.admission.process(token, stop, name, &spec.program).await {
+            Ok(child) => child,
+            Err(status) => {
+                ran.status = status;
+                return ran;
+            }
+        };
         let (begun, started) = (Instant::now(), crate::sys::fs::changes_from());
-        let result = executed((runtime, stop, token), process, (true, lone.draft)).await;
+        let result = executed((runtime, stop, &child), process, (true, lone.draft)).await;
+        drop(child);
         let elapsed = begun.elapsed();
         ran.duration += elapsed;
         ran.slowest = ran.slowest.max(elapsed);

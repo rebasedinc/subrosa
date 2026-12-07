@@ -92,6 +92,10 @@ When a command waits for either resource, SR5029 names the cause.
 
 `sr test` uses a CPU slot to check saved results. It requests memory for a test process only when it must list or run tests.
 `sr test --verify-reuse` runs the tests again and can wait for that memory.
+Each fresh case that runs in a separate process reserves memory for its process tree.
+A nested `sr` command shares that reservation, even when its caller clears the jobserver environment.
+Other commands can use the machine's CPU slots while the test holds memory.
+SR5029 can therefore report a test with zero machine CPU slots and a memory reservation.
 
 A command that writes the workspace, such as `sr import`, waits for the workspace lock (SR5048).
 

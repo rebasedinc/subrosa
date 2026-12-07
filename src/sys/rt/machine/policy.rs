@@ -2,7 +2,9 @@
 
 use crate::format::admission::{Class, Decision, Demand, HISTORY, Limit, Measure, Sample, Wait};
 
-use super::QUANTUM;
+use super::{QUANTUM, Resource};
+use crate::sys::rt::MOST_TOKENS;
+use std::collections::BTreeMap;
 
 /// A request belongs to one connection, even when another connection reuses its request number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +88,7 @@ pub(super) struct Grant {
     pub(super) memory: u64,
     /// The enforced limit of the root that asks.
     pub(super) limits: Vec<Limit>,
+    pub(super) resource: Resource,
     fair: bool,
 }
 
@@ -93,14 +96,14 @@ pub(super) struct Grant {
 struct Active {
     key: Key,
     slots: Vec<u16>,
-    exclusive: bool,
 }
 
 /// One owner of admission order and slot assignment. A grant holds its slots until release.
 #[derive(Debug)]
 pub(super) struct Policy {
-    used: Vec<bool>,
-    foreign: Vec<bool>,
+    cores: usize,
+    /// Native lease rows in use, including rows in custody after their client disconnects.
+    held: BTreeMap<u16, Resource>,
     pending: Vec<Queued>,
     active: Vec<Active>,
     history: Vec<Sample>,
@@ -124,23 +127,40 @@ impl Policy {
     /// whole machine, cannot use a free slot now, so it withholds none. An optional grant ends with its
     /// action. So it delays no request that waits for an idle machine.
     pub(super) fn spare(&self, room: &Room) -> usize {
-        if self.contended(room) || self.active.iter().any(|active| active.exclusive) {
+        if self.contended(room) || self.exclusive() {
             return 0;
         }
-        self.used
-            .iter()
-            .zip(&self.foreign)
-            .filter(|&(used, foreign)| !used && !foreign)
-            .count()
+        self.free_cpu().min(self.free_rows())
+    }
+
+    fn exclusive(&self) -> bool {
+        self.held.values().any(|&resource| resource == Resource::Exclusive)
+    }
+
+    fn free_cpu(&self) -> usize {
+        self.cores.saturating_sub(
+            self.held
+                .values()
+                .filter(|&&resource| resource != Resource::TestMemory)
+                .count(),
+        )
+    }
+
+    fn free_rows(&self) -> usize {
+        MOST_TOKENS - self.held.len()
+    }
+
+    fn idle(&self) -> bool {
+        self.held.is_empty()
     }
 
     pub(super) fn waiting(&self, key: Key) -> bool {
         self.pending.iter().any(|queued| queued.key == key)
     }
-    pub(super) fn new(cores: usize, foreign: Vec<bool>, history: Vec<Sample>, capacity: u64) -> Self {
+    pub(super) fn new(cores: usize, history: Vec<Sample>, capacity: u64) -> Self {
         Self {
-            used: vec![false; cores],
-            foreign,
+            cores,
+            held: BTreeMap::new(),
             pending: Vec::new(),
             active: Vec::new(),
             history,
@@ -158,7 +178,7 @@ impl Policy {
         if self.pending.iter().any(|queued| queued.key == key) || self.active.iter().any(|active| active.key == key) {
             return Err("the machine request ID is already in use");
         }
-        if usize::from(demand.cores) > self.used.len() {
+        if usize::from(demand.cores) > self.cores {
             return Err("the CPU demand exceeds the complete machine capacity");
         }
         let queued = Queued {
@@ -184,16 +204,15 @@ impl Policy {
     /// older request that does not fit, such as an exclusive one. So a holder that waits for another command, which
     /// needs a grant, cannot stop the machine.
     pub(super) fn next(&self, room: &Room, pressure: bool) -> Option<Grant> {
-        if pressure || self.active.iter().any(|active| active.exclusive) {
+        if pressure || self.exclusive() {
             return None;
         }
-        let slots: Vec<u16> = (self.used.iter().zip(&self.foreign).enumerate())
-            .filter_map(|(slot, (&used, &foreign))| (!used && !foreign).then(|| u16::try_from(slot).ok()).flatten())
-            .collect();
-        let idle = slots.len() == self.used.len();
+        let idle = self.idle();
+        let free_cpu = self.free_cpu();
+        let free_rows = self.free_rows();
         let fits = |queued: &&Queued| {
             let count = match queued.demand.class {
-                Class::Exclusive => self.used.len(),
+                Class::Exclusive => self.cores,
                 _ => usize::from(queued.demand.cores),
             };
             // Free memory excludes the byte credits of each live runtime, also those of the client that asks. So a
@@ -201,7 +220,10 @@ impl Policy {
             // bytes, so it never waits for those credits and leaves the runtime reserve to them. An explicit demand
             // below the capacity keeps its bytes, and fits only when they are free.
             let free = room.free(&queued.limits);
-            count <= slots.len() && (idle || !queued.alone()) && queued.needed(idle) <= free
+            count.max(1) <= free_rows
+                && count <= free_cpu
+                && (idle || (!queued.alone() && queued.demand.class != Class::Exclusive))
+                && queued.needed(idle) <= free
         };
         // After eight other grants, the oldest waiter that fits wins one grant. Then the oldest waiter that fits and
         // needs the whole machine wins, as it fits only while the machine is free.
@@ -233,13 +255,19 @@ impl Policy {
             })
         })?;
         let count = match picked.demand.class {
-            Class::Exclusive => self.used.len(),
+            Class::Exclusive => self.cores,
             _ => usize::from(picked.demand.cores),
         };
+        let resource = Resource::of(&picked.demand);
+        let slots = (0..u16::try_from(MOST_TOKENS).expect("each native row fits u16"))
+            .filter(|slot| !self.held.contains_key(slot))
+            .take(count.max(1))
+            .collect();
         Some(Grant {
+            resource,
             fair: fair.is_some(),
             key: picked.key,
-            slots: slots.into_iter().take(count).collect(),
+            slots,
             memory: match picked.alone() {
                 true => picked.capacity.min(room.free(&picked.limits)),
                 false => picked.memory(),
@@ -265,12 +293,11 @@ impl Policy {
             self.last_fair = self.grants;
         }
         for &slot in &grant.slots {
-            self.used[usize::from(slot)] = true;
+            self.hold(slot, grant.resource);
         }
         self.active.push(Active {
             key: grant.key,
             slots: grant.slots.clone(),
-            exclusive: queued.demand.class == Class::Exclusive,
         });
     }
 
@@ -282,7 +309,7 @@ impl Policy {
         };
         let active = self.active.swap_remove(index);
         for &slot in &active.slots {
-            self.used[usize::from(slot)] = false;
+            self.freed(slot);
         }
         active.slots
     }
@@ -297,14 +324,19 @@ impl Policy {
             .collect()
     }
 
-    pub(super) fn foreign(&mut self, slot: u16, held: bool) {
-        self.foreign[usize::from(slot)] = held;
+    /// Counts the resource of a new grant or a native lock recovered after service takeover.
+    pub(super) fn hold(&mut self, slot: u16, resource: Resource) {
+        self.held.insert(slot, resource);
+    }
+
+    pub(super) fn freed(&mut self, slot: u16) {
+        self.held.remove(&slot);
     }
 
     /// The current wait reason of each queued request.
     pub(super) fn waits(&self, room: &Room, pressure: bool) -> impl Iterator<Item = (Key, Decision)> {
-        let exclusive = self.active.iter().any(|active| active.exclusive);
-        let idle = self.active.is_empty() && !self.foreign.contains(&true);
+        let exclusive = self.exclusive();
+        let idle = self.idle();
         self.pending.iter().map(move |queued| {
             let requested = queued.needed(idle);
             let available = room.free(&queued.limits);

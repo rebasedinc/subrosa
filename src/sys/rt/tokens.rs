@@ -191,7 +191,7 @@ impl Paying {
                 }
                 // The token goes back to the pool or to the jobserver as it drops.
                 Held::Grant(tokens) => drop(tokens.pop()),
-                Held::LocalGrant(..) | Held::Permit(..) | Held::Served(_) => {}
+                Held::LocalGrant(..) | Held::Permit(..) | Held::Served(_) | Held::Case(_) => {}
             }
         }
     }
@@ -265,6 +265,39 @@ impl Token {
         }
     }
 
+    /// Each shared test tree borrows local CPU quota and owns a separate machine memory reservation.
+    pub(crate) async fn test_process(
+        &self,
+        unit: crate::format::admission::Unit,
+        priority: u64,
+        wait: impl FnMut(Wait),
+    ) -> io::Result<Self> {
+        let root = &self.owner.root;
+        let Some(client) = root.machine().filter(|_| self.owner.admission.is_none()) else {
+            return Ok(self.retained());
+        };
+        let mut demand = root.demand(0);
+        demand.cores = 0;
+        demand.unit = Some(unit);
+        demand.priority = priority;
+        let memory = client.acquire(demand, wait).await?;
+        Ok(Self {
+            owner: Arc::new(Owner {
+                paying: Paying::new(Held::Case(self.retained())),
+                admission: Some(Backing::Machine(Arc::new(memory))),
+                reservation: None,
+                invocation: None,
+                root: root.clone(),
+            }),
+        })
+    }
+
+    /// The outer test owns the memory of each nested command that uses its implicit slot.
+    #[cfg(unix)]
+    pub(crate) fn test_memory(&self) -> bool {
+        matches!(&self.owner.admission, Some(Backing::Machine(lease)) if lease.cores() == 0)
+    }
+
     /// The process tree that this token pays for holds `bytes` now ([`machine::Lease::grow`]).
     pub(crate) fn grow(&self, bytes: u64) {
         if let Some(Backing::Machine(lease)) = &self.owner.admission {
@@ -301,7 +334,7 @@ impl Token {
             let (held, local) = match &paying.held {
                 Held::LocalGrant(jobserver, count) => (*count, jobserver.local.clone()),
                 Held::Grant(held) => (held.len(), None),
-                Held::Permit(..) | Held::Served(_) => return Ok(None),
+                Held::Permit(..) | Held::Served(_) | Held::Case(_) => return Ok(None),
             };
             if held + paying.growing >= paying.most {
                 return Ok(None);
@@ -332,7 +365,7 @@ impl Token {
                 held.extend(token);
                 held.len()
             }
-            Held::Permit(..) | Held::Served(_) => 1,
+            Held::Permit(..) | Held::Served(_) | Held::Case(_) => 1,
         };
         assert!(
             held + paying.growing <= paying.most,
@@ -356,12 +389,19 @@ impl Token {
     /// Counts a process of this owner whose cleanup goes on after its run ended. The owner keeps a token
     /// for it until [`Token::cleaned`].
     pub(crate) fn cleaning(&self) {
-        self.owner.paying.lock().cleaning += 1;
+        let mut paying = self.owner.paying.lock();
+        if let Held::Case(cpu) = &paying.held {
+            cpu.cleaning();
+        }
+        paying.cleaning += 1;
     }
 
     /// Ends the count of [`Token::cleaning`] for one process. Each owed token that no other cleanup keeps goes back.
     pub(crate) fn cleaned(&self) {
         let mut paying = self.owner.paying.lock();
+        if let Held::Case(cpu) = &paying.held {
+            cpu.cleaned();
+        }
         paying.cleaning = paying.cleaning.saturating_sub(1);
         paying.settle(&self.owner.root);
     }
@@ -376,6 +416,8 @@ enum Held {
     LocalGrant(Arc<Jobserver>, usize),
     /// The tokens of a grant. Each token that the grant gives back leaves it.
     Grant(Vec<Token>),
+    /// The local CPU grant of one separately accounted test process.
+    Case(Token),
 }
 
 impl Owner {
@@ -406,6 +448,7 @@ impl Drop for Owner {
                 }
             }
             Held::Grant(tokens) => tokens.clear(),
+            Held::Case(_) => {}
             // A token of the pool that returns while the jobserver serves goes to the jobserver, which counted it out.
             // The pool keeps it until the jobserver stops, so no wait for the pool takes it a second time.
             Held::Permit(permit, served) => {
@@ -458,10 +501,9 @@ impl Tokens {
     /// tokens is free, as a case of a group with `cores` and an exclusive run need. Another grant waits for one token,
     /// takes each other token that is free at once, and takes more later through [`Token::more`]. Each wait is a waiter
     /// of the quota in its order, so a token that comes free goes to the oldest waiter, and no grant starves. Waiting
-    /// retains no machine slot or incomplete local grant. Only an exclusive grant holds machine CPU slots. A case of a
-    /// shared grant can run subrosa without the reservation of its body, as a test with a clean environment does. That
-    /// run waits for a machine slot, which the body must not hold. The grant takes `reservation`, the machine
-    /// reservation of a benchmark, after its CPU slots.
+    /// retains no machine slot or incomplete local grant. Only an exclusive grant holds machine CPU slots.
+    /// Each shared case reserves its own memory. A nested command borrows the case's CPU and runs within its tree.
+    /// An exclusive run takes the machine reservation of its benchmark after it receives the CPU slots.
     pub(crate) async fn grant(
         &self,
         (count, whole): (usize, bool),
@@ -500,7 +542,7 @@ impl Tokens {
         let taken = match &held {
             Held::LocalGrant(_, taken) => *taken,
             Held::Grant(held) => held.len(),
-            Held::Permit(..) | Held::Served(_) => 1,
+            Held::Permit(..) | Held::Served(_) | Held::Case(_) => 1,
         };
         let mut owner = Owner {
             paying: Paying::new(held),

@@ -22,10 +22,12 @@ pub(crate) fn admission() -> io::Result<(&'static str, PathBuf)> {
     Ok(("SUBROSA_ADMISSION", root()?))
 }
 
-/// The admission root of this checkout. Its name is short, because a Unix socket path holds at most 104 bytes. Its
-/// suffix keeps it apart from the fixtures of the checkout, which share its directory on Windows.
+/// The admission root of this checkout and protocol version. An older service can still wait for clients after a build.
+/// The short name fits a Unix socket path. Its suffix distinguishes this root from fixture directories on Windows.
 fn root() -> io::Result<PathBuf> {
-    Ok(lease_dir()?.join(format!("{:08x}-admission", hash(env!("CARGO_MANIFEST_DIR")))))
+    use subrosa::format::admission::WIRE;
+    let checkout = hash(env!("CARGO_MANIFEST_DIR"));
+    Ok(lease_dir()?.join(format!("{checkout:08x}-v{WIRE}-admission")))
 }
 
 /// Takes the machine lease of the test of this thread once: the lock beside the admission root. A test that stops or

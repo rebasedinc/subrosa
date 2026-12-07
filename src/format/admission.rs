@@ -7,6 +7,10 @@ use super::state::{Decoder, Persist, Writer};
 
 const HEADER: &[u8] = b"sr-admit\x01";
 
+/// The namespace version of the admission messages, native ledger, and shared files.
+/// Processes with different versions use separate services.
+pub const WIRE: u32 = 13;
+
 /// A private child-jobserver directory name. Native paths and separators are never accepted as names.
 #[must_use]
 pub fn delegation_name(name: &str) -> bool {
@@ -25,7 +29,7 @@ pub const HISTORY: usize = 512;
 /// Bytes of the shared ledger header. Counter rows follow it at 64-byte boundaries.
 pub const LEDGER_HEADER: usize = 64;
 /// The shared ledger ABI. All supported hosts store its integer fields in little-endian order.
-pub const LEDGER_MAGIC: u64 = u64::from_le_bytes(*b"sr-ledg2");
+pub const LEDGER_MAGIC: u64 = u64::from_le_bytes(*b"sr-ledg3");
 /// Maximum bytes of one operation's flush manifest.
 pub const MAX_FLUSH_BYTES: usize = 64 * 1024 * 1024;
 
@@ -103,18 +107,22 @@ pub struct Ledger {
     pub memory: u64,
     /// Available CPU slots.
     pub cores: u16,
+    /// Highest allocated native lease row plus one. An empty ledger has zero rows.
+    pub rows: u16,
 }
 
 /// One complete ledger header. Reserved bytes must be zero.
 #[must_use]
 pub fn ledger(bytes: &[u8]) -> Option<Ledger> {
     let bytes: &[u8; LEDGER_HEADER] = bytes.try_into().ok()?;
-    if bytes[..8] != LEDGER_MAGIC.to_le_bytes() || bytes[24..].iter().any(|&byte| byte != 0) {
+    if bytes[..8] != LEDGER_MAGIC.to_le_bytes() || bytes[32..].iter().any(|&byte| byte != 0) {
         return None;
     }
     let memory = u64::from_le_bytes(bytes[8..16].try_into().ok()?);
     let cores = u64::from_le_bytes(bytes[16..24].try_into().ok()?);
-    (memory > 0 && cores > 0 && cores <= MOST_TOKENS as u64).then(|| Ledger {
+    let rows = u64::from_le_bytes(bytes[24..32].try_into().ok()?);
+    (memory > 0 && cores > 0 && cores <= MOST_TOKENS as u64 && rows <= MOST_TOKENS as u64).then(|| Ledger {
+        rows: u16::try_from(rows).expect("the validated native row count fits u16"),
         memory,
         cores: u16::try_from(cores).expect("the validated CPU count fits u16"),
     })
@@ -352,7 +360,7 @@ pub struct Unit {
 /// The complete admission needed before work starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Demand {
-    /// Required CPU slots. Optional threads make separate requests.
+    /// Required machine CPU slots. A shared test can request zero when the runner supplies its CPU.
     pub cores: u16,
     /// Minimum estimated bytes, including a heavier retry estimate.
     pub memory: u64,
@@ -550,7 +558,7 @@ pub fn read(bytes: &[u8]) -> Option<Message> {
         2 | 12 => {
             let id = d.u64()?;
             let demand = Demand {
-                cores: cores(&mut d)?,
+                cores: u16::try_from(d.u32()?).ok()?,
                 memory: d.u64()?,
                 priority: d.u64()?,
                 class: class(d.u8()?)?,
@@ -624,7 +632,12 @@ fn valid(message: &Message) -> bool {
             *process != 0 && ((*job == 0 && delegation_name(completion)) || (*job != 0 && completion.is_empty()))
         }
         Message::Welcome(cores, ..) => valid_cores(*cores),
-        Message::Ask(_, demand) | Message::Try(_, demand) => valid_cores(demand.cores),
+        Message::Ask(_, demand) | Message::Try(_, demand) => {
+            valid_cores(demand.cores)
+                || demand.cores == 0
+                    && demand.class != Class::Exclusive
+                    && demand.unit.is_some_and(|unit| unit.work == Work::Test)
+        }
         Message::Granted(_, slots, _) => {
             !slots.is_empty()
                 && slots.len() <= MOST_TOKENS

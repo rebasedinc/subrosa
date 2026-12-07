@@ -11,7 +11,7 @@ use std::{
 
 use crate::{format::admission, sys::rt::MOST_TOKENS};
 
-use super::{CLIENTS, QUANTUM, host};
+use super::{CLIENTS, QUANTUM, Resource, host};
 use admission::Limit;
 
 const ROW: usize = 64;
@@ -30,7 +30,6 @@ const BYTES: usize = COUNTERS + CLIENTS * (LEVELS - 2) * 16;
 #[derive(Debug)]
 pub(super) struct Bank {
     mapping: host::Mapping,
-    cores: usize,
 }
 
 impl Bank {
@@ -40,20 +39,21 @@ impl Bank {
             file.set_len(u64::try_from(BYTES).map_err(io::Error::other)?)?;
         }
         let mapping = host::Mapping::open(file, BYTES)?;
-        let mut bank = Self { mapping, cores };
+        let bank = Self { mapping };
         let changed =
             bank.at(8).load(Ordering::Acquire) != memory || bank.at(16).load(Ordering::Acquire) != cores as u64;
         if bank.at(0).load(Ordering::Acquire) == 0 || idle && changed {
             for offset in (HEADER..COUNTERS).step_by(8) {
                 bank.at(offset).store(0, Ordering::SeqCst);
             }
+            bank.at(24).store(0, Ordering::Relaxed);
             bank.at(8).store(memory, Ordering::Relaxed);
             bank.at(16)
                 .store(u64::try_from(cores).map_err(io::Error::other)?, Ordering::Relaxed);
             bank.at(0).store(admission::LEDGER_MAGIC, Ordering::Release);
         }
-        bank.cores = bank.header()?.cores.into();
-        if !idle && (bank.cores > cores || bank.header()?.memory > memory) {
+        let header = bank.header()?;
+        if !idle && (usize::from(header.cores) > cores || header.memory > memory) {
             return Err(io::Error::other(
                 "live machine leases retain limits above this host's current capacity",
             ));
@@ -63,8 +63,8 @@ impl Bank {
 
     pub(super) fn open(file: File) -> io::Result<Arc<Self>> {
         let mapping = host::Mapping::open(file, BYTES)?;
-        let mut bank = Self { mapping, cores: 0 };
-        bank.cores = bank.header()?.cores.into();
+        let bank = Self { mapping };
+        bank.header()?;
         Ok(Arc::new(bank))
     }
 
@@ -90,26 +90,45 @@ impl Bank {
         }
     }
 
+    /// The service allocates the lowest free row. Readers visit only rows the service has published.
+    fn slots(&self) -> std::ops::Range<usize> {
+        let rows = self.at(24).load(Ordering::SeqCst);
+        0..usize::try_from(rows.min(MOST_TOKENS as u64)).expect("a bounded row fits usize")
+    }
+
     fn root(&self, row: usize, word: usize) -> &AtomicU64 {
         assert!(row < CLIENTS && word < 8, "a registered root has one credit row");
         self.at(HEADER + row * ROW + word * 8)
     }
 
     fn slot(&self, slot: usize) -> &AtomicU64 {
-        assert!(slot < self.cores, "a native grant names an existing CPU slot");
+        assert!(slot < MOST_TOKENS, "a native grant names an existing lease row");
         self.at(HEADER + (CLIENTS + slot) * ROW)
     }
 
     /// The root row that holds `slot`, plus one, or 0 for no named holder. A service before this word writes 0.
     fn holder(&self, slot: usize) -> &AtomicU64 {
-        assert!(slot < self.cores, "a native grant names an existing CPU slot");
+        assert!(slot < MOST_TOKENS, "a native grant names an existing lease row");
         self.at(HEADER + (CLIENTS + slot) * ROW + 8)
     }
 
     /// The footprint that the holder of `slot` observed for its grant.
     fn observed(&self, slot: usize) -> &AtomicU64 {
-        assert!(slot < self.cores, "a native grant names an existing CPU slot");
+        assert!(slot < MOST_TOKENS, "a native grant names an existing lease row");
         self.at(HEADER + (CLIENTS + slot) * ROW + 16)
+    }
+
+    /// Byte 24 identifies the resource while the native lock lives, including after service takeover.
+    pub(super) fn resource(&self, slot: usize) -> io::Result<Resource> {
+        match self.at(HEADER + (CLIENTS + slot) * ROW + 24).load(Ordering::Acquire) {
+            0 => Ok(Resource::Cpu),
+            1 => Ok(Resource::TestMemory),
+            2 => Ok(Resource::Exclusive),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid resource in a machine lease",
+            )),
+        }
     }
 
     /// The bytes that the grant of `slot` holds: its estimate, or its observed footprint when that is more. So the
@@ -122,7 +141,7 @@ impl Bank {
     /// Published credits include a provisional increase until that increase commits or rolls back.
     fn reserved(&self) -> u64 {
         let roots = (0..CLIENTS).map(|row| self.root(row, 0).load(Ordering::SeqCst));
-        let slots = (0..self.cores).map(|slot| self.granted(slot));
+        let slots = self.slots().map(|slot| self.granted(slot));
         roots.chain(slots).fold(0, u64::saturating_add)
     }
 
@@ -182,7 +201,7 @@ impl Bank {
     fn usage(&self) -> io::Result<(u64, Vec<(Limit, u64)>)> {
         let mut total = 0u64;
         let mut slots = std::collections::BTreeMap::<u64, u64>::new();
-        for slot in 0..self.cores {
+        for slot in self.slots() {
             let bytes = self.granted(slot);
             total = total.saturating_add(bytes);
             if bytes > 0 {
@@ -275,9 +294,12 @@ impl Bank {
     }
 
     /// Names the root row `row` as the holder of `slot` while its grant runs, for a command that waits (SR5029).
-    pub(super) fn hold(&self, slot: usize, row: usize) {
+    pub(super) fn hold(&self, slot: usize, row: Option<usize>, resource: Resource) {
+        self.at(24).fetch_max(slot as u64 + 1, Ordering::SeqCst);
+        self.at(HEADER + (CLIENTS + slot) * ROW + 24)
+            .store(resource as u64, Ordering::Release);
         self.holder(slot)
-            .store(u64::try_from(row).map_or(0, |row| row + 1), Ordering::SeqCst);
+            .store(row.map_or(0, |row| row as u64 + 1), Ordering::SeqCst);
     }
 
     /// The service clears a slot only after its current grant ends and its native lock releases.
@@ -287,10 +309,10 @@ impl Bank {
         self.observed(slot).store(0, Ordering::SeqCst);
     }
 
-    /// Each root row that holds CPU slots, with its count of slots and its bytes: the memory of its slots and its credits.
-    pub(super) fn holders(&self) -> Vec<(usize, u16, u64)> {
+    /// Each holder reports its machine CPU slots and the sum of its native memory grants and runtime credits.
+    pub(super) fn holders(&self) -> io::Result<Vec<(usize, u16, u64)>> {
         let mut holders: Vec<(usize, u16, u64)> = Vec::new();
-        for slot in 0..self.cores {
+        for slot in self.slots() {
             let Some(row) = (self.holder(slot).load(Ordering::SeqCst).checked_sub(1))
                 .and_then(|row| usize::try_from(row).ok())
                 .filter(|&row| row < CLIENTS)
@@ -298,16 +320,31 @@ impl Bank {
                 continue;
             };
             let memory = self.granted(slot);
+            let cpu = u16::from(self.resource(slot)? != Resource::TestMemory);
             match holders.iter_mut().find(|(held, ..)| *held == row) {
-                Some((_, slots, bytes)) => (*slots, *bytes) = (*slots + 1, bytes.saturating_add(memory)),
-                None => holders.push((row, 1, memory.saturating_add(self.root(row, 0).load(Ordering::SeqCst)))),
+                Some((_, slots, bytes)) => (*slots, *bytes) = (*slots + cpu, bytes.saturating_add(memory)),
+                None => holders.push((
+                    row,
+                    cpu,
+                    memory.saturating_add(self.root(row, 0).load(Ordering::SeqCst)),
+                )),
             }
         }
-        holders
+        Ok(holders)
     }
 
     /// A root row is reclaimed only after its native lifetime lock releases.
     pub(super) fn reclaim(&self, row: usize) {
+        // Native custody can outlive the client. Charge those trees to every controller until their locks release.
+        let owner = row as u64 + 1;
+        for slot in self.slots() {
+            let holder = self.holder(slot);
+            if holder.load(Ordering::Acquire) == owner {
+                holder.update(Ordering::SeqCst, Ordering::Acquire, |current| {
+                    if current == owner { 0 } else { current }
+                });
+            }
+        }
         for word in 0..4 {
             self.root(row, word).store(0, Ordering::SeqCst);
         }
@@ -428,8 +465,8 @@ mod tests {
             )
             .unwrap()
         });
-        bank.hold(0, 0);
-        bank.hold(1, 1);
+        bank.hold(0, Some(0), Resource::Cpu);
+        bank.hold(1, Some(1), Resource::Cpu);
         assert!(bank.take(0, 1100 << 20));
         assert!(
             bank.take(1, 1100 << 20),
@@ -508,6 +545,7 @@ mod tests {
             assert_eq!(free, QUANTUM * (1 - accepted as u64));
         });
         assert_eq!(bank.free().unwrap().0, QUANTUM);
+        bank.hold(0, None, Resource::Cpu);
         assert!(bank.take(0, QUANTUM));
         assert_eq!(budgets[1].reserve(1).unwrap_err().kind(), io::ErrorKind::OutOfMemory);
         bank.release(0);
@@ -548,14 +586,14 @@ mod tests {
         crate::sys::fs::try_lock(&lease).unwrap();
         let wake = host::Namespace::open().unwrap().wake().unwrap();
         let holder = Credits::new(Bank::open(file()).unwrap(), 0, lease.into(), None, wake, &[]).unwrap();
-        bank.hold(0, 0);
+        bank.hold(0, Some(0), Resource::Cpu);
         assert!(bank.take(0, 10 * QUANTUM));
         let free = |footprint: u64| {
             holder.observe(0, footprint * QUANTUM);
             bank.free().unwrap().0 / QUANTUM
         };
         assert_eq!([free(4), free(30), free(20)], [90, 70, 70]);
-        assert_eq!(bank.holders(), [(0, 1, 30 * QUANTUM)]);
+        assert_eq!(bank.holders().unwrap(), [(0, 1, 30 * QUANTUM)]);
         bank.release(0);
         assert_eq!(bank.free().unwrap().0, 100 * QUANTUM);
         assert!(bank.take(0, 10 * QUANTUM));
@@ -595,8 +633,8 @@ mod tests {
         };
         let (outside, outer, inner) = (root(0, &[]), root(1, &[parent]), root(2, &[child, parent]));
         let quanta = |count: usize| count * usize::try_from(QUANTUM).unwrap();
-        bank.hold(0, 0);
-        bank.hold(1, 2);
+        bank.hold(0, Some(0), Resource::Cpu);
+        bank.hold(1, Some(2), Resource::Cpu);
         let taken = [bank.take(0, 10 * QUANTUM), bank.take(1, 2 * QUANTUM)];
         let charged = [
             outer.charge(quanta(2)),

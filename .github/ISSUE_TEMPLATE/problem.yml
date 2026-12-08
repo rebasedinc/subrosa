@@ -1,0 +1,17 @@
+name: Report a problem
+description: Report a wrong result, failure, or unexpected slowdown in Subrosa.
+title: Subrosa problem report
+type: Bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a suspected vulnerability, use the [private reporting instructions](https://github.com/rebasedinc/subrosa/blob/main/SECURITY.md).
+        Maintainers may send the issue title and body to OpenAI for triage. Use synthetic examples for private projects.
+  - type: textarea
+    id: report
+    attributes:
+      label: Problem report
+      description: Describe what you expected and what happened. Paste your reviewed snapshot if you have one.
+    validations:
+      required: true

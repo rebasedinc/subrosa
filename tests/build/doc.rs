@@ -331,6 +331,30 @@ fn the_first_edit_of_the_final_doc_crate_keeps_its_dependencies() {
     );
 }
 
+/// Contract: an edit that keeps the index record of its crate starts one process, also as the first edit after a
+/// cold `sr doc`. Rustdoc writes into each record the crates that `crates.js` of the doc directory names when it
+/// runs. That list grows between the cold run and the first edit, and the merged indexes stay equal. Catches the
+/// comparison of the whole record, which merged and published each index again at the first edit: 4.5 s more on
+/// Windows for ripgrep (2026-12-08). Oracle: by hand, one rustdoc for the one crate whose source changed, and the
+/// tree of a fresh build in another worktree.
+#[test]
+fn the_first_edit_that_keeps_its_index_record_merges_no_index() {
+    let scratch = doc_fixture("doc-first-edit", &["one", "two"]);
+    assert_eq!(doc_started(&scratch, "one", &[]), ["a", "b", "c", "leaf", "mid"]);
+    for project in ["one", "two"] {
+        let path = format!("{project}/b/src/lib.rs");
+        let text = fs::read_to_string(scratch.0.join(&path)).unwrap();
+        scratch.write(&path, &format!("{text}\n// A source-only edit.\n"));
+    }
+    let (edited, processes) = doc_run(&scratch, "one", &["doc"]);
+    assert_eq!((edited.status.code(), processes), (Some(0), 1));
+    assert_eq!(doc_started(&scratch, "two", &[]), ["a", "b", "c"]);
+    assert_eq!(
+        doc_tree(&scratch.0.join("one/target/doc")),
+        doc_tree(&scratch.0.join("two/target/doc"))
+    );
+}
+
 /// Editing a crate named `src` must retain the source pages of the other crates.
 /// Rustdoc places those pages inside the page directory of this crate.
 #[test]

@@ -223,7 +223,8 @@ pub(super) struct Docs {
     crates: Vec<String>,
     /// The group that the new doc state names.
     named: Option<B3>,
-    /// Index fragments of the changed crates before rustdoc replaces them. A new or removed crate needs a full merge.
+    /// The index record of each changed crate before rustdoc replaces it, with its digest ([`record_digest`]). A new or
+    /// removed crate needs a full merge.
     previous_parts: Option<Vec<(PathBuf, B3)>>,
     /// The key that the doc state takes for each local step that ran, or `None` when the store keeps no record of it.
     keys: Vec<Option<Option<B3>>>,
@@ -928,7 +929,7 @@ async fn decide(exec: &mut Exec<'_>, cx: &mut Cx<'_>) -> Result<Next, Failed> {
                 remove(&to.join("src").join(name))?;
                 let part = to.join(PARTS).join(format!("{name}.json"));
                 if let Some(saved) = &mut previous {
-                    match fs::digest(&part) {
+                    match record_digest(&part) {
                         Ok(digest) => saved.push((part.clone(), digest)),
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => previous = None,
                         Err(error) => return Err(error),
@@ -1019,6 +1020,49 @@ fn complete_parts(dir: &Path, mut names: FastSet<std::ffi::OsString>) -> std::io
         }
     }
     Ok(names.is_empty())
+}
+
+/// The digest of the index record that rustdoc wrote for one crate at `path` (`--write-doc-meta-dir`), without the value
+/// of its `crates_index`. Rustdoc lists there each crate that `crates.js` of the doc directory names when it runs. So
+/// that value follows the directory and not the crate. A restore compares the digest before and after the run of the
+/// crate. The merged indexes hold each crate of the state, so a record that differs only there needs no merge. A
+/// record that is no JSON object, or that has no such member, gives the digest of its bytes. So does a record past the
+/// size limit of the reader.
+fn record_digest(path: &Path) -> std::io::Result<B3> {
+    use crate::format::json::{Event, Reader};
+    use std::io::Read as _;
+
+    let limit = crate::format::MAX_BYTES;
+    let mut record = Vec::new();
+    std::fs::File::open(path)?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut record)?;
+    if record.len() > limit {
+        return fs::digest(path);
+    }
+    let list = || {
+        let mut reader = Reader::new(&record).ok()?;
+        if reader.next_event().ok()? != Some(Event::ObjectStart) {
+            return None;
+        }
+        while let Some(key) = reader.next_key()? {
+            let start = reader.offset();
+            reader.skip_value().ok()?;
+            if key == "crates_index" {
+                return Some((record.get(..start)?, record.get(reader.offset()..)?));
+            }
+        }
+        None
+    };
+    Ok(match list() {
+        Some((before, after)) => {
+            let mut hash = crate::digest::B3Stream::default();
+            hash.update(before);
+            hash.update(after);
+            hash.digest()
+        }
+        None => B3::of(&record),
+    })
 }
 
 /// Removes the file or the directory `path`, when it is there.
@@ -1298,7 +1342,7 @@ pub(super) async fn finish(cx: &mut Cx<'_>, exec: &mut Exec<'_>) -> Result<(), F
                 .runtime()
                 .blocking(0, move || {
                     for (path, old) in parts {
-                        if fs::digest(&path)? != old {
+                        if record_digest(&path)? != old {
                             return Ok(true);
                         }
                     }

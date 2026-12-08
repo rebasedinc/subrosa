@@ -155,8 +155,6 @@ def run_host(args):
         if linux and platform.machine()=="x86_64":
             run("shell-prerequisites", ["dpkg-query","-W","bash","zsh","fish"], candidate)
             shutil.copy2("/etc/os-release",out/"os-release")
-            run("shell-qualification", [str(candidate/".github/run-with-memory"),"cargo","xtask","test","-p","subrosa","--lib",
-                "-E","test(=cli::tests::completion_scripts_parse)"],candidate)
         run("host", ["cargo", "xtask", "bench", "host"], candidate)
         run("compiler", ["rustc", "-vV"], candidate)
         if windows:
@@ -174,6 +172,10 @@ def run_host(args):
                 raise RuntimeError("The Mac needs AC power for the benchmark")
             run("hardware", ["sysctl", "hw.model", "hw.ncpu", "hw.memsize", "machdep.cpu.brand_string"], candidate)
         program = executable("candidate", args.sha, candidate)
+        if linux and platform.machine() == "x86_64":
+            for shell, check in [("bash", "-n"), ("zsh", "-n"), ("fish", "--no-execute")]:
+                script = run("completion-" + shell, [program, "completions", shell], candidate)
+                run("parse-" + shell, [shell, check, script], candidate)
         cargo_file = Path(subprocess.check_output(["rustup", "which", "cargo"], cwd=candidate, text=True).strip())
         stock_version = subprocess.check_output([str(cargo_file), "--version"], text=True).strip()
         with cargo_file.open("rb") as stream:

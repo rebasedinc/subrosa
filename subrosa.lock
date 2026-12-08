@@ -5,11 +5,11 @@ duplicates = "deny-public"
 min-publish-age = "1 week"
 
 [toolchain.build]
-channel = "nightly-2026-11-25"
+channel = "nightly-2026-12-05"
 release = "1.102.0-nightly"
-date = "2026-11-25"
-commit = "739adecd444342128b4ef32cbbd8352856cb1651"
-manifest = "sha256:d43691d820fcf0ac966c0dc2452dc2507b1c29292bcd584aed77b7cc367738a7"
+date = "2026-12-05"
+commit = "61893d56367670287cae0462cb6618d050a27b2f"
+manifest = "sha256:251b48e5cd409d500cb30d6fccee1515b4f773c3dd45c88ecc8b17ea83bb1705"
 
 [member.subrosa]
 dir = ""

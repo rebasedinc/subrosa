@@ -153,7 +153,7 @@ rustflags = ["-C", "target-feature=+crt-static"]
 SR_REVISION = { git = "revision" }
 
 [toolchain]
-channel = "nightly-2026-11-25"
+channel = "nightly-2026-12-05"
 components = ["clippy", "llvm-tools", "rustfmt", "rust-analyzer", "rust-src"]
 
 [package]

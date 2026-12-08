@@ -448,11 +448,11 @@ impl<'r> Service<'r> {
                 let peer = self.peers.get_mut(&client).expect("a validated hello has its peer");
                 peer.root = Some(row);
                 peer.lifetime = lifetime;
-                peer.hello(
-                    &Message::Welcome(self.header.cores, self.header.memory, std::process::id()),
-                    client,
-                    Arc::clone(&self.events),
-                )?;
+                let welcome = Message::Welcome(self.header.cores, self.header.memory, std::process::id());
+                if peer.hello(&welcome, client, Arc::clone(&self.events)).is_err() {
+                    // A client can leave before its welcome. Close its connection and keep serving the other clients.
+                    self.events.send(Event::Gone(client));
+                }
             }
             Event::Message(client, Message::Ask(request, demand)) => {
                 let key = Key { client, request };

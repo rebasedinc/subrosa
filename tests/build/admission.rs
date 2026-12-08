@@ -684,6 +684,53 @@ impl Drop for Stopped {
     }
 }
 
+/// Cancelling a command during registration leaves the service available to the next command that uses its root row.
+/// Both queries reach the stopped service. The survivor must complete with the original service after it resumes.
+#[cfg(unix)]
+#[test]
+fn machine_lease_cancelling_a_registration_keeps_the_service_for_the_next_command() {
+    let scratch = Scratch::new("cancel-registration");
+    assert_eq!(scratch.sr(&["query"]).status.code(), Some(0));
+    let service = Stopped::new(admission_service()).expect("the original service runs");
+    let register = |name: &str| {
+        let log = scratch.0.join(name);
+        let query = scratch
+            .command(&["query"])
+            .stdout(std::process::Stdio::null())
+            .stderr(fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap();
+        let id = query.id();
+        let mut query = reaped::Reaped(Some(query));
+        super::await_until(|| ledger_row(id, &scratch.0).is_some(), query.0.as_mut().unwrap(), &log);
+        query
+    };
+    let mut cancelled = register("cancelled.log");
+    let row = ledger_row(cancelled.0.as_ref().unwrap().id(), &scratch.0).unwrap();
+    cancelled.0.as_mut().unwrap().kill().unwrap();
+    assert!(!cancelled.0.take().unwrap().wait().unwrap().success());
+    let mut next = register("next.log");
+    assert_eq!(ledger_row(next.0.as_ref().unwrap().id(), &scratch.0), Some(row));
+    assert!(
+        Command::new("kill")
+            .args(["-CONT", &service.0])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(
+        super::exit_of(next.0.take().unwrap(), "the surviving query").code(),
+        Some(0),
+        "{}",
+        fs::read_to_string(scratch.0.join("next.log")).unwrap()
+    );
+    assert_eq!(
+        admission_service(),
+        service.0,
+        "one cancelled registration replaced the service"
+    );
+}
+
 /// Contract: a command can lose its admission service during the flush handoff of its operation. It reaches the next
 /// service once more, hands off there, and passes. Catches a handoff that fails with SR5002 when the service ends
 /// before its answer. Also catches an action that waits for the answer to the spare request of its child jobserver,

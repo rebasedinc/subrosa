@@ -80,7 +80,7 @@ pub(crate) const ROOT: &str = "SUBROSA_ADMISSION";
 /// namespace shares. The name of the namespace holds it ([`namespace`]). So a command of another version starts a
 /// service of its own, also while a service of this version waits for its next client. A change of a source of the wire
 /// raises it (`tests::the_admission_wire_version_pins_its_sources`).
-const WIRE: u32 = 10;
+const WIRE: u32 = 15;
 
 /// The name of the namespace directory of this boot and of [`WIRE`] below an admission root.
 fn namespace() -> String {

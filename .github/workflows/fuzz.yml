@@ -15,7 +15,7 @@ concurrency:
 jobs:
   fuzz:
     name: fuzz
-    runs-on: runs-on=${{ github.run_id }}/runner=subrosa-fuzz-hour/spot=only/retry=false/env=rebased-ci
+    runs-on: runs-on=${{ github.run_id }}/runner=subrosa-fuzz-hour/zone=us-east-2b/spot=only/retry=false/env=rebased-ci
     timeout-minutes: 105
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -29,7 +29,10 @@ jobs:
         run: |
           set -euo pipefail
           test "$RUNS_ON_INSTANCE_LIFECYCLE" = spot
-          test "$RUNS_ON_INSTANCE_TYPE" = m5.xlarge
+          case "$RUNS_ON_INSTANCE_TYPE" in
+            m8a.xlarge|m8i-flex.xlarge|m5.xlarge) ;;
+            *) exit 1 ;;
+          esac
           [[ "$PRODUCT" =~ ^[0-9a-f]{40}$ ]]
           git merge-base --is-ancestor "$PRODUCT" HEAD
           cp .github/qualification-hour.py "$RUNNER_TEMP/qualification-hour.py"

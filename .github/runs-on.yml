@@ -1,6 +1,6 @@
 runners:
   subrosa-fuzz-hour:
-    family: [m5.xlarge]
+    family: [m8a.xlarge, m8i-flex.xlarge, m5.xlarge]
     cpu: 4
     ram: 16
     image: ubuntu24-minimal-x64

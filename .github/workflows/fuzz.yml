@@ -1,43 +1,35 @@
-name: One-hour qualification
-run-name: One-hour qualification for ${{ inputs.sha }}
+name: One-hour fuzz qualification
+run-name: One-hour fuzz qualification for ${{ inputs.sha }}
 on:
   workflow_dispatch:
     inputs:
       sha:
-        description: Full source commit to qualify
+        description: Full product commit to qualify
         type: string
         required: true
 permissions:
   contents: read
 concurrency:
-  group: qualification-hour
+  group: qualification-fuzz-hour
   cancel-in-progress: false
 jobs:
-  qualify:
-    name: ${{ matrix.label }}
-    strategy:
-      fail-fast: false
-      max-parallel: 5
-      matrix:
-        include:
-          - {label: soak-1, runner: subrosa-linux-arm64-gnu, host: aarch64-unknown-linux-gnu}
-          - {label: soak-2, runner: subrosa-linux-arm64-gnu, host: aarch64-unknown-linux-gnu}
-          - {label: soak-3, runner: subrosa-linux-arm64-gnu, host: aarch64-unknown-linux-gnu}
-          - {label: soak-4, runner: subrosa-linux-arm64-gnu, host: aarch64-unknown-linux-gnu}
-          - {label: fuzz, runner: subrosa-linux-x64-gnu, host: x86_64-unknown-linux-gnu}
-    runs-on: runs-on=${{ github.run_id }}/runner=${{ matrix.runner }}/env=rebased-ci
-    timeout-minutes: 90
+  fuzz:
+    name: fuzz
+    runs-on: runs-on=${{ github.run_id }}/runner=subrosa-fuzz-hour/spot=only/retry=false/env=rebased-ci
+    timeout-minutes: 105
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Check out the requested product commit
+      - name: Verify the host and product revision
+        shell: bash
         env:
           PRODUCT: ${{ inputs.sha }}
-        shell: bash
         run: |
           set -euo pipefail
+          test "$RUNS_ON_INSTANCE_LIFECYCLE" = spot
+          test "$RUNS_ON_INSTANCE_TYPE" = m5.xlarge
           [[ "$PRODUCT" =~ ^[0-9a-f]{40}$ ]]
           git merge-base --is-ancestor "$PRODUCT" HEAD
           cp .github/qualification-hour.py "$RUNNER_TEMP/qualification-hour.py"
@@ -45,23 +37,22 @@ jobs:
           test "$(git rev-parse HEAD)" = "$PRODUCT"
       - uses: ./.github/actions/rust
         with:
-          host-triple: ${{ matrix.host }}
-      - name: Run the qualification
-        timeout-minutes: 86
+          host-triple: x86_64-unknown-linux-gnu
+      - name: Build the targets and run one test hour
+        timeout-minutes: 101
         env:
-          ROLE: ${{ matrix.label }}
           SHA: ${{ inputs.sha }}
         shell: bash
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/v01-results"
-          .github/run-with-memory python3 -u "$RUNNER_TEMP/qualification-hour.py" "$ROLE" "$SHA" "$RUNNER_TEMP/v01-results" 2>&1 | tee "$RUNNER_TEMP/v01-results/qualification.log"
-      - name: Keep the results and failure records
+          .github/run-with-memory python3 -u "$RUNNER_TEMP/qualification-hour.py" fuzz "$SHA" "$RUNNER_TEMP/v01-results" 2>&1 | tee "$RUNNER_TEMP/v01-results/qualification.log"
+      - name: Keep completed counters and any failure
         if: always()
         timeout-minutes: 3
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ${{ matrix.label }}
+          name: fuzz
           retention-days: 7
           path: |
             ${{ runner.temp }}/v01-results/

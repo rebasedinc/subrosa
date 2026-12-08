@@ -1,4 +1,12 @@
 runners:
+  subrosa-fuzz-hour:
+    family: [m5.xlarge]
+    cpu: 4
+    ram: 16
+    image: ubuntu24-minimal-x64
+    extras: [s3-cache, real-fsync]
+    volume: 48gb:gp3:125mbs:3000iops
+    spot: true
   subrosa-linux-x64-gnu:
     family: [m7a.large]
     cpu: 2

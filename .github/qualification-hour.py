@@ -30,12 +30,15 @@ def fuzz(out):
     with Path("fuzz/Cargo.toml").open("rb") as manifest:
         targets = [item["name"] for item in tomllib.load(manifest)["bin"]]
     assert len(set(targets)) == len(targets) == 40
-    command(["cargo", "xtask", "fuzz", "--all", "--runs", "1", "--seed", "1"], 21*60)
     report = Path("target/fuzz/fuzz-0.jsonl")
+    try:
+        command(["cargo", "xtask", "fuzz", "--all", "--runs", "1", "--seed", "1"], 39*60)
+    finally:
+        if report.is_file():
+            shutil.copyfile(report, out / "build-check.jsonl")
     preflight = [row for row in lines(report) if row.get("type") == "test"]
     assert {row["crate"] for row in preflight} == set(targets)
     assert all(row["status"] == "exit 0" and not row["found"] for row in preflight)
-    shutil.copyfile(report, out / "build-check.jsonl")
     start, wall = time.monotonic(), utc()
     end = start + HOUR
     results = {}

@@ -89,58 +89,64 @@ const RESERVED: &[&str] = &[
 pub fn parse(output: &[u8]) -> Result<Vec<Directive>, Invalid> {
     let mut directives = Vec::new();
     for line in output.split(|&byte| byte == b'\n') {
-        let Ok(line) = std::str::from_utf8(line) else {
-            continue;
-        };
-        let line = line.trim();
-        let invalid = |reason| Invalid {
-            line: line.to_owned(),
-            reason,
-        };
-        let (key, value) = if let Some(data) = line.strip_prefix("cargo::") {
-            data.split_once('=').ok_or_else(|| invalid("it has no `=`"))?
-        } else if let Some(data) = line.strip_prefix("cargo:") {
-            match data.split_once('=') {
-                Some((key, value)) if RESERVED.contains(&key) => (key, value),
-                _ => ("metadata", data),
-            }
-        } else {
-            continue;
-        };
-        let pair = |reason| value.split_once('=').ok_or_else(|| invalid(reason));
-        let link = |scope| Directive::LinkArg(scope, value.to_owned());
-        match key {
-            "rustc-flags" => flags(value, &mut directives).map_err(invalid)?,
-            "rustc-link-lib" => directives.push(Directive::Lib(value.to_owned())),
-            "rustc-link-search" => directives.push(Directive::Search(value.to_owned())),
-            "rustc-link-arg-cdylib" | "rustc-cdylib-link-arg" => directives.push(link(Scope::Cdylib)),
-            "rustc-link-arg-bins" => directives.push(link(Scope::Bins)),
-            "rustc-link-arg-bin" => {
-                let (bin, arg) = pair("it has no `=` after the name of the binary")?;
-                directives.push(Directive::LinkArg(Scope::Bin(bin.to_owned()), arg.to_owned()));
-            }
-            "rustc-link-arg-tests" => directives.push(link(Scope::Tests)),
-            "rustc-link-arg-benches" => directives.push(link(Scope::Benches)),
-            "rustc-link-arg-examples" => directives.push(link(Scope::Examples)),
-            "rustc-link-arg" => directives.push(link(Scope::All)),
-            "rustc-cfg" => directives.push(Directive::Cfg(value.to_owned())),
-            "rustc-check-cfg" => directives.push(Directive::CheckCfg(value.to_owned())),
-            "rustc-env" => {
-                let (name, value) = pair("the variable has no `=`")?;
-                directives.push(Directive::Env(name.to_owned(), value.to_owned()));
-            }
-            "warning" => directives.push(Directive::Warning(value.to_owned())),
-            "error" => directives.push(Directive::Error(value.to_owned())),
-            "rerun-if-changed" => directives.push(Directive::Changed(value.to_owned())),
-            "rerun-if-env-changed" => directives.push(Directive::EnvChanged(value.to_owned())),
-            "metadata" => {
-                let (key, value) = pair("the metadata has no `=`")?;
-                directives.push(Directive::Metadata(key.to_owned(), value.to_owned()));
-            }
-            _ => return Err(invalid("Cargo does not know its key")),
-        }
+        parse_line(line, &mut directives)?;
     }
     Ok(directives)
+}
+
+/// Adds the directives from one line in their original order.
+fn parse_line(line: &[u8], directives: &mut Vec<Directive>) -> Result<(), Invalid> {
+    let Ok(line) = std::str::from_utf8(line) else {
+        return Ok(());
+    };
+    let line = line.trim();
+    let invalid = |reason| Invalid {
+        line: line.to_owned(),
+        reason,
+    };
+    let (key, value) = if let Some(data) = line.strip_prefix("cargo::") {
+        data.split_once('=').ok_or_else(|| invalid("it has no `=`"))?
+    } else if let Some(data) = line.strip_prefix("cargo:") {
+        match data.split_once('=') {
+            Some((key, value)) if RESERVED.contains(&key) => (key, value),
+            _ => ("metadata", data),
+        }
+    } else {
+        return Ok(());
+    };
+    let pair = |reason| value.split_once('=').ok_or_else(|| invalid(reason));
+    let link = |scope| Directive::LinkArg(scope, value.to_owned());
+    match key {
+        "rustc-flags" => flags(value, directives).map_err(invalid)?,
+        "rustc-link-lib" => directives.push(Directive::Lib(value.to_owned())),
+        "rustc-link-search" => directives.push(Directive::Search(value.to_owned())),
+        "rustc-link-arg-cdylib" | "rustc-cdylib-link-arg" => directives.push(link(Scope::Cdylib)),
+        "rustc-link-arg-bins" => directives.push(link(Scope::Bins)),
+        "rustc-link-arg-bin" => {
+            let (bin, arg) = pair("it has no `=` after the name of the binary")?;
+            directives.push(Directive::LinkArg(Scope::Bin(bin.to_owned()), arg.to_owned()));
+        }
+        "rustc-link-arg-tests" => directives.push(link(Scope::Tests)),
+        "rustc-link-arg-benches" => directives.push(link(Scope::Benches)),
+        "rustc-link-arg-examples" => directives.push(link(Scope::Examples)),
+        "rustc-link-arg" => directives.push(link(Scope::All)),
+        "rustc-cfg" => directives.push(Directive::Cfg(value.to_owned())),
+        "rustc-check-cfg" => directives.push(Directive::CheckCfg(value.to_owned())),
+        "rustc-env" => {
+            let (name, value) = pair("the variable has no `=`")?;
+            directives.push(Directive::Env(name.to_owned(), value.to_owned()));
+        }
+        "warning" => directives.push(Directive::Warning(value.to_owned())),
+        "error" => directives.push(Directive::Error(value.to_owned())),
+        "rerun-if-changed" => directives.push(Directive::Changed(value.to_owned())),
+        "rerun-if-env-changed" => directives.push(Directive::EnvChanged(value.to_owned())),
+        "metadata" => {
+            let (key, value) = pair("the metadata has no `=`")?;
+            directives.push(Directive::Metadata(key.to_owned(), value.to_owned()));
+        }
+        _ => return Err(invalid("Cargo does not know its key")),
+    }
+    Ok(())
 }
 
 /// Adds each `-l` and `-L` of the value of `rustc-flags`. A flag takes its value from the next word when it has none.

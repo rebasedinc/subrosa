@@ -976,12 +976,11 @@ fn results(runtime: &Runtime, file: &Path, dir: &Path, libraries: (&str, &OsStr)
     run().map_err(|error| format!("test harness `{}`: {error}", file.display()))
 }
 
-/// The copy that Cargo builds: the project with its own manifests and configuration, and the vendored registry as its
-/// source. `sr import` reads the configuration of the root too.
-fn cargo_copy(project: &Path, out: &Path) -> Result<PathBuf, String> {
-    let copy = fixtures::export(project, out)?;
-    // The sources of each Git package come from the vendored copies too, as in the copy of subrosa.
-    let sources = fixtures::vendor_sources(&copy, &out.join("vendor"))?;
+/// The file of the configuration of Cargo of the project copy `copy`, and its text with no `build.target`. Both tools
+/// build for the host. The oracle names the host as the target of each build of Cargo, so the graph of Cargo with no
+/// target is that of the host only without the key. `sr import` takes the key as the `default-target` of each
+/// `sr build` (crossterm_winapi, wasm-streams).
+fn host_config(copy: &Path) -> Result<(PathBuf, String), String> {
     // Cargo reads the legacy `config` before `config.toml`.
     let legacy = copy.join(".cargo/config");
     let file = if legacy.is_file() {
@@ -989,20 +988,30 @@ fn cargo_copy(project: &Path, out: &Path) -> Result<PathBuf, String> {
     } else {
         copy.join(".cargo/config.toml")
     };
-    let mut config = match file.is_file() {
+    let config = match file.is_file() {
         true => read(&file)?,
         false => String::new(),
     };
-    // `sr import` takes `build.target` as a choice of each command, and subrosa builds for the host. The oracle names
-    // the target of each build of Cargo. So its graph with no target is that of the host only without the key
-    // (wasm-streams).
     match edit::remove(&config, &["build"], "target") {
-        Ok(edited) => config = edited,
-        Err(Refused::Absent) => {}
-        Err(refused) => return Err(format!("{}: `build.target` stays: {refused:?}", file.display())),
+        Ok(edited) => Ok((file, edited)),
+        Err(Refused::Absent) => Ok((file, config)),
+        Err(refused) => Err(format!("{}: `build.target` stays: {refused:?}", file.display())),
     }
+}
+
+/// The copy that Cargo builds: the project with its own manifests and configuration, and the vendored registry as its
+/// source. `sr import` reads the configuration of the root too.
+fn cargo_copy(project: &Path, out: &Path) -> Result<PathBuf, String> {
+    let copy = fixtures::export(project, out)?;
+    // The sources of each Git package come from the vendored copies too, as in the copy of subrosa.
+    let sources = fixtures::vendor_sources(&copy, &out.join("vendor"))?;
+    let (file, mut config) = host_config(&copy)?;
     writeln!(config, "\n{sources}").unwrap_or_default();
     write(&file, config)?;
+    // A build of Cargo leaves `target/` in the root of its project, and a test can write there (sysinfo). The oracle
+    // gives Cargo another target directory, so the copy takes an empty one.
+    let target = copy.join("target");
+    fs::create_dir_all(&target).map_err(named(&target))?;
     prepare_home(&copy)?;
     Ok(copy)
 }
@@ -1058,6 +1067,10 @@ fn select_channel(tree: &Path, channel: &str) -> Result<(), String> {
 /// the copy of Cargo puts it ([`cargo_copy`]), else from its registry.
 fn sr_copy(project: &Path, out: &Path, sr: &Path) -> Result<(PathBuf, String), String> {
     let copy = fixtures::export(project, out)?;
+    let (file, config) = host_config(&copy)?;
+    if file.is_file() {
+        write(&file, config)?;
+    }
     let channel = run::pinned_toolchain()?.channel;
     select_channel(&copy, &channel)?;
     let sysroot = run::probe("rustc", &["--print", "sysroot"])?;

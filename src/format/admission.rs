@@ -9,7 +9,7 @@ const HEADER: &[u8] = b"sr-admit\x01";
 
 /// The namespace version of the admission messages, native ledger, and shared files.
 /// Processes with different versions use separate services.
-pub const WIRE: u32 = 13;
+pub const WIRE: u32 = 14;
 
 /// A private child-jobserver directory name. Native paths and separators are never accepted as names.
 #[must_use]

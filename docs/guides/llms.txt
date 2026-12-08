@@ -7,7 +7,8 @@ Each link is a plain Markdown page.
 ## Start
 
 - [Installation](install.md): install `sr`, update it, and remove it.
-- [First steps](first-steps.md): create a package, or import, build, and test a Cargo project.
+- [First steps](first-steps.md) shows how to build a Cargo project or create a package.
+- [Try CI on a Cargo workspace](ci.md#try-ci-on-a-cargo-workspace) shows how to run `sr ci --locked` alongside your required Cargo job.
 - [Replay the demo](replay-the-demo.md) with five Zed worktrees, uv test reuse, and three ripgrep CI shards.
 
 ## Guides

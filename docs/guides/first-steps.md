@@ -1,6 +1,6 @@
 # First steps
 
-Create a package or import, build, and test a Cargo project.
+Create a package or try Subrosa in an existing Cargo workspace.
 
 [Install `sr`](install.md) first. `sr` shows starting commands for your host. `sr --help` lists the commands.
 
@@ -48,7 +48,7 @@ These steps use `semver` 1.0.28. The examples show the final status line of each
    $ cd semver
    ```
 
-4. Build the project as a trial. A trial changes no file of the checkout.
+4. Build the project with its Cargo manifests.
 
    ```console
    $ sr build
@@ -57,12 +57,15 @@ These steps use `semver` 1.0.28. The examples show the final status line of each
    Import report: 2 unsupported above, 1 at a boundary, 5 native facilities. `sr import --check` gives each line.
    ```
 
-   The trial writes only below its output directory. The name of the directory holds a digest of the path of the
-   checkout. `sr check`, `sr test`, `sr run`, and `sr doc` also run as a trial.
-   To try a team CI job, run `sr ci --locked`. [Cargo CI trial](ci.md#try-ci-on-a-cargo-workspace)
-   To stop here, run `sr clean`.
+   Subrosa writes its trial outputs under `target/.subrosa/`. The directory name includes a digest of the checkout path.
+   Project build scripts and tests can also write files.
+   `sr check`, `sr test`, `sr run`, and `sr doc` also use the Cargo manifests.
 
-5. Preview the import in a private copy.
+   With a committed `Cargo.lock`, your team can run `sr ci --locked` alongside its existing Cargo job.
+   [Try CI on a Cargo workspace](ci.md#try-ci-on-a-cargo-workspace)
+   To remove the trial outputs, run `sr clean`.
+
+5. To try native manifests, preview the import in a private copy.
 
    ```console
    $ sr import --check

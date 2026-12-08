@@ -1,25 +1,47 @@
 # CI
 
-Run the required checks in GitHub Actions or another CI, and keep the store in the CI cache.
+Run workspace checks alongside Cargo or run the required checks of a native Subrosa project.
 
 ## Try CI on a Cargo workspace
 
-Run `sr ci` from the Cargo workspace. It checks and tests every member, including members outside Cargo's `default-members`.
+Start at the Cargo workspace root with a committed `Cargo.lock`. Use a version of `sr` that lists `--verify-reuse` in `sr help ci`.
+`sr ci` checks and tests every member, including members outside Cargo's `default-members`.
+
 Subrosa reads the Cargo manifests and lockfile. It writes its own files under the Cargo target directory and in the Subrosa store.
 Project build scripts and tests can still write files. Read the trial warnings for settings that Subrosa handles differently.
 
-1. Add the GitHub Actions workflow below. Keep `subrosa-shadow` optional in branch protection and keep your existing Cargo job required.
-2. Use `ci --locked` to compare runs with the same committed `Cargo.lock`. A missing lock or a required dependency change gives SR6008.
+1. Add a shadow job that runs `sr ci --locked` alongside Cargo. Keep the Cargo job required and the shadow job optional.
+   [GitHub Actions workflow](#github-actions) · [Store setup for other CI systems](#keep-the-store-in-the-ci-cache)
+2. Check that both jobs use the same `Cargo.lock`. A missing lock or a required dependency change gives SR6008.
 3. Compare the named tests, outcomes, and skips for the same commit, compiler, features, and target.
    Use `cargo check --workspace --locked` and `cargo test --workspace --locked` for the Cargo baseline.
    Use `sr --format json ci --locked` for per-case outcomes and counts of compiled and reused units.
-4. Compare cold jobs and jobs with restored stores separately. Include cache transfer time.
+4. Record elapsed time for each whole job, including cache transfers. Compare cold jobs separately from jobs with restored stores.
    Use the same runner type and collector for CPU time and peak memory.
 
 A failed check or test fails the shadow job. Its status stays visible on the pull request.
-For a required check, use `ci --locked --verify-reuse` until your team evaluates the [test observation limits](#verify-reuse-on-a-schedule).
-This runs each otherwise-reused pass in a fresh process and keeps compiled artifacts available for reuse.
-Sharding and the optional GitHub dependency submission require native manifests.
+For a required Subrosa check, run `sr ci --locked --verify-reuse` until your team evaluates the test observation limits.
+Subrosa reruns eligible cached passes in fresh processes and reuses compiled artifacts. [Test observation limits](#verify-reuse-on-a-schedule)
+Sharding and the optional GitHub dependency submission require native manifests. A shard request in a Cargo trial gives SR1010.
+
+### Example from scopeguard
+
+Cargo and Subrosa used rustc 1.100.1 on macOS Arm64 with scopeguard 1.2.0 at `bb988222`.
+The checkout included a Cargo-generated `Cargo.lock`. Both tools passed the same eight unit tests and six doctests.
+With an empty store, Subrosa compiled one unit for the check and three for the tests.
+
+We then ran two local jobs in fresh checkouts at the original path. Each job restored a copy of that store.
+The ordinary shadow job compiled nothing and reused eight test passes. The verification job printed these status lines.
+
+```console
+$ sr ci --locked --verify-reuse
+check        passed      7ms  1 unit reused
+Verified 8 reused passes · 0 differed
+test         passed    493ms  3 units reused · 14 tests passed
+ci           passed    518ms  2 checks
+```
+
+Changing one assertion made both tools identify `tests::test_defer` as the only failing test. Cargo exited 101 and Subrosa exited 1.
 
 ## Required checks
 
@@ -80,7 +102,8 @@ jobs:
           run: ci --locked
 ```
 
-Pin the action to the full commit of a release of `sr`. The tag `subrosa-v<version>` names that commit, and the
+For a Cargo workspace, choose a release that includes commit `c7647c0`. Pin the action to the full commit of that release.
+The tag `subrosa-v<version>` names the release commit, and the
 installer prints it as the revision. The action installs that release with no token, and it checks that the release
 states that commit. A tag or a branch names no commit, so the step fails unless the input `version` names a release.
 
@@ -109,7 +132,7 @@ A pull request saves no store. Each entry of a pull request takes the cache quot
 removes the older stores of the default branch. The key of a store also names the words of `run`, so two jobs of one
 commit save two stores.
 
-The check rows have the same format locally and in GitHub Actions:
+The check rows have the same format locally and in GitHub Actions. This native project also requires `fmt`.
 
 ```console
 $ sr ci

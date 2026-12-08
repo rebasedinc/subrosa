@@ -6,7 +6,7 @@ Build a crate in one Git worktree and use it from another. Your terminals and co
 
 On Linux Arm64, building ripgrep in a second worktree took **59 ms with Subrosa** and **7.859 s with Cargo**. [Five paired trials](#what-a-second-worktree-costs)
 
-[Install](#try-it-on-your-cargo-workspace) · [Guides](docs/guides/README.md) · [Benchmarks](#what-a-second-worktree-costs) · [subrosa.sh](https://www.subrosa.sh)
+[Install](#try-it-on-your-cargo-workspace) · [Try CI](#try-ci-before-import) · [Guides](docs/guides/README.md) · [Benchmarks](#what-a-second-worktree-costs) · [subrosa.sh](https://www.subrosa.sh)
 
 [![Five Zed worktrees build, check, and test. Subrosa verifies 63 uv test passes and three ripgrep CI shards.](assets/subrosa-demo.gif)](assets/subrosa-demo.mp4)
 
@@ -41,8 +41,19 @@ sr test
 `sr` reads your Cargo manifests and lockfile. It puts trial outputs under `target/.subrosa/`.
 Your build scripts and tests still run. The summary shows what compiled, what passed, and what Subrosa reused.
 
-Run `sr ci --locked` alongside your required Cargo job to compare workspace checks, test outcomes, and store reuse.
-[Try CI on a Cargo workspace](docs/guides/ci.md#try-ci-on-a-cargo-workspace)
+### Try CI before import
+
+With `Cargo.lock` committed, run this command from the workspace root.
+
+```sh
+sr ci --locked
+```
+
+Subrosa checks and tests every workspace member using your Cargo manifests. Keep your Cargo job required and add Subrosa as an optional job.
+For a required Subrosa job, `sr ci --locked --verify-reuse` reruns each test whose cached pass would count. [CI setup and test policy](docs/guides/ci.md#try-ci-on-a-cargo-workspace)
+
+On macOS, Cargo and Subrosa passed the same 14 scopeguard tests. A fresh checkout reused all four compiled units from the restored Subrosa store.
+[Scopeguard comparison](docs/guides/ci.md#example-from-scopeguard)
 
 ## Standalone download size
 
@@ -76,12 +87,14 @@ Each time is the median of five paired trials. A first edit can still need a ful
 - **Checks and fixes.** Run configured Clippy lints with `sr check`, format with `sr fmt`, and remove unused dependencies with `sr fix`.
   The same CLI handles coverage, fuzzing, sanitizers, and publishing. [Command reference](docs/guides/reference/commands.md)
 - **Agents.** `sr --format json test` reports results as JSON records. After a build, `sr why rebuild <crate>` explains why a crate ran. [Agent guide](docs/guides/agent-workflows.md)
-- **CI.** `sr ci` runs the project's required checks. The GitHub Action restores the store and saves it on default-branch pushes.
-  CI assigns whole test binaries to jobs and checks that the jobs covered the plan. [CI guide](docs/guides/ci.md)
+- **CI.** The GitHub Action restores the store and saves it on default-branch pushes.
+  Native projects can select required checks, split them across jobs, and verify that the jobs covered the plan. [CI guide](docs/guides/ci.md)
 
 <!-- Excalidraw: two worktrees request the same crate. One compiles it. Both use the stored output. -->
 
 ## Adopt it one workspace at a time
+
+Import a workspace when your team wants native CI policy or sharding.
 
 1. Run `sr import --check` to preview migration and time builds in a private copy.
 2. Run `sr import` in a clean worktree. Review the diagnostics and generated files before committing.

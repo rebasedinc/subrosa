@@ -4,6 +4,13 @@ subrosa builds and manages Rust projects. Its command is `sr`. These guides are 
 
 subrosa is experimental in 0.x. [Support and limits](reference/support.md) names what does not work yet.
 
+## Start
+
+- [Installation](install.md): install `sr`, update it, and remove it.
+- [First steps](first-steps.md) shows how to build a Cargo project or create a package.
+- [Try CI on a Cargo workspace](ci.md#try-ci-on-a-cargo-workspace) shows how to run `sr ci --locked` alongside your required Cargo job.
+- [Replay the demo](replay-the-demo.md) with five Zed worktrees, uv test reuse, and three ripgrep CI shards.
+
 Install the native `sr` executable from GitHub Releases. [Installation](install.md) gives its checks, the install of one version, and the
 removal.
 
@@ -68,12 +75,6 @@ Write the Cargo files again, for each tool that reads only Cargo files:
 $ sr export
 Finished export · 2 files, 0 written
 ```
-
-## Start
-
-- [Installation](install.md): install `sr`, update it, and remove it.
-- [First steps](first-steps.md): create a package, or import, build, and test a Cargo project.
-- [Replay the demo](replay-the-demo.md) with five Zed worktrees, uv test reuse, and three ripgrep CI shards.
 
 ## Guides
 

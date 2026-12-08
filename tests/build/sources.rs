@@ -267,11 +267,13 @@ fn a_program_reads_the_run_directory_that_its_result_names_after_a_sweep() {
 }
 
 /// Contract: a run of a build script that gives its earlier output compiles nothing, and a take whose run directory
-/// is gone refuses the result. Each run with new inputs gets a new run directory, and the compile keeps its result,
-/// whose program names the earlier one. When that directory is gone, the compile runs again, and its program names the
-/// directory of the last run. Catches a compile that runs again after each run of its build script, and a build that
-/// takes again a result whose program reads a file that is gone. Oracle: the fixture, by hand: a change of `seed.txt`
-/// runs the script again, which writes `same` again, so one of the three actions runs. Then the compile runs alone.
+/// is gone refuses the result. A run with new inputs that seals the tree of an earlier run takes the directory of that
+/// run (`Operation::first`), and the compile keeps its result, whose program names that directory. When the directory
+/// is gone, the result of the run and the result of the compile both name it. So the script runs again, the compile
+/// runs again, and its program names the new directory. Catches a compile that runs again after each run of its build
+/// script, and a build that takes again a result whose program reads a file that is gone. Oracle: the fixture, by
+/// hand: a change of `seed.txt` runs the script again, which writes `same` again, so one of the three actions runs.
+/// Then the run and the compile of `app` run.
 #[test]
 fn a_take_refuses_a_result_whose_run_directory_is_gone() {
     let scratch = Scratch::new("run-again");
@@ -284,7 +286,7 @@ fn a_take_refuses_a_result_whose_run_directory_is_gone() {
     fs::write(root.join("seed.txt"), "2").unwrap();
     assert_eq!(word_build(&scratch, &root), (finished(1), "same".to_owned()));
     subrosa::sys::fs::remove_protected(&earlier).unwrap();
-    assert_eq!(word_build(&scratch, &root), (finished(1), "same".to_owned()));
+    assert_eq!(word_build(&scratch, &root), (finished(2), "same".to_owned()));
 }
 
 /// Contract: two worktrees that share a store each get their own observable package paths. A proc macro is code of

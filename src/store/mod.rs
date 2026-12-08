@@ -1436,6 +1436,43 @@ impl Operation {
         Err(io::Error::other("the result record of the key cannot be created")).at(&path)
     }
 
+    /// Gives the tree `tree` that a run of a build script sealed in `dir` its one directory: the directory of the first
+    /// run that sealed this tree and that still stands, else `dir`. Also gives the file of the record, for the flush.
+    /// The tree is the key of the record, so a sweep takes the record with its directory. A consumer keys the tree of
+    /// a run and not its path, but rustc keeps an incremental session only while each path of `--remap-path-prefix`
+    /// stays. With one directory, each worktree and each revision with an equal tree gives rustc equal arguments.
+    pub(crate) fn first(
+        &self,
+        store: &Store,
+        (dir, tree): (&str, B3),
+        invocation: &B3,
+    ) -> io::Result<(String, PathBuf)> {
+        // A record whose directory is gone goes, so the second creation takes its place.
+        for _ in 0..2 {
+            let recorded = Recorded {
+                dir: dir.to_owned(),
+                tree,
+                artifacts: Vec::new(),
+                shared: Vec::new(),
+                consumed: Vec::new(),
+                runs: Vec::new(),
+                observed: Observed::default(),
+                diagnostics: Vec::new(),
+                found: None,
+                duration: 0,
+                front: 0,
+                purity: Purity::Tracked,
+                operation: self.id().to_owned(),
+            };
+            let (first, record) = self.record(store, (&tree, invocation), recorded)?;
+            if first.tree == tree && store.path(&first.dir).is_dir() {
+                return Ok((first.dir, record));
+            }
+            store.forget(&tree);
+        }
+        Err(io::Error::other("the record of the tree cannot be created")).at(&store.result_path(&tree))
+    }
+
     /// Adds `set` to the path sets of `invocation`, newest first, and gives the file of the record. A set that the
     /// record holds writes nothing.
     pub(crate) fn observe(

@@ -4170,6 +4170,56 @@ fn a_slot_from_another_worktree_gives_the_program_of_its_own_sources() {
     );
 }
 
+/// Contract (one directory for each tree of a build script, `Operation::first`): each compile of a package names the
+/// output directory of its build script in `--remap-path-prefix`, and rustc keeps an incremental session only while
+/// that path stays. So two runs of a build script that seal equal trees give their compiles one directory, in each
+/// worktree and at each revision. A run keeps its own directory when a value that it discovered names the directory
+/// twice, because only the first occurrence follows the directory. Catches a first edit in a new worktree, and an
+/// edit after a changed build script, that compile with no state. Also catches a value that names a directory that is
+/// gone. Oracle: the contract, by hand. Each worktree has its own `main.rs`, so each one compiles, and each build
+/// script writes the same `made.rs`. Each directory that a program prints must hold `made.rs`: its `OUT_DIR`, and each
+/// entry of `PAIR`, which holds `OUT_DIR` once in `one` and `two`, and twice in `three`.
+#[test]
+fn the_runs_of_a_build_script_with_equal_trees_give_one_directory() {
+    let scratch = Scratch::new();
+    let script = |pair: &str| {
+        format!(
+            "fn main() {{\n    let out = std::env::var(\"OUT_DIR\").unwrap();\n    \
+             std::fs::write(format!(\"{{out}}/made.rs\"), \"const MADE: u32 = 7;\\n\").unwrap();\n    \
+             println!(\"cargo::rustc-env=PAIR={pair}\");\n}}\n"
+        )
+    };
+    let printed = |name: &str, pair: &str| {
+        let (script, main) = (
+            script(pair),
+            format!(
+                "include!(concat!(env!(\"OUT_DIR\"), \"/made.rs\"));\n\nfn main() {{\n    \
+                 println!(\"{name} {{MADE}}|{{}}|{{}}\", env!(\"OUT_DIR\"), env!(\"PAIR\"));\n}}\n"
+            ),
+        );
+        let files = [
+            ("subrosa.toml", "[package]\nname = \"made\"\n"),
+            ("build.rs", script.as_str()),
+            ("src/main.rs", main.as_str()),
+        ];
+        let root = scratch.write(name, &files);
+        let (build, _) = scratch.run(&root, Mode::Build);
+        assert!(build.outcome.is_ok(), "{:?}", build.stale);
+        let program = root
+            .join("target/debug")
+            .join(format!("made{}", std::env::consts::EXE_SUFFIX));
+        let printed = String::from_utf8(Command::new(program).output().unwrap().stdout).unwrap();
+        let parts: Vec<String> = printed.trim_end().split('|').map(str::to_owned).collect();
+        assert_eq!(parts[0], format!("{name} 7"));
+        for dir in &parts[1..] {
+            assert!(Path::new(dir).join("made.rs").is_file(), "{printed}");
+        }
+        parts[1].clone()
+    };
+    assert_eq!(printed("one", "{out}"), printed("two", "{out}"));
+    printed("three", "{out}|{out}");
+}
+
 /// Contract: a build captures the state of its inputs at its start. Another writer edits two crates while
 /// the build runs: `util` after its compile read it, and `app` before its compile reads it. No compile sees its file
 /// change while it runs, so no action drifts (SR5012), but the two compiles hold two states of the sources. The build
@@ -8792,8 +8842,8 @@ fn a_failing_build_script_fails_with_its_messages_and_stops_only_its_dependents(
     let published = fs::read_dir(scratch.dir.join("store/results-v13")).unwrap().count();
     assert_eq!(
         published,
-        9 + TRACER,
-        "the compiles of six scripts, the run of `loud`, `fine`, `loud`, and the tracer"
+        10 + TRACER,
+        "the compiles of six scripts, the run of `loud` and its tree, `fine`, `loud`, and the tracer"
     );
 }
 

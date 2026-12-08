@@ -501,8 +501,23 @@ impl Publication {
             })
             .collect();
         let set = observed.path_set();
+        let mut written = sealed.written;
+        // The run of a build script takes the one directory of its tree, and its own directory goes. A run that names
+        // its own directory keeps it.
+        let first = match &found {
+            Some(found) if !names(found, &diagnostics, &dir) => {
+                let (first, record) = operation.first(store, (&dir, sealed.tree), &miss.invocation)?;
+                if first != dir {
+                    store.remove_out(&dir);
+                    written.clear();
+                }
+                written.push(record);
+                first
+            }
+            _ => dir.clone(),
+        };
         let recorded = Recorded {
-            dir: miss.dir,
+            dir: first,
             tree: sealed.tree,
             artifacts,
             shared,
@@ -516,7 +531,6 @@ impl Publication {
             purity,
             operation: operation.id().to_owned(),
         };
-        let mut written = sealed.written;
         let key = recorded.publication_key(&miss.invocation, &miss.workspace);
         let winner = match key.filter(|_| verified) {
             Some(key) => {
@@ -539,6 +553,15 @@ impl Publication {
         let listing = sealed.listing.filter(|_| winner.dir == dir);
         Ok(Stage::Recorded(winner, sealed.tree, written, listing))
     }
+}
+
+/// Whether a discovered value or a warning of the run of a build script holds the name of its output directory `dir`.
+/// Only the first occurrence of the directory in a value becomes a symbol (`run::part`), and a warning keeps its text.
+fn names(found: &Found, diagnostics: &[Reported], dir: &str) -> bool {
+    let mut text = Writer::into(Vec::new());
+    found.encode(&mut text);
+    crate::format::rustc::encode(diagnostics, &mut text);
+    String::from_utf8_lossy(&text.finish()).contains(dir.rsplit('/').next().unwrap_or(dir))
 }
 
 /// The last result of one action that a lookup took from the store ([`Exec::lookup`]) or that a tracked run gave. The

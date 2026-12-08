@@ -31,3 +31,27 @@ runners:
     extras: [s3-cache, real-fsync]
     volume: 80gb:gp3
     spot: false
+  subrosa-bench-windows:
+    family: [r7i.2xlarge]
+    cpu: 8
+    ram: 64
+    image: windows25-full-x64
+    extras: [s3-cache]
+    volume: 256gb:gp3
+    spot: false
+  subrosa-bench-linux-x64:
+    family: [r7i.2xlarge]
+    cpu: 8
+    ram: 64
+    image: ubuntu24-full-x64
+    extras: [s3-cache, real-fsync]
+    volume: 256gb:gp3
+    spot: false
+  subrosa-bench-linux-arm64:
+    family: [r8g.2xlarge]
+    cpu: 8
+    ram: 64
+    image: ubuntu24-full-arm64
+    extras: [s3-cache, real-fsync]
+    volume: 256gb:gp3
+    spot: false

@@ -19,9 +19,9 @@ Bun’s Rust workspace provides a larger example. The guide builds `bun_hpack`, 
 
    The trial reads the Cargo files as `sr import` does, and writes only below `target/.subrosa/`.
    Each warning above the status is an unsupported line of the import report: a Cargo behavior that the trial does
-   not keep. `sr check`, `sr test`, `sr run`, and `sr doc` run as a trial too. Each other project command stops with
-   `SR1010`. With `--locked`, a trial stops with `SR6008` when `Cargo.lock` is missing or needs a change, as Cargo
-   does.
+   not keep. `sr check`, `sr test`, `sr run`, and `sr doc` run as a trial too.
+   Unsharded `sr ci` checks and tests the workspace alongside your Cargo job. [Try CI on a Cargo workspace](ci.md#try-ci-on-a-cargo-workspace)
+   Commands that require native manifests stop with `SR1010`. With `--locked`, a missing or stale `Cargo.lock` gives `SR6008`.
 
 3. To stop, run `sr clean`. It removes the output directory of the trial, and the files of Cargo stay.
 

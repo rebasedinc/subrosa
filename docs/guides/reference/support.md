@@ -153,6 +153,7 @@ path of the store. For each dependency that you step into, map its name to that 
 | SQLx needs the preparation of its database. | | [Other tools](tools.md) |
 | `[policy] required` takes `supply-chain`, but subrosa runs no check of supply-chain policy, so `sr ci` fails. Remove `supply-chain` from `[policy] required`, or run cargo-deny on the Cargo files that `sr export` writes. | SR5030 | [CI](../ci.md#required-checks) |
 | `sr test --since` keeps each test on each change, because no test run records what it read. Each test whose inputs did not change takes its earlier result, so it costs no run. | | [CI](../ci.md#affected-work) |
+| A Cargo workspace supports unsharded `sr ci`. Import the workspace to create a CI shard plan. | SR1010 | [Cargo CI trial](../ci.md#try-ci-on-a-cargo-workspace) |
 | A shard of `sr ci` holds each test binary whole. A partition of the tests of one binary, as `hash:k/n` of nextest gives, waits for v0.2. | | [CI](../ci.md#shards) |
 | A test that passes only in one process with the other tests of its binary needs a `[test.groups]` group with `process = "shared"`. Only a full run names the group to add. `sr fix` then writes it into the root `subrosa.toml`. | SR5072 | [Manifest keys](manifest-keys.md#testgroupsname) |
 | SR5077 shows the last panic that the output of a failed test names for its thread. The output names no process. So the line can be that of a process that the test started: for a crate with `harness = false`, and for a test that runs its own binary again. | SR5077 | [CI](../ci.md#github-actions) |

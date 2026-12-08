@@ -1823,6 +1823,141 @@ fn checks(stdout: &str) -> Vec<u64> {
         .collect()
 }
 
+/// Cargo CI checks every member, including members outside Cargo's default selection.
+/// A clean checkout with a warm store must use its Cargo files and verify eligible passes on request.
+/// A changed test input must fail CI. The two named cases and the tracked files give the expected results.
+#[test]
+fn cargo_ci_checks_every_member_and_verifies_cached_passes() {
+    let scratch = Scratch(scratch::Scratch::new("cargo-ci").unwrap());
+    let ws = scratch.0.join("ws");
+    scratch.write("ws/.gitignore", "/target/\n");
+    scratch.write(
+        "ws/Cargo.toml",
+        "[workspace]\nmembers = [\"first\", \"second\"]\ndefault-members = [\"first\"]\nresolver = \"2\"\n",
+    );
+    scratch.write(
+        "ws/rust-toolchain.toml",
+        &format!("[toolchain]\nchannel = \"{}\"\n", pinned::channel()),
+    );
+    for name in ["first", "second"] {
+        scratch.write(
+            &format!("ws/{name}/Cargo.toml"),
+            &format!("[package]\nname = \"{name}\"\nversion = \"1.0.0\"\nedition = \"2021\"\n"),
+        );
+        scratch.write(
+            &format!("ws/{name}/src/main.rs"),
+            "fn main() {}\n#[test]\nfn answer() { assert_eq!(include_str!(\"answer\"), \"yes\"); }\n",
+        );
+        scratch.write(&format!("ws/{name}/src/answer"), "yes");
+    }
+    let run = |flags: &[&str], code: i32| {
+        let output = scratch
+            .command(&["--offline", "--format", "json", "ci"])
+            .args(flags)
+            .env("CI", "true")
+            .current_dir(&ws)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        stdout
+    };
+    let missing = run(&["--locked"], 1);
+    let errors = records(&missing, "diagnostic");
+    assert!(
+        matches!(&errors[..], [line] if Json::parse(line).get("code").text() == "SR6008"),
+        "{missing}"
+    );
+    scratch.write("ws/Cargo.lock", "version = 4\n\n[[package]]\nname = \"first\"\nversion = \"1.0.0\"\n\n[[package]]\nname = \"second\"\nversion = \"1.0.0\"\n");
+    git::run(&ws, &["init", "-q"]);
+    git::run(&ws, &["add", "."]);
+    git::run(&ws, &["commit", "-qm", "Cargo inputs"]);
+    let cold = run(&[], 0);
+    assert_eq!(obligations(&cold), ["check passed", "test passed"]);
+    assert_eq!(
+        super::case_outcomes(&cold),
+        ["first answer passed", "second answer passed"]
+    );
+    assert_eq!(git::run(&ws, &["status", "--porcelain"]), "");
+    // Only the store survives between jobs.
+    fs::rename(ws.join("target"), scratch.0.join("first-target")).unwrap();
+    let warm = run(&["--locked", "--verify-reuse"], 0);
+    assert_eq!(checks(&warm), [0, 0], "{warm}");
+    let tests = records(&warm, "tests");
+    assert!(
+        matches!(&tests[..], [line] if Json::parse(line).get("verified") == &Json::Number(2)),
+        "{warm}"
+    );
+    assert_eq!(git::run(&ws, &["status", "--porcelain"]), "");
+    scratch.write("ws/second/src/answer", "changed");
+    let failed = run(&["--locked"], 1);
+    assert_eq!(obligations(&failed), ["check passed", "test failed"]);
+    assert_eq!(
+        super::case_outcomes(&failed),
+        ["first answer passed", "second answer failed"]
+    );
+    assert_eq!(git::run(&ws, &["status", "--porcelain"]), "M second/src/answer");
+}
+
+/// Cargo CI must reject two observed sizes of one build input.
+/// Retrying one obligation on a new revision can hide that the original capture changed.
+#[test]
+fn cargo_ci_refuses_a_build_input_that_changes_between_reads() {
+    let scratch = Scratch(scratch::Scratch::new("cargo-ci-input").unwrap());
+    scratch.write(
+        "ws/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+    );
+    scratch.write(
+        "ws/rust-toolchain.toml",
+        &format!("[toolchain]\nchannel = \"{}\"\n", pinned::channel()),
+    );
+    scratch.write("ws/src/main.rs", "fn main() {}\n");
+    scratch.write("ws/input", "a");
+    scratch.write(
+        "ws/build.rs",
+        r#"fn main() {
+    let size = || std::fs::metadata("input").unwrap().len();
+    let before = size();
+    if before == 1 {
+        std::fs::write("../ready", []).unwrap();
+        let start = std::time::Instant::now();
+        while !std::path::Path::new("../resume").exists() {
+            assert!(start.elapsed().as_secs() < 30);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    println!("cargo:rustc-env=SIZES={before} {}", size());
+}"#,
+    );
+    let log = scratch.0.join("stderr");
+    let mut child = scratch
+        .command(&["--offline", "--format", "json", "ci"])
+        .current_dir(scratch.0.join("ws"))
+        .stdout(Stdio::piped())
+        .stderr(fs::File::create(&log).unwrap())
+        .spawn()
+        .unwrap();
+    super::test::await_file(&scratch.0.join("ready"), &mut child, &log);
+    scratch.write("ws/input", "ab");
+    scratch.write("resume", "");
+    let result = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8(result.stdout).unwrap();
+    assert_eq!(result.status.code(), Some(1), "{stdout}");
+    assert!(obligations(&stdout).contains(&"check failed".to_owned()), "{stdout}");
+    assert!(
+        records(&stdout, "diagnostic")
+            .iter()
+            .any(|line| Json::parse(line).get("code").text() == "SR5032"),
+        "{stdout}"
+    );
+}
+
 /// Contract: `sr ci` runs the command of each check that the root `[policy] required` names, in the order of the table
 /// of obligations, in one session, and passes when each one passes. `msrv` runs `sr check --msrv`. A warm run loads the
 /// state once, reuses each validated result, and still passes, also when `--since` omits each unit. In GitHub Actions,

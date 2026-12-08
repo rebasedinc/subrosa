@@ -267,7 +267,7 @@ pub(in crate::cli) const LOCKED: Opt = Opt {
 };
 
 /// The options of `sr ci`.
-const CI: [Opt; 7] = [
+const CI: [Opt; 8] = [
     LOCKED,
     Opt {
         long: "plan",
@@ -317,7 +317,18 @@ const CI: [Opt; 7] = [
         repeatable: false,
         summary: "Also write the shard record of `--partition` to this file",
     },
+    VERIFY_REUSE,
 ];
+
+/// Test execution for a required check that verifies each recorded pass.
+const VERIFY_REUSE: Opt = Opt {
+    long: "verify-reuse",
+    short: None,
+    value: None,
+    values: &[],
+    repeatable: false,
+    summary: "Run each test whose recorded pass would stand for its run, and compare the two outcomes",
+};
 
 /// `--sanitize`: the sanitizer of each unit of the target, with the toolchain of the `nightly` role.
 const SANITIZE: Opt = Opt {
@@ -727,14 +738,7 @@ const TEST: [Opt; 31] = [
         repeatable: false,
         summary: "Seed the entropy of each test with this value of 1 to 16 hex digits",
     },
-    Opt {
-        long: "verify-reuse",
-        short: None,
-        value: None,
-        values: &[],
-        repeatable: false,
-        summary: "Run each test whose recorded pass would stand for its run, and compare the two outcomes",
-    },
+    VERIFY_REUSE,
     CANDIDATE[0],
     CANDIDATE[1],
     Opt {
@@ -1152,7 +1156,7 @@ pub(super) const COMMANDS: &[Command] = &[
     Command {
         name: "ci",
         summary: "Run each required check",
-        detail: "The root `[policy] required` names the checks.",
+        detail: "In a Cargo workspace, run check and test for every member. Native projects take the checks from `[policy] required`.",
         group: Group::Build,
         hidden: false,
         options: &CI,

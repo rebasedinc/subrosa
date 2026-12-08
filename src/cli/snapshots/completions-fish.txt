@@ -364,6 +364,7 @@ complete -c sr -n 'test (__sr_path) = \'sr ci\'' -l weights -d 'Weigh each item 
 complete -c sr -n 'test (__sr_path) = \'sr ci\'' -l partition -d 'Run shard k of n of the plan of `--plan-file`. A shard past the plan is empty'
 complete -c sr -n 'test (__sr_path) = \'sr ci\'' -l plan-file -d 'The JSON output of `sr ci --plan` that `--partition` runs'
 complete -c sr -n 'test (__sr_path) = \'sr ci\'' -l record -d 'Also write the shard record of `--partition` to this file'
+complete -c sr -n 'test (__sr_path) = \'sr ci\'' -l verify-reuse -d 'Run each test whose recorded pass would stand for its run, and compare the two outcomes'
 complete -c sr -n 'test (__sr_path) = \'sr ci\'' -l help -d 'Show help'
 complete -c sr -n 'test (__sr_path) = \'sr ci\'' -l version -d 'Show version'
 complete -c sr -n 'test (__sr_path) = \'sr ci\'' -l format -d 'human or json'

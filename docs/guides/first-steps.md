@@ -58,7 +58,9 @@ These steps use `semver` 1.0.28. The examples show the final status line of each
    ```
 
    The trial writes only below its output directory. The name of the directory holds a digest of the path of the
-   checkout. `sr check`, `sr test`, `sr run`, and `sr doc` also run as a trial. To stop here, run `sr clean`.
+   checkout. `sr check`, `sr test`, `sr run`, and `sr doc` also run as a trial.
+   To try a team CI job, run `sr ci --locked`. [Cargo CI trial](ci.md#try-ci-on-a-cargo-workspace)
+   To stop here, run `sr clean`.
 
 5. Preview the import in a private copy.
 

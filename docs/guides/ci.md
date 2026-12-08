@@ -2,9 +2,28 @@
 
 Run the required checks in GitHub Actions or another CI, and keep the store in the CI cache.
 
+## Try CI on a Cargo workspace
+
+Run `sr ci` from the Cargo workspace. It checks and tests every member, including members outside Cargo's `default-members`.
+Subrosa reads the Cargo manifests and lockfile. It writes its own files under the Cargo target directory and in the Subrosa store.
+Project build scripts and tests can still write files. Read the trial warnings for settings that Subrosa handles differently.
+
+1. Add the GitHub Actions workflow below. Keep `subrosa-shadow` optional in branch protection and keep your existing Cargo job required.
+2. Use `ci --locked` to compare runs with the same committed `Cargo.lock`. A missing lock or a required dependency change gives SR6008.
+3. Compare the named tests, outcomes, and skips for the same commit, compiler, features, and target.
+   Use `cargo check --workspace --locked` and `cargo test --workspace --locked` for the Cargo baseline.
+   Use `sr --format json ci --locked` for per-case outcomes and counts of compiled and reused units.
+4. Compare cold jobs and jobs with restored stores separately. Include cache transfer time.
+   Use the same runner type and collector for CPU time and peak memory.
+
+A failed check or test fails the shadow job. Its status stays visible on the pull request.
+For a required check, use `ci --locked --verify-reuse` until your team evaluates the [test observation limits](#verify-reuse-on-a-schedule).
+This runs each otherwise-reused pass in a fresh process and keeps compiled artifacts available for reuse.
+Sharding and the optional GitHub dependency submission require native manifests.
+
 ## Required checks
 
-`sr ci` runs each check that the root `[policy] required` names. With no `required`, it runs `check` and `test`.
+In a native project, `sr ci` runs each check that the root `[policy] required` names. With no `required`, it runs `check` and `test`.
 
 ```toml
 [policy]
@@ -21,7 +40,7 @@ required = ["check", "test", "fmt"]
 | `fmt` | `sr fmt --check`, which changes no file. |
 | `supply-chain` | No check in v0.1. Remove `supply-chain` from `[policy] required`, or run cargo-deny on the Cargo files that `sr export` writes. |
 
-`sr ci` runs the checks in the order of this table. When git tracks a file that `sr export` writes, `sr ci` also
+`sr ci` runs the checks in the order of this table. When git tracks a native project's exported Cargo file, `sr ci` also
 checks that the file equals its export.
 
 A check that has nothing to check is missing, and `sr ci` fails with SR5030. `fuzz` is missing when no fuzz crate has
@@ -42,7 +61,7 @@ Use `sr why rebuild <crate>` after a build to see why its actions ran.
 The action of the subrosa repository runs `sr ci` in one step after `actions/checkout`.
 
 ```yaml
-name: CI
+name: Subrosa shadow
 on:
   push:
     branches: [main]
@@ -50,13 +69,15 @@ on:
 permissions:
   contents: read
 jobs:
-  ci:
+  subrosa-shadow:
     runs-on: ubuntu-24.04
     steps:
       - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
         with:
           persist-credentials: false
       - uses: "rebasedinc/subrosa@FULL_COMMIT_OF_A_RELEASE"
+        with:
+          run: ci --locked
 ```
 
 Pin the action to the full commit of a release of `sr`. The tag `subrosa-v<version>` names that commit, and the
@@ -265,7 +286,7 @@ When a fresh run fails, the test runs once more. Each difference fails the comma
 later reuse. When the second run passes, SR5076 names the test as flaky. Otherwise, report the test to subrosa with
 both outputs. SR5076 names each file of the output below `target/<profile>/verify-reuse/`.
 
-A verification costs a run of each test that it verifies. Run it on a schedule, apart from the jobs of each push. Give
+A verification costs a run of each test that it verifies. If your team accepts pass reuse on pushes, verify it on a schedule. Give
 the job the steps that check out the repository, install `sr`, and restore the store. Then run
 `sr test --verify-reuse`. The job verifies only the passes that the restored store holds.
 

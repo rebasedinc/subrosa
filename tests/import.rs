@@ -4858,7 +4858,12 @@ fn each_project_command_of_a_cargo_checkout_stops_before_any_effect() {
         ("fmt", Class::Refused(&["fmt"])),
         ("fmt", Class::Refused(&["fmt", "--stdin", "src/main.rs"])),
         ("fix", Class::Refused(&["fix"])),
-        ("ci", Class::Refused(&["ci"])),
+        ("ci", Class::Trial),
+        ("ci", Class::Refused(&["ci", "--plan"])),
+        (
+            "ci",
+            Class::Refused(&["ci", "--partition", "1/2", "--plan-file", "../plan"]),
+        ),
         ("ci verify", Class::Free(&["ci", "verify", "../plan"])),
         (
             "preinstantiate",
@@ -5138,7 +5143,7 @@ fn a_trial_with_no_cargo_lock_keeps_its_first_solution() {
 /// one that writes the translation of `Cargo.lock` over its completed lock when a manifest changes (task 06-2,
 /// acceptance 5), and one that builds under `--locked` with no `Cargo.lock`. Oracle: the fixture index, dist, and
 /// `Cargo.lock`, by hand: `alpha = "1"` keeps the 1.0.0 of `Cargo.lock`, `alpha = "1.1"` needs 1.1.0, and the dist
-/// names stable 1.99.1.
+/// names stable 1.99.1. A locked CI run must detect the same move after an unlocked check.
 #[test]
 fn a_locked_trial_keeps_cargo_lock_and_completes_its_own_lock() {
     let scratch = scratch::Scratch::new("trial-locked").unwrap();
@@ -5175,7 +5180,7 @@ fn a_locked_trial_keeps_cargo_lock_and_completes_its_own_lock() {
         fs::write(path, text).unwrap();
     }
     // The exit code of a trial `sr check --locked`, each error with its notes, and the lock of the trial.
-    let trial = || {
+    let trial = |args: &[&str]| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_sr"));
         // No local toolchain serves `stable`, so the lock takes the record of the dist. The toolchain of the tests
         // serves that record.
@@ -5189,7 +5194,8 @@ fn a_locked_trial_keeps_cargo_lock_and_completes_its_own_lock() {
             command.args(["--set", key]);
         }
         command
-            .args(["--offline", "--format", "json", "check", "--locked"])
+            .args(["--offline", "--format", "json"])
+            .args(args)
             .current_dir(&ws);
         host(&mut command);
         let output = command.env("RUSTUP_HOME", scratch.join("rustup")).output().unwrap();
@@ -5211,7 +5217,8 @@ fn a_locked_trial_keeps_cargo_lock_and_completes_its_own_lock() {
         let lock = fs::read_to_string(out.join(".manifests/subrosa.lock")).unwrap();
         (output.status.code(), errors, lock)
     };
-    let (code, errors, completed) = trial();
+    let locked = ["check", "--locked"];
+    let (code, errors, completed) = trial(&locked);
     assert_eq!((code, errors), (Some(0), Vec::new()), "{completed}");
     let records = [
         "[toolchain.build]\nchannel = \"stable\"\nrelease = \"1.99.1\"\n",
@@ -5221,19 +5228,29 @@ fn a_locked_trial_keeps_cargo_lock_and_completes_its_own_lock() {
     // A change of a manifest alone: the completed lock replays, with no index.
     fs::rename(&index, scratch.join("away")).unwrap();
     fs::write(ws.join("Cargo.toml"), manifest("description = \"a trial\"\n", "1")).unwrap();
-    assert_eq!(trial(), (Some(0), Vec::new(), completed.clone()));
+    assert_eq!(trial(&locked), (Some(0), Vec::new(), completed.clone()));
     fs::rename(scratch.join("away"), &index).unwrap();
     fs::write(ws.join("Cargo.toml"), manifest("", "1.1")).unwrap();
     let refused = (
         "SR6008: `Cargo.lock` needs a change, and `--locked` forbids it".to_owned(),
         vec!["moved `alpha 1` 1.0.0 to 1.1.0".to_owned()],
     );
-    assert_eq!(trial(), (Some(1), vec![refused], completed.clone()));
+    assert_eq!(trial(&locked), (Some(1), vec![refused.clone()], completed.clone()));
+    let (code, errors, moved) = trial(&["check"]);
+    assert_eq!((code, errors), (Some(0), Vec::new()));
+    assert!(
+        moved.contains("[package.\"alpha 1\"]\nversion = \"1.1.0\"\n"),
+        "{moved}"
+    );
+    let (code, errors, _) = trial(&["ci", "--locked"]);
+    assert_eq!(code, Some(1));
+    assert!(errors.contains(&refused), "{errors:?}");
     assert_eq!(fs::read_to_string(ws.join("Cargo.lock")).unwrap(), cargo_lock);
-    // With no `Cargo.lock`, the completed lock of the trial does not serve under `--locked`.
     fs::write(ws.join("Cargo.toml"), manifest("", "1")).unwrap();
+    assert_eq!(trial(&locked), (Some(0), Vec::new(), completed.clone()));
+    // With no `Cargo.lock`, the completed lock of the trial does not serve under `--locked`.
     fs::remove_file(ws.join("Cargo.lock")).unwrap();
-    let (code, errors, held) = trial();
+    let (code, errors, held) = trial(&locked);
     let [(error, notes)] = &errors[..] else {
         panic!("{errors:?}");
     };

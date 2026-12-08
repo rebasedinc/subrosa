@@ -219,7 +219,7 @@ impl Session {
     /// Lowers the Cargo workspace of the trial at `root` into its own native files (overview §3.3, "Trial"), under
     /// `--locked` when `locked` holds. Gives the root that a new revision finds from `start` when the lowering wrote a
     /// file, so the next reads take those files.
-    async fn lower(
+    pub(in crate::ops) async fn lower(
         &mut self,
         runtime: &rt::Context,
         (start, locked): (&Path, bool),
@@ -248,7 +248,8 @@ impl Session {
         // A trial whose input changes while it builds, such as the `Cargo.lock` that a `cargo build` beside it writes,
         // lowers again and builds again, once (task 05-2, acceptance 5). A trial runs no bundle, so its tests come
         // back in the report. A new lowering that changes the root keeps SR5032.
-        let mut again = root.trial.is_some();
+        // CI keeps one input capture for every check. A fresh revision here would discard the earlier check's inputs.
+        let mut again = root.trial.is_some() && self.held.is_none();
         loop {
             // The plan reports each error of the toolchain. The command has one store operation, which the close of
             // the session ends.

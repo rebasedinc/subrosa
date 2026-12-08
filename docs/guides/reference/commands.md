@@ -615,7 +615,8 @@ Everything is experimental in 0.x.
 ```text
 sr ci — Run each required check
 
-The root `[policy] required` names the checks.
+In a Cargo workspace, run check and test for every member. Native projects take
+the checks from `[policy] required`.
 
 Usage: sr ci <command> [options]
 
@@ -635,6 +636,8 @@ Options
                           runs
       --record <file>     Also write the shard record of `--partition` to this
                           file
+      --verify-reuse      Run each test whose recorded pass would stand for its
+                          run, and compare the two outcomes
   -h, --help              Show help
   -V, --version           Show version
       --format <format>   human or json

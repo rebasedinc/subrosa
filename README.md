@@ -41,6 +41,9 @@ sr test
 `sr` reads your Cargo manifests and lockfile. It puts trial outputs under `target/.subrosa/`.
 Your build scripts and tests still run. The summary shows what compiled, what passed, and what Subrosa reused.
 
+Run `sr ci --locked` alongside your required Cargo job to compare workspace checks, test outcomes, and store reuse.
+[Try CI on a Cargo workspace](docs/guides/ci.md#try-ci-on-a-cargo-workspace)
+
 ## Standalone download size
 
 Each platform ran the executable from its v0.1 rehearsal archive at `ba27fda6`. The comparison uses the Cargo executable in the pinned Rust toolchain.

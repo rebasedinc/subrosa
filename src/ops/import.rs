@@ -93,7 +93,8 @@ pub async fn import(
 /// The native files of the trial at `root` (overview §3.3, "Trial"): those that `sr import` writes for its Cargo
 /// workspace, in [`project::Root::native`]. A file is written when the lowering gives other bytes for it than at the
 /// last trial. So a lock that a resolve of the trial completed stays while the translation of its `Cargo.lock` stays,
-/// also when a manifest changes, and also with no `Cargo.lock` (owner, 2026-12-02). The reads join the ledger of
+/// also when a manifest changes, and also with no `Cargo.lock` (owner, 2026-12-02). A locked trial starts from the
+/// Cargo translation again if an unlocked trial moved a package version. The reads join the ledger of
 /// `engine`. Gives the report of the import, and whether the trial wrote a file, after which a new revision of `engine`
 /// reads them.
 ///
@@ -148,14 +149,28 @@ pub(crate) async fn trial_native(
     let written = native.join(project::TRIAL_STAMP);
     let held = engine.read(runtime, &written).await?;
     let held = held.as_deref().map_or(&[][..], |held| &held[..]);
-    if held == stamp.as_bytes() {
+    if !locked && held == stamp.as_bytes() {
         return Ok((lowering.report.clone(), false));
     }
     let last: FastSet<&str> = std::str::from_utf8(held).unwrap_or_default().lines().collect();
-    let files: Vec<_> = (lowering.files.iter().zip(stamp.lines()).enumerate())
-        .filter(|(_, (_, line))| !last.contains(line))
-        .map(|(index, ((path, _), _))| (native.join(path), index))
-        .collect();
+    let mut files = Vec::new();
+    for (index, ((path, text), line)) in lowering.files.iter().zip(stamp.lines()).enumerate() {
+        let target = native.join(path);
+        if last.contains(line) {
+            if !locked || !path.ends_with(".lock") {
+                continue;
+            }
+            if let Some(bytes) = engine.read(runtime, &target).await?
+                && resolve::keeps_cargo_lock(path, text.as_bytes(), &bytes)?
+            {
+                continue;
+            }
+        }
+        files.push((target, index));
+    }
+    if files.is_empty() && held == stamp.as_bytes() {
+        return Ok((lowering.report.clone(), false));
+    }
     let given: FastSet<PathBuf> = lowering.files.iter().map(|(path, _)| native.join(path)).collect();
     for (path, _) in &files {
         engine.wrote(path)?;

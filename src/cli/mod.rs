@@ -578,7 +578,7 @@ async fn respond(
 }
 
 /// The boundary of the trial (overview §3.3, "Trial"). In a Cargo checkout with no `subrosa.toml`, `check`, `build`,
-/// `test`, `run`, `doc`, and `query --view skeleton` run as a trial, and `clean` removes its output directory. `init`
+/// `test`, `run`, `doc`, unsharded `ci`, and `query --view skeleton` run as a trial. `clean` removes its output directory. `init`
 /// and `import` give their own answer. Each command that needs no project runs as outside a project. Each other command
 /// needs native manifests, so it stops with SR1010 before machine admission and before any effect. `sr new`,
 /// `sr fmt --stdin`, and each subcommand of `sr editor` find their project from a path, so their handlers ask
@@ -592,6 +592,7 @@ async fn boundary(runtime: &rt::Context, command: &[&str], parsed: &Parsed) -> R
         | ["query", "config"]
         | ["ci", "verify"]
         | ["editor", _] => Ok(()),
+        ["ci"] if !ci::sharded(parsed) => Ok(()),
         ["fmt"] if parsed.flag("stdin") => Ok(()),
         ["query"] if parsed.value("view") == Some("skeleton") => Ok(()),
         _ => native(runtime, Path::new(".")).await,

@@ -184,7 +184,7 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR1010",
         summary: "Cargo project without subrosa.toml",
-        explanation: "The nearest manifest is a `Cargo.toml`, and the command needs native manifests. The command stops before a fetch, a lock, or a write. Run `sr import` to write native manifests beside the Cargo files. Before the import, `sr check`, `sr build`, `sr test`, `sr run`, `sr doc`, and `sr query --view skeleton` run as a trial. `sr clean` removes the output directory of the trial.",
+        explanation: "The nearest manifest is a `Cargo.toml`, and the command needs native manifests. The command stops before a fetch, a lock, or a write. Run `sr import` to write native manifests beside the Cargo files. Before import, `sr check`, `sr build`, `sr test`, `sr run`, `sr doc`, and `sr query --view skeleton` run as a trial. Unsharded `sr ci` checks and tests every workspace member. `sr clean` removes the output directory of the trial.",
     },
     Code {
         code: "SR1011",

@@ -1,5 +1,5 @@
-//! `sr ci --plan`, `sr ci --partition`, and `sr ci verify`: the items of the required checks, their weights
-//! and shards, the inputs that bind a plan across hosts, and the coverage of a plan by the records of its shards.
+//! CI project selection, shard planning, and verification. A Cargo trial uses the workspace checks.
+//! A native project supplies its policy and can bind a plan across hosts.
 
 use std::{cmp::Reverse, collections::BinaryHeap, path::Path};
 
@@ -17,6 +17,26 @@ use crate::{
 
 /// The least recorded work of a shard, in microseconds: the start of a CI job costs tens of seconds.
 const SHARD: u64 = 30_000_000;
+
+/// The project that supplies native CI policy. Unsharded Cargo CI prepares its trial and uses the default checks.
+pub async fn native_project(
+    runtime: &rt::Context,
+    request: &Request<'_>,
+    trial: bool,
+) -> Answer<Option<project::Project>> {
+    Session::found(runtime, request, async |session, root| {
+        if trial && root.trial.is_some() {
+            session
+                .lower(runtime, (request.start, request.locked), root.clone())
+                .await?;
+            return Ok(None);
+        }
+        project::load_in(runtime, &mut session.engine, root)
+            .await
+            .map(|(project, _)| Some(project))
+    })
+    .await
+}
 
 /// One request of an obligation of a plan.
 #[derive(Debug)]

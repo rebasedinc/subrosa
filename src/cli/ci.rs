@@ -1,5 +1,5 @@
-//! `sr ci`: each check that the root `[policy] required` names, through the command that owns
-//! it, in one session, so each check reads the inputs of one capture. Local use and CI use run the same
+//! `sr ci` runs each check through its owning command in one session. A Cargo trial checks and tests the workspace.
+//! A native root declares the checks in `[policy] required`. Local use and CI use run the same
 //! commands, so both report the same diagnostics and the same drift. `--plan` splits the checks into items on shards,
 //! `--partition` runs one shard of such a plan, and `sr ci verify` checks that the records of the shards cover it.
 
@@ -316,17 +316,23 @@ pub(super) async fn ci(
         held: Some(&ci.held),
         ..inputs.request()
     };
-    let declared = query::declared(runtime, &request, None).await.result;
+    let trial = only.is_none() && !sharded(parsed);
+    let project = ci::native_project(runtime, &request, trial).await.result;
     let mut ended = Vec::new();
     let only = only.map(|name| [name]);
-    let ran = match &declared {
-        Ok(declared) => {
-            let required = match (&only, declared.project.settings.required.as_slice()) {
+    let ran = match &project {
+        Ok(native) => {
+            let named = native
+                .as_ref()
+                .map_or(&[][..], |project| project.settings.required.as_slice());
+            let required = match (&only, named) {
                 (Some(only), _) => only.as_slice(),
                 (None, []) => DEFAULT,
                 (None, required) => required,
             };
-            let unbounded = crate::plan::minimums(&declared.project, None).is_ok_and(|contexts| contexts.is_empty());
+            let unbounded = native
+                .as_ref()
+                .is_some_and(|project| crate::plan::minimums(project, None).is_ok_and(|contexts| contexts.is_empty()));
             let mut wanted: Vec<&str> = (crate::project::REQUIRED.iter().copied())
                 .filter(|name| required.contains(name))
                 .collect();
@@ -340,9 +346,8 @@ pub(super) async fn ci(
                 },
                 false => None,
             };
-            // Git says whether the project promises its export, so `export` is no value of `[policy] required`.
-            // It applies when git tracks a path of the export.
-            if only.is_none() {
+            // A native project checks its tracked exports. A Cargo trial reads those files as inputs.
+            if only.is_none() && native.is_some() {
                 wanted.push("export");
             }
             let policy: Vec<String> = required.iter().map(|&name| name.to_owned()).collect();

@@ -29,7 +29,9 @@ pub use lock::{
     Added, Addition, Bound, Drafted, Locked, Minimum, Move, Nightly, Owner, Precise, Replayed, Report, Resolved,
     Solved, Update, Updated, file, holds, instant, lowest, unsolved,
 };
-pub(crate) use lock::{CargoLock, Stable, dist, duplicates, identity, identity_of, pinned, translate};
+pub(crate) use lock::{
+    CargoLock, Stable, dist, duplicates, identity, identity_of, keeps_cargo_lock, pinned, translate,
+};
 pub use policy::{Exclusion, Filter, Filtered};
 pub(crate) use policy::{consolidate, duplicated};
 pub use request::Request;

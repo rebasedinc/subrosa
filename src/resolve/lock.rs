@@ -3053,6 +3053,19 @@ fn cargo_locked(moves: Vec<Move>) -> Option<Diagnostic> {
     })
 }
 
+/// Whether the completed trial lock keeps the package versions of the translated Cargo lock.
+/// An unlocked trial can move a version while the Cargo lock stays at its old version.
+pub(crate) fn keeps_cargo_lock(file: &str, cargo: &[u8], completed: &[u8]) -> Result<bool, Failure> {
+    if cargo == completed {
+        return Ok(true);
+    }
+    let read = |bytes: &[u8]| lock::read(bytes).map_err(|error| vec![unreadable(file, bytes, &error)]);
+    let Read::One(completed) = read(completed)? else {
+        return Ok(false);
+    };
+    Ok(cargo_locked(moves_of(Some(&read(cargo)?), &completed).0).is_none())
+}
+
 /// Each record that differs between `old` and `new`: the build toolchain, then each package by identity.
 fn moves(old: Option<&Lock>, new: &Lock) -> Vec<Move> {
     let held = old.map_or(&[][..], |lock| &lock.packages);

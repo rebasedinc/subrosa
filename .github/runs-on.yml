@@ -31,3 +31,11 @@ runners:
     extras: [s3-cache, real-fsync]
     volume: 80gb:gp3
     spot: false
+  subrosa-bench-windows:
+    family: [c8i.2xlarge]
+    cpu: 8
+    ram: 16
+    image: windows25-full-x64
+    extras: [s3-cache]
+    volume: 256gb:gp3
+    spot: false

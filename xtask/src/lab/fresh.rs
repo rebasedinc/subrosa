@@ -140,7 +140,11 @@ impl Arm<'_> {
         for (spec, result) in specs.iter().zip(results) {
             if result.status != Status::Exited(0) {
                 let mut error = String::new();
-                result.stdout.reader().and_then(|mut r| r.read_to_string(&mut error)).map_err(named(self.sr))?;
+                result
+                    .stdout
+                    .reader()
+                    .and_then(|mut r| r.read_to_string(&mut error))
+                    .map_err(named(self.sr))?;
                 result
                     .stderr
                     .reader()

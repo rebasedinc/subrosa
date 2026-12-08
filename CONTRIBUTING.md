@@ -32,6 +32,7 @@ cargo xtask tools-check             # verify the toolchain and tools without ins
 cargo xtask sha256 <file>...         # print SHA-256 digests through rscrypto
 cargo xtask update [--check]        # the only command that changes lockfiles
 cargo xtask update --workspace      # lock manifest changes and keep compatible dependency revisions
+cargo xtask explore                 # check admission decisions under all schedules of the Loom test
 cargo xtask fuzz --all --seconds 60 # open-ended fuzzing (--runs N --seed S reproduces a CI run)
 cargo xtask oracle --corpus         # compare the builds and test outcomes of subrosa and Cargo on the pinned corpus
 cargo xtask mutants --since HEAD~1 --file 'src/store/**' # include changed fields and functions in the store

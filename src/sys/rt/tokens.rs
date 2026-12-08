@@ -270,18 +270,20 @@ impl Token {
         &self,
         unit: crate::format::admission::Unit,
         priority: u64,
+        others: impl FnOnce() -> Vec<crate::digest::B3>,
         wait: impl FnMut(Wait),
-    ) -> io::Result<Self> {
+    ) -> io::Result<(crate::digest::B3, Self)> {
         let root = &self.owner.root;
         let Some(client) = root.machine().filter(|_| self.owner.admission.is_none()) else {
-            return Ok(self.retained());
+            return Ok((unit.key, self.retained()));
         };
         let mut demand = root.demand(0);
         demand.cores = 0;
         demand.unit = Some(unit);
         demand.priority = priority;
-        let memory = client.acquire(demand, wait).await?;
-        Ok(Self {
+        let memory = client.choose(demand, others, wait).await?;
+        let key = memory.unit.expect("each case memory lease has a unit").key;
+        Ok((key, Self {
             owner: Arc::new(Owner {
                 paying: Paying::new(Held::Case(self.retained())),
                 admission: Some(Backing::Machine(Arc::new(memory))),
@@ -289,7 +291,7 @@ impl Token {
                 invocation: None,
                 root: root.clone(),
             }),
-        })
+        }))
     }
 
     /// The outer test owns the memory of each nested command that uses its implicit slot.

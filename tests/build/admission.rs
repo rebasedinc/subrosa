@@ -242,6 +242,83 @@ fn a_cached_test_needs_process_memory_only_if_it_runs() {
     assert!(fresh.contains(r#""verified":1,"differed":0"#), "{fresh}");
 }
 
+/// At one job, a blocked heavy case lets a light case of the same binary finish beside another root.
+/// The heavy case runs after the holder exits. Each case takes the same native lock to check the local limit.
+#[test]
+fn a_light_case_finishes_before_a_blocked_case_of_the_same_command() {
+    use std::time::{Duration, Instant};
+    use subrosa::format::admission::{self, Message, Work};
+
+    let cases = Scratch::new("one-place-cases");
+    let holder = Scratch::new("one-place-holder");
+    let namespace = cases.0.parent().unwrap().join("m");
+    let run = |fixture: &Scratch, args: &[&str]| {
+        let mut command = fixture.command(args);
+        command.env("SUBROSA_ADMISSION", &namespace);
+        command
+    };
+    let args = ["--format", "json", "test", "-p", "util", "-j", "1"];
+    let manifest = "[package]\nname = \"util\"\n[crates.util]\nkind = \"lib\"\ndoctest = false\n";
+    let [heavy, warm, light, lock] = ["heavy", "warm", "light", "lock"].map(|name| cases.0.join("store").join(name));
+    let [holding, release] = ["holding", "release"].map(|name| holder.0.join("store").join(name));
+    let wait = r#"fn hold(path: &str) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !std::path::Path::new(path).exists() {
+            assert!(std::time::Instant::now() < end);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }"#;
+    cases.write("util/subrosa.toml", manifest);
+    cases.write("util/src/lib.rs", &format!(r#"{wait}
+        fn place() -> std::fs::File {{
+            let file = std::fs::File::create({lock:?}).unwrap();
+            file.try_lock().unwrap();
+            file
+        }}
+        #[test] fn a_heavy() {{
+            let _place = place();
+            std::fs::write({heavy:?}, []).unwrap();
+            hold({warm:?});
+        }}
+        #[test] fn b_light() {{
+            let _place = place();
+            std::fs::write({light:?}, b"finished").unwrap();
+        }}"#));
+    holder.write("util/subrosa.toml", manifest);
+    holder.write("util/src/lib.rs", &format!(r#"{wait}
+        #[test] fn holder() {{
+            std::fs::write({holding:?}, []).unwrap();
+            hold({release:?});
+        }}"#));
+    let mut first = run(&cases, &args);
+    let directory = measured_case(first.arg("test:a_heavy"), &cases, &heavy, &warm, &namespace);
+    scratch::end_services(&namespace).unwrap();
+    let path = directory.join("history");
+    let Some(Message::History(mut samples)) = admission::read(&fs::read(&path).unwrap()) else {
+        panic!("the measured case has a history");
+    };
+    samples.iter_mut().rfind(|s| s.unit.work == Work::Test).unwrap().peak = u64::MAX;
+    fs::write(&path, admission::write(&Message::History(samples)).unwrap()).unwrap();
+    fs::remove_file(&heavy).unwrap();
+    let mut other = reaped::Reaped(Some(run(&holder, &args).spawn().unwrap()));
+    started(other.0.as_mut().unwrap(), &holding);
+    let mut both = reaped::Reaped(Some(run(&cases, &args).arg("--verify-reuse").spawn().unwrap()));
+    let end = Instant::now() + Duration::from_secs(12);
+    while !light.exists() {
+        assert!(!heavy.exists(), "the heavy case started beside the holder");
+        assert!(Instant::now() < end, "the waiting heavy case blocked the light case at -j1");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(fs::read(&light).unwrap(), b"finished");
+    assert!(!heavy.exists());
+    fs::write(release, []).unwrap();
+    for process in [&mut other, &mut both] {
+        assert_eq!(super::exit_of(process.0.take().unwrap(), "the released cases").code(), Some(0));
+    }
+    assert!(heavy.is_file(), "the heavy case must run after the holder exits");
+    scratch::end_services(&namespace).unwrap();
+}
+
 /// Two worktrees can each run a case on local CPU quota. Each case keeps its machine memory until native cleanup.
 /// An exclusive benchmark must see both holders and must acquire both case locks after one exit and one cancellation.
 #[test]

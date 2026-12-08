@@ -1,7 +1,7 @@
 //! The cases that run alone: each case of a libtest binary in its own process, with its own grant and its own trace.
 
 use super::{
-    Alone, Blob, Case, Differed, Draft, Entropy, Fresh, Grant, Places, Ready, Room, Slots, TestAdmission, Tested,
+    Alone, Blob, Case, Differed, Draft, Entropy, Fresh, Grant, LaunchResult, Places, Ready, Room, Slots, TestAdmission, Tested,
     Verified, blobs, executed, gave, observed, outcome, outcomes, timed_out, unmarked, unstarted, without_threads,
 };
 use crate::{
@@ -127,7 +127,8 @@ async fn grouped(
     if lone.halted(stopped) {
         return None;
     }
-    let ran = alone((runtime, stop, &grant.tokens[0]), lone, case, blobs).await;
+    let first = lone.admission.process(&grant.tokens[0], stop, case.0, &lone.spec.program).await;
+    let ran = alone((runtime, stop, &grant.tokens[0]), lone, case, first, blobs).await;
     drop((grant, place));
     Some(ran)
 }
@@ -152,7 +153,8 @@ pub(super) async fn each(
     // The own cases start longest first, by their times in the history of the run, so that a long case does not end
     // the run alone. A case with no time sorts last, and the sort keeps the order of the list among equal keys.
     own.sort_by_key(|&at| Reverse(lone.records.get(at).and_then(|&(micros, _)| micros)));
-    let mut queue = own.into_iter();
+    let queue = RefCell::new(VecDeque::from(own));
+    let mut choosing: Option<Choice<'_>> = None;
     let (mut ran, mut unstarted, stopped) = (Vec::new(), Vec::new(), Cell::new(false));
     let mut running: Vec<Piece<'_>> = Vec::new();
     let mut queues: Vec<Queued> = Vec::new();
@@ -192,7 +194,7 @@ pub(super) async fn each(
             }
             // An own case waits, and each token of the grant runs a case: the grant takes one more token as one comes free,
             // up to its count, behind each older waiter.
-            if queue.len() > 0 && !lone.halted(&stopped) && busy == held.tokens.len() && held.tokens.len() < held.count
+            if !queue.borrow().is_empty() && !lone.halted(&stopped) && busy == held.tokens.len() && held.tokens.len() < held.count
             {
                 let growth = more.get_or_insert_with(|| {
                     let first = held.tokens[0].retained();
@@ -224,15 +226,13 @@ pub(super) async fn each(
             } else {
                 more = None;
             }
-            while !lone.halted(&stopped)
-                && busy < held.tokens.len()
-                && let Some(at) = queue.next()
-            {
-                // The tokens of a grant share one paying owner, so each process pays with the first.
-                let token = held.tokens[0].retained();
+            while !lone.halted(&stopped) && busy < held.tokens.len() && !queue.borrow().is_empty() {
+                let choice = choosing.get_or_insert_with(|| Box::pin(select(lone, stop, held.tokens[0].retained(), &queue, cases)));
+                let Poll::Ready((at, token, first)) = choice.as_mut().poll(cx) else { break };
+                choosing = None;
                 let (case, blobs) = (lone.case(&cases[at].0, at, &named), blobs.clone());
                 running.push(Box::pin(async move {
-                    let ran = alone((runtime, stop, &token), lone, case, blobs).await;
+                    let ran = alone((runtime, stop, &token), lone, case, first, blobs).await;
                     (at, Some(ran), true)
                 }));
                 busy += 1;
@@ -270,7 +270,8 @@ pub(super) async fn each(
                 Poll::Pending => true,
             });
             // Each token above the running own cases goes back, so a process in cleanup keeps only its own token.
-            if queue.len() == 0 || lone.halted(&stopped) {
+            if queue.borrow().is_empty() || lone.halted(&stopped) {
+                choosing = None;
                 while held.tokens.len() > busy
                     && let Some(token) = held.tokens.pop()
                 {
@@ -284,17 +285,18 @@ pub(super) async fn each(
                 break;
             }
         }
-        if running.is_empty() {
+        if running.is_empty() && choosing.is_none() {
             Poll::Ready(())
         } else {
             Poll::Pending
         }
     })
     .await;
+    drop(choosing);
     drop(running);
     // A case that did not start after a stop fails. After a failure under `--fail-fast`, it did not start.
     let queued = queues.into_iter().flat_map(|queued| queued.cases);
-    for at in queue.chain(unstarted).chain(queued) {
+    for at in queue.into_inner().into_iter().chain(unstarted).chain(queued) {
         tested.cases[at].1 = if stopped.get() { Case::Failed } else { Case::Unstarted };
     }
     ran.sort_unstable_by_key(|(at, _)| *at);
@@ -339,6 +341,25 @@ pub(super) async fn each(
         .or(failed)
         .map_or(Ok(Status::Exited(0)), |alone| alone.status.clone());
 }
+
+/// One free local place has at most one outstanding memory request. Only its selected case leaves the queue.
+async fn select(
+    lone: &Lone<'_>, stop: &Stop, token: Token, queue: &RefCell<VecDeque<usize>>, cases: &[(String, Case)],
+) -> (usize, Token, LaunchResult<Token>) {
+    let first = queue.borrow()[0];
+    let preferred = lone.admission.key(&cases[first].0);
+    let others = || queue.borrow().iter().skip(1).map(|&at| lone.admission.key(&cases[at].0)).collect();
+    let result = lone.admission.choose(&token, stop, preferred, &lone.spec.program, others).await;
+    let mut queue = queue.borrow_mut();
+    let index = match &result {
+        Ok((key, _)) if *key != preferred => queue.iter().position(|&at| lone.admission.key(&cases[at].0) == *key)
+            .expect("the selected case belongs to this offer"),
+        _ => 0,
+    };
+    (queue.remove(index).expect("a selected case is queued"), token, result.map(|(_, child)| child))
+}
+
+type Choice<'r> = Pin<Box<dyn Future<Output = (usize, Token, LaunchResult<Token>)> + 'r>>;
 
 /// A case of [`Lone`] as [`alone`] runs it: its name, its sentence, its settings, its recorded peak, its first key with
 /// whether it runs traced, the seed that it is given, and the record of the pass that it verifies.
@@ -390,6 +411,25 @@ pub(super) struct Ran {
     verified: Option<(Origin, Option<Differed>)>,
 }
 
+impl Ran {
+    fn new(status: Result<Status, Diagnostic>) -> Self {
+        Self {
+        case: Case::Failed,
+        flaky: None,
+        leaked: false,
+        key: None,
+        entropy: None,
+        status,
+        duration: Duration::ZERO,
+        slowest: Duration::ZERO,
+        peak: None,
+        oom: None,
+        output: [None, None],
+        verified: None,
+        }
+    }
+}
+
 /// The variables that name the temporary directory of a process, as `std::env::temp_dir` reads them on this host.
 const TEMPORARY: &[&str] = if cfg!(windows) { &["TMP", "TEMP"] } else { &["TMPDIR"] };
 
@@ -429,28 +469,20 @@ async fn alone(
     (runtime, stop, token): (&rt::Context, &Stop, &Token),
     lone: &Lone<'_>,
     case: Lonely<'_>,
+    first: LaunchResult<Token>,
     blobs: (Store, Option<Arc<Operation>>),
 ) -> Ran {
+    let first = match first {
+        Ok(child) => child,
+        Err(status) => return Ran::new(status),
+    };
     let temporary = match runtime.blocking(0, private_temporary).await {
         Ok(temporary) => temporary,
         Err((temporary, error)) => {
-            return Ran {
-                case: Case::Failed,
-                flaky: None,
-                leaked: false,
-                key: None,
-                entropy: None,
-                status: Err(unstarted(&temporary, &error)),
-                duration: Duration::ZERO,
-                slowest: Duration::ZERO,
-                peak: None,
-                oom: None,
-                output: [None, None],
-                verified: None,
-            };
+            return Ran::new(Err(unstarted(&temporary, &error)));
         }
     };
-    let ran = attempts_alone((runtime, stop, token), lone, case, (blobs, &temporary)).await;
+    let ran = attempts_alone((runtime, stop, token), lone, case, first, (blobs, &temporary)).await;
     runtime
         .blocking(0, move || drop(std::fs::remove_dir_all(&temporary)))
         .await;
@@ -479,26 +511,15 @@ async fn attempts_alone(
     (runtime, stop, token): (&rt::Context, &Stop, &Token),
     lone: &Lone<'_>,
     (name, unit, settings, peak, first, given, verified): Lonely<'_>,
+    child: Token,
     (blobs, temporary): ((Store, Option<Arc<Operation>>), &Path),
 ) -> Ran {
     let (mut spec, store) = (lone.spec.clone(), blobs.0.clone());
     with_temporary(&mut spec, temporary);
     spec.args.extend(alone_args((lone.exact, &lone.named), name));
     let traced = (lone.traced.as_ref()).zip(first.filter(|&(_, traced)| traced));
-    let mut ran = Ran {
-        case: Case::Failed,
-        flaky: None,
-        leaked: false,
-        key: None,
-        entropy: None,
-        status: Ok(Status::Exited(0)),
-        duration: Duration::ZERO,
-        slowest: Duration::ZERO,
-        peak: None,
-        oom: None,
-        output: [None, None],
-        verified: None,
-    };
+    let mut ran = Ran::new(Ok(Status::Exited(0)));
+    let mut first_child = Some(child);
     spec.deadline = settings.timeout.map(|(seconds, _)| Duration::from_secs(seconds.into()));
     let tokens = if settings.grouped() { settings.tokens() } else { 1 };
     let mut bytes = lone.room.take(runtime, (peak, false), (tokens, lone.jobs)).await;
@@ -506,15 +527,18 @@ async fn attempts_alone(
     let total = settings.retries.saturating_add(1).max(least);
     let (mut attempt, mut failed, mut earlier) = (1, None, Ok([None, None]));
     loop {
+        let child = match first_child.take() {
+            Some(child) => child,
+            None => match lone.admission.process(token, stop, name, &spec.program).await {
+                Ok(child) => child,
+                Err(status) => {
+                    ran.status = status;
+                    return ran;
+                }
+            },
+        };
         let run = traced.map(|(traced, _)| traced_spec(traced, spec.clone(), temporary, (given, &unit)));
         let (process, seed) = run.as_ref().map_or((&spec, None), |(run, _, seed)| (run, *seed));
-        let child = match lone.admission.process(token, stop, name, &spec.program).await {
-            Ok(child) => child,
-            Err(status) => {
-                ran.status = status;
-                return ran;
-            }
-        };
         let (begun, started) = (Instant::now(), crate::sys::fs::changes_from());
         let result = executed((runtime, stop, &child), process, (true, lone.draft)).await;
         drop(child);

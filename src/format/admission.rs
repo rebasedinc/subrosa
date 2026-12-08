@@ -9,7 +9,10 @@ const HEADER: &[u8] = b"sr-admit\x01";
 
 /// The namespace version of the admission messages, native ledger, and shared files.
 /// Processes with different versions use separate services.
-pub const WIRE: u32 = 14;
+pub const WIRE: u32 = 16;
+
+/// The most additional case identities in one offer for a waiting local place.
+pub const CASES: usize = 64;
 
 /// A private child-jobserver directory name. Native paths and separators are never accepted as names.
 #[must_use]
@@ -394,6 +397,10 @@ pub enum Message {
     Ask(u64, Demand),
     /// A request ID, its native slot indices, and its admitted memory estimate.
     Granted(u64, Vec<u16>, u64),
+    /// Further test case identities in preference order for one waiting memory request.
+    Offer(u64, Vec<B3>),
+    /// A memory grant for an alternative case. It names its one native row and the selected case.
+    CaseGrant(u64, u16, u64, B3),
     /// A returned grant's request ID. Its native locks close before this message is sent.
     Returned(u64),
     /// A cancelled request ID. An already granted request returns its grant.
@@ -441,6 +448,19 @@ pub fn write(message: &Message) -> Option<Vec<u8>> {
     }
     let mut w = Writer::into(HEADER.to_vec());
     match message {
+        Message::Offer(id, keys) => {
+            w.u8(21);
+            w.u64(*id);
+            w.count(keys.len());
+            for key in keys { w.digest(key); }
+        }
+        Message::CaseGrant(id, slot, memory, key) => {
+            w.u8(22);
+            w.u64(*id);
+            w.u32(u32::from(*slot));
+            w.u64(*memory);
+            w.digest(key);
+        }
         Message::Listen => w.u8(14),
         Message::Spare => w.u8(15),
         Message::Recall => w.u8(16),
@@ -546,6 +566,13 @@ pub fn read(bytes: &[u8]) -> Option<Message> {
     let mut d = Decoder::new(bytes.strip_prefix(HEADER)?);
     let tag = d.u8()?;
     let message = match tag {
+        21 => {
+            let id = d.u64()?;
+            let count = d.count()?;
+            if !(1..=CASES).contains(&count) { return None; }
+            Message::Offer(id, (0..count).map(|_| d.digest()).collect::<Option<_>>()?)
+        }
+        22 => Message::CaseGrant(d.u64()?, u16::try_from(d.u32()?).ok()?, d.u64()?, d.digest()?),
         14 => Message::Listen,
         15 => Message::Spare,
         16 => Message::Recall,
@@ -631,6 +658,8 @@ fn valid(message: &Message) -> bool {
         Message::Custody(process, job, completion) => {
             *process != 0 && ((*job == 0 && delegation_name(completion)) || (*job != 0 && completion.is_empty()))
         }
+        Message::Offer(_, keys) => (1..=CASES).contains(&keys.len()),
+        Message::CaseGrant(_, slot, ..) => usize::from(*slot) < MOST_TOKENS,
         Message::Welcome(cores, ..) => valid_cores(*cores),
         Message::Ask(_, demand) | Message::Try(_, demand) => {
             valid_cores(demand.cores)

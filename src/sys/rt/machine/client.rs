@@ -14,7 +14,8 @@ use std::{
 use tokio::sync::{Notify, mpsc as replies};
 
 use crate::{
-    format::admission::{Class, Decision, Demand, Ledger, Message, Sample, Unit, Wait},
+    digest::B3,
+    format::admission::{CASES, Class, Decision, Demand, Ledger, Message, Sample, Unit, Wait},
     model::hash::FastMap,
     sys::{fs, rt::Mutex},
 };
@@ -46,6 +47,7 @@ enum Reply {
 struct Pending {
     reply: replies::UnboundedSender<Reply>,
     demand: Demand,
+    alternatives: Vec<B3>,
     /// An optional request (`Try`), which never waits in the machine queue.
     optional: bool,
     /// The writer sent the request. A service that takes over gets it again.
@@ -104,7 +106,7 @@ pub(in crate::sys::rt) struct Lease {
     /// The slot whose row of the ledger holds the memory of the grant: its first one.
     slot: usize,
     pub(in crate::sys::rt) memory: u64,
-    unit: Option<Unit>,
+    pub(in crate::sys::rt) unit: Option<Unit>,
 }
 
 impl Lease {
@@ -206,12 +208,14 @@ impl Core {
         let pending = self.pending.lock();
         let mut sent: Vec<(&u64, &Pending)> = pending.iter().filter(|(_, pending)| pending.sent).collect();
         sent.sort_unstable_by_key(|(request, _)| **request);
-        let mut asked: Vec<Message> = (sent.into_iter())
-            .map(|(&request, pending)| match pending.optional {
+        let mut asked = Vec::new();
+        for (&request, pending) in sent {
+            asked.push(match pending.optional {
                 true => Message::Try(request, pending.demand.clone()),
                 false => Message::Ask(request, pending.demand.clone()),
-            })
-            .collect();
+            });
+            asked.extend(pending.alternatives.chunks(CASES).map(|part| Message::Offer(request, part.to_vec())));
+        }
         drop(pending);
         let listeners = self.listeners.lock();
         if listeners.iter().any(|listener| listener.strong_count() > 0) {
@@ -540,7 +544,15 @@ impl Client {
         }
     }
 
-    pub(in crate::sys::rt) async fn acquire(&self, demand: Demand, mut wait: impl FnMut(Wait)) -> io::Result<Lease> {
+    pub(in crate::sys::rt) async fn acquire(&self, demand: Demand, wait: impl FnMut(Wait)) -> io::Result<Lease> {
+        self.choose(demand, Vec::new, wait).await
+    }
+
+    /// Adds choices only after the preferred case actually waits. The service grants at most one case.
+    pub(in crate::sys::rt) async fn choose(
+        &self, demand: Demand, alternatives: impl FnOnce() -> Vec<B3>, mut wait: impl FnMut(Wait),
+    ) -> io::Result<Lease> {
+        let mut alternatives = Some(alternatives);
         let (mut waiting, mut receive) = self.request(demand.clone(), false)?;
         self.core.send(Message::Ask(waiting.request, demand));
         while let Some(reply) = receive.recv().await {
@@ -552,6 +564,16 @@ impl Client {
                 Reply::Waiting(reason) => {
                     waiting.reason(Some(reason));
                     wait(reason.reason);
+                    if reason.reason == Wait::Memory || reason.reason == Wait::Exclusive {
+                        if let Some(offer) = alternatives.take()
+                            && let Some(pending) = self.core.pending.lock().get_mut(&waiting.request)
+                        {
+                            pending.alternatives = offer();
+                            for part in pending.alternatives.chunks(CASES) {
+                                self.core.send(Message::Offer(waiting.request, part.to_vec()));
+                            }
+                        }
+                    }
                 }
                 Reply::Failed(error) => {
                     waiting.done = true;
@@ -581,6 +603,7 @@ impl Client {
             Pending {
                 reply,
                 demand,
+                alternatives: Vec::new(),
                 optional,
                 sent: false,
             },
@@ -692,6 +715,10 @@ fn welcome(stream: &mut host::Stream, ledger: crate::format::admission::Ledger) 
 }
 
 fn answer(core: &Arc<Core>, message: Message) -> bool {
+    let (message, selected) = match message {
+        Message::CaseGrant(id, slot, memory, key) => (Message::Granted(id, vec![slot], memory), Some(key)),
+        other => (other, None),
+    };
     match message {
         Message::Spare | Message::Recall => {
             let recall = matches!(message, Message::Recall);
@@ -718,13 +745,19 @@ fn answer(core: &Arc<Core>, message: Message) -> bool {
                 core.send(Message::Returned(request));
                 return true;
             };
-            let demand = pending.demand;
+            let mut demand = pending.demand;
             let expected = if demand.class == Class::Exclusive {
                 core.ledger.cores
             } else {
                 demand.cores
             };
             let held = (|| {
+                if let Some(case) = selected {
+                    if demand.cores != 0 || !pending.alternatives.contains(&case) {
+                        return Err(io::Error::new(io::ErrorKind::InvalidData, "the service selected an unoffered test case"));
+                    }
+                    demand.unit = Some(Unit { key: case, work: crate::format::admission::Work::Test });
+                }
                 if slots.len() != usize::from(expected.max(1)) {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,

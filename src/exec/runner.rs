@@ -1218,18 +1218,26 @@ pub(super) struct TestAdmission<'a> {
 }
 
 impl TestAdmission<'_> {
-    async fn process(&self, token: &Token, stop: &Stop, name: &str, program: &std::path::Path) -> LaunchResult<Token> {
+    fn key(&self, name: &str) -> B3 {
         use crate::digest::{Domain, Encoder};
         let mut key = Encoder::new(Domain::Case);
         key.str("test process memory");
         key.digest(&self.unit.key);
         key.str(name);
-        let unit = crate::format::admission::Unit {
-            key: key.finish(),
-            ..self.unit
-        };
+        key.finish()
+    }
+
+    async fn process(&self, token: &Token, stop: &Stop, name: &str, program: &std::path::Path) -> LaunchResult<Token> {
+        self.choose(token, stop, self.key(name), program, Vec::new).await.map(|(_, child)| child)
+    }
+
+    async fn choose(
+        &self, token: &Token, stop: &Stop, key: B3, program: &std::path::Path,
+        others: impl FnOnce() -> Vec<B3>,
+    ) -> LaunchResult<(B3, Token)> {
+        let unit = crate::format::admission::Unit { key, ..self.unit };
         let wait = |reason| self.waits.borrow_mut().push((self.index, Some(reason)));
-        let token = rt::until(stop.wait(), token.test_process(unit, self.priority, wait))
+        let token = rt::until(stop.wait(), token.test_process(unit, self.priority, others, wait))
             .await
             .map_err(|()| Ok(Status::Cancelled))?
             .map_err(|error| Err(unstarted(program, &error)))?;

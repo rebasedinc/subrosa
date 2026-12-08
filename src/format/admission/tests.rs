@@ -185,7 +185,11 @@ fn admission_messages_have_one_bounded_encoding() {
     let memory_only = [&b"sr-admit\x01\x02\x07\x00\x00\x00\x00\x01"[..], &[0; 32], &[4]].concat();
     let exclusive_memory = [&b"sr-admit\x01\x02\x07\x00\x00\x00\x02\x01"[..], &[0; 32], &[4]].concat();
     let compile_without_cpu = [&b"sr-admit\x01\x02\x07\x00\x00\x00\x00\x01"[..], &[0; 32], &[1]].concat();
+    let offer = [&b"sr-admit\x01\x15\x07\x01"[..], &[1; 32]].concat();
+    let choice = [&b"sr-admit\x01\x16\x07\x02\x40"[..], &[1; 32]].concat();
     let cases = [
+        (offer.as_slice(), Message::Offer(7, vec![B3::from_bytes([1; 32])])),
+        (choice.as_slice(), Message::CaseGrant(7, 2, 64, B3::from_bytes([1; 32]))),
         (
             memory_only.as_slice(),
             Message::Ask(
@@ -291,6 +295,8 @@ fn admission_messages_have_one_bounded_encoding() {
         assert_eq!(read(&trailing), None);
     }
     for bytes in [
+        &b"sr-admit\x01\x15\x07\x00"[..],
+        &b"sr-admit\x01\x15\x07\x41"[..],
         exclusive_memory.as_slice(),
         compile_without_cpu.as_slice(),
         &b"sr-admit\x02\x04\x07"[..],

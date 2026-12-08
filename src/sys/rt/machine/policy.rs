@@ -1,6 +1,7 @@
 //! The machine queue. The driver supplies memory availability and native slot ownership.
 
-use crate::format::admission::{Class, Decision, Demand, HISTORY, Limit, Measure, Sample, Wait};
+use crate::digest::B3;
+use crate::format::admission::{Unit, Work, Class, Decision, Demand, HISTORY, Limit, Measure, Sample, Wait};
 
 use super::{QUANTUM, Resource};
 use crate::sys::rt::MOST_TOKENS;
@@ -19,6 +20,8 @@ struct Queued {
     demand: Demand,
     /// The estimate before the action capacity limits it.
     estimate: u64,
+    /// Each later case needs fewer bytes than every earlier choice for this place.
+    alternatives: Vec<(B3, u64)>,
     /// The enforced limit of the root that asks, and its action capacity.
     limits: Vec<Limit>,
     capacity: u64,
@@ -31,6 +34,16 @@ impl Queued {
     /// request runs alone. An explicit demand keeps its bytes, so a demand above the capacity fails.
     fn memory(&self) -> u64 {
         self.estimate.min(self.capacity.max(self.demand.memory))
+    }
+
+    /// The first case that fits. Every choice has the same root, CPU demand and queue position.
+    fn choice(&self, free: u64, idle: bool) -> Option<(Option<B3>, u64)> {
+        if (idle || !self.alone()) && self.needed(idle) <= free {
+            return Some((None, self.memory().min(free)));
+        }
+        self.alternatives.iter().find_map(|&(key, bytes)| {
+            (bytes < self.capacity && bytes <= free).then_some((Some(key), bytes))
+        })
     }
 
     /// Whether this request runs alone: its bytes reach the capacity, so they never fit beside the credits of live
@@ -89,6 +102,7 @@ pub(super) struct Grant {
     /// The enforced limit of the root that asks.
     pub(super) limits: Vec<Limit>,
     pub(super) resource: Resource,
+    pub(super) case: Option<B3>,
     fair: bool,
 }
 
@@ -184,6 +198,7 @@ impl Policy {
         let queued = Queued {
             key,
             estimate: self.estimate(&demand),
+            alternatives: Vec::new(),
             demand,
             capacity: limits.iter().fold(self.capacity, |capacity, limit| {
                 capacity.min(limit.bytes.saturating_sub(super::reserve(limit.bytes)))
@@ -198,6 +213,23 @@ impl Policy {
         self.pending.push(queued);
         self.sequence = self.sequence.saturating_add(1);
         Ok(())
+    }
+
+    /// Adds alternatives to the same request. A grant racing the offer has already selected its case.
+    pub(super) fn offer(&mut self, key: Key, cases: &[B3]) {
+        let Some(index) = self.pending.iter().position(|q| q.key == key && q.demand.cores == 0) else { return };
+        let mut demand = self.pending[index].demand.clone();
+        for &case in cases {
+            demand.unit = Some(Unit { key: case, work: Work::Test });
+            let estimate = self.estimate(&demand);
+            let queued = &mut self.pending[index];
+            if estimate < queued.alternatives.last().map_or(queued.estimate, |&(_, bytes)| bytes) {
+                // The history has at most HISTORY distinct peaks, plus the default. Keep the lightest
+                // offer even when a concurrent history change introduces an additional estimate.
+                if queued.alternatives.len() == HISTORY + 1 { queued.alternatives.pop(); }
+                queued.alternatives.push((case, estimate));
+            }
+        }
     }
 
     /// Selects eligible work. A request that waits withholds no capacity. Each request that fits can start beside an
@@ -222,14 +254,14 @@ impl Policy {
             let free = room.free(&queued.limits);
             count.max(1) <= free_rows
                 && count <= free_cpu
-                && (idle || (!queued.alone() && queued.demand.class != Class::Exclusive))
-                && queued.needed(idle) <= free
+                && (idle || queued.demand.class != Class::Exclusive)
+                && queued.choice(free, idle).is_some()
         };
         // After eight other grants, the oldest waiter that fits wins one grant. Then the oldest waiter that fits and
         // needs the whole machine wins, as it fits only while the machine is free.
         let whole = || {
             (self.pending.iter().filter(fits))
-                .filter(|queued| queued.demand.class == Class::Exclusive || queued.alone())
+                .filter(|queued| queued.demand.class == Class::Exclusive || idle && queued.alone())
                 .min_by_key(|queued| queued.sequence)
         };
         let fair = self
@@ -263,15 +295,14 @@ impl Policy {
             .filter(|slot| !self.held.contains_key(slot))
             .take(count.max(1))
             .collect();
+        let (case, memory) = picked.choice(room.free(&picked.limits), idle)?;
         Some(Grant {
             resource,
+            case,
             fair: fair.is_some(),
             key: picked.key,
             slots,
-            memory: match picked.alone() {
-                true => picked.capacity.min(room.free(&picked.limits)),
-                false => picked.memory(),
-            },
+            memory,
             limits: picked.limits.clone(),
         })
     }
@@ -338,7 +369,7 @@ impl Policy {
         let exclusive = self.exclusive();
         let idle = self.idle();
         self.pending.iter().map(move |queued| {
-            let requested = queued.needed(idle);
+            let requested = queued.alternatives.last().map_or(queued.needed(idle), |&(_, bytes)| bytes.min(queued.needed(idle)));
             let available = room.free(&queued.limits);
             let reason = if exclusive || !idle && queued.demand.class == Class::Exclusive {
                 Wait::Exclusive

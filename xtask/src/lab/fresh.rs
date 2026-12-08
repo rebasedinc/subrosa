@@ -6,7 +6,7 @@ use super::{
 };
 use std::{
     collections::BTreeMap,
-    io::{BufRead, BufReader, Read},
+    io::{self, BufRead, BufReader},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -139,23 +139,15 @@ impl Arm<'_> {
         let mut suite = None;
         for (spec, result) in specs.iter().zip(results) {
             if result.status != Status::Exited(0) {
-                let mut error = String::new();
-                result
-                    .stdout
-                    .reader()
-                    .and_then(|mut r| r.read_to_string(&mut error))
-                    .map_err(named(self.sr))?;
-                result
-                    .stderr
-                    .reader()
-                    .and_then(|mut r| r.read_to_string(&mut error))
-                    .map_err(named(self.sr))?;
+                for capture in [&result.stdout, &result.stderr] {
+                    let mut reader = capture.reader().map_err(named(self.sr))?;
+                    io::copy(&mut reader, &mut io::stderr().lock()).map_err(named(self.sr))?;
+                }
                 return Err(format!(
-                    "{} {:?}: {}\n{}",
+                    "{} {:?}: {}",
                     self.sr.display(),
                     spec.args,
-                    result.status.ended(spec.deadline),
-                    crate::run::tail(&error)
+                    result.status.ended(spec.deadline)
                 ));
             }
             if spec.args.iter().any(|arg| arg == "test") {

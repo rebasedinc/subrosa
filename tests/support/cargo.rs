@@ -13,6 +13,8 @@ pub(crate) fn consumer(dir: &std::path::Path, home: &std::path::Path) -> std::pr
 }
 
 /// The Cargo and the rustc of `sysroot`, with the home `home` and only the variables of the host that Cargo reads.
+/// It runs no wrapper of rustc that a configuration above `dir` names. A server that `sccache` starts keeps the
+/// temporary directory of the test case, which `sr test` removes, and then each compile through that server fails.
 pub(crate) fn selected(
     dir: &std::path::Path,
     home: &std::path::Path,
@@ -22,7 +24,10 @@ pub(crate) fn selected(
     cargo.current_dir(dir).env_clear();
     host(&mut cargo);
     let rustc = sysroot.join(format!("bin/rustc{}", std::env::consts::EXE_SUFFIX));
-    cargo.env("CARGO_HOME", home).env("RUSTC", rustc);
+    cargo
+        .env("CARGO_HOME", home)
+        .env("RUSTC", rustc)
+        .env("RUSTC_WRAPPER", "");
     cargo
 }
 

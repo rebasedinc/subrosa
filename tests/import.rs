@@ -1814,6 +1814,11 @@ fn sr_answers_the_queries_of_cargo_as_cargo_does() {
         if report {
             command.env("SUBROSA_CARGO_REPORT", dir.join("op/0.cargo"));
         }
+        // Cargo reads the configuration of the home of the host, and runs no wrapper of rustc that it names
+        // ([`cargo::selected`]).
+        if program != env!("CARGO_BIN_EXE_sr") {
+            command.env("RUSTC_WRAPPER", "");
+        }
         let output = command.output().unwrap();
         let text = |bytes| String::from_utf8(bytes).unwrap();
         assert_eq!(

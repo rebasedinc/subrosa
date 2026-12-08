@@ -2,6 +2,20 @@
 
 Let an agent run `sr` and read its results.
 
+## Check a Cargo workspace before import
+
+Run `sr --format json ci --locked` from the workspace root with a committed `Cargo.lock`.
+Read one JSON object per line from standard output. Each `case` record identifies a test and its outcome.
+A successful Cargo trial ends with these two records.
+
+```jsonl
+{"type":"obligation","name":"check","status":"passed"}
+{"type":"obligation","name":"test","status":"passed"}
+```
+
+Use the process exit code for the job result. A lockfile error can end CI before it emits an `obligation` record.
+[CI setup and test policy](ci.md#try-ci-on-a-cargo-workspace)
+
 ## Import a project
 
 1. Run `sr import --check` in the Cargo workspace.

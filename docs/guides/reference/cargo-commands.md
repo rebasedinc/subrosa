@@ -11,6 +11,7 @@ This page gives the `sr` command for each Cargo command.
 | Build | `cargo build` | [`sr build`](commands.md#sr-build) | |
 | Run a binary | `cargo run` | [`sr run`](commands.md#sr-run) | |
 | Test | `cargo test`, `cargo nextest run` | [`sr test`](commands.md#sr-test) | Each test runs in a process of its own, as under nextest. |
+| Check and test a workspace in CI | `cargo check --workspace --locked`, then `cargo test --workspace --locked` | [`sr ci --locked`](commands.md#sr-ci) | Uses the existing Cargo manifests and committed lockfile. [Cargo CI trial](../ci.md#try-ci-on-a-cargo-workspace) |
 | Measure the coverage of the tests | `cargo llvm-cov` | [`sr test --coverage <format>`](commands.md#sr-test) | |
 | Bench | `cargo bench` | [`sr bench`](commands.md#sr-bench) | |
 | Fuzz | `cargo fuzz` | [`sr fuzz`](commands.md#sr-fuzz) | |

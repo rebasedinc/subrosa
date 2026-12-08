@@ -17,13 +17,15 @@ Bun’s Rust workspace provides a larger example. The guide builds `bun_hpack`, 
    Import report: 2 unsupported above, 1 at a boundary, 5 native facilities. `sr import --check` gives each line.
    ```
 
-   The trial reads the Cargo files as `sr import` does, and writes only below `target/.subrosa/`.
+   The trial reads the Cargo files as `sr import` does. Subrosa writes its trial outputs under `target/.subrosa/`.
+   Project build scripts and tests can also write files.
    Each warning above the status is an unsupported line of the import report: a Cargo behavior that the trial does
    not keep. `sr check`, `sr test`, `sr run`, and `sr doc` run as a trial too.
-   Unsharded `sr ci` checks and tests the workspace alongside your Cargo job. [Try CI on a Cargo workspace](ci.md#try-ci-on-a-cargo-workspace)
    Commands that require native manifests stop with `SR1010`. With `--locked`, a missing or stale `Cargo.lock` gives `SR6008`.
 
-3. To stop, run `sr clean`. It removes the output directory of the trial, and the files of Cargo stay.
+3. To evaluate CI before import, run `sr ci --locked` in an optional job with a committed `Cargo.lock`.
+   Compare its workspace checks and test results with your required Cargo job. [Try CI on a Cargo workspace](ci.md#try-ci-on-a-cargo-workspace)
+4. To remove the trial outputs, run `sr clean`. It keeps Cargo's own build outputs.
 
 The trial and import read a single built-in `build.target` from the project's Cargo configuration.
 Import writes that target to `default-target`. Export keeps the original Cargo configuration.

@@ -20,9 +20,8 @@ runs:
         WORKFLOW: ${{ inputs.workflow }}
       run: |
         set -euo pipefail
-        sha="$(curl --disable --proto '=https' --proto-redir '=https' -fsSL -H "Authorization: Bearer $GH_TOKEN" \
-          "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/$WORKFLOW/runs?branch=main&status=success&per_page=1" \
-          | grep -m1 -o '"head_sha": *"[0-9a-f]\{40\}"' | grep -o '[0-9a-f]\{40\}' || true)"
+        sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$WORKFLOW/runs?branch=main&status=success&per_page=1" \
+          --jq '.workflow_runs[0].head_sha // empty')
         # A shallow checkout holds no older commit, so the check fails for it, and the output is empty.
         if [[ -n "$sha" ]] && ! git merge-base --is-ancestor "$sha" HEAD 2>/dev/null; then sha=""; fi
         echo "sha=$sha" >> "$GITHUB_OUTPUT"

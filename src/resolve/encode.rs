@@ -627,6 +627,7 @@ impl<'a, I: Index> Encoding<'a, I> {
 
     /// Rule 10 for the requirements of the edges `first` and `second` of the root on one package: when they apply
     /// together, neither takes a bucket that the other does not take. Edges with one requirement share their choice.
+    /// Two requirements that only a test crate links together and that match no common bucket state nothing.
     fn together(&mut self, (first, second): (&Sibling, &Sibling), out: &mut Vec<Incompatibility>) {
         let ((when, (start, end), choice, Cause::Fact(a)), (other, (from, to), chosen, Cause::Fact(b))) =
             (first, second)
@@ -637,10 +638,15 @@ impl<'a, I: Index> Encoding<'a, I> {
         else {
             return;
         };
-        let requirements = &self.request.requirements;
-        if !validate::together(&requirements[x as usize], &requirements[y as usize])
-            || choice.is_some_and(|choice| *chosen == Some(choice))
-        {
+        let (a, b) = (
+            &self.request.requirements[x as usize],
+            &self.request.requirements[y as usize],
+        );
+        if !validate::together(a, b) || choice.is_some_and(|choice| *chosen == Some(choice)) {
+            return;
+        }
+        let bucket = |at: u32| self.sets[at as usize].0;
+        if validate::tested(a, b) && !(*start..*end).any(|at| (*from..*to).any(|taken| bucket(taken) == bucket(at))) {
             return;
         }
         let mut cause = None;

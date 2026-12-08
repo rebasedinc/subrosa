@@ -892,7 +892,9 @@ pub(super) const CODES: &[Code] = &[
                       The diagnostic names both packages, the target, and the requirements. Give different packages \
                       different local names. For two versions of the same package, use a common requirement or \
                       conditions that cannot apply together. `sr lock` checks versions that must agree on a declared \
-                      target or everywhere under one condition.",
+                      target or everywhere under one condition. An entry of `[deps]` and an entry of `[test-deps]` \
+                      with no common version take a version each, as in Cargo. Then each crate that links one of \
+                      them builds, and only a test crate, which links both, stops.",
     },
     Code {
         code: "SR5001",

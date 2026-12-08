@@ -27,7 +27,8 @@
 //!    ([`asked`]). The lock records the binding of an entry that accepts no newer version that it matches, and derives
 //!    each other one by this rule.
 //! 10. Two requirements for the same package and source that apply together ([`together`]) bind one version. One crate links
-//!     both under one name.
+//!     both under one name. Two that only a test crate links together ([`tested`]) and that match no common bucket bind
+//!     a package each, as in Cargo: each other crate of the member builds, and the plan refuses that test crate (SR4029).
 //!
 //! A dev edge never applies. An edge to a package of the workspace binds nothing here.
 
@@ -257,6 +258,12 @@ pub(super) fn together(a: &Requirement, b: &Requirement) -> bool {
             (None, None) => x.spec().when == y.spec().when,
             _ => false,
         }
+}
+
+/// Whether only a test crate links both `a` and `b`, which apply together: one of them is of a test table. Each crate
+/// that the package builds links the other alone, or neither.
+pub(super) fn tested(a: &Requirement, b: &Requirement) -> bool {
+    a.dep.class == DepClass::Test || b.dep.class == DepClass::Test
 }
 
 /// Whether `dep` applies at each version that has it: an edge to a package outside the workspace, of no dev table and
@@ -745,6 +752,23 @@ impl<'a, I: Index> Validator<'a, I> {
         }
     }
 
+    /// Whether rule 10 binds the requirements `a` and `b` to one version: they are for one package of one source and
+    /// apply together, and a crate that the package builds links both, or they match a common bucket.
+    fn unites(&mut self, a: &Requirement, b: &Requirement) -> Result<bool, Stop> {
+        let (Some((source, name, x, ..)), Some((other, named, y, ..))) = (want(&a.dep), want(&b.dep)) else {
+            return Ok(false);
+        };
+        if name != named || !together(a, b) {
+            return Ok(false);
+        }
+        let source = self.target((source, name, x))?;
+        if source != self.target((other, named, y))? {
+            return Ok(false);
+        }
+        let xs = self.buckets(&source, name, x)?.to_vec();
+        Ok(!tested(a, b) || self.buckets(&source, name, y)?.iter().any(|bucket| xs.contains(bucket)))
+    }
+
     /// Whether `terms` follow from rule 10 for the requirements `first` and `second`, which apply together and differ in
     /// their requirements: the root, and the choice of each one that matches two buckets or more, give them two buckets.
     fn together(&mut self, subjects: &[Subject], (first, second): (u32, u32), terms: &[Term]) -> Result<bool, Stop> {
@@ -752,16 +776,13 @@ impl<'a, I: Index> Validator<'a, I> {
         let (Some(a), Some(b)) = (requirements.get(first as usize), requirements.get(second as usize)) else {
             return Ok(false);
         };
-        let (Some((source, name, x, ..)), Some((other, named, y, ..))) = (want(&a.dep), want(&b.dep)) else {
+        let (Some((source, name, x, ..)), Some((_, _, y, ..))) = (want(&a.dep), want(&b.dep)) else {
             return Ok(false);
         };
-        if name != named || !together(a, b) || x == y {
+        if x == y || !self.unites(a, b)? {
             return Ok(false);
         }
         let source = self.target((source, name, x))?;
-        if source != self.target((other, named, y))? {
-            return Ok(false);
-        }
         let (xs, ys) = (
             self.buckets(&source, name, x)?.to_vec(),
             self.buckets(&source, name, y)?.to_vec(),
@@ -1176,7 +1197,22 @@ impl<I: Index> Check<'_, I> {
 
     /// Checks that a requirement or an edge binds each record, and rules 7 and 8. Then makes the accepted solution, with
     /// the record of each requirement in `requirements`.
-    fn finish(self, requirements: &[Option<usize>]) -> Result<Solution, Stop> {
+    fn finish(mut self, requirements: &[Option<usize>]) -> Result<Solution, Stop> {
+        // Rule 10 reads the buckets of each requirement, so it comes before the shared use of the validator.
+        let request = self.validator.request;
+        let mut apart = false;
+        for (requirement, to) in request.requirements.iter().zip(requirements) {
+            for (other, held) in request.requirements.iter().zip(requirements) {
+                let two = (to.zip(*held)).is_some_and(|(to, held)| {
+                    let ((source, name, bucket), (from, named, taken)) =
+                        (&self.held[to].package, &self.held[held].package);
+                    source == from && name == named && bucket != taken
+                });
+                if two {
+                    apart |= self.validator.unites(requirement, other)?;
+                }
+            }
+        }
         let validator = &self.validator;
         if self.held.iter().any(|held| !held.bound) {
             return Err(broken("a version that no requirement or edge binds"));
@@ -1212,16 +1248,6 @@ impl<I: Index> Check<'_, I> {
                 "an edge that binds an older version than one that its package binds and that it matches",
             ));
         }
-        // Rule 10.
-        let apart = bound().any(|(requirement, to)| {
-            bound().any(|(other, held)| {
-                (to.zip(*held)).is_some_and(|(to, held)| {
-                    let (source, name, bucket) = &self.held[to].package;
-                    let (from, named, taken) = &self.held[held].package;
-                    source == from && name == named && bucket != taken && together(requirement, other)
-                })
-            })
-        });
         if apart {
             return Err(broken("two requirements that apply together, which bind two versions"));
         }

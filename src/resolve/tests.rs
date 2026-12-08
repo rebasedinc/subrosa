@@ -871,7 +871,9 @@ fn the_entries_of_a_package_share_the_newest_version_that_each_matches() {
 /// conditions in an open set, and a build dependency beside a dependency, take a version each, also when no version
 /// serves both. Entries that apply together with no common version, or with no common version that has the features
 /// of each, are a conflict at the lock, which names the entries and the target. Catches the plan that stopped at SR4029
-/// for entries that one version serves, and a lock that a build of a declared target cannot link (2026-12-04). Oracle:
+/// for entries that one version serves, and a lock that a build of a declared target cannot link (2026-12-04). Only a
+/// test crate links an entry of `[deps]` and one of `[test-deps]` together, so `^1` beside a test `^2` takes a version
+/// each, as Cargo locks them. Catches a lock conflict for a package that Cargo builds (2026-12-08). Oracle:
 /// the rule, applied by hand to the fixtures, with `x86_64-unknown-linux-gnu` holding `unix` and `target_os = "linux"`.
 #[test]
 fn the_entries_that_apply_together_share_one_version() {
@@ -886,6 +888,8 @@ fn the_entries_that_apply_together_share_one_version() {
     );
     let tested = "p = \">=1\"\n\n[test-deps]\np = \">=1, <3\"\n";
     assert_eq!(solve(tested, "", &lines), ["p 2.0.0"]);
+    let split = "p = \"^1\"\n\n[test-deps]\np = \"^2\"\n";
+    assert_eq!(solve(split, "", &lines), ["p 1.0.0", "p 2.0.0"]);
     // Different packages can use one local name. Only a crate that links both has an ambiguous input.
     let renamed =
         "shared = { package = \"p\", version = \"1\" }\n[test-deps]\nshared = { package = \"q\", version = \"1\" }\n";

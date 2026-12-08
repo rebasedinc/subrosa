@@ -1667,6 +1667,12 @@ fn the_rows_of_contexts_pass_only_on_the_results_of_each_context() {
 /// which was the result under Cargo, and under subrosa until the plan held this rule (2026-12-04). Oracle: the fixture
 /// by hand. `alpha 1` and `alpha 2` share no version. `cfg(any(unix, windows))` and `cfg(not(target_os = "none"))`
 /// hold on each lane host, and `cfg(unix)` and `cfg(windows)` hold on none together.
+///
+/// Only a test crate links an entry of `[deps]` and an entry of `[test-deps]` together. So such a pair with no common
+/// version takes a version each: the check of the library passes, and `sr test` stops with SR4029. Catches the lock
+/// conflict (SR6010) that stopped each command of such a project: 38 crates of crates.io had this shape on
+/// 2026-12-07. Oracle: Cargo 1.102 by hand, for `itoa = "1"` beside a dev `itoa = "0.4"`. It locks both versions,
+/// `cargo build` passes, and `cargo test` fails with E0464.
 #[test]
 fn two_entries_that_apply_together_bind_one_package() {
     let scratch = Scratch::new("entry-versions");
@@ -1719,6 +1725,25 @@ fn two_entries_that_apply_together_bind_one_package() {
         stderr.contains(refused) && stderr.contains(entries) && !stderr.contains("E0464"),
         "{stderr}"
     );
+    let tested = format!(
+        "[package]\nname = \"app\"\n\n[deps]\nalpha = \"1\"\n\n[test-deps]\nalpha = \"2\"\n\n\
+         [toolchain]\nchannel = \"{pin}\"\n\n\
+         [[policy.allow.duplicates]]\npackage = \"alpha\"\nbuckets = [\"1\", \"2\"]\nreason = \"one for the tests\"\n"
+    );
+    scratch.write("subrosa.toml", &tested);
+    let library = check();
+    assert_eq!(
+        library.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&library.stderr)
+    );
+    let tests = scratch.sr(&["test", "--set", index.as_str()]);
+    let stderr = String::from_utf8_lossy(&tests.stderr);
+    let entries = "`, the entries `^1` and `^2` of `alpha` apply together\n  = note: no one version satisfies both \
+                   requirements\n";
+    assert_eq!(tests.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains(refused) && stderr.contains(entries), "{stderr}");
 }
 
 /// Contract (rule 9): an entry binds the newest version of its package, among those that its dependent binds, that it

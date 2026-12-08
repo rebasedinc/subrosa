@@ -2405,19 +2405,22 @@ fn worktree(
             })
         };
         let args = ["build", "--locked", "--workspace"];
-        let observed_sr = |binary: &Path, tree: &Path, compiler: &[String], store: &str| {
+        let observed_sr = |binary: &Path, tree: &Path, compiler: &[String], (store, admission): (&str, &str)| {
             let mut command = sr_command(
                 binary,
                 tree,
                 (&trial.join(store), compiler),
                 &[&["--offline", "run", "--locked", "--isolated"][..], WORKTREE_RUN].concat(),
             );
-            command.env("SUBROSA_ADMISSION", trial.join(format!("{store}-admission")));
+            // A short name: the socket of the service takes this path, and macOS gives a socket path 104 bytes.
+            command.env("SUBROSA_ADMISSION", trial.join(admission));
             command
         };
         let command = |tool: usize, tree: &Path, compiler: &[String]| match (tools[tool], &server) {
-            ("sr", _) if observed => observed_sr(sr, tree, compiler, "store"),
-            ("base", _) if observed && let Base::Sr(other) = base => observed_sr(other, tree, compiler, "base-store"),
+            ("sr", _) if observed => observed_sr(sr, tree, compiler, ("store", "a1")),
+            ("base", _) if observed && let Base::Sr(other) = base => {
+                observed_sr(other, tree, compiler, ("base-store", "a0"))
+            }
             ("cargo", _) if observed => cargo_command(
                 &cargo,
                 &toolchain,

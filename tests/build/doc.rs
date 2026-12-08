@@ -1433,10 +1433,10 @@ fn gate_script(mark: &str, wait: &str, code: i32) -> String {
 }
 
 /// A failed documentation group releases its claim while an independent build script still runs.
-/// The first rustdoc holds the claim until both it and the build script start.
+/// The first rustdoc and build script occupy two slots. The machine lease keeps both slots available.
 /// The second command must document both dependencies and finish before the test releases the build script.
 #[test]
-fn a_failed_group_lets_the_claim_of_its_key_go_at_once() {
+fn machine_lease_a_failed_group_lets_the_claim_of_its_key_go_at_once() {
     let t = "#[cfg(doc)]\ng::mark!(\"t\");\n#[cfg(doc)]\ng::wait!(\"go\");\n#[cfg(doc)]\ncompile_error!(\"no docs of `t`\");\n\n\
              /// A thing.\npub struct Thing;\n";
     let scratch = grouped("doc-claim-failed", &["one", "two"], &[("t", &["g"], t)], &["t"]);
@@ -1569,10 +1569,10 @@ fn an_interrupt_of_two_shared_steps_leaves_no_record_of_the_group() {
 }
 
 /// Concurrent rustdoc writers must produce the same tree as serial writers.
-/// Each writer waits for its peers before it writes. The fixture uses up to three available CPU slots.
+/// Each writer waits for its peers. The machine lease reserves up to three CPU slots for those writers.
 /// The serial run uses the same crates and starts with every gate open.
 #[test]
-fn shared_steps_at_once_give_the_tree_of_one_at_a_time() {
+fn machine_lease_shared_steps_at_once_give_the_tree_of_one_at_a_time() {
     let slots = std::thread::available_parallelism().unwrap().get().min(3);
     assert!(slots >= 2, "concurrent rustdoc writers require two CPU slots");
     let names = &["x", "y", "z"][..slots];

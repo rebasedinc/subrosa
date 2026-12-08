@@ -178,22 +178,98 @@ fn check(host: &str, old: &Path, next: &Path) -> Result<(), String> {
 /// Publishes the draft release of `tag` as the latest release, when the receipt of each archive authenticates that
 /// archive with the release key. So the latest release never lacks a receipt, which each install requires.
 fn publish(tag: &str) -> Result<(), String> {
+    if tag != format!("subrosa-v{}", subrosa::VERSION) {
+        return Err(format!("the product version does not match {tag}"));
+    }
+    let revision = probe("git", &["rev-parse", "HEAD"])?;
+    let remote = probe(
+        "gh",
+        &[
+            "api",
+            &format!("repos/rebasedinc/subrosa/git/ref/tags/{tag}"),
+            "--jq",
+            ".object.sha",
+        ],
+    )?;
+    if revision != remote || !probe("git", &["status", "--porcelain"])?.is_empty() {
+        return Err("publication requires a clean checkout of the tagged commit".into());
+    }
     let dir = crate::scratch::Scratch::new("dist-publish").map_err(|error| error.to_string())?;
     let gh = |verb: &str| {
         let mut command = Command::new("gh");
         command.args(["release", verb, tag, "--repo", subrosa::REPOSITORY]);
         command
     };
+    if crate::run::output(gh("view").args([
+        "--json",
+        "isDraft,isPrerelease",
+        "--jq",
+        ".isDraft and (.isPrerelease | not)",
+    ]))? != "true"
+    {
+        return Err(format!("{tag} must be a draft of a stable release"));
+    }
     step("download the draft release", gh("download").arg("--dir").arg(&*dir))?;
     let file = |name: &str| fs::read(dir.join(name)).map_err(named(dir.join(name)));
+    for name in ["install.sh", "install.ps1"] {
+        let source = root().join("installer").join(name);
+        if file(name)? != fs::read(&source).map_err(named(&source))? {
+            return Err(format!("the draft installer {name} differs from the tagged source"));
+        }
+    }
+    let mut checksums = Vec::new();
     for target in release::TARGETS {
         let name = release::archive(target);
         let checksum = release::checksum(&name, &Sha256::of(&file(&name)?));
-        if !release::verified(&file(&format!("{name}.sha256.sig"))?, &checksum) {
+        if file(&format!("{name}.sha256"))? != checksum.as_bytes()
+            || !release::verified(&file(&format!("{name}.sha256.sig"))?, &checksum)
+        {
             return Err(format!("the receipt of `{name}` does not authenticate it"));
         }
+        step(
+            "verify the archive provenance",
+            Command::new("gh")
+                .args(["attestation", "verify"])
+                .arg(dir.join(&name))
+                .args([
+                    "--repo",
+                    "rebasedinc/subrosa",
+                    "--signer-workflow",
+                    "rebasedinc/subrosa/.github/workflows/release.yml",
+                    "--source-ref",
+                    &format!("refs/tags/{tag}"),
+                    "--source-digest",
+                    &revision,
+                ]),
+        )?;
+        checksums.push((name, checksum));
     }
-    step("publish the release", gh("edit").args(["--draft=false", "--latest"]))
+    checksums.sort_unstable();
+    let aggregate: String = checksums.into_iter().map(|(_, checksum)| checksum).collect();
+    if file("sha256.sum")? != aggregate.as_bytes() {
+        return Err("sha256.sum differs from the signed archive checksums".into());
+    }
+    if fs::read_dir(&*dir).map_err(named(&*dir))?.count() != 3 + 3 * release::TARGETS.len() {
+        return Err("the release draft contains unexpected assets".into());
+    }
+    step("publish the release", gh("edit").args(["--draft=false", "--latest"]))?;
+    step(
+        "update the release website",
+        Command::new("gh").args([
+            "workflow",
+            "run",
+            "publish.yml",
+            "--repo",
+            "rebasedinc/subrosa-web",
+            "--ref",
+            "main",
+            "-f",
+            &format!("tag={tag}"),
+        ]),
+    )
+    .map_err(|error| {
+        format!("{tag} is public. Run gh workflow run publish.yml --repo rebasedinc/subrosa-web --ref main -f tag={tag}. {error}")
+    })
 }
 
 /// The command `program` with only the variables that a new user of this host has: the home `home`, and a `PATH` of the

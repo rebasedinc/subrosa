@@ -152,14 +152,14 @@ and its `.sha256.sig` file. These steps are for macOS and Linux. On Windows, the
 
 Then put the directory on the path, as step 2 of [Install the latest release](#install-the-latest-release) shows.
 
-A release has the file `sha256.sum` with the checksum of each archive. Public releases also carry SLSA v1 provenance for each archive. GitHub CLI checks that the workflow `release-build.yml` built the archive from the tag of the release and
+A release has the file `sha256.sum` with the checksum of each archive. Public releases also carry SLSA v1 provenance for each archive. GitHub CLI checks that the workflow `release.yml` attested the archive for the tag of the release and
 from its commit. This check needs a login of GitHub CLI. Set `tag` to the tag of the release, such as
 `subrosa-v0.1.0`.
 
 ```sh
 commit=$(gh api "repos/rebasedinc/subrosa/commits/$tag" --jq .sha)
 gh attestation verify "$archive" --repo rebasedinc/subrosa \
-  --signer-workflow rebasedinc/subrosa/.github/workflows/release-build.yml \
+  --signer-workflow rebasedinc/subrosa/.github/workflows/release.yml \
   --source-ref "refs/tags/$tag" --source-digest "$commit"
 ```
 

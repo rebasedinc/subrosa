@@ -12,10 +12,7 @@ use std::sync::LazyLock;
 
 use subrosa::{
     engine::Engine,
-    format::{
-        record, slot,
-        state::{self, Header},
-    },
+    format::state::{self, Header},
     project::QUERIES,
     sys::rt::Runtime,
 };
@@ -28,19 +25,6 @@ const BUILD: &str = "fuzz";
 static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| Runtime::new().expect("fuzz runtime"));
 
 fn run(data: &[u8]) {
-    if data.len() <= slot::MAX {
-        let mut framed = record::start(slot::KIND);
-        framed.extend_from_slice(data);
-        let mut old = record::start((slot::KIND.0, 1));
-        old.extend_from_slice(data);
-        for frame in [data, &record::seal(framed)] {
-            if let Some(snapshot) = slot::Snapshot::read(frame) {
-                assert_eq!(snapshot.write(&mut [0; slot::MAX]), Some(frame));
-            }
-        }
-        // A frame of the first version has another layout, so it never reads.
-        assert_eq!(slot::Snapshot::read(&record::seal(old)), None);
-    }
     RUNTIME.run(async |runtime| {
         let load = async |bytes: Vec<u8>| {
             let size = bytes.len() as u64;

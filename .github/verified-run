@@ -1,0 +1,33 @@
+#!/usr/bin/env python3
+"""Find a passing run on the reviewed branch that executed every required job."""
+import json
+import os
+import subprocess
+import sys
+from urllib.parse import urlencode
+
+workflow, branch, *required = sys.argv[1:]
+repo = os.environ["GITHUB_REPOSITORY"]
+sha = os.environ["GITHUB_SHA"]
+
+def api(path):
+    return json.loads(subprocess.check_output(["gh", "api", f"repos/{repo}/actions/{path}"]))
+
+# Select by revision and branch. A dry run and a tag request use the same release workflow.
+filters = {"head_sha": sha, "branch": branch, "per_page": 100}
+if workflow == "release.yml":
+    filters["status"] = "completed"
+query = urlencode(filters)
+for run in api(f"workflows/{workflow}/runs?{query}")["workflow_runs"]:
+    if run["event"] not in ("push", "workflow_dispatch") or run["head_repository"]["full_name"] != repo:
+        continue
+    jobs = api(f"runs/{run['id']}/jobs?per_page=100")["jobs"]
+    results = {job["name"]: job["conclusion"] for job in jobs}
+    if workflow == "release.yml" and results.get(required[0]) == "skipped":
+        continue
+    if run["conclusion"] == "success" and all(results.get(name) == "success" for name in required):
+        print(run["id"])
+        break
+    raise SystemExit(f"{workflow} did not pass all required jobs on {sha}: {run['html_url']}")
+else:
+    raise SystemExit(f"Run {workflow} on {branch} at {sha} before continuing.")

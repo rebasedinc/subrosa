@@ -15,7 +15,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: subrosa-release
+  group: subrosa-release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -24,40 +24,163 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      actions: read
     outputs:
-      tag: ${{ steps.read.outputs.tag }}
+      tag: ${{ steps.check.outputs.tag }}
+      rehearsal: ${{ steps.check.outputs.rehearsal }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: check
+        name: Verify the reviewed commit and its native CI results
+        env:
+          SHA: ${{ inputs.sha }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$GITHUB_SHA" = "$SHA"
+          tag=$(.github/release-tag)
+          git check-ref-format "refs/tags/$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [[ "$DRY_RUN" == true ]]; then
+            test "$GITHUB_REF_TYPE" = branch
+            branch=$GITHUB_REF_NAME
+          else
+            [[ "$GITHUB_REF" == refs/heads/main || "$GITHUB_REF" == "refs/tags/$tag" ]]
+            branch=main
+            test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$SHA"
+          fi
+          .github/verified-run ci.yml "$branch" plan linux-x64-gnu linux-arm64-gnu windows-x64-msvc self-host
+          if [[ "$DRY_RUN" == false ]]; then
+            rehearsal=$(.github/verified-run release.yml main 'Verify the four archives and installers')
+            echo "rehearsal=$rehearsal" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: build ${{ matrix.target }}
+    if: inputs.dry_run
+    needs: candidate
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+          - target: x86_64-pc-windows-msvc
+            runner: windows-2025
+          - target: aarch64-apple-darwin
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
     steps:
       - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
         with:
           persist-credentials: false
-      - id: read
-        name: Read the reviewed version
+
+      - uses: ./.github/actions/rust
+        with:
+          host-triple: ${{ matrix.target }}
+
+      - name: cargo xtask dist build
+        shell: bash
+        run: cargo xtask dist build
+
+      - name: Verify the archive revision and checksum
+        shell: bash
+        working-directory: target/dist/release
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          case "$TARGET" in
+            *-windows-*) archive="subrosa-$TARGET.zip" ;;
+            *) archive="subrosa-$TARGET.tar.gz" ;;
+          esac
+          test "$(cat "$archive.revision")" = "$GITHUB_SHA"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            shasum -a 256 -c "$archive.sha256"
+          else
+            sha256sum --check --strict "$archive.sha256"
+          fi
+          version=$(cd "$GITHUB_WORKSPACE" && .github/release-tag)
+          version=${version%$'\r'}
+          dir=$(mktemp -d)
+          if [[ "$TARGET" == *-windows-* ]]; then
+            python3 -m zipfile -e "$archive" "$dir"
+            binary="$dir/subrosa-$TARGET/sr.exe"
+          else
+            tar -xzf "$archive" -C "$dir"
+            binary="$dir/subrosa-$TARGET/sr"
+          fi
+          test "$(cat "$dir/subrosa-$TARGET/RELEASE")" = "${version#subrosa-v} $GITHUB_SHA"
+          cmp "$dir/subrosa-$TARGET/LICENSE" "$GITHUB_WORKSPACE/LICENSE"
+          actual=$(PATH='' "$binary" --version)
+          test "${actual%$'\r'}" = "subrosa ${version#subrosa-v} ($GITHUB_SHA)"
+
+      - uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
+        with:
+          name: release-${{ matrix.target }}
+          path: target/dist/release/subrosa-${{ matrix.target }}.*
+          if-no-files-found: error
+
+  bundle:
+    name: Verify the four archives and installers
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      # The installers of the tag, which the release serves as `install.sh` and `install.ps1`.
+      - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: installer
+
+      - name: Check each archive and write sha256.sum
         shell: bash
         env:
-          SHA: ${{ inputs.sha }}
-          DRY_RUN: ${{ inputs.dry_run }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          test "$GITHUB_SHA" = "$SHA"
-          test "$DRY_RUN" = true || test "$GITHUB_REF" = refs/heads/main
-          tag=$(.github/release-tag)
-          git check-ref-format "refs/tags/$tag"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          export LC_ALL=C
+          mkdir publish
+          # The archive of each host of the matrix, by its exact name, built from the reviewed commit.
+          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-apple-darwin; do
+            case $target in
+              *-windows-*) archive=subrosa-$target.zip ;;
+              *) archive=subrosa-$target.tar.gz ;;
+            esac
+            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "release-$target" --dir "release/$target"
+            if [ "$(cat "release/$target/$archive.revision")" != "$GITHUB_SHA" ]; then
+              echo "::error::$archive is built from $(cat "release/$target/$archive.revision"), not $GITHUB_SHA"
+              exit 1
+            fi
+            (cd "release/$target" && sha256sum --check --strict -- "$archive.sha256")
+            cp "release/$target/$archive" "release/$target/$archive.sha256" publish/
+          done
+          (cd publish && cat -- *.sha256 > sha256.sum && sha256sum --check --strict sha256.sum && cat sha256.sum)
+          cp installer/install.sh installer/install.ps1 publish/
 
-  checks:
-    needs: candidate
-    uses: ./.github/workflows/ci.yml
-    permissions:
-      contents: read
-      actions: read
+      - uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
+        with:
+          name: release-bundle
+          path: publish/*
+          if-no-files-found: error
 
   tag:
-    if: ${{ !inputs.dry_run }}
-    needs: [candidate, checks]
+    if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
+    needs: candidate
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: release
     permissions:
       contents: write
+      actions: write
     steps:
       - name: Tag the checked main commit
         shell: bash
@@ -75,35 +198,46 @@ jobs:
             test "$refs" = "commit $GITHUB_SHA"
           fi
 
-  rehearsal:
-    if: ${{ inputs.dry_run }}
-    needs: [candidate, checks]
-    uses: ./.github/workflows/native-archives.yml
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG" -f sha="$GITHUB_SHA" -f dry_run=false
+
+  publish:
+    name: Stage draft
+    if: ${{ !inputs.dry_run && github.ref_type == 'tag' }}
+    needs: candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
     permissions:
       actions: read
-      contents: read
-    with:
-      sha: ${{ inputs.sha }}
-      dry_run: true
-
-  archives:
-    needs: [candidate, checks, tag]
-    if: ${{ !inputs.dry_run }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 110
-    permissions:
-      actions: write
-      checks: read
-      contents: read
+      contents: write
+      id-token: write
+      attestations: write
     steps:
-      - name: Build four archives and wait for the dispatched run
+      - name: Download the verified bundle
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.candidate.outputs.tag }}
+          REHEARSAL: ${{ needs.candidate.outputs.rehearsal }}
         run: |
-          run=$(gh api --method POST -H 'X-GitHub-Api-Version: 2026-03-10' \
-            "repos/$GITHUB_REPOSITORY/actions/workflows/release-build.yml/dispatches" \
-            -f ref="$TAG" -f "inputs[sha]=$GITHUB_SHA" -f "inputs[dry_run]=false" --jq .workflow_run_id)
-          [[ "$run" =~ ^[1-9][0-9]*$ ]]
-          gh run watch "$run" --repo "$GITHUB_REPOSITORY" --interval 30 --exit-status
+          gh run download "$REHEARSAL" --repo "$GITHUB_REPOSITORY" --name release-bundle --dir publish
+          (cd publish && sha256sum --check --strict sha256.sum)
+
+      # `gh attestation verify` checks this provenance against each archive.
+      # GitHub attests in a private repository only on GitHub Enterprise Cloud.
+      - uses: "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8" # v4.2.2
+        if: ${{ !github.event.repository.private }}
+        with:
+          subject-checksums: publish/sha256.sum
+
+      # `--clobber`, so that a run again after a failure of the upload completes the release.
+      - name: Stage the release assets in a draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft >/dev/null; then
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --draft --title "$GITHUB_REF_NAME" --generate-notes
+          fi
+          test "$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber publish/*

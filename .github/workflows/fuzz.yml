@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: deep-fuzz-${{ github.ref }}
+  group: deep-fuzz
   cancel-in-progress: false
 
 jobs:
@@ -40,19 +40,24 @@ jobs:
               if selected not in names:
                   raise SystemExit("Unknown fuzz target")
               names = [selected]
+          # These six targets exhausted the previous Linux campaign budget.
+          slow = {"deflate", "log", "manifest", "nextest", "state", "xz"}
+          groups = [[name] for name in names if name in slow]
+          fast = [name for name in names if name not in slow]
+          groups += [fast[i::4] for i in range(min(4, len(fast)))]
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              print("matrix=" + json.dumps(names), file=output)
+              print("matrix=" + json.dumps([" ".join(group) for group in groups]), file=output)
 
   fuzz:
     needs: plan
-    name: Fuzz ${{ matrix.target }}
+    name: Fuzz ${{ matrix.targets }}
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     strategy:
       fail-fast: true
       max-parallel: 4
       matrix:
-        target: ${{ fromJSON(needs.plan.outputs.matrix) }}
+        targets: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -60,29 +65,34 @@ jobs:
       - uses: ./.github/actions/rust
         with:
           host-triple: x86_64-unknown-linux-gnu
-      - name: Run two million inputs with seed one
-        env:
-          TARGET: ${{ matrix.target }}
-        run: timeout 300m cargo xtask fuzz "$TARGET" --runs 2000000 --seed 1
-      - name: Check the completed execution count
+      - name: Run and verify two million inputs per target
+        timeout-minutes: 300
         shell: python
         env:
-          TARGET: ${{ matrix.target }}
+          TARGETS: ${{ matrix.targets }}
         run: |
-          import json, os, pathlib
-          with pathlib.Path("target/fuzz/fuzz-0.jsonl").open() as report:
-              tests = [row for line in report if (row := json.loads(line)).get("type") == "test"]
-          assert len(tests) == 1, "Expected one target report"
-          result = tests[0]
-          assert result["crate"] == os.environ["TARGET"] and result["status"] == "exit 0"
-          assert result["counters"]["runs"] == 2_000_000 and result["counters"]["seed"] == 1
-          assert result["found"] == [], "Fuzz run reported a finding"
+          import json, os, pathlib, subprocess
+          receipts = pathlib.Path("target/fuzz-receipts")
+          receipts.mkdir(parents=True)
+          report = pathlib.Path("target/fuzz/fuzz-0.jsonl")
+          for name in os.environ["TARGETS"].split():
+              report.unlink(missing_ok=True)
+              run = subprocess.run(["cargo", "xtask", "fuzz", name, "--runs", "2000000", "--seed", "1"])
+              saved = receipts / (name + ".jsonl")
+              if report.exists():
+                  report.replace(saved)
+              run.check_returncode()
+              result, = [r for line in saved.read_text().splitlines() if (r := json.loads(line)).get("type") == "test"]
+              assert result["crate"] == name and result["status"] == "exit 0"
+              assert result["counters"]["runs"] == 2_000_000 and result["counters"]["seed"] == 1
+              assert result["found"] == [], "Fuzz run reported a finding"
       - name: Keep the target result and any failing inputs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: fuzz-${{ matrix.target }}
+          name: fuzz-${{ strategy.job-index }}
           path: |
+            target/fuzz-receipts/
             target/fuzz/fuzz-*.jsonl
             fuzz/artifacts/
           if-no-files-found: error

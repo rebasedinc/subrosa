@@ -1,6 +1,6 @@
 //! `cargo xtask mutants --since <rev> [--jobs N] [--out DIR] [--file GLOB]... [--filter REGEX] [--shard I/N] [--list]`: a focused mutation audit.
 //! cargo-mutants mutates changed code in `src/`. Nextest runs each mutant's tests, three mutants at a time by default.
-//! The manual mutation workflow and local audits use the same pinned cargo-mutants release.
+//! Each audit requires the pinned cargo-mutants release.
 //!
 //! The audit tests the committed tree: a local clone of `HEAD` in `<out>/tree`, which one build warms. Each worker
 //! copies that build, so no worker builds the dependencies again. Builds omit debug info, which tests do not read.

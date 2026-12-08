@@ -5,7 +5,6 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-  workflow_call:
 
 permissions:
   contents: read
@@ -114,7 +113,7 @@ jobs:
           retention-days: 14
 
   # subrosa formats, checks, builds, and tests this repository, then Cargo runs the same steps, each one timed.
-  # A push takes a warm store from the cache. self-host.yml runs the job each day with a cold store.
+  # Reuse the warm store across pushes. A local self-host run can start with an empty store.
   self-host:
     name: self-host
     needs: [plan, ci]

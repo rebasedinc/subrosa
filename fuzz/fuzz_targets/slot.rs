@@ -5,12 +5,27 @@
 
 use subrosa::{
     digest::B3,
-    format::slot::{MAX, Snapshot, Stats},
+    format::{
+        record,
+        slot::{self, MAX, Snapshot, Stats},
+    },
 };
 
 fn run(data: &[u8]) {
-    if let Some(lock) = Snapshot::read(data) {
-        assert_eq!(lock.write(&mut [0; MAX]), Some(data));
+    if let Some(snapshot) = Snapshot::read(data) {
+        assert_eq!(snapshot.write(&mut [0; MAX]), Some(data));
+    }
+    if data.len() <= MAX {
+        let mut framed = record::start(slot::KIND);
+        framed.extend_from_slice(data);
+        let mut old = record::start((slot::KIND.0, 1));
+        old.extend_from_slice(data);
+        let frame = record::seal(framed);
+        if let Some(snapshot) = Snapshot::read(&frame) {
+            assert_eq!(snapshot.write(&mut [0; MAX]), Some(frame.as_slice()));
+        }
+        // A frame of the first version has another layout, so it never reads.
+        assert_eq!(Snapshot::read(&record::seal(old)), None);
     }
     if let Some(stats) = Stats::read(data) {
         assert_eq!(stats.write().as_deref(), Some(data));

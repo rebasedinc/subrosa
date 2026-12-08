@@ -5,19 +5,21 @@
 
 use std::ops::ControlFlow;
 
+use subrosa::digest::{B3, B3Stream};
 use subrosa::format::gzip::{Error, Reader};
 
-fn inflate(data: &[u8], size: usize) -> (Vec<u8>, Result<(), Error>) {
-    let (mut reader, mut output) = (Reader::default(), Vec::new());
+fn inflate(data: &[u8], size: usize) -> (B3, usize, Result<(), Error>) {
+    let (mut reader, mut output, mut length) = (Reader::default(), B3Stream::default(), 0usize);
     for piece in data.chunks(size) {
         if let Err(error) = reader.read(piece, &mut |bytes| {
-            output.extend_from_slice(bytes);
+            output.update(bytes);
+            length += bytes.len();
             ControlFlow::Continue(())
         }) {
-            return (output, Err(error));
+            return (output.digest(), length, Err(error));
         }
     }
-    (output, reader.finish())
+    (output.digest(), length, reader.finish())
 }
 
 fn run(data: &[u8]) {

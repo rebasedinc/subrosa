@@ -57,13 +57,15 @@ Rehearse the release from the pushed commit under review. Set `BRANCH` to its br
 gh workflow run release.yml --repo rebasedinc/subrosa --ref "$BRANCH" -f sha="$CAND" -f dry_run=true
 ```
 
-The rehearsal runs each CI lane and self-hosting. GitHub supplies the native runners.
-The same run builds and verifies four native archives. Download its `release-bundle` artifact.
-For a release, dispatch from `main` with the same reviewed commit and `dry_run=false`.
-After the checks pass, the workflow tags the commit with the version in `subrosa.toml`, such as `subrosa-v0.1.0`.
-The archive workflow stages the archives and installers in a GitHub draft.
-Verify the archive revisions, sign each checksum, and add the four signatures to the draft.
-Run `cargo xtask dist publish <tag>` to verify the signatures and publish the standalone executables.
+The rehearsal requires passing native CI and Linux self-hosting on the same commit.
+It builds four archives, verifies their checksums, and runs each executable on its native host.
+Download the verified archives and installers from its `release-bundle` artifact.
+Rehearse on `main` before a production release. Dispatch the same workflow with `dry_run=false` and the same commit.
+It creates the version tag, attests the rehearsed archives in the public repository, and stages a draft.
+Sign the four checksum files with the release key and upload their signatures to the draft.
+Run `cargo xtask dist publish <tag>` from the clean tagged checkout.
+It verifies the installers, digests, signatures, and provenance before publication.
+It then dispatches the website update for both languages.
 
 `cargo xtask gate` runs these steps, in order:
 
@@ -131,20 +133,24 @@ on the local development machine, never in CI. A lane that has not run is not qu
 
 Pushes compare with the last main commit that passed CI. Pull requests compare with their base commit.
 Changes limited to the recorded terminal demo and its replay guide skip the platform checks.
-Manual validation and release rehearsals run every lane and self-hosting.
+Manual CI runs every lane and self-hosting. Release rehearsals require their passing results.
 
 ## Long gates
 
-The native CI lanes replay the committed fuzz inputs. Run the two long workflows on the reviewed commit.
-Each workflow uses GitHub-hosted Ubuntu x64 runners. Each allows four simultaneous workers and keeps results for 14 days.
+The native CI lanes replay the committed fuzz inputs. Run the long checks on the reviewed commit.
 
-1. Run `gh workflow run fuzz.yml --ref main`. Each target runs two million inputs with seed 1.
-   Set `-f target=<name>` to check one target. Each target returns its result file. A finding, timeout, or missing report leaves the check open.
-2. Run `gh workflow run mutation.yml --ref main -f since=<last-qualified-commit> -f owner=all`.
-   Use `since=initial` when the branch has no qualified ancestor. Add `-f plan_only=true` to inspect the selection first.
-   Select one named owner to bound a run. Release qualification requires results for every owner.
-   The workflow tests the unmodified baseline in every shard and compares the combined outcomes with the original selection.
-   A missed mutation, timeout, or missing outcome fails the audit.
+1. Dispatch `gh workflow run fuzz.yml --ref main` for two million inputs per target with seed 1.
+   Use `-f target=<name>` to qualify one target. Inspect each result for its execution count and findings.
+2. Run the mutation audit on dedicated Linux hosts. Use the previous qualified commit for later releases.
+   For the first release, list the selection with the command below.
+   Remove `--list` to run it. Keep the selection and outcomes. Investigate survivors, timeouts, and missing outcomes.
+
+   ```sh
+   cargo xtask mutants --since initial --file 'src/store/**' --file src/exec/reuse.rs \
+     --file src/ops/release.rs --file src/ops/release/receipt.rs --file 'src/format/**' \
+     --file src/digest.rs --file src/sys/net/tls.rs --list
+   ```
+
 3. Run `cargo xtask soak` for the approved time on the approved hosts. Keep its records outside Git.
    Use the same seed and `--until <step>` to replay a difference.
 

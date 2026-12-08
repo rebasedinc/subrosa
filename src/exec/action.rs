@@ -990,7 +990,7 @@ impl Exec<'_> {
         let (unit, run) = self.lowering.unit(index);
         let stored = run && crate::toolchain::lower::base(&self.units.units[unit]) == Symbol::Store;
         let copy = stored.then(|| self.copy(index, &self.store.path(&miss.dir)));
-        let store = self.store.clone();
+        let (store, tokens) = (self.store.clone(), runtime.tokens().clone());
         let relative = miss.place.as_ref().and_then(|(_, plan)| {
             if !plan.seed || !plan.through {
                 return None;
@@ -1032,6 +1032,7 @@ impl Exec<'_> {
                         (out, plan.split),
                         &libraries,
                         disk,
+                        Some(&tokens),
                     )?;
                     let relative_out = match (relative, &slot.out) {
                         (Some((root, links)), Some(out)) => {

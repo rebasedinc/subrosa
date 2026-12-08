@@ -93,7 +93,8 @@ pub(super) struct Known<'a> {
     /// The change time that the volume gave a change before this walk ([`change_now`]). A walk with none settles no
     /// file, and a later walk then reads each one.
     floor: Option<i64>,
-    /// The tokens of a seal, on whose spare tokens it reads the files of a directory at once ([`Walk::ahead`]).
+    /// The tokens of a seal or of a seed, on whose spare tokens it reads the files of a directory at once
+    /// ([`Walk::ahead`]).
     tokens: Option<&'a Tokens>,
 }
 
@@ -144,8 +145,9 @@ impl Store {
 impl Operation {
     /// Takes a slot without waiting. Its stable name holds the last published snapshot.
     /// A writer takes exclusive ownership of its verified snapshot by rename. A different worktree gets a private copy.
-    /// Both paths verify the compiler files before starting rustc. The copy reads each byte. The writer reads each file
-    /// that the stat record of the seal does not settle ([`Known`]). A failed restore starts cold.
+    /// Both paths verify the compiler files before starting rustc. The copy reads each byte, on the spare tokens of
+    /// `tokens` too. The writer reads each file that the stat record of the seal does not settle ([`Known`]). A failed
+    /// restore starts cold.
     pub(crate) fn slot(
         &self,
         store: Store,
@@ -153,6 +155,7 @@ impl Operation {
         (out, splits): (Option<&str>, bool),
         libraries: &[PathBuf],
         disk: Budgets,
+        tokens: Option<&Tokens>,
     ) -> io::Result<Slot> {
         // The slots of a workspace are in one directory, so a new unit makes no directory of its own.
         let unit = store.root.join(AREA).join(unit);
@@ -226,7 +229,7 @@ impl Operation {
                     false
                 };
                 if seeded && !restored {
-                    match seed(&dir, &state, eligible, &store, disk, splits) {
+                    match seed(&dir, &state, eligible, (&store, disk), splits, tokens) {
                         Ok(Some(copy)) => paid = Some(copy),
                         Ok(None) => {}
                         Err(_) => {
@@ -425,14 +428,15 @@ fn discard(path: &Path) -> io::Result<bool> {
 
 /// Fills the new slot `dir` with a copy of the newest slot of its unit and mode in another workspace, by the time of
 /// its lock, with no writer and a last operation that `ready` accepts. The copy holds the shared lock, so no writer
-/// changes the source. With no such slot, `dir` stays absent.
+/// changes the source. It copies and reads the files of a directory at once on the spare tokens of `tokens`. With no
+/// such slot, `dir` stays absent.
 fn seed(
     dir: &Path,
     state: &Path,
     ready: impl Fn(&str) -> bool,
-    store: &Store,
-    disk: Budgets,
+    (store, disk): (&Store, Budgets),
     split: bool,
+    tokens: Option<&Tokens>,
 ) -> io::Result<Option<Charge>> {
     let (Some(workspace), Some(name)) = (dir.parent(), dir.file_name()) else {
         return Ok(None);
@@ -472,6 +476,7 @@ fn seed(
         .retain_snapshot(disk, None, bytes, 0, state, |_| {
             let known = Known {
                 pins: split,
+                tokens,
                 ..Known::default()
             };
             match contents(&source, name, bytes, Some(state), None, known)? {
@@ -590,6 +595,15 @@ struct Walk<'a> {
     settled: Vec<Settled>,
 }
 
+/// One file that [`Walk::ahead`] reads: its place among the entries of its directory, and the place of its copy with
+/// whether the copy is a pinned debug name.
+struct Ahead {
+    at: usize,
+    source: PathBuf,
+    metadata: fs::Metadata,
+    copy: Option<(PathBuf, bool)>,
+}
+
 impl Walk<'_> {
     /// Adds the directory `dir`, at most `depth` levels deep, and copies it to `to`.
     fn dir(&mut self, dir: &Path, to: Option<&Path>, depth: u8) -> io::Result<()> {
@@ -617,7 +631,7 @@ impl Walk<'_> {
             entries.push((metadata(&source)?, name));
             source.pop();
         }
-        let mut ahead = self.ahead(dir, &entries)?.into_iter();
+        let mut ahead = self.ahead(dir, to, &entries)?.into_iter();
         for (metadata, name) in entries {
             let read = ahead.next().flatten();
             self.hash.bytes(&native::bytes(&name));
@@ -648,8 +662,8 @@ impl Walk<'_> {
     }
 
     /// The digest of the file `source`, whose copy goes to `target` when the walk copies ([`copied`]). With no copy, a
-    /// known file takes its digest from its tuple ([`Known`]), and a file that [`Walk::ahead`] read takes its tuple
-    /// and digest from `read`.
+    /// known file takes its digest from its tuple ([`Known`]). A file that [`Walk::ahead`] read or copied takes its
+    /// tuple and digest from `read`.
     fn file(
         &mut self,
         source: &Path,
@@ -657,10 +671,13 @@ impl Walk<'_> {
         metadata: &fs::Metadata,
         read: Option<(Tuple, B3)>,
     ) -> io::Result<B3> {
-        let pinned = self.pins.as_ref().is_some_and(|dir| source.starts_with(dir));
+        let pinned = self.pinned(source);
         // A copy stays in no place that a later walk meets, so it settles nothing.
         if let Some(target) = target {
-            return copied(source, target, metadata, pinned);
+            return match read {
+                Some((_, digest)) => Ok(digest),
+                None => copied(source, target, metadata, pinned),
+            };
         }
         // Windows reads the device, the file number, and the change time of a file from its open handle. The stat of
         // the walk holds them on Unix, so a known file there costs no open.
@@ -735,22 +752,43 @@ impl Walk<'_> {
             .then_some(digest)
     }
 
-    /// Reads each file of `entries` of `dir` that a seal reads, each one that no earlier walk settled, on the spare tokens
-    /// of [`Known::tokens`] at once. Gives the tuple after the read and the digest of each such file, in the order of
-    /// `entries`, or nothing. Only Unix reads ahead: the stat of its walk gives the tuple of a known file. Windows takes
-    /// that tuple from an open handle.
-    fn ahead(&self, dir: &Path, entries: &[(fs::Metadata, OsString)]) -> io::Result<Vec<Option<(Tuple, B3)>>> {
-        let Some(tokens) = self.tokens.filter(|_| cfg!(unix) && entries.len() > 1) else {
+    /// Whether the file `source` is a pinned debug name, which a copy takes as a hard link.
+    fn pinned(&self, source: &Path) -> bool {
+        self.pins.as_ref().is_some_and(|dir| source.starts_with(dir))
+    }
+
+    /// Reads each file of `entries` of `dir` that no earlier walk settled, on the spare tokens of [`Known::tokens`] at
+    /// once. A walk that copies places the copy of each file in `to` there too ([`copied`]). Gives the tuple and the
+    /// digest of each such file, in the order of `entries`, or nothing. The tuple is that after the read, or that of
+    /// the source of a copy, which settles nothing. A walk in place reads ahead only on Unix: the stat of its walk
+    /// gives the tuple of a known file there, and Windows takes that tuple from an open handle.
+    fn ahead(
+        &self,
+        dir: &Path,
+        to: Option<&Path>,
+        entries: &[(fs::Metadata, OsString)],
+    ) -> io::Result<Vec<Option<(Tuple, B3)>>> {
+        let Some(tokens) = (self.tokens).filter(|_| (cfg!(unix) || to.is_some()) && entries.len() > 1) else {
             return Ok(Vec::new());
         };
-        let reads: Vec<(usize, PathBuf, u64)> = (entries.iter().enumerate())
+        let reads: Vec<Ahead> = (entries.iter().enumerate())
             .filter(|(_, (metadata, _))| {
-                metadata.is_file() && self.known(Metadata::of(metadata).tuple, metadata.len()).is_none()
+                metadata.is_file()
+                    && (to.is_some() || self.known(Metadata::of(metadata).tuple, metadata.len()).is_none())
             })
-            .map(|(at, (metadata, name))| (at, dir.join(name), metadata.len()))
+            .map(|(at, (metadata, name))| {
+                let source = dir.join(name);
+                let copy = to.map(|to| (to.join(name), self.pinned(&source)));
+                Ahead {
+                    at,
+                    source,
+                    metadata: metadata.clone(),
+                    copy,
+                }
+            })
             .collect();
         // A tree past the byte limit fails in the walk, before it reads a byte.
-        let bytes = reads.iter().map(|&(_, _, len)| len).fold(0, u64::saturating_add);
+        let bytes = (reads.iter().map(|read| read.metadata.len())).fold(0, u64::saturating_add);
         if bytes > self.remaining {
             return Ok(Vec::new());
         }
@@ -762,8 +800,13 @@ impl Walk<'_> {
         let runs = tokens.spread(parts, move || {
             let (reads, next) = &*shared;
             let mut done = Vec::new();
-            while let Some((at, path, len)) = reads.get(next.fetch_add(1, Ordering::Relaxed)) {
-                done.push((*at, read(path, *len)));
+            while let Some(file) = reads.get(next.fetch_add(1, Ordering::Relaxed)) {
+                let read = match &file.copy {
+                    Some((target, pinned)) => copied(&file.source, target, &file.metadata, *pinned)
+                        .map(|digest| (Metadata::of(&file.metadata).tuple, digest)),
+                    None => read(&file.source, file.metadata.len()),
+                };
+                done.push((file.at, read));
             }
             done
         });

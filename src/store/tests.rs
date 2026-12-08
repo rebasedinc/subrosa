@@ -587,6 +587,7 @@ fn a_slot_that_cannot_be_emptied_is_no_slot() {
                 (None, false),
                 &[],
                 Default::default(),
+                None,
             )
             .unwrap_err();
         let message = format!("{}: Not a directory (os error 20)", area.join(failed).display());
@@ -617,6 +618,7 @@ fn a_restored_slot_detaches_a_published_work_product() {
                 size: Some(1024),
                 free: Some(0),
             },
+            None,
         )
         .unwrap()
     };
@@ -678,6 +680,7 @@ fn a_seed_comes_from_a_completed_compile() {
                 (None, false),
                 &[],
                 Default::default(),
+                None,
             )
             .unwrap()
     };
@@ -1104,6 +1107,7 @@ fn a_damaged_snapshot_supplies_neither_worktree() {
                 (None, false),
                 &[],
                 budget,
+                None,
             )
             .unwrap()
     };
@@ -1161,6 +1165,7 @@ fn a_seal_reads_only_the_files_that_the_compile_wrote() {
                 (None, false),
                 &[],
                 Default::default(),
+                None,
             )
             .unwrap()
     };
@@ -1235,6 +1240,7 @@ fn a_seal_on_spare_tokens_names_each_file_by_its_own_bytes() {
             (None, false),
             &[],
             Default::default(),
+            None,
         ))
         .unwrap()
     };
@@ -1278,6 +1284,60 @@ fn a_seal_on_spare_tokens_names_each_file_by_its_own_bytes() {
     third.end(&store, Vec::new(), true).unwrap();
 }
 
+/// Contract: a seed that copies and reads the files of a slot on the spare tokens of its root gives each file of the
+/// copy the bytes of its source. The seed checks the digest of its copy against the seal of the source, and a copy
+/// that fails the check starts cold. Catches a copy ahead that writes a file under the name of another, or that names
+/// a file by the digest of another: then each first edit in a new worktree compiles with no state. Oracle: the bytes
+/// that the test wrote. Three files of one directory hold 1 MiB or more each, so the seed takes them in three parts,
+/// and one file lies in a directory below.
+#[test]
+fn a_seed_on_spare_tokens_gives_each_file_the_bytes_of_its_source() {
+    use std::{fs, path::Path};
+
+    use crate::sys::rt::Runtime;
+
+    let root = crate::scratch::Scratch::new("ahead-seed").unwrap();
+    let store = super::Store::new(root.clone());
+    let files = [
+        ("a.o", vec![b'a'; 1 << 20]),
+        ("b.o", vec![b'b'; (1 << 20) + 1]),
+        ("c.o", vec![b'c'; 1 << 20]),
+        ("s/d.o", b"below".to_vec()),
+    ];
+    Runtime::new().unwrap().run(async |context| {
+        let slot = |operation: &super::Operation, unit: &str| {
+            (operation.slot(
+                store.clone(),
+                (Path::new(unit), "build", true),
+                (None, false),
+                &[],
+                Default::default(),
+                Some(context.tokens()),
+            ))
+            .unwrap()
+        };
+        let first = store.begin(&crate::sys::fs::operation_id()).unwrap();
+        let source = slot(&first, "one/unit");
+        fs::create_dir_all(source.state.join("s")).unwrap();
+        for (name, bytes) in &files {
+            fs::write(source.state.join(name), bytes).unwrap();
+        }
+        first.complete_slot(&source, Some(context.tokens())).unwrap();
+        drop(source);
+        first.end(&store, Vec::new(), true).unwrap();
+        let second = store.begin(&crate::sys::fs::operation_id()).unwrap();
+        let copy = slot(&second, "two/unit");
+        for (name, bytes) in &files {
+            assert!(
+                fs::read(copy.state.join(name)).is_ok_and(|read| read == *bytes),
+                "{name}"
+            );
+        }
+        drop(copy);
+        second.end(&store, Vec::new(), true).unwrap();
+    });
+}
+
 /// Contract: the take of a slot reads no byte of a file that the stat record of its seal settles, and reads each other
 /// file. A settled file has each field of its tuple, and a change time before the seal time of the record. Each case
 /// seals one file with the bytes `old object`. The case `settled` then changes the file, and restores the slot with
@@ -1314,6 +1374,7 @@ fn a_take_reads_only_the_files_that_its_stat_record_does_not_settle() {
                 (None, false),
                 &[],
                 Default::default(),
+                None,
             )
             .unwrap()
     };
@@ -1496,6 +1557,7 @@ fn each_take_of_a_slot_keeps_its_one_ace_on_windows() {
                 (None, false),
                 &[],
                 Default::default(),
+                None,
             )
             .unwrap();
         fs::write(slot.state.join("object.o"), b"object").unwrap();
@@ -1526,6 +1588,7 @@ fn a_slot_of_an_untrusted_operation_is_emptied() {
                 (None, false),
                 &[],
                 Default::default(),
+                None,
             )
             .unwrap()
     };
@@ -1618,6 +1681,7 @@ fn a_seal_waits_for_the_reservation_of_another_seal() {
         (None, false),
         &[],
         disk,
+        None,
     ))
     .unwrap();
     fs::create_dir_all(&slot.state).unwrap();
@@ -1667,6 +1731,7 @@ fn snapshot_admission_charges_only_the_retained_bytes() {
             (None, false),
             &[],
             disk,
+            None,
         )
         .unwrap()
     };
@@ -1692,6 +1757,7 @@ fn snapshot_admission_charges_only_the_retained_bytes() {
                 size: Some(1),
                 free: Some(0),
             },
+            None,
         )
         .unwrap();
     assert_eq!(
@@ -1757,7 +1823,7 @@ fn cleaning_a_worktree_releases_its_snapshot_reservation() {
     for bytes in [b"first", b"later"] {
         let op = store.begin(&crate::sys::fs::operation_id()).unwrap();
         let slot = op
-            .slot(store.clone(), (&unit, "build", true), (None, false), &[], budget)
+            .slot(store.clone(), (&unit, "build", true), (None, false), &[], budget, None)
             .unwrap();
         fs::create_dir_all(&slot.state).unwrap();
         fs::write(slot.state.join("cache"), bytes).unwrap();
@@ -1792,6 +1858,7 @@ fn a_swept_snapshot_cannot_refund_another_worktree() {
             (None, false),
             &[],
             Default::default(),
+            None,
         )
         .unwrap()
     };
@@ -1852,6 +1919,7 @@ fn cancelling_a_slot_after_collection_releases_its_own_allocation() {
                     size: Some(1 << 20),
                     free: Some(0),
                 },
+                None,
             )
             .unwrap();
         fs::create_dir_all(&slot.state).unwrap();

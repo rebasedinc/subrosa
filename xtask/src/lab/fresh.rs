@@ -6,7 +6,8 @@ use super::{
 };
 use std::{
     collections::BTreeMap,
-    io::{self, BufRead, BufReader},
+    fs::OpenOptions,
+    io::{self, BufRead, BufReader, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -24,12 +25,20 @@ struct Arm<'a> {
 
 /// These packages use the recorded Zed and uv test commands. The other suites exercise native Rust libraries.
 pub(super) fn project(name: &str, runs: usize, binaries: [&Path; 2], summary: &mut Summary) -> Result<(), String> {
-    let (packages, filter) = match name {
-        "zed" => (["rope", "rope", "collections", "streaming_diff", "text"], None),
-        "uv" => (["uv-pep440"; 5], None),
-        "ripgrep" => (["grep-matcher"; 5], None),
-        "tokio" => (["tokio-stream"; 5], Some("crate:stream_collect")),
-        "semver" => (["semver"; 5], Some("crate:test_version_req")),
+    let (packages, filter, source) = match name {
+        "zed" => (
+            ["rope", "rope", "collections", "streaming_diff", "text"],
+            None,
+            "crates/rope/src/rope.rs",
+        ),
+        "uv" => (["uv-pep440"; 5], None, "crates/uv-pep440/src/lib.rs"),
+        "ripgrep" => (["grep-matcher"; 5], None, "crates/matcher/src/lib.rs"),
+        "tokio" => (
+            ["tokio-stream"; 5],
+            Some("crate:stream_collect"),
+            "tokio-stream/src/lib.rs",
+        ),
+        "semver" => (["semver"; 5], Some("crate:test_version_req"), "src/lib.rs"),
         _ => return Err(format!("lab fresh-tests has no pinned suite for {name}")),
     };
     let dir = bench::checkout(name)?;
@@ -61,6 +70,16 @@ pub(super) fn project(name: &str, runs: usize, binaries: [&Path; 2], summary: &m
         for mode in [Mode::Cached, Mode::Verify, Mode::Mixed] {
             let mut turns = Turns::of("base");
             for turn in 0..runs {
+                if mode == Mode::Mixed {
+                    // One build and one check see the same edit. Each turn produces a new input in both arms.
+                    for arm in [&base, &candidate] {
+                        for tree in &arm.trees[..2] {
+                            let path = tree.join(source);
+                            let mut file = OpenOptions::new().append(true).open(&path).map_err(named(&path))?;
+                            writeln!(file, "\nconst _: usize = {turn};").map_err(named(&path))?;
+                        }
+                    }
+                }
                 turns.turn(
                     turn,
                     || base.run(&packages, filter, mode, Some(&seed)).map(|r| r.0),
@@ -117,9 +136,13 @@ impl Arm<'_> {
             if verb != "test" && matches!(mode, Mode::Cached | Mode::Verify) {
                 continue;
             }
-            let args = ["--format", "json", verb, "--locked", "-j", "1", "-p", packages[i]];
+            let args = ["--format", "json", verb, "--locked", "-p", packages[i]];
             let mut cmd = sr_command(self.sr, &self.trees[i], (&self.store, self.compiler), &args);
             cmd.env("SUBROSA_ADMISSION", &self.admission);
+            cmd.env_remove("SUBROSA_JOBS").env_remove("CARGO_BUILD_JOBS");
+            if matches!(mode, Mode::Cached | Mode::Verify) {
+                cmd.args(["-j", "1"]);
+            }
             if mode != Mode::Seed {
                 cmd.env("SUBROSA_OFFLINE", "true");
             }

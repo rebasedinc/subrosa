@@ -29,6 +29,7 @@ Each revision gets five worktrees, a private store, and its own admission servic
 Setup builds the selected packages and saves their test results before timing starts.
 The lab times unchanged tests, test verification with one job, and five concurrent commands.
 The concurrent commands run two builds, two checks, and one test verification.
+One build and one check receive the same source edit before each trial. All five commands use their default job counts.
 The two trials reverse the order of the binaries. Both binaries must report the same named outcomes.
 The lab records the native memory counter for each workload and the scope of the CPU counter.
 The concurrent trial starts the admission service inside the measured workload.

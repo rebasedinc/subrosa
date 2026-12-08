@@ -1335,6 +1335,7 @@ pub(super) async fn run(
     }
     let shared = Shared {
         heard: Heard::default(),
+        dispatch: runtime.tokens().owns_test_quota().then(runner::Dispatch::default),
         admission: RefCell::new(Vec::new()),
         listed: RefCell::default(),
         requests: reuse::Requests::default(),
@@ -1372,6 +1373,7 @@ pub(super) async fn run(
 /// What the work beside the lane of [`run`] borrows. It outlives each piece of that work.
 struct Shared {
     heard: Heard,
+    dispatch: Option<runner::Dispatch>,
     /// Why each admission request waits.
     admission: RefCell<Vec<(usize, Option<crate::format::admission::Wait>)>>,
     /// Each run unit that listed its cases and asks for the tokens of their run.
@@ -2344,6 +2346,10 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 test,
                 (tests, acquired, feed),
                 runner::TestAdmission {
+                    dispatch: shared
+                        .dispatch
+                        .as_ref()
+                        .map(|dispatch| (dispatch, shared.cap.as_ref().map(|(_, cap)| cap))),
                     unit: self.exec.scheduled[test].admission,
                     index,
                     priority: key.0,

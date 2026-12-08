@@ -29,6 +29,7 @@ use std::{
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -137,9 +138,8 @@ async fn grouped(
     Some(ran)
 }
 
-/// Runs each case of `chosen` of the libtest run `tested` in a process of its own. Each own case runs on the grant
-/// `held`, at most one for each of its tokens at once. Once no own case waits, or none may start ([`Lone::halted`]),
-/// the grant gives back each token above its running own cases ([`Token::give_back`]), each with a unit of the cap.
+/// Runs each selected libtest case in its own process. A shared root selects ungrouped cases across its ready binaries.
+/// A nested command uses the tokens of its inherited grant. It returns each idle token and its thread place.
 /// Each case of a group runs on a grant of its own ([`grouped`]). The cases of a group start in the order of the list,
 /// at most as many at once as their group has places, or `jobs` for a group with no `threads`.
 /// The run takes the status of the first case that subrosa stopped, else that of the first case that failed. After a
@@ -157,7 +157,11 @@ pub(super) async fn each(
     // The own cases start longest first, by their times in the history of the run, so that a long case does not end
     // the run alone. A case with no time sorts last, and the sort keeps the order of the list among equal keys.
     own.sort_by_key(|&at| Reverse(lone.records.get(at).and_then(|&(micros, _)| micros)));
-    let queue = RefCell::new(VecDeque::from(own));
+    let queue: super::dispatch::Queue = Rc::new(RefCell::new(
+        own.into_iter()
+            .map(|at| (at, lone.admission.key(&cases[at].0)))
+            .collect(),
+    ));
     let mut choosing: Option<Choice<'_>> = None;
     let (mut ran, mut unstarted, stopped) = (Vec::new(), Vec::new(), Cell::new(false));
     let mut running: Vec<Piece<'_>> = Vec::new();
@@ -233,16 +237,31 @@ pub(super) async fn each(
             } else {
                 more = None;
             }
-            while !lone.halted(&stopped) && busy < held.tokens.len() && !queue.borrow().is_empty() {
-                let choice = choosing
-                    .get_or_insert_with(|| Box::pin(select(lone, stop, held.tokens[0].retained(), &queue, cases)));
-                let Poll::Ready((at, token, first)) = choice.as_mut().poll(cx) else {
+            let places = if lone.admission.dispatch.is_some() {
+                lone.jobs
+            } else {
+                held.tokens.len()
+            };
+            while !lone.halted(&stopped) && busy < places && !queue.borrow().is_empty() {
+                let choice = choosing.get_or_insert_with(|| {
+                    Box::pin(select(
+                        runtime,
+                        lone,
+                        stop,
+                        held.tokens.first().map(Token::retained),
+                        &queue,
+                    ))
+                });
+                let Poll::Ready((at, place)) = choice.as_mut().poll(cx) else {
                     break;
                 };
                 choosing = None;
                 let (case, blobs) = (lone.case(&cases[at].0, at, &named), blobs.clone());
                 running.push(Box::pin(async move {
-                    let ran = alone((runtime, stop, &token), lone, case, first, blobs).await;
+                    let ran = match place {
+                        Ok((cpu, child)) => alone((runtime, stop, &cpu), lone, case, Ok(child), blobs).await,
+                        Err(status) => Ran::new(status),
+                    };
                     (at, Some(ran), true)
                 }));
                 busy += 1;
@@ -306,7 +325,13 @@ pub(super) async fn each(
     drop(running);
     // A case that did not start after a stop fails. After a failure under `--fail-fast`, it did not start.
     let queued = queues.into_iter().flat_map(|queued| queued.cases);
-    for at in queue.into_inner().into_iter().chain(unstarted).chain(queued) {
+    for at in queue
+        .borrow_mut()
+        .drain(..)
+        .map(|(at, _)| at)
+        .chain(unstarted)
+        .chain(queued)
+    {
         tested.cases[at].1 = if stopped.get() { Case::Failed } else { Case::Unstarted };
     }
     ran.sort_unstable_by_key(|(at, _)| *at);
@@ -354,43 +379,38 @@ pub(super) async fn each(
 
 /// One free local place has at most one outstanding memory request. Only its selected case leaves the queue.
 async fn select(
+    runtime: &rt::Context,
     lone: &Lone<'_>,
     stop: &Stop,
-    token: Token,
-    queue: &RefCell<VecDeque<usize>>,
-    cases: &[(String, Case)],
-) -> (usize, Token, LaunchResult<Token>) {
-    let first = queue.borrow()[0];
-    let preferred = lone.admission.key(&cases[first].0);
-    let others = |offset| {
-        queue
-            .borrow()
-            .iter()
-            .skip(1 + offset)
-            .take(crate::format::admission::CASES)
-            .map(|&at| lone.admission.key(&cases[at].0))
-            .collect()
+    token: Option<Token>,
+    queue: &super::dispatch::Queue,
+) -> (usize, LaunchResult<super::dispatch::Place>) {
+    let preferred = queue.borrow()[0].1;
+    let result = if let Some((dispatch, cap)) = lone.admission.dispatch {
+        rt::until(stop.wait(), dispatch.select(runtime, lone.admission, cap, queue))
+            .await
+            .map_err(|()| Ok(Status::Cancelled))
+            .and_then(|chosen| chosen.map_err(|error| Err(unstarted(&lone.spec.program, &error))))
+    } else {
+        let token = token.expect("the binary holds its own grant");
+        lone.admission
+            .process_key(&token, stop, preferred, &lone.spec.program)
+            .await
+            .map(|child| (preferred, (token, child)))
     };
-    let result = lone
-        .admission
-        .choose(&token, stop, preferred, &lone.spec.program, others)
-        .await;
     let mut queue = queue.borrow_mut();
     let index = match &result {
         Ok((key, _)) if *key != preferred => queue
             .iter()
-            .position(|&at| lone.admission.key(&cases[at].0) == *key)
-            .expect("the selected case belongs to this offer"),
+            .position(|&(_, case)| case == *key)
+            .expect("the selected case belongs to this binary"),
         _ => 0,
     };
-    (
-        queue.remove(index).expect("a selected case is queued"),
-        token,
-        result.map(|(_, child)| child),
-    )
+    let (at, _) = queue.remove(index).expect("a selected case is queued");
+    (at, result.map(|(_, place)| place))
 }
 
-type Choice<'r> = Pin<Box<dyn Future<Output = (usize, Token, LaunchResult<Token>)> + 'r>>;
+type Choice<'r> = Pin<Box<dyn Future<Output = (usize, LaunchResult<super::dispatch::Place>)> + 'r>>;
 
 /// A case of [`Lone`] as [`alone`] runs it: its name, its sentence, its settings, its recorded peak, its first key with
 /// whether it runs traced, the seed that it is given, and the record of the pass that it verifies.

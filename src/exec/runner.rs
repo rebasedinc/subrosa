@@ -2,6 +2,7 @@
 //! scheduler runs them as nodes after the actions of the plan.
 
 mod alone;
+mod dispatch;
 mod draft;
 mod fuzz;
 mod history;
@@ -9,6 +10,7 @@ mod launch;
 mod list;
 mod room;
 use alone::{Lone, Tree, Verifying, alone_args, each, shared_passes, start};
+pub(super) use dispatch::Dispatch;
 use draft::Draft;
 use fuzz::{Fuzzing, Replay, fuzzed, replayed};
 pub use history::History;
@@ -1211,6 +1213,7 @@ type LaunchResult<T> = Result<T, Result<Status, Diagnostic>>;
 /// Memory admission for the processes of one run unit. Each named case has its own peak history.
 #[derive(Clone, Copy)]
 pub(super) struct TestAdmission<'a> {
+    pub(super) dispatch: Option<(&'a Dispatch, Option<&'a Arc<tokio::sync::Semaphore>>)>,
     pub(super) unit: crate::format::admission::Unit,
     pub(super) index: usize,
     pub(super) priority: u64,
@@ -1237,22 +1240,13 @@ impl TestAdmission<'_> {
     }
 
     async fn process(&self, token: &Token, stop: &Stop, name: &str, program: &std::path::Path) -> LaunchResult<Token> {
-        self.choose(token, stop, self.key(name), program, |_| Vec::new())
-            .await
-            .map(|(_, child)| child)
+        self.process_key(token, stop, self.key(name), program).await
     }
 
-    async fn choose(
-        &self,
-        token: &Token,
-        stop: &Stop,
-        key: B3,
-        program: &std::path::Path,
-        others: impl Fn(usize) -> Vec<B3>,
-    ) -> LaunchResult<(B3, Token)> {
+    async fn process_key(&self, token: &Token, stop: &Stop, key: B3, program: &std::path::Path) -> LaunchResult<Token> {
         let unit = crate::format::admission::Unit { key, ..self.unit };
         let wait = |reason| self.waits.borrow_mut().push((self.index, Some(reason)));
-        let token = rt::until(stop.wait(), token.test_process(unit, self.priority, others, wait))
+        let token = rt::until(stop.wait(), token.test_process(unit, self.priority, wait))
             .await
             .map_err(|()| Ok(Status::Cancelled))?
             .map_err(|error| Err(unstarted(program, &error)))?;

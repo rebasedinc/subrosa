@@ -183,7 +183,11 @@ impl Paying {
         while self.owed > self.cleaning {
             self.owed -= 1;
             match &mut self.held {
-                Held::LocalGrant(jobserver, count) if *count > 0 => {
+                Held::LocalGrant {
+                    server: jobserver,
+                    count,
+                    ..
+                } if *count > 0 => {
                     *count -= 1;
                     jobserver.give();
                     // Child accounts can borrow the local quota again, as after the drop of a shared grant.
@@ -191,7 +195,7 @@ impl Paying {
                 }
                 // The token goes back to the pool or to the jobserver as it drops.
                 Held::Grant(tokens) => drop(tokens.pop()),
-                Held::LocalGrant(..) | Held::Permit(..) | Held::Served(_) | Held::Case(_) => {}
+                Held::LocalGrant { .. } | Held::Permit(..) | Held::Served(_) | Held::Case(_) => {}
             }
         }
     }
@@ -270,15 +274,14 @@ impl Token {
         &self,
         unit: crate::format::admission::Unit,
         priority: u64,
-        others: impl Fn(usize) -> Vec<crate::digest::B3>,
         wait: impl FnMut(Wait),
-    ) -> io::Result<(crate::digest::B3, Self)> {
+    ) -> io::Result<Self> {
         let root = &self.owner.root;
         let Some(client) = root.machine().filter(|_| self.owner.admission.is_none()) else {
-            return Ok((unit.key, self.retained()));
+            return Ok(self.retained());
         };
-        let memory = client.choose(root.case_demand(unit, priority), others, wait).await?;
-        Ok(self.with_case(memory))
+        let memory = client.acquire(root.case_demand(unit, priority), wait).await?;
+        Ok(self.with_case(memory).1)
     }
 
     fn with_case(&self, memory: machine::Lease) -> (crate::digest::B3, Self) {
@@ -337,7 +340,11 @@ impl Token {
         let local = {
             let mut paying = self.owner.paying.lock();
             let (held, local) = match &paying.held {
-                Held::LocalGrant(jobserver, count) => (*count, jobserver.local.clone()),
+                Held::LocalGrant {
+                    server: jobserver,
+                    count,
+                    ..
+                } => (*count, jobserver.local.clone()),
                 Held::Grant(held) => (held.len(), None),
                 Held::Permit(..) | Held::Served(_) | Held::Case(_) => return Ok(None),
             };
@@ -362,7 +369,7 @@ impl Token {
         let mut paying = self.owner.paying.lock();
         paying.growing -= 1;
         let held = match &mut paying.held {
-            Held::LocalGrant(_, count) => {
+            Held::LocalGrant { count, .. } => {
                 *count += 1;
                 *count
             }
@@ -416,9 +423,13 @@ enum Held {
     /// A token of the pool, and the jobserver slot of the pool, which takes the token when one serves.
     Permit(Option<OwnedSemaphorePermit>, Served),
     Served(Arc<Jobserver>),
-    /// The count of a grant of the local quota of the jobserver. It falls by one for each token that the grant gives
-    /// back.
-    LocalGrant(Arc<Jobserver>, usize),
+    /// A shared grant returns local quota and wakes children that can borrow it.
+    LocalGrant {
+        server: Arc<Jobserver>,
+        count: usize,
+        /// A capped case keeps its thread place through native cleanup.
+        _cap: Option<OwnedSemaphorePermit>,
+    },
     /// The tokens of a grant. Each token that the grant gives back leaves it.
     Grant(Vec<Token>),
     /// The local CPU grant of one separately accounted test process.
@@ -446,8 +457,12 @@ impl Drop for Owner {
         }
         let held = &mut paying.held;
         match held {
-            Held::Served(jobserver) => jobserver.give(),
-            Held::LocalGrant(jobserver, count) => {
+            Held::Served(server) => server.give(),
+            Held::LocalGrant {
+                server: jobserver,
+                count,
+                ..
+            } => {
                 for _ in 0..*count {
                     jobserver.give();
                 }
@@ -466,13 +481,73 @@ impl Drop for Owner {
         }
         // A refused machine request returns local quota without making machine capacity available. A shared grant
         // returns local quota only, and child accounts can borrow it again.
-        if self.admission.is_some() || !self.root.machine_enabled() || matches!(held, Held::LocalGrant(..)) {
+        if self.admission.is_some() || !self.root.machine_enabled() || matches!(held, Held::LocalGrant { .. }) {
             self.root.wake_children();
         }
     }
 }
 
 impl Tokens {
+    /// Shared root tests draw CPU from the command and memory from the machine.
+    pub(crate) fn owns_test_quota(&self) -> bool {
+        self.machine().is_some() && self.inherited().is_none()
+    }
+
+    /// One running case needs one local CPU place and one machine memory grant. Release the local place on
+    /// a native wait so another binary can list its cases. Never keep a memory grant while waiting for CPU.
+    pub(crate) async fn case_slot(
+        &self,
+        demand: (crate::format::admission::Unit, u64),
+        cap: Option<&Arc<Semaphore>>,
+        mut offers: impl FnMut(usize) -> Vec<crate::digest::B3>,
+        changed: &Notify,
+        mut wait: impl FnMut(Wait),
+    ) -> io::Result<(crate::digest::B3, Token, Token)> {
+        let client = self.machine().expect("case selection needs machine admission");
+        let server = self.served.lock().clone().expect("the command serves its local quota");
+        let local = server.local.as_ref().expect("the root owns its local quota");
+        loop {
+            let cap_place = match cap {
+                Some(cap) => Some(Arc::clone(cap).acquire_owned().await.map_err(io::Error::other)?),
+                None => None,
+            };
+            self.take_local(local, 1).await;
+            let cpu = |permit| Token {
+                owner: Arc::new(self.local_owner(Held::LocalGrant {
+                    server: Arc::clone(&server),
+                    count: 1,
+                    _cap: permit,
+                })),
+            };
+            let mut place = Some(cpu(cap_place));
+            let memory = client
+                .choose(
+                    self.case_demand(demand.0, demand.1),
+                    &mut offers,
+                    Some(changed),
+                    |reason| {
+                        drop(place.take());
+                        wait(reason);
+                    },
+                )
+                .await?;
+            let held = place.or_else(|| {
+                let permit = match cap {
+                    Some(cap) => Some(Arc::clone(cap).try_acquire_owned().ok()?),
+                    None => None,
+                };
+                local.try_acquire().ok()?.forget();
+                Some(cpu(permit))
+            });
+            if let Some(cpu) = held {
+                let (key, child) = cpu.with_case(memory);
+                return Ok((key, cpu, child));
+            }
+            // A competing local job won the released place. Drop its provisional lease before waiting again.
+            drop(memory);
+        }
+    }
+
     /// Takes currently idle machine capacity for a test thread. It never queues for required capacity.
     pub(crate) async fn optional(&self) -> io::Result<Option<Token>> {
         let Some(client) = self.machine.get() else {
@@ -493,13 +568,17 @@ impl Tokens {
         }
         let jobserver = self.served.lock().clone()?;
         jobserver.local.as_ref()?.try_acquire().ok()?.forget();
-        Some(Owner {
-            paying: Paying::new(Held::Served(jobserver)),
+        Some(self.local_owner(Held::Served(jobserver)))
+    }
+
+    fn local_owner(&self, held: Held) -> Owner {
+        Owner {
+            paying: Paying::new(held),
             admission: None,
             reservation: None,
             invocation: None,
             root: self.clone(),
-        })
+        }
     }
 
     /// Takes a grant of test threads of `count` tokens. A `whole` grant waits until each of its
@@ -531,7 +610,11 @@ impl Tokens {
                 free.forget();
                 taken += 1;
             }
-            Held::LocalGrant(Arc::clone(jobserver), taken)
+            Held::LocalGrant {
+                server: Arc::clone(jobserver),
+                count: taken,
+                _cap: None,
+            }
         } else {
             let mut held = vec![self.request(demand.clone(), &mut wait).await?];
             while held.len() < count {
@@ -545,7 +628,7 @@ impl Tokens {
             Held::Grant(held)
         };
         let taken = match &held {
-            Held::LocalGrant(_, taken) => *taken,
+            Held::LocalGrant { count: taken, .. } => *taken,
             Held::Grant(held) => held.len(),
             Held::Permit(..) | Held::Served(_) | Held::Case(_) => 1,
         };

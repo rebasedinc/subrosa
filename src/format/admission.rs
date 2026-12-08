@@ -9,7 +9,7 @@ const HEADER: &[u8] = b"sr-admit\x01";
 
 /// The namespace version of the admission messages, native ledger, and shared files.
 /// Processes with different versions use separate services.
-pub const WIRE: u32 = 16;
+pub const WIRE: u32 = 17;
 
 /// The most additional case identities in one offer for a waiting local place.
 pub const CASES: usize = 64;
@@ -406,7 +406,7 @@ pub enum Message {
     Offer(u64, Vec<B3>),
     /// A memory grant for an alternative case. It names its one native row and the selected case.
     CaseGrant(u64, u16, u64, B3),
-    /// The last identity of a full offer and the alternatives that still improve its request.
+    /// The last identity of an offer and the alternatives that still improve its request.
     Offered(u64, B3, Vec<B3>),
     /// A returned grant's request ID. Its native locks close before this message is sent.
     Returned(u64),

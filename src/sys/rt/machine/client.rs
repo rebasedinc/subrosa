@@ -556,21 +556,41 @@ impl Client {
     }
 
     pub(in crate::sys::rt) async fn acquire(&self, demand: Demand, wait: impl FnMut(Wait)) -> io::Result<Lease> {
-        self.choose(demand, |_| Vec::new(), wait).await
+        self.choose(demand, |_| Vec::new(), None, wait).await
     }
 
     /// Adds choices only after the preferred case actually waits. The service grants at most one case.
     pub(in crate::sys::rt) async fn choose(
         &self,
         demand: Demand,
-        alternatives: impl Fn(usize) -> Vec<B3>,
+        mut alternatives: impl FnMut(usize) -> Vec<B3>,
+        changed: Option<&tokio::sync::Notify>,
         mut wait: impl FnMut(Wait),
     ) -> io::Result<Lease> {
-        let (mut offset, mut offered) = (0, false);
+        let (mut offset, mut offered, mut ready) = (0, false, false);
         let (mut waiting, mut receive) = self.request(demand.clone(), false)?;
         self.core.send(Message::Ask(waiting.request, demand));
-        while let Some(reply) = receive.recv().await {
-            match reply {
+        loop {
+            if ready {
+                let cases = alternatives(offset);
+                if !cases.is_empty() {
+                    offset += cases.len();
+                    if let Some(pending) = self.core.pending.lock().get_mut(&waiting.request) {
+                        pending.offering.clone_from(&cases);
+                    }
+                    self.core.send(Message::Offer(waiting.request, cases));
+                    ready = false;
+                }
+            }
+            let reply = if let Some(changed) = changed.filter(|_| ready) {
+                match super::super::until(receive.recv(), changed.notified()).await {
+                    Ok(()) => continue,
+                    Err(reply) => reply,
+                }
+            } else {
+                receive.recv().await
+            };
+            match reply.ok_or_else(lost)? {
                 Reply::Granted(lease) => {
                     waiting.done = true;
                     return Ok(lease);
@@ -578,12 +598,12 @@ impl Client {
                 Reply::Waiting(reason) => {
                     waiting.reason(Some(reason));
                     wait(reason.reason);
-                    if offered || !matches!(reason.reason, Wait::Memory | Wait::Exclusive) {
-                        continue;
+                    if !offered && matches!(reason.reason, Wait::Memory | Wait::Exclusive) {
+                        offered = true;
+                        ready = true;
                     }
-                    offered = true;
                 }
-                Reply::MoreCases => {}
+                Reply::MoreCases => ready = true,
                 Reply::Failed(error) => {
                     waiting.done = true;
                     return Err(error);
@@ -595,16 +615,7 @@ impl Client {
                     ));
                 }
             }
-            let cases = alternatives(offset);
-            if !cases.is_empty() {
-                offset += cases.len();
-                if let Some(pending) = self.core.pending.lock().get_mut(&waiting.request) {
-                    pending.offering.clone_from(&cases);
-                }
-                self.core.send(Message::Offer(waiting.request, cases));
-            }
         }
-        Err(lost())
     }
 
     fn request(&self, demand: Demand, optional: bool) -> io::Result<(Waiting, replies::UnboundedReceiver<Reply>)> {

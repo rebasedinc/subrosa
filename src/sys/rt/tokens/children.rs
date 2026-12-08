@@ -353,7 +353,7 @@ impl Token {
         };
         if paying.account.is_none() {
             let count = match &paying.held {
-                Held::Served(server) | Held::LocalGrant(server, _) => server.count,
+                Held::Served(server) | Held::LocalGrant { server, .. } => server.count,
                 Held::Grant(tokens) => tokens.len(),
                 Held::Permit(..) => self.owner.root.count(),
                 Held::Case(_) => 1,

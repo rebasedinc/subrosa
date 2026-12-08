@@ -235,8 +235,7 @@ impl Policy {
                 queued.alternatives.push((case, estimate));
             }
         }
-        (cases.len() == crate::format::admission::CASES)
-            .then(|| self.pending[index].alternatives.iter().map(|&(case, _)| case).collect())
+        Some(self.pending[index].alternatives.iter().map(|&(case, _)| case).collect())
     }
 
     /// Selects eligible work. A request that waits withholds no capacity. Each request that fits can start beside an

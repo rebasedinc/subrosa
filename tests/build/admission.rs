@@ -368,6 +368,91 @@ fn a_light_case_finishes_before_a_blocked_case_of_the_same_command() {
     scratch::end_services(&namespace).unwrap();
 }
 
+/// At one job, a ready case in another binary can finish while the first binary waits for memory.
+/// A saved failure puts the heavy binary first. Its body needs the holder's native lock.
+#[test]
+fn a_light_case_in_a_second_binary_finishes_during_the_first_binarys_memory_wait() {
+    let cases = Scratch::new("two-binary-cases");
+    let holder = Scratch::new("two-binary-holder");
+    let root = cases.0.parent().unwrap().join("m");
+    let run = |fixture: &Scratch, args: &[&str]| {
+        let mut command = fixture.command(args);
+        command.env("SUBROSA_ADMISSION", &root);
+        command
+    };
+    let (heavy, light) = (cases.0.join("store/heavy"), cases.0.join("store/light"));
+    let (holding, release) = (holder.0.join("store/holding"), holder.0.join("store/release"));
+    let lock = holder.0.join("store/held.lock");
+    let manifest = |name| format!("[package]\nname = \"{name}\"\n[crates.{name}]\nkind = \"lib\"\ndoctest = false\n");
+    cases.root(&["util", "peer"], "");
+    cases.write("util/subrosa.toml", &manifest("util"));
+    cases.write("peer/subrosa.toml", &manifest("peer"));
+    cases.write(
+        "util/src/lib.rs",
+        &format!(
+            r#"#[test] fn heavy() {{
+        let file = std::fs::File::open({lock:?}).unwrap();
+        file.try_lock().unwrap();
+        std::fs::write({heavy:?}, b"heavy").unwrap();
+    }}"#
+        ),
+    );
+    cases.write(
+        "peer/src/lib.rs",
+        &format!(
+            r#"#[test] fn light() {{
+        std::fs::write({light:?}, b"light").unwrap();
+    }}"#
+        ),
+    );
+    holder.write("util/subrosa.toml", &manifest("util"));
+    holder.write(
+        "util/src/lib.rs",
+        &format!(
+            r#"#[test] fn holds() {{
+        let file = std::fs::File::create({lock:?}).unwrap();
+        file.lock().unwrap();
+        std::fs::write({holding:?}, []).unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !std::path::Path::new({release:?}).exists() {{
+            assert!(std::time::Instant::now() < end);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }}
+    }}"#
+        ),
+    );
+    let args = ["--format", "json", "test", "-j", "1"];
+    let warm = bounded(&mut run(&cases, &args));
+    assert!(!warm.status.success());
+    assert_eq!(fs::read(&light).unwrap(), b"light");
+    fs::remove_file(&light).unwrap();
+    seed_case_peaks(&cases, &root, &["heavy"]);
+    let mut other = reaped::Reaped(Some(run(&holder, &args).args(["-p", "util"]).spawn().unwrap()));
+    started(other.0.as_mut().unwrap(), &holding);
+    let mut both = reaped::Reaped(Some(run(&cases, &args).arg("--verify-reuse").spawn().unwrap()));
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(12);
+    while !light.exists() {
+        assert!(
+            std::time::Instant::now() < end,
+            "the first binary blocked the light case"
+        );
+        assert_eq!(both.0.as_mut().unwrap().try_wait().unwrap(), None);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(fs::read(&light).unwrap(), b"light");
+    assert!(!heavy.exists());
+    assert_eq!(other.0.as_mut().unwrap().try_wait().unwrap(), None);
+    fs::write(release, []).unwrap();
+    for process in [&mut other, &mut both] {
+        assert_eq!(
+            super::exit_of(process.0.take().unwrap(), "the released cases").code(),
+            Some(0)
+        );
+    }
+    assert_eq!(fs::read(&heavy).unwrap(), b"heavy");
+    scratch::end_services(&root).unwrap();
+}
+
 /// Two worktrees can each run a case on local CPU quota. Each case keeps its machine memory until native cleanup.
 /// An exclusive benchmark must see both holders and must acquire both case locks after one exit and one cancellation.
 #[test]

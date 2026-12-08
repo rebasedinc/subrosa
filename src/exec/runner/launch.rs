@@ -1380,12 +1380,8 @@ impl<'r> Launch<'r> {
         (width, known)
     }
 
-    /// The grant of the run, for which it gives back `token`, its list token, and the places of its group. A run of one
-    /// process in a group with `threads` gives back its list token, then waits for min(threads, `width`) places at once.
-    /// It holds no token while it waits. A run of case processes asks for one grant for its own cases: each case that no
-    /// group with `threads` or `cores` takes. A run with no own case asks for no token. The own cases start on the tokens
-    /// that are free, and take more as they come free. A run of one process gets its count at once, as its threads
-    /// cannot grow.
+    /// Returns the inventory token before the body requests its places. A shared root lets the command select each ungrouped case.
+    /// A nested run can grow its inherited grant. A run in one process takes all its threads before launch.
     async fn grant(
         &mut self,
         mut token: Option<Token>,
@@ -1419,6 +1415,9 @@ impl<'r> Launch<'r> {
             .filter(|&&at| chosen.cases.get(at).is_none_or(|case| !case.grouped()))
             .count();
         let most = chosen.shared.then(|| {
+            if chosen.alone && self.admission.dispatch.is_some() {
+                return 0;
+            }
             match chosen.alone {
                 true => own,
                 false => match (run.cores, &place) {

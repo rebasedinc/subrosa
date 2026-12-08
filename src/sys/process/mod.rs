@@ -1037,13 +1037,24 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
     if !spec.keeps.is_empty() && !protects_saved_files() {
         return Err(io::Error::other("this host keeps no directory read-only to a child"));
     }
+    use crate::sys::rt::CaseStart;
     #[cfg(target_os = "macos")]
-    let starter = unix::starter(spec, workload.is_none());
-    #[cfg(target_os = "macos")]
-    let helper_case = starter.is_some() && token.test_memory();
+    let (starter, case_start) = {
+        let helper = unix::starter(spec, workload.is_none());
+        if helper.is_some() && token.test_memory() {
+            if spec.writes.is_empty() && spec.keeps.is_empty() {
+                // The pre-exec hook registers this group and its case scope before executing the test directly.
+                (None, CaseStart::Direct)
+            } else {
+                (helper, CaseStart::Helper)
+            }
+        } else {
+            (helper, CaseStart::Ordinary)
+        }
+    };
     #[cfg(not(target_os = "macos"))]
-    let helper_case = false;
-    let environment = token.environment(context, &spec.env, helper_case)?;
+    let case_start = CaseStart::Ordinary;
+    let environment = token.environment(context, &spec.env, case_start)?;
     #[cfg(target_os = "linux")]
     let routed = supervise::route(spec, &environment);
     #[cfg(unix)]
@@ -1052,6 +1063,10 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
     let original = routed.as_ref().map_or(original, |(spec, env)| (spec, env.as_slice()));
     #[cfg(target_os = "linux")]
     let starter = unix::starter(original.0, workload.is_none());
+    #[cfg(target_os = "macos")]
+    let helper_case = case_start == CaseStart::Helper;
+    #[cfg(target_os = "linux")]
+    let helper_case = false;
     #[cfg(unix)]
     let (mut command, helper) = unix::command(original.0, original.1, starter, helper_case);
     #[cfg(windows)]

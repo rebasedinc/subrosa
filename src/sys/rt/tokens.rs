@@ -996,6 +996,17 @@ impl Jobserver {
     }
 }
 
+/// The ordinary child jobserver, or the private implicit place of a macOS case.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CaseStart {
+    #[default]
+    Ordinary,
+    #[cfg(target_os = "macos")]
+    Helper,
+    #[cfg(target_os = "macos")]
+    Direct,
+}
+
 /// Establishes the case scope before user code can start a nested command.
 /// An empty jobserver pipe gives the case its one implicit place and no spare places.
 #[cfg(unix)]
@@ -1169,9 +1180,8 @@ mod host {
             crate::sys::fs::wait_until(self.file.try_clone()?, cancel, take).map(drop)
         }
 
-        pub(super) fn inherit(&self) -> impl Fn() -> io::Result<()> + use<> {
-            let fds = [self.children.0.as_raw_fd(), self.children.1.as_raw_fd()];
-            move || inherit(fds)
+        pub(super) fn descriptors(&self) -> [std::os::fd::RawFd; 2] {
+            [self.children.0.as_raw_fd(), self.children.1.as_raw_fd()]
         }
 
         pub(super) fn cancel(&self) {

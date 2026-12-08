@@ -217,9 +217,7 @@ impl Policy {
 
     /// Adds alternatives to the same request. A grant racing the offer has already selected its case.
     pub(super) fn offer(&mut self, key: Key, cases: &[B3]) -> Option<Vec<B3>> {
-        let Some(index) = self.pending.iter().position(|q| q.key == key && q.demand.cores == 0) else {
-            return None;
-        };
+        let index = self.pending.iter().position(|q| q.key == key && q.demand.cores == 0)?;
         let mut demand = self.pending[index].demand.clone();
         for &case in cases {
             demand.unit = Some(Unit {
@@ -237,9 +235,8 @@ impl Policy {
                 queued.alternatives.push((case, estimate));
             }
         }
-        (cases.len() == crate::format::admission::CASES).then(|| {
-            self.pending[index].alternatives.iter().map(|&(case, _)| case).collect()
-        })
+        (cases.len() == crate::format::admission::CASES)
+            .then(|| self.pending[index].alternatives.iter().map(|&(case, _)| case).collect())
     }
 
     /// Selects eligible work. A request that waits withholds no capacity. Each request that fits can start beside an

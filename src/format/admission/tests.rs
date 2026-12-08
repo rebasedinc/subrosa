@@ -189,7 +189,10 @@ fn admission_messages_have_one_bounded_encoding() {
     let reviewed = [&b"sr-admit\x01\x17\x07"[..], &[1; 32], &[0]].concat();
     let choice = [&b"sr-admit\x01\x16\x07\x02\x40"[..], &[1; 32]].concat();
     let cases = [
-        (reviewed.as_slice(), Message::Offered(7, B3::from_bytes([1; 32]), vec![])),
+        (
+            reviewed.as_slice(),
+            Message::Offered(7, B3::from_bytes([1; 32]), vec![]),
+        ),
         (offer.as_slice(), Message::Offer(7, vec![B3::from_bytes([1; 32])])),
         (choice.as_slice(), Message::CaseGrant(7, 2, 64, B3::from_bytes([1; 32]))),
         (

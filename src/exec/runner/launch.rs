@@ -4,7 +4,7 @@ use super::{
     Case, Class, Described, Draft, Entropy, FinalFile, Fuzzing, Grant, Harness, History, Lone, Notes, Owned, Places,
     Ready, Recorded, Replay, Room, RunUnit, Slots, TestAdmission, Tested, Tests, Tree, Verifying, alone_args, attempts,
     cancelled, corpus, doctest_words, each, ended, exactly, executed, fuzzed, identity_of, kept, lines, list_note,
-    listed_cases, noted, noted_cases, of_case, private_temporary, recorded, remember, replayed, runner_identity,
+    listed_cases, noted, noted_cases, of_case, recorded, remember, replayed, runner_identity,
     shared_passes, unmarked, unnamed, unstarted, within, without_threads,
 };
 use crate::{
@@ -714,12 +714,12 @@ impl<'r> Launch<'r> {
             return self.tested;
         };
         // A campaign keeps no history, so its bytes are the share of its token.
-        let bytes = self.room.take(self.runtime, (None, false), (1, self.jobs)).await;
-        let ran = (self.runtime, self.stop, &held.tokens[0], self.admission);
+        let memory = self.admission.room(&self.room, None, (1, self.jobs));
+        let ran = (self.runtime, self.stop, &held.tokens[0], memory);
         let live = self.feed.as_deref().zip(self.action);
         let halt = self.halt.as_deref();
         let mut tested = fuzzed(ran, (self.spec, campaign), self.tested, self.blobs, (halt, live)).await;
-        drop((held, bytes));
+        drop(held);
         tested.duration = rt::elapsed(started);
         if let Some(feed) = &self.feed {
             lines(feed, &tested);
@@ -1523,7 +1523,15 @@ impl<'r> Launch<'r> {
             .collect();
         let ended = !matches!(tested.status, Ok(Status::Cancelled | Status::CaptureFailed));
         if !failed.is_empty() && ended && self.tested.probe_shared {
-            let ran = (self.runtime, self.stop, self.ready, self.test, &*self.room, self.jobs);
+            let ran = (
+                self.runtime,
+                self.stop,
+                self.ready,
+                self.test,
+                &*self.room,
+                self.jobs,
+                self.admission,
+            );
             let process = (&self.spec, self.draft.as_ref());
             self.tested.shared_passes = shared_passes(ran, process, &self.tested, failed).await;
         }
@@ -1559,28 +1567,12 @@ impl<'r> Launch<'r> {
             .map(|(seconds, group)| (seconds, self.settings.table(group)));
         // A run of one process is one start, of the recorded peak of its run.
         let peak = earlier.and_then(|earlier| earlier.peak);
-        let bytes = (self.room)
-            .take(self.runtime, (peak, false), (held.tokens.len(), self.jobs))
-            .await;
+        let memory = self.admission.room(&self.room, peak, (held.tokens.len(), self.jobs));
         // A traced tree runs with a private temporary directory, which the trace leaves out.
-        let mut tree = match tree {
-            Some((traced, first, given)) => match self.runtime.blocking(0, private_temporary).await {
-                Ok(temporary) => Some(Tree {
-                    traced,
-                    first,
-                    temporary,
-                    given,
-                    unit: self.tested.named(),
-                    last: None,
-                }),
-                Err((temporary, error)) => {
-                    self.tested.status = Err(unstarted(&temporary, &error));
-                    return Err(Done);
-                }
-            },
-            None => None,
-        };
-        let process_context = (self.runtime, self.stop, &held.tokens[0], self.admission);
+        let mut tree = tree.map(|(traced, first, given)| Tree {
+            traced, first, temporary: None, given, unit: self.tested.named(), last: None,
+        });
+        let process_context = (self.runtime, self.stop, &held.tokens[0], memory);
         let (ran, slowest) = match self.harness {
             Harness::Fuzz => {
                 let replay = Replay {
@@ -1612,7 +1604,7 @@ impl<'r> Launch<'r> {
                 (ran.map(Some), slowest)
             }
         };
-        drop((held, place, bytes));
+        drop((held, place));
         // The trace of the last process keys the tree. A clean pass of each of its chosen cases in one process records its
         // pass, and a failure keeps its seed. A run that ended compares with the pass that it verifies, traced or not.
         let status = ran.as_ref().ok().and_then(Option::as_ref).map(|result| result.status);

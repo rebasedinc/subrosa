@@ -755,7 +755,10 @@ fn answer(core: &Arc<Core>, message: Message) -> bool {
             if let Some(pending) = core.pending.lock().get_mut(&request)
                 && pending.offering.last() == Some(&last)
             {
-                if keep.iter().any(|key| !pending.alternatives.contains(key) && !pending.offering.contains(key)) {
+                if keep
+                    .iter()
+                    .any(|key| !pending.alternatives.contains(key) && !pending.offering.contains(key))
+                {
                     return false;
                 }
                 pending.alternatives = keep;

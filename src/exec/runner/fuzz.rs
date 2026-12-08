@@ -1,7 +1,7 @@
 //! The runs of a fuzz target: its campaign, the replay of its corpus, and the minimization of a crash.
 
 use super::{
-    Alone, Blob, Campaign, Case, Draft, Found, Fuzz, LaunchResult, Minimized, TestAdmission, Tested, blobs, ended,
+    Alone, Blob, Campaign, Case, CaseMemory, Draft, Found, Fuzz, LaunchResult, Minimized, Tested, blobs, ended,
     executed, observed, timed_out, unnamed, unstarted,
 };
 use crate::{
@@ -49,7 +49,7 @@ pub(super) struct Fuzzing {
 /// becomes no blob, unless `--no-capture` prints it. Under `--fail-fast`, a run after a failure does not start, and a
 /// run that fails stops each later one.
 pub(super) async fn fuzzed(
-    (runtime, stop, token, admission): (&rt::Context, &Stop, &Token, TestAdmission<'_>),
+    (runtime, stop, token, admission): (&rt::Context, &Stop, &Token, CaseMemory<'_>),
     (mut spec, fuzzing): (ProcessSpec, Fuzzing),
     mut tested: Tested,
     (store, operation): (Store, Option<Arc<Operation>>),
@@ -131,7 +131,10 @@ pub(super) async fn fuzzed(
         }
     };
     let bounded = dirs.is_some();
-    let lease = match admission.process(token, stop, "", &spec.program).await {
+    let lease = match admission
+        .process((runtime, stop, token), "", &spec.program, false)
+        .await
+    {
         Ok(lease) => lease,
         Err(status) => {
             tested.status = status;
@@ -139,7 +142,7 @@ pub(super) async fn fuzzed(
         }
     };
     let ran = async {
-        let child = process::start(runtime, &spec, &lease, stop.wait(), read).await?;
+        let child = process::start(runtime, &spec, &lease.0, stop.wait(), read).await?;
         match bounded {
             true => child.tail(TAIL)?.end().await,
             false => child.end().await,
@@ -463,7 +466,7 @@ const TIMED_OUT: i32 = 70;
 /// The run takes the status of the first input that subrosa stopped, else of the first process that failed. Gives the
 /// longest time of a process.
 pub(super) async fn replayed(
-    (runtime, stop, token, admission): (&rt::Context, &Stop, &Token, TestAdmission<'_>),
+    (runtime, stop, token, admission): (&rt::Context, &Stop, &Token, CaseMemory<'_>),
     replay: &Replay<'_>,
     tested: &mut Tested,
     chosen: Vec<usize>,
@@ -497,12 +500,12 @@ pub(super) async fn replayed(
                 run.deadline = Some(Duration::from_secs(u64::from(*seconds).saturating_mul(timeouts)));
             }
             run.args.extend(batch.iter().map(|&at| OsString::from(&paths[at])));
-            let lease = match admission.process(token, stop, "", &run.program).await {
+            let lease = match admission.process((runtime, stop, token), "", &run.program, false).await {
                 Ok(lease) => lease,
                 Err(status) => return (Err(status), slowest),
             };
             let begun = Instant::now();
-            let result = match executed((runtime, stop, &lease), &run, (false, replay.draft)).await {
+            let result = match executed((runtime, stop, &lease.0), &run, (false, replay.draft)).await {
                 Ok(result) => result,
                 Err(error) => return (Err(Err(unstarted(&run.program, &error))), slowest),
             };

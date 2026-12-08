@@ -8,7 +8,7 @@ mod history;
 mod launch;
 mod list;
 mod room;
-use alone::{Lone, Tree, Verifying, alone_args, each, private_temporary, shared_passes, start};
+use alone::{Lone, Tree, Verifying, alone_args, each, shared_passes, start};
 use draft::Draft;
 use fuzz::{Fuzzing, Replay, fuzzed, replayed};
 pub use history::History;
@@ -1218,6 +1218,15 @@ pub(super) struct TestAdmission<'a> {
 }
 
 impl TestAdmission<'_> {
+    fn room<'a>(&'a self, room: &'a Room, peak: Option<u64>, shares: (usize, usize)) -> CaseMemory<'a> {
+        CaseMemory {
+            admission: *self,
+            room,
+            peak,
+            shares,
+        }
+    }
+
     fn key(&self, name: &str) -> B3 {
         use crate::digest::{Domain, Encoder};
         let mut key = Encoder::new(Domain::Case);
@@ -1249,6 +1258,40 @@ impl TestAdmission<'_> {
             .map_err(|error| Err(unstarted(program, &error)))?;
         self.waits.borrow_mut().push((self.index, None));
         Ok(token)
+    }
+}
+
+/// The machine grant and the command's local memory allowance for one process.
+type PaidCase = (Token, tokio::sync::OwnedSemaphorePermit);
+
+#[derive(Clone, Copy)]
+struct CaseMemory<'a> {
+    admission: TestAdmission<'a>,
+    room: &'a Room,
+    peak: Option<u64>,
+    shares: (usize, usize),
+}
+
+impl CaseMemory<'_> {
+    /// The machine grant comes first for every child and every retry. A holder of local bytes can always run.
+    async fn place(&self, runtime: &rt::Context, stop: &Stop, child: Token, alone: bool) -> LaunchResult<PaidCase> {
+        let bytes = rt::until(stop.wait(), self.room.take(runtime, (self.peak, alone), self.shares))
+            .await
+            .ok()
+            .flatten()
+            .ok_or(Ok(Status::Cancelled))?;
+        Ok((child, bytes))
+    }
+
+    async fn process(
+        &self,
+        (runtime, stop, token): (&rt::Context, &Stop, &Token),
+        name: &str,
+        program: &std::path::Path,
+        alone: bool,
+    ) -> LaunchResult<PaidCase> {
+        let child = self.admission.process(token, stop, name, program).await?;
+        self.place(runtime, stop, child, alone).await
     }
 }
 
@@ -1373,7 +1416,7 @@ async fn executed(
 /// follows. `draft` watches each process of a
 /// draft. Gives the last process and the longest time of a process.
 async fn attempts(
-    (runtime, stop, token, admission): (&rt::Context, &Stop, &Token, TestAdmission<'_>),
+    (runtime, stop, token, admission): (&rt::Context, &Stop, &Token, CaseMemory<'_>),
     (spec, listing, draft): (&mut ProcessSpec, &[OsString], Option<&Draft>),
     (tested, mut tree, mut verifying): (&mut Tested, Option<&mut Tree>, Option<&mut Verifying>),
     (retries, again): (u32, impl Fn(&[(String, Case)]) -> Vec<OsString>),
@@ -1383,17 +1426,20 @@ async fn attempts(
     let mut slowest = Duration::ZERO;
     let mut attempt = 1;
     loop {
-        let child = match admission.process(token, stop, "", &spec.program).await {
+        let child = match admission
+            .process((runtime, stop, token), "", &spec.program, false)
+            .await
+        {
             Ok(child) => child,
             Err(status) => return (Err(status), slowest),
         };
         let begun = Instant::now();
-        let ran = start((runtime, stop, &child), (spec, draft), tree.as_deref_mut()).await;
+        let ran = start((runtime, stop, &child.0), (spec, draft), tree.as_deref_mut()).await;
         drop(child);
         slowest = slowest.max(begun.elapsed());
         let result = match ran {
             Ok(result) => result,
-            Err(error) => return (Err(Err(unstarted(&spec.program, &error))), slowest),
+            Err(status) => return (Err(status), slowest),
         };
         (tested.leaked, tested.peak) = (tested.leaked | result.leaked, tested.peak.max(observed(&result)));
         tested.cpu = Some((tested.cpu.unwrap_or(0)).saturating_add(crate::sys::rt::micros(result.cpu)));
@@ -1411,11 +1457,14 @@ async fn attempts(
             let mut list = spec.clone();
             list.args.extend_from_slice(listing);
             let doctests = tested.harness == Harness::Doctest;
-            let child = match admission.process(token, stop, "", &list.program).await {
+            let child = match admission
+                .process((runtime, stop, token), "", &list.program, false)
+                .await
+            {
                 Ok(child) => child,
                 Err(status) => return (Err(status), slowest),
             };
-            let selected = (executed((runtime, stop, &child), &list, (false, draft)).await)
+            let selected = (executed((runtime, stop, &child.0), &list, (false, draft)).await)
                 .ok()
                 .filter(|result| result.status == Status::Exited(0))
                 .and_then(|result| listed_cases(&result.stdout, doctests));

@@ -30,7 +30,7 @@ pub(crate) use interrupt::defaults as default_interrupts;
 pub(crate) use interrupt::pass as pass_interrupts;
 pub(crate) use interrupt::{arrived as interrupted, ended as end_interrupted};
 pub(crate) use mutex::Mutex;
-pub(crate) use tokens::Paid;
+pub(crate) use tokens::{CaseStart, Paid};
 #[cfg(unix)]
 pub(crate) use tokens::start_case;
 pub use tokens::{MOST_TOKENS, Serving, Token, Tokens};

@@ -103,7 +103,18 @@ fn seed_case_peaks(fixture: &Scratch, root: &Path, names: &[&str]) -> PathBuf {
     use subrosa::format::admission::{self, Measure, Message, Sample, Unit, Work};
 
     use super::json::Json;
-    let mut cmd = fixture.command(&["build", "--plan", "--profile", "test", "--kind", "test", "-p", "util", "--format", "json"]);
+    let mut cmd = fixture.command(&[
+        "build",
+        "--plan",
+        "--profile",
+        "test",
+        "--kind",
+        "test",
+        "-p",
+        "util",
+        "--format",
+        "json",
+    ]);
     let plan = bounded(cmd.env("SUBROSA_ADMISSION", root));
     assert!(plan.status.success(), "{}", String::from_utf8_lossy(&plan.stderr));
     let stdout = String::from_utf8(plan.stdout).unwrap();
@@ -116,13 +127,23 @@ fn seed_case_peaks(fixture: &Scratch, root: &Path, names: &[&str]) -> PathBuf {
         panic!("expected one test harness in {stdout}");
     };
     let unit = unit.get("id").text().parse().unwrap();
-    let samples = names.iter().map(|name| {
-        let mut key = subrosa::digest::Encoder::new(subrosa::digest::Domain::Case);
-        key.str("test process memory");
-        key.digest(&unit);
-        key.str(name);
-        Sample { unit: Unit { key: key.finish(), work: Work::Test }, peak: u64::MAX, measure: Measure::ResidentSample }
-    }).collect();
+    let samples = names
+        .iter()
+        .map(|name| {
+            let mut key = subrosa::digest::Encoder::new(subrosa::digest::Domain::Case);
+            key.str("test process memory");
+            key.digest(&unit);
+            key.str(name);
+            Sample {
+                unit: Unit {
+                    key: key.finish(),
+                    work: Work::Test,
+                },
+                peak: u64::MAX,
+                measure: Measure::ResidentSample,
+            }
+        })
+        .collect();
     settled(&fixture.0.join("store"));
     scratch::end_services(root).unwrap();
     let namespace = fs::read_dir(root).unwrap().next().unwrap().unwrap().path();
@@ -259,7 +280,10 @@ fn a_light_case_finishes_before_a_blocked_case_of_the_same_command() {
     }"#;
     // The first complete offer contains only other heavy cases. A later offer must reach both light cases.
     let names: Vec<_> = (0..=64).map(|i| format!("a_heavy_{i:02}")).collect();
-    let tests: String = names.iter().map(|name| format!("#[test] fn {name}() {{ heavy(); }}\n")).collect();
+    let tests: String = names
+        .iter()
+        .map(|name| format!("#[test] fn {name}() {{ heavy(); }}\n"))
+        .collect();
     let held_lock = holder.0.join("store/held.lock");
     cases.write("util/subrosa.toml", manifest);
     cases.write(
@@ -323,7 +347,11 @@ fn a_light_case_finishes_before_a_blocked_case_of_the_same_command() {
     }
     let pid = both.0.as_ref().unwrap().id();
     let (_, row) = find_row(pid, &cases.0, [directory.clone()]).expect("the running case owns its row");
-    assert_eq!(grants(&directory, row).len(), 1, "one local place reserves memory for one case");
+    assert_eq!(
+        grants(&directory, row).len(),
+        1,
+        "one local place reserves memory for one case"
+    );
     assert!(!next.exists(), "two light bodies must not share one local place");
     fs::write(light_open, []).unwrap();
     started(both.0.as_mut().unwrap(), &next);

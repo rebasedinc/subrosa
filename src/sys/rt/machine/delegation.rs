@@ -52,7 +52,11 @@ impl Scope {
             // On macOS the owner lock is advisory. The nested process opens the same file to read its frame.
             (&*scope._owner).write_all(&frame)?;
         } else {
-            File::options().write(true).create_new(true).open(scope.dir.join("frame"))?.write_all(&frame)?;
+            File::options()
+                .write(true)
+                .create_new(true)
+                .open(scope.dir.join("frame"))?
+                .write_all(&frame)?;
         }
         Ok(scope)
     }
@@ -149,7 +153,11 @@ fn case_file(path: &Path) -> bool {
 }
 
 fn open_owner(dir: &Path) -> io::Result<File> {
-    let owner = if case_file(dir) { dir.to_owned() } else { dir.join("owner.lock") };
+    let owner = if case_file(dir) {
+        dir.to_owned()
+    } else {
+        dir.join("owner.lock")
+    };
     File::options().read(true).write(true).open(owner)
 }
 
@@ -221,9 +229,13 @@ fn frame() -> io::Result<Option<(PathBuf, bool, String)>> {
         return Err(invalid());
     }
     let mut frame = Vec::new();
-    File::open(if case_file(&dir) { dir.clone() } else { dir.join("frame") })?
-        .take(admission::MAX_BYTES as u64 + 1)
-        .read_to_end(&mut frame)?;
+    File::open(if case_file(&dir) {
+        dir.clone()
+    } else {
+        dir.join("frame")
+    })?
+    .take(admission::MAX_BYTES as u64 + 1)
+    .read_to_end(&mut frame)?;
     let Some(Message::Delegation(exclusive, endpoint)) = admission::read(&frame) else {
         return Err(invalid());
     };
@@ -240,7 +252,11 @@ impl Inherited {
             return Ok(None);
         };
         let compact = case_file(&dir);
-        let path = if compact { dir.with_extension("gate") } else { dir.join("implicit.lock") };
+        let path = if compact {
+            dir.with_extension("gate")
+        } else {
+            dir.join("implicit.lock")
+        };
         let gate = fs::open_lock(&path)?;
         let inherited = Self {
             dir,

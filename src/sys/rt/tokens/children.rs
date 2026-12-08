@@ -20,10 +20,31 @@ use crate::sys::rt::{Acquisition, Claims, Context, machine, until};
 /// The lender of a root while an action uses it, and the count of those actions.
 pub(super) type Shared = Arc<Mutex<Option<(Arc<Lender>, usize)>>>;
 
+#[derive(Debug)]
+enum Jobserver {
+    Pool(host::Pool, String),
+    #[cfg(target_os = "macos")]
+    Helper,
+    #[cfg(target_os = "macos")]
+    Pipe(std::io::PipeReader, std::io::PipeWriter, String),
+}
+
+impl Jobserver {
+    fn flags(&self) -> Option<&str> {
+        match self {
+            Self::Pool(_, flags) => Some(flags),
+            #[cfg(target_os = "macos")]
+            Self::Pipe(_, _, flags) => Some(flags),
+            #[cfg(target_os = "macos")]
+            Self::Helper => None,
+        }
+    }
+}
+
 /// The child jobserver of one action: its custody scope, and the pool that its children take tokens from.
 #[derive(Debug)]
 pub(super) struct Children {
-    jobserver: Option<(host::Pool, String)>,
+    jobserver: Jobserver,
     scope: machine::Scope,
     _parent: Backing,
     /// The lender whose pool this is, with its place in the root.
@@ -38,7 +59,7 @@ impl Children {
         parent: Backing,
         exclusive: bool,
         count: usize,
-        helper_case: bool,
+        start: super::CaseStart,
     ) -> io::Result<Arc<Self>> {
         let client = context
             .tokens
@@ -50,21 +71,30 @@ impl Children {
             Backing::Machine(lease) => lease.cores().saturating_sub(1).min(count - 1),
             Backing::Inherited(..) => 0,
         };
-        let scope = machine::Scope::new(&client, exclusive, helper_case)?;
+        let scope = machine::Scope::new(&client, exclusive, start != super::CaseStart::Ordinary)?;
         let private = match &parent {
             Backing::Machine(lease) => lease.cores() == 0 || fixed > 0,
             Backing::Inherited(..) => true,
         };
-        let (jobserver, lender) = if helper_case {
-            // The case owns one implicit place. Its start helper opens an empty pipe before exec.
-            (None, None)
-        } else if private {
-            let (pool, flags) = host::Pool::child(&scope.dir, scope.name(), (fixed, count))?;
-            (Some((pool, flags)), None)
-        } else {
-            let shared = Arc::clone(&context.tokens.lender);
-            let (lender, pool, flags) = Lender::join(context, &client, &shared, count)?;
-            (Some((pool, flags)), Some((lender, shared)))
+        let (jobserver, lender) = match start {
+            #[cfg(target_os = "macos")]
+            super::CaseStart::Helper => (Jobserver::Helper, None),
+            #[cfg(target_os = "macos")]
+            super::CaseStart::Direct => {
+                use std::os::fd::AsRawFd;
+                let (read, write) = std::io::pipe()?;
+                let flags = host::flags([read.as_raw_fd(), write.as_raw_fd()]);
+                (Jobserver::Pipe(read, write, flags), None)
+            }
+            super::CaseStart::Ordinary if private => {
+                let (pool, flags) = host::Pool::child(&scope.dir, scope.name(), (fixed, count))?;
+                (Jobserver::Pool(pool, flags), None)
+            }
+            super::CaseStart::Ordinary => {
+                let shared = Arc::clone(&context.tokens.lender);
+                let (lender, pool, flags) = Lender::join(context, &client, &shared, count)?;
+                (Jobserver::Pool(pool, flags), Some((lender, shared)))
+            }
         };
         Ok(Arc::new(Self {
             jobserver,
@@ -79,7 +109,7 @@ impl Children {
     /// lender, whose end the caller can wait for.
     pub(super) fn stop(&self) -> Option<Arc<Lender>> {
         let Some((lender, shared)) = &self.lender else {
-            if let Some((pool, _)) = &self.jobserver {
+            if let Jobserver::Pool(pool, _) = &self.jobserver {
                 pool.cancel();
             }
             return None;
@@ -312,7 +342,7 @@ impl Token {
         &self,
         context: &Context,
         environment: &'e [(OsString, OsString)],
-        helper_case: bool,
+        start: super::CaseStart,
     ) -> io::Result<Cow<'e, [(OsString, OsString)]>> {
         let mut paying = self.owner.paying.lock();
         paying.processes += 1;
@@ -328,14 +358,14 @@ impl Token {
             };
             let exclusive =
                 self.owner.reservation.is_some() || matches!(parent, Backing::Inherited(parent, _) if parent.exclusive);
-            let child = Children::new(context, parent.clone(), exclusive, count, helper_case)?;
+            let child = Children::new(context, parent.clone(), exclusive, count, start)?;
             paying.account = Some(child);
         }
         let child = paying.account.as_ref().expect("the child account is initialized");
         let variable = crate::format::trace::JOBSERVER_VARIABLE;
         let mut result = environment.to_vec();
         result.retain(|(name, _)| name != "MAKEFLAGS" && name != "CARGO_MAKEFLAGS" && name != variable);
-        if let Some((_, flags)) = &child.jobserver {
+        if let Some(flags) = child.jobserver.flags() {
             result.push(("MAKEFLAGS".into(), flags.into()));
             result.push(("CARGO_MAKEFLAGS".into(), flags.into()));
         }
@@ -371,10 +401,19 @@ impl Token {
     pub(crate) fn inherit(&self) -> Option<impl FnMut() -> io::Result<()> + use<>> {
         let held = self.owner.paying.lock();
         let child = held.account.as_ref()?;
-        let descriptors = child.jobserver.as_ref()?.0.inherit();
+        let descriptors = match &child.jobserver {
+            Jobserver::Pool(pool, _) => pool.descriptors(),
+            #[cfg(target_os = "macos")]
+            Jobserver::Pipe(read, write, _) => {
+                use std::os::fd::AsRawFd;
+                [read.as_raw_fd(), write.as_raw_fd()]
+            }
+            #[cfg(target_os = "macos")]
+            Jobserver::Helper => return None,
+        };
         let mut name = machine::Scope::name_child(&child.scope.dir);
         Some(move || {
-            descriptors()?;
+            host::inherit(descriptors)?;
             name()
         })
     }

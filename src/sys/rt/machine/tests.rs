@@ -7,7 +7,7 @@
 /// with the version.
 #[test]
 fn the_admission_wire_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (16, "ccdc86efeb5bf3e5cbc79964c0a602ba57f2e29c5192ed768f9a58f358ee7d02");
+    const PINNED: (u32, &str) = (16, "80e86ca33a54bb44854aaf25f0aef867fe30eaa8c92a21e591dbf6d8a6c5978d");
     let sources = [
         include_str!("../../../format/admission.rs"),
         include_str!("../machine.rs"),

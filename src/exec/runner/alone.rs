@@ -1,9 +1,9 @@
 //! The cases that run alone: each case of a libtest binary in its own process, with its own grant and its own trace.
 
 use super::{
-    Alone, Blob, Case, Differed, Draft, Entropy, Fresh, Grant, LaunchResult, Places, Ready, Room, Slots, TestAdmission,
-    Tested, Verified, blobs, executed, gave, observed, outcome, outcomes, timed_out, unmarked, unstarted,
-    without_threads,
+    Alone, Blob, Case, CaseMemory, Differed, Draft, Entropy, Fresh, Grant, LaunchResult, PaidCase, Places, Ready, Room,
+    Slots, TestAdmission, Tested, Verified, blobs, executed, gave, observed, outcome, outcomes, timed_out, unmarked,
+    unstarted, without_threads,
 };
 use crate::{
     diagnostic::Diagnostic,
@@ -503,7 +503,13 @@ async fn alone(
     first: LaunchResult<Token>,
     blobs: (Store, Option<Arc<Operation>>),
 ) -> Ran {
-    let first = match first {
+    let tokens = if case.2.grouped() { case.2.tokens() } else { 1 };
+    let memory = lone.admission.room(lone.room, case.3, (tokens, lone.jobs));
+    let paid = match first {
+        Ok(child) => memory.place(runtime, stop, child, false).await,
+        Err(status) => Err(status),
+    };
+    let first = match paid {
         Ok(child) => child,
         Err(status) => return Ran::new(status),
     };
@@ -513,7 +519,7 @@ async fn alone(
             return Ran::new(Err(unstarted(&temporary, &error)));
         }
     };
-    let ran = attempts_alone((runtime, stop, token), lone, case, first, (blobs, &temporary)).await;
+    let ran = attempts_alone((runtime, stop, token), lone, case, (memory, first), (blobs, &temporary)).await;
     runtime
         .blocking(0, move || drop(std::fs::remove_dir_all(&temporary)))
         .await;
@@ -541,8 +547,8 @@ pub(super) fn alone_args((exact, named): (bool, &[String]), name: &str) -> Vec<O
 async fn attempts_alone(
     (runtime, stop, token): (&rt::Context, &Stop, &Token),
     lone: &Lone<'_>,
-    (name, unit, settings, peak, first, given, verified): Lonely<'_>,
-    child: Token,
+    (name, unit, settings, _, first, given, verified): Lonely<'_>,
+    (memory, child): (CaseMemory<'_>, PaidCase),
     (blobs, temporary): ((Store, Option<Arc<Operation>>), &Path),
 ) -> Ran {
     let (mut spec, store) = (lone.spec.clone(), blobs.0.clone());
@@ -552,15 +558,16 @@ async fn attempts_alone(
     let mut ran = Ran::new(Ok(Status::Exited(0)));
     let mut first_child = Some(child);
     spec.deadline = settings.timeout.map(|(seconds, _)| Duration::from_secs(seconds.into()));
-    let tokens = if settings.grouped() { settings.tokens() } else { 1 };
-    let mut bytes = lone.room.take(runtime, (peak, false), (tokens, lone.jobs)).await;
     let least = if verified.is_some() { 2 } else { 1 };
     let total = settings.retries.saturating_add(1).max(least);
     let (mut attempt, mut failed, mut earlier) = (1, None, Ok([None, None]));
     loop {
         let child = match first_child.take() {
             Some(child) => child,
-            None => match lone.admission.process(token, stop, name, &spec.program).await {
+            None => match memory
+                .process((runtime, stop, token), name, &spec.program, ran.oom.is_some())
+                .await
+            {
                 Ok(child) => child,
                 Err(status) => {
                     ran.status = status;
@@ -571,7 +578,7 @@ async fn attempts_alone(
         let run = traced.map(|(traced, _)| traced_spec(traced, spec.clone(), temporary, (given, &unit)));
         let (process, seed) = run.as_ref().map_or((&spec, None), |(run, _, seed)| (run, *seed));
         let (begun, started) = (Instant::now(), crate::sys::fs::changes_from());
-        let result = executed((runtime, stop, &child), process, (true, lone.draft)).await;
+        let result = executed((runtime, stop, &child.0), process, (true, lone.draft)).await;
         drop(child);
         let elapsed = begun.elapsed();
         ran.duration += elapsed;
@@ -587,8 +594,6 @@ async fn attempts_alone(
         // The units of each other start go first, so the case waits for each unit with none of its own.
         if result.memory.oom && !result.memory.limited && ran.oom.is_none() {
             ran.oom = Some(result.memory.peak);
-            drop(bytes.take());
-            bytes = lone.room.take(runtime, (None, true), (tokens, lone.jobs)).await;
             continue;
         }
         let mut cases = [(name.to_owned(), Case::Filtered)];
@@ -603,7 +608,6 @@ async fn attempts_alone(
             failed = seed;
             continue;
         }
-        drop(bytes);
         ran.case = cases[0].1;
         ran.flaky = ran.flaky.filter(|_| ran.case == Case::Passed);
         let differed = verified.is_some() && !stopped && (ran.case != Case::Passed || ran.flaky.is_some());
@@ -704,7 +708,7 @@ fn traced_spec(
 pub(super) struct Tree {
     pub(super) traced: reuse::Traced,
     pub(super) first: B3,
-    pub(super) temporary: PathBuf,
+    pub(super) temporary: Option<PathBuf>,
     pub(super) given: Option<u64>,
     pub(super) unit: String,
     pub(super) last: Option<(PathBuf, Option<u64>, i64)>,
@@ -791,10 +795,10 @@ impl Tree {
         ran: (bool, u64, bool),
         ended: bool,
     ) -> (Option<B3>, Option<Entropy>, Result<Observed, String>) {
-        let found = match (&self.last, ended) {
-            (Some((prefix, seed, started)), true) => {
+        let found = match (&self.last, &self.temporary, ended) {
+            (Some((prefix, seed, started)), Some(temporary), true) => {
                 let held = (&self.traced, self.first, prefix.as_path());
-                let (keyed, host) = keyed((runtime, store, env), held, ran, (*started, &self.temporary)).await;
+                let (keyed, host) = keyed((runtime, store, env), held, ran, (*started, temporary)).await;
                 let entropy = seed.map(|seed| Entropy {
                     seed,
                     failed: None,
@@ -806,10 +810,9 @@ impl Tree {
             _ => (None, None, Err("its fresh run took no trace".to_owned())),
         };
         // A temporary directory that does not go costs only its disk, as that of a case of a libtest binary does.
-        let temporary = self.temporary;
-        runtime
-            .blocking(0, move || drop(std::fs::remove_dir_all(&temporary)))
-            .await;
+        if let Some(temporary) = self.temporary {
+            runtime.blocking(0, move || drop(std::fs::remove_dir_all(&temporary))).await;
+        }
         found
     }
 }
@@ -820,15 +823,23 @@ pub(super) async fn start(
     (runtime, stop, token): (&rt::Context, &Stop, &Token),
     (spec, draft): (&ProcessSpec, Option<&Draft>),
     tree: Option<&mut Tree>,
-) -> std::io::Result<process::ProcessResult> {
+) -> LaunchResult<process::ProcessResult> {
+    let failed = |error| Err(unstarted(&spec.program, &error));
     let Some(tree) = tree else {
-        return executed((runtime, stop, token), spec, (true, draft)).await;
+        return executed((runtime, stop, token), spec, (true, draft)).await.map_err(failed);
+    };
+    let temporary = match &tree.temporary {
+        Some(temporary) => temporary,
+        None => {
+            let made = runtime.blocking(0, private_temporary).await.map_err(|(path, error)| Err(unstarted(&path, &error)))?;
+            tree.temporary.insert(made)
+        }
     };
     let mut run = spec.clone();
-    with_temporary(&mut run, &tree.temporary);
-    let (run, prefix, seed) = traced_spec(&tree.traced, run, &tree.temporary, (tree.given, &tree.unit));
+    with_temporary(&mut run, temporary);
+    let (run, prefix, seed) = traced_spec(&tree.traced, run, temporary, (tree.given, &tree.unit));
     let started = crate::sys::fs::changes_from();
-    let result = executed((runtime, stop, token), &run, (true, draft)).await;
+    let result = executed((runtime, stop, token), &run, (true, draft)).await.map_err(failed);
     tree.last = Some((prefix, seed, started));
     result
 }
@@ -900,7 +911,15 @@ fn out_of_memory(unit: &str, peak: u64) -> Diagnostic {
 /// and on the room of a start of no record. Its deadline is the time of the processes of the cases of `tested`,
 /// together, and 10 s more. A process that does not end gives no case.
 pub(super) async fn shared_passes(
-    (runtime, stop, ready, test, room, jobs): (&rt::Context, &Stop, &RefCell<Vec<Ready>>, usize, &Room, usize),
+    (runtime, stop, ready, test, room, jobs, admission): (
+        &rt::Context,
+        &Stop,
+        &RefCell<Vec<Ready>>,
+        usize,
+        &Room,
+        usize,
+        TestAdmission<'_>,
+    ),
     (spec, draft): (&ProcessSpec, Option<&Draft>),
     tested: &Tested,
     failed: Vec<usize>,
@@ -918,7 +937,11 @@ pub(super) async fn shared_passes(
     let Some(held) = receive.next().await else {
         return Vec::new();
     };
-    let Some(_bytes) = room.take(runtime, (None, false), (held.tokens.len(), jobs)).await else {
+    let memory = admission.room(room, None, (held.tokens.len(), jobs));
+    let Ok(child) = memory
+        .process((runtime, stop, &held.tokens[0]), "", &spec.program, false)
+        .await
+    else {
         return Vec::new();
     };
     let mut one = spec.clone();
@@ -926,7 +949,7 @@ pub(super) async fn shared_passes(
     one.args.push(format!("--test-threads={}", held.tokens.len()).into());
     let micros = tested.alone.iter().map(|alone| alone.duration).sum::<u64>();
     one.deadline = Some(Duration::from_micros(micros) + Duration::from_secs(10));
-    let Ok(result) = start((runtime, stop, &held.tokens[0]), (&one, draft), None).await else {
+    let Ok(result) = start((runtime, stop, &child.0), (&one, draft), None).await else {
         return Vec::new();
     };
     let unrun = (tested.cases.iter())

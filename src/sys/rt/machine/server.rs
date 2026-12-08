@@ -456,7 +456,10 @@ impl<'r> Service<'r> {
             Event::Message(client, Message::Offer(request, cases)) => {
                 if let Some(keep) = self.policy.offer(Key { client, request }, &cases)
                     && let Some(&last) = cases.last()
-                    && !self.peers.get(&client).is_some_and(|peer| peer.send(Message::Offered(request, last, keep)))
+                    && !self
+                        .peers
+                        .get(&client)
+                        .is_some_and(|peer| peer.send(Message::Offered(request, last, keep)))
                 {
                     self.events.send(Event::Gone(client));
                 }

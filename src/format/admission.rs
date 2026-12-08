@@ -458,7 +458,9 @@ pub fn write(message: &Message) -> Option<Vec<u8>> {
         Message::Offer(id, keys) | Message::Offered(id, _, keys) => {
             w.u8(if matches!(message, Message::Offer(..)) { 21 } else { 23 });
             w.u64(*id);
-            if let Message::Offered(_, last, _) = message { w.digest(last); }
+            if let Message::Offered(_, last, _) = message {
+                w.digest(last);
+            }
             w.count(keys.len());
             for key in keys {
                 w.digest(key);
@@ -584,7 +586,10 @@ pub fn read(bytes: &[u8]) -> Option<Message> {
                 return None;
             }
             let keys = (0..count).map(|_| d.digest()).collect::<Option<_>>()?;
-            match last { Some(last) => Message::Offered(id, last, keys), None => Message::Offer(id, keys) }
+            match last {
+                Some(last) => Message::Offered(id, last, keys),
+                None => Message::Offer(id, keys),
+            }
         }
         22 => Message::CaseGrant(d.u64()?, u16::try_from(d.u32()?).ok()?, d.u64()?, d.digest()?),
         14 => Message::Listen,

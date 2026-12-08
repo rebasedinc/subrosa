@@ -104,7 +104,9 @@ fn machine_lease_a_wait_for_the_machine_names_its_holder_and_outlives_the_servic
 #[test]
 fn a_cached_test_needs_process_memory_only_if_it_runs() {
     use std::time::{Duration, Instant};
-    use subrosa::format::admission::{self, Message, Work};
+    use subrosa::format::admission::{self, Measure, Message, Sample, Unit, Work};
+
+    use super::json::Json;
 
     let test = Scratch::new("cached-admission");
     test.write(
@@ -126,17 +128,47 @@ fn a_cached_test_needs_process_memory_only_if_it_runs() {
         "{}",
         String::from_utf8_lossy(&first.stderr)
     );
+    let plan = bounded(&mut run(
+        &test,
+        &[
+            "build",
+            "--plan",
+            "--profile",
+            "test",
+            "--kind",
+            "test",
+            "-p",
+            "util",
+            "--format",
+            "json",
+        ],
+    ));
+    assert!(plan.status.success(), "{}", String::from_utf8_lossy(&plan.stderr));
+    let stdout = String::from_utf8(plan.stdout).unwrap();
+    let units: Vec<_> = super::records(&stdout, "unit")
+        .into_iter()
+        .map(Json::parse)
+        .filter(|unit| unit.get("test") == &Json::Bool(true))
+        .collect();
+    let [unit] = units.as_slice() else {
+        panic!("expected one test harness in {stdout}");
+    };
+    let sample = Sample {
+        unit: Unit {
+            key: unit.get("id").text().parse().unwrap(),
+            work: Work::Test,
+        },
+        peak: u64::MAX,
+        measure: Measure::ResidentSample,
+    };
     settled(&test.0.join("store"));
     scratch::end_services(&root).unwrap();
     let namespace = fs::read_dir(&root).unwrap().next().unwrap().unwrap().path();
-    let path = namespace.join("history");
-    let Some(Message::History(mut samples)) = admission::read(&fs::read(&path).unwrap()) else {
-        panic!("the first run records its process samples");
-    };
-    let mut tests = samples.iter_mut().filter(|sample| sample.unit.work == Work::Test);
-    tests.next().expect("the harness list ran").peak = u64::MAX;
-    assert!(tests.next().is_none(), "the fixture has one test unit");
-    fs::write(path, admission::write(&Message::History(samples)).unwrap()).unwrap();
+    fs::write(
+        namespace.join("history"),
+        admission::write(&Message::History(vec![sample])).unwrap(),
+    )
+    .unwrap();
 
     let holder = Scratch::new("held-compile");
     let mut gate = Gate::new(&holder);

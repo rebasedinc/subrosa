@@ -18,7 +18,8 @@ runs:
         HOST: ${{ inputs.host-triple }}
       run: echo "key=tools-$HOST-$(cat rust-toolchain.toml xtask/src/toolchain.rs | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
-    - uses: "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" # v6.1.0
+    - id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           ~/.cargo/bin/cargo-nextest*
@@ -28,3 +29,12 @@ runs:
     - name: cargo xtask tools
       shell: bash
       run: cargo xtask tools
+
+    - name: Save the verified tools before the native checks
+      if: steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cargo/bin/cargo-nextest*
+          ~/.cargo/bin/cargo-deny*
+        key: ${{ steps.tools.outputs.key }}

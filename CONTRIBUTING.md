@@ -87,8 +87,7 @@ It then dispatches the website update for both languages.
    exactly with `cargo xtask fuzz <target> --runs N --seed S`. With `SUBROSA_FUZZ_RUNS` unset, the gate fuzzes
    nothing until the readiness campaign ([Long gates](#long-gates)). The campaign sets `SUBROSA_FUZZ_RUNS=20000`.
    The CI lanes set `SUBROSA_FUZZ_RUNS=0`. `cargo xtask fuzz --all --runs push` gives each target its count of `PUSH`
-   in `xtask/src/fuzz.rs`: 2,000,000, or about 60 s of a slower target. A manual run of
-   `.github/workflows/fuzz.yml` runs 2,000,000 executions of each target.
+   in `xtask/src/fuzz.rs`. Select `deep-fuzz` in the manual workflow for 2,000,000 executions of every target.
 5. **Lockfiles.** No `Cargo.lock` changed.
 
 ## Determinism contract
@@ -125,9 +124,9 @@ It then dispatches the website update for both languages.
 
 ## Lanes
 
-The lane matrix of `.github/workflows/ci.yml` is the one authority. The lanes are Linux x64 and ARM64 with glibc, and
-Windows x64 MSVC, on GitHub-hosted runners. A static `sr` is no product: a test that
-starts `sr` needs the tracer in that `sr` (owner, 2026-11-25). `deny.toml` checks the graph of
+The native lanes in `.github/workflows/ci.yml` cover Linux x64 and Arm64 with glibc, and Windows x64 with MSVC.
+The Runs-On definitions live in `.github/runs-on.yml`. Fork pull requests use GitHub-hosted runners.
+A static `sr` cannot supply the tracer that native tests need (owner, 2026-11-25). `deny.toml` checks the graph of
 each lane target, of the local macOS lane, and of the run-only tier. macOS AArch64 is qualified by `cargo xtask gate`
 on the local development machine, never in CI. A lane that has not run is not qualified.
 
@@ -139,9 +138,11 @@ Manual CI runs every lane and self-hosting. Release rehearsals require their pas
 
 The native CI lanes replay the committed fuzz inputs. Run the long checks on the reviewed commit.
 
-1. Dispatch `gh workflow run fuzz.yml --ref main` for two million inputs per target with seed 1.
+1. Dispatch `gh workflow run fuzz.yml --ref main -f suite=deep-fuzz` for two million inputs per target with seed 1.
    Use `-f target=<name>` to qualify one target. Inspect each result for its execution count and findings.
+   Select `bounded-fuzz` for 20,000 executions per target and 256 for the workspace imports in `nextest`.
 2. Run the mutation audit on dedicated Linux hosts. Use the previous qualified commit for later releases.
+   Select `mutation` in the manual workflow to audit the leaf count and leaf hash operations with one worker.
    For the first release, list the selection with the command below.
    Remove `--list` to run it. Keep the selection and outcomes. Investigate survivors, timeouts, and missing outcomes.
 
@@ -151,7 +152,8 @@ The native CI lanes replay the committed fuzz inputs. Run the long checks on the
      --file src/digest.rs --file src/sys/net/tls.rs --list
    ```
 
-3. Run `cargo xtask soak` for the approved time on the approved hosts. Keep its records outside Git.
+3. Run `cargo xtask soak` for the approved time on the approved hosts.
+   Find its records under `$XDG_STATE_HOME/subrosa/qualification`. The default state directory is `~/.local/state`.
    Use the same seed and `--until <step>` to replay a difference.
 
 `benches/` contains the executable benchmark, pinned inputs, and reproduction commands.

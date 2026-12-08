@@ -19,6 +19,9 @@ trap 'rm -f -- "$SUBROSA_CI_OOM_REPORT"' EXIT
 victims() { awk '$1 == "oom_kill" { print $2; found=1 } END { if (!found) exit 1 }' "$group/memory.events"; }
 started=$(date +%s)
 before=$(victims)
+echo "Logical CPUs: $(nproc)"
+awk '/^(MemTotal|MemAvailable):/' /proc/meminfo
+df -Pk .
 status=0
 "$@" || status=$?
 after=$(victims)
@@ -29,11 +32,23 @@ report="The kernel counted $total OOM victims in this step. Verified recovery te
   echo "$report"
   awk '{ printf "- %s accounted for %s OOM victims.\n", $2, $1 }' "$SUBROSA_CI_OOM_REPORT"
 } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+# Keep the enforced limit and the high-water mark after individual action groups exit.
+for controller in "$group" "$group/sr-actions"; do
+  if [[ -d $controller ]]; then
+    for counter in memory.max memory.peak memory.events cpu.stat io.stat; do
+      if [[ -r $controller/$counter ]]; then
+        echo "$controller/$counter"
+        cat "$controller/$counter"
+      fi
+    done
+  fi
+done
+df -Pk .
 if (( total != expected )); then
   echo "::error::The kernel and the recovery tests report different OOM victim counts. $report"
   # Kernel messages identify the victim and its cgroup after the test has removed the fixture.
-  sudo -n journalctl -k -b --since="@$started" --no-pager --lines=60 \
-    --grep='oom-kill:|Killed process [0-9]+' || echo "::warning::Kernel victim details are unavailable."
+  # The kernel also records the memory charge and each competing process at the time of a kill.
+  sudo -n journalctl -k -b --since="@$started" --no-pager || echo "::warning::Kernel victim details are unavailable."
   if (( status == 0 )); then status=1; fi
 fi
 exit "$status"

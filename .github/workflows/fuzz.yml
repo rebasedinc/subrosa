@@ -1,11 +1,16 @@
-name: Deep fuzz
-run-name: Deep fuzz / ${{ inputs.target || 'all targets' }}
+name: Manual qualification
+run-name: ${{ inputs.suite }} / ${{ inputs.target || github.ref_name }}
 
 on:
   workflow_dispatch:
     inputs:
+      suite:
+        description: Select the qualification to run
+        type: choice
+        options: [bounded-fuzz, deep-fuzz, mutation]
+        default: bounded-fuzz
       target:
-        description: One target, or leave empty for full qualification
+        description: Fuzz one target, or leave empty for all targets
         type: string
         required: false
 
@@ -13,7 +18,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: deep-fuzz
+  group: manual-${{ inputs.suite == 'mutation' && 'mutation' || 'fuzz' }}
   cancel-in-progress: false
 
 jobs:
@@ -30,6 +35,7 @@ jobs:
         name: Read the selected fuzz targets from the manifest
         env:
           TARGET: ${{ inputs.target }}
+          SUITE: ${{ inputs.suite }}
         shell: python
         run: |
           import json, os, tomllib
@@ -37,6 +43,8 @@ jobs:
               names = [item["name"] for item in tomllib.load(manifest)["bin"]]
           assert names and len(set(names)) == len(names)
           if selected := os.environ.get("TARGET"):
+              if os.environ["SUITE"] == "mutation":
+                  raise SystemExit("The mutation audit has a fixed selection.")
               if selected not in names:
                   raise SystemExit("Unknown fuzz target")
               names = [selected]
@@ -45,17 +53,20 @@ jobs:
           groups = [[name] for name in names if name in slow]
           fast = [name for name in names if name not in slow]
           groups += [fast[i::4] for i in range(min(4, len(fast)))]
+          if os.environ["SUITE"] == "bounded-fuzz":
+              groups = [names[i::2] for i in range(min(2, len(names)))]
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               print("matrix=" + json.dumps([" ".join(group) for group in groups]), file=output)
 
   fuzz:
     needs: plan
+    if: inputs.suite != 'mutation'
     name: Fuzz ${{ matrix.targets }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 350
+    runs-on: runs-on=${{ github.run_id }}/runner=subrosa-linux-x64-gnu/env=rebased-ci/extras=s3-cache
+    timeout-minutes: ${{ inputs.suite == 'deep-fuzz' && 350 || 100 }}
     strategy:
       fail-fast: true
-      max-parallel: 4
+      max-parallel: ${{ inputs.suite == 'deep-fuzz' && 4 || 2 }}
       matrix:
         targets: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
@@ -65,26 +76,29 @@ jobs:
       - uses: ./.github/actions/rust
         with:
           host-triple: x86_64-unknown-linux-gnu
-      - name: Run and verify two million inputs per target
-        timeout-minutes: 300
+      - name: Run and verify the selected execution count
+        timeout-minutes: ${{ inputs.suite == 'deep-fuzz' && 300 || 75 }}
         shell: python
         env:
           TARGETS: ${{ matrix.targets }}
+          SUITE: ${{ inputs.suite }}
         run: |
           import json, os, pathlib, subprocess
           receipts = pathlib.Path("target/fuzz-receipts")
           receipts.mkdir(parents=True)
           report = pathlib.Path("target/fuzz/fuzz-0.jsonl")
           for name in os.environ["TARGETS"].split():
+              runs = 2_000_000 if os.environ["SUITE"] == "deep-fuzz" else (256 if name == "nextest" else 20_000)
               report.unlink(missing_ok=True)
-              run = subprocess.run(["cargo", "xtask", "fuzz", name, "--runs", "2000000", "--seed", "1"])
+              print(f"{name}: {runs} executions, seed 1", flush=True)
+              run = subprocess.run(["cargo", "xtask", "fuzz", name, "--runs", str(runs), "--seed", "1"])
               saved = receipts / (name + ".jsonl")
               if report.exists():
                   report.replace(saved)
               run.check_returncode()
               result, = [r for line in saved.read_text().splitlines() if (r := json.loads(line)).get("type") == "test"]
               assert result["crate"] == name and result["status"] == "exit 0"
-              assert result["counters"]["runs"] == 2_000_000 and result["counters"]["seed"] == 1
+              assert result["counters"]["runs"] == runs and result["counters"]["seed"] == 1
               assert result["found"] == [], "Fuzz run reported a finding"
       - name: Keep the target result and any failing inputs
         if: always()
@@ -96,4 +110,43 @@ jobs:
             target/fuzz/fuzz-*.jsonl
             fuzz/artifacts/
           if-no-files-found: error
+          retention-days: 14
+
+  mutation:
+    needs: plan
+    if: inputs.suite == 'mutation'
+    runs-on: runs-on=${{ github.run_id }}/runner=subrosa-mutation/env=rebased-ci/extras=s3-cache
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          host-triple: x86_64-unknown-linux-gnu
+      - uses: ./.github/actions/tools
+        with:
+          host-triple: x86_64-unknown-linux-gnu
+      - name: Install the pinned mutation tool
+        run: cargo install cargo-mutants --locked --version 27.1.0
+      - name: Check every mutation of the leaf count and leaf hash operations
+        timeout-minutes: 75
+        shell: bash
+        run: |
+          scope=(--since initial --file src/digest.rs --filter 'Leaves::(count|hash)' --jobs 1)
+          cargo xtask mutants "${scope[@]}" --list
+          count=$(awk 'END { print NR }' target/mutants/selected.txt)
+          test "$count" -gt 0 && test "$count" -le 6 || exit 1
+          cat target/mutants/selected.txt
+          .github/run-with-memory cargo xtask mutants "${scope[@]}"
+          diff <(sort target/mutants/selected.txt) <(sort target/mutants/mutants.out/caught.txt)
+      - name: Keep the selection, native outcomes, and command logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mutation
+          path: |
+            target/mutants/selected.txt
+            target/mutants/mutants.out/
+          if-no-files-found: warn
           retention-days: 14

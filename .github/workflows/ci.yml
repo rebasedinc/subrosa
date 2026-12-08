@@ -65,6 +65,7 @@ jobs:
     if: needs.plan.outputs.run == 'true'
     strategy:
       fail-fast: false
+      max-parallel: 3
       # The supported lanes. deny.toml checks the graph of each target here.
       matrix:
         include:
@@ -77,7 +78,8 @@ jobs:
           - lane: windows-x64-msvc
             runner: windows-2025
             host: x86_64-pc-windows-msvc
-    runs-on: ${{ matrix.runner }}
+    # Forks use the same native tests on GitHub-hosted runners.
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && matrix.runner || format('runs-on={0}/runner=subrosa-{1}/env=rebased-ci/extras=s3-cache', github.run_id, matrix.lane) }}
     timeout-minutes: 180
     steps:
       - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
@@ -94,22 +96,26 @@ jobs:
 
       - name: cargo xtask gate --check
         shell: bash
+        timeout-minutes: 150
         env:
           # A lane never fuzzes live. Live fuzzing waits for the readiness
           # campaign of v0.1. Each lane replays the corpus.
           SUBROSA_FUZZ_RUNS: "0"
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then set -- .github/run-with-memory; fi
-          "$@" cargo xtask gate --check
+          mkdir -p target/ci-reports
+          "$@" cargo xtask gate --check 2>&1 | tee target/ci-reports/gate.log
 
-      - name: Keep test reports
-        if: failure()
+      - name: Keep the native qualification reports
+        if: ${{ !cancelled() }}
         uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
         with:
           name: ci-${{ matrix.lane }}
-          path: target/nextest/ci/junit.xml
+          path: |
+            target/ci-reports/
+            target/nextest/ci/junit.xml
           include-hidden-files: true
-          if-no-files-found: ignore
+          if-no-files-found: warn
           retention-days: 14
 
   # subrosa formats, checks, builds, and tests this repository, then Cargo runs the same steps, each one timed.
@@ -118,7 +124,7 @@ jobs:
     name: self-host
     needs: [plan, ci]
     if: needs.plan.outputs.run == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || format('runs-on={0}/runner=subrosa-linux-x64-gnu/env=rebased-ci/extras=s3-cache', github.run_id) }}
     timeout-minutes: 180
     steps:
       - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
@@ -143,4 +149,16 @@ jobs:
 
       - name: cargo xtask self-host
         shell: bash
-        run: .github/run-with-memory cargo xtask self-host --store ~/.cache/sr-self-host
+        timeout-minutes: 150
+        run: |
+          mkdir -p target/ci-reports
+          .github/run-with-memory cargo xtask self-host --store ~/.cache/sr-self-host 2>&1 | tee target/ci-reports/self-host.log
+
+      - name: Keep the self-host qualification reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ci-self-host
+          path: target/ci-reports/
+          if-no-files-found: warn
+          retention-days: 14

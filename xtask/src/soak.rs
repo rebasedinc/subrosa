@@ -36,7 +36,8 @@
 //!
 //! After each step, `sr store stats` gives the physical bytes of the store, its budget, and its working set (disk spec
 //! 11.21). The machine admission service of the run gives its RSS, its descriptors, and its threads. The record
-//! `docs/evidence/soak-<date>/<seed>-<time>/steps.jsonl` holds one line for each step. At the end, `sr store gc` runs,
+//! `soak-<date>/<seed>-<time>/steps.jsonl` under the user's qualification directory holds one line per step.
+//! At the end, `sr store gc` runs,
 //! and the store must hold at most its budget and 5% (disk promise 2). The run stops at the first of `--hours`,
 //! `--until`, and a failure.
 
@@ -62,7 +63,7 @@ use subrosa::{
 use crate::{
     bench, lab,
     oracle::Json,
-    run::{self, named, read, root, write},
+    run::{self, named, read, write},
 };
 
 const USAGE: &str =
@@ -191,7 +192,7 @@ fn soak(options: &Options<'_>) -> Result<(), String> {
 /// record of that run holds each of them. Another value would choose other events from the same seed, so the replay
 /// stops. A seed with no earlier record has nothing to replay, and the run goes on.
 fn replayable(options: &Options<'_>, world: &World) -> Result<(), String> {
-    let evidence = root().join("docs/evidence");
+    let evidence = record_root()?;
     let entries = |dir: &Path| -> Vec<PathBuf> {
         let Ok(entries) = fs::read_dir(dir) else {
             return Vec::new();
@@ -963,8 +964,18 @@ struct Record {
     writer: Writer,
 }
 
+/// The directory that holds both new records and the records that a replay reads.
+fn record_root() -> Result<PathBuf, String> {
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .or_else(|| std::env::home_dir().map(|home| home.join(".local/state")))
+        .ok_or("cannot locate the user state directory for soak records")?;
+    Ok(state.join("subrosa/qualification"))
+}
+
 impl Record {
-    /// Makes `docs/evidence/soak-<date>/<seed>-<time>/`, and writes the line of the run and its setup `world`.
+    /// Makes the record directory and writes the first line with the setup `world`.
     fn create(options: &Options<'_>, sr: &Path, world: &World) -> Result<Self, String> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -973,7 +984,7 @@ impl Record {
         let (Some(date), Some(time)) = (now.date, now.time) else {
             return Err("the clock gives no date".to_owned());
         };
-        let dir = root().join("docs/evidence").join(format!(
+        let dir = record_root()?.join(format!(
             "soak-{:04}{:02}{:02}/{}-{:02}{:02}{:02}",
             date.year, date.month, date.day, options.seed, time.hour, time.minute, time.second
         ));

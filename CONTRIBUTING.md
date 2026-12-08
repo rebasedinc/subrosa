@@ -134,6 +134,7 @@ on the local development machine, never in CI. A lane that has not run is not qu
 Pushes compare with the last main commit that passed CI. Pull requests compare with their base commit.
 Changes limited to the recorded terminal demo and its replay guide skip the platform checks.
 Manual CI runs every lane and self-hosting. Release rehearsals require their passing results.
+The Linux self-host job uploads its log after ten and twenty minutes. It uploads the final log when the command exits.
 
 ## Long gates
 

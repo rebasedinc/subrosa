@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Keep a copy of the self-host log on GitHub while the native runner is still working.
+set -euo pipefail
+state="$RUNNER_TEMP/subrosa-self-host"
+reports=target/ci-reports
+case "$1" in
+  start)
+    mkdir -p "$state" "$reports"
+    echo "$(($(date +%s) + 150 * 60 + 20))" > "$state/deadline"
+    (
+      trap '' HUP
+      status=0
+      GITHUB_STEP_SUMMARY="$PWD/$reports/self-host-summary.md" timeout -k 10s 150m \
+        .github/run-with-memory cargo xtask self-host --store "$HOME/.cache/sr-self-host" || status=$?
+      echo "$status" > "$state/exit.tmp"
+      mv "$state/exit.tmp" "$state/exit"
+    ) </dev/null > "$reports/self-host.log" 2>&1 &
+    ;;
+  checkpoint|finish)
+    read -r deadline < "$state/deadline"
+    if [[ $1 == checkpoint ]]; then
+      checkpoint=$(($(date +%s) + 600))
+      if (( checkpoint < deadline )); then deadline=$checkpoint; fi
+    fi
+    while [[ ! -f $state/exit ]] && (( $(date +%s) < deadline )); do sleep 5; done
+    if [[ $1 == checkpoint ]]; then
+      tail -n 15 "$reports/self-host.log"
+      exit 0
+    fi
+    cat "$reports/self-host.log"
+    if [[ -f $reports/self-host-summary.md ]]; then cat "$reports/self-host-summary.md" >> "$GITHUB_STEP_SUMMARY"; fi
+    if [[ ! -f $state/exit ]]; then echo '::error::The self-host command did not record its exit before the deadline.'; exit 1; fi
+    read -r status < "$state/exit"
+    exit "$status"
+    ;;
+  *) exit 2 ;;
+esac

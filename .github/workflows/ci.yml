@@ -147,18 +147,37 @@ jobs:
           key: self-host-${{ github.sha }}
           restore-keys: self-host-
 
+      - name: Start the native self-host command
+        run: .github/self-host start
+
+      - name: Collect the first ten minutes
+        run: .github/self-host checkpoint
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ci-self-host-first-ten-${{ github.run_attempt }}
+          path: target/ci-reports/self-host.log
+          retention-days: 14
+
+      - name: Collect the next ten minutes
+        run: .github/self-host checkpoint
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ci-self-host-first-twenty-${{ github.run_attempt }}
+          path: target/ci-reports/self-host.log
+          retention-days: 14
+
       - name: cargo xtask self-host
-        shell: bash
-        timeout-minutes: 150
-        run: |
-          mkdir -p target/ci-reports
-          .github/run-with-memory cargo xtask self-host --store ~/.cache/sr-self-host 2>&1 | tee target/ci-reports/self-host.log
+        if: ${{ !cancelled() }}
+        run: .github/self-host finish
 
       - name: Keep the self-host qualification reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ci-self-host
+          overwrite: true
           path: target/ci-reports/
           if-no-files-found: warn
           retention-days: 14

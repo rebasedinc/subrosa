@@ -1140,16 +1140,10 @@ fn a_completed_event_stream_ends_each_announced_action_once() {
     assert_eq!(reasons, wanted, "{stdout}");
 }
 
-/// Contract: a JSON event stream that a hard kill cuts stays readable through its valid prefix, and its announcement
-/// names each action that has no `end` as incomplete. It holds no `build` record, so no reader can take it for a
-/// completed run. The killed build writes no event log, so `sr query timings` and `sr why rebuild` say that the newest
-/// build left none (SR5007) until the next build writes its log. That log removes the mark of the killed build and its
-/// temporary file `<mark>.tmp`, which a kill inside the write of the log leaves. A warm no-op writes no log and takes
-/// no mark. Catches a stream whose prefix does not read, work that a kill leaves with no trace, a reader that shows an
-/// older build as the last one, a temporary file that no later log removes, and a mark that each build takes, which a
-/// killed no-op leaves over the last log. Oracle: the kill of `sr` once the run of a sleeping build script of `app`
-/// starts. The run and `app` have no `end`. After the next build, the directory holds the logs `1` and `2` only, and a
-/// warm no-op changes neither its entries nor its time.
+/// A killed JSON build stream retains its valid prefix. The unfinished script and `app` have no end record.
+/// Queries report SR5007 until another build writes a log. A warm no-op leaves the event directory untouched.
+/// Recovery removes temporary files from interrupted mark publication and interrupted log publication.
+/// It preserves a temporary file that a live operation still owns.
 #[test]
 fn a_killed_event_stream_names_its_incomplete_actions() {
     use std::{
@@ -1188,6 +1182,13 @@ fn a_killed_event_stream_names_its_incomplete_actions() {
         .find_map(|name| name.strip_suffix(".lock").map(str::to_owned))
         .unwrap();
     fs::write(logs.join(format!("{mark}.tmp")), "a part of a log").unwrap();
+    fs::write(logs.join("interrupted-before-publication.tmp"), []).unwrap();
+    let staging = logs.join("live-publication.tmp");
+    let live_dir = scratch.0.join("store/tmp/live-publication");
+    fs::create_dir(&live_dir).unwrap();
+    let live = fs::File::create_new(live_dir.join("operation.lock")).unwrap();
+    live.try_lock().unwrap();
+    fs::write(&staging, []).unwrap();
     assert_eq!(
         records(&stdout, "build"),
         Vec::<&str>::new(),
@@ -1209,8 +1210,12 @@ fn a_killed_event_stream_names_its_incomplete_actions() {
     }
     scratch.write("app/build.rs", "fn main() {}\n");
     assert_eq!(scratch.sr(&["build"]).status.code(), Some(0));
-    assert_eq!(names(&logs), ["1", "2"]);
+    assert_eq!(names(&logs), ["1", "2", "live-publication.tmp"]);
     assert_eq!(scratch.sr(&["query", "timings"]).status.code(), Some(0));
+    drop(live);
+    scratch.write("app/build.rs", "fn main() { println!(\"cargo::rustc-cfg=after\"); }\n");
+    assert_eq!(scratch.sr(&["build"]).status.code(), Some(0));
+    assert_eq!(names(&logs), ["1", "2", "3"]);
     age(logs.parent().unwrap());
     let kept = |logs: &Path| (entries(logs), fs::metadata(logs).unwrap().modified().unwrap());
     let before = kept(&logs);

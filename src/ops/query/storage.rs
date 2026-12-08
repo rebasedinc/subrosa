@@ -87,9 +87,9 @@ const LOG_BYTES: u64 = 64 << 20;
 /// Writes `bytes` as the next event log in `dir`, then removes the oldest logs past [`LOGS`] logs or [`LOG_BYTES`]
 /// bytes. A log is created whole through a hard link of the file `<operation>.tmp`, beside the mark of the build, so a
 /// reader never sees a part of one, and two operations never take one number.
-pub(super) fn log(dir: &Path, operation: &str, bytes: &[u8]) -> io::Result<()> {
+pub(super) fn log(dir: &Path, store: &Path, operation: &str, bytes: &[u8]) -> io::Result<()> {
     fs::create_dir_all(dir)?;
-    let mut logs = logs(dir)?;
+    let mut logs = logs(dir, Some(store))?;
     let temporary = dir.join(format!("{operation}.tmp"));
     let advance = |number: u64| {
         number
@@ -137,17 +137,29 @@ pub(super) fn log(dir: &Path, operation: &str, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// The number and the size of each event log in `dir`.
-fn logs(dir: &Path) -> io::Result<Vec<(u64, u64)>> {
+/// Lists the number and size of each event log. A writer also recovers temporary files from abandoned store operations.
+fn logs(dir: &Path, store: Option<&Path>) -> io::Result<Vec<(u64, u64)>> {
     let mut logs = Vec::new();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
-        if let Some(number) = events::number(&entry.file_name()) {
+        let name = entry.file_name();
+        if let Some(number) = events::number(&name) {
             match entry.metadata() {
                 Ok(metadata) => logs.push((number, metadata.len())),
                 // Another build can prune this numbered log after the directory returns its name.
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
+            }
+        } else if let Some(store) = store
+            && let Some(operation) = name.to_str().and_then(|name| name.strip_suffix(".tmp"))
+        {
+            // A kill before mark publication can leave only its temporary file.
+            let owner = store.join("tmp").join(operation).join("operation.lock");
+            if !owner.try_exists()? || crate::sys::fs::released(&owner) {
+                match fs::remove_file(entry.path()) {
+                    Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                    _ => {}
+                }
             }
         }
     }
@@ -167,7 +179,7 @@ pub(super) fn newest(dir: &Path, buffers: &rt::Budget) -> Result<Log, Diagnostic
             .note("it ended before it wrote its log: a kill, an interrupt, or a crash stopped it")
             .help("run the build again, then ask again"));
     }
-    let listed = match logs(dir) {
+    let listed = match logs(dir, None) {
         Err(error) if error.kind() == io::ErrorKind::NotFound && !dir.exists() => return Err(none()),
         listed => listed
             .map_err(|error| none().note(format!("cannot list the event logs in `{}`: {error}", dir.display())))?,

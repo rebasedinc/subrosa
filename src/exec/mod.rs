@@ -1363,11 +1363,19 @@ pub struct Mark {
 }
 
 impl Mark {
-    /// Marks the build of the store operation `operation` in `dir`.
-    fn start(dir: &Path, operation: &str) -> std::io::Result<Self> {
+    /// Publishes the mark in `dir` after the build holds its lock.
+    fn start(dir: &Path, shared: &Shared) -> std::io::Result<Self> {
+        let operation = shared.open(false)?;
         std::fs::create_dir_all(dir)?;
-        let path = dir.join(format!("{operation}.lock"));
-        let lock = crate::sys::fs::lock_file(&path)?;
+        let path = dir.join(format!("{}.lock", operation.id()));
+        let staging = path.with_extension("tmp");
+        let lock = crate::sys::fs::lock_file(&staging)?;
+        // The store operation protects the temporary name before the build takes its file lock.
+        // Readers see the mark only after the build holds that lock.
+        let linked = std::fs::hard_link(&staging, &path);
+        let removed = std::fs::remove_file(&staging);
+        linked?;
+        removed?;
         Ok(Self { path, _lock: lock })
     }
 

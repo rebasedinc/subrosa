@@ -1244,7 +1244,7 @@ pub(super) async fn run(
         .lent::<Report>()
         .and_then(|report| report.logs.clone().filter(|_| report.mark.is_none()));
     if let Some(dir) = logs {
-        let operation = exec.shared.id.clone();
+        let operation = Arc::clone(&exec.shared);
         let mark = runtime.blocking(0, move || super::Mark::start(&dir, &operation)).await;
         if let Some(report) = cx.lent::<Report>() {
             report.mark = Some(mark);

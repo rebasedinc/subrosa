@@ -784,7 +784,8 @@ impl Session {
             Some(dir) => {
                 let (operation, bytes) = (report.log.operation.clone(), events::write(&report.log));
                 let size = bytes.len();
-                let write = move || log(&dir, &operation, &bytes).map_err(|error| (dir, error));
+                let store = store.clone();
+                let write = move || log(&dir, &store, &operation, &bytes).map_err(|error| (dir, error));
                 runtime.blocking(size, write).await
             }
             None => Ok(()),

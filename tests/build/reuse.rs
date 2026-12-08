@@ -1475,13 +1475,13 @@ fn memory_cgroup(name: &str, bytes: u64) -> PathBuf {
     group
 }
 
-/// `command`, which writes its process ID to `cgroup.procs` of the cgroup `group` first, so it runs in that cgroup.
+/// Runs `command` inside the fixture's memory limit. Its private admission root keeps other commands and their peaks out.
 #[cfg(target_os = "linux")]
-fn inside(command: &Command, group: &Path) -> Command {
+fn inside(command: &Command, group: &Path, admission: &Path) -> Command {
     let mut shell = Command::new("/bin/sh");
     shell
         .args(["-c", "echo $$ > \"$0\" && exec \"$@\""])
-        .arg(group.join("cgroup.procs"))
+        .arg(group.join("run/cgroup.procs"))
         .arg(command.get_program())
         .args(command.get_args())
         .env_clear();
@@ -1490,6 +1490,7 @@ fn inside(command: &Command, group: &Path) -> Command {
             shell.env(key, value);
         }
     }
+    shell.env("SUBROSA_ADMISSION", admission);
     if let Some(dir) = command.get_current_dir() {
         shell.current_dir(dir);
     }
@@ -1615,6 +1616,7 @@ fn two() {
 "#;
     scratch.write("util/cases/big.rs", case);
     let group = memory_cgroup(&format!("sr-test-memory-{}", std::process::id()), 2 << 30);
+    let admission = scratch.0.parent().unwrap().join("m");
     let marks = scratch.0.join("util/marks");
     let mut runs = Vec::new();
     let mut victims = Vec::new();
@@ -1626,7 +1628,8 @@ fn two() {
         }
         let output = bounded(&mut inside(
             &scratch.command(&["test", "--set", "jobs=2"]),
-            &group.join("run"),
+            &group,
+            &admission,
         ));
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         let reran = stderr
@@ -1637,6 +1640,7 @@ fn two() {
         eprintln!("{stderr}");
         victims.push(recovery_events(&group));
     }
+    super::scratch::end_services(&admission).unwrap();
     remove_cgroup(&group);
     assert_eq!(runs, [(Some(0), true, true), (Some(0), true, false)]);
     let victims = victims.into_iter().collect::<std::io::Result<Vec<_>>>().unwrap();
@@ -1660,11 +1664,6 @@ fn two() {
 #[test]
 fn an_action_that_the_host_kills_for_memory_runs_once_more_alone() {
     let scratch = Scratch::new("action-memory");
-    // Admission shares package estimates across worktrees. Each run needs two packages with no earlier sample.
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
     let ws = scratch.0.join("ws");
     let marks = ws.join("marks");
     fs::create_dir_all(&marks).unwrap();
@@ -1714,17 +1713,19 @@ fn main() {
         fs::create_dir_all(ws.join(name).join("src")).unwrap();
         fs::write(
             ws.join(name).join("subrosa.toml"),
-            format!("[package]\nname = \"{name}-{nanos}\"\n"),
+            format!("[package]\nname = \"{name}\"\n"),
         )
         .unwrap();
         fs::write(ws.join(name).join("src/lib.rs"), "").unwrap();
         fs::write(ws.join(name).join("build.rs"), script).unwrap();
     }
     let group = memory_cgroup(&format!("sr-test-action-memory-{}", std::process::id()), 2 << 30);
+    let admission = scratch.0.parent().unwrap().join("m");
     let trace = scratch.0.join("trace.json");
     let mut command = scratch.command(&["--trace", trace.to_str().unwrap(), "build"]);
-    let output = bounded(&mut inside(command.current_dir(&ws), &group.join("run")));
+    let output = bounded(&mut inside(command.current_dir(&ws), &group, &admission));
     let events = recovery_events(&group);
+    super::scratch::end_services(&admission).unwrap();
     remove_cgroup(&group);
     assert_eq!(
         output.status.code(),

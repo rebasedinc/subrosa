@@ -9,6 +9,10 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Enable the Runs-On S3 cache
+      if: runner.environment == 'self-hosted'
+      uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2.7.1
+
     - name: Make room for native builds on the temporary Linux runner
       if: runner.environment == 'github-hosted' && runner.os == 'Linux'
       shell: bash
@@ -84,3 +88,10 @@ runs:
         "$env:USERPROFILE\.cargo\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
         & "$env:USERPROFILE\.cargo\bin\rustup.exe" toolchain install
         if ($LASTEXITCODE -ne 0) { throw 'toolchain install failed' }
+
+    - name: Cache locked crate downloads in Runs-On S3
+      if: runner.environment == 'self-hosted'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cargo/registry/cache
+        key: crates-${{ inputs.host-triple }}-${{ hashFiles('Cargo.lock', 'fuzz/Cargo.lock', 'tools/*/Cargo.lock') }}

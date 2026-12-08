@@ -1257,7 +1257,7 @@ fn one_worktree_links_a_final_file_and_another_copies_it() {
 /// Each one is a clone where the volume clones, else a read-only hard link to its file in the store. A write through
 /// the link reaches no later compile: the next build compiles that library again before a crate loads it, and places
 /// the file again. A clone is a writable file of its own, and the next build places the file of the store again.
-/// Catches a copy of each library in `target/` (1.95 GiB on bevy on ext4, `evidence/final-file-20261124`), a writable
+/// Catches a copy of each library in `target/` (1.95 GiB on bevy on ext4), a writable
 /// link of a file that a compile reads, and a compile that loads a proc macro that a write through its link changed,
 /// which fails. Oracle: the contract above, by hand, and the volume by a probe that is not subrosa ([`clones`]).
 #[cfg(unix)]

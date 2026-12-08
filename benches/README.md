@@ -34,9 +34,8 @@ The two trials reverse the order of the binaries. Both binaries must report the 
 The lab records the native memory counter for each workload and the scope of the CPU counter.
 The concurrent trial starts the admission service inside the measured workload.
 
-On GitHub, select the `candidate` suite of **Qualify** and enter the full baseline commit.
-Each native runner retains the release revisions, raw pairs, and command logs in its artifact.
-Select the `loom` suite to run the scheduler exploration and the exploration from the locked runtime revision.
+Run the comparison on each native host. Record both source revisions, executable digests, raw pairs, and command logs.
+Run `cargo xtask explore` separately to check the Subrosa admission model with Loom.
 Relative paths start at the repository root.
 On a retained host, select a directory under `benchmark_results/` so that the next source sync preserves each turn.
 

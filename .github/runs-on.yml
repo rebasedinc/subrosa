@@ -1,0 +1,33 @@
+runners:
+  subrosa-linux-x64-gnu:
+    family: [m7a.large]
+    cpu: 2
+    ram: 8
+    image: ubuntu24-minimal-x64
+    extras: [s3-cache, real-fsync]
+    volume: 64gb:gp3
+    spot: false
+  subrosa-linux-arm64-gnu:
+    family: [m7g.large]
+    cpu: 2
+    ram: 8
+    image: ubuntu24-minimal-arm64
+    extras: [s3-cache, real-fsync]
+    volume: 64gb:gp3
+    spot: false
+  subrosa-windows-x64-msvc:
+    family: [m7i.xlarge]
+    cpu: 4
+    ram: 16
+    image: windows25-full-x64
+    extras: [s3-cache]
+    volume: 140gb:gp3
+    spot: false
+  subrosa-mutation:
+    family: [m7a.xlarge]
+    cpu: 4
+    ram: 16
+    image: ubuntu24-minimal-x64
+    extras: [s3-cache, real-fsync]
+    volume: 80gb:gp3
+    spot: false

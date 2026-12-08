@@ -16,7 +16,7 @@ pub(crate) const DEFAULT_SEED: u64 = 1;
 
 /// The executions of each target of `--runs push` (owner, 2026-10-28), which the readiness campaign of v0.1 runs
 /// (CONTRIBUTING.md, Long gates). A target runs 2,000,000 times. A slower target runs the count that the runner
-/// `linux-x64-ci` (Zen 4) runs in about 60 s. A manual run of `fuzz.yml` runs 2,000,000 of each target.
+/// `linux-x64-ci` (Zen 4) runs in about 60 s. The `deep-fuzz` suite runs 2,000,000 of each target.
 const PUSH: &[(&str, u64)] = &[
     ("cfg", 1_700_000),
     ("deflate", 28_000),

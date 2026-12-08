@@ -2910,10 +2910,13 @@ fn an_unconfirmed_interrupt_keeps_its_output() {
 /// Also catches an aborted run that gives its invocation to a peer or removes its output.
 /// Oracle: the kernel denies signal-zero queries after the consumer releases metadata.
 /// Both holder and warm-up build the producer as a dependency. The cached producer needs no child.
-/// The fault reaches the stopped consumer alone.
+/// The child test process keeps its kernel filter and cleanup thread until it exits.
 #[cfg(target_os = "linux")]
 #[test]
 fn unconfirmed_cleanup_prevents_a_metadata_retry() {
+    if !crate::alone::alone("exec::tests::unconfirmed_cleanup_prevents_a_metadata_retry") {
+        return;
+    }
     in_time(|| {
         use std::{io::BufRead, process::Stdio};
 

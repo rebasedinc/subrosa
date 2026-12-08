@@ -5,6 +5,8 @@
 //! `metadata=KEY=VALUE` is metadata. With `cargo:`, each key that Cargo does not reserve is metadata, also `error` and
 //! `metadata`. `rustc-flags` holds only `-l` and `-L` flags.
 
+use std::io::{self, BufRead};
+
 /// One directive of a build script.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Directive {
@@ -92,6 +94,63 @@ pub fn parse(output: &[u8]) -> Result<Vec<Directive>, Invalid> {
         parse_line(line, &mut directives)?;
     }
     Ok(directives)
+}
+
+/// Reads captured output. Only a line with the Cargo prefix needs a buffer.
+///
+/// # Errors
+///
+/// The outer result reports a read failure. The inner result names the first invalid directive.
+pub fn read(mut output: impl BufRead) -> io::Result<Result<Vec<Directive>, Invalid>> {
+    const PREFIX: &[u8] = b"cargo:";
+    let mut expected = PREFIX;
+    let mut directives = Vec::new();
+    let mut line = Vec::new();
+    while let Some(&byte) = output.fill_buf()?.first() {
+        output.consume(1);
+        if byte == b'\n' {
+            expected = PREFIX;
+        } else if expected.len() == PREFIX.len() && whitespace(byte, &mut output)? {
+            continue;
+        } else if byte != expected[0] {
+            output.skip_until(b'\n')?;
+            expected = PREFIX;
+        } else {
+            expected = &expected[1..];
+            if expected.is_empty() {
+                line.clear();
+                line.extend_from_slice(PREFIX);
+                output.read_until(b'\n', &mut line)?;
+                if let Err(invalid) = parse_line(&line, &mut directives) {
+                    // A failure to read the capture takes precedence over a malformed directive.
+                    io::copy(&mut output, &mut io::sink())?;
+                    return Ok(Err(invalid));
+                }
+                expected = PREFIX;
+            }
+        }
+    }
+    Ok(Ok(directives))
+}
+
+/// Consumes one leading Unicode space. An invalid sequence leaves the next line's delimiter available.
+fn whitespace(first: u8, output: &mut impl BufRead) -> io::Result<bool> {
+    if first.is_ascii() {
+        return Ok(char::from(first).is_whitespace());
+    }
+    let width = first.leading_ones() as usize;
+    if !(2..=4).contains(&width) {
+        return Ok(false);
+    }
+    let mut bytes = [first; 4];
+    for next in &mut bytes[1..width] {
+        let Some(&byte @ 0x80..=0xbf) = output.fill_buf()?.first() else {
+            return Ok(false);
+        };
+        *next = byte;
+        output.consume(1);
+    }
+    Ok(str::from_utf8(&bytes[..width]).is_ok_and(|text| text.starts_with(char::is_whitespace)))
 }
 
 /// Adds the directives from one line in their original order.

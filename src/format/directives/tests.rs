@@ -1,4 +1,5 @@
-use super::{Directive, Invalid, Scope, parse};
+use super::{Directive, Invalid, Scope, parse, read};
+use std::io::BufReader;
 
 /// Script output covering each form of each key. Includes text, invalid UTF-8, whitespace, and CRLF endings.
 const OUTPUT: &[u8] = b"running the script
@@ -25,7 +26,9 @@ cargo::error=no compiler
 cargo::rerun-if-changed=src/wrapper.h
 cargo:rerun-if-env-changed=CC
 \xff\xfecargo::rustc-cfg=lost
-cargo::rustc-cfg=last";
+\xe2\x80
+carg
+\xe3\x80\x80cargo::rustc-cfg=last";
 
 /// Contract (module doc): Cargo-prefixed lines produce directives in output order. Whitespace at each line's ends is
 /// removed. `rustc-flags` gives its `-l` and `-L` flags, with a value in the flag or in the next word. A key that
@@ -36,36 +39,38 @@ cargo::rustc-cfg=last";
 fn each_key_of_each_form_reads_in_order() {
     let text = |text: &str| text.to_owned();
     let arg = |scope, value: &str| Directive::LinkArg(scope, text(value));
-    assert_eq!(
-        parse(OUTPUT),
-        Ok(vec![
-            Directive::Cfg(text("has_atomics")),
-            Directive::Cfg(text(" spaced value")),
-            Directive::CheckCfg(text("cfg(has_atomics)")),
-            Directive::Env(text("GIT_HASH"), text("abc=def")),
-            Directive::Lib(text("static=z")),
-            Directive::Search(text("native=/out/lib")),
-            Directive::Lib(text("ssl")),
-            Directive::Search(text("/usr/lib")),
-            Directive::Lib(text("crypto")),
-            arg(Scope::All, "-Wl,--as-needed"),
-            arg(Scope::Cdylib, "-Wl,-soname"),
-            arg(Scope::Cdylib, "-shared"),
-            arg(Scope::Bins, "-Tbin.ld"),
-            arg(Scope::Bin(text("tool")), "-Ttool.ld"),
-            arg(Scope::Tests, "-Ttests.ld"),
-            arg(Scope::Benches, "-Tbenches.ld"),
-            arg(Scope::Examples, "-Texamples.ld"),
-            Directive::Metadata(text("include"), text("/out/include")),
-            Directive::Metadata(text("root"), text("/out")),
-            Directive::Metadata(text("error"), text("old form")),
-            Directive::Warning(text("deprecated feature")),
-            Directive::Error(text("no compiler")),
-            Directive::Changed(text("src/wrapper.h")),
-            Directive::EnvChanged(text("CC")),
-            Directive::Cfg(text("last")),
-        ])
-    );
+    let expected = Ok(vec![
+        Directive::Cfg(text("has_atomics")),
+        Directive::Cfg(text(" spaced value")),
+        Directive::CheckCfg(text("cfg(has_atomics)")),
+        Directive::Env(text("GIT_HASH"), text("abc=def")),
+        Directive::Lib(text("static=z")),
+        Directive::Search(text("native=/out/lib")),
+        Directive::Lib(text("ssl")),
+        Directive::Search(text("/usr/lib")),
+        Directive::Lib(text("crypto")),
+        arg(Scope::All, "-Wl,--as-needed"),
+        arg(Scope::Cdylib, "-Wl,-soname"),
+        arg(Scope::Cdylib, "-shared"),
+        arg(Scope::Bins, "-Tbin.ld"),
+        arg(Scope::Bin(text("tool")), "-Ttool.ld"),
+        arg(Scope::Tests, "-Ttests.ld"),
+        arg(Scope::Benches, "-Tbenches.ld"),
+        arg(Scope::Examples, "-Texamples.ld"),
+        Directive::Metadata(text("include"), text("/out/include")),
+        Directive::Metadata(text("root"), text("/out")),
+        Directive::Metadata(text("error"), text("old form")),
+        Directive::Warning(text("deprecated feature")),
+        Directive::Error(text("no compiler")),
+        Directive::Changed(text("src/wrapper.h")),
+        Directive::EnvChanged(text("CC")),
+        Directive::Cfg(text("last")),
+    ]);
+    assert_eq!(parse(OUTPUT), expected);
+    // A capture can split a Unicode space or a Cargo prefix between two reads.
+    for size in [1, 5, 1024] {
+        assert_eq!(read(BufReader::with_capacity(size, OUTPUT)).unwrap(), expected);
+    }
 }
 
 /// Contract (module doc): errors name their lines. Reject missing `=`, unknown `cargo::` keys, malformed pairs, and

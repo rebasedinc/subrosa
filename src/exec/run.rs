@@ -2,7 +2,7 @@
 
 use std::{
     ffi::OsString,
-    io::Read as _,
+    io::{self, BufReader, Read as _},
     path::{Path, PathBuf},
 };
 
@@ -57,8 +57,13 @@ impl Exec<'_> {
     /// the project root keeps a symbol in its place.
     ///
     /// SR5009 for a line that is no directive, for each `error` directive, and for each directive that Cargo refuses.
-    pub(super) fn said(&self, index: usize, miss: &Miss, stdout: &[u8]) -> Result<Said, Failed> {
-        let directives = directives::parse(stdout).map_err(|invalid| {
+    fn said(
+        &self,
+        index: usize,
+        miss: &Miss,
+        directives: Result<Vec<Directive>, directives::Invalid>,
+    ) -> Result<Said, Failed> {
+        let directives = directives.map_err(|invalid| {
             vec![
                 self.script_failed(index, "it wrote a line that is no directive")
                     .note(format!("`{}`: {}", invalid.line, invalid.reason)),
@@ -171,14 +176,17 @@ impl Exec<'_> {
         miss: &Miss,
         result: ProcessResult,
     ) -> Result<Result<((Observed, Purity, (Option<PathBuf>, super::trace::Opens)), Said), Again>, Failed> {
-        let stdout = cx.runtime().blocking(0, move || bytes(&result.stdout)).await;
-        let stdout = stdout.map_err(|error| {
+        let directives = cx
+            .runtime()
+            .blocking(0, move || captured_directives(&result.stdout))
+            .await;
+        let directives = directives.map_err(|error| {
             vec![
                 self.script_failed(index, "its output does not read")
                     .note(error.to_string()),
             ]
         })?;
-        let mut said = self.said(index, miss, &stdout)?;
+        let mut said = self.said(index, miss, directives)?;
         let commands = refused(miss, index);
         let declared = self.undeclared(cx, miss, &said.declared).await?;
         let sources = miss.metadata.is_none() && commands.iter().any(Refused::needs_sources);
@@ -232,13 +240,13 @@ impl Exec<'_> {
         result: ProcessResult,
         refused_writes: &[PathBuf],
     ) -> Result<Again, Failed> {
-        let (result, stdout) = (cx.runtime())
+        let (result, directives) = (cx.runtime())
             .blocking(0, move || {
-                let stdout = bytes(&result.stdout);
-                (result, stdout)
+                let directives = captured_directives(&result.stdout);
+                (result, directives)
             })
             .await;
-        let directives = stdout.ok().and_then(|stdout| directives::parse(&stdout).ok());
+        let directives = directives.ok().and_then(Result::ok);
         let declared: Vec<String> = (directives.into_iter().flatten())
             .filter_map(|directive| match directive {
                 Directive::EnvChanged(name) => Some(name),
@@ -562,10 +570,8 @@ pub(super) fn head(capture: &Capture) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-fn bytes(capture: &Capture) -> std::io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    capture.reader()?.read_to_end(&mut bytes)?;
-    Ok(bytes)
+fn captured_directives(capture: &Capture) -> io::Result<Result<Vec<Directive>, directives::Invalid>> {
+    directives::read(BufReader::new(capture.reader()?))
 }
 
 /// The command report for action `index` in `miss`, in the reports of the operation. subrosa as `$CARGO` writes one

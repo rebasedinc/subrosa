@@ -4,10 +4,14 @@
 
 #![no_main]
 
-use subrosa::format::directives::{Directive, Scope, parse};
+use subrosa::format::directives::{Directive, Scope, parse, read};
 
 fn run(data: &[u8]) {
-    let Ok(directives) = parse(data) else {
+    let parsed = parse(data);
+    let size = 1 + data.len() % 17;
+    let streamed = read(std::io::BufReader::with_capacity(size, data)).expect("a slice has no read error");
+    assert_eq!(streamed, parsed);
+    let Ok(directives) = parsed else {
         return;
     };
     let lines: Option<Vec<String>> = directives.iter().map(line).collect();

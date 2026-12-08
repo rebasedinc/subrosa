@@ -25,7 +25,7 @@ use crate::{
     model::hash::FastMap,
     store::{self, Look, Observed, Operation, PathSet, Purity, Recorded, Store},
     sys::{
-        fs::{EntryKind, Metadata},
+        fs::{EntryKind, Metadata, Tuple},
         process::{ProcessSpec, same_variable},
         rt,
     },
@@ -145,83 +145,56 @@ impl Inputs<'_> {
         values
     }
 
-    /// The digest now of the path `name`, which a case observed as `look`: the content of a file, the entries of a
-    /// directory with their kinds, the kind of a path, its kind, mode, and change time for `Rights`, or the first file
-    /// of its name in an absolute directory of `PATH`. A path that the host does not let subrosa reach has the kind
-    /// `DENIED`. `None` when nothing is there. The content of a large file takes its note in `store`, so the cases of a
-    /// run that each start one program read it once.
-    async fn digest(
+    /// Reads the state now of each path of `paths` that `known` does not hold, once. The file workers read the paths
+    /// at once ([`each_read`]): the cases of a run unit share most of their paths, and each path costs a call of the
+    /// host. The content of a file takes the digest that the command holds, or the note of a large file in `store`
+    /// ([`rt::Context::digest`]). So the cases that each start one program that the same command linked read it once.
+    /// `None` is a path that does not read.
+    async fn observe<'p>(
         &self,
         (runtime, store): (&rt::Context, &Store),
-        name: &OsStr,
-        look: Look,
-    ) -> io::Result<Option<B3>> {
-        if look == Look::Search {
-            let dirs = self.value("PATH").unwrap_or_default();
-            for dir in std::env::split_paths(&*dirs).filter(|dir| dir.is_absolute()) {
-                let (candidate, metadata) = runtime.metadata(dir.join(name)).await;
-                if metadata.is_ok_and(|metadata| metadata.kind == EntryKind::File) {
-                    return Ok(Some(B3::of(&native::bytes(candidate.as_os_str()))));
-                }
+        paths: impl Iterator<Item = &'p (OsString, Look)>,
+        known: &mut FastMap<(OsString, Look), Option<Option<B3>>>,
+    ) {
+        let mut wanted = Vec::new();
+        for path in paths {
+            if let Entry::Vacant(entry) = known.entry(path.clone()) {
+                entry.insert(None);
+                wanted.push(path.clone());
             }
-            return Ok(None);
         }
-        let path = super::trace::path(self.root, name);
-        if let Look::Metadata(call) = look {
-            return Ok(runtime.blocking(0, move || crate::sys::fs::observed(&path, call)).await);
-        }
-        let kind = |metadata: &Metadata| B3::of(&kind_value(metadata.kind).to_le_bytes());
-        let (path, found) = runtime.metadata(path).await;
-        let found = match found {
-            Ok(metadata) => Some(metadata),
-            Err(error) if absent(&error) => None,
-            // The queries of the kind and of the rights give these digests of a path that the host does not let
-            // subrosa reach.
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied && matches!(look, Look::Kind) => {
-                return Ok(Some(B3::of(&DENIED.to_le_bytes())));
-            }
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied && matches!(look, Look::Rights) => {
-                return Ok(Some(rights(None)));
-            }
-            Err(error) => return Err(error),
+        let reader = Reader {
+            root: self.root.to_path_buf(),
+            dirs: self.value("PATH").unwrap_or_default().into_owned(),
         };
-        Ok(match (look, found) {
-            (Look::Content, Some(metadata)) if metadata.kind == EntryKind::File => {
-                let noted = (metadata.tuple.2 >= NOTED).then(|| store.root().join(crate::sys::fs::DIGEST_NOTES));
-                Some(runtime.digest(path, Some(metadata.tuple), noted).await?)
-            }
-            (Look::Entries, Some(metadata)) if metadata.kind == EntryKind::Dir => {
-                Some(runtime.blocking(0, move || entries(&path)).await?)
-            }
-            (Look::Kind, Some(metadata)) => Some(kind(&metadata)),
-            (Look::Rights, Some(metadata)) => Some(rights(Some(&metadata))),
-            _ => None,
-        })
+        let read = move |(name, look): (OsString, Look)| reader.state(&name, look).ok();
+        let read = each_read((runtime, "observed inputs"), wanted.clone(), read).await;
+        let notes = store.root().join(crate::sys::fs::DIGEST_NOTES);
+        for (path, state) in wanted.into_iter().zip(read) {
+            let digest = match state {
+                Some(State::Digest(digest)) => Some(digest),
+                Some(State::File(file, tuple)) => {
+                    let noted = (tuple.2 >= NOTED).then(|| notes.clone());
+                    runtime.digest(file, Some(tuple), noted).await.ok().map(Some)
+                }
+                None => None,
+            };
+            known.insert(path, digest);
+        }
     }
 
-    /// Hashes one set in record order. Cases share the first observation of each path and kind.
-    async fn now(
-        &self,
-        held: (&rt::Context, &Store),
-        set: PathSet,
-        known: &mut FastMap<(OsString, Look), Option<B3>>,
-    ) -> io::Result<B3> {
+    /// Hashes one set in record order from the state of each path in `known` ([`Inputs::observe`]). `None` when a
+    /// path did not read.
+    fn now(&self, set: &PathSet, known: &FastMap<(OsString, Look), Option<Option<B3>>>) -> Option<B3> {
         let mut e = Encoder::new(Domain::ObservedInputs);
         e.count(set.paths.len());
-        for (name, look) in set.paths {
-            let entry = match known.entry((name, look)) {
-                Entry::Occupied(entry) => entry,
-                Entry::Vacant(entry) => {
-                    let value = self.digest(held, &entry.key().0, look).await?;
-                    entry.insert_entry(value)
-                }
-            };
-            Observed::encode_path(&mut e, &entry.key().0, look, entry.get().as_ref());
+        for path in &set.paths {
+            Observed::encode_path(&mut e, &path.0, path.1, (*known.get(path)?)?.as_ref());
         }
         e.seq(&set.env, |e, name| {
             Observed::encode_variable(e, name, self.value(name).as_deref())
         });
-        Ok(e.finish())
+        Some(e.finish())
     }
 
     /// A pass is local to the workspace, which the environment of a case can name even when the case opens no file.
@@ -235,14 +208,15 @@ impl Inputs<'_> {
     /// its run reports the cause. A key whose newest set has no pass tries each older set in turn.
     pub(super) async fn check(&self, runtime: &rt::Context, store: &Store, firsts: &[B3]) -> Vec<Verdict> {
         let held = store.clone();
-        let records = each_read(runtime, firsts.to_vec(), move |first| held.invocation(&first)).await;
-        let mut known = FastMap::default();
+        let records = each_read((runtime, "records"), firsts.to_vec(), move |first| {
+            held.invocation(&first)
+        })
+        .await;
         let mut verdicts = Vec::with_capacity(firsts.len());
-        // The place of each key whose newest set has its digests, with the key, the full key of that set, and the
-        // older sets.
-        let mut newest = Vec::new();
+        // The place of each key that has a path set, with the key, its newest set, and the older sets.
+        let mut sets = Vec::new();
         for (&first, record) in firsts.iter().zip(records) {
-            let mut sets = match record {
+            let mut held = match record {
                 Some((text, _)) if !text.is_empty() => {
                     verdicts.push(Verdict::Untraced);
                     continue;
@@ -250,15 +224,22 @@ impl Inputs<'_> {
                 Some((_, sets)) => sets.into_iter(),
                 None => Vec::new().into_iter(),
             };
-            if let Some(set) = sets.next()
-                && let Ok(now) = self.now((runtime, store), set, &mut known).await
-            {
-                newest.push((verdicts.len(), first, self.pass_key(&first, &now), sets));
+            if let Some(set) = held.next() {
+                sets.push((verdicts.len(), first, set, held));
             }
             verdicts.push(Verdict::Traced);
         }
+        let mut known = FastMap::default();
+        let paths = sets.iter().flat_map(|(_, _, set, _)| &set.paths);
+        self.observe((runtime, store), paths, &mut known).await;
+        // Each key whose newest set has its digests, with the full key of that set.
+        let newest: Vec<_> = (sets.into_iter())
+            .filter_map(|(at, first, set, older)| {
+                Some((at, first, self.pass_key(&first, &self.now(&set, &known)?), older))
+            })
+            .collect();
         let (held, keys) = (store.clone(), newest.iter().map(|(_, _, key, _)| *key).collect());
-        let results = each_read(runtime, keys, move |key| held.result(&key)).await;
+        let results = each_read((runtime, "records"), keys, move |key| held.result(&key)).await;
         for ((at, first, key, older), recorded) in newest.into_iter().zip(results) {
             verdicts[at] = match passed(key, recorded) {
                 Some((origin, observed)) => Verdict::Passed(origin, observed),
@@ -275,10 +256,11 @@ impl Inputs<'_> {
         runtime: &rt::Context,
         store: &Store,
         (first, sets): (B3, impl Iterator<Item = PathSet>),
-        known: &mut FastMap<(OsString, Look), Option<B3>>,
+        known: &mut FastMap<(OsString, Look), Option<Option<B3>>>,
     ) -> Verdict {
         for set in sets {
-            let Ok(now) = self.now((runtime, store), set, known).await else {
+            self.observe((runtime, store), set.paths.iter(), known).await;
+            let Some(now) = self.now(&set, known) else {
                 return Verdict::Traced;
             };
             let held = store.clone();
@@ -308,12 +290,16 @@ impl Inputs<'_> {
             paths: Vec::with_capacity(trace.paths.len()),
             env: self.values(&trace),
         };
-        for (name, look) in std::mem::take(&mut trace.paths) {
-            let digest = match look {
-                Look::Metadata(call) => Some(trace.metadata(&name, call).ok_or_else(unread)?),
-                _ => self.digest((runtime, store), &name, look).await.map_err(|_| unread())?,
+        let paths = std::mem::take(&mut trace.paths);
+        let mut known = FastMap::default();
+        let read = paths.iter().filter(|(_, look)| !matches!(look, Look::Metadata(_)));
+        self.observe((runtime, store), read, &mut known).await;
+        for path in paths {
+            let digest = match path.1 {
+                Look::Metadata(call) => Some(trace.metadata(&path.0, call).ok_or_else(unread)?),
+                _ => known.get(&path).copied().flatten().ok_or_else(unread)?,
             };
-            observed.paths.push((name, look, digest));
+            observed.paths.push((path.0, path.1, digest));
         }
         if trace.drifted(&observed.paths).is_some() {
             return Err(changed());
@@ -324,15 +310,26 @@ impl Inputs<'_> {
         // run, so its path takes no time here: the directory of a path that is absent can gain an entry of another
         // process.
         let timed = |look: &Look| !matches!(look, Look::Search | Look::Metadata(_));
-        for (name, look, _) in observed.paths.iter().filter(|(_, look, _)| timed(look)) {
-            let (path, stat) = runtime.metadata(super::trace::path(self.root, name)).await;
+        let paths: Vec<(PathBuf, Look)> = (observed.paths.iter().filter(|(_, look, _)| timed(look)))
+            .map(|(name, look, _)| (super::trace::path(self.root, name), *look))
+            .collect();
+        let late = move |(path, look): (PathBuf, Look)| {
+            let stat = crate::sys::fs::metadata(&path).ok();
             let stat = match look {
-                Look::Kind => stat.ok(),
-                _ => runtime.nearest(&path, stat.ok()).await.map(|(_, stat)| stat),
+                Look::Kind => stat,
+                _ => stat.or_else(|| {
+                    path.ancestors()
+                        .skip(1)
+                        .find_map(|dir| crate::sys::fs::metadata(dir).ok())
+                }),
             };
-            if stat.is_some_and(|stat| stat.changed() >= started) {
-                return Err(changed());
-            }
+            stat.is_some_and(|stat| stat.changed() >= started)
+        };
+        if each_read((runtime, "observed inputs"), paths, late)
+            .await
+            .contains(&true)
+        {
+            return Err(changed());
         }
         let key = self.pass_key(&first, &observed.digest());
         let (store, operation) = (store.clone(), Arc::clone(operation));
@@ -418,19 +415,79 @@ pub(super) fn differences(was: &Observed, now: &Observed) -> Vec<String> {
     shown
 }
 
+/// What reads the state of the paths of the cases of a run unit on a file worker: the root that names each path, and
+/// the `PATH` of a search.
+#[derive(Clone)]
+struct Reader {
+    root: PathBuf,
+    dirs: OsString,
+}
+
+/// What a file worker reads of one observed path: its digest now, or the file whose content the root digests
+/// ([`Inputs::observe`]). A digest of `None` is a path with nothing there.
+enum State {
+    Digest(Option<B3>),
+    File(PathBuf, Tuple),
+}
+
+impl Reader {
+    /// The state now of the path `name`, which a case observed as `look`: the file of a content, the entries of a
+    /// directory with their kinds, the kind of a path, its kind, mode, and change time for `Rights`, or the first file
+    /// of its name in an absolute directory of `PATH`. A path that the host does not let subrosa reach has the kind
+    /// `DENIED`.
+    fn state(&self, name: &OsStr, look: Look) -> io::Result<State> {
+        use crate::sys::fs;
+
+        if look == Look::Search {
+            let found = (std::env::split_paths(&self.dirs).filter(|dir| dir.is_absolute()))
+                .map(|dir| dir.join(name))
+                .find(|candidate| fs::metadata(candidate).is_ok_and(|metadata| metadata.kind == EntryKind::File));
+            return Ok(State::Digest(
+                found.map(|candidate| B3::of(&native::bytes(candidate.as_os_str()))),
+            ));
+        }
+        let path = super::trace::path(&self.root, name);
+        if let Look::Metadata(call) = look {
+            return Ok(State::Digest(fs::observed(&path, call)));
+        }
+        let kind = |metadata: &Metadata| B3::of(&kind_value(metadata.kind).to_le_bytes());
+        let found = match fs::metadata(&path) {
+            Ok(metadata) => Some(metadata),
+            Err(error) if absent(&error) => None,
+            // The queries of the kind and of the rights give these digests of a path that the host does not let
+            // subrosa reach.
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied && matches!(look, Look::Kind) => {
+                return Ok(State::Digest(Some(B3::of(&DENIED.to_le_bytes()))));
+            }
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied && matches!(look, Look::Rights) => {
+                return Ok(State::Digest(Some(rights(None))));
+            }
+            Err(error) => return Err(error),
+        };
+        Ok(match (look, found) {
+            (Look::Content, Some(metadata)) if metadata.kind == EntryKind::File => State::File(path, metadata.tuple),
+            (Look::Entries, Some(metadata)) if metadata.kind == EntryKind::Dir => State::Digest(Some(entries(&path)?)),
+            (Look::Kind, Some(metadata)) => State::Digest(Some(kind(&metadata))),
+            (Look::Rights, Some(metadata)) => State::Digest(Some(rights(Some(&metadata)))),
+            _ => State::Digest(None),
+        })
+    }
+}
+
 /// The most records that one job of [`each_read`] reads.
 const READS: usize = 64;
 
 /// What `read` gives of each item of `items`, in order. The root reads a few while its turn lasts, and the file
-/// workers read the rest at once, in jobs of at most [`READS`] items ([`rt::Context::start_batch`]).
+/// workers read the rest at once, in jobs of at most [`READS`] items ([`rt::Context::start_batch`]). `name` names
+/// the jobs in a trace.
 async fn each_read<I: Send + 'static, T: Send + 'static>(
-    runtime: &rt::Context,
+    (runtime, name): (&rt::Context, &'static str),
     items: Vec<I>,
     read: impl Fn(I) -> T + Clone + Send + 'static,
 ) -> Vec<T> {
     let (mut items, mut values) = (items.into_iter(), Vec::new());
     while !items.as_slice().is_empty() {
-        let batch = runtime.start_batch("records", READS, &mut items, read.clone()).await;
+        let batch = runtime.start_batch(name, READS, &mut items, read.clone()).await;
         values.extend(batch.finish().await);
     }
     values

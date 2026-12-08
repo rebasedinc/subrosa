@@ -7,9 +7,10 @@ use std::io;
 pub(crate) fn fill(output: &mut [u8]) -> bool {
     let mut filled = 0;
     while let Some(rest) = output.get_mut(filled..).filter(|rest| !rest.is_empty()) {
+        // The kernel must apply the calling thread's policy to each request.
         // SAFETY: `rest` is valid for writes of its length.
         #[expect(unsafe_code, reason = "a foreign call")]
-        let written = unsafe { libc::getrandom(rest.as_mut_ptr().cast(), rest.len(), 0) };
+        let written = unsafe { libc::syscall(libc::SYS_getrandom, rest.as_mut_ptr(), rest.len(), 0u32) };
         match usize::try_from(written) {
             Ok(written) => filled += written,
             Err(_) if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => {}

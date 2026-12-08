@@ -78,7 +78,7 @@ jobs:
             runner: subrosa-windows-x64-msvc
           - target: aarch64-apple-darwin
             runner: macos-15
-    runs-on: ${{ matrix.runner == 'macos-15' && matrix.runner || format('runs-on={0}/runner={1}/env=rebased-ci/extras=s3-cache', github.run_id, matrix.runner) }}
+    runs-on: ${{ matrix.runner == 'macos-15' && matrix.runner || format('runs-on={0}/runner={1}/env=rebased-ci', github.run_id, matrix.runner) }}
     timeout-minutes: 90
     permissions:
       contents: read

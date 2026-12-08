@@ -125,7 +125,8 @@ It then dispatches the website update for both languages.
 ## Lanes
 
 The native lanes in `.github/workflows/ci.yml` cover Linux x64 and Arm64 with glibc, and Windows x64 with MSVC.
-The Runs-On definitions live in `.github/runs-on.yml`. Fork pull requests use GitHub-hosted runners.
+The Runs-On definitions live in `.github/runs-on.yml`. Linux runners use `real-fsync` so the disk tests measure completed writes.
+Fork pull requests use GitHub-hosted runners.
 A static `sr` cannot supply the tracer that native tests need (owner, 2026-11-25). `deny.toml` checks the graph of
 each lane target, of the local macOS lane, and of the run-only tier. macOS AArch64 is qualified by `cargo xtask gate`
 on the local development machine, never in CI. A lane that has not run is not qualified.

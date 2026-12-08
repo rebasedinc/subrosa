@@ -62,7 +62,7 @@ jobs:
     needs: plan
     if: inputs.suite != 'mutation'
     name: Fuzz ${{ matrix.targets }}
-    runs-on: runs-on=${{ github.run_id }}/runner=subrosa-linux-x64-gnu/env=rebased-ci/extras=s3-cache
+    runs-on: runs-on=${{ github.run_id }}/runner=subrosa-linux-x64-gnu/env=rebased-ci
     timeout-minutes: ${{ inputs.suite == 'deep-fuzz' && 350 || 100 }}
     strategy:
       fail-fast: true
@@ -78,11 +78,12 @@ jobs:
           host-triple: x86_64-unknown-linux-gnu
       - name: Run and verify the selected execution count
         timeout-minutes: ${{ inputs.suite == 'deep-fuzz' && 300 || 75 }}
-        shell: python
+        shell: bash
         env:
           TARGETS: ${{ matrix.targets }}
           SUITE: ${{ inputs.suite }}
         run: |
+          .github/run-with-memory python3 - <<'PYTHON'
           import json, os, pathlib, subprocess
           receipts = pathlib.Path("target/fuzz-receipts")
           receipts.mkdir(parents=True)
@@ -100,6 +101,7 @@ jobs:
               assert result["crate"] == name and result["status"] == "exit 0"
               assert result["counters"]["runs"] == runs and result["counters"]["seed"] == 1
               assert result["found"] == [], "Fuzz run reported a finding"
+          PYTHON
       - name: Keep the target result and any failing inputs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -115,7 +117,7 @@ jobs:
   mutation:
     needs: plan
     if: inputs.suite == 'mutation'
-    runs-on: runs-on=${{ github.run_id }}/runner=subrosa-mutation/env=rebased-ci/extras=s3-cache
+    runs-on: runs-on=${{ github.run_id }}/runner=subrosa-mutation/env=rebased-ci
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

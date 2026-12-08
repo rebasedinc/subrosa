@@ -79,7 +79,7 @@ jobs:
             runner: windows-2025
             host: x86_64-pc-windows-msvc
     # Forks use the same native tests on GitHub-hosted runners.
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && matrix.runner || format('runs-on={0}/runner=subrosa-{1}/env=rebased-ci/extras=s3-cache', github.run_id, matrix.lane) }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && matrix.runner || format('runs-on={0}/runner=subrosa-{1}/env=rebased-ci', github.run_id, matrix.lane) }}
     timeout-minutes: 180
     steps:
       - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
@@ -124,7 +124,7 @@ jobs:
     name: self-host
     needs: [plan, ci]
     if: needs.plan.outputs.run == 'true'
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || format('runs-on={0}/runner=subrosa-linux-x64-gnu/env=rebased-ci/extras=s3-cache', github.run_id) }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || format('runs-on={0}/runner=subrosa-linux-x64-gnu/env=rebased-ci', github.run_id) }}
     timeout-minutes: 180
     steps:
       - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1

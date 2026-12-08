@@ -98,15 +98,48 @@ fn machine_lease_a_wait_for_the_machine_names_its_holder_and_outlives_the_servic
     assert_eq!(Command::new(app).output().unwrap().stdout, b"hi\n");
 }
 
+/// Seeds a native case estimate from the planned test harness and its case name.
+fn seed_case_peaks(fixture: &Scratch, root: &Path, names: &[&str]) -> PathBuf {
+    use subrosa::format::admission::{self, Measure, Message, Sample, Unit, Work};
+
+    use super::json::Json;
+    let mut cmd = fixture.command(&["build", "--plan", "--profile", "test", "--kind", "test", "-p", "util", "--format", "json"]);
+    let plan = bounded(cmd.env("SUBROSA_ADMISSION", root));
+    assert!(plan.status.success(), "{}", String::from_utf8_lossy(&plan.stderr));
+    let stdout = String::from_utf8(plan.stdout).unwrap();
+    let units: Vec<_> = super::records(&stdout, "unit")
+        .into_iter()
+        .map(Json::parse)
+        .filter(|unit| unit.get("test") == &Json::Bool(true))
+        .collect();
+    let [unit] = units.as_slice() else {
+        panic!("expected one test harness in {stdout}");
+    };
+    let unit = unit.get("id").text().parse().unwrap();
+    let samples = names.iter().map(|name| {
+        let mut key = subrosa::digest::Encoder::new(subrosa::digest::Domain::Case);
+        key.str("test process memory");
+        key.digest(&unit);
+        key.str(name);
+        Sample { unit: Unit { key: key.finish(), work: Work::Test }, peak: u64::MAX, measure: Measure::ResidentSample }
+    }).collect();
+    settled(&fixture.0.join("store"));
+    scratch::end_services(root).unwrap();
+    let namespace = fs::read_dir(root).unwrap().next().unwrap().unwrap().path();
+    fs::write(
+        namespace.join("history"),
+        admission::write(&Message::History(samples)).unwrap(),
+    )
+    .unwrap();
+    namespace
+}
+
 /// A test with a saved pass checks its inputs while another build holds memory. Fresh verification needs admission.
 /// A recorded peak above capacity makes the test process run alone without allocating that memory in the fixture.
 /// The held compiler leaves other CPU slots free. On one core even the input check must wait for CPU.
 #[test]
 fn a_cached_test_needs_process_memory_only_if_it_runs() {
     use std::time::{Duration, Instant};
-    use subrosa::format::admission::{self, Measure, Message, Sample, Unit, Work};
-
-    use super::json::Json;
 
     let test = Scratch::new("cached-admission");
     test.write(
@@ -128,51 +161,7 @@ fn a_cached_test_needs_process_memory_only_if_it_runs() {
         "{}",
         String::from_utf8_lossy(&first.stderr)
     );
-    let plan = bounded(&mut run(
-        &test,
-        &[
-            "build",
-            "--plan",
-            "--profile",
-            "test",
-            "--kind",
-            "test",
-            "-p",
-            "util",
-            "--format",
-            "json",
-        ],
-    ));
-    assert!(plan.status.success(), "{}", String::from_utf8_lossy(&plan.stderr));
-    let stdout = String::from_utf8(plan.stdout).unwrap();
-    let units: Vec<_> = super::records(&stdout, "unit")
-        .into_iter()
-        .map(Json::parse)
-        .filter(|unit| unit.get("test") == &Json::Bool(true))
-        .collect();
-    let [unit] = units.as_slice() else {
-        panic!("expected one test harness in {stdout}");
-    };
-    let mut case = subrosa::digest::Encoder::new(subrosa::digest::Domain::Case);
-    case.str("test process memory");
-    case.digest(&unit.get("id").text().parse().unwrap());
-    case.str("sum");
-    let sample = Sample {
-        unit: Unit {
-            key: case.finish(),
-            work: Work::Test,
-        },
-        peak: u64::MAX,
-        measure: Measure::ResidentSample,
-    };
-    settled(&test.0.join("store"));
-    scratch::end_services(&root).unwrap();
-    let namespace = fs::read_dir(&root).unwrap().next().unwrap().unwrap().path();
-    fs::write(
-        namespace.join("history"),
-        admission::write(&Message::History(vec![sample])).unwrap(),
-    )
-    .unwrap();
+    seed_case_peaks(&test, &root, &["sum"]);
 
     let holder = Scratch::new("held-compile");
     let mut gate = Gate::new(&holder);
@@ -247,7 +236,6 @@ fn a_cached_test_needs_process_memory_only_if_it_runs() {
 #[test]
 fn a_light_case_finishes_before_a_blocked_case_of_the_same_command() {
     use std::time::{Duration, Instant};
-    use subrosa::format::admission::{self, Message, Work};
 
     let cases = Scratch::new("one-place-cases");
     let holder = Scratch::new("one-place-holder");
@@ -259,7 +247,8 @@ fn a_light_case_finishes_before_a_blocked_case_of_the_same_command() {
     };
     let args = ["--format", "json", "test", "-p", "util", "-j", "1"];
     let manifest = "[package]\nname = \"util\"\n[crates.util]\nkind = \"lib\"\ndoctest = false\n";
-    let [heavy, warm, light, lock] = ["heavy", "warm", "light", "lock"].map(|name| cases.0.join("store").join(name));
+    let [heavy, light, lock] = ["heavy", "light", "lock"].map(|name| cases.0.join("store").join(name));
+    let [light_open, next] = ["release-light", "next"].map(|name| cases.0.join("store").join(name));
     let [holding, release] = ["holding", "release"].map(|name| holder.0.join("store").join(name));
     let wait = r#"fn hold(path: &str) {
         let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -268,37 +257,57 @@ fn a_light_case_finishes_before_a_blocked_case_of_the_same_command() {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }"#;
+    // The first complete offer contains only other heavy cases. A later offer must reach both light cases.
+    let names: Vec<_> = (0..=64).map(|i| format!("a_heavy_{i:02}")).collect();
+    let tests: String = names.iter().map(|name| format!("#[test] fn {name}() {{ heavy(); }}\n")).collect();
+    let held_lock = holder.0.join("store/held.lock");
     cases.write("util/subrosa.toml", manifest);
-    cases.write("util/src/lib.rs", &format!(r#"{wait}
+    cases.write(
+        "util/src/lib.rs",
+        &format!(
+            r#"{wait}
         fn place() -> std::fs::File {{
             let file = std::fs::File::create({lock:?}).unwrap();
             file.try_lock().unwrap();
             file
         }}
-        #[test] fn a_heavy() {{
+        {tests}
+        fn heavy() {{
             let _place = place();
             std::fs::write({heavy:?}, []).unwrap();
-            hold({warm:?});
+            if std::path::Path::new({holding:?}).exists() {{
+                std::fs::File::open({held_lock:?}).unwrap().try_lock().unwrap();
+            }}
         }}
         #[test] fn b_light() {{
             let _place = place();
-            std::fs::write({light:?}, b"finished").unwrap();
-        }}"#));
+            std::fs::write({light:?}, []).unwrap();
+            hold({light_open:?});
+        }}
+        #[test] fn c_light() {{
+            let _place = place();
+            std::fs::write({next:?}, b"finished").unwrap();
+        }}"#
+        ),
+    );
     holder.write("util/subrosa.toml", manifest);
-    holder.write("util/src/lib.rs", &format!(r#"{wait}
+    holder.write(
+        "util/src/lib.rs",
+        &format!(
+            r#"{wait}
         #[test] fn holder() {{
+            let lock = std::fs::File::create({held_lock:?}).unwrap();
+            lock.lock().unwrap();
             std::fs::write({holding:?}, []).unwrap();
             hold({release:?});
-        }}"#));
+        }}"#
+        ),
+    );
     let mut first = run(&cases, &args);
-    let directory = measured_case(first.arg("test:a_heavy"), &cases, &heavy, &warm, &namespace);
-    scratch::end_services(&namespace).unwrap();
-    let path = directory.join("history");
-    let Some(Message::History(mut samples)) = admission::read(&fs::read(&path).unwrap()) else {
-        panic!("the measured case has a history");
-    };
-    samples.iter_mut().rfind(|s| s.unit.work == Work::Test).unwrap().peak = u64::MAX;
-    fs::write(&path, admission::write(&Message::History(samples)).unwrap()).unwrap();
+    let warm = bounded(first.arg("test:a_heavy_00"));
+    assert!(warm.status.success(), "{}", String::from_utf8_lossy(&warm.stderr));
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    let directory = seed_case_peaks(&cases, &namespace, &names);
     fs::remove_file(&heavy).unwrap();
     let mut other = reaped::Reaped(Some(run(&holder, &args).spawn().unwrap()));
     started(other.0.as_mut().unwrap(), &holding);
@@ -306,14 +315,26 @@ fn a_light_case_finishes_before_a_blocked_case_of_the_same_command() {
     let end = Instant::now() + Duration::from_secs(12);
     while !light.exists() {
         assert!(!heavy.exists(), "the heavy case started beside the holder");
-        assert!(Instant::now() < end, "the waiting heavy case blocked the light case at -j1");
+        assert!(
+            Instant::now() < end,
+            "the waiting heavy case blocked the light case at -j1"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(fs::read(&light).unwrap(), b"finished");
+    let pid = both.0.as_ref().unwrap().id();
+    let (_, row) = find_row(pid, &cases.0, [directory.clone()]).expect("the running case owns its row");
+    assert_eq!(grants(&directory, row).len(), 1, "one local place reserves memory for one case");
+    assert!(!next.exists(), "two light bodies must not share one local place");
+    fs::write(light_open, []).unwrap();
+    started(both.0.as_mut().unwrap(), &next);
+    assert_eq!(fs::read(&next).unwrap(), b"finished");
     assert!(!heavy.exists());
     fs::write(release, []).unwrap();
     for process in [&mut other, &mut both] {
-        assert_eq!(super::exit_of(process.0.take().unwrap(), "the released cases").code(), Some(0));
+        assert_eq!(
+            super::exit_of(process.0.take().unwrap(), "the released cases").code(),
+            Some(0)
+        );
     }
     assert!(heavy.is_file(), "the heavy case must run after the holder exits");
     scratch::end_services(&namespace).unwrap();

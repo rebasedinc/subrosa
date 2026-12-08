@@ -1228,12 +1228,18 @@ impl TestAdmission<'_> {
     }
 
     async fn process(&self, token: &Token, stop: &Stop, name: &str, program: &std::path::Path) -> LaunchResult<Token> {
-        self.choose(token, stop, self.key(name), program, Vec::new).await.map(|(_, child)| child)
+        self.choose(token, stop, self.key(name), program, |_| Vec::new())
+            .await
+            .map(|(_, child)| child)
     }
 
     async fn choose(
-        &self, token: &Token, stop: &Stop, key: B3, program: &std::path::Path,
-        others: impl FnOnce() -> Vec<B3>,
+        &self,
+        token: &Token,
+        stop: &Stop,
+        key: B3,
+        program: &std::path::Path,
+        others: impl Fn(usize) -> Vec<B3>,
     ) -> LaunchResult<(B3, Token)> {
         let unit = crate::format::admission::Unit { key, ..self.unit };
         let wait = |reason| self.waits.borrow_mut().push((self.index, Some(reason)));

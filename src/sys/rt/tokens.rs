@@ -270,7 +270,7 @@ impl Token {
         &self,
         unit: crate::format::admission::Unit,
         priority: u64,
-        others: impl FnOnce() -> Vec<crate::digest::B3>,
+        others: impl Fn(usize) -> Vec<crate::digest::B3>,
         wait: impl FnMut(Wait),
     ) -> io::Result<(crate::digest::B3, Self)> {
         let root = &self.owner.root;
@@ -283,15 +283,18 @@ impl Token {
         demand.priority = priority;
         let memory = client.choose(demand, others, wait).await?;
         let key = memory.unit.expect("each case memory lease has a unit").key;
-        Ok((key, Self {
-            owner: Arc::new(Owner {
-                paying: Paying::new(Held::Case(self.retained())),
-                admission: Some(Backing::Machine(Arc::new(memory))),
-                reservation: None,
-                invocation: None,
-                root: root.clone(),
-            }),
-        }))
+        Ok((
+            key,
+            Self {
+                owner: Arc::new(Owner {
+                    paying: Paying::new(Held::Case(self.retained())),
+                    admission: Some(Backing::Machine(Arc::new(memory))),
+                    reservation: None,
+                    invocation: None,
+                    root: root.clone(),
+                }),
+            },
+        ))
     }
 
     /// The outer test owns the memory of each nested command that uses its implicit slot.
@@ -993,6 +996,33 @@ impl Jobserver {
     }
 }
 
+/// Establishes the case scope before user code can start a nested command.
+/// An empty jobserver pipe gives the case its one implicit place and no spare places.
+#[cfg(unix)]
+pub(crate) fn start_case(
+    scope: &std::path::Path,
+    command: &mut std::process::Command,
+) -> io::Result<(std::io::PipeReader, std::io::PipeWriter)> {
+    use std::os::fd::AsRawFd;
+    if !scope
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(crate::format::admission::scope_name)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the start helper has an invalid case scope",
+        ));
+    }
+    machine::Scope::name_child(scope)()?;
+    let (read, write) = std::io::pipe()?;
+    let fds = [read.as_raw_fd(), write.as_raw_fd()];
+    host::inherit(fds)?;
+    let flags = host::flags(fds);
+    command.env("MAKEFLAGS", &flags).env("CARGO_MAKEFLAGS", flags);
+    Ok((read, write))
+}
+
 #[cfg(unix)]
 mod host {
     use std::{
@@ -1006,6 +1036,29 @@ mod host {
         path::{Path, PathBuf},
         sync::Arc,
     };
+
+    pub(super) fn flags(fds: [std::os::fd::RawFd; 2]) -> String {
+        let [read, write] = fds;
+        format!("-j --jobserver-fds={read},{write} --jobserver-auth={read},{write}")
+    }
+
+    /// Makes the selected descriptors part of the child program. Also used between fork and exec.
+    #[expect(
+        unsafe_code,
+        reason = "fcntl changes only the descriptor flags of the calling process"
+    )]
+    pub(super) fn inherit(fds: [std::os::fd::RawFd; 2]) -> io::Result<()> {
+        for fd in fds {
+            // SAFETY: fcntl validates the descriptor. Neither call accesses a pointer.
+            unsafe {
+                let flags = libc::fcntl(fd, libc::F_GETFD);
+                if flags < 0 || libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+        }
+        Ok(())
+    }
 
     /// A fifo with one byte for each free token.
     #[derive(Clone, Debug)]
@@ -1078,11 +1131,8 @@ mod host {
                 Ok(unsafe { OwnedFd::from_raw_fd(fd) })
             };
             let children = (inherited(libc::O_RDONLY)?, inherited(libc::O_WRONLY)?);
-            let fds = format!("{},{}", children.0.as_raw_fd(), children.1.as_raw_fd());
-            Ok((
-                Arc::new(children),
-                format!("-j --jobserver-fds={fds} --jobserver-auth={fds}"),
-            ))
+            let flags = flags([children.0.as_raw_fd(), children.1.as_raw_fd()]);
+            Ok((Arc::new(children), flags))
         }
 
         /// The same pool with two new ends for the children of another action. So a flag that a child sets on its
@@ -1121,17 +1171,7 @@ mod host {
 
         pub(super) fn inherit(&self) -> impl Fn() -> io::Result<()> + use<> {
             let fds = [self.children.0.as_raw_fd(), self.children.1.as_raw_fd()];
-            // SAFETY: descriptors stay owned through spawn. fcntl is async-signal-safe and changes only child copies.
-            #[expect(unsafe_code, reason = "select private jobserver descriptors for this child")]
-            move || unsafe {
-                for fd in fds {
-                    let flags = libc::fcntl(fd, libc::F_GETFD);
-                    if flags < 0 || libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                }
-                Ok(())
-            }
+            move || inherit(fds)
         }
 
         pub(super) fn cancel(&self) {

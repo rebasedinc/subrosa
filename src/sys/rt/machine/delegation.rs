@@ -30,23 +30,30 @@ pub(in crate::sys::rt) struct Scope {
 }
 
 impl Scope {
-    pub(in crate::sys::rt) fn new(client: &Client, exclusive: bool) -> io::Result<Self> {
-        let dir = client.scope()?;
-        let owner = fs::open_lock(&dir.join("owner.lock"))?;
+    pub(in crate::sys::rt) fn new(client: &Client, exclusive: bool, case: bool) -> io::Result<Self> {
+        let (dir, owner) = if case {
+            let dir = client.scope_path().with_extension("case");
+            let owner = File::options().read(true).write(true).create_new(true).open(&dir)?;
+            (dir, owner)
+        } else {
+            let dir = client.scope()?;
+            let owner = fs::open_lock(&dir.join("owner.lock"))?;
+            (dir, owner)
+        };
         fs::try_lock(&owner)?;
         let scope = Self {
             dir,
             _owner: owner.into(),
             trees: Mutex::default(),
         };
-        drop(fs::open_lock(&scope.dir.join("implicit.lock"))?);
         let frame = admission::write(&Message::Delegation(exclusive, client.custody_endpoint()?))
             .expect("a checked delegation fits the frame");
-        let mut file = File::options()
-            .write(true)
-            .create_new(true)
-            .open(scope.dir.join("frame"))?;
-        file.write_all(&frame)?;
+        if case {
+            // On macOS the owner lock is advisory. The nested process opens the same file to read its frame.
+            (&*scope._owner).write_all(&frame)?;
+        } else {
+            File::options().write(true).create_new(true).open(scope.dir.join("frame"))?.write_all(&frame)?;
+        }
         Ok(scope)
     }
 
@@ -59,13 +66,13 @@ impl Scope {
 
     /// Prepares the scope name that the child writes before a descendant can look for it.
     #[cfg(unix)]
-    pub(in crate::sys::rt) fn name_child(&self) -> impl FnMut() -> io::Result<()> + use<> {
+    pub(in crate::sys::rt) fn name_child(dir: &Path) -> impl FnMut() -> io::Result<()> + use<> {
         use std::{fmt::NumBuffer, os::unix::ffi::OsStringExt};
-        let mut path = self.dir.with_file_name("tree-").into_os_string().into_vec();
+        let mut path = dir.with_file_name("tree-").into_os_string().into_vec();
         let prefix = path.len();
         // Ten digits and a NUL fit, so the child appends them with no allocation.
         path.reserve_exact(11);
-        let name = self.name().as_bytes().to_vec();
+        let name = dir.file_name().unwrap_or_default().as_encoded_bytes().to_vec();
         // SAFETY: the hook runs between fork and exec. getpid, open, write, and close are async-signal-safe. The path
         // keeps its reserved capacity, and an error from the OS code needs no allocation.
         #[expect(unsafe_code, reason = "name the scope in the child before exec")]
@@ -112,7 +119,13 @@ impl Drop for Scope {
             }
         }
         // Drop releases the scope. A directory that stays has no active delegation.
-        drop(std::fs::remove_dir_all(&self.dir));
+        if case_file(&self.dir) {
+            drop(std::fs::remove_file(&self.dir));
+            // Only a nested invocation creates the implicit gate.
+            drop(std::fs::remove_file(self.dir.with_extension("gate")));
+        } else {
+            drop(std::fs::remove_dir_all(&self.dir));
+        }
     }
 }
 
@@ -131,8 +144,13 @@ fn invalid() -> io::Error {
     )
 }
 
+fn case_file(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension == "case")
+}
+
 fn open_owner(dir: &Path) -> io::Result<File> {
-    File::options().read(true).write(true).open(dir.join("owner.lock"))
+    let owner = if case_file(dir) { dir.to_owned() } else { dir.join("owner.lock") };
+    File::options().read(true).write(true).open(owner)
 }
 
 /// Whether a live owner still holds the scope at `dir`.
@@ -177,7 +195,7 @@ fn lookup() -> io::Result<Option<PathBuf>> {
         let name = std::str::from_utf8(&name).unwrap_or_default();
         let dir = namespace.dir.join(name);
         // A name outlives its scope only after a crash. Its scope is then gone or has no owner.
-        if admission::delegation_name(name) && owned(&dir) {
+        if admission::scope_name(name) && owned(&dir) {
             return Ok(Some(dir));
         }
     }
@@ -198,12 +216,12 @@ fn frame() -> io::Result<Option<(PathBuf, bool, String)>> {
         || !dir
             .file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(admission::delegation_name)
+            .is_some_and(admission::scope_name)
     {
         return Err(invalid());
     }
     let mut frame = Vec::new();
-    File::open(dir.join("frame"))?
+    File::open(if case_file(&dir) { dir.clone() } else { dir.join("frame") })?
         .take(admission::MAX_BYTES as u64 + 1)
         .read_to_end(&mut frame)?;
     let Some(Message::Delegation(exclusive, endpoint)) = admission::read(&frame) else {
@@ -221,13 +239,19 @@ impl Inherited {
         let Some((dir, exclusive, _)) = frame()? else {
             return Ok(None);
         };
-        let gate = fs::open_lock(&dir.join("implicit.lock"))?;
+        let compact = case_file(&dir);
+        let path = if compact { dir.with_extension("gate") } else { dir.join("implicit.lock") };
+        let gate = fs::open_lock(&path)?;
         let inherited = Self {
             dir,
             gate: gate.into(),
             exclusive,
         };
         if !inherited.alive() {
+            if compact {
+                // The owner can exit between reading the frame and creating the gate.
+                drop(std::fs::remove_file(path));
+            }
             return Err(invalid());
         }
         Ok(Some(inherited))

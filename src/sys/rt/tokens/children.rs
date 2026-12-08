@@ -23,8 +23,7 @@ pub(super) type Shared = Arc<Mutex<Option<(Arc<Lender>, usize)>>>;
 /// The child jobserver of one action: its custody scope, and the pool that its children take tokens from.
 #[derive(Debug)]
 pub(super) struct Children {
-    pool: host::Pool,
-    flags: String,
+    jobserver: Option<(host::Pool, String)>,
     scope: machine::Scope,
     _parent: Backing,
     /// The lender whose pool this is, with its place in the root.
@@ -34,7 +33,13 @@ pub(super) struct Children {
 }
 
 impl Children {
-    fn new(context: &Context, parent: Backing, exclusive: bool, count: usize) -> io::Result<Arc<Self>> {
+    fn new(
+        context: &Context,
+        parent: Backing,
+        exclusive: bool,
+        count: usize,
+        helper_case: bool,
+    ) -> io::Result<Arc<Self>> {
         let client = context
             .tokens
             .machine()
@@ -45,22 +50,24 @@ impl Children {
             Backing::Machine(lease) => lease.cores().saturating_sub(1).min(count - 1),
             Backing::Inherited(..) => 0,
         };
-        let scope = machine::Scope::new(&client, exclusive)?;
+        let scope = machine::Scope::new(&client, exclusive, helper_case)?;
         let private = match &parent {
             Backing::Machine(lease) => lease.cores() == 0 || fixed > 0,
             Backing::Inherited(..) => true,
         };
-        let (pool, flags, lender) = if private {
+        let (jobserver, lender) = if helper_case {
+            // The case owns one implicit place. Its start helper opens an empty pipe before exec.
+            (None, None)
+        } else if private {
             let (pool, flags) = host::Pool::child(&scope.dir, scope.name(), (fixed, count))?;
-            (pool, flags, None)
+            (Some((pool, flags)), None)
         } else {
             let shared = Arc::clone(&context.tokens.lender);
             let (lender, pool, flags) = Lender::join(context, &client, &shared, count)?;
-            (pool, flags, Some((lender, shared)))
+            (Some((pool, flags)), Some((lender, shared)))
         };
         Ok(Arc::new(Self {
-            pool,
-            flags,
+            jobserver,
             scope,
             _parent: parent,
             lender,
@@ -72,7 +79,9 @@ impl Children {
     /// lender, whose end the caller can wait for.
     pub(super) fn stop(&self) -> Option<Arc<Lender>> {
         let Some((lender, shared)) = &self.lender else {
-            self.pool.cancel();
+            if let Some((pool, _)) = &self.jobserver {
+                pool.cancel();
+            }
             return None;
         };
         if self.left.swap(true, Ordering::AcqRel) {
@@ -303,6 +312,7 @@ impl Token {
         &self,
         context: &Context,
         environment: &'e [(OsString, OsString)],
+        helper_case: bool,
     ) -> io::Result<Cow<'e, [(OsString, OsString)]>> {
         let mut paying = self.owner.paying.lock();
         paying.processes += 1;
@@ -318,15 +328,17 @@ impl Token {
             };
             let exclusive =
                 self.owner.reservation.is_some() || matches!(parent, Backing::Inherited(parent, _) if parent.exclusive);
-            let child = Children::new(context, parent.clone(), exclusive, count)?;
+            let child = Children::new(context, parent.clone(), exclusive, count, helper_case)?;
             paying.account = Some(child);
         }
         let child = paying.account.as_ref().expect("the child account is initialized");
         let variable = crate::format::trace::JOBSERVER_VARIABLE;
         let mut result = environment.to_vec();
         result.retain(|(name, _)| name != "MAKEFLAGS" && name != "CARGO_MAKEFLAGS" && name != variable);
-        result.push(("MAKEFLAGS".into(), child.flags.clone().into()));
-        result.push(("CARGO_MAKEFLAGS".into(), child.flags.clone().into()));
+        if let Some((_, flags)) = &child.jobserver {
+            result.push(("MAKEFLAGS".into(), flags.into()));
+            result.push(("CARGO_MAKEFLAGS".into(), flags.into()));
+        }
         result.push((variable.into(), child.scope.dir.clone().into_os_string()));
         // A nested subrosa joins the admission root of its caller, where its scope is.
         result.retain(|(name, _)| name != machine::ROOT);
@@ -359,8 +371,8 @@ impl Token {
     pub(crate) fn inherit(&self) -> Option<impl FnMut() -> io::Result<()> + use<>> {
         let held = self.owner.paying.lock();
         let child = held.account.as_ref()?;
-        let descriptors = child.pool.inherit();
-        let mut name = child.scope.name_child();
+        let descriptors = child.jobserver.as_ref()?.0.inherit();
+        let mut name = machine::Scope::name_child(&child.scope.dir);
         Some(move || {
             descriptors()?;
             name()

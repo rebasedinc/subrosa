@@ -389,16 +389,20 @@ const SESSION: &str = "SUBROSA_SESSION";
 /// no such hook. It starts a child with null input when the program of subrosa is known and the child needs a write
 /// rule or its program is executable. The helper gets each variable of the loader and of the tracer under
 /// `SUBROSA_START_<name>`, so it loads and records nothing of its own.
+pub(super) fn starter(spec: &super::ProcessSpec, use_helper: bool) -> Option<&'static Path> {
+    let executable = |path: &Path| fs::metadata(path).is_ok_and(|file| file.is_file() && file.mode() & 0o111 != 0);
+    let ruled = !spec.writes.is_empty() || !spec.keeps.is_empty();
+    (spec.stdin.is_none() && (ruled || use_helper && executable(&spec.program)))
+        .then(super::program)
+        .flatten()
+}
+
 pub(super) fn command(
     spec: &super::ProcessSpec,
     env: &[(OsString, OsString)],
-    use_helper: bool,
+    helper: Option<&Path>,
+    helper_case: bool,
 ) -> (tokio::process::Command, bool) {
-    let executable = |path: &Path| fs::metadata(path).is_ok_and(|file| file.is_file() && file.mode() & 0o111 != 0);
-    let ruled = !spec.writes.is_empty() || !spec.keeps.is_empty();
-    let helper = (spec.stdin.is_none() && (ruled || use_helper && executable(&spec.program)))
-        .then(super::program)
-        .flatten();
     let Some(helper) = helper else {
         let mut command = tokio::process::Command::new(&spec.program);
         command
@@ -408,12 +412,20 @@ pub(super) fn command(
         return (command, false);
     };
     let mut command = tokio::process::Command::new(helper);
+    let scope = if helper_case {
+        env.iter()
+            .find(|(key, _)| key == crate::format::trace::JOBSERVER_VARIABLE)
+            .map(|(_, value)| value.as_os_str())
+    } else {
+        None
+    };
     // One native argument carries one directory, including any line breaks in its name.
     command
         .arg(spec.writes.len().to_string())
         .args(&spec.writes)
         .arg(spec.keeps.len().to_string())
         .args(&spec.keeps)
+        .arg(scope.unwrap_or_default())
         .arg(&spec.program)
         .args(&spec.args)
         .env_clear();
@@ -488,7 +500,7 @@ pub fn helper() -> Option<std::process::ExitCode> {
     let (Some(dirs), Some(kept)) = (listed(), listed()) else {
         return failed("the start helper has an invalid directory count".to_owned());
     };
-    let Some(program) = args.next() else {
+    let (Some(scope), Some(program)) = (args.next(), args.next()) else {
         return failed("the start helper names no program".to_owned());
     };
     let mut command = std::process::Command::new(&program);
@@ -518,6 +530,14 @@ pub fn helper() -> Option<std::process::ExitCode> {
             command.env_remove(&name).env(OsStr::from_bytes(held), value);
         }
     }
+    let _pipe = if scope.is_empty() {
+        None
+    } else {
+        match crate::sys::rt::start_case(Path::new(&scope), &mut command) {
+            Ok(pipe) => Some(pipe),
+            Err(error) => return failed(format!("cannot prepare the case jobserver: {error}")),
+        }
+    };
     crate::sys::rt::default_interrupts();
     let error = command.exec();
     failed(format!("cannot start `{}`: {error}", Path::new(&program).display()))

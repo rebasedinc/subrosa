@@ -1367,8 +1367,8 @@ fn a_grant_gives_back_each_token_once_and_keeps_one_for_each_cleanup() {
             let serving = context.serve(&dir, &name, 4).unwrap();
             let grant = |count| tokens.grant((count, true), tokens.demand(0), |_| {}, std::future::ready(Ok(None)));
             let held = grant(4).await.unwrap();
-            drop(held[0].environment(context, &[]).unwrap());
-            drop(held[0].environment(context, &[]).unwrap());
+            drop(held[0].environment(context, &[], false).unwrap());
+            drop(held[0].environment(context, &[], false).unwrap());
             held[0].cleaning();
             held[0].cleaned();
             held[0].cleaning();

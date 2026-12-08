@@ -1,8 +1,9 @@
 //! The cases that run alone: each case of a libtest binary in its own process, with its own grant and its own trace.
 
 use super::{
-    Alone, Blob, Case, Differed, Draft, Entropy, Fresh, Grant, LaunchResult, Places, Ready, Room, Slots, TestAdmission, Tested,
-    Verified, blobs, executed, gave, observed, outcome, outcomes, timed_out, unmarked, unstarted, without_threads,
+    Alone, Blob, Case, Differed, Draft, Entropy, Fresh, Grant, LaunchResult, Places, Ready, Room, Slots, TestAdmission,
+    Tested, Verified, blobs, executed, gave, observed, outcome, outcomes, timed_out, unmarked, unstarted,
+    without_threads,
 };
 use crate::{
     diagnostic::Diagnostic,
@@ -127,7 +128,10 @@ async fn grouped(
     if lone.halted(stopped) {
         return None;
     }
-    let first = lone.admission.process(&grant.tokens[0], stop, case.0, &lone.spec.program).await;
+    let first = lone
+        .admission
+        .process(&grant.tokens[0], stop, case.0, &lone.spec.program)
+        .await;
     let ran = alone((runtime, stop, &grant.tokens[0]), lone, case, first, blobs).await;
     drop((grant, place));
     Some(ran)
@@ -194,7 +198,10 @@ pub(super) async fn each(
             }
             // An own case waits, and each token of the grant runs a case: the grant takes one more token as one comes free,
             // up to its count, behind each older waiter.
-            if !queue.borrow().is_empty() && !lone.halted(&stopped) && busy == held.tokens.len() && held.tokens.len() < held.count
+            if !queue.borrow().is_empty()
+                && !lone.halted(&stopped)
+                && busy == held.tokens.len()
+                && held.tokens.len() < held.count
             {
                 let growth = more.get_or_insert_with(|| {
                     let first = held.tokens[0].retained();
@@ -227,8 +234,11 @@ pub(super) async fn each(
                 more = None;
             }
             while !lone.halted(&stopped) && busy < held.tokens.len() && !queue.borrow().is_empty() {
-                let choice = choosing.get_or_insert_with(|| Box::pin(select(lone, stop, held.tokens[0].retained(), &queue, cases)));
-                let Poll::Ready((at, token, first)) = choice.as_mut().poll(cx) else { break };
+                let choice = choosing
+                    .get_or_insert_with(|| Box::pin(select(lone, stop, held.tokens[0].retained(), &queue, cases)));
+                let Poll::Ready((at, token, first)) = choice.as_mut().poll(cx) else {
+                    break;
+                };
                 choosing = None;
                 let (case, blobs) = (lone.case(&cases[at].0, at, &named), blobs.clone());
                 running.push(Box::pin(async move {
@@ -344,19 +354,40 @@ pub(super) async fn each(
 
 /// One free local place has at most one outstanding memory request. Only its selected case leaves the queue.
 async fn select(
-    lone: &Lone<'_>, stop: &Stop, token: Token, queue: &RefCell<VecDeque<usize>>, cases: &[(String, Case)],
+    lone: &Lone<'_>,
+    stop: &Stop,
+    token: Token,
+    queue: &RefCell<VecDeque<usize>>,
+    cases: &[(String, Case)],
 ) -> (usize, Token, LaunchResult<Token>) {
     let first = queue.borrow()[0];
     let preferred = lone.admission.key(&cases[first].0);
-    let others = || queue.borrow().iter().skip(1).map(|&at| lone.admission.key(&cases[at].0)).collect();
-    let result = lone.admission.choose(&token, stop, preferred, &lone.spec.program, others).await;
+    let others = |offset| {
+        queue
+            .borrow()
+            .iter()
+            .skip(1 + offset)
+            .take(crate::format::admission::CASES)
+            .map(|&at| lone.admission.key(&cases[at].0))
+            .collect()
+    };
+    let result = lone
+        .admission
+        .choose(&token, stop, preferred, &lone.spec.program, others)
+        .await;
     let mut queue = queue.borrow_mut();
     let index = match &result {
-        Ok((key, _)) if *key != preferred => queue.iter().position(|&at| lone.admission.key(&cases[at].0) == *key)
+        Ok((key, _)) if *key != preferred => queue
+            .iter()
+            .position(|&at| lone.admission.key(&cases[at].0) == *key)
             .expect("the selected case belongs to this offer"),
         _ => 0,
     };
-    (queue.remove(index).expect("a selected case is queued"), token, result.map(|(_, child)| child))
+    (
+        queue.remove(index).expect("a selected case is queued"),
+        token,
+        result.map(|(_, child)| child),
+    )
 }
 
 type Choice<'r> = Pin<Box<dyn Future<Output = (usize, Token, LaunchResult<Token>)> + 'r>>;
@@ -414,18 +445,18 @@ pub(super) struct Ran {
 impl Ran {
     fn new(status: Result<Status, Diagnostic>) -> Self {
         Self {
-        case: Case::Failed,
-        flaky: None,
-        leaked: false,
-        key: None,
-        entropy: None,
-        status,
-        duration: Duration::ZERO,
-        slowest: Duration::ZERO,
-        peak: None,
-        oom: None,
-        output: [None, None],
-        verified: None,
+            case: Case::Failed,
+            flaky: None,
+            leaked: false,
+            key: None,
+            entropy: None,
+            status,
+            duration: Duration::ZERO,
+            slowest: Duration::ZERO,
+            peak: None,
+            oom: None,
+            output: [None, None],
+            verified: None,
         }
     }
 }

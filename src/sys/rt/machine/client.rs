@@ -39,6 +39,7 @@ enum Command {
 enum Reply {
     Unavailable,
     Granted(Lease),
+    MoreCases,
     Waiting(Decision),
     Failed(io::Error),
 }
@@ -47,7 +48,9 @@ enum Reply {
 struct Pending {
     reply: replies::UnboundedSender<Reply>,
     demand: Demand,
+    /// The decreasing estimates retained by the service and the one frame it is examining.
     alternatives: Vec<B3>,
+    offering: Vec<B3>,
     /// An optional request (`Try`), which never waits in the machine queue.
     optional: bool,
     /// The writer sent the request. A service that takes over gets it again.
@@ -214,7 +217,15 @@ impl Core {
                 true => Message::Try(request, pending.demand.clone()),
                 false => Message::Ask(request, pending.demand.clone()),
             });
-            asked.extend(pending.alternatives.chunks(CASES).map(|part| Message::Offer(request, part.to_vec())));
+            asked.extend(
+                pending
+                    .alternatives
+                    .chunks(CASES)
+                    .map(|part| Message::Offer(request, part.to_vec())),
+            );
+            if !pending.offering.is_empty() {
+                asked.push(Message::Offer(request, pending.offering.clone()));
+            }
         }
         drop(pending);
         let listeners = self.listeners.lock();
@@ -282,13 +293,13 @@ impl Client {
 
     /// Creates private action files below the already checked user namespace.
     pub(in crate::sys::rt) fn scope(&self) -> io::Result<std::path::PathBuf> {
-        let dir = self
-            .core
-            .namespace
-            .dir
-            .join(format!("jobserver-{}", fs::operation_id()));
+        let dir = self.scope_path();
         std::fs::create_dir(&dir)?;
         Ok(dir)
+    }
+
+    pub(in crate::sys::rt) fn scope_path(&self) -> std::path::PathBuf {
+        self.directory().join(format!("jobserver-{}", fs::operation_id()))
     }
 
     pub(in crate::sys::rt) fn directory(&self) -> &std::path::Path {
@@ -312,7 +323,7 @@ impl Client {
             Some(Reply::Granted(lease)) => Ok(Some(lease)),
             Some(Reply::Unavailable) => Ok(None),
             Some(Reply::Failed(error)) => Err(error),
-            Some(Reply::Waiting(_)) => Err(io::Error::new(
+            Some(Reply::Waiting(_) | Reply::MoreCases) => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "an optional grant waits in the machine queue",
             )),
@@ -545,14 +556,17 @@ impl Client {
     }
 
     pub(in crate::sys::rt) async fn acquire(&self, demand: Demand, wait: impl FnMut(Wait)) -> io::Result<Lease> {
-        self.choose(demand, Vec::new, wait).await
+        self.choose(demand, |_| Vec::new(), wait).await
     }
 
     /// Adds choices only after the preferred case actually waits. The service grants at most one case.
     pub(in crate::sys::rt) async fn choose(
-        &self, demand: Demand, alternatives: impl FnOnce() -> Vec<B3>, mut wait: impl FnMut(Wait),
+        &self,
+        demand: Demand,
+        alternatives: impl Fn(usize) -> Vec<B3>,
+        mut wait: impl FnMut(Wait),
     ) -> io::Result<Lease> {
-        let mut alternatives = Some(alternatives);
+        let (mut offset, mut offered) = (0, false);
         let (mut waiting, mut receive) = self.request(demand.clone(), false)?;
         self.core.send(Message::Ask(waiting.request, demand));
         while let Some(reply) = receive.recv().await {
@@ -564,17 +578,12 @@ impl Client {
                 Reply::Waiting(reason) => {
                     waiting.reason(Some(reason));
                     wait(reason.reason);
-                    if reason.reason == Wait::Memory || reason.reason == Wait::Exclusive {
-                        if let Some(offer) = alternatives.take()
-                            && let Some(pending) = self.core.pending.lock().get_mut(&waiting.request)
-                        {
-                            pending.alternatives = offer();
-                            for part in pending.alternatives.chunks(CASES) {
-                                self.core.send(Message::Offer(waiting.request, part.to_vec()));
-                            }
-                        }
+                    if offered || !matches!(reason.reason, Wait::Memory | Wait::Exclusive) {
+                        continue;
                     }
+                    offered = true;
                 }
+                Reply::MoreCases => {}
                 Reply::Failed(error) => {
                     waiting.done = true;
                     return Err(error);
@@ -585,6 +594,14 @@ impl Client {
                         "a required machine request becomes optional",
                     ));
                 }
+            }
+            let cases = alternatives(offset);
+            if !cases.is_empty() {
+                offset += cases.len();
+                if let Some(pending) = self.core.pending.lock().get_mut(&waiting.request) {
+                    pending.offering.clone_from(&cases);
+                }
+                self.core.send(Message::Offer(waiting.request, cases));
             }
         }
         Err(lost())
@@ -604,6 +621,7 @@ impl Client {
                 reply,
                 demand,
                 alternatives: Vec::new(),
+                offering: Vec::new(),
                 optional,
                 sent: false,
             },
@@ -733,6 +751,19 @@ fn answer(core: &Arc<Core>, message: Message) -> bool {
                 true
             });
         }
+        Message::Offered(request, last, keep) => {
+            if let Some(pending) = core.pending.lock().get_mut(&request)
+                && pending.offering.last() == Some(&last)
+            {
+                if keep.iter().any(|key| !pending.alternatives.contains(key) && !pending.offering.contains(key)) {
+                    return false;
+                }
+                pending.alternatives = keep;
+                pending.offering.clear();
+                // A cancelled request needs no remaining candidates.
+                drop(pending.reply.send(Reply::MoreCases));
+            }
+        }
         Message::Waiting(request, wait) => {
             if let Some(pending) = core.pending.lock().get(&request) {
                 // A cancelled request needs no waiting notice.
@@ -753,10 +784,16 @@ fn answer(core: &Arc<Core>, message: Message) -> bool {
             };
             let held = (|| {
                 if let Some(case) = selected {
-                    if demand.cores != 0 || !pending.alternatives.contains(&case) {
-                        return Err(io::Error::new(io::ErrorKind::InvalidData, "the service selected an unoffered test case"));
+                    if demand.cores != 0 || !pending.alternatives.contains(&case) && !pending.offering.contains(&case) {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "the service selected an unoffered test case",
+                        ));
                     }
-                    demand.unit = Some(Unit { key: case, work: crate::format::admission::Work::Test });
+                    demand.unit = Some(Unit {
+                        key: case,
+                        work: crate::format::admission::Work::Test,
+                    });
                 }
                 if slots.len() != usize::from(expected.max(1)) {
                     return Err(io::Error::new(

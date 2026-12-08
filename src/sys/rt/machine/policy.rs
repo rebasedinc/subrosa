@@ -1,7 +1,7 @@
 //! The machine queue. The driver supplies memory availability and native slot ownership.
 
 use crate::digest::B3;
-use crate::format::admission::{Unit, Work, Class, Decision, Demand, HISTORY, Limit, Measure, Sample, Wait};
+use crate::format::admission::{Class, Decision, Demand, HISTORY, Limit, Measure, Sample, Unit, Wait, Work};
 
 use super::{QUANTUM, Resource};
 use crate::sys::rt::MOST_TOKENS;
@@ -41,9 +41,9 @@ impl Queued {
         if (idle || !self.alone()) && self.needed(idle) <= free {
             return Some((None, self.memory().min(free)));
         }
-        self.alternatives.iter().find_map(|&(key, bytes)| {
-            (bytes < self.capacity && bytes <= free).then_some((Some(key), bytes))
-        })
+        self.alternatives
+            .iter()
+            .find_map(|&(key, bytes)| (bytes < self.capacity && bytes <= free).then_some((Some(key), bytes)))
     }
 
     /// Whether this request runs alone: its bytes reach the capacity, so they never fit beside the credits of live
@@ -216,20 +216,30 @@ impl Policy {
     }
 
     /// Adds alternatives to the same request. A grant racing the offer has already selected its case.
-    pub(super) fn offer(&mut self, key: Key, cases: &[B3]) {
-        let Some(index) = self.pending.iter().position(|q| q.key == key && q.demand.cores == 0) else { return };
+    pub(super) fn offer(&mut self, key: Key, cases: &[B3]) -> Option<Vec<B3>> {
+        let Some(index) = self.pending.iter().position(|q| q.key == key && q.demand.cores == 0) else {
+            return None;
+        };
         let mut demand = self.pending[index].demand.clone();
         for &case in cases {
-            demand.unit = Some(Unit { key: case, work: Work::Test });
+            demand.unit = Some(Unit {
+                key: case,
+                work: Work::Test,
+            });
             let estimate = self.estimate(&demand);
             let queued = &mut self.pending[index];
             if estimate < queued.alternatives.last().map_or(queued.estimate, |&(_, bytes)| bytes) {
                 // The history has at most HISTORY distinct peaks, plus the default. Keep the lightest
                 // offer even when a concurrent history change introduces an additional estimate.
-                if queued.alternatives.len() == HISTORY + 1 { queued.alternatives.pop(); }
+                if queued.alternatives.len() == HISTORY + 1 {
+                    queued.alternatives.pop();
+                }
                 queued.alternatives.push((case, estimate));
             }
         }
+        (cases.len() == crate::format::admission::CASES).then(|| {
+            self.pending[index].alternatives.iter().map(|&(case, _)| case).collect()
+        })
     }
 
     /// Selects eligible work. A request that waits withholds no capacity. Each request that fits can start beside an
@@ -369,7 +379,8 @@ impl Policy {
         let exclusive = self.exclusive();
         let idle = self.idle();
         self.pending.iter().map(move |queued| {
-            let requested = queued.alternatives.last().map_or(queued.needed(idle), |&(_, bytes)| bytes.min(queued.needed(idle)));
+            let first = queued.needed(idle);
+            let requested = queued.alternatives.last().map_or(first, |&(_, bytes)| bytes.min(first));
             let available = room.free(&queued.limits);
             let reason = if exclusive || !idle && queued.demand.class == Class::Exclusive {
                 Wait::Exclusive

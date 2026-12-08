@@ -454,7 +454,12 @@ impl<'r> Service<'r> {
                 }
             }
             Event::Message(client, Message::Offer(request, cases)) => {
-                self.policy.offer(Key { client, request }, &cases);
+                if let Some(keep) = self.policy.offer(Key { client, request }, &cases)
+                    && let Some(&last) = cases.last()
+                    && !self.peers.get(&client).is_some_and(|peer| peer.send(Message::Offered(request, last, keep)))
+                {
+                    self.events.send(Event::Gone(client));
+                }
             }
             Event::Message(client, Message::Ask(request, demand)) => {
                 let key = Key { client, request };
@@ -621,10 +626,12 @@ impl<'r> Service<'r> {
                 break;
             }
             self.policy.start(&grant);
-            let sent = peer.is_some_and(|peer| peer.send(match grant.case {
-                Some(case) => Message::CaseGrant(grant.key.request, slot, grant.memory, case),
-                None => Message::Granted(grant.key.request, grant.slots.clone(), grant.memory),
-            }));
+            let sent = peer.is_some_and(|peer| {
+                peer.send(match grant.case {
+                    Some(case) => Message::CaseGrant(grant.key.request, slot, grant.memory, case),
+                    None => Message::Granted(grant.key.request, grant.slots.clone(), grant.memory),
+                })
+            });
             if !sent {
                 self.release(grant.key)?;
             }

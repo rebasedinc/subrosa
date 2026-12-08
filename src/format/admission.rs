@@ -25,6 +25,11 @@ pub fn delegation_name(name: &str) -> bool {
             && id.split('-').all(|part| !part.is_empty())
     })
 }
+/// A case stores its delegation in one locked file. A jobserver with spare slots uses a directory.
+#[must_use]
+pub fn scope_name(name: &str) -> bool {
+    delegation_name(name.strip_suffix(".case").unwrap_or(name))
+}
 /// Maximum bytes of one message, including its header.
 pub const MAX_BYTES: usize = 128 * 1024;
 /// Maximum memory observations that the history retains: the newest one of each unit of work.
@@ -401,6 +406,8 @@ pub enum Message {
     Offer(u64, Vec<B3>),
     /// A memory grant for an alternative case. It names its one native row and the selected case.
     CaseGrant(u64, u16, u64, B3),
+    /// The last identity of a full offer and the alternatives that still improve its request.
+    Offered(u64, B3, Vec<B3>),
     /// A returned grant's request ID. Its native locks close before this message is sent.
     Returned(u64),
     /// A cancelled request ID. An already granted request returns its grant.
@@ -448,11 +455,14 @@ pub fn write(message: &Message) -> Option<Vec<u8>> {
     }
     let mut w = Writer::into(HEADER.to_vec());
     match message {
-        Message::Offer(id, keys) => {
-            w.u8(21);
+        Message::Offer(id, keys) | Message::Offered(id, _, keys) => {
+            w.u8(if matches!(message, Message::Offer(..)) { 21 } else { 23 });
             w.u64(*id);
+            if let Message::Offered(_, last, _) = message { w.digest(last); }
             w.count(keys.len());
-            for key in keys { w.digest(key); }
+            for key in keys {
+                w.digest(key);
+            }
         }
         Message::CaseGrant(id, slot, memory, key) => {
             w.u8(22);
@@ -566,11 +576,15 @@ pub fn read(bytes: &[u8]) -> Option<Message> {
     let mut d = Decoder::new(bytes.strip_prefix(HEADER)?);
     let tag = d.u8()?;
     let message = match tag {
-        21 => {
+        21 | 23 => {
             let id = d.u64()?;
+            let last = if tag == 23 { Some(d.digest()?) } else { None };
             let count = d.count()?;
-            if !(1..=CASES).contains(&count) { return None; }
-            Message::Offer(id, (0..count).map(|_| d.digest()).collect::<Option<_>>()?)
+            if count > if last.is_some() { HISTORY + 1 } else { CASES } {
+                return None;
+            }
+            let keys = (0..count).map(|_| d.digest()).collect::<Option<_>>()?;
+            match last { Some(last) => Message::Offered(id, last, keys), None => Message::Offer(id, keys) }
         }
         22 => Message::CaseGrant(d.u64()?, u16::try_from(d.u32()?).ok()?, d.u64()?, d.digest()?),
         14 => Message::Listen,
@@ -659,6 +673,7 @@ fn valid(message: &Message) -> bool {
             *process != 0 && ((*job == 0 && delegation_name(completion)) || (*job != 0 && completion.is_empty()))
         }
         Message::Offer(_, keys) => (1..=CASES).contains(&keys.len()),
+        Message::Offered(_, _, keys) => keys.len() <= HISTORY + 1,
         Message::CaseGrant(_, slot, ..) => usize::from(*slot) < MOST_TOKENS,
         Message::Welcome(cores, ..) => valid_cores(*cores),
         Message::Ask(_, demand) | Message::Try(_, demand) => {

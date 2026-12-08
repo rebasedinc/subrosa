@@ -1037,15 +1037,23 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
     if !spec.keeps.is_empty() && !protects_saved_files() {
         return Err(io::Error::other("this host keeps no directory read-only to a child"));
     }
-    let environment = token.environment(context, &spec.env)?;
+    #[cfg(target_os = "macos")]
+    let starter = unix::starter(spec, workload.is_none());
+    #[cfg(target_os = "macos")]
+    let helper_case = starter.is_some() && token.test_memory();
+    #[cfg(not(target_os = "macos"))]
+    let helper_case = false;
+    let environment = token.environment(context, &spec.env, helper_case)?;
     #[cfg(target_os = "linux")]
     let routed = supervise::route(spec, &environment);
     #[cfg(unix)]
     let original = (spec, environment.as_ref());
     #[cfg(target_os = "linux")]
     let original = routed.as_ref().map_or(original, |(spec, env)| (spec, env.as_slice()));
+    #[cfg(target_os = "linux")]
+    let starter = unix::starter(original.0, workload.is_none());
     #[cfg(unix)]
-    let (mut command, helper) = unix::command(original.0, original.1, workload.is_none());
+    let (mut command, helper) = unix::command(original.0, original.1, starter, helper_case);
     #[cfg(windows)]
     let mut command = tokio::process::Command::new(&spec.program);
     #[cfg(windows)]

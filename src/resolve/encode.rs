@@ -988,11 +988,21 @@ impl<I: Index> Problem for Encoding<'_, I> {
         Ok(())
     }
 
-    fn rank(&self, var: u32, left: &Set, conflicts: u32) -> Rank {
+    fn rank(&self, var: u32, left: &Set, conflicts: u32, decided: &[Option<u32>]) -> Rank {
         let count = narrow(left.len());
-        // A choice of more than one bucket goes last, so it can take a bucket that the solution holds. The choice of a
-        // package that goes first with its bucket (`sr add`) goes first.
+        // A choice of more than one bucket goes last, so it can take a bucket that the solution holds. A choice with
+        // such a bucket goes after each choice with none, which brings a bucket: it then takes the newest bucket that
+        // the solution holds, as Cargo takes the newest. The choice of a package that goes first with its bucket
+        // (`sr add`) goes first.
         let choice = matches!(self.vars[var as usize].key, Key::Choice(..));
+        let held = choice && {
+            let buckets = self.list(var);
+            (left.iter()).any(|bucket| {
+                decided
+                    .get(buckets[bucket.index()] as usize)
+                    .is_some_and(Option::is_some)
+            })
+        };
         // A package that `sr update` names goes first, in the order of the command, then a preferred version that is
         // left.
         let first = self.first.get(&var).copied();
@@ -1001,7 +1011,7 @@ impl<I: Index> Problem for Encoding<'_, I> {
             (true, ..) => 0,
             (_, true, ..) => 1,
             (.., 1, _, _) => 2,
-            (.., true, _) => 5,
+            (.., true, _) => 5 + u8::from(held),
             (.., true) => 3,
             _ => 4,
         };

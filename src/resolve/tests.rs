@@ -752,6 +752,37 @@ fn a_translation_keeps_each_edge_of_cargo() {
     );
 }
 
+/// Contract: an edge whose requirement matches two buckets or more binds the newest of them that the solution holds,
+/// as Cargo binds the newest (owner, 2026-12-08). It brings no bucket for that. Catches the edge that kept an older
+/// bucket because another edge brought the newer one after its decision: 42 edges of 165 sampled roots of crates.io
+/// bound another bucket than Cargo and saved no package. Oracle: by hand. `a` holds `p 1`. `c` matches three buckets
+/// of `q` with none held, so it takes `q 3`, which holds `p 2`. `s` matches both `p`, so it binds `p 2`.
+#[test]
+fn an_edge_that_matches_two_held_buckets_binds_the_newer() {
+    let lines = [
+        "p 1.0.0",
+        "p 2.0.0",
+        "q 1.0.0",
+        "q 2.0.0",
+        "q 3.0.0 | p ^2",
+        "a 1.0.0 | p ^1",
+        "s 1.0.0 | p *",
+        "c 1.0.0 | q >=1,<4",
+    ];
+    let (request, names) = ask("a = \"1\"\ns = \"1\"\nc = \"1\"\n", "");
+    assert_eq!(
+        recorded(&names, &resolution(&request, &names, &lines).outcome),
+        [
+            "a 1.0.0 > p p 1.0.0",
+            "c 1.0.0 > q q 3.0.0",
+            "p 1.0.0 > ",
+            "p 2.0.0 > ",
+            "q 3.0.0 > p p 2.0.0",
+            "s 1.0.0 > p p 2.0.0",
+        ]
+    );
+}
+
 /// Contract: a lock holds the decision of each edge. An edge whose requirement matches two
 /// buckets keeps the bucket that the read lock binds for it, in both directions: the higher bucket where the solution
 /// holds a lower one, and the lower bucket where the solution holds a higher one. So does a requirement of a member,

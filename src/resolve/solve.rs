@@ -84,9 +84,9 @@ pub(super) trait Problem {
         requested: usize,
         out: &mut Vec<Incompatibility>,
     ) -> Result<(), Self::Stop>;
-    /// The order key of `var`, from the values left and the conflicts that name it. The
-    /// smallest key goes first.
-    fn rank(&self, var: u32, left: &Set, conflicts: u32) -> Rank;
+    /// The order key of `var`, from the values left, the conflicts that name it, and the decision of each variable.
+    /// The smallest key goes first.
+    fn rank(&self, var: u32, left: &Set, conflicts: u32, decided: &[Option<u32>]) -> Rank;
     /// The candidate to try from `left`, given the decision of each variable: the locked one, else the newest.
     fn pick(&self, var: u32, left: &Set, decided: &[Option<u32>]) -> usize;
     /// Checks, at each decision, whether the operation goes on.
@@ -387,10 +387,14 @@ impl<P: Problem> Solver<'_, P> {
     /// The variable to decide next: the first by its order key among each variable that must be present and has no
     /// decision. `None` when there is none, so the partial solution is a solution.
     fn choose(&mut self) -> Option<u32> {
-        // Each change of a key queues the new key, so an entry with another key than now has a newer one.
+        // Each change of the values or of the conflicts of a variable queues its new key, so an entry with another
+        // key than now has a newer one. A decision of another variable can raise a key and queues nothing, so an
+        // entry with a smaller key than now goes back with the key of now.
         while let Some(Reverse((key, var))) = self.queue.pop() {
-            if self.rank(var) == Some(key) {
-                return Some(var);
+            match self.rank(var) {
+                Some(now) if now == key => return Some(var),
+                Some(now) if now > key => self.queue.push(Reverse((now, var))),
+                _ => {}
             }
         }
         None
@@ -400,7 +404,7 @@ impl<P: Problem> Solver<'_, P> {
     fn rank(&self, var: u32) -> Option<Rank> {
         let state = &self.vars[var as usize];
         (self.decided[var as usize].is_none() && !absent(&state.left))
-            .then(|| self.problem.rank(var, &state.left, state.conflicts))
+            .then(|| self.problem.rank(var, &state.left, state.conflicts, &self.decided))
     }
 
     /// Queues `var` with its order key now, when it may be decided next.

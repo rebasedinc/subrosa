@@ -106,7 +106,7 @@ pub fn read(mut output: impl BufRead) -> io::Result<Result<Vec<Directive>, Inval
     let mut expected = PREFIX;
     let mut directives = Vec::new();
     let mut line = Vec::new();
-    while let Some(&byte) = output.fill_buf()?.first() {
+    while let Some(byte) = peek(&mut output)? {
         output.consume(1);
         if byte == b'\n' {
             expected = PREFIX;
@@ -133,6 +133,16 @@ pub fn read(mut output: impl BufRead) -> io::Result<Result<Vec<Directive>, Inval
     Ok(Ok(directives))
 }
 
+/// A signal can interrupt a capture read. Retry that read before inspecting the next byte.
+fn peek(output: &mut impl BufRead) -> io::Result<Option<u8>> {
+    loop {
+        match output.fill_buf() {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            result => return result.map(|bytes| bytes.first().copied()),
+        }
+    }
+}
+
 /// Consumes one leading Unicode space. An invalid sequence leaves the next line's delimiter available.
 fn whitespace(first: u8, output: &mut impl BufRead) -> io::Result<bool> {
     if first.is_ascii() {
@@ -144,7 +154,7 @@ fn whitespace(first: u8, output: &mut impl BufRead) -> io::Result<bool> {
     }
     let mut bytes = [first; 4];
     for next in &mut bytes[1..width] {
-        let Some(&byte @ 0x80..=0xbf) = output.fill_buf()?.first() else {
+        let Some(byte @ 0x80..=0xbf) = peek(output)? else {
             return Ok(false);
         };
         *next = byte;

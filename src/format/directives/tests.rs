@@ -1,5 +1,22 @@
 use super::{Directive, Invalid, Scope, parse, read};
-use std::io::BufReader;
+use std::io::{self, BufReader, Read};
+
+/// A signal interrupts alternate reads of the captured file, including reads inside a Unicode space.
+struct Interrupted<'a> {
+    bytes: &'a [u8],
+    signal: bool,
+}
+
+impl Read for Interrupted<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.signal = !self.signal;
+        if self.signal {
+            Err(io::ErrorKind::Interrupted.into())
+        } else {
+            self.bytes.read(buf)
+        }
+    }
+}
 
 /// Script output covering each form of each key. Includes text, invalid UTF-8, whitespace, and CRLF endings.
 const OUTPUT: &[u8] = b"running the script
@@ -69,7 +86,11 @@ fn each_key_of_each_form_reads_in_order() {
     assert_eq!(parse(OUTPUT), expected);
     // A capture can split a Unicode space or a Cargo prefix between two reads.
     for size in [1, 5, 1024] {
-        assert_eq!(read(BufReader::with_capacity(size, OUTPUT)).unwrap(), expected);
+        let capture = Interrupted {
+            bytes: OUTPUT,
+            signal: false,
+        };
+        assert_eq!(read(BufReader::with_capacity(size, capture)).unwrap(), expected);
     }
 }
 

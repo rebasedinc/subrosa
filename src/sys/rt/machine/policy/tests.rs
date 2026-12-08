@@ -257,13 +257,15 @@ fn a_link_with_a_sample_reserves_its_peak_and_not_its_inputs_again() {
     }
 }
 
-/// Contract: the history holds the newest sample of each unit of work. A full history drops its lightest sample, the
-/// oldest of them first. Catches the loss of the oldest sample, which let the small fixtures of other workspaces push
-/// out the peak of the lib of subrosa, so that its next compile took the 640 MiB default. Catches a unit that keeps an
-/// older sample. Oracle: hand-derived byte counts. The 48 MiB sample of `small` replaces its 100 MiB sample, and the
-/// oldest 8 MiB fixture goes.
+/// Contract: the history holds the newest sample of each unit of work. A full history drops its oldest sample of at
+/// most 512 MiB, which the default covers. Catches the loss of the oldest sample, which let the small fixtures of
+/// other workspaces push out the peak of the lib of subrosa, so that its next compile took the 640 MiB default.
+/// Catches the loss of the lightest sample, which kept each new light unit out of a full history, so that each test
+/// case took the 640 MiB default. Catches a unit that keeps an older sample. Oracle: hand-derived byte counts. The
+/// 48 MiB sample of `small` replaces its 100 MiB sample. The 8 MiB sample of `light` fills the history, and the oldest
+/// 32 MiB fixture goes.
 #[test]
-fn a_full_history_keeps_the_newest_sample_of_each_unit_and_drops_the_lightest() {
+fn a_full_history_keeps_the_newest_sample_of_each_unit_and_drops_the_oldest_light_one() {
     const MIB: u64 = 1024 * 1024;
     let unit = |id: u64| {
         let mut bytes = [0; 32];
@@ -281,21 +283,21 @@ fn a_full_history_keeps_the_newest_sample_of_each_unit_and_drops_the_lightest() 
         });
     };
     let mut policy = Policy::new(1, Vec::new(), 4096 * MIB);
-    let (small, heavy) = (unit(1), unit(2));
+    let (small, heavy, first, light) = (unit(1), unit(2), 3, unit(HISTORY as u64 + 1));
     observe(&mut policy, small, 100 * MIB);
     observe(&mut policy, heavy, 2048 * MIB);
-    observe(&mut policy, small, 48 * MIB);
-    let fixtures = 3..HISTORY as u64 + 2;
-    for id in fixtures.clone() {
-        observe(&mut policy, unit(id), 8 * MIB);
+    for id in first..HISTORY as u64 + 1 {
+        observe(&mut policy, unit(id), 32 * MIB);
     }
+    observe(&mut policy, small, 48 * MIB);
+    observe(&mut policy, light, 8 * MIB);
     assert_eq!(policy.history().len(), HISTORY);
-    let first = fixtures.start;
     for (request, (unit, memory)) in [
         (heavy, 2560 * MIB),
         (small, 64 * MIB),
         (unit(first), 640 * MIB),
-        (unit(first + 1), 16 * MIB),
+        (unit(first + 1), 40 * MIB),
+        (light, 16 * MIB),
     ]
     .into_iter()
     .enumerate()

@@ -400,9 +400,10 @@ impl Policy {
         })
     }
 
-    /// Keeps the peak of a unit of work that ended: the newest sample of each unit. A full history drops its lightest
-    /// sample, the oldest of them first: the default of [`Policy::estimate`] covers a light unit, and the sample of a
-    /// heavy unit keeps two of them from one start.
+    /// Keeps the peak of a unit of work that ended: the newest sample of each unit. A full history drops its oldest
+    /// sample of at most [`UNSEEN`], which the default of [`Policy::estimate`] covers. So the light units that ran
+    /// last keep their samples, and the sample of a heavy unit keeps two of them from one start. A history of heavy
+    /// units only drops its lightest sample, the oldest of them first.
     pub(super) fn observe(&mut self, sample: Sample) {
         if !valid(&sample) {
             return;
@@ -410,10 +411,10 @@ impl Policy {
         self.history.retain(|known| known.unit != sample.unit);
         self.history.push(sample);
         if self.history.len() > HISTORY {
-            let lightest = (0..self.history.len())
-                .min_by_key(|&index| self.history[index].peak)
+            let dropped = (0..self.history.len())
+                .min_by_key(|&index| self.history[index].peak.max(UNSEEN))
                 .expect("a full history has samples");
-            self.history.remove(lightest);
+            self.history.remove(dropped);
         }
     }
 

@@ -2617,6 +2617,8 @@ fn worktree(
         if let Some(server) = server {
             server.stop()?;
         }
+        // The service of an observed `sr` has its root in the trial, and Windows removes no root whose service runs.
+        crate::scratch::end_services(&trial).map_err(named(&trial))?;
         trial.keep = false;
     }
     for ((name, ..), turns) in projects.iter().zip(&turns) {

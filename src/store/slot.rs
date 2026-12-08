@@ -541,9 +541,9 @@ fn stats(dir: &Path, tree: B3) -> Vec<Settled> {
 }
 
 /// Computes the digest of the actual compiler files, with their logical bytes and each file that the walk settled.
-/// Copies into a private tree when `to` names one. With no copy, a file that `known` holds takes its digest from
-/// there ([`Known`]). The byte limit bounds file reads and copies. The nesting and entry limits bound the directory
-/// walk.
+/// Copies into a private tree when `to` names one, and then measures no allocated bytes. With no copy, a file that
+/// `known` holds takes its digest from there ([`Known`]). The byte limit bounds file reads and copies. The nesting and
+/// entry limits bound the directory walk.
 pub(super) fn contents(
     dir: &Path,
     name: &std::ffi::OsStr,
@@ -647,9 +647,9 @@ impl Walk<'_> {
         Ok(())
     }
 
-    /// The digest of the file `source`. Hashes the clone when the volume supports one. Otherwise the same bounded read
-    /// fills the copy and its digest. With no copy, a known file takes its digest from its tuple ([`Known`]), and a
-    /// file that [`Walk::ahead`] read takes its tuple and digest from `read`.
+    /// The digest of the file `source`, whose copy goes to `target` when the walk copies ([`copied`]). With no copy, a
+    /// known file takes its digest from its tuple ([`Known`]), and a file that [`Walk::ahead`] read takes its tuple
+    /// and digest from `read`.
     fn file(
         &mut self,
         source: &Path,
@@ -657,48 +657,27 @@ impl Walk<'_> {
         metadata: &fs::Metadata,
         read: Option<(Tuple, B3)>,
     ) -> io::Result<B3> {
-        let mut output = None;
         let pinned = self.pins.as_ref().is_some_and(|dir| source.starts_with(dir));
-        let path = match target {
-            Some(target) if pinned => {
-                fs::hard_link(source, target)?;
-                target
-            }
-            Some(target) if crate::sys::fs::cloned(source, target)? => {
-                // FICLONE preserves the new inode's permissions. APFS clones the permissions with the file.
-                #[cfg(target_os = "linux")]
-                fs::set_permissions(target, metadata.permissions())?;
-                target
-            }
-            Some(target) => {
-                output = Some(fs::File::create_new(target)?);
-                source
-            }
-            None => source,
-        };
+        // A copy stays in no place that a later walk meets, so it settles nothing.
+        if let Some(target) = target {
+            return copied(source, target, metadata, pinned);
+        }
         // Windows reads the device, the file number, and the change time of a file from its open handle. The stat of
         // the walk holds them on Unix, so a known file there costs no open.
-        let file = (target.is_some() || cfg!(windows))
-            .then(|| fs::File::open(path))
-            .transpose()?;
+        let file = cfg!(windows).then(|| fs::File::open(source)).transpose()?;
         if let Some(total) = &mut self.physical {
             let allocated = match &file {
                 Some(file) => crate::sys::fs::allocated(file, metadata)?,
-                None => crate::sys::fs::physical(path, metadata).0,
+                None => crate::sys::fs::physical(source, metadata).0,
             };
             **total = total.saturating_add(allocated);
         }
-        // Only a file that stays in its place has a tuple that a later walk can meet again.
-        let (tuple, links) = match (target, &file) {
-            (Some(_), _) => (None, 0),
-            (None, Some(file)) => {
+        let (tuple, links) = match &file {
+            Some(file) => {
                 let (stat, links) = Metadata::with_links(file)?;
-                (Some(stat.tuple), links)
+                (stat.tuple, links)
             }
-            (None, None) => (
-                Some(Metadata::of(metadata).tuple),
-                crate::sys::fs::links(source, metadata)?,
-            ),
+            None => (Metadata::of(metadata).tuple, crate::sys::fs::links(source, metadata)?),
         };
         // On Windows, rustc can link already released metadata into its cache. The seal gives that name a writable
         // copy (`sys::fs::separate_names`). Before that seal, the name shares the read-only attribute and the access
@@ -709,17 +688,15 @@ impl Walk<'_> {
             self.settle(read, digest);
             return Ok(digest);
         }
-        if !detach
-            && let Some(tuple) = tuple
-            && let Some(digest) = self.known(tuple, metadata.len())
-        {
+        if !detach && let Some(digest) = self.known(tuple, metadata.len()) {
             self.settle(tuple, digest);
             return Ok(digest);
         }
         let file = match file {
             Some(file) => file,
-            None => fs::File::open(path)?,
+            None => fs::File::open(source)?,
         };
+        let mut output = None;
         if detach {
             // Remove only the private name. The open handle supplies its bytes.
             fs::remove_file(source)?;
@@ -740,18 +717,11 @@ impl Walk<'_> {
             return Err(io::ErrorKind::InvalidData.into());
         }
         if let Some(output) = output {
-            if detach {
-                output.set_times(fs::FileTimes::new().set_modified(metadata.modified()?))?;
-            }
-            let permissions = metadata.permissions();
-            output.set_permissions(if detach || cfg!(windows) {
-                crate::sys::fs::writable(permissions)
-            } else {
-                permissions
-            })?;
+            output.set_times(fs::FileTimes::new().set_modified(metadata.modified()?))?;
+            output.set_permissions(crate::sys::fs::writable(metadata.permissions()))?;
         }
         let digest = hash.digest();
-        if !detach && tuple.is_some() {
+        if !detach {
             self.settle(read, digest);
         }
         Ok(digest)
@@ -810,6 +780,46 @@ impl Walk<'_> {
             self.settled.push((tuple, digest));
         }
     }
+}
+
+/// Places the private copy of the file `source` at `target`, and gives the digest of its bytes: a hard link for a
+/// pinned debug name, a clone where the volume makes one, which the digest then reads, else one bounded read that
+/// fills the copy and its digest.
+fn copied(source: &Path, target: &Path, metadata: &fs::Metadata, pinned: bool) -> io::Result<B3> {
+    let mut output = None;
+    let path = if pinned {
+        fs::hard_link(source, target)?;
+        target
+    } else if crate::sys::fs::cloned(source, target)? {
+        // FICLONE preserves the new inode's permissions. APFS clones the permissions with the file.
+        #[cfg(target_os = "linux")]
+        fs::set_permissions(target, metadata.permissions())?;
+        target
+    } else {
+        output = Some(fs::File::create_new(target)?);
+        source
+    };
+    let mut input = fs::File::open(path)?.take(metadata.len());
+    let mut hash = crate::digest::B3Stream::default();
+    crate::digest::absorb(&mut input, |bytes| {
+        if let Some(file) = &mut output {
+            file.write_all(bytes)?;
+        }
+        hash.update(bytes);
+        Ok(())
+    })?;
+    if input.limit() != 0 || Metadata::of_file(input.get_ref())?.tuple.2 != metadata.len() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    if let Some(output) = output {
+        let permissions = metadata.permissions();
+        output.set_permissions(if cfg!(windows) {
+            crate::sys::fs::writable(permissions)
+        } else {
+            permissions
+        })?;
+    }
+    Ok(hash.digest())
 }
 
 /// The tuple after the read and the digest of the file at `path`, as [`Walk::file`] reads a file with no copy.

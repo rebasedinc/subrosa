@@ -59,7 +59,8 @@ def fuzz(out):
         results[target] = dict(requested_seconds=seconds, started=began, finished=utc(), **counters)
         save(out / "targets.json", results)
     duration = time.monotonic() - start
-    assert 0 < duration <= HOUR
+    # Each target must finish and flush its counters before the wall deadline.
+    assert HOUR - 10 <= duration <= HOUR
     return dict(test_started=wall, test_finished=utc(), seconds=duration, targets=results,
                 executions=sum(row["runs"] for row in results.values()))
 

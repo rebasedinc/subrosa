@@ -188,7 +188,7 @@ impl Query for CargoTarget {
     async fn compute(cx: &mut Cx<'_>, (root, start): &(PathBuf, PathBuf)) -> Result<PathBuf, Failure> {
         for name in ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"] {
             if let Some(value) = (*cx.get::<EnvOs>(&name.to_owned()).await?)
-                .clone()
+                .as_ref()
                 .filter(|value| !value.is_empty())
             {
                 return Ok(start.join(value));

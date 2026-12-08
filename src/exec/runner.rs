@@ -1678,7 +1678,7 @@ async fn kept(runtime: &rt::Context, dir: &Path, tested: &mut Tested) {
         };
         differed.outputs = ["first.stdout", "first.stderr", "last.stdout", "last.stderr"]
             .map(|file| place.join(file))
-            .to_vec();
+            .into();
         if writes.iter().any(|(written, _)| *written == place) {
             continue;
         }
@@ -1696,7 +1696,7 @@ async fn kept(runtime: &rt::Context, dir: &Path, tested: &mut Tested) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
                 _ => std::fs::create_dir_all(&place),
             };
-            made.map_err(|error| Unkept::Written(place.clone(), error))?;
+            made.map_err(|error| Unkept::Written(place, error))?;
             for (file, blob) in files {
                 let mut written = std::fs::File::create(&file).map_err(|error| Unkept::Written(file.clone(), error))?;
                 if let Some(blob) = blob {

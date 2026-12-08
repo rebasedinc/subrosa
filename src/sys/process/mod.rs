@@ -959,7 +959,7 @@ impl RetiredProcess {
 /// A failed helper start retains its processes and tokens until a later start or process exit.
 fn retire() {
     loop {
-        let processes = {
+        let mut processes = {
             let mut retired = RETIRED.lock();
             if retired.processes.is_empty() {
                 retired.running = false;
@@ -967,15 +967,14 @@ fn retire() {
             }
             std::mem::take(&mut retired.processes)
         };
-        let mut pending = Vec::new();
-        for mut held in processes {
-            if (held.empty)() && held.context.finish_process_blocking(&held.token).is_ok() {
+        processes.retain_mut(|held| {
+            let cleaned = (held.empty)() && held.context.finish_process_blocking(&held.token).is_ok();
+            if cleaned {
                 held.token.cleaned();
-                continue;
             }
-            pending.push(held);
-        }
-        RETIRED.lock().processes.extend(pending);
+            !cleaned
+        });
+        RETIRED.lock().processes.extend(processes);
         std::thread::sleep(Duration::from_millis(10));
     }
 }

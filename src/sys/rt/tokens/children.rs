@@ -378,9 +378,9 @@ impl Token {
             result.push((machine::ROOT.into(), root.into_os_string()));
         }
         let mut skip = result
-            .iter()
+            .iter_mut()
             .find(|(name, _)| name == "SUBROSA_TRACE_SKIP")
-            .map_or_else(OsString::new, |(_, value)| value.clone());
+            .map_or_else(OsString::new, |(_, value)| std::mem::take(value));
         if !skip.is_empty() {
             skip.push("\n");
         }

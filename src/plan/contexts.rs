@@ -469,10 +469,10 @@ fn unplanned<'a>(packages: &'a [Value<Package>], names: &'a Interner) -> FastMap
     ];
     for (mut queue, reason) in reasons {
         while let Some((member, feature)) = queue.pop() {
-            if unknown.contains_key(&(member, feature)) {
+            let std::collections::hash_map::Entry::Vacant(vacant) = unknown.entry((member, feature)) else {
                 continue;
-            }
-            unknown.insert((member, feature), reason);
+            };
+            vacant.insert(reason);
             let Some(&package) = members.get(member) else {
                 continue;
             };

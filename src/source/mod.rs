@@ -831,9 +831,10 @@ impl<'e> Metadata<'e> {
         answers: &Sender<(Key, Answer)>,
     ) {
         if let Ok(versions) = &answer {
-            let asked = self.asked.get(&key).cloned().unwrap_or_default();
+            let none = Asked::default();
+            let asked = self.asked.get(&key).unwrap_or(&none);
             // A refusal of the names drops only the guesses: they read ahead, and the solve reads what it needs.
-            let likely = versions.likely(prefer.versions(&key.0, key.1), &asked, &self.names);
+            let likely = versions.likely(prefer.versions(&key.0, key.1), asked, &self.names);
             for (written, features) in likely.unwrap_or_default() {
                 let guess = (written.0.clone(), written.1);
                 self.named(&guess, &Asked::of(written).with(features), queue, Class::Guess);
@@ -1028,10 +1029,11 @@ impl<'e> Metadata<'e> {
         let Source::Registry(registry) = &key.0 else {
             return Ok(None);
         };
-        let name = self.names.read().text(key.1).to_owned();
+        let names = self.names.read();
         let lines: Vec<&Staged> = (self.staged.iter())
-            .filter(|staged| *staged.registry == **registry && staged.name == name)
+            .filter(|staged| *staged.registry == **registry && staged.name == names.text(key.1))
             .collect();
+        drop(names);
         if lines.is_empty() {
             return Ok(None);
         }

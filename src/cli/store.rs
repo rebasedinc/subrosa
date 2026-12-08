@@ -25,10 +25,9 @@ pub(super) async fn gc(
     (stdout, stderr): (&mut impl Write, &mut String),
 ) -> Result<(), Failed> {
     let inputs = inputs(parsed)?;
-    let ci = parsed.flag("ci");
     let request = inputs.request();
     let operation = Operation::start("Collecting", format, environment, &inputs.counts);
-    let answer = store::gc(runtime, &request, ci).await;
+    let answer = store::gc(runtime, &request, parsed.flag("ci")).await;
     let (swept, elapsed) = operation.answer(answer, (stdout, stderr))?;
     for path in &swept.left {
         let warning = Diagnostic::warning("SR5022", format!("cleanup left `{path}` in the store"));

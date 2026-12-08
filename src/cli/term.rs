@@ -78,7 +78,7 @@ pub(crate) fn status(state: &str, progress: Option<u64>, text: &str) -> String {
 
 /// A duration as people read it: `840µs`, `430ms`, `4.21s`, or `2m 04s`.
 /// Each unit truncates, so a value never shows the next unit too early.
-pub(crate) fn duration(elapsed: std::time::Duration) -> String {
+pub(crate) fn duration(elapsed: Duration) -> String {
     let micros = elapsed.as_micros();
     match micros {
         0..1_000 => format!("{micros}µs"),
@@ -221,7 +221,6 @@ mod tests {
     /// Oracle: the rule's own examples, and boundaries derived by hand.
     #[test]
     fn durations_read_cleanly() {
-        use std::time::Duration;
         let cases = [
             (Duration::from_micros(840), "840µs"),
             (Duration::from_micros(999), "999µs"),

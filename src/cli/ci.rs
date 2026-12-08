@@ -1090,9 +1090,8 @@ fn runnable(file: &str) -> Result<crate::exec::Runnable, Failed> {
         let error = Diagnostic::error("SR0012", format!("cannot read the bundle `{file}`: {error}"));
         (vec![error], EXIT_FAILED)
     })?;
-    let path = std::path::PathBuf::from(file);
-    crate::exec::Runnable::read(path.clone(), &mut opened)
-        .map_err(|why| (vec![crate::exec::not_intact(&path, &why)], EXIT_FAILED))
+    crate::exec::Runnable::read(file.into(), &mut opened)
+        .map_err(|why| (vec![crate::exec::not_intact(file.as_ref(), &why)], EXIT_FAILED))
 }
 
 /// The plan of the plan file or of the bundle `file`, with the target of a bundle. SR0012 for a

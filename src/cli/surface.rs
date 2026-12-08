@@ -154,7 +154,7 @@ pub(crate) struct Legacy {
 impl Legacy {
     pub(crate) fn warning(&self, message: String, note: &str, name: &str) -> Diagnostic {
         Diagnostic::warning(self.code, message)
-            .note(note.to_owned())
+            .note(note)
             .note(self.removal())
             .help(self.way.replace("<name>", name))
     }

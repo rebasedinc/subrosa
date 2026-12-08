@@ -29,9 +29,7 @@ pub(super) async fn run(
     (stdout, stderr): (&mut impl Write, &mut String),
 ) -> Result<(), Failed> {
     let inputs = inputs(parsed)?;
-    let locked = parsed.flag("locked");
-    let precise = parsed.value("precise");
-    let precise = match precise {
+    let precise = match parsed.value("precise") {
         None => None,
         Some(_) if parsed.args.is_empty() => {
             let error = Diagnostic::error(
@@ -53,7 +51,7 @@ pub(super) async fn run(
         }),
     };
     let request = Request {
-        locked,
+        locked: parsed.flag("locked"),
         ..inputs.request()
     };
     let verb = if update { "Updating" } else { "Locking" };

@@ -17,7 +17,10 @@ use crate::{
         reuse::{self, Origin},
     },
     format::json::Writer,
-    model::{Id, Interner, hash::FastMap},
+    model::{
+        Id, Interner,
+        hash::{FastMap, FastSet},
+    },
     plan::Unit,
     project::{CaseSettings, CrateKind, Selector, TestSettings},
     store::{Observed, Operation, Store},
@@ -970,12 +973,12 @@ impl<'r> Launch<'r> {
                     true => self.tested.cases.clone(),
                     false => vec![(self.tested.krate.clone(), Case::Filtered)],
                 };
-                let failed: FastMap<&str, ()> = (earlier.cases.iter())
+                let failed: FastSet<&str> = (earlier.cases.iter())
                     .filter(|case| case.outcome == Case::Failed)
-                    .map(|case| (unmarked(&case.name), ()))
+                    .map(|case| unmarked(&case.name))
                     .collect();
                 let marked: Vec<(String, Case)> = (cases.into_iter())
-                    .map(|(name, _)| match failed.contains_key(name.as_str()) {
+                    .map(|(name, _)| match failed.contains(name.as_str()) {
                         true => (name, Case::Failed),
                         false => (name, Case::Filtered),
                     })

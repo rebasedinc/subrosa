@@ -598,10 +598,9 @@ impl Variables {
     /// A copy with no token variables, for an engine: only the credentials read them, so no engine holds them.
     #[must_use]
     pub fn without_tokens(&self) -> Self {
-        let (vars, unreadable) = (self.vars.clone(), self.unreadable.clone());
         Self {
-            vars,
-            unreadable,
+            vars: self.vars.clone(),
+            unreadable: self.unreadable.clone(),
             tokens: Vec::new(),
         }
     }

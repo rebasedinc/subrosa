@@ -275,16 +275,16 @@ impl Family {
                 self.incomplete = true;
                 return;
             }
-            if seen.contains_key(&pid) {
+            let std::collections::btree_map::Entry::Vacant(unseen) = seen.entry(pid) else {
                 continue;
-            }
+            };
             let Some((now_parent, now_birth)) = native::parentage(pid) else {
                 continue;
             };
             if birth.is_some_and(|old| old != now_birth) || parent.is_some_and(|old| old != now_parent) {
                 continue;
             }
-            seen.insert(pid, now_birth);
+            unseen.insert(now_birth);
             let bytes = native::physical_bytes(pid);
             #[cfg(target_os = "linux")]
             let children = lists.get(&pid).map_or(&[][..], Vec::as_slice);

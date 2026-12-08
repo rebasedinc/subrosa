@@ -702,8 +702,7 @@ impl Store {
 
     /// Writes the receipt of the tree `dir` (overview §9.4). Gives its file, for the flush.
     pub(crate) fn receipt(&self, dir: &str, registry: &str, archive: &Sha256, tree: &B3) -> io::Result<PathBuf> {
-        let name = tree_name(dir);
-        let path = self.area("receipts", RECEIPT).join(name);
+        let path = self.area("receipts", RECEIPT).join(tree_name(dir));
         let mut e = Encoder::into(record::start(RECEIPT));
         e.str(registry);
         e.bytes(archive.as_bytes());
@@ -731,8 +730,7 @@ impl Store {
 
     /// Gives its file, for the flush.
     pub(crate) fn git_receipt(&self, dir: &str, receipt: &GitReceipt) -> io::Result<PathBuf> {
-        let name = tree_name(dir);
-        let path = self.area("receipts", RECEIPT).join(name);
+        let path = self.area("receipts", RECEIPT).join(tree_name(dir));
         let mut w = Writer::into(record::start(RECEIPT));
         receipt.encode(&mut w);
         let bytes = record::seal(w.finish());
@@ -768,8 +766,7 @@ impl Store {
     }
 
     pub(crate) fn read_git_receipt(&self, dir: &str) -> Option<GitReceipt> {
-        let name = tree_name(dir);
-        let bytes = fs::read(self.area("receipts", RECEIPT).join(name)).ok()?;
+        let bytes = fs::read(self.area("receipts", RECEIPT).join(tree_name(dir))).ok()?;
         let mut d = Decoder::new(record::open(&bytes, RECEIPT)?);
         GitReceipt::decode(&mut d).filter(|_| d.rest().is_empty())
     }
@@ -1059,9 +1056,7 @@ pub(crate) fn name_components(mut lock: &fs::File, ids: &[String]) -> io::Result
 }
 
 pub(crate) fn components_of(view: &Path) -> Option<Vec<String>> {
-    let mut lock = view.as_os_str().to_owned();
-    lock.push(".lock");
-    let bytes = fs::read(lock).ok()?;
+    let bytes = fs::read(view.with_added_extension("lock")).ok()?;
     let ids = std::str::from_utf8(record::open(&bytes, VIEW)?).ok()?;
     Some(ids.lines().map(str::to_owned).collect())
 }

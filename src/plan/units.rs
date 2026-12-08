@@ -1693,10 +1693,10 @@ impl Walk {
     async fn seed(&mut self, cx: &mut Cx<'_>, node: usize) -> Result<(), Failure> {
         self.nodes[node].seeded = true;
         let package = self.nodes[node].package;
-        let name = cx.names().read().text(self.pkgs[package].package.name).to_owned();
         let Some(floor) = &mut self.floor else {
             return Ok(());
         };
+        let name = cx.names().read().text(self.pkgs[package].package.name).to_owned();
         if self.pkgs[package].domain.is_some() || self.exempt.contains(&name) {
             return Ok(());
         }
@@ -2744,12 +2744,7 @@ impl Walk {
     }
 
     /// SR4015 for each package of a variant of `slots` that enables two features of one of its exclusive groups.
-    fn conflicts(
-        &self,
-        names: &Interner,
-        slots: &[(usize, usize, bool)],
-        variants: &[(usize, bool)],
-    ) -> Vec<Diagnostic> {
+    fn conflicts(&self, names: &Interner, slots: &[Slot], variants: &[Variant]) -> Vec<Diagnostic> {
         let mut checked = FastSet::default();
         let mut conflicts = Vec::new();
         for &(slot, _) in variants {
@@ -2825,7 +2820,7 @@ impl Walk {
             .iter()
             .map(|facts| cx.intern(&facts.target))
             .collect::<Result<_, _>>()?;
-        let mut slots: Vec<(usize, usize, bool)> = Vec::new();
+        let mut slots: Vec<Slot> = Vec::new();
         let mut slot = FastMap::default();
         let mut ignored = Vec::new();
         for (node, state) in self.nodes.iter().enumerate() {
@@ -2884,7 +2879,7 @@ impl Walk {
             }
         }
         let mut variant = vec![[0; 2]; slots.len()];
-        let mut variants: Vec<(usize, bool)> = Vec::new();
+        let mut variants: Vec<Variant> = Vec::new();
         for (index, needed) in needed.iter().enumerate() {
             for unwind in [false, true].into_iter().filter(|&unwind| needed[usize::from(unwind)]) {
                 variant[index][usize::from(unwind)] = variants.len();
@@ -2982,15 +2977,14 @@ impl Walk {
             })
             .collect();
         let mut waiting: Vec<(Sym, (Sym, CrateKind), Vec<Sym>)> = Vec::new();
-        let mut seen = Vec::new();
+        let mut seen = FastSet::default();
         for state in self.nodes.iter().filter(|state| state.root) {
             let package = &self.pkgs[state.package].package;
             for &(index, _) in &state.waiting {
                 let krate = &package.crates[index];
-                if seen.contains(&(package.name, krate.name, krate.kind)) {
+                if !seen.insert((package.name, krate.name, krate.kind)) {
                     continue;
                 }
-                seen.push((package.name, krate.name, krate.kind));
                 let missing = (krate.requires.iter())
                     .filter(|feature| !state.features.iter().any(|(name, _)| name == *feature))
                     .copied()
@@ -3048,7 +3042,7 @@ impl Walk {
         node: usize,
         krate: usize,
         harness: bool,
-        slot: &FastMap<(usize, usize, bool), usize>,
+        slot: &FastMap<Slot, usize>,
     ) -> Result<Vec<(Edge, usize)>, Diagnostic> {
         let state = &self.nodes[node];
         let pkg = &self.pkgs[state.package];
@@ -3163,7 +3157,7 @@ impl Walk {
         own: Option<usize>,
         target: Target,
         from: &Node,
-        slot: &'s FastMap<(usize, usize, bool), usize>,
+        slot: &'s FastMap<Slot, usize>,
     ) -> Option<&'s usize> {
         let pkg = &self.pkgs[package];
         let library = pkg.linked(own)?;

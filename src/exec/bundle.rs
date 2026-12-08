@@ -751,7 +751,8 @@ fn unpack(
     }
 }
 
-/// SR5013: the file `path` in `target/` cannot be written: a file of a bundle, or an output of a verification.
+/// SR5013: the file `path` in `target/` cannot be written: a final file, a file of a bundle, or an output of a
+/// verification.
 pub(super) fn unwritten(path: &Path, error: &std::io::Error) -> Diagnostic {
     Diagnostic::error("SR5013", format!("cannot write `{}`: {error}", path.display()))
 }

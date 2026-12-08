@@ -187,12 +187,12 @@ impl Query for Materialized {
             let (mut copies, mut later, mut copying) = (Vec::new(), Vec::new(), FastSet::default());
             for (at, slot, path, source, (main, held)) in pending {
                 let fold = sys::fs::folded(&path);
-                if !owners.contains_key(&path) && copying.contains(&fold) {
+                // The placed file that this file would replace: by its path, or by the first path of its fold.
+                let mut owner = owners.get(&path).map(|&owner| (path.clone(), owner));
+                if owner.is_none() && copying.contains(&fold) {
                     later.push((at, slot, path, source, (main, held)));
                     continue;
                 }
-                // The placed file that this file would replace: by its path, or by the first path of its fold.
-                let mut owner = owners.get(&path).map(|&owner| (path.clone(), owner));
                 if owner.is_none()
                     && let Some(first) = firsts.get(&fold)
                 {
@@ -511,8 +511,7 @@ pub(super) fn changed(path: &std::path::Path) -> Diagnostic {
 
 /// SR5013: the final file at `path` cannot be written.
 fn unwritten(path: &std::path::Path, error: &io::Error) -> Diagnostic {
-    Diagnostic::error("SR5013", format!("cannot write `{}`: {error}", path.display()))
-        .note("the store keeps the file, and the next build writes it again")
+    super::bundle::unwritten(path, error).note("the store keeps the file, and the next build writes it again")
 }
 
 persist!(Placed {

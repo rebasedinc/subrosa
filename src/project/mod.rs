@@ -994,9 +994,10 @@ pub(crate) fn group_table(name: &str) -> String {
 /// files below the package, where `*` matches any run of the characters of one name, and a name `**` matches each
 /// directory below, and none. The last name is no `**`.
 pub(crate) fn case_pattern(pattern: &str) -> bool {
-    let names: Vec<&str> = pattern.split('/').collect();
-    names.last().is_some_and(|last| *last != "**")
-        && (names.iter()).all(|name| *name == "**" || crate::source::pattern(name))
+    pattern.rsplit('/').next().is_some_and(|last| last != "**")
+        && pattern
+            .split('/')
+            .all(|name| name == "**" || crate::source::pattern(name))
 }
 
 /// The walk of a case pattern through the directories of its package. The caller lists each directory
@@ -1477,10 +1478,15 @@ impl Query for Selected {
     async fn compute(cx: &mut Cx<'_>, root: &Root) -> Result<toolchain::Selection, Failure> {
         let key = (root.native(), PathBuf::new(), role(root, Path::new("")));
         let draft = cx.get::<Manifest>(&key).await?;
-        let settings = (*draft).as_ref().and_then(|draft| draft.settings.toolchain.clone());
-        let channel = settings.as_ref().and_then(|settings| settings.channel.clone());
+        let settings = (*draft).as_ref().and_then(|draft| draft.settings.toolchain.as_ref());
+        let channel = settings.and_then(|settings| settings.channel.clone());
         let (mut std, mut components) = settings
-            .map(|settings| ([settings.targets, settings.std].concat(), settings.components))
+            .map(|settings| {
+                (
+                    [&*settings.targets, &*settings.std].concat(),
+                    settings.components.clone(),
+                )
+            })
             .unwrap_or_default();
         for list in [&mut std, &mut components] {
             list.sort_unstable();
@@ -2386,9 +2392,9 @@ impl Query for Resolve {
                     0
                 }
             };
-            (domain, (*cx.get::<Defaults>(&root.native()).await?).clone())
+            (domain, Some(cx.get::<Defaults>(&root.native()).await?))
         } else {
-            (0, Fields::default())
+            (0, None)
         };
         let key = (
             root.dir.join(dir),
@@ -2409,9 +2415,16 @@ impl Query for Resolve {
             }
         };
         let skipped = skipped.into_iter().map(|path| (path, None)).collect();
+        let none = Fields::default();
         let mut resolver = Resolver { cx, root, dir, domain };
         resolver
-            .package(draft, package, (crates, skipped), &defaults, errors)
+            .package(
+                draft,
+                package,
+                (crates, skipped),
+                defaults.as_deref().unwrap_or(&none),
+                errors,
+            )
             .await
     }
 }

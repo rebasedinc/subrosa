@@ -435,7 +435,7 @@ pub(super) async fn inventory(
         inventories.retain(|(file, _)| file == lock);
     }
     // The document names the root lock, the first one, and holds the packages of each lock.
-    let file = inventories.first().map_or_else(String::new, |(file, _)| file.clone());
+    let file = inventories.first().map_or("", |(file, _)| file.as_str());
     let kind = parsed.args[0].as_str();
     let document = match kind {
         "github" => {
@@ -456,12 +456,12 @@ pub(super) async fn inventory(
             };
             crate::resolve::inventory::github(&manifests, &time, run.as_ref())
         }
-        "cyclonedx" => crate::resolve::inventory::cyclonedx(&file, &crate::resolve::inventory::merged(&inventories)),
-        _ => crate::resolve::inventory::spdx(&file, &crate::resolve::inventory::merged(&inventories), &time),
+        "cyclonedx" => crate::resolve::inventory::cyclonedx(file, &crate::resolve::inventory::merged(&inventories)),
+        _ => crate::resolve::inventory::spdx(file, &crate::resolve::inventory::merged(&inventories), &time),
     };
     let line = match format {
         Format::Human => document + "\n",
-        Format::Json => records::inventory(kind, &file, &document),
+        Format::Json => records::inventory(kind, file, &document),
     };
     // A closed output ends the results. It is not a failure.
     stdout.write_all(line.as_bytes()).unwrap_or_default();

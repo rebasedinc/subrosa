@@ -154,9 +154,9 @@ fn render_line(out: &mut String, line: &SnippetLine<'_>, gutter: usize, primary:
         out.push_str(&line.text);
     }
     out.push('\n');
-    if line.marks.is_empty() {
+    let Some((&(_, _, last), rest)) = line.marks.split_last() else {
         return;
-    }
+    };
 
     let prefix = |out: &mut String| style.push(out, Paint::Dim, &format!("{} |", " ".repeat(gutter)));
     let paint = |label: &Label| if label.primary { primary } else { Paint::Bold };
@@ -177,15 +177,9 @@ fn render_line(out: &mut String, line: &SnippetLine<'_>, gutter: usize, primary:
         );
         column = start + width;
     }
-    let (last, rest) = line
-        .marks
-        .split_last()
-        .map_or((None, &[][..]), |(last, rest)| (Some(last), rest));
-    if let Some(&(_, _, label)) = last
-        && !label.message.is_empty()
-    {
+    if !last.message.is_empty() {
         out.push(' ');
-        style.push(out, paint(label), &sanitize(&label.message));
+        style.push(out, paint(last), &sanitize(&last.message));
     }
     out.push('\n');
 

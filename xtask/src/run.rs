@@ -304,9 +304,7 @@ pub(crate) struct Sr {
 /// an earlier gate does for ten minutes. A write in place would change its mapped program, and macOS then kills the next
 /// start of that file for its invalid code signature (SIGKILL). The rename leaves the old file to that process.
 pub(crate) fn replace(from: &Path, to: &Path) -> Result<(), String> {
-    let mut next = to.as_os_str().to_owned();
-    next.push(".next");
-    let next = PathBuf::from(next);
+    let next = to.with_added_extension("next");
     fs::copy(from, &next).map_err(named(&next))?;
     fs::rename(&next, to).map_err(named(to))
 }

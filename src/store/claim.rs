@@ -205,8 +205,9 @@ impl super::Operation {
         let shared = store.path(&dir);
         let published = shared.join(&metadata.name);
         store.hold(&shared);
-        let source = store.path(&metadata.dir).join(&metadata.name);
-        store.hold(&store.path(&metadata.dir));
+        let produced = store.path(&metadata.dir);
+        let source = produced.join(&metadata.name);
+        store.hold(&produced);
         let mut claim = store.open_claim(&B3::of(dir.as_bytes()))?;
         claim.take(fs::wait_lock)?;
         match fs::digest(&published) {

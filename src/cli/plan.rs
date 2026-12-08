@@ -376,7 +376,7 @@ pub(super) async fn contexts(
             for error in errors {
                 let mut noted = error.clone().note(format!("in context `{label}`"));
                 for note in &borrowed {
-                    noted = noted.note(note.clone());
+                    noted = noted.note(note);
                 }
                 super::report(stderr, stdout, &noted, format, environment);
                 if !reported.contains(&error) {
@@ -1789,7 +1789,7 @@ pub(super) fn failed_crates(report: &Report) -> Option<Diagnostic> {
         error = error.note(format!("the `[lints]` of the project deny {warnings} above"));
     }
     for unsaid in &report.unsaid {
-        error = error.note(unsaid.clone());
+        error = error.note(unsaid);
     }
     Some(error)
 }

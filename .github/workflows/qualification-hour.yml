@@ -1,0 +1,77 @@
+name: One-hour qualification
+run-name: One-hour qualification for ${{ inputs.sha }}
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full source commit to qualify
+        type: string
+        required: true
+      role:
+        description: Run one host or all five hosts
+        type: choice
+        default: all
+        options: [all, soak-1, soak-2, soak-3, soak-4, fuzz]
+permissions:
+  contents: read
+concurrency:
+  group: qualification-hour
+  cancel-in-progress: false
+jobs:
+  qualify:
+    name: ${{ matrix.role }}
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        role: ${{ fromJSON(inputs.role == 'all' && '["soak-1","soak-2","soak-3","soak-4","fuzz"]' || format('["{0}"]', inputs.role)) }}
+    runs-on: ${{ format('runs-on={0}/{1}/env=rebased-ci', github.run_id, matrix.role == 'fuzz' && 'runner=subrosa-fuzz-hour/zone=us-east-2b/spot=only/retry=false' || 'runner=subrosa-linux-arm64-gnu') }}
+    timeout-minutes: ${{ matrix.role == 'fuzz' && 105 || 90 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the host and check out the requested product commit
+        env:
+          PRODUCT: ${{ inputs.sha }}
+          ROLE: ${{ matrix.role }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$ROLE" == fuzz ]]; then
+            test "$RUNS_ON_INSTANCE_LIFECYCLE" = spot
+            case "$RUNS_ON_INSTANCE_TYPE" in
+              m8a.xlarge|m8i-flex.xlarge|m5.xlarge) ;;
+              *) exit 1 ;;
+            esac
+          fi
+          [[ "$PRODUCT" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$PRODUCT" HEAD
+          cp .github/qualification-hour.py "$RUNNER_TEMP/qualification-hour.py"
+          git switch --detach "$PRODUCT"
+          test "$(git rev-parse HEAD)" = "$PRODUCT"
+      - uses: ./.github/actions/rust
+        with:
+          host-triple: ${{ matrix.role == 'fuzz' && 'x86_64-unknown-linux-gnu' || 'aarch64-unknown-linux-gnu' }}
+      - name: Run the qualification
+        timeout-minutes: ${{ matrix.role == 'fuzz' && 101 || 86 }}
+        env:
+          ROLE: ${{ matrix.role }}
+          SHA: ${{ inputs.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/v01-results"
+          .github/run-with-memory python3 -u "$RUNNER_TEMP/qualification-hour.py" "$ROLE" "$SHA" "$RUNNER_TEMP/v01-results" 2>&1 | tee "$RUNNER_TEMP/v01-results/qualification.log"
+      - name: Keep the results and failure records
+        if: always()
+        timeout-minutes: 3
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ matrix.role }}
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/v01-results/
+            fuzz/artifacts/
+          if-no-files-found: warn

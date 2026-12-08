@@ -34,7 +34,6 @@ use std::{
     ffi::OsStr,
     fmt::Write as _,
     fs,
-    io::BufRead as _,
     path::{Path, PathBuf},
     process::{Command, ExitCode},
 };
@@ -775,9 +774,11 @@ fn harnesses(records: &[PathBuf], failed: &Names) -> Result<Harnesses, String> {
     Ok(found)
 }
 
-/// Runs each test harness that both tools built, in the directory of its package, and compares the outcome of each
+/// Runs each test harness that both tools built, in the directory of its package, and compares the outcomes of each
 /// test. A harness that subrosa did not build is a difference of its compile, which `compare` names.
-/// A pair whose outcomes differ runs again: a difference that does not repeat is a flaky test. Harness differences
+/// A pair whose outcomes differ runs two times more. A test differs when each tool gives it the same outcomes in each
+/// run, and the two tools give it other outcomes. A test whose outcomes move between the runs of one tool is flaky.
+/// A harness with no complete report of libtest compares by its end ([`Tested`]). Harness differences
 /// linking `varied` crates inherit feature explanations from `compare`. Cargo's whole-build unification can expose
 /// other crates, such as rustls with two crypto providers. So is a test of `KNOWN_TESTS`, which marks its entry in
 /// `used`. So is a trybuild test that passes under Cargo, and that a `ui` crate of the import `report` replaces
@@ -805,11 +806,11 @@ fn outcomes(
         };
         pairs += 1;
         let run = || -> Result<_, String> { Ok((test(sr_file, sr_dir)?, test(file, dir)?)) };
-        let (mut in_sr, mut in_cargo) = run()?;
-        if in_sr != in_cargo {
-            (in_sr, in_cargo) = run()?;
-            flaky += usize::from(in_sr == in_cargo);
+        let mut runs = vec![run()?];
+        if runs[0].0 != runs[0].1 {
+            runs.extend([run()?, run()?]);
         }
+        let (in_sr, in_cargo) = &runs[0];
         tests += in_cargo.len();
         let explained = linked(&key.1, crates).iter().any(|name| varied.contains(*name));
         // The file of the harness from the root, as the import report names it.
@@ -826,9 +827,17 @@ fn outcomes(
         let names: BTreeSet<&String> = in_sr.keys().chain(in_cargo.keys()).collect();
         for name in names {
             let (sr, cargo) = (in_sr.get(name), in_cargo.get(name));
-            let by_ui = cargo.is_some_and(|outcome| outcome == "ok") && replaced.contains(&name.as_str());
-            if sr != cargo {
-                let outcome = |outcome: Option<&String>| outcome.map_or("absent", String::as_str).to_owned();
+            let by_ui = cargo.is_some_and(|outcomes| *outcomes == ["ok"]) && replaced.contains(&name.as_str());
+            if sr != cargo && !runs.iter().all(|(a, b)| (a.get(name), b.get(name)) == (sr, cargo)) {
+                flaky += 1;
+            } else if sr != cargo {
+                let outcome =
+                    |outcomes: Option<&Vec<String>>| outcomes.map_or_else(|| "absent".to_owned(), |all| all.join(", "));
+                // The empty name holds the end of a harness with no complete report.
+                let test = match name.is_empty() {
+                    true => "end of the harness".to_owned(),
+                    false => format!("test `{name}`"),
+                };
                 let known = KNOWN_TESTS.iter().position(|known| {
                     (known.package, known.krate) == (key.0.as_str(), key.1.as_str())
                         && known.test.is_none_or(|test| test == name.as_str())
@@ -843,7 +852,7 @@ fn outcomes(
                     None => String::new(),
                 };
                 eprintln!(
-                    "   {}/{} ({}) test `{name}`: {} in subrosa, {} in Cargo{note}",
+                    "   {}/{} ({}) {test}: {} in subrosa, {} in Cargo{note}",
                     key.0,
                     key.1,
                     key.2.display(),
@@ -855,7 +864,7 @@ fn outcomes(
         }
     }
     eprintln!(
-        "   {tests} tests of {pairs} paired harnesses ({} from subrosa, {} from Cargo): {differences} outcomes differ, {flaky} flaky",
+        "   {tests} tests of {pairs} paired harnesses ({} from subrosa, {} from Cargo): {differences} outcomes differ, {flaky} flaky tests",
         sr.len(),
         cargo.len()
     );
@@ -878,13 +887,57 @@ fn linked<'c>(name: &'c str, crates: &'c [impl Borrow<Crate>]) -> BTreeSet<&'c s
     seen
 }
 
-/// Run the nightly libtest harness and read its final JSON events. Its suite totals must account for each outcome.
-fn results(
-    runtime: &Runtime,
-    file: &Path,
-    dir: &Path,
-    libraries: (&str, &OsStr),
-) -> Result<BTreeMap<String, String>, String> {
+/// What one run of a test harness gave: the outcomes of each test, by name, sorted. A harness can report one name two
+/// times: bytesize 2.7.0 puts `#[test]` on a function in `quickcheck!`, which makes a test of it too. A harness with no
+/// complete report of libtest has its end under the empty name: its exit, the count of each outcome, and its suite
+/// event. criterion 0.8.2 parses the arguments of the harness in a test and exits with code 2, under each tool.
+type Tested = BTreeMap<String, Vec<String>>;
+
+/// The outcomes in the JSON events `log` of a libtest harness that ended as `ended`, with whether it exited with code 0
+/// (`passed`) or with the code 101 of a failed test (`failed`). The suite totals must account for each outcome.
+fn tested(log: impl std::io::BufRead, ended: &str, (passed, failed): (bool, bool)) -> Result<Tested, String> {
+    let mut found = Tested::new();
+    let mut suite = None;
+    for line in log.split(b'\n') {
+        let line = line.map_err(|e| e.to_string())?;
+        let line = String::from_utf8_lossy(&line);
+        // A child of a test can print a partial line before libtest writes its event.
+        let Some(event) = line.find(r#"{ "type": "#).and_then(|at| line.get(at..)) else {
+            continue;
+        };
+        let Ok(event) = Json::parse(event) else { continue };
+        let outcome = event.get("event").text();
+        match (event.get("type").text(), outcome) {
+            ("test", "ok" | "failed" | "ignored") => {
+                found
+                    .entry(event.get("name").text().to_owned())
+                    .or_default()
+                    .push(outcome.to_owned());
+            }
+            ("suite", "ok" | "failed") => {
+                let counts = ["passed", "failed", "ignored"].map(|key| event.get(key).number());
+                suite = Some((outcome == "ok", counts));
+            }
+            _ => {}
+        }
+    }
+    found.values_mut().for_each(|outcomes| outcomes.sort_unstable());
+    let counts = ["ok", "failed", "ignored"].map(|state| {
+        found
+            .values()
+            .flatten()
+            .filter(|outcome| outcome.as_str() == state)
+            .count() as u64
+    });
+    if !(passed || failed) || suite != Some((passed, counts)) {
+        let end = format!("no complete libtest report ({ended}, outcomes {counts:?}, suite {suite:?})");
+        found.insert(String::new(), vec![end]);
+    }
+    Ok(found)
+}
+
+/// Runs the nightly libtest harness `file` in `dir` and reads its final JSON events ([`tested`]).
+fn results(runtime: &Runtime, file: &Path, dir: &Path, libraries: (&str, &OsStr)) -> Result<Tested, String> {
     use subrosa::sys::process::{self, ProcessSpec, Status};
 
     let run = || -> Result<_, String> {
@@ -907,40 +960,8 @@ fn results(
             })
             .map_err(|e| e.to_string())?;
         let log = ran.stdout.reader().map_err(|e| e.to_string())?;
-        let mut found = BTreeMap::new();
-        let mut suite = None;
-        for line in std::io::BufReader::new(log).split(b'\n') {
-            let line = line.map_err(|e| e.to_string())?;
-            let line = String::from_utf8_lossy(&line);
-            // A child of a test can print a partial line before libtest writes its event.
-            let Some(event) = line.find(r#"{ "type": "#).and_then(|at| line.get(at..)) else {
-                continue;
-            };
-            let Ok(event) = Json::parse(event) else { continue };
-            let outcome = event.get("event").text();
-            match (event.get("type").text(), outcome) {
-                ("test", "ok" | "failed" | "ignored") => {
-                    let name = event.get("name").text();
-                    if found.insert(name.to_owned(), outcome.to_owned()).is_some() {
-                        return Err(format!("duplicate test outcome for `{name}`"));
-                    }
-                }
-                ("suite", "ok" | "failed") => {
-                    let counts = ["passed", "failed", "ignored"].map(|key| event.get(key).number());
-                    suite = Some((outcome == "ok", counts));
-                }
-                _ => {}
-            }
-        }
-        let counts =
-            ["ok", "failed", "ignored"].map(|state| found.values().filter(|s| s.as_str() == state).count() as u64);
-        if !matches!(ran.status, Status::Exited(0 | 101)) || suite != Some((ran.status == Status::Exited(0), counts)) {
-            let status = ran.status.ended(spec.deadline);
-            return Err(format!(
-                "incomplete libtest output ({status}, outcomes {counts:?}, suite {suite:?})"
-            ));
-        }
-        Ok(found)
+        let codes = (ran.status == Status::Exited(0), ran.status == Status::Exited(101));
+        tested(std::io::BufReader::new(log), &ran.status.ended(spec.deadline), codes)
     };
     run().map_err(|error| format!("test harness `{}`: {error}", file.display()))
 }
@@ -1500,22 +1521,39 @@ fn crates(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(format!("{}: {error}", file.display())),
     }
-    let trees: BTreeMap<_, _> = runs
-        .iter()
-        .filter_map(|(_, env)| {
-            let dir = env.get("CARGO_MANIFEST_DIR")?;
-            let path = Path::new(dir);
-            let area = path
-                .ancestors()
-                .find(|at| at.file_name().is_some_and(|name| name == "src-v1"))?;
-            Some((dir, locked.get(path.strip_prefix(area.parent()?).ok()?)?))
+    // The vendor name of the package at `dir`: a tree of the store, or its private copy in the output directory of the
+    // run of its build script, `out/<directory>/source/<tree>` (`toolchain::lower::package_dir`).
+    let vendored = |dir: &Path| {
+        let below = |area: &str| {
+            dir.ancestors()
+                .find(|at| at.file_name().is_some_and(|name| name == area))
+        };
+        match (below("src-v1"), below("source")) {
+            (Some(area), _) => locked.get(dir.strip_prefix(area.parent()?).ok()?),
+            (None, Some(copy)) if copy.parent()?.parent()?.ends_with("out") => {
+                locked.get(&Path::new("src-v1").join(dir.strip_prefix(copy).ok()?))
+            }
+            _ => None,
+        }
+    };
+    // A compile names its package in `CARGO_MANIFEST_DIR`. The run of a build script can give a compile a path below
+    // its own package, as the search path of `windows_x86_64_gnu`, which is a private copy under subrosa.
+    let trees: BTreeMap<String, &String> = (runs.iter())
+        .flat_map(|(args, env)| {
+            let values = args
+                .iter()
+                .map(|arg| arg.rsplit_once('=').map_or(arg.as_str(), |(_, path)| path));
+            env.get("CARGO_MANIFEST_DIR")
+                .map(String::as_str)
+                .into_iter()
+                .chain(values)
+        })
+        .filter_map(|path| {
+            (Path::new(path).ancestors()).find_map(|dir| Some((dir.to_str()?.to_owned(), vendored(dir)?)))
         })
         .collect();
     // Replace a Git member directory before the root package of the same repository.
-    paths.splice(
-        0..0,
-        trees.into_iter().rev().map(|(dir, tree)| (dir.clone(), tree.clone())),
-    );
+    paths.splice(0..0, trees.into_iter().rev().map(|(dir, tree)| (dir, tree.clone())));
     // An output directory can lie in the root, so it goes first. Its package names it, so that a search path of a run
     // names the package whose build script printed it.
     let outs: BTreeMap<&String, &str> = (runs.iter())
@@ -2771,6 +2809,35 @@ mod tests {
         assert_eq!(
             links,
             [&Vec::<String>::new(), &vec!["-L native=<out:aws-lc-sys>".to_owned()]]
+        );
+    }
+
+    /// Contract: the oracle reads the report of a harness as libtest writes it, and compares the harnesses of the two
+    /// tools by it. A harness can report one name two times, and a harness that ends before its suite event has only
+    /// its end to compare. Catches the oracle that refused such a harness of subrosa before it ran the harness of
+    /// Cargo, and called the crate a difference of subrosa (bytesize, criterion, and semver-parser on 2026-12-07).
+    /// Oracle: the events that the harness of bytesize 2.7.0 wrote under Cargo 1.102, with a shorter name, and the
+    /// suite event of libtest.
+    #[test]
+    fn a_harness_report_keeps_each_outcome_and_an_incomplete_end() {
+        let read = |log: &str, ended: &str, codes| super::tested(log.as_bytes(), ended, codes).unwrap();
+        let twice = "{ \"type\": \"suite\", \"event\": \"started\", \"test_count\": 2 }\n\
+                     { \"type\": \"test\", \"event\": \"started\", \"name\": \"display::tests::iec\" }\n\
+                     { \"type\": \"test\", \"event\": \"started\", \"name\": \"display::tests::iec\" }\n\
+                     { \"type\": \"test\", \"name\": \"display::tests::iec\", \"event\": \"ok\" }\n\
+                     { \"type\": \"test\", \"name\": \"display::tests::iec\", \"event\": \"ok\" }\n\
+                     { \"type\": \"suite\", \"event\": \"ok\", \"passed\": 2, \"failed\": 0, \"ignored\": 0, \
+                     \"measured\": 0, \"filtered_out\": 0, \"exec_time\": 0.01 }\n";
+        let name = |name: &str| name.to_owned();
+        assert_eq!(
+            read(twice, "it exited with code 0", (true, false)),
+            BTreeMap::from([(name("display::tests::iec"), vec![name("ok"), name("ok")])])
+        );
+        let cut = "{ \"type\": \"test\", \"name\": \"a\", \"event\": \"ok\" }\n";
+        let end = "no complete libtest report (it exited with code 2, outcomes [1, 0, 0], suite None)";
+        assert_eq!(
+            read(cut, "it exited with code 2", (false, false)),
+            BTreeMap::from([(String::new(), vec![name(end)]), (name("a"), vec![name("ok")])])
         );
     }
 

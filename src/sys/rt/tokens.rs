@@ -277,13 +277,13 @@ impl Token {
         let Some(client) = root.machine().filter(|_| self.owner.admission.is_none()) else {
             return Ok((unit.key, self.retained()));
         };
-        let mut demand = root.demand(0);
-        demand.cores = 0;
-        demand.unit = Some(unit);
-        demand.priority = priority;
-        let memory = client.choose(demand, others, wait).await?;
+        let memory = client.choose(root.case_demand(unit, priority), others, wait).await?;
+        Ok(self.with_case(memory))
+    }
+
+    fn with_case(&self, memory: machine::Lease) -> (crate::digest::B3, Self) {
         let key = memory.unit.expect("each case memory lease has a unit").key;
-        Ok((
+        (
             key,
             Self {
                 owner: Arc::new(Owner {
@@ -291,10 +291,10 @@ impl Token {
                     admission: Some(Backing::Machine(Arc::new(memory))),
                     reservation: None,
                     invocation: None,
-                    root: root.clone(),
+                    root: self.owner.root.clone(),
                 }),
             },
-        ))
+        )
     }
 
     /// The outer test owns the memory of each nested command that uses its implicit slot.
@@ -653,6 +653,14 @@ impl Tokens {
         self.machine
             .set(client)
             .map_err(|_| io::Error::other("the runtime already has a machine CPU account"))
+    }
+
+    fn case_demand(&self, unit: crate::format::admission::Unit, priority: u64) -> Demand {
+        let mut demand = self.demand(0);
+        demand.cores = 0;
+        demand.unit = Some(unit);
+        demand.priority = priority;
+        demand
     }
 
     pub(crate) fn demand(&self, memory: u64) -> Demand {

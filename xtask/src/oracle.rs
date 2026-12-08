@@ -827,40 +827,50 @@ fn outcomes(
         let names: BTreeSet<&String> = in_sr.keys().chain(in_cargo.keys()).collect();
         for name in names {
             let (sr, cargo) = (in_sr.get(name), in_cargo.get(name));
-            let by_ui = cargo.is_some_and(|outcomes| *outcomes == ["ok"]) && replaced.contains(&name.as_str());
-            if sr != cargo && !runs.iter().all(|(a, b)| (a.get(name), b.get(name)) == (sr, cargo)) {
-                flaky += 1;
-            } else if sr != cargo {
-                let outcome =
-                    |outcomes: Option<&Vec<String>>| outcomes.map_or_else(|| "absent".to_owned(), |all| all.join(", "));
-                // The empty name holds the end of a harness with no complete report.
-                let test = match name.is_empty() {
-                    true => "end of the harness".to_owned(),
-                    false => format!("test `{name}`"),
-                };
-                let known = KNOWN_TESTS.iter().position(|known| {
-                    (known.package, known.krate) == (key.0.as_str(), key.1.as_str())
-                        && known.test.is_none_or(|test| test == name.as_str())
-                });
-                if let Some(at) = known {
-                    used[at] = true;
-                }
-                let note = match known {
-                    Some(at) => format!(" ({})", KNOWN_TESTS[at].reason),
-                    None if explained => " (a crate that it links has other features)".to_owned(),
-                    None if by_ui => " (a `ui` crate of the import replaces the trybuild test)".to_owned(),
-                    None => String::new(),
+            if sr == cargo {
+                continue;
+            }
+            let outcome =
+                |outcomes: Option<&Vec<String>>| outcomes.map_or_else(|| "absent".to_owned(), |all| all.join(", "));
+            // The empty name holds the end of a harness with no complete report.
+            let test = match name.is_empty() {
+                true => "end of the harness".to_owned(),
+                false => format!("test `{name}`"),
+            };
+            let place = format!("{}/{} ({}) {test}", key.0, key.1, key.2.display());
+            if !runs.iter().all(|(a, b)| (a.get(name), b.get(name)) == (sr, cargo)) {
+                let each = |of: fn(&(Tested, Tested)) -> &Tested| {
+                    let outcomes: Vec<String> = runs.iter().map(|run| outcome(of(run).get(name))).collect();
+                    outcomes.join("; ")
                 };
                 eprintln!(
-                    "   {}/{} ({}) {test}: {} in subrosa, {} in Cargo{note}",
-                    key.0,
-                    key.1,
-                    key.2.display(),
-                    outcome(sr),
-                    outcome(cargo)
+                    "   {place}: flaky, [{}] in subrosa, [{}] in Cargo",
+                    each(|run| &run.0),
+                    each(|run| &run.1)
                 );
-                differences += usize::from(!explained && !by_ui && known.is_none());
+                flaky += 1;
+                continue;
             }
+            let by_ui = cargo.is_some_and(|outcomes| *outcomes == ["ok"]) && replaced.contains(&name.as_str());
+            let known = KNOWN_TESTS.iter().position(|known| {
+                (known.package, known.krate) == (key.0.as_str(), key.1.as_str())
+                    && known.test.is_none_or(|test| test == name.as_str())
+            });
+            if let Some(at) = known {
+                used[at] = true;
+            }
+            let note = match known {
+                Some(at) => format!(" ({})", KNOWN_TESTS[at].reason),
+                None if explained => " (a crate that it links has other features)".to_owned(),
+                None if by_ui => " (a `ui` crate of the import replaces the trybuild test)".to_owned(),
+                None => String::new(),
+            };
+            eprintln!(
+                "   {place}: {} in subrosa, {} in Cargo{note}",
+                outcome(sr),
+                outcome(cargo)
+            );
+            differences += usize::from(!explained && !by_ui && known.is_none());
         }
     }
     eprintln!(

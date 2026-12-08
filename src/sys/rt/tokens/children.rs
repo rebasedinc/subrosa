@@ -109,8 +109,10 @@ impl Children {
     /// lender, whose end the caller can wait for.
     pub(super) fn stop(&self) -> Option<Arc<Lender>> {
         let Some((lender, shared)) = &self.lender else {
-            if let Jobserver::Pool(pool, _) = &self.jobserver {
-                pool.cancel();
+            match &self.jobserver {
+                Jobserver::Pool(pool, _) => pool.cancel(),
+                #[cfg(target_os = "macos")]
+                Jobserver::Helper | Jobserver::Pipe(..) => {}
             }
             return None;
         };

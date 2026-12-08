@@ -4,8 +4,8 @@ use super::{
     Case, Class, Described, Draft, Entropy, FinalFile, Fuzzing, Grant, Harness, History, Lone, Notes, Owned, Places,
     Ready, Recorded, Replay, Room, RunUnit, Slots, TestAdmission, Tested, Tests, Tree, Verifying, alone_args, attempts,
     cancelled, corpus, doctest_words, each, ended, exactly, executed, fuzzed, identity_of, kept, lines, list_note,
-    listed_cases, noted, noted_cases, of_case, recorded, remember, replayed, runner_identity,
-    shared_passes, unmarked, unnamed, unstarted, within, without_threads,
+    listed_cases, noted, noted_cases, of_case, recorded, remember, replayed, runner_identity, shared_passes, unmarked,
+    unnamed, unstarted, within, without_threads,
 };
 use crate::{
     diagnostic::Diagnostic,
@@ -1570,7 +1570,12 @@ impl<'r> Launch<'r> {
         let memory = self.admission.room(&self.room, peak, (held.tokens.len(), self.jobs));
         // A traced tree runs with a private temporary directory, which the trace leaves out.
         let mut tree = tree.map(|(traced, first, given)| Tree {
-            traced, first, temporary: None, given, unit: self.tested.named(), last: None,
+            traced,
+            first,
+            temporary: None,
+            given,
+            unit: self.tested.named(),
+            last: None,
         });
         let process_context = (self.runtime, self.stop, &held.tokens[0], memory);
         let (ran, slowest) = match self.harness {

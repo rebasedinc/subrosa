@@ -811,7 +811,9 @@ impl Tree {
         };
         // A temporary directory that does not go costs only its disk, as that of a case of a libtest binary does.
         if let Some(temporary) = self.temporary {
-            runtime.blocking(0, move || drop(std::fs::remove_dir_all(&temporary))).await;
+            runtime
+                .blocking(0, move || drop(std::fs::remove_dir_all(&temporary)))
+                .await;
         }
         found
     }
@@ -826,12 +828,17 @@ pub(super) async fn start(
 ) -> LaunchResult<process::ProcessResult> {
     let failed = |error| Err(unstarted(&spec.program, &error));
     let Some(tree) = tree else {
-        return executed((runtime, stop, token), spec, (true, draft)).await.map_err(failed);
+        return executed((runtime, stop, token), spec, (true, draft))
+            .await
+            .map_err(failed);
     };
     let temporary = match &tree.temporary {
         Some(temporary) => temporary,
         None => {
-            let made = runtime.blocking(0, private_temporary).await.map_err(|(path, error)| Err(unstarted(&path, &error)))?;
+            let made = runtime
+                .blocking(0, private_temporary)
+                .await
+                .map_err(|(path, error)| Err(unstarted(&path, &error)))?;
             tree.temporary.insert(made)
         }
     };
@@ -839,7 +846,9 @@ pub(super) async fn start(
     with_temporary(&mut run, temporary);
     let (run, prefix, seed) = traced_spec(&tree.traced, run, temporary, (tree.given, &tree.unit));
     let started = crate::sys::fs::changes_from();
-    let result = executed((runtime, stop, token), &run, (true, draft)).await.map_err(failed);
+    let result = executed((runtime, stop, token), &run, (true, draft))
+        .await
+        .map_err(failed);
     tree.last = Some((prefix, seed, started));
     result
 }

@@ -926,7 +926,9 @@ fn a_registry_package_builds_from_its_tree_and_each_project_shares_it() {
     ]);
     assert_eq!(located, format!("{manifest}\n"));
     // Cargo gives the `[package.metadata]` of the same manifest: keys in order, and the datetime as `toml` writes it.
+    // It reads the configuration of the home of the host, and runs no wrapper of rustc that it names.
     let cargo = Command::new(cargo::path())
+        .env("RUSTC_WRAPPER", "")
         .args([
             "metadata",
             "--format-version",

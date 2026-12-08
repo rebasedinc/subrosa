@@ -631,9 +631,13 @@ fn the_end_of_a_cleanup_gives_back_the_token_that_it_kept() {
 /// A denied signal-zero query cannot confirm cleanup or return its token.
 /// Catches treating EPERM as an absent group and returning quota after an unconfirmed end.
 /// Oracle: a kernel filter denies signal-zero queries. Other held tokens leave no free quota. The child exits zero.
+/// The cleanup thread inherits the filter and must exit with this test process.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_denied_group_query_cannot_confirm_cleanup() {
+    if !crate::alone::alone("sys::process::tests::a_denied_group_query_cannot_confirm_cleanup") {
+        return;
+    }
     crate::sys::tests::deny(libc::SYS_kill, Some(0));
     let result = Runtime::new().unwrap().run(async |context| {
         let mut held = Vec::new();

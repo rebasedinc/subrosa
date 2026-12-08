@@ -129,6 +129,40 @@ fn a_claim_holds_the_file_that_its_path_names_after_a_sweep() {
     assert_eq!(third, Err(ErrorKind::WouldBlock));
 }
 
+/// A finished file operation releases its worker even while its caller holds the unread result.
+/// Otherwise the admission service can wait for a file operation while it still owns completed lock probes.
+#[test]
+fn finished_file_operations_release_workers_before_their_results_are_read() {
+    Runtime::new().unwrap().run(async |context| {
+        let deadline = Duration::from_secs(5);
+        let mut gates = Vec::new();
+        let mut jobs = Vec::new();
+        for value in 0..super::WORKERS {
+            let (open, gate) = mpsc::channel();
+            gates.push(open);
+            jobs.push(Box::pin(context.blocking(usize::MAX, move || {
+                gate.recv_timeout(deadline).unwrap();
+                value
+            })));
+        }
+        poll_fn(|cx| {
+            for job in &mut jobs {
+                assert!(job.as_mut().poll(cx).is_pending());
+            }
+            Poll::Ready(())
+        })
+        .await;
+        for gate in gates {
+            gate.send(()).unwrap();
+        }
+        let next = tokio::time::timeout(deadline, context.blocking(usize::MAX, || 17)).await;
+        for (value, job) in jobs.into_iter().enumerate() {
+            assert_eq!(job.await, value);
+        }
+        assert_eq!(next.expect("a finished file job still holds its worker"), 17);
+    });
+}
+
 /// Contract: a claim wait retains its capacity, but no CPU token or file worker.
 /// Metadata and full-result waits follow this rule. Cancellation and drop join each helper before root shutdown.
 /// Catches shared worker admission and detached waits.

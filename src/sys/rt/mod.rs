@@ -528,8 +528,12 @@ impl Context {
         let work: Job = Box::new(move || Box::new(work()));
         let permit = Arc::clone(slots).acquire_owned().await.expect("admission stays open");
         let trace = self.trace().cloned();
-        let job = move || (trace::job(trace.as_deref(), name, work), permit);
-        let value = join(self.spawn(job)).await.0;
+        let job = move || {
+            let value = trace::job(trace.as_deref(), name, work);
+            drop(permit);
+            value
+        };
+        let value = join(self.spawn(job)).await;
         *value.downcast().expect("a job returns the type of its work")
     }
 

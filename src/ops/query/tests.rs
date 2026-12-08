@@ -2986,7 +2986,10 @@ fn each_debug_level_lowers_to_the_value_of_cargo() {
 /// out, that a class table overrides, that an inheriting profile loses, or that reach another package (zed sets
 /// `opt-level = 3` for its proc macros and for `syn`). Oracle: the precedence of profiles, by hand, which orders the
 /// table of a package as Cargo orders `[profile.<name>.package.<name>]` over `build-override` (profiles.md of Cargo
-/// 3960fa69b). No host table sets `debug`, so the host library of `num` takes the `debug` of its target library.
+/// 3960fa69b). No host table sets `debug`, so the host library of `num` takes the `debug` of its target library, also
+/// when the request names the triple of the host. Catches a host library with no debug information under
+/// `--target <host>`: Cargo 1.102 then gives each host library the `debuginfo` of its profile (`anyhow` and `log` of
+/// widestring 1.2.1, 2026-12-08).
 #[cfg(unix)]
 #[test]
 fn a_table_of_a_package_tunes_each_unit_of_that_package() {
@@ -3012,6 +3015,11 @@ fn a_table_of_a_package_tunes_each_unit_of_that_package() {
     };
     assert_eq!(codegen(&scratch, &profile("dev")), settings("2"));
     assert_eq!(codegen(&scratch, &profile("fast")), settings("4"));
+    let host = Request {
+        target: Some("x86_64-unknown-test".to_owned()),
+        ..profile("dev")
+    };
+    assert_eq!(codegen(&scratch, &host), settings("2"));
 }
 
 /// Lowering-fixture package `app`. Includes version, description, license, feature, declared cfg, lints, build

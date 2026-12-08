@@ -972,10 +972,7 @@ impl Query for Plan {
                 Ok(()) => {
                     let classes = (&classes, base == "fuzz");
                     let targets = profile::targets(cx, classes, &outline.settings.targets, &walk.facts)?;
-                    // As Cargo, a host library takes the `debug` of a target library only when the request names no
-                    // target.
-                    let deferred =
-                        request.target.is_none() && profile::deferred(&outline.settings.profiles, &request.profile);
+                    let deferred = profile::deferred(&outline.settings.profiles, &request.profile);
                     let units = walk.units(cx, (&request.profile, &packages, deferred), targets, &roots)?;
                     return Ok(if request.deps { units.third_party() } else { units });
                 }
@@ -2695,7 +2692,8 @@ impl Walk {
     /// and cfg are equal, also when their inputs differ, as Cargo resolves a deferred debuginfo. Cargo rejects `lto` in
     /// `build-override` and in a package table, so a host unit of Cargo keeps the `lto` of its profile. Each host unit
     /// compiles with no LTO in both tools ([`Lto::Object`]). The two libraries then share the run of their build
-    /// script.
+    /// script. The two have one triple, so a request that names the triple of the host defers too: Cargo with
+    /// `--target` gives each host library the `debug` of its profile, which is the `debug` of that target library.
     fn defer_debug(
         &self,
         (slots, variants, triples): (&[Slot], &[Variant], &[Sym]),

@@ -139,6 +139,36 @@ pub(crate) fn end_services(scope: &Path) -> io::Result<()> {
             ended(&namespace.path().join("service.lock"))?;
         }
     }
+    #[cfg(windows)]
+    wait_for_custody(scope)?;
+    Ok(())
+}
+
+/// Waits for custody helpers of this fixture to release their mapped executable. Each helper exits after its clients end.
+#[cfg(windows)]
+fn wait_for_custody(scope: &Path) -> io::Result<()> {
+    // The role takes the endpoint and the chosen root. A helper for the user's default root has no root argument.
+    let wait = r#"
+$ErrorActionPreference = 'Stop'
+$scope = [IO.Path]::GetFullPath($env:SR_FIXTURE_SCOPE).TrimEnd('\') + '\'
+$owners = Get-CimInstance Win32_Process -Filter "Name LIKE 'sr-%.exe'" | ForEach-Object {
+    if ($_.CommandLine -match ' "--sr-custody-start" "[^"]+" "([^"]+)"$') {
+        $root = [IO.Path]::GetFullPath($Matches[1]).TrimEnd('\') + '\'
+        if ($root.StartsWith($scope, [StringComparison]::OrdinalIgnoreCase)) {
+            Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue
+        }
+    }
+}
+if ($owners) { $owners | Wait-Process -Timeout $env:SR_FIXTURE_TIMEOUT }
+"#;
+    let result = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", wait])
+        .env("SR_FIXTURE_SCOPE", scope)
+        .env("SR_FIXTURE_TIMEOUT", TEARDOWN.as_secs().to_string())
+        .output()?;
+    if !result.status.success() {
+        return Err(io::Error::other(String::from_utf8_lossy(&result.stderr).into_owned()));
+    }
     Ok(())
 }
 

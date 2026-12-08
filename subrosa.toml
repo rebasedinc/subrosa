@@ -173,6 +173,10 @@ libc = { version = "=0.2.191", when = "cfg(unix)" }
 signal-hook-registry = { version = "=1.4.8", when = "cfg(unix)" }
 windows-sys = { version = "=0.61.2", features = ["Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Globalization", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"], default-features = false, when = "cfg(windows)" }
 
+[test-deps]
+# The scheduler exploration runs with its own configuration on one host.
+loom = { version = "=0.7.3", default-features = false, when = "cfg(subrosa_loom)" }
+
 [crates.sr]
 kind = "bin"
 path = "src/main.rs"
@@ -191,6 +195,7 @@ path = "tests/formats.rs"
 
 [cfg]
 fuzzing = []
+subrosa_loom = []
 
 # The import of `slow-timeout` of `.config/nextest.toml`: a test is slow after 60 s, and its deadline is 10 periods.
 [test]

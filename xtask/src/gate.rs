@@ -182,6 +182,17 @@ pub(crate) fn test(args: &[&str]) -> Result<(), String> {
     step("test", cargo(&["nextest", "run", "--locked"]).args(args))
 }
 
+/// Explore every schedule in the admission model. A partial search cannot qualify the candidate.
+pub(crate) fn explore() -> Result<(), String> {
+    step("Loom admission exploration", cargo(&[
+        "nextest", "run", "--locked", "--target-dir", "target/loom", "-p", "subrosa",
+        "--lib", "--no-tests", "fail", "-E", "test(~policy::tests::exploration::)",
+    ]).env("RUSTFLAGS", "--cfg subrosa_loom")
+      .env_remove("CARGO_ENCODED_RUSTFLAGS")
+      .env_remove("LOOM_MAX_DURATION").env_remove("LOOM_MAX_PERMUTATIONS").env_remove("LOOM_CHECKPOINT_FILE")
+      .env_remove("LOOM_MAX_PREEMPTIONS"))
+}
+
 /// `sr export --check`: each Cargo file of the main workspace that git tracks holds the export of the native files.
 /// With `fix`, `sr export` writes them first. The gate runs in a checkout, so a check that does not apply
 /// fails too. A failure runs the check again for people, which names each file that differs.

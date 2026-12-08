@@ -18,6 +18,24 @@ New runs write to `benchmarks/raw/<host>/`. The [current report](../benchmarks/R
 - `micro.jsonl`: the micro-benchmarks.
 
 Set `SUBROSA_BENCH_BASELINES` to select the parent directory of the host records for both measurements and reports.
+
+### Compare test scheduling on five projects
+
+Run `cargo xtask lab fresh-tests --runs 2 --against /path/to/previous/sr zed`.
+Use `uv`, `ripgrep`, `tokio`, or `semver` to select another pinned project.
+Set `SUBROSA_BENCH_SR` to the candidate release binary.
+
+Each revision gets five worktrees, a private store, and its own admission service.
+Setup builds the selected packages and saves their test results before timing starts.
+The lab times unchanged tests, test verification with one job, and five concurrent commands.
+The concurrent commands run two builds, two checks, and one test verification.
+The two trials reverse the order of the binaries. Both binaries must report the same named outcomes.
+The lab records the native memory counter for each workload and the scope of the CPU counter.
+The concurrent trial starts the admission service inside the measured workload.
+
+On GitHub, select the `candidate` suite of **Qualify** and enter the full baseline commit.
+Each native runner retains the release revisions, raw pairs, and command logs in its artifact.
+Select the `loom` suite to run the scheduler exploration and the exploration from the locked runtime revision.
 Relative paths start at the repository root.
 On a retained host, select a directory under `benchmark_results/` so that the next source sync preserves each turn.
 

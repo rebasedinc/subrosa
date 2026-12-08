@@ -109,6 +109,7 @@ use crate::{
     run::{self, named, read, root, step, write},
 };
 
+mod fresh;
 mod replay;
 
 /// The source of crates.io in a `Cargo.lock`.
@@ -119,6 +120,7 @@ const DEFAULT: &[&str] = &["ripgrep", "uv"];
 
 const VERBS: &[&str] = &[
     "fetch",
+    "fresh-tests",
     "lock",
     "build",
     "check",
@@ -143,6 +145,7 @@ const VERBS: &[&str] = &[
 /// The verbs that take `--against`.
 const AGAINST: &[&str] = &[
     "build",
+    "fresh-tests",
     "check",
     "edit",
     "test",
@@ -155,7 +158,7 @@ const AGAINST: &[&str] = &[
 ];
 
 const USAGE: &str = "usage: cargo xtask lab fetch|lock|build|check|edit|test|bench|doc|coverage|worktree|since|agents|tls|\
-                     unpack|staging|disk|worktree-edit|replay|observer [--runs N] [--against TOOL] [--own-defaults] [--clients N] [--profile NAME] [--trace] [NAME...]";
+                     unpack|staging|disk|worktree-edit|replay|observer|fresh-tests [--runs N] [--against TOOL] [--own-defaults] [--clients N] [--profile NAME] [--trace] [NAME...]";
 
 /// The bound of `--clients`, above the 180 clients of the largest run.
 const CLIENTS: usize = 256;
@@ -367,6 +370,7 @@ fn run_lab(args: &[String], command: &[&str], quick: bool) -> Result<(), String>
         eprintln!("diagnostic trace: these times do not qualify a stock comparison");
     }
     let names: Vec<&str> = match rest {
+        [] if verb == "fresh-tests" => vec!["zed", "uv", "ripgrep", "tokio", "semver"],
         [] if verb == "observer" => vec!["ripgrep"],
         [] if verb == "replay" => vec!["ripgrep", "tokio"],
         [] if matches!(verb.as_str(), "edit" | "worktree" | "worktree-edit") => {
@@ -408,6 +412,13 @@ fn measure(
     }
     let mut projects = names.iter().copied();
     match verb {
+        "fresh-tests" => {
+            let Base::Sr(previous) = base else {
+                return Err("lab fresh-tests requires --against PATH to a baseline sr".to_owned());
+            };
+            let sr = sr(summary)?;
+            projects.try_for_each(|name| fresh::project(name, runs, [previous, &sr], summary))
+        }
         "observer" => {
             summary.special_mode = Some("observer control");
             let sr = sr(summary)?;

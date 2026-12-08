@@ -34,6 +34,7 @@ Usage: cargo xtask <command>
 Commands
   fix [Cargo args]    Format each workspace, then lint and fix the selected packages
   test [Nextest args] Run tests in the selected packages
+  explore             Explore admission event ordering with Loom
   gate [--check]
                       The full gate: each fix, then each check. CI passes --check, which writes nothing
   tools               Install or repair the pinned tools (cargo-nextest, cargo-deny, rustc 1.78.0)
@@ -65,7 +66,8 @@ Commands
   lab VERB [--runs N] [--against TOOL] [--own-defaults] [--clients N] [NAME...]
                       The daily workflows, a base tool and subrosa in turns: fetch, lock, build, check, edit,
                       test, bench, doc, coverage, worktree, worktree-edit, since, agents, tls (the handshake matrix),
-                      unpack, staging (the OIDC publish probe), observer (the collector cost), or capture FILE DIR -- PROGRAM [ARG...]
+                      unpack, staging (the OIDC publish probe), fresh-tests (five worktrees against a baseline sr),
+                      observer (the collector cost), or capture FILE DIR -- PROGRAM [ARG...]
   soak --seed N --hours H [--until STEP] [--sr PATH] [--project NAME]
                       The weighted soak of parallel agent work: sr in worktrees of one corpus project, with
                       sampled results checked against clean runs. --until replays a seed up to that step
@@ -119,6 +121,7 @@ fn main() -> ExitCode {
         Some("gate") => gate::run(&args[1..]),
         Some("fix") => gate::lint(true, &args[1..].iter().map(String::as_str).collect::<Vec<_>>()),
         Some("test") => gate::test(&args[1..].iter().map(String::as_str).collect::<Vec<_>>()),
+        Some("explore") if args.len() == 1 => gate::explore(),
         Some("tools") => toolchain::install(&args[1..]),
         Some("tools-check") => toolchain::run(&args[1..]),
         Some("sha256") => sha256(&args[1..]),

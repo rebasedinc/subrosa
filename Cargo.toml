@@ -48,6 +48,9 @@ rscrypto-rustls = { git = "https://github.com/loadingalias/rscrypto", branch = "
 rustls = { version = "=0.24.0-dev.3", features = ["std", "webpki"], default-features = false }
 tokio = { version = "=1.54.1", features = ["process", "rt", "signal", "sync", "time"], default-features = false }
 
+[target."cfg(subrosa_loom)".dev-dependencies]
+loom = { version = "=0.7.3", default-features = false }
+
 [target."cfg(unix)".dependencies]
 libc = { version = "=0.2.191" }
 signal-hook-registry = { version = "=1.4.8" }
@@ -66,7 +69,7 @@ unsafe_code = "deny"
 missing_docs = "deny"
 missing_debug_implementations = "deny"
 unreachable_pub = "deny"
-unexpected_cfgs = { level = "deny", check-cfg = ["cfg(fuzzing)"] }
+unexpected_cfgs = { level = "deny", check-cfg = ["cfg(fuzzing)", "cfg(subrosa_loom)"] }
 
 [lints.clippy]
 default = { level = "deny", priority = -1 }

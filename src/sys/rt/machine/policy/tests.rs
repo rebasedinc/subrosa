@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(subrosa_loom)]
+mod exploration;
 use crate::{
     digest::B3,
     format::admission::{Unit, Work},

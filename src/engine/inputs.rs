@@ -636,6 +636,14 @@ impl From<FastMap<String, String>> for Variables {
     }
 }
 
+impl Cx<'_> {
+    /// Whether the caller supplied `name`. Only a failed process uses this to explain a read.
+    pub(crate) fn has_variable(&self, name: &str) -> bool {
+        let env = &self.engine.env;
+        var(&env.vars, name).is_some() || env.refused(name).is_some()
+    }
+}
+
 /// An environment variable's value, from the environment the engine was
 /// given. SR0016 when its value is not valid UTF-8.
 #[derive(Debug)]

@@ -436,7 +436,7 @@ A file effect in the store failed: an output directory, a record, a dep-info fil
 
 ## SR5003: build failed
 
-A compile failed, or the `[lints]` of the project deny a warning that it reported. The diagnostics are above. A note gives what rustc wrote outside its diagnostics, such as a panic or an internal compiler error, and names a compile that failed with no error. When the kernel refused a write of a proc macro, a note names each path and what the compile can write. Each action that does not need the crate still ran, and the next build reuses its result. A compile that failed only for a denied warning keeps its result too. In `sr ci`, the help gives the command that compiles the crates of the check again.
+A compile failed, or the `[lints]` of the project deny a warning that it reported. The diagnostics are above. A note gives what rustc wrote outside its diagnostics, such as a panic or an internal compiler error, and names a compile that failed with no error. When the kernel refused a write of a proc macro, a note names each path and what the compile can write. A note names each shell variable the failed process read that the build environment omitted. Each action that does not need the crate still ran. The next build reuses its result. A compile that failed only for a denied warning keeps its result too. In `sr ci`, the help gives the command that compiles the crates of the check again.
 
 ## SR5004: a tool cannot start
 
@@ -460,7 +460,7 @@ A build ran, but subrosa could not write its event log into the state directory 
 
 ## SR5009: a build script failed
 
-The build script of a package exited with a code other than 0, wrote `cargo::error`, or wrote a line that Cargo refuses. The diagnostic holds each message, and the head of the output of the script. When the kernel refused a write of the script, a note names each path and what the script can write. Each action that does not need the package still ran. When rustc found no standard library of a target (E0463), as in a nested `cargo build --target`, a note names the target. The help then gives the line of `[toolchain] std` that adds it.
+The build script of a package exited with a code other than 0, wrote `cargo::error`, or wrote a line that Cargo refuses. The diagnostic holds each message, and the head of the output of the script. When the kernel refused a write of the script, a note names each path and what the script can write. A note names each shell variable the failed script read that the build environment omitted. Each action that does not need the package still ran. When rustc found no standard library of a target (E0463), as in a nested `cargo build --target`, a note names the target. The help then gives the line of `[toolchain] std` that adds it.
 
 ## SR5011: a build script ran a command of Cargo
 

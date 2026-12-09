@@ -1143,8 +1143,8 @@ fn killed(prefix: &Path) -> FastSet<(u32, u64)> {
 }
 
 /// Each path that a process of the run with records at `prefix` wrote, and that the host refused (`V`), as the process
-/// named it, at most [`REFUSED`]. A record that does not read names none: the paths only explain a failure.
-pub(super) fn refused(prefix: &Path, budget: &rt::Budget) -> Vec<PathBuf> {
+/// named it, at most [`REFUSED`]. Calls `variable` for each named variable read. Only a readable record explains a failure.
+pub(super) fn refused(prefix: &Path, budget: &rt::Budget, mut variable: impl FnMut(&str)) -> Vec<PathBuf> {
     let (Some(dir), Some(name)) = (prefix.parent(), prefix.file_name()) else {
         return Vec::new();
     };
@@ -1162,6 +1162,11 @@ pub(super) fn refused(prefix: &Path, budget: &rt::Budget) -> Vec<PathBuf> {
         };
         let events = trace::parse(&bytes).map(|record| record.events).unwrap_or_default();
         for event in events {
+            if let Event::Variable(name) = event
+                && let Ok(name) = std::str::from_utf8(name)
+            {
+                variable(name);
+            }
             if let Event::RefusedWrite(path) = event
                 && let Some(path) = native::name(path).map(|path| PathBuf::from(&*path))
                 && paths.len() < REFUSED

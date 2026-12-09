@@ -82,7 +82,7 @@ impl Draft {
     pub(super) async fn read(&self, runtime: &rt::Context, spec: &ProcessSpec, prefix: PathBuf) {
         let (budget, writes, keeps) = (runtime.buffers().clone(), spec.writes.clone(), spec.keeps.clone());
         let read = move || {
-            let paths = trace::refused(&prefix, &budget);
+            let paths = trace::refused(&prefix, &budget, |_| {});
             let ruled = action::refused(&paths, &writes, &keeps);
             (ruled.into_iter().next(), paths.len() == trace::REFUSED)
         };

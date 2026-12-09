@@ -88,6 +88,58 @@ fn a_script_that_reads_its_workspace_from_the_environment_runs_in_each_workspace
     }
 }
 
+/// A failed script and a failed macro name a shell variable that their build environment lacks.
+/// Each diagnostic gives the declaration that makes the next build succeed. The value stays private.
+#[test]
+fn failed_build_code_names_the_missing_shell_variable() {
+    let scratch = Scratch::new("missing-variable");
+    scratch.write(
+        "util/build.rs",
+        "fn main() { std::env::var(\"SCRIPT_INPUT\").unwrap(); }",
+    );
+    scratch.write(
+        "util/subrosa.toml",
+        "[package]\nname = 'util'\n[crates.util]\nkind = 'proc-macro'\n",
+    );
+    scratch.write("util/src/lib.rs", "#[proc_macro] pub fn emit(_: proc_macro::TokenStream) -> proc_macro::TokenStream { std::env::var(\"MACRO_INPUT\").unwrap(); proc_macro::TokenStream::new() }");
+    scratch.write("app/src/main.rs", "util::emit!(); fn main() {}");
+    let check = || {
+        scratch
+            .command(&["check"])
+            .env("SCRIPT_INPUT", "private-script")
+            .env("MACRO_INPUT", "private-macro")
+            .output()
+            .unwrap()
+    };
+    for (code, name, help) in [
+        ("SR5009", "SCRIPT_INPUT", "cargo::rerun-if-env-changed"),
+        ("SR5003", "MACRO_INPUT", "root `[env]` table"),
+    ] {
+        let result = check();
+        let error = String::from_utf8(result.stderr).unwrap();
+        assert_eq!(result.status.code(), Some(1), "{error}");
+        assert!(
+            error.contains(code) && error.contains(&format!("`{name}`")) && error.contains(help),
+            "{error}"
+        );
+        assert!(
+            !error.contains("private-script") && !error.contains("private-macro"),
+            "{error}"
+        );
+        if name == "SCRIPT_INPUT" {
+            scratch.write("util/build.rs", "fn main() { println!(\"cargo::rerun-if-env-changed=SCRIPT_INPUT\"); std::env::var(\"SCRIPT_INPUT\").unwrap(); }");
+        }
+    }
+    scratch.root(&["app", "util"], "[env]\nMACRO_INPUT = 'supplied'\n");
+    let result = check();
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
 /// Contract (the environment of Cargo): a build script gets the home of the user from the host, `HOME` on Unix and
 /// `USERPROFILE` on Windows, as under Cargo. Catches a script that finds no home directory: risc0-build 5.0.0-rc.1
 /// panics with "Could not determine home directory" (task 07, defect 15). Oracle: the variable of the host that runs

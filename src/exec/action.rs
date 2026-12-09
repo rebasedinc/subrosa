@@ -339,6 +339,8 @@ pub(super) struct Ran {
     /// Each path outside the write rule whose write the kernel refused, when the process failed under the rule
     /// ([`refused`]).
     pub(super) refused: Vec<PathBuf>,
+    /// Variable names the failed process read that its initial environment lacked.
+    pub(super) missing: Vec<String>,
 }
 
 /// Each message of rustc that the running processes gave, with its action, in order.
@@ -2114,7 +2116,7 @@ impl Exec<'_> {
         // refused it. A compile-fail case fails by its contract, so it reads no trace for that. The rule of Windows
         // keeps only the store.
         let rule = (miss.trace.clone())
-            .filter(|_| !writes.is_empty() && process::contains() && !self.ui(index))
+            .filter(|_| !self.ui(index) && (run || !writes.is_empty()))
             .map(|prefix| {
                 let kept = match cfg!(windows) {
                     true => vec![self.store.root().to_path_buf()],
@@ -2277,15 +2279,40 @@ impl Exec<'_> {
                 }
                 (ended, _) => ended,
             };
-            let refused = match (&ended, rule) {
+            let (refused, missing) = match (&ended, rule) {
                 (Ok(result), Some((prefix, writes, kept))) if result.status != process::Status::Exited(0) => {
                     let budget = runtime.buffers().clone();
-                    let read = move || refused(&trace::refused(&prefix, &budget), &writes, &kept);
+                    let read = move || {
+                        // Bound the names read from failed user code. Never copy a variable value into a diagnostic.
+                        let mut missing = std::collections::BTreeSet::new();
+                        let paths = trace::refused(&prefix, &budget, |name| {
+                            if missing.len() < 256
+                                && !missing.contains(name)
+                                && !spec
+                                    .env
+                                    .iter()
+                                    .any(|(key, _)| key.to_str().is_some_and(|key| process::same_variable(key, name)))
+                            {
+                                missing.insert(name.to_owned());
+                            }
+                        });
+                        let paths = if writes.is_empty() || !process::contains() {
+                            Vec::new()
+                        } else {
+                            refused(&paths, &writes, &kept)
+                        };
+                        (paths, missing.into_iter().collect())
+                    };
                     runtime.blocking(0, read).await
                 }
-                _ => Vec::new(),
+                _ => (Vec::new(), Vec::new()),
             };
-            Ran { ended, token, refused }
+            Ran {
+                ended,
+                token,
+                refused,
+                missing,
+            }
         }
     }
 
@@ -2347,8 +2374,15 @@ impl Exec<'_> {
             .map_err(|error| {
                 Diagnostic::error("SR5004", format!("cannot start `{}`: {error}", spec.program.display()))
             });
-            let refused = Vec::new();
-            (Ran { ended, token, refused }, messages)
+            (
+                Ran {
+                    ended,
+                    token,
+                    refused: Vec::new(),
+                    missing: Vec::new(),
+                },
+                messages,
+            )
         }
     }
 

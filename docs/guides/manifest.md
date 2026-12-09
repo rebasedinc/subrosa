@@ -45,6 +45,10 @@ directories in `workspace.default-members` of Cargo, and import again.
 The root also holds each setting of the whole project: `[profile]`, `[toolchain]`, `[target]`, `[policy]`, `[test]`,
 and more. A member that holds one of them gets SR1002. A member can hold `[policy] features`.
 
+A build script can read a shell variable after it prints `cargo::rerun-if-env-changed=NAME`.
+Set a value for a proc macro in the root `[env]` table, such as `BUILD_FLAVOR = "enterprise"`.
+When a build fails, SR5009 (script) or SR5003 (macro) names shell variables that its build environment lacked.
+
 Set a workspace path in `[env]` with `CHECKOUT = { path = "." }`. A second worktree with equal inputs reuses each
 compile that cannot read `CHECKOUT`. A build script that gets it runs again in each worktree. So does a compile that
 embeds `env!("CHECKOUT")`, or whose proc macro reads it or the whole environment.

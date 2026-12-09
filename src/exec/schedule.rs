@@ -21,7 +21,7 @@ use super::{
     doc, report, reuse,
     runner::{self, Class, Slots, Tested, Tests},
     store_error,
-    trace::{TRACED, Tracing},
+    trace::{self, TRACED, Tracing},
 };
 use crate::{
     diagnostic::Diagnostic,
@@ -149,7 +149,7 @@ enum Step {
     Adopt(usize, (B3, B3), Box<Recorded>, Option<Box<Listing>>),
     /// Read the failed build-script output. Retry with the run's token and each declared variable that subrosa has but the
     /// run lacks. Else it fails, and names each path that its write rule refused ([`Ran::refused`]).
-    Failed(usize, Box<Miss>, (ProcessResult, Vec<PathBuf>), Token),
+    Failed(usize, Box<Miss>, (ProcessResult, Vec<PathBuf>, Option<String>), Token),
     /// Take up a node of a doc request.
     Doc(usize, doc::Work),
     /// Give a run unit the tracer of its cases.
@@ -1943,7 +1943,12 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             *pending = Some((miss, ran));
             return;
         }
-        let Ran { ended, token, refused } = ran;
+        let Ran {
+            ended,
+            token,
+            refused,
+            missing,
+        } = ran;
         if self.schedule.aborted(index) {
             if let Err(error) = ended {
                 self.fail(index, [error]);
@@ -1973,6 +1978,25 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             report(self.cx, |report| report.ran += 1);
         }
         let run = self.exec.lowering.unit(index).1;
+        let missing = || {
+            let names: Vec<_> = missing
+                .iter()
+                .filter(|name| self.cx.has_variable(name))
+                .take(trace::REFUSED)
+                .map(|name| format!("`{}`", name.escape_debug()))
+                .collect();
+            (!names.is_empty()).then(|| {
+                let help = if run {
+                    "Declare each required variable with `cargo::rerun-if-env-changed` before reading it."
+                } else {
+                    "Set each required variable in the root `[env]` table."
+                };
+                format!(
+                    "The build environment omitted shell variables that the process read ({}). {help}",
+                    names.join(", ")
+                )
+            })
+        };
         let failure = match ended {
             Ok(result) if self.exec.gives(index, result.status) => {
                 let heard = (emitted, timing);
@@ -1981,7 +2005,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 return;
             }
             Ok(result) if run => {
-                let step = Step::Failed(index, Box::new(miss), (result, refused), token);
+                let step = Step::Failed(index, Box::new(miss), (result, refused, missing()), token);
                 self.schedule.lane.push_back(step);
                 return;
             }
@@ -2002,6 +2026,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 }
                 .into_iter()
                 .chain(self.exec.refusal(index, &refused))
+                .chain(missing())
                 .collect(),
             },
         };
@@ -2852,10 +2877,15 @@ impl<'p> Exec<'p> {
                     Err(failure) => Stepped::Failed(index, failure),
                 }
             }
-            Step::Failed(index, miss, (result, refused), token) => {
+            Step::Failed(index, miss, (result, refused, missing), token) => {
                 match self.failed_run(cx, index, &miss, result, &refused).await {
                     Ok(again) => self.again(runtime, cx, index, (miss, token), again).await,
-                    Err(failure) => Stepped::Failed(index, failure),
+                    Err(mut failure) => {
+                        if let (Some(error), Some(note)) = (failure.first_mut(), missing) {
+                            error.notes.push(note);
+                        }
+                        Stepped::Failed(index, failure)
+                    }
                 }
             }
             Step::Doc(index, work) => Stepped::Doc(index, doc::step(self, cx, index, work).await),

@@ -28,7 +28,9 @@ pub(crate) fn spec(program: &str, args: &[&str]) -> ProcessSpec {
     }
 }
 
-/// A child that runs `script`: `sh` on Unix, and Windows PowerShell on Windows.
+/// A child that runs `script`: `sh` on Unix, and Windows PowerShell on Windows. A Windows script calls .NET methods and
+/// no cmdlet. The first cmdlet of a script loads its module, and the host decides the time of that load. With no
+/// module analysis cache, that time is longer than the deadline of [`spec`].
 pub(crate) fn shell(script: &str) -> ProcessSpec {
     #[cfg(unix)]
     return spec("/bin/sh", &["-c", script]);
@@ -44,6 +46,17 @@ pub(crate) fn shell(script: &str) -> ProcessSpec {
 fn system(program: &str) -> String {
     let root = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
     root.join("System32").join(program).display().to_string()
+}
+
+/// A Windows script that starts `program` with `arguments` as the process `$p`, which inherits the handles of the
+/// script.
+#[cfg(windows)]
+fn descendant(program: &str, arguments: &str) -> String {
+    format!(
+        "$s = [Diagnostics.ProcessStartInfo]::new('{}', '{arguments}'); $s.UseShellExecute = $false; \
+         $p = [Diagnostics.Process]::Start($s); ",
+        system(program)
+    )
 }
 
 /// An ordinary Windows child starts when its environment contains an obsolete observer path.
@@ -621,7 +634,7 @@ fn a_pipe_read_error_cannot_be_an_end_of_stream() {
     let quiet = shell("printf ready; sleep 60");
     #[cfg(windows)]
     let quiet = shell(
-        "$b = [Text.Encoding]::ASCII.GetBytes('ready'); [Console]::OpenStandardOutput().Write($b, 0, $b.Length); Start-Sleep -Seconds 60",
+        "$b = [Text.Encoding]::ASCII.GetBytes('ready'); [Console]::OpenStandardOutput().Write($b, 0, $b.Length); [Threading.Thread]::Sleep(60000)",
     );
     for pulled in [false, true] {
         let (result, error) = Runtime::new().unwrap().run(async |context| {
@@ -901,7 +914,7 @@ fn a_tail_costs_the_capture_class_its_bound() {
         format!(
             "$e = [Console]::OpenStandardError(); \
              function W($t) {{ $b = [Text.Encoding]::ASCII.GetBytes($t); $e.Write($b, 0, $b.Length); $e.Flush() }}; \
-             W ('first' + [char]10); while (-not (Test-Path '{}')) {{ Start-Sleep -Milliseconds 10 }}; W ('b' * 70000)",
+             W ('first' + [char]10); while (-not [IO.File]::Exists('{}')) {{ [Threading.Thread]::Sleep(10) }}; W ('b' * 70000)",
             seen.display()
         ),
     );
@@ -1126,8 +1139,8 @@ fn each_line_of_standard_error_arrives_while_the_child_runs() {
     let script = format!(
         "$e = [Console]::OpenStandardError(); \
          function W($t) {{ $b = [Text.Encoding]::ASCII.GetBytes($t); $e.Write($b, 0, $b.Length); $e.Flush() }}; \
-         W ('first' + [char]10); while (-not (Test-Path '{}')) {{ Start-Sleep -Milliseconds 10 }}; \
-         W 'sec'; Start-Sleep -Milliseconds 200; W ('ond' + [char]10); \
+         W ('first' + [char]10); while (-not [IO.File]::Exists('{}')) {{ [Threading.Thread]::Sleep(10) }}; \
+         W 'sec'; [Threading.Thread]::Sleep(200); W ('ond' + [char]10); \
          W ('y' * 1048576 + [char]10); W ('x' * 1048577 + [char]10 + 'last')",
         seen.display()
     );
@@ -1172,7 +1185,7 @@ fn the_output_of_a_child_arrives_while_others_are_quiet() {
     let (quiet, talker) = (spec("/bin/sleep", &["5"]), shell("echo line >&2"));
     #[cfg(windows)]
     let (quiet, talker) = (
-        shell("Start-Sleep -Seconds 5"),
+        shell("[Threading.Thread]::Sleep(5000)"),
         shell(
             "$e = [Console]::OpenStandardError(); $b = [Text.Encoding]::ASCII.GetBytes('line' + [char]10); \
              $e.Write($b, 0, $b.Length)",
@@ -1382,10 +1395,11 @@ fn the_cpu_time_of_a_tree_holds_its_descendants() {
     #[cfg(windows)]
     let (busy, idle) = (
         shell(&format!(
-            "$loop = Start-Process -FilePath '{}' \
-             -ArgumentList '-NoProfile','-Command','$i=0; while($i -lt 3000000){{$i++}}' \
-             -NoNewWindow -Wait -PassThru; $loop.TotalProcessorTime.Ticks",
-            system(r"WindowsPowerShell\v1.0\powershell.exe")
+            "{}$p.WaitForExit(); $p.TotalProcessorTime.Ticks",
+            descendant(
+                r"WindowsPowerShell\v1.0\powershell.exe",
+                "-NoProfile -Command $i=0; while($i -lt 3000000){$i++}"
+            )
         )),
         spec(&system("PING.EXE"), &["-n", "2", "127.0.0.1"]),
     );
@@ -1441,14 +1455,7 @@ fn grandchild(pid: Option<&Path>) -> String {
     #[cfg(unix)]
     let (start, id, wait) = ("sleep 600 & ".to_owned(), "$!", "wait");
     #[cfg(windows)]
-    let (start, id, wait) = (
-        format!(
-            "$p = Start-Process -FilePath '{}' -ArgumentList '-n','600','127.0.0.1' -NoNewWindow -PassThru; ",
-            system("PING.EXE")
-        ),
-        "$p.Id",
-        "Wait-Process -Id $p.Id",
-    );
+    let (start, id, wait) = (descendant("PING.EXE", "-n 600 127.0.0.1"), "$p.Id", "$p.WaitForExit()");
     let Some(pid) = pid else {
         return start;
     };
@@ -1456,7 +1463,7 @@ fn grandchild(pid: Option<&Path>) -> String {
     let write = format!("echo {id} > {}; echo ready >&2", pid.display());
     #[cfg(windows)]
     let write = format!(
-        "Set-Content -Path '{}' -Value {id}; [Console]::Error.WriteLine('ready')",
+        "[IO.File]::WriteAllText('{}', {id}); [Console]::Error.WriteLine('ready')",
         pid.display()
     );
     format!("{start}{write}; {wait}")

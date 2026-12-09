@@ -1,6 +1,6 @@
 # Environment variables
 
-subrosa writes this page from its surface table (`sr debug reference environment`). It gives each variable that `sr` reads, and each variable that it sets for an extension or for build-time code.
+subrosa writes this page from its surface table (`sr debug reference environment`). It gives each variable that `sr` reads, and each variable that it sets for an extension, for build-time code, or for a test.
 
 | Variable | What it does |
 | --- | --- |
@@ -40,6 +40,7 @@ subrosa writes this page from its surface table (`sr debug reference environment
 | `CARGO_REGISTRY_TOKEN` | The token of `crates-io`, as Cargo reads it. It comes before the credential provider of the registry. No child of a build or a test sees it. |
 | `CARGO_REGISTRIES_<NAME>_TOKEN` | The token of the registry `<name>`, in upper case with each `-` as `_`, as Cargo reads it. It comes before the credential provider of the registry. No child of a build or a test sees it. |
 | `RUST_BUILD_FACTS` | Set for build-time code: a JSON file with the facts of its action, which its key holds: the package, the unit, each direct dependency, and the closure. |
+| `RUSTC_WRAPPER` | Set to an empty value for each test process, so a Cargo that the test starts runs no wrapper of rustc. The server of a wrapper would keep the temporary directory of the test, which subrosa removes. |
 | `SUBROSA_STORE` | Sets the configuration key [`store`](configuration.md). |
 | `SUBROSA_JOBS` | Sets the configuration key [`jobs`](configuration.md). |
 | `SUBROSA_INDEX` | Sets the configuration key [`index`](configuration.md). |

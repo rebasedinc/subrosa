@@ -157,4 +157,9 @@ pub(super) const ENV: &[EnvVar] = &[
         summary: "Set for build-time code: a JSON file with the facts of its action, which its key holds: the \
                   package, the unit, each direct dependency, and the closure",
     },
+    EnvVar {
+        name: "RUSTC_WRAPPER",
+        summary: "Set to an empty value for each test process, so a Cargo that the test starts runs no wrapper of \
+                  rustc. The server of a wrapper would keep the temporary directory of the test, which subrosa removes",
+    },
 ];

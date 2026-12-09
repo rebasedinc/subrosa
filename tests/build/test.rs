@@ -2665,14 +2665,18 @@ fn a_junit_report_names_each_case_of_each_run() {
 
 /// Contract: each case process of a libtest binary runs with a private temporary directory, empty at its start, which
 /// goes when the case ends. So a test that names its files by a count of its process meets no file of another case, as
-/// all the tests of a binary share one process under `cargo test`. Catches a temporary directory that the case
-/// processes share, and a directory that a case leaves. Oracle: the fixture by hand: each test makes the directory
-/// `t-<count>` with the count of its process, and leaves it.
+/// all the tests of a binary share one process under `cargo test`. The process has an empty `RUSTC_WRAPPER`. Catches
+/// a temporary directory that the case processes share, and a directory that a case leaves. Catches a case with no
+/// `RUSTC_WRAPPER`: a Cargo that it starts then runs the `sccache` of the configuration of the user, whose new server
+/// keeps the directory that goes, and each later compile through that server fails. Oracle: the fixture by hand: each
+/// test makes the directory `t-<count>` with the count of its process, and leaves it. An empty `RUSTC_WRAPPER`
+/// overrides `build.rustc-wrapper` (the environment variables of the Cargo reference).
 #[test]
 fn each_case_runs_with_a_private_temporary_directory() {
     let scratch = Scratch::new("private-temporary");
     let counted = "static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);\n\n\
-                   fn counted() {\n    let temporary = std::env::temp_dir();\n    \
+                   fn counted() {\n    assert_eq!(std::env::var(\"RUSTC_WRAPPER\").as_deref(), Ok(\"\"));\n    \
+                   let temporary = std::env::temp_dir();\n    \
                    assert_eq!(std::fs::read_dir(&temporary).unwrap().count(), 0, \"a new directory is empty\");\n    \
                    let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);\n    \
                    std::fs::create_dir(temporary.join(format!(\"t-{next}\"))).unwrap();\n}\n\n\

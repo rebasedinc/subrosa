@@ -685,7 +685,10 @@ async fn attempts_alone(
     }
 }
 
-/// `spec` with `temporary` as its temporary directory, in place of that of subrosa.
+/// `spec` with `temporary` as its temporary directory, in place of that of subrosa, and with an empty
+/// `RUSTC_WRAPPER`. A Cargo that the process starts then runs no wrapper of rustc that its configuration names. The
+/// server of such a wrapper (`sccache`) outlives the process and keeps `temporary`, which subrosa removes, and each
+/// later compile of the user through that server then fails.
 fn with_temporary(spec: &mut ProcessSpec, temporary: &Path) {
     spec.env.retain(|(key, _)| {
         key.to_str()
@@ -696,6 +699,7 @@ fn with_temporary(spec: &mut ProcessSpec, temporary: &Path) {
             .iter()
             .map(|name| (OsString::from(name), temporary.as_os_str().to_owned())),
     );
+    spec.env.push(("RUSTC_WRAPPER".into(), OsString::new()));
 }
 
 /// The process `spec` under the trace of `traced`, with `temporary` as its temporary directory ([`with_temporary`]),

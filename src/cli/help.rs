@@ -282,7 +282,7 @@ pub(super) fn configuration(surface: &Surface) -> String {
 pub(super) fn environment(surface: &Surface) -> String {
     let mut out = "# Environment variables\n\nsubrosa writes this page from its surface table \
                    (`sr debug reference environment`). It gives each variable that `sr` reads, and each variable that \
-                   it sets for an extension or for build-time code.\n\n| Variable | What it does |\n| --- | --- |\n"
+                   it sets for an extension, for build-time code, or for a test.\n\n| Variable | What it does |\n| --- | --- |\n"
         .to_owned();
     for var in surface.env {
         writeln!(out, "| `{}` | {}. |", var.name, var.summary).unwrap_or_default();

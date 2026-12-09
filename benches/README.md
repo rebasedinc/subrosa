@@ -258,7 +258,7 @@ installs each tool at the version that the owner approves, and each record names
 | --- | --- | --- |
 | Warm no-op, edit, cold, and clean rebuild | `lab check NAME`, `lab build NAME`, `lab edit` | Cargo, sccache, `--against` mbx, Blaze, huacnlee/cargo, Mitts |
 | Cold workspace build with a named profile | `lab build --profile PROFILE NAME` | Cargo or another `sr` |
-| Ten consecutive commits | `lab replay NAME` | Cargo, Mitts, or another `sr` |
+| Ten consecutive commits | `lab replay NAME` | Cargo, `--against` mbx, Mitts, or another `sr` |
 | A test run with no change, cold, and no reuse | `lab test NAME` | Cargo, Nextest, `--against` Blaze |
 | A second worktree and a branch switch, and bytes | `lab worktree NAME...` | Cargo, sccache, `--against` mbx, huacnlee/cargo, Mitts |
 | A warm `sr doc` | `lab doc NAME` | Cargo |
@@ -266,7 +266,7 @@ installs each tool at the version that the owner approves, and each record names
 | Coverage (8.12, 12.8) | `lab coverage NAME` | cargo-llvm-cov |
 | Concurrent clients (8.4) | `lab agents --clients N NAME...` | Cargo, `--against` mbx, huacnlee/cargo, Mitts |
 | Fresh locks for all imported workspaces, with their differences | `lab lock NAME` | Cargo |
-| The four views of the homepage card, one run each | `lab hero [VIEW...]` | Cargo, sccache, Kache, Mitts, Nextest ([views](../benchmarks/hero/README.md)) |
+| The four views of the homepage card, one run each | `lab hero [VIEW...]` | Cargo, sccache, Kache, mbx, Mitts, Nextest ([views](../benchmarks/hero/README.md)) |
 | Reuse after a change of an input that the build does not declare | `lab stale` | Cargo, sccache, Kache, Mitts, and each of mbx, Forge, and Flint on the `PATH` |
 | Top crates in 12 worktrees each, cold, with subrosa as a trial | `lab study [--count N]` | Cargo, Mitts |
 

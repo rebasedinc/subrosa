@@ -1,4 +1,4 @@
-//! `cargo xtask lab hero [VIEW...]`: the views of the four-way homepage card on this host, with one run of each tool
+//! `cargo xtask lab hero [VIEW...]`: the views of the homepage card on this host, with one run of each tool
 //! (owner, 2026-12-08). The views are `worktrees` (ripgrep), `parallel` (Tokio), and `tests` (rustls). With no view,
 //! all three run. The fourth view, CI, runs on fresh GitHub runners in the public repository `rebasedinc/subrosa-bench`.
 //!
@@ -25,7 +25,8 @@ use subrosa::{
 
 use super::{
     BUILD, Cost, Json, Sccache, Summary, WORKTREE_RUN, bench, cargo_binary, cargo_command, clients, compiled,
-    completed, named, nanoseconds, revision, scratch, spec, sr_command, sr_toolchain, step, worktree_patch, write,
+    completed, mbx_command, named, nanoseconds, revision, scratch, spec, sr_command, sr_toolchain, step,
+    worktree_patch, write,
 };
 use crate::run;
 
@@ -130,8 +131,8 @@ impl View {
         let logs = bench::baseline_dir()?.join(format!("hero-{name}-{}", started.as_secs()));
         fs::create_dir_all(&logs).map_err(named(&logs))?;
         let tools: &[&'static str] = match name {
-            "worktrees" => &["subrosa", "cargo", "sccache", "kache"],
-            "parallel" => &["subrosa", "cargo-isolated", "cargo-shared", "mitts"],
+            "worktrees" => &["subrosa", "cargo", "sccache", "kache", "mbx"],
+            "parallel" => &["subrosa", "cargo-isolated", "cargo-shared", "mitts", "mbx"],
             _ => &["subrosa", "cargo-test", "nextest", "kache-nextest"],
         };
         // One run gives one order. The minute of the start rotates it across views and hosts.
@@ -155,6 +156,7 @@ impl View {
     fn command(&self, tool: &str, (trial, tree): (&Path, &Path), args: &[&str], tools: &Tools) -> Command {
         let mut command = match tool {
             "subrosa" => sr_command(&self.sr, tree, (&trial.join("store"), &self.compiler), args),
+            "mbx" => mbx_command(&tools.mbx, (&self.cargo, &self.toolchain), (tree, trial), args),
             "mitts" => {
                 let mut command = cargo_command(&tools.mitts, &self.toolchain, tree, &trial.join("home"), args);
                 // Equal work: the units of the workspace serve each worktree, as in subrosa.
@@ -413,6 +415,7 @@ impl Out {
 struct Tools {
     sccache: PathBuf,
     kache: PathBuf,
+    mbx: PathBuf,
     mitts: PathBuf,
     nextest: PathBuf,
 }
@@ -430,6 +433,7 @@ impl Tools {
         Ok(Self {
             sccache: take("sccache"),
             kache: take("kache"),
+            mbx: take("mbx"),
             mitts: take("mitts"),
             nextest: take("cargo-nextest"),
         })
@@ -440,7 +444,7 @@ impl Tools {
 /// empty `target/`. The time of B is the headline. A pinned edit in B then gives the first-edit time. The `rg` of B must
 /// search with its own source before and after the edit.
 fn worktrees(view: &View, out: &mut Out, summary: &mut Summary) -> Result<(), String> {
-    let tools = Tools::find(&["sccache", "kache"], summary)?;
+    let tools = Tools::find(&["sccache", "kache", "mbx"], summary)?;
     out.settings
         .push(("kache executables", "cached (KACHE_CACHE_EXECUTABLES=1)".to_owned()));
     bench::trial_worktrees(&view.dir, 2 * view.order.len(), true, |trees| {
@@ -543,7 +547,7 @@ fn worktrees(view: &View, out: &mut Out, summary: &mut Summary) -> Result<(), St
 /// time until all five finish is the headline. Each build must report the warning of its own edit and of no other. A
 /// build that reports the warning of another edit reused the output of another worktree.
 fn parallel(view: &View, out: &mut Out, summary: &mut Summary) -> Result<(), String> {
-    let tools = Tools::find(&["mitts"], summary)?;
+    let tools = Tools::find(&["mitts", "mbx"], summary)?;
     let library = "tokio/src/lib.rs";
     out.settings
         .push(("build", "build --locked --workspace, five clients at once".to_owned()));

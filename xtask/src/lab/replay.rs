@@ -7,8 +7,8 @@ use crate::run::{git, installed_cargo, named, output};
 use std::{fs, path::Path};
 
 pub(super) fn run(name: &str, runs: usize, sr: &Path, base: &Base, summary: &mut Summary) -> Result<(), String> {
-    if !matches!(base, Base::Cargo | Base::Sr(_) | Base::Mitts { .. }) {
-        return Err("lab replay takes Cargo, Mitts, or another sr".to_owned());
+    if !matches!(base, Base::Cargo | Base::Sr(_) | Base::Mbx(_) | Base::Mitts { .. }) {
+        return Err("lab replay takes Cargo, Mr. Boxington, Mitts, or another sr".to_owned());
     }
     let project = bench::CORPUS
         .iter()

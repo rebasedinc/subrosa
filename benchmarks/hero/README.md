@@ -1,12 +1,12 @@
 # Homepage card benchmarks
 
-The homepage card compares subrosa with three other setups in four views on four platforms. Each tool runs once on
-each host (owner, 2026-12-08). The card compares subrosa with the fastest valid setup of each view.
+The homepage card compares subrosa with the other setups of each view, in four views on four platforms. Each tool
+runs once on each host (owner, 2026-12-08). The card compares subrosa with the fastest valid setup of each view.
 
 | View | Project | Setups |
 | --- | --- | --- |
-| [Worktrees](#worktrees) | ripgrep 15.2.0, `e89fff89ac9af12e8d4ce9d5fd07beb408ca730f` | subrosa, Cargo, Cargo + sccache, Cargo + Kache |
-| [Parallel](#parallel) | Tokio 1.53.1, `75fef53d0a8590c2d1dbb63672aa7b7d1ef51155` | subrosa, Cargo with separate targets, Cargo with one shared target, Mitts |
+| [Worktrees](#worktrees) | ripgrep 15.2.0, `e89fff89ac9af12e8d4ce9d5fd07beb408ca730f` | subrosa, Cargo, Cargo + sccache, Cargo + Kache, Cargo + mbx |
+| [Parallel](#parallel) | Tokio 1.53.1, `75fef53d0a8590c2d1dbb63672aa7b7d1ef51155` | subrosa, Cargo with separate targets, Cargo with one shared target, Mitts, Cargo + mbx |
 | [Tests](#tests) | rustls 0.23.48, `caa8b108a545eebbb9e7425a501660f464389a82` | subrosa, `cargo test`, Nextest, Cargo + Kache + Nextest |
 | [CI](#ci) | Bevy 0.19.1, `b56fc29d3016e641754765244b5ba3f9cc504671` | subrosa shards, Cargo matrix, Cargo matrix + Rust Cache, Nextest archive |
 
@@ -31,6 +31,7 @@ The log directory holds the output of each command.
 | --- | --- |
 | sccache | 0.20.1 |
 | Kache | 2.4.0 |
+| mbx | 1.32.0 |
 | Mitts | 0.5.10 |
 | Nextest | 0.9.152 |
 
@@ -47,8 +48,8 @@ check of another setup puts that setup in `raw.invalid`. The card must not use a
 5. The `rg` of worktree B must then print `1 lines with matches`.
 
 Kache caches executables on each host (`KACHE_CACHE_EXECUTABLES=1`). Kache leaves this setting off by default on
-Windows only. Each setup has a private cache in its trial. The record keeps the sccache counts and the Kache statistics
-after the build of B, which show the cache hits.
+Windows only. mbx (Mr. Boxington) runs Cargo with its cache and no remote cache. Each setup has a private cache in its
+trial. The record keeps the sccache counts and the Kache statistics after the build of B, which show the cache hits.
 
 ## Parallel
 
@@ -58,8 +59,8 @@ after the build of B, which show the cache hits.
 4. The build of each worktree must report the warning of its own edit and of no other edit.
 
 A build that reports the warning of another edit reused the output of another worktree. Mitts shares the units of the workspace across worktrees
-(`MITTS_SHARE_WORKSPACE_CRATES=1`), as subrosa does. The record gives the CPU time, the peak memory of all five builds,
-and the allocated bytes of each setup.
+(`MITTS_SHARE_WORKSPACE_CRATES=1`), as subrosa does. mbx shares one cache between the five builds. The record gives the
+CPU time, the peak memory of all five builds, and the allocated bytes of each setup.
 
 ## Tests
 

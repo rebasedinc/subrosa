@@ -68,7 +68,7 @@
 //! - `replay`: build the ten first-parent commits before a corpus release, oldest first.
 //! - `observer`: the same release binary with collection off and on for a warm no-op and one or five cold clients.
 //! - `agents`: `--clients` clients of each named project at once, cold ([`agents`]).
-//! - `hero`: the views of the four-way homepage card, one run of each tool ([`hero`]).
+//! - `hero`: the views of the homepage card, one run of each tool ([`hero`]).
 //! - `stale`: the stale-reuse corpus, whose builds read inputs that they do not declare ([`stale`]).
 //! - `study [--count N]`: Cargo, Mitts, and a trial of subrosa in 12 worktrees of each of `N` top crates ([`study`]).
 //! - `tls`, with no name: the handshake matrix. Measures connection and `tls::Session` handshake times for each origin.

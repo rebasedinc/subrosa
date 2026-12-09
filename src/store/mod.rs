@@ -40,6 +40,36 @@
 
 pub(crate) mod claim;
 
+/// An immutable object store. Publication preserves the first complete object at its address.
+pub(crate) trait Backend {
+    /// The address retained by the caller after publication.
+    type Address;
+
+    /// Publishes a staged file whose producer verified its digest and length.
+    async fn put_blob(
+        &self,
+        runtime: &crate::sys::rt::Context,
+        file: PathBuf,
+        digest: B3,
+        length: u64,
+    ) -> io::Result<Self::Address>;
+}
+
+impl Backend for Store {
+    type Address = PathBuf;
+
+    async fn put_blob(
+        &self,
+        runtime: &crate::sys::rt::Context,
+        file: PathBuf,
+        digest: B3,
+        length: u64,
+    ) -> io::Result<PathBuf> {
+        let store = self.clone();
+        runtime.blocking(0, move || store.publish_blob(&file, digest, length)).await
+    }
+}
+
 use std::{
     ffi::{OsStr, OsString},
     fs,

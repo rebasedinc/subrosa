@@ -805,7 +805,7 @@ pub(super) fn read(
                 let path = path.as_deref().map(Path::new).map(|path| name(place, path));
                 let target = path.map_or_else(String::new, |path| format!(" for `{}`", path.display()));
                 format!(
-                    "`{program}` received metadata that Subrosa cannot validate from {:?}{target} (class {}, status 0x{:08x}, capacity {}, flags 0x{:x})",
+                    "`{program}` received metadata that subrosa cannot validate from {:?}{target} (class {}, status 0x{:08x}, capacity {}, flags 0x{:x})",
                     query.api, query.class, query.status, query.capacity, query.flags
                 )
             });

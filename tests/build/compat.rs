@@ -1629,7 +1629,7 @@ fn a_macro_that_uses_unverified_windows_file_metadata_keeps_its_reason() {
     }
     let attributes = "native file metadata that its trace cannot validate";
     // Both size calls request FILE_COMPRESSION_INFORMATION, a 16-byte record of class 28, for the manifest.
-    let allocated = "metadata that Subrosa cannot validate from NtQueryInformationFile for `subrosa.toml` (class 28, status 0x00000000, capacity 16, flags 0x0)";
+    let allocated = "metadata that subrosa cannot validate from NtQueryInformationFile for `subrosa.toml` (class 28, status 0x00000000, capacity 16, flags 0x0)";
     for (name, reply) in members.into_iter().zip([attributes, allocated, allocated]) {
         let why = scratch.sr(&["why", "rebuild", name]);
         let why = String::from_utf8(why.stdout).unwrap();

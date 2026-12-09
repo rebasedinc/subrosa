@@ -18,8 +18,8 @@ use subrosa::{
 };
 
 use super::{
-    Cost, Json, Summary, bench, cargo_binary, cargo_command, clients, compiled, named, read, remove_tree, revision,
-    root, scratch, sr_command, sr_toolchain, step,
+    Cost, Json, Summary, bench, cargo_binary, cargo_command, clients, named, read, remove_tree, revision, root,
+    scratch, sr_command, sr_toolchain, step,
 };
 use crate::{compat, run};
 
@@ -115,6 +115,7 @@ pub(super) fn run(count: usize, summary: &mut Summary) -> Result<(), String> {
                             let mut command = cargo_command(&mitts, &toolchain, tree, &at.join("home"), args);
                             command
                                 .env("MITTS_CACHE_DIR", at.join("cache/mitts"))
+                                .env("MITTS_LOG_COMPILE", "1")
                                 .env("MITTS_SHARE_WORKSPACE_CRATES", "1");
                             command
                         }
@@ -192,7 +193,15 @@ pub(super) fn run(count: usize, summary: &mut Summary) -> Result<(), String> {
                                     })
                                     .count() as u64
                             }
-                            _ => outputs.iter().map(|(_, text)| compiled(text)).sum(),
+                            // Mitts compiles a missed build script before it counts the package's compiler invocation.
+                            _ => outputs
+                                .iter()
+                                .flat_map(|(_, text)| text.lines())
+                                .filter(|line| {
+                                    line.starts_with("[mitts::compile] package=")
+                                        || line.starts_with("[mitts::build_script] miss ")
+                                })
+                                .count() as u64,
                         })
                     };
                 costs[tool] = Some(Sample {

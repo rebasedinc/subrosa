@@ -11,7 +11,7 @@ use crate::run::{
     RustcVersion, Toolchain, cargo, output, overrides, pinned_toolchain, probe, qualified, read, root, step,
 };
 
-/// Every tool beyond the toolchain: the installed crate, the Cargo
+/// The native gate tools: the installed crate, the Cargo
 /// subcommand, and the exact version. The only authority for these pins.
 pub(crate) const TOOLS: &[(&str, &str, &str)] = &[
     ("cargo-deny", "deny", "0.22.3"),
@@ -27,11 +27,20 @@ pub(crate) const OLD_RUSTC: &str = "1.78.0";
 /// `cargo xtask tools`: installs every pinned tool that is missing or at
 /// another version, from source with the pinned nightly and `--locked`. Then
 /// it installs the old compiler through rustup when rustup does not have it.
+/// The mutation audit needs only Nextest and cargo-mutants.
 pub(crate) fn install(args: &[String]) -> Result<(), String> {
-    if let Some(unknown) = args.first() {
-        return Err(format!("`tools` takes no arguments; got `{unknown}`"));
-    }
-    for &(krate, subcommand, version) in TOOLS {
+    let mutation = match args {
+        [] => false,
+        [mode] if mode == "mutation" => true,
+        _ => return Err("usage: cargo xtask tools [mutation]".to_owned()),
+    };
+    let extra = mutation.then_some(("cargo-mutants", "mutants", crate::mutants::VERSION));
+    for (krate, subcommand, version) in TOOLS
+        .iter()
+        .copied()
+        .filter(|tool| !mutation || tool.1 == "nextest")
+        .chain(extra)
+    {
         if installed_version(subcommand).as_deref() == Some(version) {
             eprintln!("── {krate} {version}: installed");
             continue;
@@ -52,6 +61,12 @@ pub(crate) fn install(args: &[String]) -> Result<(), String> {
                 "--quiet",
             ]),
         )?;
+        if installed_version(subcommand).as_deref() != Some(version) {
+            return Err(format!("{krate} did not report {version} after installation"));
+        }
+    }
+    if mutation {
+        return Ok(());
     }
     if old_rustc().as_deref() != Some(OLD_RUSTC) {
         step(

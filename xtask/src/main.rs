@@ -38,6 +38,7 @@ Commands
   gate [--check]
                       The full gate: each fix, then each check. CI passes --check, which writes nothing
   tools               Install or repair the pinned tools (cargo-nextest, cargo-deny, rustc 1.78.0)
+  tools mutation      Install or repair cargo-nextest and cargo-mutants for the mutation audit
   tools-check         Verify the pinned toolchain, components, and tools, installing nothing
   sha256 FILE...      Print each file's SHA-256 digest through rscrypto
   update [--check | --workspace]
@@ -54,6 +55,7 @@ Commands
                             (--features LIST after a project enables them in it; --corpus takes the oracle corpus,
                             and --project NAME one project of it; --plan-only compares the plans and builds nothing,
                             and --large takes the large projects)
+  mutants leaves            Check the leaf count and hash with their behavioral test
   mutants --since REV       Mutation audit since REV (--jobs N, repeat --file GLOB to select files, --filter REGEX, --shard I/N, --list)
   compat list [--count N]   Write the N crates of crates.io with the most downloads (1000) to benches/compat/crates.txt
   compat run [--count N] [--jobs J] [--seconds S] [--work DIR] [NAME...]

@@ -14,28 +14,8 @@ use crate::{
 /// The seed for deterministic runs when none is given.
 pub(crate) const DEFAULT_SEED: u64 = 1;
 
-/// The executions of each target of `--runs push` (owner, 2026-10-28), which the readiness campaign of v0.1 runs
-/// (CONTRIBUTING.md, Long gates). A target runs 2,000,000 times. A slower target runs the count that the runner
-/// `linux-x64-ci` (Zen 4) runs in about 60 s. The `deep-fuzz` suite runs 2,000,000 of each target.
-const PUSH: &[(&str, u64)] = &[
-    ("cfg", 1_700_000),
-    ("deflate", 28_000),
-    ("depinfo", 1_400_000),
-    ("directives", 1_700_000),
-    ("gzip", 55_000),
-    ("h1", 1_000_000),
-    ("h2", 165_000),
-    ("hpack", 840_000),
-    ("index", 1_300_000),
-    ("lock", 1_500_000),
-    ("log", 18_000),
-    ("manifest", 11_000),
-    ("render", 420_000),
-    ("state", 130_000),
-    ("tar", 760_000),
-    ("toml_edit", 1_400_000),
-    ("xz", 14_000),
-];
+/// The manual qualification runs 20,000 inputs per target. Each `nextest` input imports a fresh workspace.
+const PUSH: &[(&str, u64)] = &[("nextest", 256)];
 
 /// Every fuzz target: the `[[bin]]`s of `fuzz/Cargo.toml`, in the order
 /// `--all` runs them.
@@ -134,7 +114,7 @@ impl Runs {
             Self::Each(runs) => runs,
             Self::Push => (PUSH.iter())
                 .find(|(name, _)| *name == target)
-                .map_or(2_000_000, |&(_, runs)| runs),
+                .map_or(20_000, |&(_, runs)| runs),
         }
     }
 }

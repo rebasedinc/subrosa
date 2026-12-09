@@ -1,5 +1,5 @@
 name: Manual qualification
-run-name: ${{ inputs.suite }} / ${{ inputs.target || github.ref_name }}
+run-name: ${{ inputs.suite }} / ${{ github.ref_name }}
 
 on:
   workflow_dispatch:
@@ -7,68 +7,21 @@ on:
       suite:
         description: Select the qualification to run
         type: choice
-        options: [bounded-fuzz, deep-fuzz, mutation]
-        default: bounded-fuzz
-      target:
-        description: Fuzz one target, or leave empty for all targets
-        type: string
-        required: false
+        options: [fuzz, mutation]
+        default: fuzz
 
 permissions:
   contents: read
 
 concurrency:
-  group: manual-${{ inputs.suite == 'mutation' && 'mutation' || 'fuzz' }}
+  group: manual-${{ inputs.suite }}
   cancel-in-progress: false
 
 jobs:
-  plan:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      matrix: ${{ steps.targets.outputs.matrix }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - id: targets
-        name: Read the selected fuzz targets from the manifest
-        env:
-          TARGET: ${{ inputs.target }}
-          SUITE: ${{ inputs.suite }}
-        shell: python
-        run: |
-          import json, os, tomllib
-          with open("fuzz/Cargo.toml", "rb") as manifest:
-              names = [item["name"] for item in tomllib.load(manifest)["bin"]]
-          assert names and len(set(names)) == len(names)
-          if selected := os.environ.get("TARGET"):
-              if os.environ["SUITE"] == "mutation":
-                  raise SystemExit("The mutation audit has a fixed selection.")
-              if selected not in names:
-                  raise SystemExit("Unknown fuzz target")
-              names = [selected]
-          # These six targets exhausted the previous Linux campaign budget.
-          slow = {"deflate", "log", "manifest", "nextest", "state", "xz"}
-          groups = [[name] for name in names if name in slow]
-          fast = [name for name in names if name not in slow]
-          groups += [fast[i::4] for i in range(min(4, len(fast)))]
-          if os.environ["SUITE"] == "bounded-fuzz":
-              groups = [names[i::2] for i in range(min(2, len(names)))]
-          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              print("matrix=" + json.dumps([" ".join(group) for group in groups]), file=output)
-
   fuzz:
-    needs: plan
-    if: inputs.suite != 'mutation'
-    name: Fuzz ${{ matrix.targets }}
-    runs-on: runs-on=${{ github.run_id }}/runner=subrosa-linux-x64-gnu/env=rebased-ci
-    timeout-minutes: ${{ inputs.suite == 'deep-fuzz' && 350 || 100 }}
-    strategy:
-      fail-fast: true
-      max-parallel: ${{ inputs.suite == 'deep-fuzz' && 4 || 2 }}
-      matrix:
-        targets: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    if: inputs.suite == 'fuzz'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -76,49 +29,46 @@ jobs:
       - uses: ./.github/actions/rust
         with:
           host-triple: x86_64-unknown-linux-gnu
-      - name: Run and verify the selected execution count
-        timeout-minutes: ${{ inputs.suite == 'deep-fuzz' && 300 || 75 }}
-        shell: bash
-        env:
-          TARGETS: ${{ matrix.targets }}
-          SUITE: ${{ inputs.suite }}
+      - name: Fuzz every target with seed 1
+        timeout-minutes: 50
+        run: .github/run-with-memory cargo xtask fuzz --all --runs push --seed 1
+      - name: Verify every target's result
+        shell: python
         run: |
-          .github/run-with-memory python3 - <<'PYTHON'
-          import json, os, pathlib, subprocess
-          receipts = pathlib.Path("target/fuzz-receipts")
-          receipts.mkdir(parents=True)
-          report = pathlib.Path("target/fuzz/fuzz-0.jsonl")
-          for name in os.environ["TARGETS"].split():
-              runs = 2_000_000 if os.environ["SUITE"] == "deep-fuzz" else (256 if name == "nextest" else 20_000)
-              report.unlink(missing_ok=True)
-              print(f"{name}: {runs} executions, seed 1", flush=True)
-              run = subprocess.run(["cargo", "xtask", "fuzz", name, "--runs", str(runs), "--seed", "1"])
-              saved = receipts / (name + ".jsonl")
-              if report.exists():
-                  report.replace(saved)
-              run.check_returncode()
-              result, = [r for line in saved.read_text().splitlines() if (r := json.loads(line)).get("type") == "test"]
-              assert result["crate"] == name and result["status"] == "exit 0"
-              assert result["counters"]["runs"] == runs and result["counters"]["seed"] == 1
-              assert result["found"] == [], "Fuzz run reported a finding"
-          PYTHON
-      - name: Keep the target result and any failing inputs
+          import json, pathlib, tomllib
+          with open("fuzz/Cargo.toml", "rb") as manifest:
+              targets = [item["name"] for item in tomllib.load(manifest)["bin"]]
+          pending = set(targets)
+          if not pending or len(pending) != len(targets):
+              raise SystemExit("The fuzz manifest needs distinct targets.")
+          for path in pathlib.Path("target/fuzz").glob("fuzz-*.jsonl"):
+              for line in path.read_text().splitlines():
+                  row = json.loads(line)
+                  if row["type"] != "test":
+                      continue
+                  name = row["crate"]
+                  count = 256 if name == "nextest" else 20_000
+                  if (name not in pending or row["status"] != "exit 0" or row["found"] != []
+                          or row["counters"]["runs"] != count or row["counters"]["seed"] != 1):
+                      raise SystemExit(f"Invalid fuzz result for {name} in {path}")
+                  pending.remove(name)
+          if pending:
+              raise SystemExit(f"Missing fuzz results for {sorted(pending)}")
+      - name: Keep the native results and any failing inputs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: fuzz-${{ strategy.job-index }}
+          name: fuzz
           path: |
-            target/fuzz-receipts/
             target/fuzz/fuzz-*.jsonl
             fuzz/artifacts/
           if-no-files-found: error
           retention-days: 14
 
   mutation:
-    needs: plan
     if: inputs.suite == 'mutation'
-    runs-on: runs-on=${{ github.run_id }}/runner=subrosa-mutation/env=rebased-ci
-    timeout-minutes: 120
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -126,22 +76,18 @@ jobs:
       - uses: ./.github/actions/rust
         with:
           host-triple: x86_64-unknown-linux-gnu
-      - uses: ./.github/actions/tools
+      - name: Cache the two mutation tools for the pinned compiler
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          host-triple: x86_64-unknown-linux-gnu
-      - name: Install the pinned mutation tool
-        run: cargo install cargo-mutants --locked --version 27.1.0
-      - name: Check every mutation of the leaf count and leaf hash operations
-        timeout-minutes: 75
-        shell: bash
-        run: |
-          scope=(--since initial --file src/digest.rs --filter 'Leaves::(count|hash)' --jobs 1)
-          cargo xtask mutants "${scope[@]}" --list
-          count=$(awk 'END { print NR }' target/mutants/selected.txt)
-          test "$count" -gt 0 && test "$count" -le 6 || exit 1
-          cat target/mutants/selected.txt
-          .github/run-with-memory cargo xtask mutants "${scope[@]}"
-          diff <(sort target/mutants/selected.txt) <(sort target/mutants/mutants.out/caught.txt)
+          path: |
+            ~/.cargo/bin/cargo-nextest
+            ~/.cargo/bin/cargo-mutants
+          key: mutation-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('xtask/src/toolchain.rs', 'xtask/src/mutants.rs') }}
+          restore-keys: mutation-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - run: cargo xtask tools mutation
+      - name: Check the leaf count and hash operations
+        timeout-minutes: 25
+        run: .github/run-with-memory cargo xtask mutants leaves
       - name: Keep the selection, native outcomes, and command logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

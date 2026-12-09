@@ -1,9 +1,10 @@
 //! `cargo xtask mutants --since <rev> [--jobs N] [--out DIR] [--file GLOB]... [--filter REGEX] [--shard I/N] [--list]`: a focused mutation audit.
 //! cargo-mutants mutates changed code in `src/`. Nextest runs each mutant's tests, three mutants at a time by default.
 //! Each audit requires the pinned cargo-mutants release.
+//! `cargo xtask mutants leaves` checks the leaf count and hash against their behavioral test.
 //!
-//! The audit tests the committed tree: a local clone of `HEAD` in `<out>/tree`, which one build warms. Each worker
-//! copies that build, so no worker builds the dependencies again. Builds omit debug info, which tests do not read.
+//! The audit tests a local clone of `HEAD` in `<out>/tree`. One worker runs in this clone.
+//! When the audit uses multiple workers, each copies a warm build. Builds omit debug info.
 //! Capped rustc lints permit lint-only mutants, such as unused parameters, to compile. Tests determine their outcome.
 //! One pass runs the selected mutants. Missing outcomes, missed mutants, and timeouts fail the audit.
 
@@ -18,16 +19,26 @@ use crate::run::{self, named, read, root, step, write};
 use subrosa::format::json::{Event, Reader};
 
 /// The release of cargo-mutants that the audit takes (owner approval, 2026-10-07).
-const VERSION: &str = "cargo-mutants 27.1.0";
+pub(crate) const VERSION: &str = "27.1.0";
 
 /// The outcomes of cargo-mutants, by the name of the file that lists them.
 const OUTCOMES: [&str; 4] = ["caught", "missed", "timeout", "unviable"];
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
-    let usage = "usage: cargo xtask mutants --since <rev> [--jobs N] [--out DIR] [--file GLOB]... [--filter REGEX] [--shard I/N] [--list]";
+    let usage = "usage: cargo xtask mutants leaves | --since <rev> [--jobs N] [--out DIR] [--file GLOB]... [--filter REGEX] [--shard I/N] [--list]";
+    let leaves = args == ["leaves"];
     let (mut since, mut jobs, mut out) = (None, "3", root().join("target/mutants"));
     let (mut filter, mut shard, mut list) = (None, None, false);
     let mut files = Vec::new();
+    let args = if leaves {
+        since = Some("initial");
+        jobs = "1";
+        files.push("src/digest.rs");
+        filter = Some("Leaves::(count|hash)");
+        &[][..]
+    } else {
+        args
+    };
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         if arg == "--list" {
@@ -50,9 +61,9 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     // The audit runs in the clone, so a relative `--out` would name another directory there.
     let out = std::path::absolute(&out).map_err(named(&out))?;
     let found = run::output(&mut run::cargo(&["mutants", "--version"])).unwrap_or_default();
-    if found != VERSION {
+    if found != format!("cargo-mutants {VERSION}") {
         return Err(format!(
-            "the audit needs {VERSION}, found `{found}`: cargo install cargo-mutants --locked --version 27.1.0"
+            "the audit needs cargo-mutants {VERSION}, found `{found}`. Run cargo xtask tools mutation."
         ));
     }
     let tree = out.join("tree");
@@ -96,13 +107,9 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         &patch,
         "--test-tool",
         "nextest",
-        "--jobs",
-        jobs,
         "--cargo-arg=--locked",
         "--baseline",
         "run",
-        "--copy-target",
-        "true",
         "--cap-lints",
         "true",
         "--colors",
@@ -114,6 +121,18 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         "--output",
         &output,
     ];
+    // The audit owns this clone. One worker can reuse its baseline build in place.
+    if jobs == "1" {
+        args.push("--in-place");
+    } else {
+        args.extend(["--jobs", jobs, "--copy-target", "true"]);
+    }
+    if leaves {
+        args.extend([
+            "--cargo-arg=--lib",
+            "--cargo-test-arg=--filterset=test(=digest::tests::leaves_hash_to_the_digest_of_the_whole_input)",
+        ]);
+    }
     for file in files {
         args.extend(["--file", file]);
     }
@@ -128,6 +147,14 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     if selected.is_empty() {
         return Err("no mutants selected. Check --since, --file, and --filter.".to_owned());
     }
+    if leaves
+        && (selected.lines().count() > 6
+            || !["Leaves::count", "Leaves::hash"]
+                .iter()
+                .all(|name| selected.contains(name)))
+    {
+        return Err("the leaf audit requires mutations of both operations and at most six mutations".to_owned());
+    }
     // Version 27.1.0 bypasses regex filters when it creates struct-field deletions.
     if filter.is_some() && selected.lines().any(|name| name.contains(": delete field ")) {
         return Err(
@@ -137,13 +164,15 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     if list {
         return Ok(());
     }
-    step(
-        "warm build",
-        debugless(&mut run::cargo_in(
-            &tree,
-            &["nextest", "run", "--locked", "--no-run", "--package", "subrosa"],
-        )),
-    )?;
+    if jobs != "1" {
+        step(
+            "warm build",
+            debugless(&mut run::cargo_in(
+                &tree,
+                &["nextest", "run", "--locked", "--no-run", "--package", "subrosa"],
+            )),
+        )?;
+    }
     eprintln!("── cargo mutants since {since}");
     let status = debugless(&mut run::cargo_in(&tree, &args))
         .status()
@@ -152,7 +181,12 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     if !matches!(status.code(), Some(0 | 2 | 3)) {
         return Err(format!("cargo-mutants failed ({status})"));
     }
-    report(&out.join("mutants.out"), &selected, shard.is_none())?;
+    let required = if leaves {
+        selected.lines().count()
+    } else {
+        usize::from(shard.is_none())
+    };
+    report(&out.join("mutants.out"), &selected, required)?;
     if !status.success() {
         return Err(format!("cargo-mutants failed ({status})"));
     }
@@ -162,12 +196,13 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
 /// `command` with no debug info in the profiles that tests build.
 fn debugless(command: &mut Command) -> &mut Command {
     command
+        .env_remove("CARGO_MUTANTS_JOBS")
         .env("CARGO_PROFILE_DEV_DEBUG", "0")
         .env("CARGO_PROFILE_TEST_DEBUG", "0")
 }
 
 /// Requires one outcome per selected mutant. A timeout is incomplete evidence, never a caught mutant.
-fn report(dir: &Path, selected: &str, whole_audit: bool) -> Result<(), String> {
+fn report(dir: &Path, selected: &str, required: usize) -> Result<(), String> {
     let mut actual = Vec::new();
     let mut counts = [0; 4];
     for (outcome, count) in OUTCOMES.iter().zip(&mut counts) {
@@ -184,7 +219,7 @@ fn report(dir: &Path, selected: &str, whole_audit: bool) -> Result<(), String> {
     }
     let [caught, missed, timeout, unviable] = counts;
     eprintln!("   {caught} caught, {missed} missed, {timeout} timed out, {unviable} unviable");
-    if (whole_audit && caught == 0) || missed != 0 || timeout != 0 {
+    if caught < required || missed != 0 || timeout != 0 {
         return Err(format!("mutation audit incomplete: inspect {}", dir.display()));
     }
     let path = dir.join("outcomes.json");
@@ -259,18 +294,18 @@ mod tests {
             native_outcomes(&["{\"Failure\":100}", "{\"Failure\":100}"]),
         )
         .unwrap();
-        assert_eq!(report(&dir, "guard\nlimit", true), Ok(()));
+        assert_eq!(report(&dir, "guard\nlimit", 2), Ok(()));
         for names in ["", "guard\n", "guard\nguard\n", "guard\nother\n"] {
             fs::write(&caught, names).unwrap();
             assert_eq!(
-                report(&dir, "guard\nlimit", true),
+                report(&dir, "guard\nlimit", 2),
                 Err("mutation outcomes do not match the selection. Inspect selected.txt and mutants.out.".to_owned())
             );
         }
         fs::write(&caught, "guard\nlimit\n").unwrap();
         let missing = dir.join("timeout.txt");
         fs::remove_file(&missing).unwrap();
-        let error = report(&dir, "guard\nlimit", true).unwrap_err();
+        let error = report(&dir, "guard\nlimit", 2).unwrap_err();
         assert!(error.starts_with(&format!("{}:", missing.display())), "{error}");
     }
 
@@ -283,13 +318,14 @@ mod tests {
         for names in [
             ["guard\n", "limit\n", "", ""],
             ["guard\n", "", "limit\n", ""],
+            ["guard\n", "", "", "limit\n"],
             ["", "", "", "guard\nlimit\n"],
         ] {
             for (outcome, names) in OUTCOMES.iter().zip(names) {
                 fs::write(dir.join(format!("{outcome}.txt")), names).unwrap();
             }
             assert_eq!(
-                report(&dir, "guard\nlimit", true),
+                report(&dir, "guard\nlimit", 2),
                 Err(format!("mutation audit incomplete: inspect {}", dir.display()))
             );
         }

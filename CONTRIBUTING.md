@@ -33,7 +33,7 @@ cargo xtask sha256 <file>...         # print SHA-256 digests through rscrypto
 cargo xtask update [--check]        # the only command that changes lockfiles
 cargo xtask update --workspace      # lock manifest changes and keep compatible dependency revisions
 cargo xtask explore                 # check admission decisions under all schedules of the Loom test
-cargo xtask fuzz --all --seconds 60 # open-ended fuzzing (--runs N --seed S reproduces a CI run)
+cargo xtask fuzz --all --runs push --seed 1 # the manual qualification budget
 cargo xtask oracle --corpus         # compare the builds and test outcomes of subrosa and Cargo on the pinned corpus
 cargo xtask mutants --since HEAD~1 --file 'src/store/**' # include changed fields and functions in the store
 cargo xtask self-host               # subrosa formats, checks, builds, and tests this repository, then Cargo does
@@ -84,10 +84,8 @@ It then dispatches the website update for both languages.
 4. **Live fuzzing (Unix).** Each fuzz target runs under AddressSanitizer, from a new scratch corpus, for a
    fixed number of executions with a fixed seed. `SUBROSA_FUZZ_RUNS` and `SUBROSA_FUZZ_SEED` override the defaults in
    `xtask/src/gate.rs` and `xtask/src/fuzz.rs`. A value that is not a number stops the gate. A failure reproduces
-   exactly with `cargo xtask fuzz <target> --runs N --seed S`. With `SUBROSA_FUZZ_RUNS` unset, the gate fuzzes
-   nothing until the readiness campaign ([Long gates](#long-gates)). The campaign sets `SUBROSA_FUZZ_RUNS=20000`.
-   The CI lanes set `SUBROSA_FUZZ_RUNS=0`. `cargo xtask fuzz --all --runs push` gives each target its count of `PUSH`
-   in `xtask/src/fuzz.rs`. Select `deep-fuzz` in the manual workflow for 2,000,000 executions of every target.
+   exactly with `cargo xtask fuzz <target> --runs N --seed S`. The default gate and the native CI lanes replay committed inputs.
+   The manual workflow runs the live campaign described under [Long gates](#long-gates).
 5. **Lockfiles.** No `Cargo.lock` changed.
 
 ## Determinism contract
@@ -144,11 +142,13 @@ The job also uploads the final log.
 
 The native CI lanes replay the committed fuzz inputs. Run the long checks on the reviewed commit.
 
-1. Dispatch `gh workflow run fuzz.yml --ref main -f suite=deep-fuzz` for two million inputs per target with seed 1.
-   Use `-f target=<name>` to qualify one target. Inspect each result for its execution count and findings.
-   Select `bounded-fuzz` for 20,000 executions per target and 256 for the workspace imports in `nextest`.
-2. Run the mutation audit on dedicated Linux hosts. Use the previous qualified commit for later releases.
-   Select `mutation` in the manual workflow to audit the leaf count and leaf hash operations with one worker.
+1. Dispatch `gh workflow run fuzz.yml --ref main` for one fuzz campaign on standard GitHub Linux.
+   Setup, testing, and uploads share a 60-minute job limit. The test step has a 50-minute limit.
+   It runs `cargo xtask fuzz --all --runs push --seed 1`. Each target runs 20,000 inputs, except `nextest`, which runs 256 workspace imports.
+   The job checks the count, seed, exit status, and findings for every target in the manifest.
+2. Dispatch `gh workflow run fuzz.yml --ref main -f suite=mutation` for the leaf count and hash audit.
+   One worker runs `cargo xtask mutants leaves` in a disposable clone. The leaf test must catch each selected mutation.
+   For a broader audit, use the previous qualified commit for later releases.
    For the first release, list the selection with the command below.
    Remove `--list` to run it. Keep the selection and outcomes. Investigate survivors, timeouts, and missing outcomes.
 
@@ -158,7 +158,8 @@ The native CI lanes replay the committed fuzz inputs. Run the long checks on the
      --file src/digest.rs --file src/sys/net/tls.rs --list
    ```
 
-3. Run `cargo xtask soak` for the approved time on the approved hosts.
+3. Dispatch `qualification-hour.yml` with the full product commit SHA for four one-hour Arm64 soaks of `semver`.
+   Select one soak seed with `role`. Each seed must record a comparison with a clean run.
    Find its records under `$XDG_STATE_HOME/subrosa/qualification`. The default state directory is `~/.local/state`.
    Use the same seed and `--until <step>` to replay a difference.
 
@@ -173,6 +174,7 @@ The pinned toolchain, rustup, two tools, and an old compiler. `TOOLS` in `xtask/
 is the only authority for their versions. `cargo xtask tools` installs them from source with the pinned nightly and
 `--locked`. `OLD_RUSTC` in the same file pins the old stable compiler that tests of an older toolchain use (rustc
 1.78.0). `cargo xtask tools` installs it through rustup, and `cargo xtask tools-check` requires it.
+The mutation job uses `cargo xtask tools mutation`. It installs only Nextest and the cargo-mutants version in `xtask/src/mutants.rs`.
 
 | Tool | Configuration |
 | --- | --- |

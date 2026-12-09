@@ -98,8 +98,7 @@ jobs:
         shell: bash
         timeout-minutes: 150
         env:
-          # A lane never fuzzes live. Live fuzzing waits for the readiness
-          # campaign of v0.1. Each lane replays the corpus.
+          # Native CI replays the committed corpus. The manual fuzz job runs the live campaign.
           SUBROSA_FUZZ_RUNS: "0"
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then set -- .github/run-with-memory; fi

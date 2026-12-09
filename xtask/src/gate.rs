@@ -23,9 +23,7 @@ use crate::{
 /// The native locks of the main workspace. Only `cargo xtask update` changes them, as it changes each `Cargo.lock`.
 const NATIVE_LOCKS: &[&str] = &["subrosa.lock", "subrosa.fuzz.lock"];
 
-/// Executions per target when `SUBROSA_FUZZ_RUNS` is unset: none. No long gate
-/// runs before the readiness campaign of v0.1 (owner, 2026-11-09). The campaign sets `SUBROSA_FUZZ_RUNS=20000`, and
-/// runs `cargo xtask fuzz --all --runs push` for the counts of `fuzz::PUSH`.
+/// The native gate replays committed inputs. The manual fuzz job owns the live qualification budget.
 const FUZZ_RUNS: u64 = 0;
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {

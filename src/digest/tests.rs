@@ -49,14 +49,21 @@ fn content_digests_match_the_official_vectors() {
 /// Contract: three threads hash an input in 1 MiB leaves. The result equals whole-input
 /// BLAKE3 for an input larger than one leaf. An input of 1 MiB has no leaves, because the chaining value of one leaf
 /// is not a digest. Catches one leaf for 1 MiB, an empty leaf after an input of whole leaves, and an odd value that
-/// merges instead of moving up. Oracle: `B3::of` of the whole input, which the official vectors prove.
+/// merges instead of moving up. The literal counts include each partial leaf. The official vectors check `B3::of`.
 #[test]
 fn leaves_hash_to_the_digest_of_the_whole_input() {
     const MIB: usize = 1024 * 1024;
     assert!(Leaves::of(MIB as u64).is_none());
-    for len in [MIB + 1, 2 * MIB - 1, 2 * MIB, 2 * MIB + 1, 8 * MIB + 17] {
+    for (len, count) in [
+        (MIB + 1, 2),
+        (2 * MIB - 1, 2),
+        (2 * MIB, 2),
+        (2 * MIB + 1, 3),
+        (8 * MIB + 17, 9),
+    ] {
         let input = pattern(len);
         let leaves = Leaves::of(len as u64).unwrap();
+        assert_eq!(leaves.count(), count, "{len} bytes");
         let hash = || leaves.hash(&mut io::Cursor::new(&input));
         std::thread::scope(|scope| {
             for _ in 0..3 {

@@ -902,7 +902,7 @@ struct RetiredProcess {
     empty: Box<dyn FnMut() -> bool + Send>,
     token: Token,
     context: Context,
-    _output: Option<Box<dyn Send>>,
+    output: Option<Box<dyn Send>>,
 }
 
 struct Retired {
@@ -950,7 +950,7 @@ impl RetiredProcess {
             empty: Box::new(empty),
             token: token.retained(),
             context: context.clone(),
-            _output: output,
+            output,
         });
         if !retired.running {
             retired.running = crate::sys::rt::io_thread()
@@ -975,6 +975,8 @@ fn retire() {
         processes.retain_mut(|held| {
             let cleaned = (held.empty)() && held.context.finish_process_blocking(&held.token).is_ok();
             if cleaned {
+                // A peer that gets the token can take the slot and its store operation immediately.
+                drop(held.output.take());
                 held.token.cleaned();
             }
             !cleaned

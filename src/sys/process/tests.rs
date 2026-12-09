@@ -652,14 +652,21 @@ fn a_pipe_read_error_cannot_be_an_end_of_stream() {
     }
 }
 
-/// Contract: a grant keeps a token that it gives back while its process is in
-/// cleanup, and gives it back when the cleanup ends, not when the grant drops. Catches a retire that does not count the
-/// end of the cleanup, so the token stays until the drop. Oracle: macOS counts a killed member of a process group until
-/// its parent, this test, reaps it. The test holds each other token of the pool, and the grant lives to the end.
+/// A cancelled process keeps its quota through the release of its output guard.
+/// An early return lets a peer take the quota while the store operation is still locked.
+/// A killed group member delays cleanup until this test reaps it. The guard checks the only available token.
 #[cfg(target_os = "macos")]
 #[test]
 fn the_end_of_a_cleanup_gives_back_the_token_that_it_kept() {
     use std::os::unix::process::CommandExt;
+
+    struct Output(crate::sys::rt::Tokens, tokio::sync::mpsc::Sender<bool>);
+    impl Drop for Output {
+        fn drop(&mut self) {
+            self.1.try_send(self.0.idle().is_some()).unwrap();
+        }
+    }
+
     let mark = std::env::temp_dir().join(format!("sr-cleanup-{}", std::process::id()));
     Runtime::new().unwrap().run(async |context| {
         let tokens = context.tokens();
@@ -670,9 +677,18 @@ fn the_end_of_a_cleanup_gives_back_the_token_that_it_kept() {
             "echo $$; while [ ! -e '{}' ]; do sleep 0.01; done",
             mark.display()
         ));
-        let mut child = start(context, &spec, &held[0], std::future::pending(), |_| {})
-            .await
-            .unwrap();
+        let (sender, mut released) = tokio::sync::mpsc::channel(1);
+        let output = Box::new(Output(tokens.clone(), sender));
+        let mut child = super::start_for(
+            context,
+            &spec,
+            &held[0],
+            std::future::pending(),
+            |_| {},
+            (false, Some(output), None),
+        )
+        .await
+        .unwrap();
         let group = String::from_utf8(child.stdout().await.unwrap().unwrap()).unwrap();
         let mut member = std::process::Command::new("/bin/sleep");
         let mut member = member
@@ -689,6 +705,10 @@ fn the_end_of_a_cleanup_gives_back_the_token_that_it_kept() {
             "the grant keeps the token of the process in cleanup"
         );
         member.wait().unwrap();
+        let during_release = tokio::time::timeout(Duration::from_secs(10), released.recv())
+            .await
+            .unwrap();
+        assert_eq!(during_release, Some(false), "output cleanup still owns the token");
         let back = tokio::time::timeout(Duration::from_secs(10), tokens.acquire()).await;
         back.expect("the end of the cleanup gives back the token before the grant drops")
             .unwrap();

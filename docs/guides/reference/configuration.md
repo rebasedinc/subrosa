@@ -14,6 +14,10 @@ The machine configuration file is `subrosa/config.toml` in the configuration dir
 | Key | Variable | What it sets |
 | --- | --- | --- |
 | `store` | `SUBROSA_STORE` | The directory of the store: outputs, their records, and engine state. The default is `subrosa` in the cache directory of the user. An empty value keeps no state. |
+| `remote` | `SUBROSA_REMOTE` | The S3 bucket URL and the team's signed-note verifier key, separated by a space. |
+| `remote-required` | `SUBROSA_REMOTE_REQUIRED` | Fail the build when the configured team store is unavailable. |
+| `verify-sample` | `SUBROSA_VERIFY_SAMPLE` | Rebuild one in N team hits on protected producers. The default is 1/64. |
+| `remote-stage` | `SUBROSA_REMOTE_STAGE` | The private handoff directory for a protected branch build and its separate signing job. |
 | `jobs` | `SUBROSA_JOBS` | The most actions and tool threads that run at once. The default is the available parallelism. |
 | `index` | `SUBROSA_INDEX` | The index of the `crates-io` registry: the URL of a sparse index, or a directory in its layout. An empty value names none. |
 | `dist` | `SUBROSA_DIST` | The dist of Rust: its URL, by default `https://static.rust-lang.org/dist`, a mirror of it, or a directory in its layout. `subrosa.lock` records the build toolchain from its channel manifest. subrosa installs that toolchain from the dist when no machine key names it and rustup holds no `rustc` of it with the standard library of each target and each component of the root `[toolchain] components`. An empty value names none. |

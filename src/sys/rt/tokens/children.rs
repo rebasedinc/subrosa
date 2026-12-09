@@ -398,6 +398,23 @@ impl Token {
         Ok(Cow::Owned(result))
     }
 
+    /// The named FIFO whose inherited write descriptor rustc checks with fstat.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn jobserver_fifo(&self) -> Option<std::path::PathBuf> {
+        if let Some(child) = &self.owner.paying.lock().account {
+            return match &child.jobserver {
+                Jobserver::Pool(pool, _) => Some(pool.path().to_owned()),
+                Jobserver::Helper | Jobserver::Pipe(..) => None,
+            };
+        }
+        self.owner
+            .root
+            .served
+            .lock()
+            .as_ref()
+            .map(|served| served.host.path().to_owned())
+    }
+
     /// Prepares the jobserver descriptors and the scope name of the child. Its hook allocates nothing.
     #[cfg(unix)]
     pub(crate) fn inherit(&self) -> Option<impl FnMut() -> io::Result<()> + use<>> {

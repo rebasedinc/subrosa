@@ -4907,6 +4907,7 @@ fn each_project_command_of_a_cargo_checkout_stops_before_any_effect() {
         ("clean", Class::Trial),
         ("store", Class::Free(&["store"])),
         ("store gc", Class::Free(&["store", "gc"])),
+        ("store publish", Class::Free(&["store", "publish"])),
         ("store stats", Class::Free(&["store", "stats"])),
         ("store verify", Class::Free(&["store", "verify"])),
         ("debug", Class::Free(&["debug"])),

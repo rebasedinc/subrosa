@@ -2,18 +2,20 @@
 #
 #   - uses: rebasedinc/subrosa@<full commit>
 #
-# It installs the release of sr that the commit of the action is, with no token, and verifies its signed digest, its
-# version, and its revision. It restores the newest store of the same OS and architecture, and runs `sr ci`. Only a push to the default branch keeps the store: `sr store gc --ci`
-# shrinks it, and the cache saves it with a key for the commit. A pull request writes no cache entry. A failed restore
-# warns, and sr builds with an empty store. docs/guides/ci.md shows the workflows.
+# The action verifies the release digest and runs the requested command. By default it restores the repository cache.
+# A configured S3 store supplies signed libraries. A separate protected job signs the build handoff.
+# docs/guides/ci.md gives both workflows.
 name: subrosa
-description: Run sr in one step, with its store in the cache of the repository.
+description: Run sr with the repository cache or a signed team store.
 inputs:
   run:
     description: The arguments of sr, as words separated by spaces. No word is a glob.
     default: ci
   version:
     description: The version of the release of sr, such as 0.1.0. When empty, the release of the commit of the action.
+    default: ''
+  remote:
+    description: The S3 bucket URL and public verifier for shared libraries. Defaults to the SUBROSA_REMOTE repository variable.
     default: ''
   submit-dependencies:
     description: "When true, a push to the default branch submits the dependencies of the locks to GitHub. The job needs `contents: write`."
@@ -31,6 +33,7 @@ runs:
       run: sh "$GITHUB_ACTION_PATH/installer/action.sh" install
 
     - name: Restore the store
+      if: ${{ !inputs.remote && !vars.SUBROSA_REMOTE && inputs.run != 'store publish' }}
       uses: "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" # v6.1.0
       with:
         path: ${{ runner.temp }}/subrosa-store
@@ -39,11 +42,31 @@ runs:
           sr-store-${{ runner.os }}-${{ runner.arch }}-${{ steps.install.outputs.run }}-
           sr-store-${{ runner.os }}-${{ runner.arch }}-
 
+    - name: Receive the protected build
+      if: ${{ inputs.run == 'store publish' && github.event_name == 'push' && github.ref_protected && startsWith(github.ref, 'refs/heads/') }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "sr-team-$GITHUB_RUN_ATTEMPT" --dir "$RUNNER_TEMP/subrosa-team"
+
     - name: Run sr
       shell: bash
       env:
         RUN: ${{ inputs.run || 'ci' }}
+        TEAM_REMOTE: ${{ inputs.remote || vars.SUBROSA_REMOTE }}
       run: sh "$GITHUB_ACTION_PATH/installer/action.sh" run
+
+    - name: Keep the protected build for its signing job
+      if: >-
+        (inputs.remote || vars.SUBROSA_REMOTE) && inputs.run != 'store publish' && runner.os == 'macOS' &&
+        github.event_name == 'push' && github.ref_protected && startsWith(github.ref, 'refs/heads/')
+      uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
+      with:
+        name: sr-team-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/subrosa-team
+        compression-level: 0
+        retention-days: 1
+        if-no-files-found: error
 
     # The dependency graph of GitHub takes the snapshot of the commit, which names the commit and the job.
     - name: Submit the dependencies
@@ -62,7 +85,8 @@ runs:
     - name: Collect the store
       id: gc
       if: >-
-        !cancelled() && steps.install.outcome == 'success' && github.event_name == 'push' &&
+        !cancelled() && !inputs.remote && !vars.SUBROSA_REMOTE && inputs.run != 'store publish' &&
+        steps.install.outcome == 'success' && github.event_name == 'push' &&
         github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
       shell: bash
       run: sr store gc --ci

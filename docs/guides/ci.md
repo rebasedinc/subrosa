@@ -179,6 +179,71 @@ failed test wrote. SR5077 gives the command that runs the test again. SR5003 giv
 failed check again. A check that takes five seconds gives a plain progress line. Later updates show changes
 in its completed work.
 
+## Share a protected branch's builds
+
+Set `SUBROSA_REMOTE` to the S3 bucket URL, a space, and the public verifier.
+A fresh store can then reuse eligible release libraries from your protected branch.
+A local hit sends no request. Readers can use anonymous reads or the standard AWS access key, secret, and session token.
+Set `AWS_REGION` to the bucket region. The default region is `us-east-1`.
+
+1. Generate a 32-byte Ed25519 seed in your secret manager. Store its 64 lowercase hexadecimal digits as `SUBROSA_REMOTE_SIGNING_KEY`.
+2. On the signing machine, run `sr store publish --verifier acme-ci` with that secret in the environment. Copy the public output.
+3. Set the repository variable `SUBROSA_REMOTE` to `https://BUCKET.s3.REGION.amazonaws.com VERIFIER`. Use that same setting on developer machines.
+4. Give readers permission to get objects and detect missing keys. Give the signing job permission to create objects under `team-v1/acme-ci/`.
+5. Run one macOS Arm64 build job and a separate signing job. Pin both uses of the Subrosa action to the same release commit.
+
+```yaml
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: rebasedinc/subrosa@<release-commit>
+        with:
+          run: build --release
+  sign:
+    needs: build
+    if: github.event_name == 'push' && github.ref_protected && startsWith(github.ref, 'refs/heads/')
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    environment: team-signing
+    steps:
+      - uses: rebasedinc/subrosa@<release-commit>
+        with:
+          run: store publish
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          SUBROSA_REMOTE_SIGNING_KEY: ${{ secrets.SUBROSA_REMOTE_SIGNING_KEY }}
+```
+
+Give a private bucket's build job separate read credentials. Keep write credentials and the signing seed in the protected `team-signing` environment.
+Restrict that environment to the protected branches. The signing job receives the build's files and runs no project command.
+
+A macOS Arm64 producer runs native library compiles in a private source tree with an enforced read policy.
+Eligible workspace and registry libraries can share results. A restored registry library keeps its published path in `file!()`.
+The project must lock its compiler. Build scripts, procedural macros, custom compiler flags, and incremental compilations stay local.
+A library that needs a file outside its package can still build locally.
+Linux x64, Linux Arm64, and Windows x64 builds report SR5080 and use their local stores.
+
+Each signed record identifies the output tree, file sizes, and object times.
+Subrosa verifies the signature, namespace, tree, and each blob before it uses the result.
+A missing blob causes a local compile. An invalid signature or a changed blob fails the build with SR5080.
+A lookup can take five seconds. A result's transfers can take thirty seconds.
+An unavailable store gives a warning and the build continues locally. Set `SUBROSA_REMOTE_REQUIRED=true` to fail on an outage.
+The GitHub action requires the remote store by default. Set `SUBROSA_REMOTE_REQUIRED=false` to permit local fallback in that job.
+Protected producers rebuild one in 64 remote hits and compare output trees. Set `SUBROSA_VERIFY_SAMPLE=1/1` to rebuild every remote hit on the producer.
+
+Use `sr build --release --format json` to collect the `remote-cache` record.
+It gives the number of hits, retained bytes, and microseconds spent on lookup, transfer, and verification.
+The `build` record counts compiled and reused units. Run `sr store verify` to verify the local store.
+
 ## Keep the store in the CI cache
 
 The action keeps the store. On another CI system, do the same steps:

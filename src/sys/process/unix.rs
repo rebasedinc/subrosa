@@ -392,6 +392,8 @@ const SESSION: &str = "SUBROSA_SESSION";
 pub(super) fn starter(spec: &super::ProcessSpec, use_helper: bool) -> Option<&'static Path> {
     let executable = |path: &Path| fs::metadata(path).is_ok_and(|file| file.is_file() && file.mode() & 0o111 != 0);
     let ruled = !spec.writes.is_empty() || !spec.keeps.is_empty();
+    #[cfg(target_os = "macos")]
+    let ruled = ruled || spec.read_policy.is_some();
     (spec.stdin.is_none() && (ruled || use_helper && executable(&spec.program)))
         .then(super::program)
         .flatten()
@@ -402,6 +404,7 @@ pub(super) fn command(
     env: &[(OsString, OsString)],
     helper: Option<&Path>,
     helper_case: bool,
+    #[cfg(target_os = "macos")] jobserver: Option<&Path>,
 ) -> (tokio::process::Command, bool) {
     let Some(helper) = helper else {
         let mut command = tokio::process::Command::new(&spec.program);
@@ -425,10 +428,19 @@ pub(super) fn command(
         .args(&spec.writes)
         .arg(spec.keeps.len().to_string())
         .args(&spec.keeps)
-        .arg(scope.unwrap_or_default())
-        .arg(&spec.program)
-        .args(&spec.args)
-        .env_clear();
+        .arg(scope.unwrap_or_default());
+    #[cfg(target_os = "macos")]
+    if let Some(profile) = &spec.read_policy {
+        let mut profile = profile.clone();
+        let pipe = jobserver.and_then(|file| fs::canonicalize(file).ok());
+        if let Some(name) = pipe.as_deref().and_then(Path::to_str) {
+            let literal = name.replace('\\', "\\\\").replace('"', "\\\"");
+            use std::fmt::Write as _;
+            write!(profile, "(allow file-read-metadata (literal \"{literal}\"))").expect("writing a String succeeds");
+        }
+        command.arg("--team-profile").arg(profile);
+    }
+    command.arg(&spec.program).args(&spec.args).env_clear();
     for (name, value) in env {
         if loads(name) {
             let mut held = OsString::from(HELD);
@@ -502,6 +514,18 @@ pub fn helper() -> Option<std::process::ExitCode> {
     };
     let (Some(scope), Some(program)) = (args.next(), args.next()) else {
         return failed("the start helper names no program".to_owned());
+    };
+    #[cfg(target_os = "macos")]
+    let program = if program == "--team-profile" {
+        let (Some(profile), Some(program)) = (args.next(), args.next()) else {
+            return failed("the start helper lacks the team compiler policy or program".to_owned());
+        };
+        if let Err(error) = super::macos::apply(profile.as_os_str().as_bytes()) {
+            return failed(format!("cannot enforce the team compiler read policy: {error}"));
+        }
+        program
+    } else {
+        program
     };
     let mut command = std::process::Command::new(&program);
     command

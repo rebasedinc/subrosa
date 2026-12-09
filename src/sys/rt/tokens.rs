@@ -1271,6 +1271,11 @@ mod host {
             crate::sys::fs::wait_until(self.file.try_clone()?, cancel, take).map(drop)
         }
 
+        #[cfg(target_os = "macos")]
+        pub(super) fn path(&self) -> &Path {
+            &self.path
+        }
+
         pub(super) fn descriptors(&self) -> [std::os::fd::RawFd; 2] {
             [self.children.0.as_raw_fd(), self.children.1.as_raw_fd()]
         }

@@ -544,6 +544,7 @@ async fn respond(
         ["clean"] => boxed!(store::clean, parsed),
         ["store", "gc"] => boxed!(store::gc, parsed),
         ["store", "stats"] => boxed!(store::stats, parsed),
+        ["store", "publish"] => boxed!(store::publish, parsed),
         ["store", "verify"] => boxed!(store::verify, parsed),
         ["fetch"] => boxed!(lock::fetch, parsed),
         ["import"] => boxed!(import::run, parsed),

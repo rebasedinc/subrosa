@@ -477,7 +477,10 @@ impl Query for Packaged {
             let line = view::cargo::line(&view, &lock, (name, &registry), sha256.hex().digits(64));
             let metadata = published.unwrap_or_else(|| metadata(None));
             if let Some(temporary) = temporary {
-                let published = store.put_blob(cx.runtime(), temporary, blob, length).await.map_err(store_failure)?;
+                let published = store
+                    .put_blob(cx.runtime(), temporary, blob, length)
+                    .await
+                    .map_err(store_failure)?;
                 shared.keep(vec![published.clone()]);
                 // A removed store blob makes the query compute the archive again.
                 cx.get::<PathKind>(&published).await?;

@@ -50,6 +50,7 @@ const LINE: usize = 128 * 1024;
 /// What a computation of `Built` knows of the plan and the machine, and the result of each action so far.
 pub(super) struct Exec<'p> {
     pub(super) units: &'p Units,
+    pub(super) team: Option<super::team::Policy>,
     /// Rust dynamic libraries in this plan, in stable unit ID order.
     pub(super) dylibs: Vec<Id<Unit>>,
     pub(super) lowering: &'p Lowering,
@@ -282,6 +283,7 @@ pub(super) type InvocationClaim = rt::Claim<store::claim::Acquired>;
 /// An action that must run: its invocation, its new output directory, and the digests that its key consumed.
 #[derive(Debug)]
 pub(super) struct Miss {
+    pub(super) team: Option<Box<super::team::Build>>,
     pub(super) invocation: B3,
     /// The claim, held through publication: of the invocation, or of the prediction of an incremental compile.
     pub(super) claim: Option<InvocationClaim>,
@@ -533,6 +535,9 @@ impl Publication {
             purity,
             operation: operation.id().to_owned(),
         };
+        if let Some(team) = &miss.team {
+            team.stage(store, &recorded, verified && recorded.dir == dir)?;
+        }
         let key = recorded.publication_key(&miss.invocation, &miss.workspace);
         let winner = match key.filter(|_| verified) {
             Some(key) => {
@@ -1010,8 +1015,18 @@ impl Exec<'_> {
             .blocking(0, move || store.create_out(&prediction))
             .await
             .map_err(|error| vec![store_error(&error)])?;
+        let team = match self.team_build(cx, index, invocation, &operation, &dir).await {
+            Ok(Some(Ok(done))) => return Ok(Ok(done)),
+            Ok(Some(Err(build))) => Some(Box::new(build)),
+            Ok(None) => None,
+            Err(error) => {
+                self.store.remove_out(&dir);
+                return Err(error);
+            }
+        };
         Ok(Err((
             Miss {
+                team,
                 invocation,
                 claim,
                 captured,
@@ -1164,7 +1179,16 @@ impl Exec<'_> {
         for library in self.loaded(index) {
             key.loads(library);
         }
-        key.finish()
+        let base = key.finish();
+        if let Some(host) = self.team_host(&names, index) {
+            let mut shared = Encoder::new(Domain::Fingerprint);
+            shared.str("subrosa team compiler v1");
+            shared.u32(crate::format::trace::OBSERVATION);
+            shared.digest(&host);
+            shared.digest(&base);
+            return shared.finish();
+        }
+        base
     }
 
     /// The closure digest of `library`. Uses metadata when `metadata` holds. Includes the
@@ -1939,12 +1963,18 @@ impl Exec<'_> {
         } else {
             out
         };
+        #[cfg(target_os = "macos")]
+        let out = if miss.team.is_some() {
+            std::fs::canonicalize(&out).unwrap_or(out)
+        } else {
+            out
+        };
         let ((unit, run), traced, asks) = (self.lowering.unit(index), self.traced(index), self.asks(index));
         // `xcode_vars`, `traced`, and `asks` read the names themselves, so they run before this guard.
         let tools = self.xcode_vars(index).into_iter();
         let observe_loader = self.observed_backend(&self.names.read(), index).is_some();
         let names = self.names.read();
-        let relative_out = miss.relative_out.as_deref();
+        let relative_out = miss.relative_out.as_deref().filter(|_| miss.team.is_none());
         // Rustc hashes its working-directory flag. Preserve it even when the workspace has no output link.
         // A relative path lets the debug output match its own remap inside the workspace.
         let debug_output = slot.is_some()
@@ -2148,6 +2178,38 @@ impl Exec<'_> {
         if let Some((library, prefix)) = observer {
             spec.observe(library, &prefix);
         }
+        #[cfg(target_os = "macos")]
+        let confinement = miss.team.as_ref().map(|build| {
+            let mut inputs = Vec::new();
+            for dep in &self.units.libraries(unit) {
+                let at = dep.index();
+                if let Some(done) = &self.done[at] {
+                    inputs.extend(
+                        done.artifacts
+                            .iter()
+                            .map(|(name, _)| self.store.path(&done.dir).join(name)),
+                    );
+                } else if let Some(released) = &self.released[at] {
+                    inputs.push(self.store.path(&released.dir).join(&released.name));
+                }
+            }
+            let mut strict = spec.clone();
+            let policy = build
+                .confine(
+                    &mut strict,
+                    (self.store.root(), &self.sysroot),
+                    &out,
+                    &inputs,
+                    file.as_ref().map(|(p, _)| p.as_path()),
+                )
+                .map(|()| strict);
+            (
+                policy,
+                Arc::clone(&build.portable),
+                self.store.clone(),
+                miss.dir.clone(),
+            )
+        });
         async move {
             let ended = async {
                 #[cfg(target_os = "macos")]
@@ -2194,6 +2256,19 @@ impl Exec<'_> {
                     Some(source) => source.prepare(runtime, stop.wait()).await,
                     None => None,
                 };
+                #[cfg(target_os = "macos")]
+                if let Some((policy, portable, store, dir)) = confinement
+                    && let Some(result) = super::team::compile(
+                        (runtime, &token, stop),
+                        policy,
+                        &portable,
+                        (&store, &dir),
+                        (index, heard),
+                    )
+                    .await?
+                {
+                    return Ok(result);
+                }
                 let result = process::run_holding_output(
                     runtime,
                     &spec,
@@ -2403,7 +2478,7 @@ impl Exec<'_> {
         (artifacts, failed): (&[PathBuf], bool),
         result: Option<&ProcessResult>,
     ) -> Result<(Observed, Purity, (Option<PathBuf>, trace::Opens)), Failure> {
-        let info = match (artifacts.iter()).find(|path| path.extension() == Some(OsStr::new("d"))) {
+        let mut info = match (artifacts.iter()).find(|path| path.extension() == Some(OsStr::new("d"))) {
             Some(file) => {
                 let bytes = read(cx, file).await?;
                 let text = std::str::from_utf8(&bytes).map_err(|error| unreadable(file, &error))?;
@@ -2412,6 +2487,30 @@ impl Exec<'_> {
             None if failed || matches!(self.runs(index), Runs::Doc(_)) => depinfo::DepInfo::default(),
             None => return Err(unreadable(Path::new("dep-info"), &"rustc wrote none")),
         };
+        // An enforced compiler reads only its frozen package, keyed tools and declared libraries.
+        // A local fallback still uses the trace of its ordinary invocation.
+        let enforced = miss
+            .team
+            .as_ref()
+            .is_some_and(|team| team.portable.load(std::sync::atomic::Ordering::Relaxed));
+        if let Some(team) = &miss.team {
+            // Dep-info reports every source and environment read of a compiler without procedural macros.
+            // Absolute source names and runtime values can identify the producer even in remapped output.
+            if !info.env.is_empty() || info.paths.iter().any(|name| Path::new(name).is_absolute()) {
+                team.portable.store(false, std::sync::atomic::Ordering::Relaxed);
+            }
+            if let Some((prefix, package)) = &team.stored {
+                for path in &mut info.paths {
+                    if let Ok(tail) = Path::new(path).strip_prefix(prefix) {
+                        *path = package
+                            .join(tail)
+                            .into_os_string()
+                            .into_string()
+                            .map_err(|_| unreadable(package, &"the package path is not UTF-8"))?;
+                    }
+                }
+            }
+        }
         // A tool can name a path of the store by its real path, as Clippy names its configuration.
         let store = self.store.path("");
         let real = (cx.runtime().real_path(store.clone()).await).unwrap_or_else(|_| store.clone());
@@ -2423,7 +2522,11 @@ impl Exec<'_> {
                 env.push((name, value));
             }
         }
-        let mut trace = self.trace(cx, index, miss, &info.paths).await?;
+        let mut trace = if enforced {
+            None
+        } else {
+            self.trace(cx, index, miss, &info.paths).await?
+        };
         let top = self.checkout(cx).await;
         // Each file of dep-info by its observed name, in the order of rustc: the root of the crate comes first. `rank`
         // gives the place of each name in that order.
@@ -2519,6 +2622,9 @@ impl Exec<'_> {
             }
         }
         paths.extend(self.answers(cx, index, miss).await?);
+        if let Some(team) = &miss.team {
+            paths.extend(team.observed.paths.iter().cloned());
+        }
         let mut verified = !self.opaque_backend(index);
         let backend = self.observed_backend(&self.names.read(), index);
         if let Some(backend) = backend {

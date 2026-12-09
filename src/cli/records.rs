@@ -258,6 +258,45 @@ pub(super) fn build(profile: &str, ran: usize, reused: usize, failed: &[String])
     })
 }
 
+/// Verified transfers for this build. A warm local build emits no transfer record.
+pub(super) fn remote(usage: &crate::store::team::Measurement) -> String {
+    record(|w| {
+        w.key("type");
+        w.string("remote-cache");
+        w.key("hits");
+        w.u64(usage.hits as u64);
+        w.key("bytes");
+        w.u64(usage.bytes);
+        for (name, time) in [
+            ("lookup_us", usage.lookup),
+            ("transfer_us", usage.transfer),
+            ("verify_us", usage.verify),
+        ] {
+            w.key(name);
+            w.u64(crate::sys::rt::micros(time));
+        }
+    })
+}
+
+pub(super) fn remote_verifier(key: &str) -> String {
+    record(|w| {
+        w.key("type");
+        w.string("remote-verifier");
+        w.key("verifier");
+        w.string(key);
+    })
+}
+
+/// The number of signed records in a protected job's handoff.
+pub(super) fn remote_published(count: usize) -> String {
+    record(|w| {
+        w.key("type");
+        w.string("remote-published");
+        w.key("records");
+        w.u64(count as u64);
+    })
+}
+
 /// A declared policy context: its package, its policy label, and its planner request. The `msrv` of an
 /// MSRV context is its `rust-version`.
 pub(super) fn context(context: &crate::plan::Context) -> String {

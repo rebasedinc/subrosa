@@ -9,12 +9,12 @@ function __sr_path
             continue
         end
         switch $word
-            case --format --color --set --jobs -j --trace --site --registry --token --package -p --when --features -F --path --git --rev --tag --branch --precise --kind --target --profile --crate --field --view --out --lock --mode --fact --output --shards --weights --partition --plan-file --record --base --stdin --sanitize --runs --seconds --seed --input --since --junit --edits --coverage --bundle --run-bundle --bin --example --name
+            case --format --color --set --jobs -j --trace --site --verifier --registry --token --package -p --when --features -F --path --git --rev --tag --branch --precise --kind --target --profile --crate --field --view --out --lock --mode --fact --output --shards --weights --partition --plan-file --record --base --stdin --sanitize --runs --seconds --seed --input --since --junit --edits --coverage --bundle --run-bundle --bin --example --name
                 set skip 1
             case '-*'
             case '*'
                 switch "$path $word"
-                    case 'sr init' 'sr new' 'sr import' 'sr export' 'sr build' 'sr check' 'sr run' 'sr test' 'sr bench' 'sr fuzz' 'sr doc' 'sr fmt' 'sr fix' 'sr ci' 'sr ci verify' 'sr preinstantiate' 'sr self' 'sr self update' 'sr self rollback' 'sr query' 'sr query evidence' 'sr query invariants' 'sr query config' 'sr query toolchain' 'sr query inventory' 'sr query timings' 'sr why' 'sr why feature' 'sr why lock' 'sr why package' 'sr why rebuild' 'sr editor' 'sr editor project' 'sr editor check' 'sr lock' 'sr update' 'sr add' 'sr remove' 'sr fetch' 'sr vendor' 'sr package' 'sr publish' 'sr yank' 'sr help' 'sr explain' 'sr completions' 'sr clean' 'sr store' 'sr store gc' 'sr store stats' 'sr store verify'
+                    case 'sr init' 'sr new' 'sr import' 'sr export' 'sr build' 'sr check' 'sr run' 'sr test' 'sr bench' 'sr fuzz' 'sr doc' 'sr fmt' 'sr fix' 'sr ci' 'sr ci verify' 'sr preinstantiate' 'sr self' 'sr self update' 'sr self rollback' 'sr query' 'sr query evidence' 'sr query invariants' 'sr query config' 'sr query toolchain' 'sr query inventory' 'sr query timings' 'sr why' 'sr why feature' 'sr why lock' 'sr why package' 'sr why rebuild' 'sr editor' 'sr editor project' 'sr editor check' 'sr lock' 'sr update' 'sr add' 'sr remove' 'sr fetch' 'sr vendor' 'sr package' 'sr publish' 'sr yank' 'sr help' 'sr explain' 'sr completions' 'sr clean' 'sr store' 'sr store gc' 'sr store stats' 'sr store publish' 'sr store verify'
                         set path "$path $word"
                 end
         end
@@ -28,6 +28,7 @@ complete -c sr -l set -x -a ''
 complete -c sr -l jobs -s j -x -a ''
 complete -c sr -l trace -x -a ''
 complete -c sr -l site -x -a ''
+complete -c sr -l verifier -x -a ''
 complete -c sr -l registry -x -a ''
 complete -c sr -l token -x -a ''
 complete -c sr -l package -s p -x -a ''
@@ -732,6 +733,7 @@ complete -c sr -n 'test (__sr_path) = \'sr clean\'' -l jobs -d 'Run at most this
 complete -c sr -n 'test (__sr_path) = \'sr clean\'' -l trace -d 'Write a Chrome trace of the command to this file'
 complete -c sr -n 'test (__sr_path) = \'sr store\'' -a 'gc' -d 'Remove what no workspace holds'
 complete -c sr -n 'test (__sr_path) = \'sr store\'' -a 'stats' -d 'Count the bytes of each store class'
+complete -c sr -n 'test (__sr_path) = \'sr store\'' -a 'publish' -d 'Publish signed team builds'
 complete -c sr -n 'test (__sr_path) = \'sr store\'' -a 'verify' -d 'Verify each record, tree, and file'
 complete -c sr -n 'test (__sr_path) = \'sr store\'' -l help -d 'Show help'
 complete -c sr -n 'test (__sr_path) = \'sr store\'' -l version -d 'Show version'
@@ -758,6 +760,15 @@ complete -c sr -n 'test (__sr_path) = \'sr store stats\'' -l set -d 'Override a 
 complete -c sr -n 'test (__sr_path) = \'sr store stats\'' -l offline -d 'Use no network, and name what the store lacks'
 complete -c sr -n 'test (__sr_path) = \'sr store stats\'' -l jobs -d 'Run at most this many actions and tool threads at once (the machine key `jobs`)'
 complete -c sr -n 'test (__sr_path) = \'sr store stats\'' -l trace -d 'Write a Chrome trace of the command to this file'
+complete -c sr -n 'test (__sr_path) = \'sr store publish\'' -l verifier -d 'Print the public verifier for the signing seed and namespace'
+complete -c sr -n 'test (__sr_path) = \'sr store publish\'' -l help -d 'Show help'
+complete -c sr -n 'test (__sr_path) = \'sr store publish\'' -l version -d 'Show version'
+complete -c sr -n 'test (__sr_path) = \'sr store publish\'' -l format -d 'human or json'
+complete -c sr -n 'test (__sr_path) = \'sr store publish\'' -l color -d 'auto, always, or never'
+complete -c sr -n 'test (__sr_path) = \'sr store publish\'' -l set -d 'Override a configuration key for this run'
+complete -c sr -n 'test (__sr_path) = \'sr store publish\'' -l offline -d 'Use no network, and name what the store lacks'
+complete -c sr -n 'test (__sr_path) = \'sr store publish\'' -l jobs -d 'Run at most this many actions and tool threads at once (the machine key `jobs`)'
+complete -c sr -n 'test (__sr_path) = \'sr store publish\'' -l trace -d 'Write a Chrome trace of the command to this file'
 complete -c sr -n 'test (__sr_path) = \'sr store verify\'' -l help -d 'Show help'
 complete -c sr -n 'test (__sr_path) = \'sr store verify\'' -l version -d 'Show version'
 complete -c sr -n 'test (__sr_path) = \'sr store verify\'' -l format -d 'human or json'

@@ -19,8 +19,7 @@ use crate::{
     toolchain::{Archive, Archives, Component},
 };
 
-#[path = "../../../tests/support/origin.rs"]
-mod origin;
+use crate::test_origin as origin;
 
 /// The date of the archives of the fixture dist.
 const DATE: &str = "2026-10-15";

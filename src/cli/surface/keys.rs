@@ -10,6 +10,26 @@ pub(super) const KEYS: &[ConfigKey] = &[
         env: Some("SUBROSA_STORE"),
     },
     ConfigKey {
+        name: "remote",
+        summary: "The S3 bucket URL and the team's signed-note verifier key, separated by a space",
+        env: Some("SUBROSA_REMOTE"),
+    },
+    ConfigKey {
+        name: "remote-required",
+        summary: "Fail the build when the configured team store is unavailable",
+        env: Some("SUBROSA_REMOTE_REQUIRED"),
+    },
+    ConfigKey {
+        name: "verify-sample",
+        summary: "Rebuild one in N team hits on protected producers. The default is 1/64",
+        env: Some("SUBROSA_VERIFY_SAMPLE"),
+    },
+    ConfigKey {
+        name: "remote-stage",
+        summary: "The private handoff directory for a protected branch build and its separate signing job",
+        env: Some("SUBROSA_REMOTE_STAGE"),
+    },
+    ConfigKey {
         name: "jobs",
         summary: "The most actions and tool threads that run at once. The default is the available parallelism",
         env: Some("SUBROSA_JOBS"),

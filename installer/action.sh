@@ -43,6 +43,15 @@ install)
     printf 'Installed sr %s from %s, SHA-256 %s\n' "$VERSION" "${verified#*  }" "${verified%%  *}"
     ;;
 run)
+    if [ -n "${TEAM_REMOTE:-}" ]; then
+        export SUBROSA_REMOTE="$TEAM_REMOTE" SUBROSA_REMOTE_STAGE="$RUNNER_TEMP/subrosa-team"
+        export SUBROSA_REMOTE_REQUIRED="${SUBROSA_REMOTE_REQUIRED:-true}"
+        if [ "$RUN" != 'store publish' ] && [ "${GITHUB_REF_PROTECTED:-}" = true ] && [ "${GITHUB_EVENT_NAME:-}" = push ]; then
+            mkdir -p "$SUBROSA_REMOTE_STAGE"
+            # The handoff can contain zero eligible libraries.
+            : > "$SUBROSA_REMOTE_STAGE/handoff"
+        fi
+    fi
     set -f
     # shellcheck disable=SC2086 # Each word of RUN is one argument.
     exec sr $RUN

@@ -174,3 +174,29 @@ pub(super) async fn verify(
     }
     Ok(())
 }
+
+/// Signs the protected build job's handoff without starting any project process.
+pub(super) async fn publish(
+    runtime: &rt::Context,
+    parsed: &Parsed,
+    format: Format,
+    environment: Environment,
+    (stdout, stderr): (&mut impl Write, &mut String),
+) -> Result<(), Failed> {
+    if let Some(namespace) = parsed.value("verifier") {
+        let key = store::team_verifier(namespace).map_err(|e| super::fail(e, super::EXIT_FAILED))?;
+        match format {
+            Format::Human => writeln!(stdout, "{key}").unwrap_or_default(),
+            Format::Json => super::emit(stdout, records::remote_verifier(&key).as_bytes()),
+        }
+        return Ok(());
+    }
+    let inputs = inputs(parsed)?;
+    let op = Operation::start("Publishing team builds", format, environment, &inputs.counts);
+    let (published, _) = op.answer(store::publish_team(runtime, &inputs.request()).await, (stdout, stderr))?;
+    match format {
+        Format::Human => writeln!(stderr, "Published {published} team build records").unwrap_or_default(),
+        Format::Json => super::emit(stdout, records::remote_published(published).as_bytes()),
+    }
+    Ok(())
+}

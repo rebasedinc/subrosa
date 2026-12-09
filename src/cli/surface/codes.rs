@@ -1548,6 +1548,13 @@ pub(super) const CODES: &[Code] = &[
                       one time in a command that runs such code.",
     },
     Code {
+        code: "SR5080",
+        summary: "team build store or input policy",
+        explanation: "Subrosa reports the reason a unit stays local or a team exchange fails. A consumer verifies the \
+                      producer, the namespace, the action key, and every output. A rejected signature or digest fails the build. \
+                      An unavailable store falls back to local compilation unless remote-required is true.",
+    },
+    Code {
         code: "SR6001",
         summary: "a registry serves no publish time",
         explanation: "`[policy] min-publish-age` holds back each version that is newer than its span. \

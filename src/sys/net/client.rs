@@ -86,7 +86,7 @@ const BACKOFF: Duration = Duration::from_millis(500);
 const REDIRECTS: u8 = 10;
 
 /// The fields of a request that go only to its own origin, never through a redirect to another one.
-const CREDENTIALS: [&str; 2] = ["authorization", "cookie"];
+const CREDENTIALS: [&str; 3] = ["authorization", "cookie", "x-amz-security-token"];
 
 /// The `user-agent` of each request.
 const AGENT: &str = concat!("subrosa/", env!("CARGO_PKG_VERSION"));

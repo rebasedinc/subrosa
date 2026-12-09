@@ -1576,9 +1576,10 @@ sr store — Manage the store of this machine
 Usage: sr store <command> [options]
 
 Commands
-  gc      Remove what no workspace holds
-  stats   Count the bytes of each store class
-  verify  Verify each record, tree, and file
+  gc       Remove what no workspace holds
+  stats    Count the bytes of each store class
+  publish  Publish signed team builds
+  verify   Verify each record, tree, and file
 
 Options
   -h, --help             Show help
@@ -1638,6 +1639,32 @@ Options
   -j, --jobs <n>         Run at most this many actions and tool threads at once
                          (the machine key `jobs`)
       --trace <file>     Write a Chrome trace of the command to this file
+
+Everything is experimental in 0.x.
+```
+
+## `sr store publish`
+
+```text
+sr store publish — Publish signed team builds
+
+Run this command in a separate signing job. The remote-stage setting names its
+handoff directory.
+
+Usage: sr store publish [options]
+
+Options
+      --verifier <namespace>  Print the public verifier for the signing seed and
+                              namespace
+  -h, --help                  Show help
+  -V, --version               Show version
+      --format <format>       human or json
+      --color <when>          auto, always, or never
+      --set <key=value>       Override a configuration key for this run
+      --offline               Use no network, and name what the store lacks
+  -j, --jobs <n>              Run at most this many actions and tool threads at
+                              once (the machine key `jobs`)
+      --trace <file>          Write a Chrome trace of the command to this file
 
 Everything is experimental in 0.x.
 ```

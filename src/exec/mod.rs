@@ -12,6 +12,7 @@ mod feed;
 mod fmt;
 mod layout;
 mod link;
+mod team;
 pub(crate) use link::LinkerEntry;
 pub(crate) use link::MSVC_ROLE;
 #[cfg(target_os = "macos")]
@@ -238,6 +239,10 @@ pub struct Report {
     pub fresh: bool,
     /// The number of actions that ran.
     pub ran: usize,
+    /// Results restored from the team store during this command.
+    pub remote: store::team::Measurement,
+    /// The first optional team store outage in this command.
+    pub remote_error: Option<Diagnostic>,
     /// Each diagnostic of the actions that ran or took an earlier result, with no repeat, in the order that it came. The
     /// store keeps what rustc reported, also for a warning that the lint severity denies.
     pub rendered: Vec<Given>,
@@ -716,6 +721,7 @@ async fn executor<'p>(
             .identity
             .field("commit-date")
             .is_some_and(|date| date > "2026-07-17");
+    exec.team = team::policy(cx, &toolchain, &exec.sysroot, (root, request)).await?;
     exec.native_doc_index = !toolchain.nightly() && (toolchain.release.major, toolchain.release.minor) == (1, 100);
     exec.system_doctest_linker = reuse
         && toolchain.host == "x86_64-unknown-linux-gnu"
@@ -880,6 +886,7 @@ async fn scope<'p>(
     let mut exec = Exec {
         units,
         dylibs,
+        team: None,
         lowering,
         names: Arc::clone(cx.names()),
         store: Store::new(store.to_path_buf()),

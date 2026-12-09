@@ -1,0 +1,390 @@
+//! Signed team libraries through the build and signing command entry points.
+use super::{Scratch, origin};
+use std::{
+    collections::BTreeMap,
+    process::{Command, Output},
+    sync::{Arc, Mutex},
+};
+use subrosa::format::{log::Key, team::Manifest, trace::OBSERVATION};
+
+// The public conformance key comes from the signed-note vectors. The seed is 32 bytes of 1.
+const SEED: &str = "0101010101010101010101010101010101010101010101010101010101010101";
+const NAMESPACE: &str = "ci";
+const ROWS: &str = include_str!("../../fuzz/corpus/log/seed-team");
+type Objects = Arc<Mutex<BTreeMap<String, Vec<u8>>>>;
+
+fn bucket() -> (String, Objects, Arc<Mutex<Vec<String>>>) {
+    let objects = Objects::default();
+    let held = objects.clone();
+    let (url, log) = origin::origin(move |r| {
+        let mut held = held.lock().unwrap();
+        let (status, body) = match r.method.as_str() {
+            "GET" => held.get(&r.path).map_or((404, vec![]), |b| (200, b.clone())),
+            "PUT"
+                if r.condition.as_deref() == Some("*")
+                    && r.authorization
+                        .as_deref()
+                        .is_some_and(|v| v.starts_with("AWS4-HMAC-SHA256 ")) =>
+            {
+                match held.entry(r.path.clone()) {
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        entry.insert(r.body.clone());
+                        (200, vec![])
+                    }
+                    std::collections::btree_map::Entry::Occupied(_) => (412, vec![]),
+                }
+            }
+            _ => (403, vec![]),
+        };
+        (status, vec![], body)
+    });
+    (url, objects, log)
+}
+
+fn output(cmd: &mut Command, code: i32) -> String {
+    let Output { status, stdout, stderr } = cmd.output().unwrap();
+    assert_eq!(
+        status.code(),
+        Some(code),
+        "{}{}",
+        String::from_utf8_lossy(&stdout),
+        String::from_utf8_lossy(&stderr)
+    );
+    String::from_utf8([stdout, stderr].concat()).unwrap()
+}
+
+fn protected(command: &mut Command) -> &mut Command {
+    command.envs([
+        ("GITHUB_ACTIONS", "true"),
+        ("GITHUB_EVENT_NAME", "push"),
+        ("GITHUB_REF_PROTECTED", "true"),
+        ("GITHUB_REF", "refs/heads/main"),
+    ])
+}
+
+fn verifier(scratch: &Scratch) -> String {
+    output(
+        scratch
+            .command(&["store", "publish", "--verifier", NAMESPACE])
+            .env("SUBROSA_REMOTE_SIGNING_KEY", SEED),
+        0,
+    )
+    .trim()
+    .to_owned()
+}
+
+fn signer(scratch: &Scratch, remote: &str) -> Command {
+    let mut signer = scratch.command(&["store", "publish"]);
+    protected(&mut signer)
+        .env("SUBROSA_REMOTE", remote)
+        .env("SUBROSA_REMOTE_STAGE", scratch.0.join("handoff"))
+        .env("AWS_ACCESS_KEY_ID", "fixture")
+        .env("AWS_SECRET_ACCESS_KEY", "fixture")
+        .env("SUBROSA_REMOTE_SIGNING_KEY", SEED);
+    signer
+}
+
+/// Only a protected push publishes the signed closure. A duplicate checks the bytes that already occupy its address.
+/// The independent vector encodes a single six-byte file named libanswer.rlib. A corrupt first writer must fail.
+#[test]
+fn the_signer_preserves_the_first_complete_verified_closure() {
+    let scratch = Scratch::new("team-signer");
+    let (url, objects, log) = bucket();
+    let public = verifier(&scratch);
+    let setting = format!("{url} {public}");
+    let rows = ROWS.strip_prefix('T').unwrap();
+    let body = format!("subrosa-team-v1 {OBSERVATION} ci\n{rows}");
+    let action = rows.split_whitespace().next().unwrap().strip_prefix("b3:").unwrap();
+    let blob = rows
+        .lines()
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .strip_prefix("b3:")
+        .unwrap();
+    scratch.write(&format!("handoff/blobs/{blob}"), "answer");
+    scratch.write(&format!("handoff/results/{action}"), &body);
+    for (name, value) in [
+        ("GITHUB_REF", "refs/tags/v1"),
+        ("GITHUB_EVENT_NAME", "pull_request"),
+        ("GITHUB_REF_PROTECTED", "false"),
+    ] {
+        assert!(output(signer(&scratch, &setting).env(name, value), 1).contains("SR5080"));
+    }
+    assert!(log.lock().unwrap().is_empty());
+    let sent = output(&mut signer(&scratch, &setting), 0);
+    assert!(sent.contains("Published 1 team build records"), "{sent}");
+    let blob_path = format!("/team-v1/ci/blobs/{blob}");
+    let record = format!("/team-v1/ci/results/{action}");
+    let paths = log.lock().unwrap().clone();
+    assert_eq!(paths, [format!("PUT {blob_path}? 200"), format!("PUT {record}? 200")]);
+    let note = objects.lock().unwrap().get(&record).unwrap().clone();
+    let note = std::str::from_utf8(&note).unwrap();
+    assert_eq!(Key::parse(&public).unwrap().open(note).unwrap(), body);
+    let key = format!("b3:{action}").parse().unwrap();
+    for invalid in [
+        body.replace("libanswer.rlib", "../x"),
+        body.replace(" 6 ", " 06 "),
+        body.replace(" 6 ", " 7 "),
+        body.replace(" ci\n", " other\n"),
+    ] {
+        assert_eq!(
+            Manifest::parse(&invalid, "ci", &key).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+    }
+    output(&mut signer(&scratch, &setting), 0);
+    #[cfg(unix)]
+    {
+        let blobs = scratch.0.join("handoff/blobs");
+        let elsewhere = scratch.0.join("outside-handoff");
+        std::fs::rename(&blobs, &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &blobs).unwrap();
+        let requests = log.lock().unwrap().len();
+        assert!(output(&mut signer(&scratch, &setting), 1).contains("SR5080"));
+        assert_eq!(log.lock().unwrap().len(), requests);
+        std::fs::remove_file(&blobs).unwrap();
+        std::fs::rename(elsewhere, blobs).unwrap();
+    }
+    objects.lock().unwrap().insert(blob_path, b"wrong!".to_vec());
+    assert!(output(&mut signer(&scratch, &setting), 1).contains("SR5080"));
+    assert_eq!(objects.lock().unwrap()[&record], note.as_bytes());
+}
+
+/// A fresh store restores the exact library and object time. Missing or untrusted data can never become a local hit.
+/// Two empty stores must produce the same action and tree. A source outside the package must stay local.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
+    use std::fs;
+    fn project(name: &str) -> Scratch {
+        let s = Scratch::new(name);
+        s.root(&["util"], "");
+        let pin = include_str!("../../subrosa.lock")
+            .split_once("[member.subrosa]")
+            .unwrap()
+            .0;
+        s.write("subrosa.lock", &format!("{pin}[member.util]\ndir=\"util\"\n"));
+        s.write("util/src/data", "answer");
+        s.write("util/src/lib.rs", "pub const DATA: &[u8] = include_bytes!(\"data\");\n");
+        s
+    }
+    fn build(s: &Scratch, setting: &str) -> Command {
+        let mut c = s.command(&["build", "--release", "--format", "json"]);
+        c.env("SUBROSA_REMOTE", setting);
+        c
+    }
+    fn staged(s: &Scratch, setting: &str) -> Vec<String> {
+        let text = output(
+            protected(&mut build(s, setting)).env("SUBROSA_REMOTE_STAGE", s.0.join("handoff")),
+            0,
+        );
+        assert!(text.contains("\"compiled\":1,\"reused\":0"), "{text}");
+        let records: Vec<_> = fs::read_dir(s.0.join("handoff/results"))
+            .unwrap_or_else(|e| panic!("{e}: {text}"))
+            .map(|e| fs::read_to_string(e.unwrap().path()).unwrap())
+            .collect();
+        assert_eq!(records.len(), 1);
+        records[0].lines().map(str::to_owned).collect()
+    }
+    let first = project("team-first");
+    let (url, objects, log) = bucket();
+    let setting = format!("{url} {}", verifier(&first));
+    let a = staged(&first, &setting);
+    let second = project("team-second");
+    let b = staged(&second, &setting);
+    assert_eq!(&a[..2], &b[..2]);
+    // Release fixture on the pinned compiler. The tree is portable. The action also keys the producer OS.
+    let (action, tree) = a[1].split_once(' ').unwrap();
+    assert_eq!(
+        tree,
+        "b3:e5a128a208147e2469d6f2f328d5f251540893935d0edeb8c3cacadd79afa9d7"
+    );
+    let system = subrosa::digest::B3::of(&fs::read("/System/Library/CoreServices/SystemVersion.plist").unwrap());
+    if system.to_string() == "b3:0f11d45c417e61aeb5a0f34aa1e8d0eac4a02c7f2e341b797585fe3cf911f7d4" {
+        assert_eq!(
+            action,
+            "b3:e07c3542495030cace7e59eef37b1e8e78ca710734149506a5ddaa59faecec9d"
+        );
+    } else {
+        eprintln!("Team release fixture on {system}: {action} {tree}");
+    }
+    output(&mut signer(&first, &setting), 0);
+    let sample = project("team-sample");
+    let checked = output(
+        protected(&mut build(&sample, &setting))
+            .env("SUBROSA_REMOTE_STAGE", sample.0.join("handoff"))
+            .env("SUBROSA_VERIFY_SAMPLE", "1/1"),
+        0,
+    );
+    assert!(checked.contains("\"compiled\":1,\"reused\":0"), "{checked}");
+    assert_eq!(
+        output(&mut signer(&sample, &setting), 0).trim(),
+        "Published 1 team build records"
+    );
+    let consumer = project("team-consumer");
+    let hit = output(&mut build(&consumer, &setting), 0);
+    assert!(hit.contains("\"compiled\":0,\"reused\":1"), "{hit}");
+    assert!(!hit.contains("\"event\":\"start\""));
+    let find = |s: &Scratch, name: &str| {
+        fs::read_dir(s.0.join("store/out"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.path().join(name))
+            .find(|p| p.is_file())
+            .unwrap()
+    };
+    for line in &a[2..] {
+        let name = line.split_whitespace().last().unwrap();
+        let produced = find(&first, name);
+        let restored = find(&consumer, name);
+        assert_eq!(fs::read(&produced).unwrap(), fs::read(&restored).unwrap());
+        assert_eq!(
+            fs::metadata(produced).unwrap().modified().unwrap(),
+            fs::metadata(restored).unwrap().modified().unwrap()
+        );
+    }
+    output(&mut consumer.command(&["store", "verify"]), 0);
+    let requests = log.lock().unwrap().len();
+    assert!(output(&mut build(&consumer, &setting), 0).contains("\"compiled\":0,\"reused\":1"));
+    assert_eq!(log.lock().unwrap().len(), requests);
+    let mut all = objects.lock().unwrap();
+    let key = all.keys().find(|k| k.contains("/results/")).unwrap().clone();
+    let blob = all.keys().find(|k| k.contains("/blobs/")).unwrap().clone();
+    let signed = all[&key].clone();
+    let unsigned = signed
+        .split_at(signed.windows(2).position(|w| w == b"\n\n").unwrap() + 1)
+        .0
+        .to_vec();
+    let foreign = rscrypto::Ed25519SecretKey::from_bytes([2; 32]);
+    let public = Key::of(
+        NAMESPACE,
+        subrosa::digest::Ed25519::from_bytes(foreign.public_key().to_bytes()),
+    )
+    .unwrap();
+    let foreign_note = format!(
+        "{}\n{}",
+        std::str::from_utf8(&unsigned).unwrap(),
+        public.line(&foreign.sign(&unsigned).to_bytes())
+    );
+    all.insert(key.clone(), unsigned);
+    drop(all);
+    let empty = project("team-reject");
+    assert!(output(&mut build(&empty, &setting), 1).contains("SR5080"));
+    objects.lock().unwrap().insert(key.clone(), foreign_note.into_bytes());
+    assert!(output(&mut build(&empty, &setting), 1).contains("SR5080"));
+    let mut changed = signed.clone();
+    changed[0] ^= 1;
+    objects.lock().unwrap().insert(key.clone(), changed);
+    assert!(output(&mut build(&empty, &setting), 1).contains("SR5080"));
+    let mut all = objects.lock().unwrap();
+    all.insert(key, signed);
+    all.get_mut(&blob).unwrap()[0] ^= 1;
+    drop(all);
+    assert!(output(&mut build(&empty, &setting), 1).contains("SR5080"));
+    let mut all = objects.lock().unwrap();
+    all.remove(&blob);
+    drop(all);
+    let miss = output(&mut build(&empty, &setting), 0);
+    assert!(
+        miss.contains("a team blob is missing") && miss.contains("\"compiled\":1,\"reused\":0"),
+        "{miss}"
+    );
+    consumer.write("util/src/data", "changed");
+    assert!(output(&mut build(&consumer, &setting), 0).contains("\"compiled\":1,\"reused\":0"));
+    let (down, _) = origin::origin(|_| (503, vec![], vec![]));
+    let policy = format!("{down} {}", verifier(&first));
+    let offline = project("team-offline");
+    let required = output(build(&offline, &policy).env("SUBROSA_REMOTE_REQUIRED", "true"), 1);
+    assert!(
+        required.contains("HTTP 503") && !required.contains("\"event\":\"start\""),
+        "{required}"
+    );
+    let local = output(&mut build(&offline, &policy), 0);
+    assert!(
+        local.contains("HTTP 503") && local.contains("\"compiled\":1,\"reused\":0"),
+        "{local}"
+    );
+    let physical = project("team-path");
+    let name = fs::canonicalize(&*physical.0).unwrap().to_str().unwrap().to_owned();
+    physical.write("util/src/lib.rs", &format!("pub static LOCATION: &[u8] = b{name:?};"));
+    let local = output(
+        protected(&mut build(&physical, &setting)).env("SUBROSA_REMOTE_STAGE", physical.0.join("handoff")),
+        0,
+    );
+    assert!(local.contains("an output contains a physical path"), "{local}");
+    assert!(!physical.0.join("handoff/results").exists());
+    let outside = project("team-outside");
+    outside.write("private", "local only");
+    outside.write(
+        "util/src/lib.rs",
+        "pub const PRIVATE: &[u8] = include_bytes!(\"../../private\");",
+    );
+    let fallback = output(
+        protected(&mut build(&outside, &setting)).env("SUBROSA_REMOTE_STAGE", outside.0.join("handoff")),
+        0,
+    );
+    assert!(fallback.contains("Building the unit locally"), "{fallback}");
+    assert!(!outside.0.join("handoff/results").exists());
+}
+
+/// A registry library retains its published file!() spelling when a fresh checkout restores it and its dependent.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn registry_paths_survive_a_fresh_team_restore() {
+    use super::sources::{registry_line, registry_tree};
+    let (url, _, _) = bucket();
+    let checkout = |name| {
+        let s = Scratch::new(name);
+        s.root(&["util"], "");
+        let pin = include_str!("../../subrosa.lock")
+            .split_once("[member.subrosa]")
+            .unwrap()
+            .0;
+        let checksum = "1".repeat(64);
+        s.write("subrosa.lock", &format!("{pin}[member.util]\ndir=\"util\"\nrequires.deps=[{{key=\"deps.leaf\", version=\"^1\"}}]\n\n[package.\"leaf 1\"]\nversion=\"1.0.0\"\nsha256=\"{checksum}\"\n"));
+        s.write("util/subrosa.toml", "[package]\nname=\"util\"\n[deps]\nleaf=\"1\"\n");
+        s.write("registry/config.json", r#"{"dl":"https://static.crates.io/crates"}"#);
+        s.write("registry/le/af/leaf", &registry_line("leaf", "", '1'));
+        let leaf = registry_tree("leaf", '1');
+        s.write(
+            &format!("{leaf}/Cargo.toml"),
+            "[package]\nname=\"leaf\"\nversion=\"1.0.0\"\nedition=\"2021\"\n",
+        );
+        s.write(&format!("{leaf}/src/lib.rs"), "pub const SOURCE: &str = file!();");
+        s.write(
+            "util/src/lib.rs",
+            r#"const _: () = {
+    let actual = leaf::SOURCE.as_bytes();
+    let expected = b"leaf-1.0.0/src/lib.rs";
+    assert!(actual.len() == expected.len());
+    let mut i = 0;
+    while i < expected.len() { assert!(actual[i] == expected[i]); i += 1; }
+};"#,
+        );
+        s
+    };
+    let first = checkout("team-registry-first");
+    let setting = format!("{url} {}", verifier(&first));
+    let build = |s: &Scratch| {
+        let index = format!("index={}", s.0.join("registry").display());
+        let mut cmd = s.command(&["--set", &index, "build", "--release", "--format", "json"]);
+        cmd.env("SUBROSA_REMOTE", &setting);
+        cmd
+    };
+    let built = output(
+        protected(&mut build(&first)).env("SUBROSA_REMOTE_STAGE", first.0.join("handoff")),
+        0,
+    );
+    assert!(built.contains("\"compiled\":2,\"reused\":0"), "{built}");
+    assert_eq!(
+        output(&mut signer(&first, &setting), 0).trim(),
+        "Published 2 team build records",
+        "{built}"
+    );
+    let fresh = checkout("team-registry-fresh");
+    let hit = output(&mut build(&fresh), 0);
+    assert!(hit.contains("\"compiled\":0,\"reused\":2"), "{hit}");
+}

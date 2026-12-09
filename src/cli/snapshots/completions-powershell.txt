@@ -3,7 +3,7 @@ Register-ArgumentCompleter -Native -CommandName sr -ScriptBlock {
     param($wordToComplete, $commandAst, $cursorPosition)
     $tokens = @($commandAst.CommandElements | Select-Object -Skip 1 | ForEach-Object { $_.ToString() })
     if ($wordToComplete -ne '' -and $tokens.Count -gt 0) { $tokens = @($tokens | Select-Object -SkipLast 1) }
-    $known = @('sr init', 'sr new', 'sr import', 'sr export', 'sr build', 'sr check', 'sr run', 'sr test', 'sr bench', 'sr fuzz', 'sr doc', 'sr fmt', 'sr fix', 'sr ci', 'sr ci verify', 'sr preinstantiate', 'sr self', 'sr self update', 'sr self rollback', 'sr query', 'sr query evidence', 'sr query invariants', 'sr query config', 'sr query toolchain', 'sr query inventory', 'sr query timings', 'sr why', 'sr why feature', 'sr why lock', 'sr why package', 'sr why rebuild', 'sr editor', 'sr editor project', 'sr editor check', 'sr lock', 'sr update', 'sr add', 'sr remove', 'sr fetch', 'sr vendor', 'sr package', 'sr publish', 'sr yank', 'sr help', 'sr explain', 'sr completions', 'sr clean', 'sr store', 'sr store gc', 'sr store stats', 'sr store verify')
+    $known = @('sr init', 'sr new', 'sr import', 'sr export', 'sr build', 'sr check', 'sr run', 'sr test', 'sr bench', 'sr fuzz', 'sr doc', 'sr fmt', 'sr fix', 'sr ci', 'sr ci verify', 'sr preinstantiate', 'sr self', 'sr self update', 'sr self rollback', 'sr query', 'sr query evidence', 'sr query invariants', 'sr query config', 'sr query toolchain', 'sr query inventory', 'sr query timings', 'sr why', 'sr why feature', 'sr why lock', 'sr why package', 'sr why rebuild', 'sr editor', 'sr editor project', 'sr editor check', 'sr lock', 'sr update', 'sr add', 'sr remove', 'sr fetch', 'sr vendor', 'sr package', 'sr publish', 'sr yank', 'sr help', 'sr explain', 'sr completions', 'sr clean', 'sr store', 'sr store gc', 'sr store stats', 'sr store publish', 'sr store verify')
     $valueOptions = @{
         '--format' = @('human', 'json')
         '--color' = @('auto', 'always', 'never')
@@ -12,6 +12,7 @@ Register-ArgumentCompleter -Native -CommandName sr -ScriptBlock {
         '-j' = @()
         '--trace' = @()
         '--site' = @()
+        '--verifier' = @()
         '--registry' = @()
         '--token' = @()
         '--package' = @()
@@ -117,9 +118,10 @@ Register-ArgumentCompleter -Native -CommandName sr -ScriptBlock {
             'sr explain' { @('--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
             'sr completions' { @('bash', 'zsh', 'fish', 'powershell', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
             'sr clean' { @('--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
-            'sr store' { @('gc', 'stats', 'verify', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
+            'sr store' { @('gc', 'stats', 'publish', 'verify', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
             'sr store gc' { @('--ci', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
             'sr store stats' { @('--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
+            'sr store publish' { @('--verifier', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
             'sr store verify' { @('--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
         }
     }

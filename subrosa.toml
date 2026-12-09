@@ -165,7 +165,7 @@ version = "0.1.0"
 rsasync = { git = "https://github.com/loadingalias/rsasync", branch = "main", features = ["std"], default-features = false }
 # rscrypto and rscrypto-rustls come from one revision of the rscrypto repository, so one rscrypto links (owner,
 # 2026-10-22). rustls is the revision that rscrypto-rustls pins. Each returns to crates.io at 11.12.
-rscrypto = { git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["std", "blake3", "sha2", "rapidhash", "crc32", "ed25519", "siphash"], default-features = false }
+rscrypto = { git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["std", "blake3", "sha2", "rapidhash", "crc32", "ed25519", "hmac", "siphash"], default-features = false }
 rscrypto-rustls = { git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["sha2", "hmac", "hkdf", "aes-gcm", "chacha20poly1305", "x25519", "p256-ecdh", "p384-ecdh", "ml-kem", "ecdsa-p256", "ecdsa-p384", "ed25519", "rsa"], default-features = false }
 rustls = { version = "=0.24.0-dev.3", features = ["std", "webpki"], default-features = false }
 tokio = { version = "=1.54.1", features = ["process", "rt", "signal", "sync", "time"], default-features = false }

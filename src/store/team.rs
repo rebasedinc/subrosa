@@ -1,0 +1,404 @@
+//! Immutable handoff and verified exchanges for a protected build.
+use crate::{
+    digest::B3,
+    format::team::{BYTES, FILES, Manifest, NOTE, Output, invalid},
+};
+use std::io;
+
+mod s3;
+
+use super::{Backend, Store};
+use crate::{
+    digest::Ed25519,
+    format::log::Key,
+    sys::{net::client::Net, rt},
+};
+use std::{
+    fs::{self, File},
+    io::Read as _,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Instant,
+};
+
+pub(crate) struct Team {
+    s3: s3::S3,
+    verifier: Key,
+    pub(crate) required: bool,
+    /// A private directory of the protected build job. The signing job receives its sealed files.
+    pub(crate) stage: Option<PathBuf>,
+    unavailable: AtomicBool,
+}
+
+pub(crate) fn protected_branch() -> bool {
+    let is = |key, value| std::env::var(key).is_ok_and(|v| v == value);
+    is("GITHUB_ACTIONS", "true")
+        && is("GITHUB_EVENT_NAME", "push")
+        && is("GITHUB_REF_PROTECTED", "true")
+        && std::env::var("GITHUB_REF").is_ok_and(|v| v.starts_with("refs/heads/") && v.len() > 11)
+}
+
+impl Team {
+    pub(crate) fn new(setting: &str, required: bool, stage: Option<PathBuf>, net: Arc<Net>) -> io::Result<Self> {
+        let (url, key) = setting
+            .split_once(' ')
+            .ok_or_else(|| io::Error::other("remote takes a bucket URL and a signed-note verifier key"))?;
+        let verifier = Key::parse(key).map_err(|e| io::Error::other(e.0))?;
+        let name = verifier.name();
+        if !crate::format::team::namespace_name(name) {
+            return Err(invalid());
+        }
+        let s3 = s3::S3::new(url, net)?;
+        let stage = stage.filter(|_| protected_branch());
+        if let Some(dir) = &stage {
+            fs::create_dir_all(dir)?;
+        }
+        Ok(Self {
+            s3,
+            verifier,
+            required,
+            stage,
+            unavailable: AtomicBool::new(false),
+        })
+    }
+
+    pub(crate) fn verifier(&self) -> &Key {
+        &self.verifier
+    }
+    pub(crate) fn namespace(&self) -> &str {
+        self.verifier.name()
+    }
+    pub(crate) fn endpoint(&self) -> &str {
+        &self.s3.base
+    }
+    fn object(&self, kind: &str, key: &B3) -> String {
+        format!("team-v1/{}/{kind}/{}", self.namespace(), key.hex().digits(64))
+    }
+
+    /// A failed optional exchange disables further remote requests for this command.
+    pub(crate) fn available(&self) -> bool {
+        !self.unavailable.load(Ordering::Relaxed)
+    }
+    pub(crate) fn unavailable(&self) -> bool {
+        !self.unavailable.swap(true, Ordering::Relaxed)
+    }
+
+    pub(crate) async fn restore(&self, runtime: &rt::Context, key: &B3, out: &Path) -> io::Result<Lookup> {
+        let started = Instant::now();
+        let Some(note) = self.s3.note(&self.object("results", key)).await? else {
+            return Ok(Lookup::Miss);
+        };
+        let verify = Instant::now();
+        let trusted = self.verifier.open(&note).map_err(|_| invalid())?;
+        let manifest = Manifest::parse(trusted, self.namespace(), key)?;
+        let mut verify = verify.elapsed();
+        let lookup = started.elapsed().saturating_sub(verify);
+        let transfer = Instant::now();
+        let signature = verify;
+        fs::create_dir(out)?;
+        let complete = s3::bounded(s3::TRANSFER, async {
+            for file in &manifest.files {
+                let Some(time) = self
+                    .s3
+                    .download(
+                        runtime,
+                        &self.object("blobs", &file.digest),
+                        Some(out.join(&file.name)),
+                        (file.digest, file.length),
+                    )
+                    .await?
+                else {
+                    return Ok(false);
+                };
+                verify += time;
+                if file.executable {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt as _;
+                        fs::set_permissions(out.join(&file.name), fs::Permissions::from_mode(0o755))?;
+                    }
+                    #[cfg(windows)]
+                    return Err(invalid());
+                }
+            }
+            Ok(true)
+        })
+        .await?;
+        if !complete {
+            return Ok(Lookup::Incomplete);
+        }
+        let retained: u64 = manifest.files.iter().map(|f| f.length).sum();
+        Ok(Lookup::Hit(
+            manifest,
+            Measurement {
+                hits: 1,
+                bytes: retained,
+                lookup,
+                transfer: transfer.elapsed().saturating_sub(verify.saturating_sub(signature)),
+                verify,
+            },
+        ))
+    }
+
+    /// The signer runs in a separate job. It verifies the file closure before publishing the signed record.
+    pub(crate) async fn publish(
+        &self,
+        runtime: &rt::Context,
+        stage: &Path,
+        key: rscrypto::Ed25519SecretKey,
+    ) -> io::Result<usize> {
+        if !protected_branch() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "only a protected branch push can publish team builds",
+            ));
+        }
+        let public =
+            Key::of(self.namespace(), Ed25519::from_bytes(key.public_key().to_bytes())).map_err(|_| invalid())?;
+        if public != self.verifier {
+            return Err(io::Error::other(
+                "the signing key does not match the configured team verifier",
+            ));
+        }
+        if !fs::symlink_metadata(stage)?.is_dir() {
+            return Err(invalid());
+        }
+        let records = stage.join("results");
+        let mut count = 0;
+        let mut uploaded = std::collections::BTreeMap::new();
+        let blobs = stage.join("blobs");
+        match fs::symlink_metadata(&records) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+            result => {
+                if !result?.is_dir() {
+                    return Err(invalid());
+                }
+            }
+        }
+        if !fs::symlink_metadata(&blobs)?.is_dir() {
+            return Err(invalid());
+        }
+        for item in fs::read_dir(records)? {
+            if count == 16384 {
+                return Err(io::Error::other("team publication exceeds 16384 results"));
+            }
+            let item = item?;
+            let action: B3 = format!("b3:{}", item.file_name().to_str().ok_or_else(invalid)?)
+                .parse()
+                .map_err(|_| invalid())?;
+            let body = read_note(&item.path())?;
+            let manifest = Manifest::parse(&body, self.namespace(), &action)?;
+            for output in &manifest.files {
+                if let Some(length) = uploaded.insert(output.digest, output.length) {
+                    if length != output.length {
+                        return Err(invalid());
+                    }
+                } else {
+                    if uploaded.len() > 65536 {
+                        return Err(io::Error::other("team publication exceeds 65536 blobs"));
+                    }
+                    let file = blobs.join(output.digest.hex().digits(64));
+                    self.put_blob(runtime, file, output.digest, output.length).await?;
+                }
+            }
+            let note = format!("{body}\n{}", public.line(&key.sign(body.as_bytes()).to_bytes()));
+            let object = self.object("results", &action);
+            if !self.s3.put_note(&object, note).await? {
+                let old = self.s3.note(&object).await?.ok_or_else(invalid)?;
+                let old = self.verifier.open(&old).map_err(|_| invalid())?;
+                if !same_result(&Manifest::parse(old, self.namespace(), &action)?, &manifest) {
+                    return Err(io::Error::other(
+                        "the team already published another tree for this action",
+                    ));
+                }
+            }
+            count += 1;
+        }
+        Ok(count)
+    }
+}
+
+pub(crate) enum Lookup {
+    Miss,
+    Incomplete,
+    Hit(Manifest, Measurement),
+}
+
+// The tree binds names, lengths, modes and contents. Its first publication preserves the producer's object times.
+fn same_result(a: &Manifest, b: &Manifest) -> bool {
+    a.tree == b.tree
+        && a.files
+            .iter()
+            .map(|f| f.artifact)
+            .eq(b.files.iter().map(|f| f.artifact))
+}
+
+fn regular(path: &Path) -> io::Result<File> {
+    crate::sys::fs::open_regular(path)?
+        .map(|(file, _)| file)
+        .ok_or_else(invalid)
+}
+
+fn read_note(path: &Path) -> io::Result<String> {
+    let mut text = String::new();
+    regular(path)?.take(NOTE as u64 + 1).read_to_string(&mut text)?;
+    if text.len() > NOTE {
+        return Err(invalid());
+    }
+    Ok(text)
+}
+
+impl Backend for Team {
+    type Address = ();
+    async fn put_blob(&self, runtime: &rt::Context, file: PathBuf, digest: B3, length: u64) -> io::Result<()> {
+        let object = self.object("blobs", &digest);
+        if !self.s3.put(runtime, &object, file, length, digest).await?
+            && s3::bounded(s3::TRANSFER, self.s3.download(runtime, &object, None, (digest, length)))
+                .await?
+                .is_none()
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
+/// Copies each reference first. The receipt becomes visible after the full output closure exists.
+pub(crate) fn stage(
+    dir: &Path,
+    namespace: &str,
+    key: B3,
+    store: &Store,
+    record: &super::Recorded,
+    private: &[Vec<u8>],
+) -> io::Result<Option<&'static str>> {
+    let out = store.path(&record.dir);
+    let mut files = Vec::new();
+    let mut remaining = BYTES;
+    for entry in fs::read_dir(&out)? {
+        let entry = entry?;
+        if files.len() == FILES || !entry.file_type()?.is_file() {
+            return Ok(Some(
+                "the output exceeds the portable file limit or contains a special file",
+            ));
+        }
+        let name = entry.file_name().into_string().map_err(|_| invalid())?;
+        let meta = entry.metadata()?;
+        let Some(rest) = remaining.checked_sub(meta.len()) else {
+            return Ok(Some("the output exceeds the team transfer limit"));
+        };
+        remaining = rest;
+        let Some(digest) = portable_digest(&entry.path(), meta.len(), private)? else {
+            return Ok(Some("an output contains a physical path or changed during capture"));
+        };
+        let modified_ns = u64::try_from(
+            meta.modified()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(io::Error::other)?
+                .as_nanos(),
+        )
+        .map_err(io::Error::other)?;
+        let artifact = record.artifacts.iter().any(|(n, d)| n == &name && d == &digest);
+        files.push(Output {
+            name,
+            digest,
+            length: meta.len(),
+            modified_ns,
+            executable: super::executable(&meta),
+            artifact,
+        });
+    }
+    files.sort_by(|a, b| a.name.cmp(&b.name));
+    let manifest = Manifest {
+        action: key,
+        tree: record.tree,
+        files,
+    };
+    let body = manifest.text(namespace)?;
+    let blobs = dir.join("blobs");
+    fs::create_dir_all(&blobs)?;
+    for file in &manifest.files {
+        let to = blobs.join(file.digest.hex().digits(64));
+        match fs::hard_link(out.join(&file.name), &to) {
+            Ok(()) => (),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
+                let temp = crate::sys::fs::unique(&dir.join("pending"));
+                let mut source = regular(&out.join(&file.name))?.take(file.length + 1);
+                let mut target = File::create_new(&temp)?;
+                let copied = io::copy(&mut source, &mut target);
+                drop(target);
+                match copied {
+                    Ok(n) if n == file.length => match super::publish_file(&temp, &to) {
+                        Ok(()) => (),
+                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+                        Err(e) => return Err(e),
+                    },
+                    other => {
+                        fs::remove_file(&temp)?;
+                        return Err(other.err().unwrap_or_else(invalid));
+                    }
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    let records = dir.join("results");
+    fs::create_dir_all(&records)?;
+    let name = records.join(key.hex().digits(64));
+    let temp = crate::sys::fs::unique(&dir.join("pending"));
+    use std::io::Write as _;
+    File::create_new(&temp)?.write_all(body.as_bytes())?;
+    match super::publish_file(&temp, &name) {
+        Ok(()) => Ok(None),
+        Err(e)
+            if e.kind() == io::ErrorKind::AlreadyExists
+                && same_result(&Manifest::parse(&read_note(&name)?, namespace, &key)?, &manifest) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Checks each physical prefix across buffer boundaries while computing the content digest.
+fn portable_digest(path: &Path, length: u64, private: &[Vec<u8>]) -> io::Result<Option<B3>> {
+    let mut hash = crate::digest::B3Stream::default();
+    let overlap = private.iter().map(Vec::len).max().unwrap_or(1).saturating_sub(1);
+    let mut window = Vec::new();
+    let mut retained = 0;
+    let mut portable = true;
+    crate::digest::absorb(&mut regular(path)?.take(length + 1), |chunk| {
+        retained += chunk.len() as u64;
+        hash.update(chunk);
+        if portable {
+            window.extend_from_slice(chunk);
+            portable = !private
+                .iter()
+                .any(|prefix| window.windows(prefix.len()).any(|part| part == prefix));
+            let start = window.len().saturating_sub(overlap);
+            window.copy_within(start.., 0);
+            window.truncate(window.len() - start);
+        }
+        Ok(())
+    })?;
+    Ok((portable && retained == length).then(|| hash.digest()))
+}
+
+/// Work performed for the verified remote hits of one command.
+#[derive(Clone, Debug, Default)]
+pub struct Measurement {
+    /// Number of compiler invocations served by the team.
+    pub hits: usize,
+    /// Bytes in the verified output closure.
+    pub bytes: u64,
+    /// Elapsed time for signed record lookups.
+    pub lookup: std::time::Duration,
+    /// Elapsed time for blob transfers.
+    pub transfer: std::time::Duration,
+    /// Time spent verifying received data.
+    pub verify: std::time::Duration,
+}

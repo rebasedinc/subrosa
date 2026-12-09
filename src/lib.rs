@@ -46,6 +46,10 @@ mod alone;
 #[path = "../tests/support/refusing.rs"]
 mod refusing;
 
+#[cfg(test)]
+#[path = "../tests/support/origin.rs"]
+mod test_origin;
+
 /// The graph budget for unit tests that run without an engine.
 #[cfg(test)]
 fn graph() -> sys::rt::Budget {

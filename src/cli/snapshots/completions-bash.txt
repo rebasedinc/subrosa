@@ -6,11 +6,11 @@ _sr() {
         word="${COMP_WORDS[i]}"
         if ((skip)); then skip=0; continue; fi
         case "$word" in
-            --format|--color|--set|--jobs|-j|--trace|--site|--registry|--token|--package|-p|--when|--features|-F|--path|--git|--rev|--tag|--branch|--precise|--kind|--target|--profile|--crate|--field|--view|--out|--lock|--mode|--fact|--output|--shards|--weights|--partition|--plan-file|--record|--base|--stdin|--sanitize|--runs|--seconds|--seed|--input|--since|--junit|--edits|--coverage|--bundle|--run-bundle|--bin|--example|--name) skip=1 ;;
+            --format|--color|--set|--jobs|-j|--trace|--site|--verifier|--registry|--token|--package|-p|--when|--features|-F|--path|--git|--rev|--tag|--branch|--precise|--kind|--target|--profile|--crate|--field|--view|--out|--lock|--mode|--fact|--output|--shards|--weights|--partition|--plan-file|--record|--base|--stdin|--sanitize|--runs|--seconds|--seed|--input|--since|--junit|--edits|--coverage|--bundle|--run-bundle|--bin|--example|--name) skip=1 ;;
             -*) ;;
             *)
                 case "$path $word" in
-                    "sr init"|"sr new"|"sr import"|"sr export"|"sr build"|"sr check"|"sr run"|"sr test"|"sr bench"|"sr fuzz"|"sr doc"|"sr fmt"|"sr fix"|"sr ci"|"sr ci verify"|"sr preinstantiate"|"sr self"|"sr self update"|"sr self rollback"|"sr query"|"sr query evidence"|"sr query invariants"|"sr query config"|"sr query toolchain"|"sr query inventory"|"sr query timings"|"sr why"|"sr why feature"|"sr why lock"|"sr why package"|"sr why rebuild"|"sr editor"|"sr editor project"|"sr editor check"|"sr lock"|"sr update"|"sr add"|"sr remove"|"sr fetch"|"sr vendor"|"sr package"|"sr publish"|"sr yank"|"sr help"|"sr explain"|"sr completions"|"sr clean"|"sr store"|"sr store gc"|"sr store stats"|"sr store verify") path="$path $word" ;;
+                    "sr init"|"sr new"|"sr import"|"sr export"|"sr build"|"sr check"|"sr run"|"sr test"|"sr bench"|"sr fuzz"|"sr doc"|"sr fmt"|"sr fix"|"sr ci"|"sr ci verify"|"sr preinstantiate"|"sr self"|"sr self update"|"sr self rollback"|"sr query"|"sr query evidence"|"sr query invariants"|"sr query config"|"sr query toolchain"|"sr query inventory"|"sr query timings"|"sr why"|"sr why feature"|"sr why lock"|"sr why package"|"sr why rebuild"|"sr editor"|"sr editor project"|"sr editor check"|"sr lock"|"sr update"|"sr add"|"sr remove"|"sr fetch"|"sr vendor"|"sr package"|"sr publish"|"sr yank"|"sr help"|"sr explain"|"sr completions"|"sr clean"|"sr store"|"sr store gc"|"sr store stats"|"sr store publish"|"sr store verify") path="$path $word" ;;
                 esac ;;
         esac
     done
@@ -21,6 +21,7 @@ _sr() {
         --jobs|-j) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
         --trace) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
         --site) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
+        --verifier) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
         --registry) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
         --token) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
         --package|-p) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
@@ -115,9 +116,10 @@ _sr() {
         "sr explain") words="--help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr completions") words="bash zsh fish powershell --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr clean") words="--help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
-        "sr store") words="gc stats verify --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr store") words="gc stats publish verify --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr store gc") words="--ci --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr store stats") words="--help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr store publish") words="--verifier --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr store verify") words="--help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
     esac
     COMPREPLY=($(compgen -W "$words" -- "$cur"))

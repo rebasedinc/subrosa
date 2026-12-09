@@ -32,6 +32,7 @@ pub mod semver;
 pub mod slot;
 pub mod state;
 pub mod tar;
+pub mod team;
 pub mod toml;
 pub mod trace;
 pub mod xz;

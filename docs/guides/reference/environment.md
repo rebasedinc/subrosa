@@ -42,6 +42,10 @@ subrosa writes this page from its surface table (`sr debug reference environment
 | `RUST_BUILD_FACTS` | Set for build-time code: a JSON file with the facts of its action, which its key holds: the package, the unit, each direct dependency, and the closure. |
 | `RUSTC_WRAPPER` | Set to an empty value for each test process, so a Cargo that the test starts runs no wrapper of rustc. The server of a wrapper would keep the temporary directory of the test, which subrosa removes. |
 | `SUBROSA_STORE` | Sets the configuration key [`store`](configuration.md). |
+| `SUBROSA_REMOTE` | Sets the configuration key [`remote`](configuration.md). |
+| `SUBROSA_REMOTE_REQUIRED` | Sets the configuration key [`remote-required`](configuration.md). |
+| `SUBROSA_VERIFY_SAMPLE` | Sets the configuration key [`verify-sample`](configuration.md). |
+| `SUBROSA_REMOTE_STAGE` | Sets the configuration key [`remote-stage`](configuration.md). |
 | `SUBROSA_JOBS` | Sets the configuration key [`jobs`](configuration.md). |
 | `SUBROSA_INDEX` | Sets the configuration key [`index`](configuration.md). |
 | `SUBROSA_DIST` | Sets the configuration key [`dist`](configuration.md). |

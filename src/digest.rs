@@ -627,8 +627,12 @@ fn display(f: &mut fmt::Formatter<'_>, prefix: &str, bytes: &[u8; 32]) -> fmt::R
     f.write_str(Hex::of(bytes).digits(64))
 }
 
-/// The bytes of `prefix:<64 lowercase hex>`. Any other spelling gives `None`,
-/// so each digest has exactly one spelling.
+/// Reads a team signer's 32-byte seed in lowercase hexadecimal.
+pub(crate) fn signing_key(seed: &str) -> Option<rscrypto::Ed25519SecretKey> {
+    parse(seed, "").map(rscrypto::Ed25519SecretKey::from_bytes)
+}
+
+/// The 32 bytes after the given prefix, in canonical lowercase hexadecimal.
 fn parse(text: &str, prefix: &str) -> Option<[u8; 32]> {
     let hex = text.strip_prefix(prefix)?;
     (hex.len() == 64).then(|| unhex(hex))?

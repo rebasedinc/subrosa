@@ -15,7 +15,7 @@ manifest = "sha256:251b48e5cd409d500cb30d6fccee1515b4f773c3dd45c88ecc8b17ea83bb1
 dir = ""
 requires.deps = [
  { key = "deps.rsasync", git = "https://github.com/loadingalias/rsasync", branch = "main", features = ["std"], default-features = false },
- { key = "deps.rscrypto", git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["blake3", "crc32", "ed25519", "rapidhash", "sha2", "siphash", "std"], default-features = false },
+ { key = "deps.rscrypto", git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["blake3", "crc32", "ed25519", "hmac", "rapidhash", "sha2", "siphash", "std"], default-features = false },
  { key = "deps.rscrypto-rustls", git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["aes-gcm", "chacha20poly1305", "ecdsa-p256", "ecdsa-p384", "ed25519", "hkdf", "hmac", "ml-kem", "p256-ecdh", "p384-ecdh", "rsa", "sha2", "x25519"], default-features = false },
  { key = "deps.rustls", version = "=0.24.0-dev.3", features = ["std", "webpki"], default-features = false },
  { key = "deps.tokio", version = "=1.54.1", features = ["process", "rt", "signal", "sync", "time"], default-features = false },

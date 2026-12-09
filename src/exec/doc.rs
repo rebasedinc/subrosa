@@ -1606,6 +1606,7 @@ impl Exec<'_> {
     async fn run_in(&mut self, cx: &mut Cx<'_>, dir: String, invocation: B3) -> Result<Box<Miss>, Failed> {
         let operation = self.begun(cx).await?;
         Ok(Box::new(Miss {
+            team: None,
             invocation,
             claim: None,
             captured: Default::default(),

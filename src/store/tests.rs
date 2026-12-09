@@ -2282,3 +2282,109 @@ fn a_linked_executable_shares_unchanged_pages_after_an_edit() {
         assert_eq!(freed, stat.blocks() * 512);
     }
 }
+
+use crate::test_origin as team_origin;
+
+/// Both backends preserve the first verified blob at its digest. The remote checks an existing object's bytes.
+/// The hand-encoded team vector names the six bytes of "answer". Two independent writes must retain that value.
+#[test]
+fn both_backends_keep_the_first_verified_blob() {
+    use super::{Backend, Store, team::Team};
+    use crate::{
+        digest::{B3, Ed25519},
+        format::log::Key,
+        scratch::Scratch,
+        sys::{net::client::Net, rt},
+    };
+    use std::{fs, path::Path, sync::Arc};
+
+    async fn write_twice<B: Backend>(backend: &B, rt: &rt::Context, root: &Path, digest: B3) -> B::Address {
+        let file = root.join("input");
+        fs::write(&file, b"answer").unwrap();
+        backend.put_blob(rt, file.clone(), digest, 6).await.unwrap();
+        fs::write(&file, b"answer").unwrap();
+        backend.put_blob(rt, file, digest, 6).await.unwrap()
+    }
+
+    const ENDPOINT: &str = "SUBROSA_CONTRACT_ORIGIN";
+    if let Ok(url) = std::env::var(ENDPOINT) {
+        assert!(
+            url.strip_prefix("http://127.0.0.1:")
+                .and_then(|p| p.parse::<u16>().ok())
+                .is_some()
+        );
+        let dir = Scratch::new("backend-contract").unwrap();
+        let store = Store::new(dir.join("store"));
+        let verifier = Key::of(
+            "ci",
+            Ed25519::from_bytes(rscrypto::Ed25519SecretKey::from_bytes([1; 32]).public_key().to_bytes()),
+        )
+        .unwrap();
+        let remote = Team::new(
+            &format!("{url} {verifier}"),
+            true,
+            None,
+            Arc::new(Net::new(Default::default())),
+        )
+        .unwrap();
+        let digest = "b3:63b24a318813c47bce54f4e4dc1f052a586c63eeb96d20ed88bf1b86bd6d362c"
+            .parse()
+            .unwrap();
+        rt::Runtime::new().unwrap().run(async |rt| {
+            let local = write_twice(&store, rt, &dir, digest).await;
+            assert_eq!(local, store.blob_path(&digest));
+            assert_eq!(fs::read(local).unwrap(), b"answer");
+            write_twice(&remote, rt, &dir, digest).await;
+        });
+        return;
+    }
+
+    let bytes = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let object = Arc::clone(&bytes);
+    let (url, log) = team_origin::origin(move |r| {
+        r.stream
+            .set_write_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        if r.authorization.is_none() {
+            return (403, vec![], vec![]);
+        }
+        let mut held = object.lock().unwrap();
+        match (r.method.as_str(), r.condition.as_deref()) {
+            ("PUT", Some("*")) if held.is_empty() => {
+                held.clone_from(&r.body);
+                (200, vec![], vec![])
+            }
+            ("PUT", Some("*")) => (412, vec![], vec![]),
+            ("GET", None) => (200, vec![], held.clone()),
+            _ => (400, vec![], vec![]),
+        }
+    });
+    // A dedicated process supplies credentials without changing the environment of concurrent tests.
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "store::tests::both_backends_keep_the_first_verified_blob",
+            "--nocapture",
+        ])
+        .env(ENDPOINT, url)
+        .env("AWS_ACCESS_KEY_ID", "fixture")
+        .env("AWS_SECRET_ACCESS_KEY", "fixture")
+        .output()
+        .unwrap();
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let path = "/team-v1/ci/blobs/63b24a318813c47bce54f4e4dc1f052a586c63eeb96d20ed88bf1b86bd6d362c";
+    assert_eq!(*bytes.lock().unwrap(), b"answer");
+    assert_eq!(
+        *log.lock().unwrap(),
+        [
+            format!("PUT {path}? 200"),
+            format!("PUT {path}? 412"),
+            format!("{path} 200")
+        ]
+    );
+}

@@ -39,6 +39,7 @@
 //! versions of subrosa on one store never read or delete the records of the other. `out/` and `tmp/` are shared.
 
 pub(crate) mod claim;
+pub(crate) mod team;
 
 /// An immutable object store. Publication preserves the first complete object at its address.
 pub(crate) trait Backend {
@@ -66,7 +67,9 @@ impl Backend for Store {
         length: u64,
     ) -> io::Result<PathBuf> {
         let store = self.clone();
-        runtime.blocking(0, move || store.publish_blob(&file, digest, length)).await
+        runtime
+            .blocking(0, move || store.publish_blob(&file, digest, length))
+            .await
     }
 }
 

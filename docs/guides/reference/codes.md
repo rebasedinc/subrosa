@@ -718,6 +718,10 @@ A case of a run of `sr test` or `sr bench` failed, or a run failed with no faile
 
 A build script of a dependency and a compile that loads a proc macro run the code of others. On a host that can, the kernel lets that code write only below its own directories. On Linux, the rule needs Landlock of ABI 2 or later: a kernel from 5.19, with Landlock among its security modules, and a sandbox that permits the system calls of Landlock. This host has none, so that code can write each path that the user can. The build is correct. The warning comes one time in a command that runs such code.
 
+## SR5080: team build store or input policy
+
+Subrosa reports the reason a unit stays local or a team exchange fails. A consumer verifies the producer, the namespace, the action key, and every output. A rejected signature or digest fails the build. An unavailable store falls back to local compilation unless remote-required is true.
+
 ## SR6001: a registry serves no publish time
 
 `[policy] min-publish-age` holds back each version that is newer than its span. A registry that serves no publish time cannot show that a version is old, so a fresh resolve fails. Exempt the registry with an entry of `[policy.allow] publish-age`, or set `min-publish-age = "0"`.

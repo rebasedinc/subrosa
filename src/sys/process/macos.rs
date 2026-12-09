@@ -240,12 +240,18 @@ pub(super) fn contain(dirs: &[std::path::PathBuf], kept: &[std::path::PathBuf]) 
             profile.push(')');
         }
     }
+    apply(profile.as_bytes())?;
+    Ok(true)
+}
+
+/// Installs the kernel policy before the helper executes the child.
+pub(super) fn apply(profile: &[u8]) -> io::Result<()> {
     let profile = std::ffi::CString::new(profile).map_err(io::Error::other)?;
     let mut error = std::ptr::null_mut();
     // SAFETY: the profile ends with NUL and lives through the call, which writes a message into `error` when it fails.
     #[expect(unsafe_code, reason = "a foreign call")]
     if unsafe { sandbox_init(profile.as_ptr(), 0, &raw mut error) } == 0 {
-        return Ok(true);
+        return Ok(());
     }
     // SAFETY: a failed call gave a message that ends with NUL, or none, and the message goes back once.
     #[expect(unsafe_code, reason = "the message of a failed call")]

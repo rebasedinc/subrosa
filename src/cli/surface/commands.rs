@@ -1797,6 +1797,23 @@ pub(super) const COMMANDS: &[Command] = &[
                 subcommands: &[],
             },
             Command {
+                name: "publish",
+                summary: "Publish signed team builds",
+                detail: "Run this command in a separate signing job. The remote-stage setting names its handoff directory.",
+                group: Group::Setup,
+                hidden: false,
+                options: &[Opt {
+                    long: "verifier",
+                    short: None,
+                    value: Some("namespace"),
+                    values: &[],
+                    repeatable: false,
+                    summary: "Print the public verifier for the signing seed and namespace",
+                }],
+                args: &[],
+                subcommands: &[],
+            },
+            Command {
                 name: "verify",
                 summary: "Verify each record, tree, and file",
                 detail: "The command stops at the first one that does not verify.",

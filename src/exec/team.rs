@@ -1,0 +1,753 @@
+//! The execution contract for a portable library. Only a compiler in an enforced input snapshot can stage a result.
+
+use super::{
+    Done,
+    action::{Exec, Failed},
+};
+use crate::{
+    diagnostic::Diagnostic,
+    digest::{B3, Domain, Encoder},
+    engine::{
+        Cx,
+        inputs::{Digest, DirEntries, Tree, sources},
+    },
+    format::{native, team::Manifest, trace::OBSERVATION},
+    model::Interner,
+    project::{CrateKind, config},
+    store::{
+        self, Look, Observed, Operation, Recorded,
+        team::{Lookup, Team},
+    },
+    sys::{
+        fs::{EntryKind, list},
+        rt,
+    },
+    toolchain::Basis,
+};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+pub(super) struct Policy {
+    pub(super) remote: Arc<Team>,
+    host: Option<B3>,
+    sample: std::num::NonZeroU32,
+    #[cfg(target_os = "macos")]
+    tools: Arc<Vec<PathBuf>>,
+}
+
+pub(super) async fn policy(
+    cx: &mut Cx<'_>,
+    compiler: &crate::toolchain::Toolchain,
+    sysroot: &Path,
+    (root, request): (&crate::project::Root, &crate::plan::Request),
+) -> Result<Option<Policy>, Failed> {
+    let setting = cx.get::<config::Machine>(&"remote".to_owned()).await?;
+    let required = cx.get::<config::Machine>(&"remote-required".to_owned()).await?;
+    let required = match required.as_deref() {
+        Some("true") => true,
+        None | Some("false") => false,
+        _ => return Err(vec![Diagnostic::error("SR1016", "remote-required takes true or false")]),
+    };
+    let Some(setting) = setting.as_ref() else {
+        if required {
+            return Err(vec![Diagnostic::error(
+                "SR1016",
+                "remote-required needs a remote store",
+            )]);
+        }
+        return Ok(None);
+    };
+    let stage = cx.get::<config::Machine>(&"remote-stage".to_owned()).await?;
+    let net = cx
+        .lent::<crate::source::Origins>()
+        .ok_or_else(|| vec![Diagnostic::error("SR5080", "the team store has no network client")])?
+        .net
+        .clone();
+    let remote = Team::new(setting, required, stage.as_deref().map(PathBuf::from), net)
+        .map_err(|e| vec![Diagnostic::error("SR1016", e.to_string())])?;
+    let sample = cx.get::<config::Machine>(&"verify-sample".to_owned()).await?;
+    let sample = sample
+        .as_deref()
+        .unwrap_or("1/64")
+        .strip_prefix("1/")
+        .and_then(|n| n.parse::<std::num::NonZeroU32>().ok())
+        .ok_or_else(|| {
+            vec![Diagnostic::error(
+                "SR1016",
+                "verify-sample takes 1/N with a positive denominator",
+            )]
+        })?;
+    let selection = request.selection(cx, root).await?;
+    let mut tools = Vec::new();
+    let mut host = None;
+    if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        && let Some(pin) = &selection.pin
+        && compiler.identity.field("commit-hash") == Some(pin.commit.as_str())
+        && compiler.release == pin.release
+        && !matches!(compiler.identity.basis, Basis::Local { manifest: None, .. })
+        && let Some(os) = *cx
+            .get::<Digest>(&PathBuf::from("/System/Library/CoreServices/SystemVersion.plist"))
+            .await?
+    {
+        let mut identity = Encoder::new(Domain::Fingerprint);
+        identity.digest(&os);
+        identity.digest(&compiler.identity.digest());
+        let installed =
+            matches!(compiler.identity.basis, Basis::Installed(_)) && compiler.manifest == Some(pin.manifest);
+        if installed {
+            for component in &compiler.installed {
+                identity.str(&component.id());
+            }
+        }
+        identity.str(&remote.verifier().to_string());
+        identity.bytes(pin.manifest.as_bytes());
+        let mut complete = true;
+        for subdir in [
+            PathBuf::from("lib"),
+            PathBuf::from("lib/rustlib").join(&compiler.host).join("lib"),
+        ] {
+            let dir = sysroot.join(&subdir);
+            let entries = cx.get::<DirEntries>(&dir).await?;
+            let Some(entries) = entries.as_ref() else {
+                complete = false;
+                break;
+            };
+            tools.push(dir.clone());
+            for entry in entries {
+                if tools.len() > 256 {
+                    complete = false;
+                    break;
+                }
+                identity.bytes(&native::bytes(entry.name));
+                let file = dir.join(entry.name);
+                if !matches!(
+                    file.extension().and_then(|s| s.to_str()),
+                    Some("dylib" | "rlib" | "rmeta" | "a")
+                ) {
+                    continue;
+                }
+                if !installed {
+                    let Some(value) = *cx.get::<Digest>(&file).await? else {
+                        complete = false;
+                        break;
+                    };
+                    identity.digest(&value);
+                }
+                tools.push(file);
+            }
+        }
+        if complete {
+            host = Some(identity.finish());
+        }
+    }
+    if host.is_none() {
+        cx.runtime().notices().write(&Diagnostic::warning(
+            "SR5080",
+            match std::env::consts::OS {
+                "linux" => "team builds stay local on Linux because the compiler policy enforces writes only",
+                "windows" => "team builds stay local on Windows because the compiler token permits undeclared reads",
+                _ => "team builds require a locked distribution compiler and a qualified macOS Arm64 read policy",
+            },
+        ));
+    }
+    Ok(Some(Policy {
+        remote: Arc::new(remote),
+        host,
+        sample,
+        #[cfg(target_os = "macos")]
+        tools: Arc::new(tools),
+    }))
+}
+
+#[derive(Debug)]
+pub(super) struct Build {
+    pub(super) key: B3,
+    pub(super) observed: Observed,
+    /// The virtual package directory and its immutable source in the local store.
+    pub(super) stored: Option<(PathBuf, PathBuf)>,
+    expected: Option<B3>,
+    #[cfg(target_os = "macos")]
+    pub(super) cwd: PathBuf,
+    #[cfg(target_os = "macos")]
+    pub(super) tmp: PathBuf,
+    stage: PathBuf,
+    namespace: String,
+    notices: rt::Notices,
+    #[cfg(target_os = "macos")]
+    pub(super) tools: Arc<Vec<PathBuf>>,
+    pub(super) private: Vec<Vec<u8>>,
+    pub(super) portable: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Checks the source limits before hashing. With a destination, freezes the same tree that the engine observes.
+fn snapshot(
+    budget: &rt::Budget,
+    src: &Path,
+    dest: Option<&Path>,
+    depth: usize,
+    remaining: &mut (usize, u64),
+) -> io::Result<Option<B3>> {
+    if depth > 96 {
+        return Err(io::Error::other("the team source exceeds 96 directory levels"));
+    }
+    let listed = list(src, budget)?
+        .1
+        .ok_or_else(|| io::Error::other("the team source is not a directory"))?
+        .sort()?;
+    let Some(entries) = sources(&listed, depth == 0) else {
+        return Ok(None);
+    };
+    if let Some(dest) = dest {
+        fs::create_dir_all(dest)?;
+    }
+    let mut key = Encoder::new(Domain::Sources);
+    for entry in entries {
+        remaining.0 = remaining
+            .0
+            .checked_sub(1)
+            .ok_or_else(|| io::Error::other("the team source exceeds 65536 entries"))?;
+        let path = src.join(entry.name);
+        let to = dest.map(|dest| dest.join(entry.name));
+        let meta = fs::symlink_metadata(&path)?;
+        let (kind, hash) = match entry.kind {
+            EntryKind::Dir if meta.is_dir() => (1, snapshot(budget, &path, to.as_deref(), depth + 1, remaining)?),
+            EntryKind::File if meta.is_file() => {
+                let length = meta.len();
+                remaining.1 = remaining
+                    .1
+                    .checked_sub(length)
+                    .ok_or_else(|| io::Error::other("the team source exceeds 512 MiB"))?;
+                let Some(to) = to else { continue };
+                if !crate::sys::fs::cloned(&path, &to)? {
+                    use std::io::Read as _;
+                    let (source, _) = crate::sys::fs::open_regular(&path)?.ok_or_else(crate::format::team::invalid)?;
+                    let mut target = fs::File::create_new(&to)?;
+                    if io::copy(&mut source.take(length + 1), &mut target)? != length {
+                        return Err(io::Error::other("the team source changed during capture"));
+                    }
+                }
+                let copied = fs::symlink_metadata(&to)?;
+                if !copied.is_file() || copied.len() != length {
+                    return Err(io::Error::other("the team source changed during capture"));
+                }
+                (0, Some(crate::sys::fs::digest(&to)?))
+            }
+            _ => return Err(io::Error::other("a team source entry is a link or a special file")),
+        };
+        if let Some(hash) = hash {
+            key.bytes(&native::bytes(entry.name));
+            key.tag(kind);
+            key.digest(&hash);
+        }
+    }
+    Ok(dest.map(|_| key.finish()))
+}
+
+impl Exec<'_> {
+    pub(super) fn team_host(&self, names: &Interner, index: usize) -> Option<B3> {
+        let host = self.team.as_ref()?.host?;
+        if index >= self.lowering.len() || self.candidate.is_some() {
+            return None;
+        }
+        let (unit, run) = self.lowering.unit(index);
+        let u = &self.units.units[unit];
+        let code = &self.units.codegen[u.codegen.index()];
+        let plain = !run
+            && names.text(u.triple) == self.toolchain_host
+            && u.kind == CrateKind::Lib
+            && u.crate_types.of(u.kind).all(|kind| matches!(kind, "lib" | "rlib"))
+            && !u.harness
+            && u.set.is_none()
+            && self.lowering.run_of[unit].is_none()
+            && !self.lowering.expands[unit]
+            && self.lowering.slot(self.units, names, index).is_none()
+            && !self.lowering.runs_clippy(unit)
+            && !self.lowering.opaque_backend(self.units, names, unit)
+            && self.lowering.backend_library(self.units, names, unit).is_none()
+            && code.rustflags.is_empty()
+            && !code.coverage
+            && self.entries.is_empty()
+            && !self.lowering.final_link(self.units, index)
+            && crate::toolchain::lower::package_dir(names, u, None).0 != crate::toolchain::Symbol::ExternalRoot;
+        plain.then_some(host)
+    }
+
+    pub(super) async fn team_build(
+        &mut self,
+        cx: &mut Cx<'_>,
+        index: usize,
+        invocation: B3,
+        operation: &Arc<Operation>,
+        dir: &str,
+    ) -> Result<Option<Result<Done, Build>>, Failed> {
+        if self.team_host(&self.names.read(), index).is_none() {
+            return Ok(None);
+        }
+        let policy = self.team.as_ref().expect("the host has a team policy");
+        let (remote, sample) = (Arc::clone(&policy.remote), policy.sample);
+        let unit = self.lowering.unit(index).0;
+        let package = self.package_dir(unit, &self.names.read());
+        let (src, store, stage, budget) = (
+            package.clone(),
+            self.store.root().to_owned(),
+            remote.stage.clone(),
+            cx.runtime().buffers().clone(),
+        );
+        let checked = cx
+            .runtime()
+            .blocking(0, move || {
+                let src = fs::canonicalize(src)?;
+                for storage in [Some(store), stage].into_iter().flatten() {
+                    let storage = crate::sys::fs::real(&storage)?;
+                    if let Ok(rel) = storage.strip_prefix(&src)
+                        && !rel.starts_with("target")
+                        && !rel
+                            .components()
+                            .any(|c| c.as_os_str().as_encoded_bytes().starts_with(b"."))
+                    {
+                        return Err(io::Error::other(
+                            "the package contains its team store or handoff directory",
+                        ));
+                    }
+                }
+                snapshot(&budget, &src, None, 0, &mut (65536, 512 << 20))
+            })
+            .await;
+        if let Err(error) = checked {
+            cx.runtime()
+                .notices()
+                .write(&Diagnostic::warning("SR5080", format!("the unit stays local: {error}")));
+            return Ok(None);
+        }
+        let tree = *cx.get::<Tree>(&(package.clone(), true)).await?;
+        let Some(tree) = tree else {
+            return Ok(None);
+        };
+        let name = package.strip_prefix(&self.root).unwrap_or(&package);
+        let observed = Observed {
+            paths: vec![(name.as_os_str().to_owned(), Look::Tree, Some(tree))],
+            env: Vec::new(),
+        };
+        let mut action = Encoder::new(Domain::Fingerprint);
+        action.str("team build v1");
+        action.u32(OBSERVATION);
+        action.digest(&invocation);
+        action.digest(&tree);
+        let key = action.finish();
+        let mut expected = None;
+        if remote.available() {
+            let transfer = operation.file("team-transfer");
+            let lookup = remote.restore(cx.runtime(), &key, &transfer).await;
+            if matches!(lookup, Ok(Lookup::Incomplete) | Err(_)) {
+                let path = transfer.clone();
+                cx.runtime()
+                    .blocking(0, move || match fs::remove_dir_all(path) {
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                        other => other,
+                    })
+                    .await
+                    .map_err(failed)?;
+            }
+            match lookup {
+                Ok(Lookup::Hit(manifest, _))
+                    if remote.stage.is_some()
+                        && u32::from_le_bytes(key.as_bytes()[..4].try_into().expect("BLAKE3 has 32 bytes"))
+                            .is_multiple_of(sample.get()) =>
+                {
+                    expected = Some(manifest.tree);
+                }
+                Ok(Lookup::Hit(manifest, measured)) => {
+                    super::report(cx, |report| {
+                        report.remote.hits += measured.hits;
+                        report.remote.bytes += measured.bytes;
+                        report.remote.lookup += measured.lookup;
+                        report.remote.transfer += measured.transfer;
+                        report.remote.verify += measured.verify;
+                    });
+                    let (held, op, dir, inputs, workspace) = (
+                        self.store.clone(),
+                        Arc::clone(operation),
+                        dir.to_owned(),
+                        observed.clone(),
+                        self.workspace.clone(),
+                    );
+                    let local_inputs = inputs.digest();
+                    let consumed = self.consumed(index).into_iter().map(|(_, digest)| digest).collect();
+                    let lines = self.text(index);
+                    let (record, written) = cx
+                        .runtime()
+                        .blocking(0, move || {
+                            restore(
+                                (&held, &op, &dir),
+                                invocation,
+                                inputs,
+                                &workspace,
+                                (manifest, &transfer),
+                                consumed,
+                                &lines,
+                            )
+                        })
+                        .await
+                        .map_err(failed)?;
+                    self.written.extend(written);
+                    return Ok(Some(Ok(self.done(index, (invocation, local_inputs), record))));
+                }
+                Ok(Lookup::Miss) => (),
+                Ok(Lookup::Incomplete) => cx.runtime().notices().write(&Diagnostic::warning(
+                    "SR5080",
+                    "a team blob is missing. Building the unit locally",
+                )),
+                Err(error) => {
+                    if remote.required || error.kind() == io::ErrorKind::InvalidData {
+                        return Err(vec![Diagnostic::error(
+                            "SR5080",
+                            format!("{}: {error}", remote.endpoint()),
+                        )]);
+                    }
+                    if remote.unavailable() {
+                        super::report(cx, |report| {
+                            report.remote_error = Some(Diagnostic::warning(
+                                "SR5080",
+                                format!("{} is unavailable. Building locally: {error}", remote.endpoint()),
+                            ));
+                        });
+                    }
+                }
+            }
+        }
+        let Some(stage) = &remote.stage else {
+            return Ok(None);
+        };
+        let cwd = operation.file("team-src");
+        let u = &self.units.units[unit];
+        let stored = (crate::toolchain::lower::base(u) == crate::toolchain::Symbol::Store).then(|| {
+            let name = format!("{}-{}", self.names.read().text(u.package), self.lowering.version(unit));
+            (PathBuf::from(name), package.clone())
+        });
+        let snapshot_dir = cwd.join(stored.as_ref().map_or(name, |(prefix, _)| prefix.as_path()));
+        let tmp = operation.file("team-tmp");
+        let (budget, src, dest, temp) = (
+            cx.runtime().buffers().clone(),
+            package.clone(),
+            snapshot_dir.clone(),
+            tmp.clone(),
+        );
+        let result = cx
+            .runtime()
+            .blocking(0, move || {
+                fs::create_dir(&temp)?;
+                snapshot(&budget, &src, Some(&dest), 0, &mut (65536, 512 << 20))
+            })
+            .await;
+        if !matches!(result,Ok(Some(actual)) if actual==tree) {
+            let reason = result
+                .err()
+                .map_or_else(|| "the source changed during capture".to_owned(), |e| e.to_string());
+            cx.runtime().notices().write(&Diagnostic::warning(
+                "SR5080",
+                format!("the unit stays local: {reason}"),
+            ));
+            return Ok(None);
+        }
+        let mut private = Vec::new();
+        let home = std::env::home_dir();
+        for path in [self.root.as_path(), &self.sysroot, self.store.root(), &cwd]
+            .into_iter()
+            .chain(home.as_deref())
+        {
+            for value in [Some(path.to_owned()), fs::canonicalize(path).ok()]
+                .into_iter()
+                .flatten()
+            {
+                let bytes = value.as_os_str().as_encoded_bytes();
+                if bytes.len() > 1 && !private.iter().any(|prior: &Vec<u8>| bytes.starts_with(prior)) {
+                    private.push(bytes.to_vec());
+                }
+            }
+        }
+        Ok(Some(Err(Build {
+            key,
+            private,
+            observed,
+            stored,
+            expected,
+            #[cfg(target_os = "macos")]
+            cwd,
+            #[cfg(target_os = "macos")]
+            tmp,
+            stage: stage.clone(),
+            namespace: remote.namespace().to_owned(),
+            notices: cx.runtime().notices(),
+            #[cfg(target_os = "macos")]
+            tools: Arc::clone(&self.team.as_ref().expect("a team build has a policy").tools),
+            portable: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        })))
+    }
+}
+
+fn failed(error: io::Error) -> Failed {
+    vec![Diagnostic::error("SR5080", error.to_string())]
+}
+
+fn restore(
+    (store, op, dir): (&store::Store, &Operation, &str),
+    invocation: B3,
+    observed: Observed,
+    workspace: &str,
+    (manifest, temp): (Manifest, &Path),
+    consumed: Vec<B3>,
+    lines: &[String],
+) -> io::Result<(Recorded, Vec<PathBuf>)> {
+    let out = store.path(dir);
+    let mut written = Vec::new();
+    for file in &manifest.files {
+        let path = out.join(&file.name);
+        fs::rename(temp.join(&file.name), &path)?;
+        let modified = std::time::UNIX_EPOCH + std::time::Duration::from_nanos(file.modified_ns);
+        fs::set_times(&path, fs::FileTimes::new().set_modified(modified))?;
+        crate::sys::fs::protect(&path, &fs::metadata(&path)?, false)?;
+        written.push(path);
+    }
+    fs::remove_dir(temp)?;
+    store.grew(store::Class::Outputs, manifest.files.iter().map(|f| f.length).sum());
+    crate::sys::fs::settle(&out)?;
+    let artifacts = manifest
+        .files
+        .into_iter()
+        .filter(|f| f.artifact)
+        .map(|f| (f.name, f.digest))
+        .collect();
+    let set = observed.path_set();
+    let row = Recorded {
+        dir: dir.to_owned(),
+        tree: manifest.tree,
+        artifacts,
+        shared: Vec::new(),
+        consumed,
+        runs: Vec::new(),
+        observed,
+        diagnostics: Vec::new(),
+        found: None,
+        duration: 0,
+        front: 0,
+        purity: store::Purity::Tracked,
+        operation: op.id().to_owned(),
+    };
+    let key = row
+        .publication_key(&invocation, workspace)
+        .ok_or_else(crate::format::team::invalid)?;
+    let (row, path) = op.record(store, (&key, &invocation), row)?;
+    written.push(path);
+    written.extend(op.observe(store, &invocation, (store.sets(&invocation), set), lines)?);
+    Ok((row, written))
+}
+
+impl Build {
+    pub(super) fn stage(&self, store: &store::Store, record: &Recorded, verified: bool) -> io::Result<()> {
+        if let Some(expected) = self.expected
+            && (!verified || record.tree != expected || !self.portable.load(std::sync::atomic::Ordering::Relaxed))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "team verification of {} expected {expected} and built {}",
+                    self.key, record.tree
+                ),
+            ));
+        }
+        let reason = if !verified {
+            Some("the source or output changed during compilation")
+        } else if let store::Purity::Local(reason) | store::Purity::Impure(reason) = &record.purity {
+            Some(reason.as_str())
+        } else if record.purity == store::Purity::ToolBound {
+            Some("a compiler child did not report its inputs")
+        } else if !record.observed.env.is_empty() || !self.portable.load(std::sync::atomic::Ordering::Relaxed) {
+            Some("the compiler used inputs outside the portable policy")
+        } else if record.diagnostics.iter().any(crate::format::rustc::Reported::renders) {
+            Some("the compiler emitted diagnostics")
+        } else {
+            store::team::stage(&self.stage, &self.namespace, self.key, store, record, &self.private)?
+        };
+        if let Some(reason) = reason {
+            self.notices.write(&Diagnostic::warning(
+                "SR5080",
+                format!("the result stays local: {reason}"),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// A protected compiler first uses the declared source snapshot. A failed qualification can produce only a local result.
+#[cfg(target_os = "macos")]
+pub(super) async fn compile(
+    (runtime, token, stop): (&rt::Context, &rt::Token, &super::action::Stop),
+    spec: io::Result<crate::sys::process::ProcessSpec>,
+    portable: &std::sync::atomic::AtomicBool,
+    (store, dir): (&store::Store, &str),
+    (index, heard): (usize, &super::action::Heard),
+) -> io::Result<Option<crate::sys::process::ProcessResult>> {
+    use crate::{
+        format::rustc::message,
+        sys::process::{Status, run_holding_output},
+    };
+    let mut messages = Vec::new();
+    let mut size = 0_usize;
+    const LIMIT: usize = 1 << 20;
+    let attempt = match spec {
+        Ok(spec) => {
+            run_holding_output(
+                runtime,
+                &spec,
+                token,
+                stop.wait(),
+                |line| {
+                    size = size.saturating_add(line.len() + 1);
+                    if size <= LIMIT
+                        && let Some(msg) = message(line)
+                    {
+                        messages.push((index, msg));
+                    }
+                },
+                None,
+            )
+            .await
+        }
+        Err(e) => Err(e),
+    };
+    if let Ok(ref result) = attempt
+        && (size <= LIMIT && result.status == Status::Exited(0)
+            || !matches!(result.status, Status::Exited(_))
+            || result.memory.oom)
+    {
+        heard.borrow_mut().extend(messages);
+        return attempt.map(Some);
+    }
+    portable.store(false, std::sync::atomic::Ordering::Relaxed);
+    let detail = match &attempt {
+        Err(e) => e.to_string(),
+        Ok(result) => messages
+            .iter()
+            .find_map(|(_, item)| match item {
+                crate::format::rustc::Message::Diagnostic(d) if d.is_error() => Some(d.message()),
+                crate::format::rustc::Message::Text(line) => Some(line.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| result.status.ended(None)),
+    };
+    runtime.notices().write(
+        &Diagnostic::warning(
+            "SR5080",
+            "the compiler could not complete within the team read policy. Building the unit locally",
+        )
+        .note(detail),
+    );
+    let (store, dir) = (store.clone(), dir.to_owned());
+    runtime.blocking(0, move || store.clear_out(&dir)).await?;
+    Ok(None)
+}
+
+#[cfg(target_os = "macos")]
+impl Build {
+    pub(super) fn confine(
+        &self,
+        spec: &mut crate::sys::process::ProcessSpec,
+        (store, sysroot): (&Path, &Path),
+        out: &Path,
+        deps: &[PathBuf],
+        argfile: Option<&Path>,
+    ) -> io::Result<()> {
+        let quote = |path: &Path| -> io::Result<String> {
+            let path = match fs::canonicalize(path) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound && Some(path) == argfile => {
+                    fs::canonicalize(path.parent().ok_or_else(crate::format::team::invalid)?)?
+                        .join(path.file_name().ok_or_else(crate::format::team::invalid)?)
+                }
+                result => result?,
+            };
+            let text = path
+                .to_str()
+                .filter(|s| !s.chars().any(char::is_control))
+                .ok_or_else(|| io::Error::other("a team input path has no portable spelling"))?;
+            Ok(format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"")))
+        };
+        let (src, tmp, dst, compiler, tools) = (
+            quote(&self.cwd)?,
+            quote(&self.tmp)?,
+            quote(out)?,
+            quote(&spec.program)?,
+            quote(sysroot)?,
+        );
+        let mut files = String::new();
+        let mut parents = String::new();
+        for path in self.tools.iter().chain(deps).map(PathBuf::as_path).chain(argfile) {
+            let name = quote(path)?;
+            use std::fmt::Write as _;
+            write!(files, " (literal {name})").expect("writing a String succeeds");
+            parents.push(' ');
+            parents.push_str(&name);
+        }
+        if files.len() + parents.len() > 80000 {
+            return Err(io::Error::other(
+                "the team compiler input policy exceeds its size limit",
+            ));
+        }
+        spec.read_policy = Some(format!(
+            r#"(version 1)(deny default)(import "dyld-support.sb")
+(allow process-exec (literal {compiler}))(allow sysctl-read)(allow signal (target self))
+(allow file-map-executable (literal {compiler}){files})
+(allow file-read* (literal {compiler}) (subpath {src}) (subpath {dst}) (subpath {tmp}) (literal "/dev/null"){files})
+(allow file-read-metadata file-test-existence (path-ancestors {src} {dst} {tmp} {tools} {compiler}{parents}))
+(allow file-write* (subpath {dst}) (subpath {tmp}) (literal "/dev/null"))"#
+        ));
+        if let Some((prefix, _)) = &self.stored {
+            // rustc records this relative spelling in both file!() and dep-info.
+            for arg in &mut spec.args {
+                if let Ok(suffix) = Path::new(arg).strip_prefix(&spec.dir) {
+                    *arg = prefix.join(suffix).into_os_string();
+                }
+            }
+        }
+        spec.dir = fs::canonicalize(&self.cwd)?;
+        let physical_store = fs::canonicalize(store)?;
+        if physical_store != store {
+            // The kernel grants the physical path. rustc probes each --extern and -L input by the spelling it receives.
+            for arg in &mut spec.args {
+                if let Some((option, value)) = arg.to_str().and_then(|arg| arg.split_once('='))
+                    && let Ok(tail) = Path::new(value).strip_prefix(store)
+                {
+                    let mut canonical = std::ffi::OsString::from(option);
+                    canonical.push("=");
+                    canonical.push(physical_store.join(tail));
+                    *arg = canonical;
+                }
+            }
+        }
+        spec.writes.clear();
+        spec.keeps.clear();
+        spec.observation = None;
+        spec.env.retain(|(k, _)| {
+            !k.to_str().is_some_and(|k| {
+                crate::exec::trace::temporary(k) || k.starts_with("DYLD_") || k.starts_with("SUBROSA_TRACE_")
+            })
+        });
+        spec.env
+            .extend(crate::exec::trace::temporaries(&fs::canonicalize(&self.tmp)?));
+        for (from, to) in [
+            (physical_store.as_path(), "/subrosa/store"),
+            (sysroot, "/subrosa/toolchain"),
+            (&spec.dir, "."),
+            (out, "/subrosa/store/output"),
+        ] {
+            let mut value = std::ffi::OsString::from("--remap-path-prefix=");
+            value.push(from);
+            value.push("=");
+            value.push(to);
+            spec.args.push(value);
+        }
+        Ok(())
+    }
+}

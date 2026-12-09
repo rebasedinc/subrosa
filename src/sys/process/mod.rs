@@ -391,6 +391,9 @@ pub struct ProcessSpec {
     /// directory of `writes`. With one, each other path stays as the user may write it. Only a host that protects
     /// saved files takes one (`protects_saved_files`).
     pub keeps: Vec<PathBuf>,
+    /// The kernel read policy of a qualified team compiler. The child cannot remove it.
+    #[cfg(target_os = "macos")]
+    pub read_policy: Option<String>,
 }
 
 impl ProcessSpec {
@@ -428,6 +431,8 @@ impl ProcessSpec {
             observation: None,
             writes: Vec::new(),
             keeps: Vec::new(),
+            #[cfg(target_os = "macos")]
+            read_policy: None,
         }
     }
 }
@@ -1047,8 +1052,11 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
     #[cfg(target_os = "macos")]
     let (starter, case_start) = {
         let helper = unix::starter(spec, workload.is_none());
+        if spec.read_policy.is_some() && helper.is_none() {
+            return Err(io::Error::other("cannot start the team compiler under its read policy"));
+        }
         if helper.is_some() && token.test_memory() {
-            if spec.writes.is_empty() && spec.keeps.is_empty() {
+            if spec.writes.is_empty() && spec.keeps.is_empty() && spec.read_policy.is_none() {
                 // The pre-exec hook registers this group and its case scope before executing the test directly.
                 (None, CaseStart::Direct)
             } else {
@@ -1074,7 +1082,17 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
     #[cfg(target_os = "linux")]
     let helper_case = false;
     #[cfg(unix)]
-    let (mut command, helper) = unix::command(original.0, original.1, starter, helper_case);
+    let (mut command, helper) = unix::command(
+        original.0,
+        original.1,
+        starter,
+        helper_case,
+        #[cfg(target_os = "macos")]
+        spec.read_policy
+            .as_ref()
+            .and_then(|_| token.jobserver_fifo())
+            .as_deref(),
+    );
     #[cfg(windows)]
     let mut command = tokio::process::Command::new(&spec.program);
     #[cfg(windows)]

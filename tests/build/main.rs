@@ -21,6 +21,7 @@ mod run;
 mod since;
 mod sources;
 mod store;
+mod team;
 mod test;
 mod toolchain;
 mod utf8;

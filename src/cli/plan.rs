@@ -1288,6 +1288,27 @@ fn finished(
             .note("a key misses an input, or a tool is not deterministic");
         super::report(stderr, stdout, &warning, format, environment);
     }
+    if let Some(warning) = &report.remote_error {
+        super::report(stderr, stdout, warning, format, environment);
+    }
+    if report.remote.hits > 0 {
+        let remote = &report.remote;
+        match format {
+            Format::Human => {
+                writeln!(
+                    stderr,
+                    "Team cache · {} units · {} bytes · {} ms lookup · {} ms transfer · {} ms verification",
+                    remote.hits,
+                    remote.bytes,
+                    remote.lookup.as_millis(),
+                    remote.transfer.as_millis(),
+                    remote.verify.as_millis()
+                )
+                .unwrap_or_default();
+            }
+            Format::Json => super::emit(stdout, records::remote(remote).as_bytes()),
+        }
+    }
     let ran = report.ran;
     // A failed build has no outcome. Its terminal events count each action that took an earlier result.
     let reused = match &run.outcome {

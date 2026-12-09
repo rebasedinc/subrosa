@@ -2586,11 +2586,16 @@ fn worktree(
                     (_, Base::Fork { .. }) => Some(trial.join("home/targets")),
                     _ => None,
                 });
-                let paths: Vec<&Path> = (paths.iter())
-                    .filter(|path| path.symlink_metadata().is_ok())
-                    .map(PathBuf::as_path)
-                    .collect();
-                let size = subrosa::store::footprint(&paths).map_err(|error| error.to_string())?;
+                let measure = |paths: &[PathBuf]| subrosa::store::footprint(paths).map_err(|error| error.to_string());
+                let size = measure(&paths)?;
+                let home = match (tools[tool], base) {
+                    ("sr", _) => "store.cargo-home",
+                    ("cargo+sccache", _) => "home-sccache",
+                    (_, Base::Sr(_)) => "base-store.cargo-home",
+                    _ => "home",
+                };
+                paths.push(trial.join(home));
+                let complete = measure(&paths)?;
                 let mb = |bytes: f64| format!("{:.1} MB", bytes / 1e6);
                 println!(
                     "{} worktree, trial {index}: {} {} logical, {} allocated, {} physical, {} lost by the volume",
@@ -2601,7 +2606,7 @@ fn worktree(
                     mb(size.physical as f64),
                     mb(lost.get() as f64)
                 );
-                held.push(size);
+                held.push((size, complete));
             }
             if !observed {
                 for ((name, _, compiler, _), trees) in projects.iter().zip(trees) {
@@ -2646,9 +2651,22 @@ fn worktree(
         let suffix = if observed { ", observed edit" } else { "" };
         let what = format!("{} worktree workload, bytes{suffix}", names.join(" "));
         let sizes = [*theirs, held[ours]];
-        summary.disk(what.clone(), (tools[tool], floor), sizes.map(|size| (size.logical, size.allocated)));
+        summary.disk(
+            what.clone(),
+            (tools[tool], floor),
+            sizes.map(|(size, _)| (size.logical, size.allocated)),
+        );
         #[cfg(target_os = "macos")]
-        summary.disk(format!("{what}, physical extents"), (tools[tool], floor), sizes.map(|size| (size.logical, size.physical)));
+        summary.disk(
+            format!("{what}, physical extents"),
+            (tools[tool], floor),
+            sizes.map(|(size, _)| (size.logical, size.physical)),
+        );
+        summary.disk(
+            format!("{what}, physical bytes including home"),
+            (tools[tool], None),
+            sizes.map(|(_, size)| (size.logical, size.physical)),
+        );
     }
     Ok(())
 }

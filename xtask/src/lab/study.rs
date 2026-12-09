@@ -43,10 +43,16 @@ fn process_writes() -> Option<(u64, u64)> {
         return None;
     }
     let fields = fs::read_to_string("/proc/self/io").ok()?;
-    let field = |name: &str| fields.lines().find_map(|line| line.strip_prefix(name))?.trim().parse::<u64>().ok();
+    let field = |name: &str| {
+        fields
+            .lines()
+            .find_map(|line| line.strip_prefix(name))?
+            .trim()
+            .parse::<u64>()
+            .ok()
+    };
     Some((field("write_bytes:")?, field("cancelled_write_bytes:")?))
 }
-
 
 pub(super) fn run(count: usize, summary: &mut Summary) -> Result<(), String> {
     let toolchain = run::pinned_toolchain()?.channel;
@@ -143,50 +149,57 @@ pub(super) fn run(count: usize, summary: &mut Summary) -> Result<(), String> {
                 let commands: Vec<Command> = group.iter().map(|tree| command(tree, build)).collect();
                 let before = process_writes();
                 let (cost, outputs) = clients(&commands)?;
-                let writes = before.zip(process_writes()).and_then(|((wb, cb), (wa, ca))| {
-                    Some((wa.checked_sub(wb)?, ca.checked_sub(cb)?))
-                });
+                let writes = before
+                    .zip(process_writes())
+                    .and_then(|((wb, cb), (wa, ca))| Some((wa.checked_sub(wb)?, ca.checked_sub(cb)?)));
                 let records = || {
                     outputs
                         .iter()
                         .flat_map(|(_, text)| text.lines())
                         .filter_map(|line| Json::parse(line).ok())
                 };
-                let starts = if let Some((status, text)) = outputs.iter().find(|(status, _)| *status != Status::Exited(0)) {
-                    Err(format!("{}: {}", status.ended(None), run::tail(text)))
-                } else {
-                    Ok(match TOOLS[tool] {
-                    "cargo" => records()
-                        .filter(|row| {
-                            row.get("reason").text() == "compiler-artifact"
-                                && matches!(row.get("fresh"), Json::Bool(false))
-                        })
-                        .count() as u64,
-                    "subrosa" => {
-                        // The trials build the same plan. Classify their starts after the timed builds finish.
-                        let plan = run::output(&mut command(
-                            &group[0],
-                            &["--format", "json", "--offline", "build", "--locked", "--plan"],
-                        ))?;
-                        let mut compiles = BTreeSet::new();
-                        for line in plan.lines() {
-                            let action = Json::parse(line)?;
-                            if action.get("type").text() == "action" && matches!(action.get("run"), Json::Bool(false)) {
-                                compiles.insert(action.get("index").number());
+                let starts =
+                    if let Some((status, text)) = outputs.iter().find(|(status, _)| *status != Status::Exited(0)) {
+                        Err(format!("{}: {}", status.ended(None), run::tail(text)))
+                    } else {
+                        Ok(match TOOLS[tool] {
+                            "cargo" => records()
+                                .filter(|row| {
+                                    row.get("reason").text() == "compiler-artifact"
+                                        && matches!(row.get("fresh"), Json::Bool(false))
+                                })
+                                .count() as u64,
+                            "subrosa" => {
+                                // The trials build the same plan. Classify their starts after the timed builds finish.
+                                let plan = run::output(&mut command(
+                                    &group[0],
+                                    &["--format", "json", "--offline", "build", "--locked", "--plan"],
+                                ))?;
+                                let mut compiles = BTreeSet::new();
+                                for line in plan.lines() {
+                                    let action = Json::parse(line)?;
+                                    if action.get("type").text() == "action"
+                                        && matches!(action.get("run"), Json::Bool(false))
+                                    {
+                                        compiles.insert(action.get("index").number());
+                                    }
+                                }
+                                records()
+                                    .filter(|row| {
+                                        row.get("type").text() == "event"
+                                            && row.get("event").text() == "start"
+                                            && compiles.contains(&row.get("action").number())
+                                    })
+                                    .count() as u64
                             }
-                        }
-                        records()
-                            .filter(|row| {
-                                row.get("type").text() == "event"
-                                    && row.get("event").text() == "start"
-                                    && compiles.contains(&row.get("action").number())
-                            })
-                            .count() as u64
-                    }
-                    _ => outputs.iter().map(|(_, text)| compiled(text)).sum(),
-                })
-                };
-                costs[tool] = Some(Sample { cost, units: starts, writes });
+                            _ => outputs.iter().map(|(_, text)| compiled(text)).sum(),
+                        })
+                    };
+                costs[tool] = Some(Sample {
+                    cost,
+                    units: starts,
+                    writes,
+                });
                 trial.keep = false;
             }
             Ok(())
@@ -221,18 +234,32 @@ pub(super) fn run(count: usize, summary: &mut Summary) -> Result<(), String> {
         for (tool, cost) in TOOLS.iter().zip(&costs) {
             w.key(tool);
             w.object_start();
-            if let Some(Sample { cost, units: starts, writes }) = cost {
+            if let Some(Sample {
+                cost,
+                units: starts,
+                writes,
+            }) = cost
+            {
                 cost.write_fields(&mut w);
                 w.key("compiler_starts");
-                match starts { Ok(units) => w.u64(*units), Err(_) => w.null() }
+                match starts {
+                    Ok(units) => w.u64(*units),
+                    Err(_) => w.null(),
+                }
                 w.key("device_written_bytes");
                 match cost.device_written {
                     Some(bytes) => w.u64(bytes),
                     None => w.null(),
                 }
-                for (key, bytes) in [("process_write_bytes", writes.map(|w| w.0)), ("cancelled_write_bytes", writes.map(|w| w.1))] {
+                for (key, bytes) in [
+                    ("process_write_bytes", writes.map(|w| w.0)),
+                    ("cancelled_write_bytes", writes.map(|w| w.1)),
+                ] {
                     w.key(key);
-                    match bytes { Some(bytes) => w.u64(bytes), None => w.null() }
+                    match bytes {
+                        Some(bytes) => w.u64(bytes),
+                        None => w.null(),
+                    }
                 }
                 w.key("failure");
                 match starts {
@@ -249,7 +276,11 @@ pub(super) fn run(count: usize, summary: &mut Summary) -> Result<(), String> {
         writeln!(file, "{}", w.finish()).map_err(named(&path))?;
         let walls: Vec<String> = (TOOLS.iter().zip(&costs))
             .map(|(tool, cost)| match cost {
-                Some(Sample { cost, units: Ok(starts), .. }) => format!("{tool} {:.3} s, {starts} compiler units", cost.wall),
+                Some(Sample {
+                    cost,
+                    units: Ok(starts),
+                    ..
+                }) => format!("{tool} {:.3} s, {starts} compiler units", cost.wall),
                 Some(Sample { units: Err(_), .. }) => format!("{tool} failed"),
                 None => format!("{tool} absent"),
             })

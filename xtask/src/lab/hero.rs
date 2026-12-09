@@ -25,8 +25,7 @@ use subrosa::{
 
 use super::{
     BUILD, Cost, Json, Sccache, Summary, WORKTREE_RUN, bench, cargo_binary, cargo_command, clients, compiled,
-    completed, named, nanoseconds, revision, scratch, spec, sr_command, sr_toolchain, step, worktree_patch,
-    write,
+    completed, named, nanoseconds, revision, scratch, spec, sr_command, sr_toolchain, step, worktree_patch, write,
 };
 use crate::run;
 
@@ -584,23 +583,19 @@ fn parallel(view: &View, out: &mut Out, summary: &mut Summary) -> Result<(), Str
             }
             let mut paths: Vec<PathBuf> = group.iter().map(|tree| tree.join("target")).collect();
             paths.extend([at.join("store"), at.join("target"), at.join("cache")]);
-            let paths: Vec<&Path> = (paths.iter())
-                .filter(|path| path.symlink_metadata().is_ok())
-                .map(PathBuf::as_path)
-                .collect();
-            let allocated = subrosa::store::footprint(&paths).map_err(|error| error.to_string())?.physical;
+            let size = subrosa::store::footprint(&paths).map_err(|error| error.to_string())?;
             out.sample(
                 view,
                 (tool, "five builds at once"),
                 cost,
-                vec![("allocated_bytes", allocated)],
+                vec![("allocated_bytes", size.allocated), ("physical_bytes", size.physical)],
             );
             out.medians.insert(tool, cost.wall);
             if tool == "subrosa" {
                 out.supporting = vec![
                     ("cpuMs", cost.cpu.unwrap_or_default() * 1e3),
                     ("memoryMiB", cost.memory.peak as f64 / f64::from(1 << 20)),
-                    ("diskMiB", allocated as f64 / f64::from(1 << 20)),
+                    ("diskMiB", size.physical as f64 / f64::from(1 << 20)),
                 ];
             }
             trial.keep = false;

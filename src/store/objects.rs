@@ -41,7 +41,11 @@ pub(super) fn share(
     let files = &files[..files.len().min(ENTRIES)];
     let is_object = |(name, kind): &(OsString, fs::FileType)| kind.is_file() && object(Path::new(name));
     let has_objects = files.iter().any(is_object);
-    if !has_objects && !files.iter().any(|(name, kind)| kind.is_file() && Path::new(name).extension().is_none()) {
+    if !has_objects
+        && !files
+            .iter()
+            .any(|(name, kind)| kind.is_file() && Path::new(name).extension().is_none())
+    {
         return None;
     }
     // A collector cannot remove the predecessor while this output takes its blocks.

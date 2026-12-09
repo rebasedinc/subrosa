@@ -283,8 +283,9 @@ installs each tool at the version that the owner approves, and each record names
   of each tool. A wrong result of Subrosa fails the run.
 - **Top crates.** `lab study` takes the crates of the compatibility list that built as under Cargo in the least time.
   Each tool fetches outside the timer, then builds 12 fresh worktrees of the crate at once, offline. The record gives
-  the wall time, the CPU time, the compiler starts, the device writes, and the peak memory of each tool. A miss is a
-  crate where Subrosa took more wall time than another tool.
+  the wall time, CPU time, compiler starts, device writes, and peak memory of each tool. Cargo reports newly built artifacts.
+  Subrosa counts compile starts from the action plan. Mitts supplies its own compiler counter. Linux also reports process writes and cancelled writes.
+  Device writeback can cross the boundary between prefetch and build. A miss is a crate where Subrosa took more wall time than another tool.
 - **Affected packages.** Stock Cargo builds the workspace. Subrosa imports the project, commits the import, and builds the workspace.
   The lab measures preparation separately. After one edit, both Subrosa plans must identify the edited path and the workspace packages Cargo recompiles.
   The timed pair measures the cost of the plan with explanations off and on.
@@ -294,6 +295,8 @@ installs each tool at the version that the owner approves, and each record names
   After each build, `sr store gc` waits for the sweep that the close started. With each build idle, the store must hold at most its budget and 5% of it (disk promise 2).
   Each compiler result identifies a new executable or one reused from the preceding commit.
   A failed build or disk check keeps the worktrees and the build output. Set `SUBROSA_BENCH_DIR` on the filesystem under test.
+- **Worktree storage.** The disk target compares workspace targets and build stores. Per-file allocation counts each hard link once.
+  On APFS, the physical measurement also counts each shared extent once. A separate total includes each tool’s private package home.
 - **Worktree diagnostics.** After timing, `lab worktree` and `lab agents` add one unused variable to a workspace library in the second checkout.
   A separate Cargo check must report the warning. Each tool builds every checkout and must report the warning only in the second.
   The shared-target Cargo clients use the same target directory for this check. A failed check keeps the worktrees and rejects the times.

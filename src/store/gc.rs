@@ -825,18 +825,18 @@ pub struct Footprint {
     pub logical: u64,
     /// The allocated bytes that each file reports. Cloned files can report the same blocks.
     pub allocated: u64,
-    /// The allocated bytes after the APFS scan counts each shared extent once.
+    /// The allocated bytes. On macOS each shared APFS extent counts once.
     pub physical: u64,
 }
 
 /// Measures files and trees without following links. Uses the store collector's block accounting.
-pub fn footprint(paths: &[&Path]) -> io::Result<Footprint> {
+pub fn footprint(paths: &[impl AsRef<Path>]) -> io::Result<Footprint> {
     let mut size = Footprint::default();
     let mut seen = FastSet::default();
     #[cfg(target_os = "macos")]
     let mut blocks = blocks::Blocks::default();
     for path in paths {
-        visit_files(path, &mut |path, metadata| {
+        visit_files(path.as_ref(), &mut |path, metadata| {
             let (bytes, id, _) = crate::sys::fs::physical(path, &metadata);
             if id.is_none_or(|id| seen.insert(id)) {
                 #[cfg(target_os = "macos")]
@@ -851,7 +851,11 @@ pub fn footprint(paths: &[&Path]) -> io::Result<Footprint> {
         })?;
     }
     #[cfg(target_os = "macos")]
-    { size.physical = size.physical.saturating_add(blocks.held([blocks::PERMANENT].into_iter())); }
+    {
+        size.physical = size
+            .physical
+            .saturating_add(blocks.held([blocks::PERMANENT].into_iter()));
+    }
     Ok(size)
 }
 

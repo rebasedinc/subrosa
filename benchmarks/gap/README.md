@@ -53,8 +53,10 @@ sessions ran the row again.
 
 ## 2. Forge and Flint
 
-Forge and Flint ran on Linux. Neither has a native Windows build, and the Mac takes no release younger than the
-seven-day cooldown of `~/machine`. Each tool ran with its own code generator, then with LLVM (`--llvm`).
+Forge and Flint replace the code generator of rustc. Subrosa ships no code generator, so they are no competitors of
+11.14 (owner, 2026-12-09), and each row below is a published number with no gate. Only the LLVM arm (`--llvm`) is
+equal work. They ran on Linux only: neither has a native Windows build, and the Mac takes no release younger than the
+seven-day cooldown of `~/machine`.
 
 The valid rows are those of the Arm64 session `20261209T001932Z`. Before it, `forge doctor` and `flint doctor`
 passed with the environment of the lab, and a build loaded each plugin. That session also made the parent
@@ -65,17 +67,16 @@ own generator and with LLVM, so its plugin probably did not load. Those earlier 
 | --- | ---: | ---: | ---: | ---: |
 | cold check, defaults | 3,589 / 3,312 | 3,569 / 3,301 | 3,709 / 3,315 | 3,633 / 3,295 |
 | edit, check, defaults | 161 / 135 | 155 / 132 | 157 / 134 | 161 / 136 |
-| cold build, defaults | 5,260 / 5,977 **loss** | 6,451 / 5,988 | 5,520 / 6,022 **loss** | 6,733 / 6,018 |
-| cold build, optimized dependencies | 5,443 / 9,051 **loss** | 10,210 / 9,083 | 5,557 / 9,033 **loss** | 10,593 / 9,033 |
+| cold build, defaults | 5,260 / 5,977 | 6,451 / 5,988 | 5,520 / 6,022 | 6,733 / 6,018 |
+| cold build, optimized dependencies | 5,443 / 9,051 | 10,210 / 9,083 | 5,557 / 9,033 | 10,593 / 9,033 |
 | warm no-op build, defaults | 31 / 6 | 31 / 7 | 29 / 6 | 31 / 6 |
 | clean rebuild, defaults | 448 / 15 | 507 / 28 | 10 / 9 | 23 / 9 |
 | edit, build, defaults | 1,791 / 379 | 2,411 / 388 | 2,905 / 394 | 3,844 / 380 |
 | body edit | 963 / 426 | 1,133 / 421 | 951 / 421 | 1,119 / 418 |
 | signature edit | 1,530 / 625 | 1,356 / 642 | 1,525 / 628 | 1,307 / 619 |
 
-Their own code generator wins each cold build. With LLVM, Subrosa wins each row. So the cold-build gain comes from
-code generation, not from reuse. In the mode `optimized dependencies`, the own generator probably does less
-optimization than LLVM, so that row is not equal work. Subrosa wins each check, no-op, clean rebuild, and edit.
+At equal work, with LLVM, Subrosa wins each row. Their own code generator takes less time in each cold build, which
+is a gain of code generation and not of reuse. Subrosa wins each check, no-op, clean rebuild, and edit in both arms.
 
 ## 3. Probe P0 on the Mac
 

@@ -1,0 +1,26 @@
+{
+  "before": "040d1a6f93b26da9511f900882902f64130fc301",
+  "after": "fd168ab9002a182657c640e42d9aa39506396c39",
+  "integration_test": "admission::a_flush_keeps_new_script_indexes_and_removes_observation_reports",
+  "contract": "Each new invocation index appears in the pending disk flush when two script versions produce the same output tree.",
+  "before_result": {
+    "status": "failed",
+    "index_missing_from_manifest": "6dc30671021bda9d1a73ae5d5b4e9371"
+  },
+  "after_result": {
+    "status": "passed",
+    "focused_tests_passed": 5,
+    "format": "passed",
+    "clippy": "passed"
+  },
+  "test_target_checks": {
+    "x86_64-pc-windows-msvc": {
+      "status": "passed",
+      "seconds": 34.28
+    },
+    "x86_64-unknown-linux-gnu": {
+      "status": "passed",
+      "seconds": 24.46
+    }
+  }
+}

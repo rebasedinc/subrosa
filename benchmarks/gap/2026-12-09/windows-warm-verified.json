@@ -1,0 +1,46 @@
+{
+  "source": "040d1a6f93b26da9511f900882902f64130fc301",
+  "corpus": "e89fff89ac9af12e8d4ce9d5fd07beb408ca730f",
+  "instrumentation_sha256": "07d5d8818d987ec3b9a3163e0ba5911ab2c155817a3b37ad829368f07f6726c0",
+  "variants": {
+    "2": {
+      "release_sha256": "f54ca93c2eb5fdf7762538e20a63d6528482c787a183395fbbc36b6005f5563b",
+      "first": {
+        "wall_ms": 8499.043,
+        "root_cpu_ms": 1718.75,
+        "compiled": 71,
+        "reused": 0
+      },
+      "warm": {
+        "wall_ms": 51.974,
+        "root_cpu_ms": 46.875,
+        "compiled": 0,
+        "reused": 71
+      }
+    },
+    "8": {
+      "release_sha256": "f54ca93c2eb5fdf7762538e20a63d6528482c787a183395fbbc36b6005f5563b",
+      "first": {
+        "wall_ms": 5661.349,
+        "root_cpu_ms": 1906.25,
+        "compiled": 71,
+        "reused": 0
+      },
+      "warm": {
+        "wall_ms": 42.113,
+        "root_cpu_ms": 156.25,
+        "compiled": 0,
+        "reused": 71
+      }
+    }
+  },
+  "cargo_warm": {
+    "wall_ms": 89.926,
+    "root_cpu_ms": 15.625
+  },
+  "protocol": "One instrumented release executable selected the I/O worker count at startup. Each mode built its own pinned worktree and store.",
+  "host": "Windows x64 c8i.2xlarge",
+  "speedup_over_two": 1.234155723885736,
+  "root_cpu_ratio": 3.3333333333333335,
+  "cargo_to_eight": 2.1353501294137205
+}

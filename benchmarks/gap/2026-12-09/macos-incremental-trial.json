@@ -1,0 +1,111 @@
+{
+  "status": "rejected",
+  "base_product": "040d1a6f93b26da9511f900882902f64130fc301",
+  "patch_sha256": "a72e6a6f26d161561648f814c7f7b26a0f2a57c2191d7872c668b8642d22f86c",
+  "scope": "Compress extensionless executables and private incremental .bin files at publication on macOS.",
+  "wall_seconds_including_build": 1024.633,
+  "measures": [
+    {
+      "measure": "ripgrep worktree 1 build",
+      "turns": [
+        {
+          "base": {
+            "wall_ns": 6365731250,
+            "cpu_counter": "waited-children",
+            "cpu_ns": 28560948000,
+            "peak_bytes": 775233600,
+            "memory": "darwin-physical-footprint-sample",
+            "sample_interval_ns": 25000000
+          },
+          "sr": {
+            "wall_ns": 7113171208,
+            "cpu_counter": "waited-children",
+            "cpu_ns": 32913227000,
+            "peak_bytes": 713171080,
+            "memory": "darwin-physical-footprint-sample",
+            "sample_interval_ns": 25000000
+          }
+        }
+      ],
+      "binaries_blake3": {
+        "sr": "5eed25d63f9295479ca1f8eb8f44482dbdb2110a8ff6a087722a6cc027cbe983"
+      }
+    },
+    {
+      "measure": "ripgrep worktree 2, first edit in a new worktree",
+      "turns": [
+        {
+          "base": {
+            "wall_ns": 726585334,
+            "cpu_counter": "waited-children",
+            "cpu_ns": 1027403000,
+            "peak_bytes": 201165296,
+            "memory": "darwin-physical-footprint-sample",
+            "sample_interval_ns": 25000000
+          },
+          "sr": {
+            "wall_ns": 1025718292,
+            "cpu_counter": "waited-children",
+            "cpu_ns": 1608352000,
+            "peak_bytes": 172051312,
+            "memory": "darwin-physical-footprint-sample",
+            "sample_interval_ns": 25000000
+          }
+        }
+      ],
+      "binaries_blake3": {
+        "sr": "5eed25d63f9295479ca1f8eb8f44482dbdb2110a8ff6a087722a6cc027cbe983"
+      }
+    },
+    {
+      "measure": "ripgrep worktree 2, edit again",
+      "turns": [
+        {
+          "base": {
+            "wall_ns": 677549333,
+            "cpu_counter": "waited-children",
+            "cpu_ns": 1004513000,
+            "peak_bytes": 172067288,
+            "memory": "darwin-physical-footprint-sample",
+            "sample_interval_ns": 25000000
+          },
+          "sr": {
+            "wall_ns": 908415084,
+            "cpu_counter": "waited-children",
+            "cpu_ns": 1523479000,
+            "peak_bytes": 194972576,
+            "memory": "darwin-physical-footprint-sample",
+            "sample_interval_ns": 25000000
+          }
+        }
+      ],
+      "binaries_blake3": {
+        "sr": "5eed25d63f9295479ca1f8eb8f44482dbdb2110a8ff6a087722a6cc027cbe983"
+      }
+    },
+    {
+      "measure": "ripgrep worktree workload, bytes",
+      "base_allocated": 436662272,
+      "sr_allocated": 278331392,
+      "binaries_blake3": {
+        "sr": "5eed25d63f9295479ca1f8eb8f44482dbdb2110a8ff6a087722a6cc027cbe983"
+      }
+    },
+    {
+      "measure": "ripgrep worktree workload, bytes, physical extents",
+      "base_allocated": 407187456,
+      "sr_allocated": 162107392,
+      "binaries_blake3": {
+        "sr": "5eed25d63f9295479ca1f8eb8f44482dbdb2110a8ff6a087722a6cc027cbe983"
+      }
+    },
+    {
+      "measure": "ripgrep worktree workload, bytes, physical bytes including home",
+      "base_allocated": 446201856,
+      "sr_allocated": 162107392,
+      "binaries_blake3": {
+        "sr": "5eed25d63f9295479ca1f8eb8f44482dbdb2110a8ff6a087722a6cc027cbe983"
+      }
+    }
+  ]
+}

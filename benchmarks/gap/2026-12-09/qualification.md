@@ -48,3 +48,12 @@ The 64-action criterion build reused 51 actions and ran 13. Both completed witho
 With unchanged source files, the ordinary warm build reused 60 of 64 actions. Removing both the index and workspace state gave the same result.
 The build script invoked `ar`, which supplied no observation record. The script and three dependent compiles ran in each case.
 The regression tests also changed the observed inputs and checked that Subrosa compiled again. [Recovery results](split-debug-recovery.json)
+
+## Duplicate script output on `fd168ab`
+
+Two versions of a build script can emit different directives and leave the same empty output directory.
+Subrosa kept one copy of the directory. In that case, the recovery change also dropped the new invocation index from the disk flush.
+The corrected order keeps the index in the flush and publishes it before its result.
+
+The integration test held the machine service's flush and checked its manifest. It failed on `040d1a6` and passed on `fd168ab`.
+All five related tests passed. Formatting, Clippy, and the Windows x64 and Linux x64 test type checks passed. [Flush verification](publication-flush.json)

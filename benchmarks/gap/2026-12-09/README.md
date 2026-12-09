@@ -44,7 +44,18 @@ Eight workers took 60.753 ms using full paths. Every method returned identical m
 These times cover metadata calls in the test program. The end-to-end 10× target remains open. [Windows SDK measurements](windows-native.json)
 
 A full-build comparison compiled both worker counts. The driver imported the same workspace twice and stopped with SR3001.
-The run produced no paired warm measurement. The product keeps two workers. [Windows build comparison](windows-warm-comparison.json)
+The run produced no paired warm measurement. [Windows build comparison](windows-warm-comparison.json)
+
+The corrected Windows comparison used one executable and two independent worktrees. Both warm checks reused all 71 actions.
+
+| Warm ripgrep check | Wall time | Process CPU time |
+| --- | ---: | ---: |
+| Cargo | 89.93 ms | 15.63 ms |
+| Subrosa, two I/O workers | 51.97 ms | 46.88 ms |
+| Subrosa, eight I/O workers | 42.11 ms | 156.25 ms |
+
+Eight workers saved 9.86 ms and used 3.33 times the Subrosa process CPU. The wall-time ratio against Cargo reached 2.14.
+The product keeps two workers. [Paired Windows checks](windows-warm-verified.json)
 
 ## L6. Twelve worktrees
 
@@ -52,7 +63,7 @@ The original 100-crate study reported 356 Subrosa starts and 250 Mitts starts. S
 
 The first Linux study counted 17 Subrosa actions for `ntapi` 0.4.3. Four compiled Rust code and thirteen ran build scripts.
 A workspace build script receives its worktree path. Linux native code can read that environment without calling a traced function.
-Subrosa therefore keeps that script result in its own worktree. Both package libraries compiled once.
+Subrosa therefore keeps that script result in its own worktree. Both package libraries compiled once. [Linux process environment](https://linuxman7.org/linux/man-pages/man7/environ.7.html)
 
 The previous Mitts counter omitted build-script compilers. A Mac compiler wrapper recorded two library compiles and two build-script compiles with Mitts caching enabled.
 The corrected study counted four compiler starts for Mitts and four for Subrosa. [Compiler launch record](macos-compiler-count.json)
@@ -61,6 +72,10 @@ On Linux, flushing writes after prefetch separated 117,477,376 allocated source 
 The builds wrote 7,806,976 device bytes with Subrosa, 2,187,264 with Mitts, and 23,588,864 with Cargo.
 After writeback, workspace state occupied 1,302,528 bytes, final outputs occupied 1,400,832 bytes, and temporary files occupied zero bytes.
 Before writeback, temporary files occupied 8,478,720 bytes. Directory totals can count a hard link in multiple areas. [Device writes](linux-writes.tsv) · [Store inventory](linux-store-phases.tsv)
+
+Linux charged 12,627,968 write bytes to the Subrosa processes and 11,071,488 to Mitts.
+Linux also recorded 1,060,864 canceled write bytes for Subrosa and 10,326,016 for Mitts.
+The process counters and the device counters measure different events. [Writeback measurements](linux-writes.tsv)
 
 A second Linux x64 run traced all 12 clients. Both tools compiled the two libraries and the two build-script executables once.
 Subrosa ran the workspace build script 12 times and the registry build script once.
@@ -105,3 +120,8 @@ Each warm build reused all 65 actions. All three Subrosa stores verified 215 rec
 The canonical `cargo xtask lab quick worktree` run used `040d1a6`. Cargo allocated 436.4 MB across files and Subrosa allocated 314.3 MB.
 The allocation ratio was 1.389 against a target of 2. APFS counted 407.0 MB and 198.1 MB in physical blocks.
 That ratio was 2.055. Including the tool homes raised the physical ratio to 2.252. [Mac quick benchmarks](macos-quick.jsonl)
+
+A later trial compressed private incremental files and attempted to compress signed executables. File allocation reached 278.3 MB and physical storage reached 162.1 MB.
+The file allocation ratio was 1.569. The first edit took 1.026 s and the next took 0.908 s.
+The qualified build took 0.564 s and 0.573 s for those edits. The trial missed both edit targets against Cargo.
+The release keeps its earlier compression policy. [Rejected storage trial](macos-incremental-trial.json) · [Qualified Mac results](macos-quick.jsonl)

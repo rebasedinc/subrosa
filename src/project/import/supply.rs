@@ -39,25 +39,7 @@ pub(super) fn convert(inputs: [Option<&[u8]>; 2]) -> (String, Vec<Line>) {
                     }
                     ("deny.toml", "sources", "allow-registry" | "allow-git") => strings(&doc, value).map(|list| {
                         let git = key.name == "allow-git";
-                        let mut converted = Vec::with_capacity(list.len());
-                        for (i, s) in list.into_iter().enumerate() {
-                            let url = s.strip_prefix("git+").unwrap_or(s);
-                            // cargo-deny requires a URL host. A local file allowance would grant a new source.
-                            if git && url.get(..5).is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:")) {
-                                report.push(unconverted(file, &format!("{path}[{i}]")));
-                            } else if !git
-                                && matches!(
-                                    s.trim_end_matches('/'),
-                                    "https://github.com/rust-lang/crates.io-index"
-                                        | "https://index.crates.io"
-                                        | "sparse+https://index.crates.io"
-                                )
-                            {
-                                converted.push("crates-io");
-                            } else {
-                                converted.push(url);
-                            }
-                        }
+                        let converted = sources(list, git, file, &path, &mut report);
                         item(&mut text, if git { "git" } else { "registries" }, &converted);
                     }),
                     ("deny.toml", "advisories", "yanked" | "unused-ignored-advisory")
@@ -111,86 +93,21 @@ pub(super) fn convert(inputs: [Option<&[u8]>; 2]) -> (String, Vec<Line>) {
                         _ => None,
                     },
                     ("deny.toml", "licenses", "exceptions") | ("deny.toml", "bans", "deny" | "features") => {
-                        let Value::Array(arr) = &value.value else {
+                        let Value::Array(list) = &value.value else {
                             report.push(unconverted(file, &path));
                             continue;
                         };
                         let mut rows = Vec::new();
-                        for (i, entry) in doc.items(arr).enumerate() {
+                        for (i, entry) in doc.items(list).enumerate() {
                             let at = format!("{path}[{i}]");
-                            let row = match &entry.value {
-                                Value::String(pkg) if key.name == "deny" => package_spec(pkg).map(|(name, version)| {
-                                    let mut row =
-                                        format!("{{ package = {}, reason = \"denied by project policy\"", quote(name));
-                                    if let Some(version) = version {
-                                        write!(row, ", version = {}", quote(&version)).unwrap_or_default();
-                                    }
-                                    row.push_str(" }");
-                                    row
-                                }),
-                                Value::Table(t) => doc.string(t, "crate").ok().flatten().and_then(|package| {
-                                    let (name, version) = package_spec(package)?;
-                                    match key.name.as_ref() {
-                                        "exceptions" => {
-                                            more(&doc, t, &["crate", "allow", "reason"], file, &at, &mut report);
-                                            let allow = strings(&doc, doc.get(t, "allow")?)?;
-                                            if version.is_some() {
-                                                return None;
-                                            }
-                                            for id in allow {
-                                                exceptions.push(exception(
-                                                    file,
-                                                    name,
-                                                    &format!("license:{id}"),
-                                                    doc.string(t, "reason").ok().flatten(),
-                                                ));
-                                            }
-                                            report.push(review(file, &at));
-                                            Some(String::new())
-                                        }
-                                        "deny" => {
-                                            more(&doc, t, &["crate", "reason", "wrappers"], file, &at, &mut report);
-                                            let reason =
-                                                doc.string(t, "reason").ok()?.unwrap_or("denied by project policy");
-                                            let mut row =
-                                                format!("{{ package = {}, reason = {}", quote(name), quote(reason));
-                                            if let Some(v) = version {
-                                                write!(row, ", version = {}", quote(&v)).unwrap_or_default();
-                                            }
-                                            if let Some(v) = doc.get(t, "wrappers") {
-                                                write!(row, ", via = {}", array(&strings(&doc, v)?))
-                                                    .unwrap_or_default();
-                                            }
-                                            row.push_str(" }");
-                                            Some(row)
-                                        }
-                                        _ => {
-                                            more(&doc, t, &["crate", "allow", "deny", "exact"], file, &at, &mut report);
-                                            if version.is_some() {
-                                                return None;
-                                            }
-                                            let mut row = format!("{{ package = {}", quote(name));
-                                            for name in ["allow", "deny"] {
-                                                if let Some(v) = doc.get(t, name) {
-                                                    write!(row, ", {name} = {}", array(&strings(&doc, v)?))
-                                                        .unwrap_or_default();
-                                                }
-                                            }
-                                            if let Some(v) = doc.get(t, "exact") {
-                                                let Value::Boolean(b) = v.value else { return None };
-                                                write!(row, ", exact = {b}").unwrap_or_default();
-                                            }
-                                            row.push_str(" }");
-                                            Some(row)
-                                        }
-                                    }
-                                }),
-                                _ => None,
+                            let converted = match key.name.as_ref() {
+                                "exceptions" => license_exceptions(&doc, entry, file, &at, &mut report)
+                                    .map(|imported| exceptions.extend(imported)),
+                                "deny" => denied_package(&doc, entry, file, &at, &mut report).map(|row| rows.push(row)),
+                                _ => feature_rule(&doc, entry, file, &at, &mut report).map(|row| rows.push(row)),
                             };
-                            match row {
-                                Some(row) if !row.is_empty() => rows.push(row),
-                                Some(_) => {}
-                                None => unconverted_keys(&doc, entry, file, &at, &mut report),
+                            if converted.is_none() {
+                                unconverted_keys(&doc, entry, file, &at, &mut report);
                             }
                         }
                         if key.name != "exceptions" {
@@ -223,6 +140,111 @@ pub(super) fn convert(inputs: [Option<&[u8]>; 2]) -> (String, Vec<Line>) {
     (text, report)
 }
 
+/// The native sources of the `allow-registry` or `allow-git` list `list`. Each spelling of crates.io becomes
+/// `crates-io`. A local git URL stays out, and the report names it.
+fn sources<'a>(list: Vec<&'a str>, git: bool, file: &str, path: &str, report: &mut Vec<Line>) -> Vec<&'a str> {
+    let mut converted = Vec::with_capacity(list.len());
+    for (i, source) in list.into_iter().enumerate() {
+        let url = source.strip_prefix("git+").unwrap_or(source);
+        // cargo-deny requires a URL host. A local file allowance would grant a new source.
+        if git && url.get(..5).is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:")) {
+            report.push(unconverted(file, &format!("{path}[{i}]")));
+        } else if !git
+            && matches!(
+                source.trim_end_matches('/'),
+                "https://github.com/rust-lang/crates.io-index"
+                    | "https://index.crates.io"
+                    | "sparse+https://index.crates.io"
+            )
+        {
+            converted.push("crates-io");
+        } else {
+            converted.push(url);
+        }
+    }
+    converted
+}
+
+/// The native exceptions of the entry `entry` of `licenses.exceptions`: one for each license that it allows.
+/// `None` for an entry that does not convert.
+fn license_exceptions(
+    doc: &Document<'_>,
+    entry: &Node<'_>,
+    file: &str,
+    at: &str,
+    report: &mut Vec<Line>,
+) -> Option<Vec<String>> {
+    let Value::Table(table) = &entry.value else { return None };
+    let (name, version) = package_spec(doc.string(table, "crate").ok().flatten()?)?;
+    more(doc, table, &["crate", "allow", "reason"], file, at, report);
+    let allow = strings(doc, doc.get(table, "allow")?)?;
+    if version.is_some() {
+        return None;
+    }
+    report.push(review(file, at));
+    let reason = doc.string(table, "reason").ok().flatten();
+    let rule = |id| exception(file, name, &format!("license:{id}"), reason);
+    Some(allow.into_iter().map(rule).collect())
+}
+
+/// The native row of the entry `entry` of `bans.deny`: a package spec, or a table with its reason and its wrappers.
+/// `None` for an entry that does not convert.
+fn denied_package(
+    doc: &Document<'_>,
+    entry: &Node<'_>,
+    file: &str,
+    at: &str,
+    report: &mut Vec<Line>,
+) -> Option<String> {
+    let (spec, table) = match &entry.value {
+        Value::String(spec) => (spec.as_ref(), None),
+        Value::Table(table) => (doc.string(table, "crate").ok().flatten()?, Some(table)),
+        _ => return None,
+    };
+    let (name, version) = package_spec(spec)?;
+    let mut reason = "denied by project policy";
+    let mut wrappers = None;
+    if let Some(table) = table {
+        more(doc, table, &["crate", "reason", "wrappers"], file, at, report);
+        reason = doc.string(table, "reason").ok()?.unwrap_or(reason);
+        wrappers = doc.get(table, "wrappers");
+    }
+    let mut row = format!("{{ package = {}, reason = {}", quote(name), quote(reason));
+    if let Some(version) = version {
+        write!(row, ", version = {}", quote(&version)).unwrap_or_default();
+    }
+    if let Some(wrappers) = wrappers {
+        write!(row, ", via = {}", array(&strings(doc, wrappers)?)).unwrap_or_default();
+    }
+    row.push_str(" }");
+    Some(row)
+}
+
+/// The native row of the entry `entry` of `bans.features`: its package, its feature lists, and `exact`. `None` for an
+/// entry that does not convert.
+fn feature_rule(doc: &Document<'_>, entry: &Node<'_>, file: &str, at: &str, report: &mut Vec<Line>) -> Option<String> {
+    let Value::Table(table) = &entry.value else { return None };
+    let (name, version) = package_spec(doc.string(table, "crate").ok().flatten()?)?;
+    more(doc, table, &["crate", "allow", "deny", "exact"], file, at, report);
+    if version.is_some() {
+        return None;
+    }
+    let mut row = format!("{{ package = {}", quote(name));
+    for key in ["allow", "deny"] {
+        if let Some(features) = doc.get(table, key) {
+            write!(row, ", {key} = {}", array(&strings(doc, features)?)).unwrap_or_default();
+        }
+    }
+    if let Some(exact) = doc.get(table, "exact") {
+        let Value::Boolean(exact) = exact.value else {
+            return None;
+        };
+        write!(row, ", exact = {exact}").unwrap_or_default();
+    }
+    row.push_str(" }");
+    Some(row)
+}
+
 fn strings<'a>(doc: &'a Document<'_>, node: &'a Node<'_>) -> Option<Vec<&'a str>> {
     let Value::Array(arr) = &node.value else { return None };
     doc.items(arr)
@@ -232,12 +254,15 @@ fn strings<'a>(doc: &'a Document<'_>, node: &'a Node<'_>) -> Option<Vec<&'a str>
         })
         .collect()
 }
+
 fn array(list: &[&str]) -> String {
     format!("[{}]", list.iter().map(|s| quote(s)).collect::<Vec<_>>().join(", "))
 }
+
 fn item(out: &mut String, key: &str, list: &[&str]) {
     writeln!(out, "{key} = {}", array(list)).unwrap_or_default();
 }
+
 /// cargo-deny uses `@` for an exact requirement and `:` for a semver range.
 fn package_spec(text: &str) -> Option<(&str, Option<String>)> {
     let (name, version) = if let Some((name, version)) = text.split_once('@') {
@@ -278,6 +303,7 @@ fn unconverted_keys(doc: &Document<'_>, node: &Node<'_>, file: &str, path: &str,
         _ => report.push(unconverted(file, path)),
     }
 }
+
 fn unconverted(file: &str, path: &str) -> Line {
     line(
         "SR3003",
@@ -286,6 +312,7 @@ fn unconverted(file: &str, path: &str) -> Line {
         "review this policy key before enabling the native supply-chain check",
     )
 }
+
 fn review(file: &str, path: &str) -> Line {
     line(
         "SR3003",
@@ -294,6 +321,7 @@ fn review(file: &str, path: &str) -> Line {
         "review each imported exception and set its reason and expiry in the native policy",
     )
 }
+
 fn exception(file: &str, package: &str, rule: &str, reason: Option<&str>) -> String {
     let reason = reason.map_or_else(|| format!("imported from {file}. Review before use"), str::to_owned);
     format!(

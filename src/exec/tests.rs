@@ -5438,7 +5438,8 @@ fn a_compile_that_reads_a_path_of_its_worktree_compiles_again_in_another() {
 /// check, and a directory listing each change the build script's literal output. The read opens its file by the NT name
 /// of its volume, as Git for Windows opens a path, before any other open. The listing follows another listing whose
 /// closed handle Windows can give to it. A lookup of one exact name in a directory keys that path, not the entries of
-/// the directory. A device with no path under it is no filesystem input: a DOS device, a disk, and a volume through
+/// the directory. A second query on that handle keeps the first filter, even when its caller supplies another name.
+/// A device with no path under it is no filesystem input: a DOS device, a disk, and a volume through
 /// `GLOBALROOT`. A wait for a pipe that opens `\DosDevices\pipe\` is no filesystem input either, nor is the root of
 /// pipes in each other form of the root of DOS names, with no regard to case, and a file through the NT name of its
 /// volume in another case is that file. A lookup in a share that does not exist, through `\DosDevices\UNC\` or
@@ -7273,7 +7274,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (387, "ab7a8c394a407650de3363b3b6ae5530929886789b267d6e70f088a937265882");
+    const PINNED: (u32, &str) = (388, "2b6827bbe4f1db1c7d69d071244e93e1339ffe6958d9542c17ef8dc63940f147");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),

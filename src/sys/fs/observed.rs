@@ -415,7 +415,7 @@ fn sample<T>(path: &Path, call: Call, take: impl FnOnce(&mut [u8]) -> T) -> Opti
 }
 
 /// Repeats the directory query of `path`: its parent with its last part as the search name. Gives the digest of the
-/// entries and their returned file metadata in native order, as the tracer takes them ([`Call::Listing`]).
+/// names and the kinds of the entries that the query returns, in order, as the tracer takes it ([`Call::Listing`]).
 /// A last part that ends with `|` and a count names a query that its program stopped after that many entries: the
 /// digest takes that many, and no later one. No search name holds `|`.
 /// `None` when the parent does not open, the query fails, or it returns more than [`LISTING_ENTRIES`] entries.
@@ -463,7 +463,7 @@ fn listing<T>(path: &Path, take: impl FnOnce(&mut [u8]) -> T) -> Option<T> {
     // search name selects the same entries in each class, and this one reads no short name. Keep the 64 KiB of aligned
     // entries off the stack of the thread.
     let mut words = vec![0u64; DIRECTORY_BYTES / 8];
-    let (mut hash, mut entries, mut first) = (B3Stream::default(), 0, true);
+    let (mut hash, mut out, mut entries, mut first) = (B3Stream::default(), [0; 513], 0, true);
     'query: loop {
         let mut status = IO_STATUS_BLOCK::default();
         // SAFETY: the directory is synchronous. The aligned entries, the status, and the counted name live through the
@@ -497,10 +497,8 @@ fn listing<T>(path: &Path, take: impl FnOnce(&mut [u8]) -> T) -> Option<T> {
         loop {
             let entry = reply.get(at..).filter(|entry| entry.len() >= 64)?;
             let word = |at: usize| Some(u32::from_le_bytes(*entry.get(at..)?.first_chunk()?));
-            let (next, size) = (word(0)? as usize, word(60)? as usize);
-            if !listed_entry(entry, entry.get(64..64 + size)?, |bytes| hash.update(bytes)) {
-                return None;
-            }
+            let (next, attributes, size) = (word(0)? as usize, word(56)?, word(60)? as usize);
+            hash.update(listed_entry(entry.get(64..64 + size)?, attributes, &mut out)?);
             entries += 1;
             if entries > LISTING_ENTRIES {
                 return None;

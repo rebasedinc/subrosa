@@ -53,7 +53,7 @@ pub fn dyld(stderr: &[u8], backend: &Path, process: u32) -> Option<BTreeSet<Path
         } else {
             return None;
         };
-        if !path.is_absolute() {
+        if !absolute(path) {
             return None;
         }
         // These paths belong to the macOS sealed system volume and its shared cache. The boot keys that cache.
@@ -84,6 +84,11 @@ pub(crate) fn diagnostic(line: &[u8]) -> bool {
     line.iter()
         .position(|&b| b == b':')
         .is_some_and(|i| i != 0 && line[..i].iter().all(u8::is_ascii_digit))
+}
+
+// Both diagnostic formats use Unix paths, including when another host reads a trace.
+fn absolute(path: &Path) -> bool {
+    path.as_os_str().as_encoded_bytes().starts_with(b"/")
 }
 
 fn event(line: &str) -> Option<(&str, &str)> {
@@ -162,7 +167,7 @@ pub fn glibc(stderr: &[u8], backend: &Path, process: u32) -> Option<BTreeSet<Pat
             return None;
         };
         let path = Path::new(path);
-        if !path.is_absolute() {
+        if !absolute(path) {
             return None;
         }
         paths.insert(path.to_owned());

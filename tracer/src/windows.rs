@@ -1894,24 +1894,25 @@ unsafe extern "system" fn directory(
     name: *const Unicode,
     restart: u8,
 ) -> i32 {
-    let first = first_scan(file);
-    // SAFETY: forward the original ABI and arguments.
-    let result = unsafe {
-        NtQueryDirectoryFile(
-            file, event, apc, context, status, info, len, class, single, name, restart,
-        )
-    };
-    let flags = u32::from(restart != 0) | (u32::from(single != 0) << 1);
-    let query = FileQuery {
-        api: FileApi::NtQueryDirectoryFile,
-        class,
-        status: result.cast_unsigned(),
-        capacity: len,
-        flags,
-    };
-    // SAFETY: the counted name of the call, or null, stays valid through it, as its buffer and its status block do.
-    unsafe { listed(file, query, name, (info.cast(), status), first) };
-    result
+    scanning(file, |first| {
+        // SAFETY: forward the original ABI and arguments.
+        let result = unsafe {
+            NtQueryDirectoryFile(
+                file, event, apc, context, status, info, len, class, single, name, restart,
+            )
+        };
+        let flags = u32::from(restart != 0) | (u32::from(single != 0) << 1);
+        let query = FileQuery {
+            api: FileApi::NtQueryDirectoryFile,
+            class,
+            status: result.cast_unsigned(),
+            capacity: len,
+            flags,
+        };
+        // SAFETY: the counted name of the call, or null, stays valid through it, as its buffer and its status block do.
+        unsafe { listed(file, query, name, (info.cast(), status), first) };
+        result
+    })
 }
 
 unsafe extern "system" fn directory_ex(
@@ -1926,19 +1927,21 @@ unsafe extern "system" fn directory_ex(
     flags: u32,
     name: *const Unicode,
 ) -> i32 {
-    let first = first_scan(file);
-    // SAFETY: forward the original ABI and arguments.
-    let result = unsafe { NtQueryDirectoryFileEx(file, event, apc, context, status, info, len, class, flags, name) };
-    let query = FileQuery {
-        api: FileApi::NtQueryDirectoryFileEx,
-        class,
-        status: result.cast_unsigned(),
-        capacity: len,
-        flags,
-    };
-    // SAFETY: the counted name of the call, or null, stays valid through it, as its buffer and its status block do.
-    unsafe { listed(file, query, name, (info.cast(), status), first) };
-    result
+    scanning(file, |first| {
+        // SAFETY: forward the original ABI and arguments.
+        let result =
+            unsafe { NtQueryDirectoryFileEx(file, event, apc, context, status, info, len, class, flags, name) };
+        let query = FileQuery {
+            api: FileApi::NtQueryDirectoryFileEx,
+            class,
+            status: result.cast_unsigned(),
+            capacity: len,
+            flags,
+        };
+        // SAFETY: the counted name of the call, or null, stays valid through it, as its buffer and its status block do.
+        unsafe { listed(file, query, name, (info.cast(), status), first) };
+        result
+    })
 }
 
 /// The directory handles whose listing the record holds. A listing reads its entries in many calls on one handle, and
@@ -1970,7 +1973,7 @@ unsafe fn listed(
     let mut path = Text::new();
     let mut named = handle_path(file, &mut path);
     // SAFETY: the caller forwards the counted name of the intercepted call, or null.
-    let pattern = unsafe { unicode(name) };
+    let pattern = if first { unsafe { unicode(name) } } else { None };
     let exact = pattern.filter(|units| {
         !units.is_empty()
             && !units
@@ -1991,8 +1994,7 @@ unsafe fn listed(
                 observed(b'L', path);
                 // The digest of the query names the directory as its listing does. No search name selects each entry.
                 let mut dir = Text::new();
-                let starts = first || pattern.is_some_and(|name| !name.is_empty());
-                if tracked && starts && matches!(self::named(b'L', path, &mut dir), Named::Path) {
+                if tracked && first && matches!(self::named(b'L', path, &mut dir), Named::Path) {
                     let name = pattern.filter(|units| !units.is_empty()).unwrap_or(&[0x2a]);
                     listing::begin(handle, dir.as_bytes(), name);
                 }
@@ -2067,7 +2069,13 @@ unsafe fn entries(
     later: bool,
 ) -> (bool, bool) {
     let mut hashing = digest.is_some();
-    let mut add = |header: &[u8], name: &[u8]| digest.as_deref_mut().is_some_and(|query| query.add(header, name));
+    let mut out = [0; 513];
+    let mut add = |header: &[u8], name: &[u8]| {
+        let attributes = u32::from_le_bytes([header[56], header[57], header[58], header[59]]);
+        digest
+            .as_deref_mut()
+            .is_some_and(|query| query.add(name, attributes, &mut out))
+    };
     if class == 78
         && let Some(base) = base
     {
@@ -2097,9 +2105,7 @@ unsafe fn entries(
         63 => 114,
         _ => return (false, false),
     };
-    // A search digest holds the returned file fields. Exact names and untracked handles keep their single-file proof.
-    let grouped = base.is_some() && class != 78 && !exact && hashing;
-    let mut fields = base.filter(|_| class != 78 && !grouped);
+    let mut fields = base.filter(|_| class != 78);
     let mut at = 0;
     while (fields.is_some() || hashing) && len - at >= name_at {
         // SAFETY: all supported classes start with these 64 initialized bytes.
@@ -2118,7 +2124,7 @@ unsafe fn entries(
             (!exact || next == 0) && (entry[56] & 0x10 != 0 || file_entry(base.as_bytes(), exact, entry, name, later))
         });
         if next == 0 {
-            return (fields.is_some() || grouped && hashing, hashing);
+            return (fields.is_some(), hashing);
         }
         if next < name_at + size || next > len - at {
             break;
@@ -2193,6 +2199,8 @@ struct Opened {
     handle: AtomicUsize,
     /// A new non-inheritable handle until its first directory query or duplication.
     first: AtomicUsize,
+    /// The handle whose kernel query and recording are in progress, or zero.
+    querying: AtomicUsize,
     /// Held by the one thread that writes or reads the path. A thread that finds it held does without the slot, so no
     /// hook waits.
     busy: AtomicBool,
@@ -2209,6 +2217,7 @@ static OPENED: [Opened; 16] = [const {
     Opened {
         handle: AtomicUsize::new(0),
         first: AtomicUsize::new(0),
+        querying: AtomicUsize::new(0),
         busy: AtomicBool::new(false),
         path: UnsafeCell::new(Text::new()),
         lookup: UnsafeCell::new((None, false)),
@@ -2226,6 +2235,31 @@ fn first_scan(handle: Handle) -> bool {
             .first
             .compare_exchange(handle as usize, 0, AcqRel, Relaxed)
             .is_ok()
+}
+
+/// A directory handle has one cursor. Concurrent calls can enter the kernel in a different order from their hooks.
+fn scanning(file: Handle, call: impl FnOnce(bool) -> i32) -> i32 {
+    if file.is_null() {
+        return call(false);
+    }
+    let handle = file as usize;
+    let active = &place(file).querying;
+    let claim = active.compare_exchange(0, handle, AcqRel, Relaxed);
+    let first = first_scan(file);
+    match claim {
+        Ok(_) => {
+            let result = call(first);
+            active.store(0, Release);
+            result
+        }
+        Err(other) => {
+            if other == handle {
+                record::unverified(true);
+                listing::forget(handle);
+            }
+            call(false)
+        }
+    }
 }
 
 /// Keeps the opening path and link policy of a file or directory when its slot is free.

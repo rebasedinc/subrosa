@@ -181,11 +181,15 @@ impl Query {
         }
     }
 
-    /// Adds one returned entry. Its native header supplies the fields that the program received.
-    pub(super) fn add(&mut self, header: &[u8], name: &[u8]) -> bool {
-        if self.entries == LISTING_ENTRIES || !listed_entry(header, name, |bytes| self.hash.update(bytes)) {
+    /// Adds the name and kind in enumeration order. A query beyond the entry limit loses its digest.
+    pub(super) fn add(&mut self, name: &[u8], attributes: u32, out: &mut [u8; 513]) -> bool {
+        let Some(bytes) = listed_entry(name, attributes, out) else {
+            return false;
+        };
+        if self.entries == LISTING_ENTRIES {
             return false;
         }
+        self.hash.update(bytes);
         self.entries += 1;
         true
     }

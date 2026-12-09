@@ -29,10 +29,10 @@ On Linux the same edit took 0.448 s and 0.490 s. [Commit-by-commit results](repl
 
 The Windows SDK watcher recorded no changes during either rustls run. The baseline observer reported conflicting listings of five SDK directories.
 The corrected observer tracks the start of each scan and preserves the entries observed before an early close.
-It checks returned file sizes and write times again before reuse.
-The first correction still read 3,731 native metadata inputs in the warm ripgrep check.
-MSVC used an unnamed search on a newly opened directory handle. The observer now recognizes the first call on that handle.
-The candidate reported 57 ms with tracing enabled. The original timed comparison used a different host.
+MSVC searches keep file attributes by path. A build script can replace its own file with identical bytes and retain its result.
+An experimental combined digest rejected that case on Windows. The observer keeps directory membership and file metadata separate.
+The first corrected observer recorded 3,731 native metadata inputs in a traced warm ripgrep check.
+That check took 57 ms internally. The original timed comparison used a different host.
 [Windows qualification](windows-observer.tsv), [Microsoft directory query contract](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-ntquerydirectoryfile)
 
 ## Twelve worktrees

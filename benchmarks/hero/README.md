@@ -1,0 +1,99 @@
+# Homepage card benchmarks
+
+The homepage card compares Subrosa with three other setups in four views on four platforms. Each tool runs once on
+each host (owner, 2026-12-08). The card compares Subrosa with the fastest valid setup of each view.
+
+| View | Project | Setups |
+| --- | --- | --- |
+| [Worktrees](#worktrees) | ripgrep 15.2.0, `e89fff89ac9af12e8d4ce9d5fd07beb408ca730f` | Subrosa, Cargo, Cargo + sccache, Cargo + Kache |
+| [Parallel](#parallel) | Tokio 1.53.1, `75fef53d0a8590c2d1dbb63672aa7b7d1ef51155` | Subrosa, Cargo with separate targets, Cargo with one shared target, Mitts |
+| [Tests](#tests) | rustls 0.23.48, `caa8b108a545eebbb9e7425a501660f464389a82` | Subrosa, `cargo test`, Nextest, Cargo + Kache + Nextest |
+| [CI](#ci) | ripgrep 15.2.0, `e89fff89ac9af12e8d4ce9d5fd07beb408ca730f` | Subrosa shards, Cargo matrix, Cargo matrix + Rust Cache, Nextest archive |
+
+## Run the local views
+
+1. Check out the Subrosa commit that you measure.
+2. Put the tools of the table below on the `PATH`.
+3. Run the three views. The command builds the release `sr` of the checkout first.
+
+   ```sh
+   cargo xtask lab hero
+   ```
+
+4. To measure one view, name it: `cargo xtask lab hero worktrees`.
+
+Set `SUBROSA_BENCH_SR` to measure another `sr` executable. Each view appends one record to
+`benchmarks/raw/<host>/hero.jsonl`. The record has the format of the `hero.json` asset of the website. Its member
+`raw` holds each sample in run order, the tool order, the versions, the settings, each check, and the log directory.
+The log directory holds the output of each command.
+
+| Tool | Version |
+| --- | --- |
+| sccache | 0.20.1 |
+| Kache | 2.4.0 |
+| Mitts | 0.5.10 |
+| Nextest | 0.9.152 |
+
+The minute of the start of a view rotates the order of its tools. A failed check of Subrosa clears `verified`. A failed
+check of another setup puts that setup in `raw.invalid`. The card must not use an invalid setup as its baseline.
+
+## Worktrees
+
+1. Each setup builds worktree A. This build fills the cache of the setup.
+2. Each setup builds the same commit in worktree B, which has an empty `target/`. This build is the headline. It
+   includes the time to put cached outputs in place.
+3. The `rg` of worktree B must search a pinned file and print `1 matched lines`.
+4. The edit `benches/upgrade/edits/ripgrep-leaf.patch` goes into worktree B. The next build is the first-edit time.
+5. The `rg` of worktree B must then print `1 lines with matches`.
+
+Kache caches executables on each host (`KACHE_CACHE_EXECUTABLES=1`). Kache leaves this setting off by default on
+Windows only. Each setup has a private cache in its trial. The record keeps the sccache counts and the Kache statistics
+after the build of B, which show the cache hits.
+
+## Parallel
+
+1. Each setup gets five worktrees of one commit.
+2. Worktree `n` gets its own edit of `tokio/src/lib.rs`: one unused variable `subrosa_lab_edit_n`.
+3. The five builds (`build --locked --workspace`) start at once. The headline is the time until all five finish.
+4. The build of each worktree must report the warning of its own edit and of no other edit.
+
+A build that reports the warning of another edit reused the output of another worktree. Mitts shares the units of the workspace across worktrees
+(`MITTS_SHARE_WORKSPACE_CRATES=1`), as Subrosa does. The record gives the CPU time, the peak memory of all five builds,
+and the allocated bytes of each setup.
+
+## Tests
+
+The inventory is `-p rustls --no-default-features --features ring,std,tls12,logging`. It holds the unit tests, the
+integration tests, and the doctests of rustls with the ring provider. Nextest runs no doctest, so both Nextest setups
+add `cargo test --doc`.
+
+1. Each setup runs the inventory once.
+2. One new test goes into `rustls/tests/server_cert_verifier.rs`.
+3. Each setup validates the change. This run is the headline.
+4. Subrosa runs again with `--verify-reuse`, which runs each reused pass again. No outcome may differ.
+5. The outcome of each case of Subrosa must equal the fresh outcome of `cargo test`.
+6. The first byte of `rustls/tests/data/bug2227-clienthello.bin` becomes an alert record. The tests
+   `large_client_hello` and `large_client_hello_acceptor` read this file. They passed before, so Subrosa must now
+   report them as failed.
+
+The record gives the executed tests, the reused passes, and the compiler starts of each setup.
+
+## CI
+
+The CI view runs on GitHub-hosted runners of the public repository `rebasedinc/subrosa-bench`. Each platform runs four
+setups with two shards each. The required checks are `check` and `test` of the workspace. The headline is the sum of
+the runner minutes of the jobs of a setup, in milliseconds. Its workflow and its results are in that repository.
+
+## Assemble the release asset
+
+1. Collect `benchmarks/raw/<host>/hero.jsonl` of each host and the CI records.
+2. Keep the last record of each view and platform, and remove `raw`:
+
+   ```sh
+   jq -cs 'group_by(.workflow + .platform) | map(last | del(.raw))' benchmarks/raw/*/hero.jsonl ci.jsonl > hero.json
+   ```
+
+3. Upload the file to the release: `gh release upload <tag> hero.json`.
+
+The website reads the asset `hero.json` of the release. Each record names the measured commit. The website accepts a
+record only when that commit is the commit of the release.

@@ -1,4 +1,4 @@
-//! `cargo xtask lab <verb> [--runs N] [--against TOOL] [--own-defaults] [--clients N] [--trace] [NAME...]`: the lab of
+//! `cargo xtask lab <verb> [--runs N] [--against TOOL] [--own-defaults] [--llvm] [--clients N] [--trace] [NAME...]`: the lab of
 //! the daily workflows, dev-only. Runs in release mode with this checkout's release `sr`. Debug mode would
 //! compare unoptimized subrosa against release Cargo.
 //!
@@ -15,6 +15,11 @@
 //!   work it builds with LLVM and one front-end thread, as stock rustc does, and with the debug information of Cargo.
 //! - Mitts, with the arguments of Cargo, and its cache and its home in the trial. At equal work, the units of the
 //!   workspace serve each worktree, as in subrosa. From 0.5.8, the defaults of Mitts keep them in each `target/`.
+//!
+//! - Forge and Flint, which the name of the executable names, with the Cargo arguments, their plugin for the
+//!   toolchain of their manifest, which Subrosa also takes, and their home and store in the trial. Each uses each core
+//!   (`--power max`). Their code generator is their own, so each measure is a published number. `--llvm` gives them
+//!   LLVM, which separates the reuse of their store from their code generator.
 //!
 //! `--own-defaults` gives the base tool its own defaults. Then each measure is a published number and no gate.
 //!
@@ -63,6 +68,9 @@
 //! - `replay`: build the ten first-parent commits before a corpus release, oldest first.
 //! - `observer`: the same release binary with collection off and on for a warm no-op and one or five cold clients.
 //! - `agents`: `--clients` clients of each named project at once, cold ([`agents`]).
+//! - `hero`: the views of the four-way homepage card, one run of each tool ([`hero`]).
+//! - `stale`: the stale-reuse corpus, whose builds read inputs that they do not declare ([`stale`]).
+//! - `study [--count N]`: Cargo, Mitts, and a trial of subrosa in 12 worktrees of each of `N` top crates ([`study`]).
 //! - `tls`, with no name: the handshake matrix. Measures connection and `tls::Session` handshake times for each origin.
 //!   Records handshake protocol and round trips (one without HelloRetryRequest), then a download through the subrosa client.
 //!   curl gives the same times beside it, over HTTP/2 when its features list it.
@@ -110,7 +118,10 @@ use crate::{
 };
 
 mod fresh;
+mod hero;
 mod replay;
+mod stale;
+mod study;
 
 /// The source of crates.io in a `Cargo.lock`.
 const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
@@ -140,6 +151,9 @@ const VERBS: &[&str] = &[
     "staging",
     "disk",
     "replay",
+    "hero",
+    "stale",
+    "study",
 ];
 
 /// The verbs that take `--against`.
@@ -158,7 +172,7 @@ const AGAINST: &[&str] = &[
 ];
 
 const USAGE: &str = "usage: cargo xtask lab fetch|lock|build|check|edit|test|bench|doc|coverage|worktree|since|agents|tls|\
-                     unpack|staging|disk|worktree-edit|replay|observer|fresh-tests [--runs N] [--against TOOL] [--own-defaults] [--clients N] [--profile NAME] [--trace] [NAME...]";
+                     unpack|staging|disk|worktree-edit|replay|observer|fresh-tests|hero|stale|study [--runs N] [--against TOOL] [--own-defaults] [--llvm] [--clients N] [--profile NAME] [--trace] [NAME...]";
 
 /// The bound of `--clients`, above the 180 clients of the largest run.
 const CLIENTS: usize = 256;
@@ -285,6 +299,28 @@ fn run_lab(args: &[String], command: &[&str], quick: bool) -> Result<(), String>
         }
         return bench::release(command, || capture(Path::new(output), Path::new(dir), program, args));
     }
+    if verb == "hero" {
+        let views: Vec<&str> = rest.iter().map(String::as_str).collect();
+        return bench::release(command, || hero::run(&views, &mut Summary::default()));
+    }
+    if verb == "stale" {
+        if !rest.is_empty() {
+            return Err("usage: cargo xtask lab stale".to_owned());
+        }
+        return bench::release(command, || stale::run(&mut Summary::default()));
+    }
+    if verb == "study" {
+        let count = match rest {
+            [] => study::COUNT,
+            [flag, count] if flag == "--count" => count
+                .parse()
+                .ok()
+                .filter(|count| (1..=study::COUNT).contains(count))
+                .ok_or_else(|| format!("lab study --count takes 1 to {}", study::COUNT))?,
+            _ => return Err("usage: cargo xtask lab study [--count N]".to_owned()),
+        };
+        return bench::release(command, || study::run(count, &mut Summary::default()));
+    }
     if verb == "disk" {
         let count = match rest {
             [] => 2,
@@ -320,14 +356,14 @@ fn run_lab(args: &[String], command: &[&str], quick: bool) -> Result<(), String>
             return Err(format!("--against requires lab {}", AGAINST.join(", ")));
         }
         base = Base::of(Path::new(path), &mut summary)?;
-        // Blaze owns the compiler and can defer code generation until execution.
-        summary.own = matches!(base, Base::Blaze(_));
+        // Blaze, Forge, and Flint own the code generator, so each measure is a published number.
+        summary.own = matches!(base, Base::Blaze(_) | Base::Own { .. });
         rest = tail;
     }
     if rest.first().is_some_and(|arg| arg == "--own-defaults") {
         match &mut base {
             Base::Fork { own, .. } | Base::Mitts { own, .. } => *own = true,
-            Base::Mbx(_) | Base::Blaze(_) => {}
+            Base::Mbx(_) | Base::Blaze(_) | Base::Own { .. } => {}
             Base::Cargo | Base::Sr(_) => {
                 return Err(
                     "--own-defaults requires --against Mr. Boxington, Blaze, huacnlee/cargo, or Mitts".to_owned(),
@@ -335,6 +371,14 @@ fn run_lab(args: &[String], command: &[&str], quick: bool) -> Result<(), String>
             }
         }
         summary.own = true;
+        rest = &rest[1..];
+    }
+    if rest.first().is_some_and(|arg| arg == "--llvm") {
+        let Base::Own { name, label, llvm, .. } = &mut base else {
+            return Err("--llvm requires --against Forge or Flint".to_owned());
+        };
+        *llvm = true;
+        *label = if *name == "forge" { "forge-llvm" } else { "flint-llvm" };
         rest = &rest[1..];
     }
     let mut clients = 1;
@@ -897,12 +941,36 @@ enum Base {
         mitts: PathBuf,
         own: bool,
     },
+    /// Forge or Flint (`name`): Cargo with a code generator of its own and a store that each checkout shares, or with
+    /// LLVM (`llvm`), which separates the reuse of the store from the code generator. `label` names it in each line.
+    Own {
+        name: &'static str,
+        label: &'static str,
+        path: PathBuf,
+        llvm: bool,
+    },
 }
 
 impl Base {
     /// The tool at `path`, which the first word of its `--version` names. `summary` records that line.
     fn of(path: &Path, summary: &mut Summary) -> Result<Self, String> {
         let path = fs::canonicalize(path).map_err(named(&path))?;
+        // Forge and Flint pass `--version` to Cargo, so the name of the executable names each of them.
+        if let Some(name) = ["forge", "flint"]
+            .into_iter()
+            .find(|name| path.file_stem() == Some(OsStr::new(name)))
+        {
+            let text = run::output(Command::new(&path).arg(format!("--{name}-version")))?;
+            let line = text.lines().next().unwrap_or_default().to_owned();
+            println!("against: {line}");
+            summary.versions.insert("against", line);
+            return Ok(Self::Own {
+                name,
+                label: name,
+                path,
+                llvm: false,
+            });
+        }
         let line = summary.version("against", &path)?;
         Ok(match line.split_whitespace().next().unwrap_or_default() {
             "subrosa" => Self::Sr(path),
@@ -929,6 +997,7 @@ impl Base {
             Self::Blaze(_) => "blaze",
             Self::Fork { .. } => "cargo-fork",
             Self::Mitts { .. } => "mitts",
+            Self::Own { label, .. } => label,
         }
     }
 
@@ -1004,6 +1073,9 @@ impl Base {
             }
             Self::Mitts { .. } if !trial.join("cache/mitts").is_dir() => {
                 Err("Mitts kept no cache in the trial directory".to_owned())
+            }
+            Self::Own { name, .. } if !trial.join("own").is_dir() => {
+                Err(format!("{name} kept no home in the trial directory"))
             }
             Self::Fork { .. } if !trial.join("home/targets").is_dir() => Err(
                 "huacnlee/cargo kept no build directory in the CARGO_HOME of its trial, so no trial of it starts empty"
@@ -1097,6 +1169,30 @@ impl Base {
                     // Equal work: the units of the workspace serve each worktree, as in subrosa.
                     command.env("MITTS_SHARE_WORKSPACE_CRATES", "1");
                 }
+                (command, Some(tree.join("target")))
+            }
+            Self::Own { name, path, llvm, .. } => {
+                let mut command = Command::new(path);
+                command.arg(args[0]);
+                if *llvm {
+                    command.arg("--llvm");
+                }
+                command.args(&args[1..]).current_dir(tree);
+                // The archive holds `bin/<name>` and `backend/`, whose plugin matches the toolchain of its manifest.
+                let root = path.parent().and_then(Path::parent).unwrap_or(path);
+                let backend = format!("backend/librustc_codegen_{name}{}", std::env::consts::DLL_SUFFIX);
+                let upper = name.to_uppercase();
+                // The tool sets the flags and the wrapper of rustc that load its plugin, so the lab sets neither.
+                bench::plain_cargo(&mut command, toolchain)
+                    .env_remove("RUSTFLAGS")
+                    .env_remove("RUSTDOCFLAGS")
+                    .env_remove("RUSTC_WRAPPER")
+                    .env_remove("RUSTC_WORKSPACE_WRAPPER")
+                    .env("CARGO_HOME", trial.join("home"))
+                    .env(format!("{upper}_HOME"), trial.join("own"))
+                    .env(format!("{upper}_BACKEND"), root.join(backend))
+                    // Equal work: each core, as Cargo uses them. The default leaves four cores to the user.
+                    .env(format!("{upper}_POWER"), "max");
                 (command, Some(tree.join("target")))
             }
         }
@@ -1926,6 +2022,18 @@ fn workflow(
 /// `blaze toolchain`, which is `Rust nightly-<date>` (0.20261127.0) or `<name>, blaze's toolchain (Rust
 /// nightly-<date>), at <path>` (0.20261105.4).
 fn toolchain_of(base: &Base) -> Result<String, String> {
+    // Forge and Flint load the plugin of the toolchain that the manifest of their archive names.
+    if let Base::Own { name, path, .. } = base {
+        let manifest = (path.parent().and_then(Path::parent))
+            .ok_or_else(|| format!("{name} is outside its archive"))?
+            .join("manifest.json");
+        let toolchain = Json::parse(&read(&manifest)?)?.get("rustc_toolchain").text().to_owned();
+        if toolchain.is_empty() {
+            return Err(format!("{} names no rustc_toolchain", manifest.display()));
+        }
+        println!("{name} builds with {toolchain}");
+        return Ok(toolchain);
+    }
     let Base::Blaze(blaze) = base else {
         return Ok(run::pinned_toolchain()?.channel);
     };
@@ -2465,6 +2573,7 @@ fn worktree(
                     ("cargo+sccache", _) => Some(trial.join("sccache")),
                     (_, Base::Sr(_)) => Some(trial.join("base-store")),
                     (_, Base::Mbx(_) | Base::Mitts { .. }) => Some(trial.join("cache")),
+                    (_, Base::Own { .. }) => Some(trial.join("own")),
                     (_, Base::Fork { .. }) => Some(trial.join("home/targets")),
                     _ => None,
                 });
@@ -3291,6 +3400,51 @@ fn together(commands: &[Command], collect: bool) -> Result<Cost, String> {
         }
     }
     Ok(cost)
+}
+
+/// Runs `commands` at once as one workload ([`measured`]). Gives the cost, and the exit status and both streams of each
+/// client.
+fn clients(commands: &[Command]) -> Result<(Cost, Vec<(Status, String)>), String> {
+    let specs: Vec<_> = (commands.iter())
+        .map(|command| ProcessSpec {
+            stdout: true,
+            deadline: Some(BUILD),
+            ..spec(command)
+        })
+        .collect();
+    let (cost, results) = measured(&specs, true)?;
+    let mut outputs = Vec::new();
+    for (spec, ran) in specs.iter().zip(results) {
+        let (mut text, mut errors) = (String::new(), Vec::new());
+        (ran.stdout.reader())
+            .and_then(|mut reader| reader.read_to_string(&mut text))
+            .map_err(named(&spec.program))?;
+        (ran.stderr.reader())
+            .and_then(|mut reader| reader.read_to_end(&mut errors))
+            .map_err(named(&spec.program))?;
+        text.push_str(&String::from_utf8_lossy(&errors));
+        outputs.push((ran.status, text));
+    }
+    Ok((cost, outputs))
+}
+
+/// The units that Cargo compiled, from its `Compiling` lines, that subrosa compiled, from its build records, and
+/// that Mitts compiled, from its line `[mitts::stats] compiled=N ...`.
+fn compiled(text: &str) -> u64 {
+    let records: u64 = (text.lines())
+        .filter_map(|line| Json::parse(line).ok())
+        .filter(|record| record.get("type").text() == "build" && !record.get("compiled").is_null())
+        .map(|record| record.get("compiled").number())
+        .sum();
+    let lines = text
+        .lines()
+        .filter(|line| line.trim_start().starts_with("Compiling "))
+        .count();
+    let mitts: u64 = (text.lines())
+        .filter_map(|line| line.trim_start().strip_prefix("[mitts::stats] compiled="))
+        .filter_map(|rest| rest.split_whitespace().next()?.parse::<u64>().ok())
+        .sum();
+    records + lines as u64 + mitts
 }
 
 /// Alternates the release binary with and without collection. Both arms use the same workspace and private outputs.

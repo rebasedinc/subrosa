@@ -262,6 +262,15 @@ pub(crate) const CORPUS: &[Project] = &[
         oracle: Oracle::Build(&[]),
     },
     Project {
+        // The test view of the homepage card (owner, 2026-12-08): the `v/0.23.48` tag.
+        name: "rustls-0.23.48",
+        url: "https://github.com/rustls/rustls.git",
+        rev: "caa8b108a545eebbb9e7425a501660f464389a82",
+        edit: None,
+        bench: false,
+        oracle: Oracle::Out,
+    },
+    Project {
         name: "rustls-ffi",
         url: "https://github.com/rustls/rustls-ffi.git",
         rev: "c271ec5de68e37ffc367f67ca11e0bf3fd59b4bf",

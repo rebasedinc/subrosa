@@ -196,7 +196,7 @@ fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
     let second = project("team-second");
     let b = staged(&second, &setting);
     assert_eq!(&a[..2], &b[..2]);
-    // Release fixture on the pinned compiler. The tree is portable. The action also keys the producer OS.
+    // The pinned compiler gives a portable tree. The action also includes the observation version and the producer OS.
     let (action, tree) = a[1].split_once(' ').unwrap();
     assert_eq!(
         tree,
@@ -206,7 +206,7 @@ fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
     if system.to_string() == "b3:0f11d45c417e61aeb5a0f34aa1e8d0eac4a02c7f2e341b797585fe3cf911f7d4" {
         assert_eq!(
             action,
-            "b3:e07c3542495030cace7e59eef37b1e8e78ca710734149506a5ddaa59faecec9d"
+            "b3:5e479909634837cde58ee2eb79038f4f08a915faf56f8718ba420c7739652662"
         );
     } else {
         eprintln!("Team release fixture on {system}: {action} {tree}");

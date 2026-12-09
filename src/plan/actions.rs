@@ -178,8 +178,7 @@ impl Query for Lowered {
             .map(|unit| unit.kind == CrateKind::Ui && !passes.contains(&(unit.package, unit.set)))
             .collect();
         lowering.artifacts(cx, &units, selection, &checks).await?;
-        // As Cargo, a host library and a target library share a compile only when the request names no target.
-        lowering.twins(&units, request.target.is_none());
+        lowering.twins(&units);
         lowering.runs(&units);
         if let Some(docs) = &request.docs {
             (lowering.steps, lowering.left) = super::docs::steps(&units, &lowering, &cx.names().read(), docs);
@@ -297,19 +296,18 @@ const EXTERNAL_PACKAGE: u8 = 6;
 impl Lowering {
     /// The twin of each host library: the library of the target role of the same crate, with the
     /// same features, cfg, and settings, and inputs that are the same units or their twins. The plan gives a host library
-    /// the `debug` and the `lto` of such a library when the host class defers its `debug`. `sharing` is `false` when
-    /// the request names a target. A host library lowers to the invocation of its twin, with the emit of its own mode,
+    /// the `debug` and the `lto` of such a library when the host class defers its `debug`. A twin has the triple of the
+    /// host, so a request for another triple has none. A host library lowers to the invocation of its twin, with the
+    /// emit of its own mode,
     /// and an incremental twin gives it its slot. In a build, both thus have one key, and the host library needs its
     /// twin, so it takes the result of the twin (`needs`). In a check, the twin checks, so the two keys differ, as in
     /// Cargo. The host library keeps one key in each mode, so a check and a build share its compile. A host library
-    /// links object code, so a twin emits it beside the bitcode that LTO reads ([`Lowering::shared`]). Cargo also
-    /// compiles one unit for both.
-    fn twins(&mut self, units: &Units, sharing: bool) {
+    /// links object code, so a twin emits it beside the bitcode that LTO reads ([`Lowering::shared`]). With no
+    /// `--target`, Cargo also compiles one unit for both. With `--target <host>`, Cargo compiles two units with equal
+    /// flags, and subrosa compiles one.
+    fn twins(&mut self, units: &Units) {
         self.twins = vec![None; units.units.len()];
         self.shared = vec![false; units.units.len()];
-        if !sharing {
-            return;
-        }
         let library = |u: &Unit| u.kind == CrateKind::Lib && !u.harness;
         let mut targets: FastMap<(Sym, Sym, Sym), Vec<usize>> = FastMap::default();
         for (index, u) in units.units.iter().enumerate() {

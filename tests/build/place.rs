@@ -558,17 +558,21 @@ fn a_default_request_takes_each_library_as_cargo_does() {
     }
 }
 
-/// Contract: with no target in the request, a library that a build
+/// Contract: with no target in the request, or with the triple of the host, a library that a build
 /// script and a binary both link has a host unit and a target unit. In a build, the host unit takes the settings and
 /// the ID of the target unit when the two differ only in a deferred `debug`, so both have one key and compile once, as
 /// Cargo shares one unit. A check checks the target unit and builds the host unit, as Cargo does, and a later build
-/// takes that host compile for the target unit. A host table that sets `debug`, other features, a named target, or a
-/// dependency with other features in each role keep two compiles, as in Cargo. Catches a library that compiles twice
-/// where Cargo compiles it once (libc on ripgrep), a check that builds the target unit, and a share that one of the
-/// four forbids. Oracle: the unit graph of the pinned Cargo (`--unit-graph`) for this fixture as Cargo manifests, by
+/// takes that host compile for the target unit. A host table that sets `debug`, other features, or a dependency with
+/// other features in each role keep two compiles, as in Cargo. Catches a library that compiles twice where Cargo
+/// compiles it once (libc on ripgrep), a check that builds the target unit, and a share that one of the three
+/// forbids. Catches a second compile under `--target <host>`, and a build script that does not link the one compile.
+/// Oracle: the unit graph of the pinned Cargo (`--unit-graph`) for this fixture as Cargo manifests, by
 /// hand: one unit of `shared` in a build, a check unit and a build unit in a check, and two build units with
-/// `[profile.dev.build-override] debug = 0`, with the feature `extra` on the build dependency, with `--target`, and
-/// with the feature `x` of `leaf` on the normal dependency alone. The counts are the actions of the fixture, by hand.
+/// `[profile.dev.build-override] debug = 0`, with the feature `extra` on the build dependency, and
+/// with the feature `x` of `leaf` on the normal dependency alone. With `--target <host>`, Cargo keeps two units with
+/// equal flags. They have one triple, so subrosa gives both one invocation (owner, 2026-12-08), and the program
+/// prints the value of `shared` from its build script and from its own link. The counts are the actions of the
+/// fixture, by hand.
 #[test]
 fn a_library_of_a_build_script_and_a_binary_compiles_once() {
     let scratch = Scratch::new("shared-unit");
@@ -651,7 +655,11 @@ fn a_library_of_a_build_script_and_a_binary_compiles_once() {
         .unwrap();
     let version = String::from_utf8(rustc.stdout).unwrap();
     let host = version.lines().find_map(|line| line.strip_prefix("host: ")).unwrap();
-    assert_eq!(metadata(&["--target", host]), 2);
+    assert_eq!(metadata(&["--target", host]), 1);
+    assert_eq!(scratch.sr(&["build", "--target", host]).status.code(), Some(0));
+    let exe = (scratch.0.join("target").join(host).join("debug")).join(format!("app{}", std::env::consts::EXE_SUFFIX));
+    let ran = Command::new(exe).output().unwrap();
+    assert_eq!(String::from_utf8(ran.stdout).unwrap(), "1 1\n");
     scratch.write("app/subrosa.toml", &app("", ", features = [\"extra\"]"));
     assert_eq!(metadata(&[]), 2);
     scratch.write("app/subrosa.toml", &app("", ""));

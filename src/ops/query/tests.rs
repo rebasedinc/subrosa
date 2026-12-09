@@ -3897,29 +3897,42 @@ fn a_unit_strips_its_debug_information_only_when_no_unit_that_it_reaches_has_any
     );
 }
 
-/// Contract: with no `--target`, a host library and the target library with the same settings, features, and inputs
-/// compile once, also when the profile sets `lto`. That compile emits object code and bitcode, so the link of the host
-/// and the LTO of the target both read it, as Cargo compiles one unit for both. Catches two compiles of each such
-/// library under `lto`: one with `-C linker-plugin-lto` for the target, and one with `-C embed-bitcode=no` for the
-/// host.
+/// Contract: with no `--target`, or with the triple of the host, a host library and the target library with the same
+/// settings, features, and inputs compile once, also when the profile sets `lto`. That compile emits object code and
+/// bitcode, so the link of the host and the LTO of the target both read it, as Cargo compiles one unit for both.
+/// Catches two compiles of each such library under `lto`: one with `-C linker-plugin-lto` for the target, and one
+/// with `-C embed-bitcode=no` for the host. Catches a second compile of each such library when the request names the
+/// triple of the host.
 /// Oracle: `cargo build -v` of nightly-2026-11-25 with no `--target`, on the Cargo project of [`debug_fixture`], gives
-/// `mid` and `leaf` one compile each, with neither flag (host-strip, 2026-12-03).
+/// `mid` and `leaf` one compile each, with neither flag (host-strip, 2026-12-03). With `--target <host>`, the two
+/// units of each library have one triple and equal settings, so one invocation gives both (owner, 2026-12-08).
 #[cfg(unix)]
 #[test]
 fn a_host_library_and_its_target_copy_compile_once_under_lto() {
-    let actions = debug_actions(&debug_fixture(), "dev");
-    let compiles = ["<mid Lib>", "<leaf Lib>"].map(|label| {
-        let found: Vec<&String> = (actions.iter())
-            .filter(|action| action.starts_with(&format!("{label}:")))
-            .collect();
-        let lto = |action: &&String| action.contains("-C linker-plugin-lto") || action.contains("-C embed-bitcode=no");
-        (
-            found.len(),
-            found.windows(2).all(|pair| pair[0] == pair[1]),
-            found.iter().any(lto),
-        )
-    });
-    assert_eq!(compiles, [(2, true, false); 2], "{actions:#?}");
+    use crate::{plan::Request, project::CrateKind};
+    let scratch = debug_fixture();
+    for target in [None, Some("x86_64-unknown-test".to_owned())] {
+        let request = Request {
+            kinds: vec![CrateKind::Lib, CrateKind::Bin],
+            profile: "dev".to_owned(),
+            target,
+            ..Request::default()
+        };
+        let actions = lowered(&scratch, &request, Mode::Build).0;
+        let compiles = ["<mid Lib>", "<leaf Lib>"].map(|label| {
+            let found: Vec<&String> = (actions.iter())
+                .filter(|action| action.starts_with(&format!("{label}:")))
+                .collect();
+            let lto =
+                |action: &&String| action.contains("-C linker-plugin-lto") || action.contains("-C embed-bitcode=no");
+            (
+                found.len(),
+                found.windows(2).all(|pair| pair[0] == pair[1]),
+                found.iter().any(lto),
+            )
+        });
+        assert_eq!(compiles, [(2, true, false); 2], "{actions:#?}");
+    }
 }
 
 /// The imported form of a Cargo project, whose `cargo build -v` is the oracle of the debug information of its units:

@@ -40,7 +40,7 @@
 //!   Cargo uses an empty home. subrosa uses an empty store and a lock translated once before measurement. One
 //!   more run of Cargo counts its requests and connections from the debug log of curl. The store of subrosa gives its
 //!   requests: each tree is an archive, and each note an index file.
-//! - `lock`: a fresh lock with empty caches and no lock file: `cargo generate-lockfile` against `sr lock`. One more run
+//! - `lock`: fresh locks with empty caches. Cargo resolves each workspace that `sr lock` imports as a domain. One more run
 //!   of Cargo counts its requests and connections. Then each crates.io version that one lock holds and the other does
 //!   not, which the readiness campaign reviews by its rule (publish age, `deny-public`, MSRV).
 //! - `build` and `check`: cold, with empty caches, then a warm no-op, and a build after a one-line edit of the leaf file
@@ -1724,47 +1724,79 @@ fn lock(name: &str, runs: usize, sr: &Path, tracing: bool, summary: &mut Summary
             &format!("{name}: sr import"),
             &mut sr_command(sr, sr_tree, (&work.join("import"), &compiler), &["import"]),
         )?;
-        let generate = |home: &Path| cargo_command(&cargo, &toolchain, cargo_tree, home, &["generate-lockfile"]);
+        let mut domains = vec![(cargo_tree.clone(), "subrosa.lock")];
+        // The importer maps an independent cargo-fuzz workspace to the native fuzz domain.
+        let fuzz = crate::manifest::read(&sr_tree.join("subrosa.toml"), |doc| {
+            Ok(crate::manifest::keyed(doc.table(doc.root(), "domains"), "domains")?
+                .is_some_and(|domains| doc.get(domains, "fuzz").is_some()))
+        })?;
+        if fuzz {
+            domains.push((cargo_tree.join("fuzz"), "subrosa.fuzz.lock"));
+        }
+        let generate = |dir: &Path, home: &Path| cargo_command(&cargo, &toolchain, dir, home, &["generate-lockfile"]);
+        let clear = |path: &Path| match fs::remove_file(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(named(path)(error)),
+            _ => Ok(()),
+        };
         let (mut turns, mut fetched) = (Turns::of("cargo"), 0);
         for index in 0..runs {
             let mut trial = scratch(&format!("lock-{name}-{index}"))?;
             let (home, store) = (trial.join("home"), trial.join("store"));
-            drop(fs::remove_file(cargo_tree.join("Cargo.lock")));
-            drop(fs::remove_file(sr_tree.join("subrosa.lock")));
+            for (dir, file) in &domains {
+                clear(&dir.join("Cargo.lock"))?;
+                clear(&sr_tree.join(file))?;
+            }
             let mut command = sr_command(sr, sr_tree, (&store, &compiler), &["lock"]);
             if tracing {
                 command.arg("--trace").arg(work.join(format!("{index}.json")));
             }
-            turns.turn(index, || timed(&generate(&home), FETCH), || timed(&command, FETCH))?;
-            let lock = sr_tree.join("subrosa.lock");
-            let bytes = fs::read(&lock).map_err(named(&lock))?;
-            println!("{name} lock: native {index} {}", Sha256::of(&bytes).hex().digits(64));
-            if tracing {
-                fs::copy(&lock, work.join(format!("{index}.lock"))).map_err(named(&lock))?;
+            turns.turn(
+                index,
+                || {
+                    let mut cost = timed(&generate(cargo_tree, &home), FETCH)?;
+                    for (dir, _) in domains.iter().skip(1) {
+                        cost = cost.then(timed(&generate(dir, &home), FETCH)?);
+                    }
+                    Ok(cost)
+                },
+                || timed(&command, FETCH),
+            )?;
+            for (_, file) in &domains {
+                let path = sr_tree.join(file);
+                let bytes = fs::read(&path).map_err(named(&path))?;
+                println!(
+                    "{name} lock: native {index} {file} {}",
+                    Sha256::of(&bytes).hex().digits(64)
+                );
+                if tracing {
+                    let trace = file.replacen("subrosa", &index.to_string(), 1);
+                    fs::copy(&path, work.join(trace)).map_err(named(&path))?;
+                }
             }
-            // The store notes each index file that subrosa fetched, so the notes count its requests of the index.
+            // The store notes each index file that subrosa fetched.
             fetched = count(&store.join("fetches-v1"));
             trial.keep = false;
         }
-        // The two locks of the last turn: the readiness campaign reviews each difference by its rule.
-        let [cargo_only, sr_only] = lock_difference(cargo_tree, sr_tree)?;
-        println!(
-            "{name} lock: {} crates.io versions in the lock of Cargo alone, {} in the lock of subrosa alone",
-            cargo_only.len(),
-            sr_only.len()
-        );
-        for (side, versions) in [("cargo", &cargo_only), ("sr", &sr_only)] {
-            for version in versions {
-                println!("{name} lock: only {side}: {version}");
+        let (mut requests, mut connections) = (0, 0);
+        let mut packages = BTreeSet::new();
+        for (dir, file) in &domains {
+            let selected = archives(dir)?;
+            let [cargo_only, sr_only] = lock_difference(&selected, &sr_tree.join(file))?;
+            for (side, versions) in [("cargo", &cargo_only), ("sr", &sr_only)] {
+                for version in versions {
+                    println!("{name} lock {file}: only {side}: {version}");
+                }
             }
+            packages.extend(selected.into_iter().map(|(_, name, _)| name));
+            clear(&dir.join("Cargo.lock"))?;
+            let (gets, opens) = curl_counts(generate(dir, &work.join("home-count")))?;
+            requests += gets;
+            connections += opens;
         }
-        drop(fs::remove_file(cargo_tree.join("Cargo.lock")));
-        let (requests, connections) = curl_counts(generate(&work.join("home-count")))?;
-        let packages: BTreeSet<String> = (archives(cargo_tree)?.into_iter()).map(|(_, name, _)| name).collect();
         summary.gate(&turns, format!("{name} lock"), 1);
         println!(
-            "{name} lock: cargo {requests} requests, {connections} connections | subrosa {fetched} index files | the lock \
-             of Cargo holds {} crates.io packages",
+            "{name} lock: cargo {requests} requests, {connections} connections | subrosa {fetched} index files | \
+             the Cargo locks hold {} crates.io package names",
             packages.len()
         );
         Ok(())
@@ -3499,21 +3531,23 @@ fn observer(name: &str, runs: usize, sr: &Path, summary: &mut Summary) -> Result
     })
 }
 
-/// The crates.io versions that one lock holds and the other does not: those of the `Cargo.lock` of `cargo_tree`
-/// alone, then those of the `subrosa.lock` of `sr_tree` alone, each as `name version`.
-fn lock_difference(cargo_tree: &Path, sr_tree: &Path) -> Result<[BTreeSet<String>; 2], String> {
-    let theirs: BTreeSet<String> = (archives(cargo_tree)?.into_iter())
+/// Compares the registry versions in one Cargo workspace with all solutions in its native lock.
+fn lock_difference(selected: &[(Sha256, String, Version)], path: &Path) -> Result<[BTreeSet<String>; 2], String> {
+    let theirs: BTreeSet<String> = selected
+        .iter()
         .map(|(_, name, version)| format!("{name} {version}"))
         .collect();
-    let path = sr_tree.join("subrosa.lock");
-    let bytes = fs::read(&path).map_err(named(&path))?;
+    let bytes = fs::read(path).map_err(named(path))?;
     let subrosa::format::lock::Read::One(lock) =
         subrosa::format::lock::read(&bytes).map_err(|error| format!("{}: {}", path.display(), error.message))?
     else {
         return Err(format!("{}: a lock with merge conflicts", path.display()));
     };
     // The identity of a record is `<name> <bucket>`, with ` (<source>)` for a source other than crates.io.
-    let ours: BTreeSet<String> = (lock.packages.iter())
+    let ours: BTreeSet<String> = lock
+        .packages
+        .iter()
+        .chain(lock.solutions.iter().flat_map(|(_, packages)| packages))
         .filter(|package| !package.identity.contains(" ("))
         .filter_map(|package| Some(format!("{} {}", package.identity.split(' ').next()?, package.version)))
         .collect();

@@ -265,10 +265,13 @@ installs each tool at the version that the owner approves, and each record names
 | Affected build packages after one edit | `lab since NAME` | Subrosa with explanations off and on |
 | Coverage (8.12, 12.8) | `lab coverage NAME` | cargo-llvm-cov |
 | Concurrent clients (8.4) | `lab agents --clients N NAME...` | Cargo, `--against` mbx, huacnlee/cargo, Mitts |
-| A fresh lock, with its differences | `lab lock NAME` | Cargo |
+| Fresh locks for all imported workspaces, with their differences | `lab lock NAME` | Cargo |
 | The four views of the homepage card, one run each | `lab hero [VIEW...]` | Cargo, sccache, Kache, Mitts, Nextest ([views](../benchmarks/hero/README.md)) |
 | Reuse after a change of an input that the build does not declare | `lab stale` | Cargo, sccache, Kache, Mitts, and each of mbx, Forge, and Flint on the `PATH` |
 | Top crates in 12 worktrees each, cold, with Subrosa as a trial | `lab study [--count N]` | Cargo, Mitts |
+
+For a separate cargo-fuzz workspace, Cargo generates its second lock with the same cache.
+Subrosa generates both locks in one command. Each turn starts with empty caches and no locks.
 
 - **Equal work.** Each tool takes the flags, features, toolchain, and cache state of subrosa. huacnlee/cargo builds with
   LLVM, one front-end thread, and the debug information of Cargo. Mitts shares the units of the workspace across

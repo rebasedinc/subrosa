@@ -3,7 +3,7 @@
 Subrosa built the correct ripgrep revision at all ten commits. Mitts did so at four.
 Two Mac worktrees used 198.1 MB of physical storage with Subrosa and 407.6 MB with Cargo.
 The same Subrosa files accounted for 314.3 MB when each clone counted its allocated blocks.
-The Windows warm check and Linux worktree writes still missed their targets.
+Mac per-file allocation, Windows warm checks, and Linux worktree writes still missed their targets.
 [Native qualification](qualification.md)
 
 The initial product baseline was `778878a`. The Linux x64 and Windows x64 diagnostic drivers ran at `39a2f15`.

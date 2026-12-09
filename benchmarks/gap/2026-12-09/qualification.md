@@ -62,3 +62,8 @@ The corrected order keeps the index in the flush and publishes it before its res
 The integration test held the machine service's flush and checked its manifest. It failed on `040d1a6` and passed on `fd168ab`.
 All five related tests passed. The Windows x64 and Linux x64 test targets type-checked on the Mac.
 The full Mac gate passed 1,347 workspace tests and 269 corpus cases in 407 seconds. [Flush verification](publication-flush.json)
+
+## Combined performance and team-store changes
+
+The Mac gate on `3368b7e` passed 1,351 workspace tests and 270 corpus cases in 528 seconds.
+The Windows x64 and Linux x64 test targets type-checked on the Mac.

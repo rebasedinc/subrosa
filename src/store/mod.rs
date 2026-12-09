@@ -1002,6 +1002,13 @@ fn decode_result(bytes: &[u8]) -> Option<(B3, B3, Recorded)> {
     d.rest().is_empty().then_some((key, invocation, recorded))
 }
 
+fn invocation_record(lines: &[String], sets: &[PathSet]) -> Vec<u8> {
+    let mut writer = Writer::into(record::start(INVOCATION));
+    writer.seq(lines, |w, line| w.str(line));
+    writer.seq(sets, |w, set| set.encode(w));
+    record::seal(writer.finish())
+}
+
 fn drift(path: &Path) -> Option<Option<B3>> {
     let bytes = fs::read(path).ok()?;
     let mut d = Decoder::new(record::open(&bytes, FORMAT)?);
@@ -1555,11 +1562,8 @@ impl Operation {
         }
         sets.insert(0, set);
         sets.truncate(SETS);
-        let mut w = Writer::into(record::start(INVOCATION));
-        w.seq(lines, |w, line| w.str(line));
-        sets.encode(&mut w);
         let path = store.invocation_path(invocation);
-        let bytes = record::seal(w.finish());
+        let bytes = invocation_record(lines, &sets);
         // On Linux, a new record needs no temporary name (`O_TMPFILE`). A record that exists goes through a rename.
         if cfg!(target_os = "linux") && self.create(&path, &bytes)? {
             return Ok(Some(path));

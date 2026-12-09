@@ -53,18 +53,20 @@ fn exact() -> bool {
     }
     // The handle came from FindFirstFileW.
     unsafe { FindClose(find) };
-    // Windows keeps the first filter when the caller restarts this handle with another name.
+    true
+}
+
+/// Restarts one NTFS directory handle with another exact filename.
+fn restarted() -> bool {
     type Query = unsafe extern "system" fn(
         Handle, Handle, Handle, Handle, *mut [usize; 2], *mut [u64; 24], u32, u32, u8, *const Unicode, u8,
     ) -> i32;
     // The Windows ABI defines this export and the counted filter.
     let query: Query = unsafe { std::mem::transmute(native(c"NtQueryDirectoryFile")) };
-    let dir = fs::OpenOptions::new()
-        .access_mode(1)
-        .custom_flags(0x0200_0000)
-        .open("../exact")
-        .unwrap();
-    for filter in ["one.txt", "ignored.txt"] {
+    let (volume, rest) = nt("../restart");
+    // SYNCHRONIZE and FILE_LIST_DIRECTORY, with a synchronous directory handle.
+    let dir = native_open(&format!("{volume}{rest}"), None, 0x10_0001, 0x21).unwrap();
+    for filter in ["one.txt", "new.txt"] {
         let text: Vec<_> = filter.encode_utf16().collect();
         let len = u16::try_from(text.len() * 2).unwrap();
         let name = Unicode {
@@ -77,9 +79,14 @@ fn exact() -> bool {
         // Class 1 puts the counted UTF-16 name after its 64-byte header. The handle is synchronous.
         let none = ptr::null_mut();
         let code = unsafe { query(dir.as_raw_handle(), none, none, none, &mut status, &mut data, 192, 1, 1, &name, 1) };
+        if filter == "new.txt" && code.cast_unsigned() == 0x8000_0006 {
+            return false;
+        }
         assert_eq!(code, 0);
         let bytes: Vec<_> = data.into_iter().flat_map(u64::to_le_bytes).collect();
-        assert_eq!(&bytes[60..78], b"\x0e\0\0\0o\0n\0e\0.\0t\0x\0t\0");
+        assert_eq!(bytes[60..64], u32::from(len).to_le_bytes());
+        let expected: Vec<_> = text.into_iter().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(&bytes[64..64 + usize::from(len)], expected);
     }
     true
 }
@@ -237,5 +244,6 @@ fn main() {
         .map(|entry| entry.unwrap().file_name())
         .collect();
     listed.sort();
-    print!("{read}|{kind}|{listed:?}");
+    let extra = if restarted() { "|new.txt" } else { "" };
+    print!("{read}|{kind}|{listed:?}{extra}");
 }

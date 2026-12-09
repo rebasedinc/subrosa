@@ -29,6 +29,9 @@ On Linux the same edit took 0.448 s and 0.490 s. [Commit-by-commit results](repl
 
 The Windows SDK watcher recorded no changes during either rustls run. The baseline observer reported conflicting listings of five SDK directories.
 The corrected observer tracks the start of each scan and preserves the entries observed before an early close.
+In an untraced NTFS call, a continuation kept the first filter. A named restart selected the new filter.
+A restart from `one.txt` to an absent file returned `STATUS_NO_MORE_FILES`. The same call found an existing second file.
+Subrosa checks directory membership for a named restart. [Native call results](windows-cursor.tsv)
 MSVC searches keep file attributes by path. A build script can replace its own file with identical bytes and retain its result.
 An experimental combined digest rejected that case on Windows. The observer keeps directory membership and file metadata separate.
 The first corrected observer recorded 3,731 native metadata inputs in a traced warm ripgrep check.

@@ -5438,7 +5438,7 @@ fn a_compile_that_reads_a_path_of_its_worktree_compiles_again_in_another() {
 /// check, and a directory listing each change the build script's literal output. The read opens its file by the NT name
 /// of its volume, as Git for Windows opens a path, before any other open. The listing follows another listing whose
 /// closed handle Windows can give to it. A lookup of one exact name in a directory keys that path, not the entries of
-/// the directory. A second query on that handle keeps the first filter, even when its caller supplies another name.
+/// the directory. A named restart must detect a new matching file, even when the first search used a different name.
 /// A device with no path under it is no filesystem input: a DOS device, a disk, and a volume through
 /// `GLOBALROOT`. A wait for a pipe that opens `\DosDevices\pipe\` is no filesystem input either, nor is the root of
 /// pipes in each other form of the root of DOS names, with no regard to case, and a file through the NT name of its
@@ -5476,6 +5476,7 @@ fn windows_children_keep_the_trace_and_each_effect() {
             ("kind", "file"),
             ("before/one.txt", "one"),
             ("exact/one.txt", "one"),
+            ("restart/one.txt", "one"),
             ("listed/one.txt", "one"),
         ],
     );
@@ -5510,6 +5511,11 @@ fn windows_children_keep_the_trace_and_each_effect() {
     fs::write(root.join("exact/two.txt"), "two").unwrap();
     let (beside, processes) = scratch.build(&root);
     assert_eq!((processes, &*beside), (vec![], &*first));
+    let added = root.join("restart/new.txt");
+    fs::write(&added, "two").unwrap();
+    let (changed, _) = scratch.build(&root);
+    assert_eq!(value(&changed), "one|false|[\"one.txt\"]|new.txt");
+    fs::remove_file(added).unwrap();
     let local = scratch.env.vars["LOCALAPPDATA"].clone();
     scratch
         .env
@@ -7274,7 +7280,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (388, "2b6827bbe4f1db1c7d69d071244e93e1339ffe6958d9542c17ef8dc63940f147");
+    const PINNED: (u32, &str) = (389, "52da5db779e89a1a5735a42e669ed547112fc7701f2fe71ae3c3160c621305f6");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),

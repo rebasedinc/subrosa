@@ -1950,7 +1950,7 @@ static LISTED: [AtomicUsize; 16] = [const { AtomicUsize::new(0) }; 16];
 
 /// Records a query of the entries of `file`, with the search name `name` of its first call. Names without wildcards
 /// inspect individual entries, like stat, and record paths rather than listings. Recording parent listings for
-/// component lookups would key every ancestor directory. Later calls on the handle continue the same search. A query
+/// component lookups would key every ancestor directory. NTFS accepts a new filter on a restart. A query
 /// that ends also gives the digest of the entries that it returned ([`listing`]). `reply` holds the buffer of the query
 /// and its status block.
 unsafe fn listed(
@@ -2005,6 +2005,9 @@ unsafe fn listed(
                 observed(if found { b'S' } else { b'A' }, path);
             }
         }
+    } else if !first && !name.is_null() && query.flags & !2 != 0 {
+        // A named restart can select a different filter. Its returned names belong to the directory.
+        observed(b'L', path);
     }
     // Class 12 exposes names alone. Windows also consumes some replies inside a process start.
     let exposed =

@@ -1,14 +1,14 @@
 # Bun migration on macOS Arm64
 
-Original Cargo, Subrosa, and exported Cargo built the libraries of Bun's Rust workspace. All three passed the same 57 named codec tests.
+Original Cargo, subrosa, and exported Cargo built the libraries of Bun's Rust workspace. All three passed the same 57 named codec tests.
 Bun's own build produced the complete executable from each Cargo checkout. Both executables passed the same 116 runtime cases and skipped the same 18.
 All 145 members kept their Cargo publication settings. The two Cargo checkouts had identical lockfile bytes, targets, and resolved graphs.
 
-The Rust comparison uses Subrosa `56c2617f`, Bun `b3072c3a`, and Bun's pinned nightly from November 14, 2026.
+The Rust comparison uses subrosa `56c2617f`, Bun `b3072c3a`, and Bun's pinned nightly from November 14, 2026.
 The Rust compiler commit was `5f4effd579500175af844241eb179e756190f1e7`.
 [Upstream workspace](https://github.com/oven-sh/bun/blob/b3072c3a40d5169b12617042107c0fdf6bab10b1/Cargo.toml) · [Commands, source revisions, and named results](comparison.json)
 
-| Check | Original Cargo | Imported Subrosa | Exported Cargo |
+| Check | Original Cargo | Imported subrosa | Exported Cargo |
 | --- | --- | --- | --- |
 | All Rust workspace libraries, locked | 262 compiler artifacts | Passed | 262 compiler artifacts |
 | Named tests in `bun_hpack` target `codec` | 57 passed | 57 passed | 57 passed |
@@ -21,7 +21,7 @@ The Rust compiler commit was `5f4effd579500175af844241eb179e756190f1e7`.
 3. Set `WEBKIT` to a WebKit checkout at `2a55c6971f2840c02bf3b2f1e113869832cae705`. Generate the Rust inputs in each Bun checkout.
 4. Run `sr import` in one checkout. Read its diagnostics. Run `sr export` there.
 5. Run the locked Cargo commands in both checkouts. Compare the metadata after normalizing checkout paths.
-6. Run the Subrosa commands in the imported checkout with the same compiler. Compare the JUnit case names and outcomes with Cargo.
+6. Run the subrosa commands in the imported checkout with the same compiler. Compare the JUnit case names and outcomes with Cargo.
 
 ```sh
 export AOT_ENGINE_DIRECTORY="$WEBKIT/Source/JavaScriptCore/aot"

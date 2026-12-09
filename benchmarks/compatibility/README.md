@@ -1,13 +1,13 @@
 # Top 1,000 Cargo build comparisons
 
-Linux x64 measured Subrosa `3530ef3a32b8cc5a63eb60fef1498a561a46b0d8`.
+Linux x64 measured subrosa `3530ef3a32b8cc5a63eb60fef1498a561a46b0d8`.
 The pinned popularity list dates from 2026-12-03T00:57:35Z. [Selection](../../benches/compat/crates.txt)
 
 The run recorded **1,000 of 1,000** selected crates. A dedicated Linux x64 host returned 941 results. GitHub-hosted Linux x64 runners returned 59.
 Of 867 judged crates, **854 built as under Cargo (98.50%)**.
 The 98% floor holds.
 
-The build percentage excludes Cargo failures and missing prerequisites. It includes Subrosa failures, documented boundaries, and timeouts.
+The build percentage excludes Cargo failures and missing prerequisites. It includes subrosa failures, documented boundaries, and timeouts.
 Each record gives the class, reason, owner, elapsed seconds, and independent comparison status. [Per-crate results](results.jsonl)
 
 | Result | Crates |
@@ -20,7 +20,7 @@ Each record gives the class, reason, owner, elapsed seconds, and independent com
 | `prerequisite` | 6 |
 | No result | 0 |
 
-## Subrosa
+## subrosa
 
 | Crate | Version | Owner | Reason |
 | --- | --- | --- | --- |
@@ -46,18 +46,18 @@ Each record gives the class, reason, owner, elapsed seconds, and independent com
 - `xml-rs 1.0.0` moved from `subrosa` to `equal`.
 
 The same 127 crates received the Cargo-failure classification in both full comparisons. The plain-build controls cover all 127.
-The named `crossterm` and `ron` tests passed under Subrosa and failed under Cargo. Both differences count against Subrosa.
+The named `crossterm` and `ron` tests passed under subrosa and failed under Cargo. Both differences count against subrosa.
 
 ## Plain builds of the 127 Cargo failures
 
 The full comparison on `df72a7c0` classified 127 published packages as Cargo failures.
-On Linux x64, Subrosa `3530ef3a` built **101 of 127** with `sr build`. Stock Cargo built **100 of 127** with `cargo build`.
+On Linux x64, subrosa `3530ef3a` built **101 of 127** with `sr build`. Stock Cargo built **100 of 127** with `cargo build`.
 The full comparison also builds test targets and compares behavior. A successful plain build leaves that broader result open.
 
 | Plain build result | Packages |
 | --- | ---: |
 | Both built | 99 |
-| Only Subrosa built | 2 |
+| Only subrosa built | 2 |
 | Only Cargo built | 1 |
 | Both failed | 25 |
 
@@ -65,9 +65,9 @@ Both tools received the same published archive. We checked each archive against 
 The archive supplied a lockfile for 105 packages. The other 22 packages required resolution.
 Each build used a fresh output directory. Three initial Cargo builds reached 210 seconds. All three passed with a 780-second limit.
 
-Subrosa built `windows-registry 0.101.0` and `windows-future 0.101.0`. Cargo rejected an unused dependency in each package.
-Subrosa collects unused-dependency diagnostics under its own lint policy. These two results show a policy difference.
-Subrosa honored the `sqlx 0.9.1` compiler pin. The requested toolchain was absent. The Cargo control explicitly used the benchmark compiler.
+subrosa built `windows-registry 0.101.0` and `windows-future 0.101.0`. Cargo rejected an unused dependency in each package.
+subrosa collects unused-dependency diagnostics under its own lint policy. These two results show a policy difference.
+subrosa honored the `sqlx 0.9.1` compiler pin. The requested toolchain was absent. The Cargo control explicitly used the benchmark compiler.
 [Per-package outcomes, diagnostics, archive checksums, and lockfile checksums](cargo-failures.jsonl)
 
 ## Cost of testing the top 5,000

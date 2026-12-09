@@ -76,7 +76,7 @@ makes that file again. A file that you remove or replace takes its link again, a
 binary, a library, or a proc macro out of `target/` to change it.
 
 On Rust 1.101 and later, a private library keeps its full compiler metadata in one `.rmeta` file.
-Subrosa gives rustc and rustdoc both files when they need to link code.
+subrosa gives rustc and rustdoc both files when they need to link code.
 By default, a workspace library with declared output types keeps its metadata in the public archive or dynamic library.
 
 A writable incremental compiler cache keeps a separate file for each work product that a build also publishes.
@@ -138,7 +138,7 @@ path of the store. For each dependency that you step into, map its name to that 
 | A workspace package whose proc macro can take the path of its worktree compiles once in each worktree. | | [Parallel work](../parallel-work.md#limits) |
 | A change of one environment variable runs each test case again. A process can read each variable with no lookup by name. | | |
 | The replay of a fuzz crate runs in each `sr test`, because libFuzzer reads the time of day in the target. | | |
-| A build script or proc macro can read native file metadata. Subrosa runs the action again when it cannot validate the reply. Windows examples include compressed file size and ANSI file attributes. Use `sr why rebuild <crate>` to see the reason. | | |
+| A build script or proc macro can read native file metadata. subrosa runs the action again when it cannot validate the reply. Windows examples include compressed file size and ANSI file attributes. Use `sr why rebuild <crate>` to see the reason. | | |
 | A successful compile and a reused result show no line that rustc wrote outside its JSON. | | |
 | A change of the dependency closure makes `sr doc` document each dependency again. Cargo documents only the changed crates and their dependents. | | |
 | Nightly rustdoc with per-crate index metadata keeps unchanged crate pages after an edit. It updates shared indexes when a fragment changes. Overlapping crate directories or missing fragments require a fresh tree. | | |

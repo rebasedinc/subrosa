@@ -1,7 +1,7 @@
 # Repeated trials and supplemental measurements
 
 The daily workflow tables report single paired observations. The tables below use the selected trial budget of each command.
-Each cell gives the median for the comparison tool first and Subrosa second. The raw samples contain each trial. Device-write totals cover the host during each measurement window.
+Each cell gives the median for the comparison tool first and subrosa second. The raw samples contain each trial. Device-write totals cover the host during each measurement window.
 
 
 ## First edits on Arm64 and warm builds on Windows
@@ -27,32 +27,32 @@ This flag keeps generated source paths consistent in diagnostics and debug infor
 On Windows x64, twelve alternating warm `build --workspace --locked` runs gave the following results.
 Both tools used the same compiler. Each had its own checkout and completed an initial build.
 
-| Windows measurement | Cargo median | Subrosa median |
+| Windows measurement | Cargo median | subrosa median |
 | --- | ---: | ---: |
 | Warm build | 125.80 ms | 47.52 ms |
 | Executable startup with `--version` | 9.90 ms | 7.16 ms |
 
-The warm Subrosa trace showed no compiler or linker process. The December 7 daily suite measured one warm build at 156.22 ms for Subrosa and 137.47 ms for Cargo.
+The warm subrosa trace showed no compiler or linker process. The December 7 daily suite measured one warm build at 156.22 ms for subrosa and 137.47 ms for Cargo.
 
 Five more trials kept each tool's checkout and build outputs. Each fresh coordinator used its own `SUBROSA_ADMISSION` directory.
-The coordinator distributes CPU and memory among Subrosa commands on the host.
+The coordinator distributes CPU and memory among subrosa commands on the host.
 
-| Windows warm build | Cargo median | Subrosa median |
+| Windows warm build | Cargo median | subrosa median |
 | --- | ---: | ---: |
 | Direct invocation | 137.04 ms | 48.27 ms |
 | With resource measurement | 137.86 ms | 52.77 ms |
-| Direct invocation with a fresh Subrosa coordinator | — | 134.77 ms |
+| Direct invocation with a fresh subrosa coordinator | — | 134.77 ms |
 
-Starting a fresh coordinator added 86.49 ms to the Subrosa median. Resource measurement added 4.50 ms.
+Starting a fresh coordinator added 86.49 ms to the subrosa median. Resource measurement added 4.50 ms.
 The daily suite did not record the coordinator state for its timed pair.
 
 [Per-run times, trace summary, and compiler controls](performance-controls.json)
 
 ## Affected packages after a change
 
-The current benchmark compares the Subrosa build plan with the workspace packages that stock Cargo recompiles after the same edit.
-Both forms of the Subrosa plan selected the expected packages on each platform with a completed measurement.
-The preparation pair shows Cargo and Subrosa. The warm pair shows the Subrosa plan without and with explanations.
+The current benchmark compares the subrosa build plan with the workspace packages that stock Cargo recompiles after the same edit.
+Both forms of the subrosa plan selected the expected packages on each platform with a completed measurement.
+The preparation pair shows Cargo and subrosa. The warm pair shows the subrosa plan without and with explanations.
 Each pair contains one observation. A dash marks an unavailable counter.
 
 | Platform | Operation | Wall ms | CPU ms | Peak MiB | Device writes MiB |
@@ -582,7 +582,7 @@ The first command reached its 160-second limit. A second run completed all model
 The table gives median wall seconds and the full observed range for each tool. Each row uses paired runs.
 The two Linux Arm64 machines use c8g.2xlarge instances with CPUs 2 through 7.
 
-| Host | Workload | Pairs | Cargo median (range), s | Subrosa median (range), s |
+| Host | Workload | Pairs | Cargo median (range), s | subrosa median (range), s |
 | --- | --- | ---: | ---: | ---: |
 | macOS Arm64 | Five clients | 3 | 23.164 (20.183 to 25.230) | 7.375 (6.159 to 7.881) |
 | macOS Arm64 | Second worktree | 5 | 4.697 (4.631 to 4.745) | 0.081 (0.081 to 0.082) |
@@ -595,9 +595,9 @@ The two Linux Arm64 machines use c8g.2xlarge instances with CPUs 2 through 7.
 | Linux Arm64, independent host | First edit in second worktree | 5 | 1.029 (1.025 to 1.060) | 1.636 (1.627 to 1.709) |
 | Windows x64 | Five clients | 3 | 46.446 (46.324 to 48.398) | 13.478 (13.215 to 13.518) |
 
-Each Arm64 host used the same Subrosa executable. The five paired Cargo-to-Subrosa wall-time ratios ranged from 115.40 to 142.36 on the first host.
+Each Arm64 host used the same subrosa executable. The five paired Cargo-to-subrosa wall-time ratios ranged from 115.40 to 142.36 on the first host.
 The second host ranged from 122.02 to 132.34. Its absolute times for both tools fell outside the first host's ranges.
-The first edit took longer with Subrosa on both hosts. The two observed ratio ranges were 0.57 to 0.59 and 0.62 to 0.63.
+The first edit took longer with subrosa on both hosts. The two observed ratio ranges were 0.57 to 0.59 and 0.62 to 0.63.
 
 
 ## Linux x64 default comparisons

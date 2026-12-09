@@ -720,7 +720,7 @@ A build script of a dependency and a compile that loads a proc macro run the cod
 
 ## SR5080: team build store or input policy
 
-Subrosa reports the reason a unit stays local or a team exchange fails. A consumer verifies the producer, the namespace, the action key, and every output. A rejected signature or digest fails the build. An unavailable store falls back to local compilation unless remote-required is true.
+subrosa reports the reason a unit stays local or a team exchange fails. A consumer verifies the producer, the namespace, the action key, and every output. A rejected signature or digest fails the build. An unavailable store falls back to local compilation unless remote-required is true.
 
 ## SR6001: a registry serves no publish time
 
@@ -864,7 +864,7 @@ A warning: `sr publish` took a token of trusted publishing from the registry, an
 
 ## SR7016: release refused
 
-The archive does not match its signed SHA-256 checksum or its producer, or it does not hold the requested version. Subrosa verifies the receipt before extraction, and it replaces nothing. Run `sr self update` again, or give the version of a release, such as `0.1.0`.
+The archive does not match its signed SHA-256 checksum or its producer, or it does not hold the requested version. subrosa verifies the receipt before extraction, and it replaces nothing. Run `sr self update` again, or give the version of a release, such as `0.1.0`.
 
 ## SR7017: no release to install
 

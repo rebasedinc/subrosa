@@ -9,7 +9,7 @@
 //!   `benches/README.md`. An older build gives a before-and-after measure.
 //! - Mr. Boxington (`mbx`), with the arguments of Cargo, its cache in the trial, and no remote cache.
 //! - Blaze compiles with its own toolchain. Each trial starts with a private home and copies of its toolchain records.
-//!   Its CPU time includes the compiler. Subrosa uses the matching stock nightly. Both tools take clones, not
+//!   Its CPU time includes the compiler. subrosa uses the matching stock nightly. Both tools take clones, not
 //!   worktrees: Blaze runs no Git command whose Git directory is outside its tree.
 //! - huacnlee/cargo, the fork that shares units across worktrees, with its home in the trial and no update. At equal
 //!   work it builds with LLVM and one front-end thread, as stock rustc does, and with the debug information of Cargo.
@@ -17,7 +17,7 @@
 //!   workspace serve each worktree, as in subrosa. From 0.5.8, the defaults of Mitts keep them in each `target/`.
 //!
 //! - Forge and Flint, which the name of the executable names, with the Cargo arguments, their plugin for the
-//!   toolchain of their manifest, which Subrosa also takes, and their home and store in the trial. Each uses each core
+//!   toolchain of their manifest, which subrosa also takes, and their home and store in the trial. Each uses each core
 //!   (`--power max`). Their code generator is their own, so each measure is a published number. `--llvm` gives them
 //!   LLVM, which separates the reuse of their store from their code generator.
 //!
@@ -1672,7 +1672,7 @@ fn fetch(name: &str, runs: usize, sr: &Path, summary: &mut Summary) -> Result<()
                     )
                 },
             )?;
-            // Each tool now sees the archives from Cargo's completed fetch. Subrosa starts with an empty store.
+            // Each tool now sees the archives from Cargo's completed fetch. subrosa starts with an empty store.
             warm.turn(
                 index,
                 || measured(&home),
@@ -2313,7 +2313,7 @@ fn worktree_patch(tree: &Path, edit: &str, reverse: bool) -> Result<(), String> 
 /// huacnlee/cargo its home, and subrosa one store. So a second project builds with the state that the first left. For each project, in turns:
 ///
 /// 1. [`TREES`] fresh worktrees of one commit build in turn.
-/// 2. The second worktree takes the [`CHANGES`]. The first edit in a new worktree has a line of its own. Subrosa can
+/// 2. The second worktree takes the [`CHANGES`]. The first edit in a new worktree has a line of its own. subrosa can
 ///    seed the compiler from another worktree. Cargo retains the incremental state of its build in this worktree.
 /// 3. The first worktree switches to a new commit, which builds outside the measure, and back to the built one.
 /// 4. The first worktree builds again from an empty `target/`.

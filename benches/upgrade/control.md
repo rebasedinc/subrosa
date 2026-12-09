@@ -1,10 +1,10 @@
 # Compiler upgrade control (U1)
 
-The control is Subrosa `3f3dd9f43f6b23d0e9b623bc1730834dfc557bc5` from `main`. Its `Cargo.lock` has SHA-256
+The control is subrosa `3f3dd9f43f6b23d0e9b623bc1730834dfc557bc5` from `main`. Its `Cargo.lock` has SHA-256
 `5da2d02d4474abb3abc639b2d7c20e1d6c8e4c184d0341dfa9edd4bd9bf38d24`.
 Build the control and each candidate in their own clean checkout with `cargo build --release --locked --bin sr`.
 Copy each executable to its own directory on `PATH`. Record its SHA-256 and `sr --version`.
-Run with the installed command from outside the Subrosa checkout.
+Run with the installed command from outside the subrosa checkout.
 
 ## Inputs
 
@@ -34,7 +34,7 @@ Apple clang `2100.4.1.1`, SDK `27.2`, and Apple ld `27106.1`.
 The Mac has 10 cores and 16 GiB of memory. Record the compiler-selected linker for each action.
 
 1. Warm the source caches and use separate build stores per arm. Record acquisition time separately.
-2. Run `sr import` once for each Subrosa root. Verify the plan against clean Cargo before timing.
+2. Run `sr import` once for each subrosa root. Verify the plan against clean Cargo before timing.
 3. Use `--locked --offline`. Clear compiler wrappers and ambient flags. Keep native project configuration.
 4. Match target, features, profile, compiler, backend, linker and limits. Save the actual compiler commands.
 5. For edit and worktree arms, require full developer debug information (`-C debuginfo=2`) on the edited unit.
@@ -48,7 +48,7 @@ All patch paths below are relative to [edits](edits/). Apply each patch to its p
 Start each row at the base revision unless the row gives an order. Reverse patches to return to the base.
 The arguments below follow the global `--offline` option for `sr`. Pass `--locked --offline` to Cargo.
 
-| Request | Installed Subrosa | Clean native control |
+| Request | Installed subrosa | Clean native control |
 | --- | --- | --- |
 | Startup | `sr init` then `sr check` in a new directory | Run `sr export` outside the measurement. Check the exported source with pinned Cargo. |
 | ripgrep body, API and worktree | `sr run --locked --isolated -p ripgrep --bin rg -- <args>` | `cargo +nightly-2026-11-25 run -p ripgrep --bin rg -- <args>` |
@@ -131,9 +131,9 @@ The paths below are relative to that directory. Use each record only for the rev
 | `codex-evidence/daily-linux-profile-trace-progress.log` and `daily-workflow-attribution.md` | The full-debug ripgrep first edit took 1.894 s against Cargo's 0.462 s in one pair. One compiler occupied 1.941 s of a separate 1.976 s trace. The next compiler occupied 0.351 s of a 0.372 s request. | The lab added an unused constant. Repeat with the same control binary on empty and warm slots and use the executable edit. |
 | `codex-evidence/daily-windows-workflow-costs.json` and `daily-windows-qualified-summary.json` | The first ripgrep edit took 3.333 s against Cargo's 1.409 s. One compiler occupied 3.167 s of a separate 3.373 s trace. The next compiler occupied 1.298 s of 1.444 s. | The ledger gives one pair from the daily binary. Check the PDB and the executable. |
 | `codex-evidence/daily-windows-workflow-costs.json` | The historical body edit reached one compiler in 51 ms. Its last 73 ms included 67 ms of file work. The historical signature edit used four compiles in each tool. | Neither trace covers the frozen `globset` or leaf edits. Record the compiler and native link intervals for the frozen edits. |
-| `codex-evidence/cold-fair-0ea9d354-summary.json` | Three Linux x64 workspace pairs used 12 CPUs and 32 GiB of memory. Bevy medians were 141.270 s and 211.567 s for Subrosa and Cargo. Zed medians were 249.438 s and 253.641 s. | This measures `0ea9d354`, before later scheduler and process changes. Keep the exact historical pair and re-anchor on current `main`. |
+| `codex-evidence/cold-fair-0ea9d354-summary.json` | Three Linux x64 workspace pairs used 12 CPUs and 32 GiB of memory. Bevy medians were 141.270 s and 211.567 s for subrosa and Cargo. Zed medians were 249.438 s and 253.641 s. | This measures `0ea9d354`, before later scheduler and process changes. Keep the exact historical pair and re-anchor on current `main`. |
 | `codex-evidence/cold-c4b3b909-dev-critical.log` | Across three Zed developer traces, memory waits took 21.21 to 36.86 s on the release-aware chain. The final link waited for memory. Its following process took 22.00 to 39.98 s. | The trace spans cover the entire process. Measure the actual native link and admission occupancy separately. |
-| `codex-evidence/cold-five-projects.json` and `cold-compiler-metadata-layout.json` | No project won the matched five-project cold median. Wasmtime archives kept about 319 MiB more in Subrosa. | Archive bytes establish disk cost. A separate timing and an independent native library consumer must prove any benefit. |
+| `codex-evidence/cold-five-projects.json` and `cold-compiler-metadata-layout.json` | No project won the matched five-project cold median. Wasmtime archives kept about 319 MiB more in subrosa. | Archive bytes establish disk cost. A separate timing and an independent native library consumer must prove any benefit. |
 
 The daily ledgers name dirty measurement trees at `4c79e4a9`. Its final Linux test change is on `main` as `49fa2488`.
 Current `main` still disables seeding with MSVC debug paths and Linux split debug files.
@@ -177,14 +177,14 @@ The Mac release control for `3f3dd9f4` has SHA-256
 `b13cfde1ae6fc295712095f1c300634c74955c0376520228b36af2e6a0604240`.
 One quiet pair used the frozen ripgrep leaf patches, full debug information, and two jobs.
 
-| Endpoint | Subrosa (s) | Cargo (s) |
+| Endpoint | subrosa (s) | Cargo (s) |
 | --- | ---: | ---: |
 | Unchanged build in the new worktree | 0.257 | 11.351 |
 | First edit in the new worktree | 1.933 | 0.860 |
 | Second edit | 0.776 | 0.857 |
 | Undo | 0.211 | 0.864 |
 
-The unchanged build and first edit took 2.190 s with Subrosa and 12.211 s with Cargo.
+The unchanged build and first edit took 2.190 s with subrosa and 12.211 s with Cargo.
 The first edit took 1.158 s longer than the next edit. The second patch differs from the first.
 Use the independent warm slot on the first patch to isolate the slot cost.
 Three eligible A/A pairs put the first-edit noise floor at 85 ms.
@@ -224,10 +224,10 @@ The follow-up `sr run -p zed` started a different build and reached its 120 s de
 The completed workspace build reported `target/debug/zed`. Use this executable for its fresh-process check.
 This lease supplies a trace and no native pair. It deleted its volume. The next lease repeats the matched pair.
 
-The repeat built the exact control commit on Linux x64. The Subrosa binary SHA-256 was
+The repeat built the exact control commit on Linux x64. The subrosa binary SHA-256 was
 `a3091d4a2744d7da123bc62e5e7a6bbfdd7f4488d36d3c376a6b3ace988ece12`.
 
-| Workspace | Traced Subrosa (s) | Cargo (s) | Subrosa peak (GiB) | Cargo peak (GiB) |
+| Workspace | Traced subrosa (s) | Cargo (s) | subrosa peak (GiB) | Cargo peak (GiB) |
 | --- | ---: | ---: | ---: | ---: |
 | Zed | 252.256 | 253.844 | 32.00 | 32.00 |
 | Bevy | 146.302 | 212.008 | 20.38 | 32.00 |
@@ -239,8 +239,8 @@ The longest individual memory wait in Zed was 22.21 s for `simplelog`.
 Bevy finished at `bevy_dylib`. Its last action ran for 28.19 s. Its longest individual memory wait took 2.03 s.
 An action's wait can overlap other work. The wait alone gives no saving in total build time.
 
-The Linux ripgrep pair took 0.028 s and 4.458 s for the unchanged new-worktree build with Subrosa and Cargo.
-The first edit took 1.531 s and 0.414 s. The same store supplied the second edit in 0.365 s for Subrosa.
+The Linux ripgrep pair took 0.028 s and 4.458 s for the unchanged new-worktree build with subrosa and Cargo.
+The first edit took 1.531 s and 0.414 s. The same store supplied the second edit in 0.365 s for subrosa.
 Three A/A pairs put the first-edit noise floor at 29.0 ms. Both tools produced the expected text for each edit.
 
 Three Linux cold A/A pairs completed for each project. The largest paired difference was 1.897 s for Zed.
@@ -252,7 +252,7 @@ The Windows x64 MSVC pair used the pinned nightly on `aws-windows-x64-bench`.
 The harness ran at `dc5cc91aa1718a7ff6ff1666522333cfd0b55e33`.
 The product sources match the implementation control. The lab checked the expected output after each edit.
 
-| Command | Subrosa (s) | Cargo (s) |
+| Command | subrosa (s) | Cargo (s) |
 | --- | ---: | ---: |
 | First worktree build | 14.526 | 18.500 |
 | Second worktree build with unchanged sources | 0.619 | 17.986 |
@@ -260,7 +260,7 @@ The product sources match the implementation control. The lab checked the expect
 | Second edit | 1.492 | 1.916 |
 | Undo | 0.130 | 1.958 |
 
-The unchanged build and first edit took 3.846 s with Subrosa and 19.915 s with Cargo.
+The unchanged build and first edit took 3.846 s with subrosa and 19.915 s with Cargo.
 A later run measured three alternating pairs with identical executable bytes.
 The installed executable had SHA-256 `b38c4917d57faaa52cb307e7add4da2384bb3f7878d3d34e2dfe0ef256e34dac`.
 The OS file cache was warm. CPU use measured 0.47% before the lab started.
@@ -317,7 +317,7 @@ These limits cover initial attribution and controls. State the bounds for later 
 | Host | Proposed requests and count | Limits |
 | --- | --- | --- |
 | Mac arm64 | Three A/A turns and one clean reference per ripgrep edit class. Check the semver check and selected-test sequence. | 30 minutes. Begin and end a timed turn below a one-minute load of two. Keep 20 GiB free. |
-| Linux x64 | One Zed and one Bevy workspace pair with a traced Subrosa arm. Three A/A cold turns per project if time remains. Repeat ripgrep leaf and `globset` edits, plus three A/A turns for each endpoint. | One ephemeral `aws-gate-linux-x64` lease, 110 minutes, 300 GiB disk. Use 12 CPUs and 32 GiB per command. Keep 30 GiB free. |
+| Linux x64 | One Zed and one Bevy workspace pair with a traced subrosa arm. Three A/A cold turns per project if time remains. Repeat ripgrep leaf and `globset` edits, plus three A/A turns for each endpoint. | One ephemeral `aws-gate-linux-x64` lease, 110 minutes, 300 GiB disk. Use 12 CPUs and 32 GiB per command. Keep 30 GiB free. |
 | Windows x64 MSVC | One native pair for each full-debug ripgrep worktree and edit endpoint. Three A/A turns per endpoint. Keep the empty and warm-slot controls distinct. | One ephemeral `aws-windows-x64-bench` lease, 60 minutes. Keep 12 GiB free. |
 
 Run each host with `~/dev-machines/dev-machine`. Reserve five minutes per host to collect evidence and terminate it.

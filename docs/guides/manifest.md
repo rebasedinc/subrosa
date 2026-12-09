@@ -221,7 +221,7 @@ level.
 
 A nightly toolchain can select a codegen backend with `rustflags = ["-Zcodegen-backend=cranelift"]`.
 Install the matching backend component in that toolchain. An absolute library path selects a plugin built for that compiler.
-Subrosa checks the backend and the libraries that the system loader searched before it reuses a result.
+subrosa checks the backend and the libraries that the system loader searched before it reuses a result.
 An incomplete loader record makes the unit compile again. `sr why rebuild <crate>` reports the reason.
 Custom backends use the local store. [Team store eligibility](ci.md#share-a-protected-branchs-builds)
 

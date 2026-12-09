@@ -1550,7 +1550,7 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR5080",
         summary: "team build store or input policy",
-        explanation: "Subrosa reports the reason a unit stays local or a team exchange fails. A consumer verifies the \
+        explanation: "subrosa reports the reason a unit stays local or a team exchange fails. A consumer verifies the \
                       producer, the namespace, the action key, and every output. A rejected signature or digest fails the build. \
                       An unavailable store falls back to local compilation unless remote-required is true.",
     },
@@ -1839,7 +1839,7 @@ pub(super) const CODES: &[Code] = &[
         code: "SR7016",
         summary: "release refused",
         explanation: "The archive does not match its signed SHA-256 checksum or its producer, or it does not hold \
-                      the requested version. Subrosa verifies the receipt before extraction, and it replaces \
+                      the requested version. subrosa verifies the receipt before extraction, and it replaces \
                       nothing. Run `sr self update` again, or give the version of a release, such as `0.1.0`.",
     },
     Code {

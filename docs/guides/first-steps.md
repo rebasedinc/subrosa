@@ -1,6 +1,6 @@
 # First steps
 
-Create a package or try Subrosa in an existing Cargo workspace.
+Create a package or try subrosa in an existing Cargo workspace.
 
 [Install `sr`](install.md) first. `sr` shows starting commands for your host. `sr --help` lists the commands.
 
@@ -57,7 +57,7 @@ These steps use `semver` 1.0.28. The examples show the final status line of each
    Import report: 2 unsupported above, 1 at a boundary, 5 native facilities. `sr import --check` gives each line.
    ```
 
-   Subrosa writes its trial outputs under `target/.subrosa/`. The directory name includes a digest of the checkout path.
+   subrosa writes its trial outputs under `target/.subrosa/`. The directory name includes a digest of the checkout path.
    Project build scripts and tests can also write files.
    `sr check`, `sr test`, `sr run`, and `sr doc` also use the Cargo manifests.
 
@@ -144,7 +144,7 @@ These steps use `semver` 1.0.28. The examples show the final status line of each
 
 1. Create three clean checkouts of ripgrep revision `e89fff89ac9af12e8d4ce9d5fd07beb408ca730f`.
 2. Select `nightly-2026-11-25` in each checkout. Use two jobs, the same compiler, and separate output directories.
-3. Fetch the Cargo lock with `cargo fetch --locked`. In each Subrosa checkout, run `sr import` and `sr fetch --locked`.
+3. Fetch the Cargo lock with `cargo fetch --locked`. In each subrosa checkout, run `sr import` and `sr fetch --locked`.
 4. Use the installed `sr` in one checkout. Use a byte-identical copy and a separate store in the other.
 5. Warm each checkout with its build command.
 
@@ -158,7 +158,7 @@ These steps use `semver` 1.0.28. The examples show the final status line of each
 8. Repeat with the two copies of `sr` to measure timing noise.
 9. Run `sr --trace warm.json --offline build --locked --isolated -p ripgrep --kind bin`. Check the process events.
 
-Divide each Cargo time by its paired Subrosa time. Record all five ratios and their median.
+Divide each Cargo time by its paired subrosa time. Record all five ratios and their median.
 The warm-build target is a 10× median above the same-binary noise range. The unchanged build must start zero compilers or linkers.
 Use matching features, debug information, incremental settings, and linkers. [Measurement controls](../../benches/README.md#paired-measures)
 

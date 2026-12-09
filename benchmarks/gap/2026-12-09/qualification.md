@@ -47,7 +47,7 @@ After the invocation index went missing, a single-library Linux cross-build reco
 The 64-action criterion build reused 51 actions and ran 13. Both completed without SR5005.
 With unchanged source files, the ordinary warm build reused 60 of 64 actions. Removing both the index and workspace state gave the same result.
 The build script invoked `ar`, which supplied no observation record. The script and three dependent compiles ran in each case.
-The regression tests also changed the observed inputs and checked that Subrosa compiled again. [Recovery results](split-debug-recovery.json)
+The regression tests also changed the observed inputs and checked that subrosa compiled again. [Recovery results](split-debug-recovery.json)
 
 A native Linux Arm64 replay used the original semver commit and seed. Its first 2,029 events matched the original event digest.
 It completed 2,030 steps and 236 comparisons against clean builds. The test comparison at step 2,029 passed.
@@ -56,7 +56,7 @@ After collection, the store occupied 8,091,865,088 physical bytes against its 10
 ## Duplicate script output on `fd168ab`
 
 Two versions of a build script can emit different directives and leave the same empty output directory.
-Subrosa kept one copy of the directory. In that case, the recovery change also dropped the new invocation index from the disk flush.
+subrosa kept one copy of the directory. In that case, the recovery change also dropped the new invocation index from the disk flush.
 The corrected order keeps the index in the flush and publishes it before its result.
 
 The integration test held the machine service's flush and checked its manifest. It failed on `040d1a6` and passed on `fd168ab`.

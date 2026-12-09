@@ -1,6 +1,6 @@
 # Repeated default workflows on Linux x64
 
-Subrosa executable BLAKE3 digest `58af6c42d43de6c84ac987f9622e10d48526a323f10fcbf1c82f26d0165f6745`.
+subrosa executable BLAKE3 digest `58af6c42d43de6c84ac987f9622e10d48526a323f10fcbf1c82f26d0165f6745`.
 
 Linux used the same executable as the daily suite.
 The benchmark driver paused between measured workloads for a self-host check.
@@ -8,7 +8,7 @@ The enclosing command duration can include this pause. Each workload timer cover
 
 Each trial invoked the same single-pair command from the daily suite. Both tools used the default project settings.
 Each invocation restarts the tool order. A multi-trial command alternates the tool order. The tables give median values across completed invocations.
-Each cell gives the comparison tool first and Subrosa second. Disk writes cover the whole device. A dash marks a missing or incompatible counter.
+Each cell gives the comparison tool first and subrosa second. Disk writes cover the whole device. A dash marks a missing or incompatible counter.
 
 [Commands, host, counters, and individual trials](pairs.jsonl.gz)
 

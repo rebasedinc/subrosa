@@ -1,14 +1,14 @@
-![Subrosa](assets/subrosa-banner.png)
+![subrosa](assets/subrosa-banner.png)
 
-**Subrosa is a build system, package manager, and test runner for Rust. Its command is `sr`.**
+**subrosa is a build system, package manager, and test runner for Rust. Its command is `sr`.**
 
-Build a crate in one worktree and reuse its output in another when the inputs match. On one machine, Subrosa commands share a store and a CPU and memory budget across terminals, editors, and coding agents.
+Build a crate in one worktree and reuse its output in another when the inputs match. On one machine, subrosa commands share a store and a CPU and memory budget across terminals, editors, and coding agents.
 
-On Linux Arm64, building ripgrep in a second worktree took **59 ms with Subrosa** and **7.859 s with Cargo**. [Five paired trials](#what-a-second-worktree-costs)
+On Linux Arm64, building ripgrep in a second worktree took **59 ms with subrosa** and **7.859 s with Cargo**. [Five paired trials](#what-a-second-worktree-costs)
 
-[Try Subrosa](#try-it-on-your-cargo-workspace) · [Try CI](#try-ci-before-import) · [Guides](docs/guides/README.md) · [Benchmarks](#measured-build-performance) · [subrosa.sh](https://subrosa.sh)
+[Try subrosa](#try-it-on-your-cargo-workspace) · [Try CI](#try-ci-before-import) · [Guides](docs/guides/README.md) · [Benchmarks](#measured-build-performance) · [subrosa.sh](https://subrosa.sh)
 
-[![Five Zed worktrees build, check, and test. Subrosa verifies 63 uv test passes and three ripgrep CI shards.](assets/subrosa-demo.gif)](assets/subrosa-demo.mp4)
+[![Five Zed worktrees build, check, and test. subrosa verifies 63 uv test passes and three ripgrep CI shards.](assets/subrosa-demo.gif)](assets/subrosa-demo.mp4)
 
 [Watch the 53-second demo](assets/subrosa-demo.mp4) · [Run the same commands](docs/guides/replay-the-demo.md)
 
@@ -18,7 +18,7 @@ Check the install page for signed binaries. The release installers verify the ar
 
 The v0.1 hosts are Apple silicon macOS, Windows x64, and Linux x64 and Arm64 with glibc 2.39 or later. Builds use stock `rustc` and need a system linker. [Platform prerequisites](docs/guides/install.md)
 
-To build from source, run this command in a clean Subrosa checkout with its pinned Rust toolchain. [Compiler and components](rust-toolchain.toml)
+To build from source, run this command in a clean subrosa checkout with its pinned Rust toolchain. [Compiler and components](rust-toolchain.toml)
 
 ```sh
 cargo xtask dist build
@@ -33,7 +33,7 @@ sr test
 ```
 
 `sr` reads your Cargo manifests and lockfile. It puts trial outputs under `target/.subrosa/`.
-Your build scripts and tests still run. The summary shows what compiled, what passed, and what Subrosa reused.
+Your build scripts and tests still run. The summary shows what compiled, what passed, and what subrosa reused.
 
 ### Try CI before import
 
@@ -43,17 +43,17 @@ With `Cargo.lock` committed, run this command from the workspace root.
 sr ci --locked
 ```
 
-Subrosa checks and tests every workspace member using your Cargo manifests. Keep your Cargo job required and add Subrosa as an optional job.
-For a required Subrosa job, `sr ci --locked --verify-reuse` reruns each test whose cached pass would count. [CI setup and test policy](docs/guides/ci.md#try-ci-on-a-cargo-workspace)
+subrosa checks and tests every workspace member using your Cargo manifests. Keep your Cargo job required and add subrosa as an optional job.
+For a required subrosa job, `sr ci --locked --verify-reuse` reruns each test whose cached pass would count. [CI setup and test policy](docs/guides/ci.md#try-ci-on-a-cargo-workspace)
 
-On macOS, Cargo and Subrosa passed the same 14 scopeguard tests. A fresh checkout reused all four compiled units from the restored Subrosa store.
+On macOS, Cargo and subrosa passed the same 14 scopeguard tests. A fresh checkout reused all four compiled units from the restored subrosa store.
 [Scopeguard comparison](docs/guides/ci.md#example-from-scopeguard)
 
 ## Standalone download size
 
 Each platform ran the executable from its v0.1 rehearsal archive at `ba27fda6`. The comparison uses the Cargo executable in the pinned Rust toolchain.
 
-| Platform    | Subrosa executable | Cargo executable | Difference | Subrosa download |
+| Platform    | subrosa executable | Cargo executable | Difference | subrosa download |
 | ----------- | -----------------: | ---------------: | ---------: | ---------------: |
 | macOS Arm64 |          21.20 MiB |        30.51 MiB |     -30.5% |        10.11 MiB |
 | Linux x64   |          26.39 MiB |        34.72 MiB |     -24.0% |        11.62 MiB |
@@ -64,9 +64,9 @@ Each platform ran the executable from its v0.1 rehearsal archive at `ba27fda6`. 
 
 ## What a second worktree costs
 
-Both worktrees started at the same revision. Cargo used separate target directories. Subrosa shared its store.
+Both worktrees started at the same revision. Cargo used separate target directories. subrosa shared its store.
 
-| ripgrep 15.2.0 on Linux Arm64                |   Cargo | Subrosa |
+| ripgrep 15.2.0 on Linux Arm64                |   Cargo | subrosa |
 | -------------------------------------------- | ------: | ------: |
 | Build the same revision in a second worktree | 7.859 s |   59 ms |
 | Build the first edit in that worktree        | 1.175 s | 2.031 s |
@@ -81,13 +81,13 @@ Each time is the median of five paired trials. A first edit can still need a ful
 - **Checks and fixes.** Run configured Clippy lints with `sr check`, format with `sr fmt`, and remove unused dependencies with `sr fix`.
   The same CLI handles coverage, fuzzing, sanitizers, and publishing. [Command reference](docs/guides/reference/commands.md)
 - **Agents.** `sr --format json test` reports results as JSON records. After a build, `sr why rebuild <crate>` explains why a crate ran. [Agent guide](docs/guides/agent-workflows.md)
-- **Compiler backends.** LLVM is the default. With a matching nightly Cranelift component, Subrosa verifies the backend and its loaded libraries before reusing a local build.
+- **Compiler backends.** LLVM is the default. With a matching nightly Cranelift component, subrosa verifies the backend and its loaded libraries before reusing a local build.
   An unchanged macOS Arm64 Cranelift build started zero compilers. A changed library or incomplete evidence triggers another compile. [Choose a backend](docs/guides/manifest.md#profiles)
 - **CI.** Pin the GitHub Action to a published release commit. By default, it restores the repository cache and saves it on default-branch pushes.
   Native projects can select required checks, split them across jobs, and verify that the jobs covered the plan. [CI guide](docs/guides/ci.md)
 - **Team builds.** A separate CI job signs protected-branch builds and publishes eligible release libraries to your S3-compatible bucket. A fresh Mac verifies each result before reuse.
   The v0.1 team store supports native macOS Arm64 libraries with a locked compiler and its default backend.
-  Subrosa keeps build scripts, procedural macros, incremental compiles, and units with custom compiler flags local. Linux and Windows use local stores.
+  subrosa keeps build scripts, procedural macros, incremental compiles, and units with custom compiler flags local. Linux and Windows use local stores.
 
   One protected release build of `regex-syntax` 0.8.12 took 2.585 s, plus 55 ms to sign and publish.
   A fresh store restored it over loopback in 504 ms. Cold Cargo took 2.028 s. The next local build made zero S3 requests. [Team cache setup and eligibility](docs/guides/ci.md#share-a-protected-branchs-builds)
@@ -108,7 +108,7 @@ Keep any whole-lock audit or additional rules your team requires. [Dependency po
 To return to Cargo, run `sr export`. Review its warnings and run Cargo's locked build and tests.
 
 The exported Bun workspace preserved the publication settings of all 145 members and reproduced the original `Cargo.lock` byte for byte.
-Original Cargo, Subrosa, and exported Cargo built the workspace libraries and passed the same 57 codec tests.
+Original Cargo, subrosa, and exported Cargo built the workspace libraries and passed the same 57 codec tests.
 Bun's own build produced both executables. Each passed 116 runtime cases and skipped the same 18.
 Import reported all 1,022 dependency requirements that export changed across 131 packages.
 [Bun comparison](benchmarks/bun/README.md) · [Migration](docs/guides/migrate.md) · [Export limits](docs/guides/export.md)
@@ -120,7 +120,7 @@ If you try a workspace, share the project revision, OS, command, and result. For
 
 The December 7, 2026 suite completed all twelve workflows on each platform at revision `3530ef3a` from the project's earlier Git history.
 Each host ran the executable from its standalone release archive.
-The table shows one unchanged ripgrep build per tool. Each cell gives Cargo first and Subrosa second.
+The table shows one unchanged ripgrep build per tool. Each cell gives Cargo first and subrosa second.
 Peak memory covers the process tree. Device writes cover the host device during the command.
 
 | Platform    |  Elapsed (ms) |     CPU (ms) | Peak memory (MiB) | Device writes (MiB) |
@@ -131,7 +131,7 @@ Peak memory covers the process tree. Device writes cover the host device during 
 | Windows x64 | 137.5 / 156.2 | 156.2 / 62.5 |        13.0 / 6.6 |           0.0 / 1.3 |
 
 The report includes cold builds, edits, tests, allocated disk space, and the limits of each counter.
-The repeated Windows warm-build median was 125.8 ms for Cargo and 47.5 ms for Subrosa.
+The repeated Windows warm-build median was 125.8 ms for Cargo and 47.5 ms for subrosa.
 On Arm64, changing the compiler's path map for build-script output reduced incremental object reuse during the first edit in another worktree.
 [All daily measurements](benchmarks/README.md) · [Repeated measurements and compiler controls](benchmarks/additional/README.md#first-edits-on-arm64-and-warm-builds-on-windows) · [Reproduce the benchmarks](benches/README.md#quick-daily-benchmarks)
 
@@ -139,17 +139,17 @@ In the December 9 follow-up, macOS per-file allocation, Windows warm checks, and
 
 ## Crates.io compatibility
 
-The December 7, 2026 crates.io snapshot comparison used Subrosa `3530ef3a`.
-Subrosa resolved 387,555 of 391,462 crates (99.00%). The selection used one non-yanked release per crate.
+The December 7, 2026 crates.io snapshot comparison used subrosa `3530ef3a`.
+subrosa resolved 387,555 of 391,462 crates (99.00%). The selection used one non-yanked release per crate.
 Both resolvers succeeded on 387,507 crates. Package versions, features, and bindings matched on 310,330 of those graphs (80.08%).
 [Registry selection and per-crate results](benchmarks/resolution/README.md)
 
-Linux x64 measured Subrosa `3530ef3a`. It matched Cargo on 854 of 867 judged crates (98.50%). All 1,000 selected crates received a result.
-The denominator excludes 127 Cargo failures and six missing prerequisites. The 13 judged differences count against Subrosa. [Top 1,000 build results](benchmarks/compatibility/README.md)
+Linux x64 measured subrosa `3530ef3a`. It matched Cargo on 854 of 867 judged crates (98.50%). All 1,000 selected crates received a result.
+The denominator excludes 127 Cargo failures and six missing prerequisites. The 13 judged differences count against subrosa. [Top 1,000 build results](benchmarks/compatibility/README.md)
 
-We tested plain builds of all 127 Cargo failures separately. Subrosa built 101. Cargo built 100. Both built 99.
+We tested plain builds of all 127 Cargo failures separately. subrosa built 101. Cargo built 100. Both built 99.
 [Matched build outcomes and top 5,000 estimate](benchmarks/compatibility/README.md#plain-builds-of-the-127-cargo-failures)
 
 [Contributing](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
 
-<sub>Rebased, Inc. develops Subrosa.</sub>
+<sub>Rebased, Inc. develops subrosa.</sub>

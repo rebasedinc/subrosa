@@ -35,7 +35,7 @@ The lab records the native memory counter for each workload and the scope of the
 The concurrent trial starts the admission service inside the measured workload.
 
 Run the comparison on each native host. Record both source revisions, executable digests, raw pairs, and command logs.
-Run `cargo xtask explore` separately to check the Subrosa admission model with Loom.
+Run `cargo xtask explore` separately to check the subrosa admission model with Loom.
 Relative paths start at the repository root.
 On a retained host, select a directory under `benchmark_results/` so that the next source sync preserves each turn.
 
@@ -262,35 +262,35 @@ installs each tool at the version that the owner approves, and each record names
 | A test run with no change, cold, and no reuse | `lab test NAME` | Cargo, Nextest, `--against` Blaze |
 | A second worktree and a branch switch, and bytes | `lab worktree NAME...` | Cargo, sccache, `--against` mbx, huacnlee/cargo, Mitts |
 | A warm `sr doc` | `lab doc NAME` | Cargo |
-| Affected build packages after one edit | `lab since NAME` | Subrosa with explanations off and on |
+| Affected build packages after one edit | `lab since NAME` | subrosa with explanations off and on |
 | Coverage (8.12, 12.8) | `lab coverage NAME` | cargo-llvm-cov |
 | Concurrent clients (8.4) | `lab agents --clients N NAME...` | Cargo, `--against` mbx, huacnlee/cargo, Mitts |
 | Fresh locks for all imported workspaces, with their differences | `lab lock NAME` | Cargo |
 | The four views of the homepage card, one run each | `lab hero [VIEW...]` | Cargo, sccache, Kache, Mitts, Nextest ([views](../benchmarks/hero/README.md)) |
 | Reuse after a change of an input that the build does not declare | `lab stale` | Cargo, sccache, Kache, Mitts, and each of mbx, Forge, and Flint on the `PATH` |
-| Top crates in 12 worktrees each, cold, with Subrosa as a trial | `lab study [--count N]` | Cargo, Mitts |
+| Top crates in 12 worktrees each, cold, with subrosa as a trial | `lab study [--count N]` | Cargo, Mitts |
 
 For a separate cargo-fuzz workspace, Cargo generates its second lock with the same cache.
-Subrosa generates both locks in one command. Each turn starts with empty caches and no locks.
+subrosa generates both locks in one command. Each turn starts with empty caches and no locks.
 
 - **Equal work.** Each tool takes the flags, features, toolchain, and cache state of subrosa. huacnlee/cargo builds with
   LLVM, one front-end thread, and the debug information of Cargo. Mitts shares the units of the workspace across
   worktrees (`MITTS_SHARE_WORKSPACE_CRATES=1`), as subrosa does. Blaze uses its own compiler and can compile functions on first execution.
   The lab reports Blaze under its own defaults. It gives each trial a private home with the released toolchain records.
-  Subrosa uses the corresponding stock nightly. Use `--own-defaults` to measure another tool with its defaults.
-- **Trials.** `lab stale` and `lab study` run Subrosa as a trial: `sr` in a Cargo checkout with no `subrosa.toml`
+  subrosa uses the corresponding stock nightly. Use `--own-defaults` to measure another tool with its defaults.
+- **Trials.** `lab stale` and `lab study` run subrosa as a trial: `sr` in a Cargo checkout with no `subrosa.toml`
   and no import. A new user meets the trial first. Each other measure imports the project outside the timer.
 - **Stale reuse.** Each case of `lab stale` is a generated project whose build script or proc macro reads a file, a
   variable, or the commit without a declaration. Each tool runs the case, the input changes, and the tool runs it
   again. A run of Cargo with an empty target directory gives the expected output. The record counts the wrong results
-  of each tool. A wrong result of Subrosa fails the run.
+  of each tool. A wrong result of subrosa fails the run.
 - **Top crates.** `lab study` takes the crates of the compatibility list that built as under Cargo in the least time.
   Each tool fetches outside the timer, then builds 12 fresh worktrees of the crate at once, offline. The record gives
   the wall time, CPU time, compiler starts, device writes, and peak memory of each tool. Cargo reports newly built artifacts.
-  Subrosa counts compile starts from the action plan. Mitts supplies its own compiler counter. Linux also reports process writes and cancelled writes.
-  Device writeback can cross the boundary between prefetch and build. A miss is a crate where Subrosa took more wall time than another tool.
-- **Affected packages.** Stock Cargo builds the workspace. Subrosa imports the project, commits the import, and builds the workspace.
-  The lab measures preparation separately. After one edit, both Subrosa plans must identify the edited path and the workspace packages Cargo recompiles.
+  subrosa counts compile starts from the action plan. Mitts supplies its own compiler counter. Linux also reports process writes and cancelled writes.
+  Device writeback can cross the boundary between prefetch and build. A miss is a crate where subrosa took more wall time than another tool.
+- **Affected packages.** Stock Cargo builds the workspace. subrosa imports the project, commits the import, and builds the workspace.
+  The lab measures preparation separately. After one edit, both subrosa plans must identify the edited path and the workspace packages Cargo recompiles.
   The timed pair measures the cost of the plan with explanations off and on.
 - **Disposable worktrees.** `cargo xtask lab disk --worktrees 2` builds the tests of two distinct Tokio commits with a 512 MiB store.
   Each commit changes the Tokio library. Each checkout stays on disk through the last store scan.
@@ -314,7 +314,7 @@ Subrosa generates both locks in one command. Each turn starts with empty caches 
   The Mac record compares the same commits with Mitts 0.5.10 on macOS 27.2.1.
 - **Archive reuse.** The cold fetch starts each tool with an empty Cargo home. Project Cargo configuration still applies.
   Cargo finds the workspace of each imported manifest and fetches each workspace with `--locked`. The workspaces share one Cargo home.
-  The next pair uses the Cargo home from the successful fetch. Subrosa starts with an empty store.
+  The next pair uses the Cargo home from the successful fetch. subrosa starts with an empty store.
   Both tools can reach the origin for a missing archive. The lab publishes the warm pair without a speed requirement.
 - **Device writes.** The sample output records the bytes written to the whole device during the command.
   Linux reads the block device of the trial. macOS reads each block storage driver, and Windows each physical disk.

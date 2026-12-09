@@ -1,6 +1,6 @@
 name: Report a problem
-description: Report a wrong result, failure, or unexpected slowdown in Subrosa.
-title: Subrosa problem report
+description: Report a wrong result, failure, or unexpected slowdown in subrosa.
+title: subrosa problem report
 type: Bug
 body:
   - type: markdown

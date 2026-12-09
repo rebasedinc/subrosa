@@ -1,18 +1,18 @@
 # Homepage card benchmarks
 
-The homepage card compares Subrosa with three other setups in four views on four platforms. Each tool runs once on
-each host (owner, 2026-12-08). The card compares Subrosa with the fastest valid setup of each view.
+The homepage card compares subrosa with three other setups in four views on four platforms. Each tool runs once on
+each host (owner, 2026-12-08). The card compares subrosa with the fastest valid setup of each view.
 
 | View | Project | Setups |
 | --- | --- | --- |
-| [Worktrees](#worktrees) | ripgrep 15.2.0, `e89fff89ac9af12e8d4ce9d5fd07beb408ca730f` | Subrosa, Cargo, Cargo + sccache, Cargo + Kache |
-| [Parallel](#parallel) | Tokio 1.53.1, `75fef53d0a8590c2d1dbb63672aa7b7d1ef51155` | Subrosa, Cargo with separate targets, Cargo with one shared target, Mitts |
-| [Tests](#tests) | rustls 0.23.48, `caa8b108a545eebbb9e7425a501660f464389a82` | Subrosa, `cargo test`, Nextest, Cargo + Kache + Nextest |
-| [CI](#ci) | ripgrep 15.2.0, `e89fff89ac9af12e8d4ce9d5fd07beb408ca730f` | Subrosa shards, Cargo matrix, Cargo matrix + Rust Cache, Nextest archive |
+| [Worktrees](#worktrees) | ripgrep 15.2.0, `e89fff89ac9af12e8d4ce9d5fd07beb408ca730f` | subrosa, Cargo, Cargo + sccache, Cargo + Kache |
+| [Parallel](#parallel) | Tokio 1.53.1, `75fef53d0a8590c2d1dbb63672aa7b7d1ef51155` | subrosa, Cargo with separate targets, Cargo with one shared target, Mitts |
+| [Tests](#tests) | rustls 0.23.48, `caa8b108a545eebbb9e7425a501660f464389a82` | subrosa, `cargo test`, Nextest, Cargo + Kache + Nextest |
+| [CI](#ci) | ripgrep 15.2.0, `e89fff89ac9af12e8d4ce9d5fd07beb408ca730f` | subrosa shards, Cargo matrix, Cargo matrix + Rust Cache, Nextest archive |
 
 ## Run the local views
 
-1. Check out the Subrosa commit that you measure.
+1. Check out the subrosa commit that you measure.
 2. Put the tools of the table below on the `PATH`.
 3. Run the three views. The command builds the release `sr` of the checkout first.
 
@@ -34,7 +34,7 @@ The log directory holds the output of each command.
 | Mitts | 0.5.10 |
 | Nextest | 0.9.152 |
 
-The minute of the start of a view rotates the order of its tools. A failed check of Subrosa clears `verified`. A failed
+The minute of the start of a view rotates the order of its tools. A failed check of subrosa clears `verified`. A failed
 check of another setup puts that setup in `raw.invalid`. The card must not use an invalid setup as its baseline.
 
 ## Worktrees
@@ -58,7 +58,7 @@ after the build of B, which show the cache hits.
 4. The build of each worktree must report the warning of its own edit and of no other edit.
 
 A build that reports the warning of another edit reused the output of another worktree. Mitts shares the units of the workspace across worktrees
-(`MITTS_SHARE_WORKSPACE_CRATES=1`), as Subrosa does. The record gives the CPU time, the peak memory of all five builds,
+(`MITTS_SHARE_WORKSPACE_CRATES=1`), as subrosa does. The record gives the CPU time, the peak memory of all five builds,
 and the allocated bytes of each setup.
 
 ## Tests
@@ -70,10 +70,10 @@ add `cargo test --doc`.
 1. Each setup runs the inventory once.
 2. One new test goes into `rustls/tests/server_cert_verifier.rs`.
 3. Each setup validates the change. This run is the headline.
-4. Subrosa runs again with `--verify-reuse`, which runs each reused pass again. No outcome may differ.
-5. The outcome of each case of Subrosa must equal the fresh outcome of `cargo test`.
+4. subrosa runs again with `--verify-reuse`, which runs each reused pass again. No outcome may differ.
+5. The outcome of each case of subrosa must equal the fresh outcome of `cargo test`.
 6. The first byte of `rustls/tests/data/bug2227-clienthello.bin` becomes an alert record. The tests
-   `large_client_hello` and `large_client_hello_acceptor` read this file. They passed before, so Subrosa must now
+   `large_client_hello` and `large_client_hello_acceptor` read this file. They passed before, so subrosa must now
    report them as failed.
 
 The record gives the executed tests, the reused passes, and the compiler starts of each setup.

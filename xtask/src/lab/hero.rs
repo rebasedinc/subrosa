@@ -6,7 +6,7 @@
 //! of each command goes to the log directory of the view. Each view appends one record to
 //! `benchmarks/raw/<host>/hero.jsonl` in the format of the `hero.json` release asset of the website. Its member `raw`
 //! holds each sample in run order, the tool order, the versions, the settings, each check, and the log directory. A
-//! failed check of Subrosa clears `verified`. A failed check of a base tool names that tool in `raw.invalid`.
+//! failed check of subrosa clears `verified`. A failed check of a base tool names that tool in `raw.invalid`.
 //! `benchmarks/hero/README.md` gives the commands and the assembly of the asset.
 
 use std::{
@@ -110,7 +110,7 @@ struct Out {
     samples: Vec<Sample>,
     /// The headline sample of each tool, in seconds.
     medians: BTreeMap<&'static str, f64>,
-    /// The supporting metrics of Subrosa.
+    /// The supporting metrics of subrosa.
     supporting: Vec<(&'static str, f64)>,
     /// Each check of an output, and whether it passed.
     checks: Vec<(&'static str, String, bool)>,

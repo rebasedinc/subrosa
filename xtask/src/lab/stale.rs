@@ -1,7 +1,7 @@
 //! `cargo xtask lab stale`: the stale-reuse corpus. Each case is a small generated Cargo project whose build reads an
 //! input that it does not declare to Cargo. Each tool runs the project, the input changes, and the tool runs it again.
 //! A run of stock Cargo with an empty target directory gives the expected output before and after the change. A tool
-//! whose output after the change differs from it returns a wrong result. Subrosa runs as a trial, with no import, as a
+//! whose output after the change differs from it returns a wrong result. subrosa runs as a trial, with no import, as a
 //! new user meets it first.
 //!
 //! The tools are Cargo, Cargo with sccache, Kache, Mitts, and subrosa, and each of Mr. Boxington, Forge, and Flint that

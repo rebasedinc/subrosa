@@ -2036,7 +2036,7 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
-/// Cargo can configure a separate build directory. Subrosa writes public output under the target directory.
+/// Cargo can configure a separate build directory. subrosa writes public output under the target directory.
 fn without(cargo: &str) -> String {
     match cargo.split_once(",\"build_directory\":\"") {
         Some((head, tail)) => format!("{head},{}", tail.split_once("\",").map_or(tail, |(_, rest)| rest)),

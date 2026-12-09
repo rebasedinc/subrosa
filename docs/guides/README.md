@@ -27,7 +27,7 @@ irm https://github.com/rebasedinc/subrosa/releases/latest/download/install.ps1 |
 Compare elapsed time, CPU time, peak memory, and disk use on each host.
 [Current benchmarks and raw samples](../../benchmarks/README.md) · [Counter definitions](../../benches/README.md#workflow-cpu-and-memory)
 
-Subrosa resolved 99.00% of 391,462 crates. The top 1,000 build comparison matched Cargo on 854 of 867 judged crates (98.50%). [Registry results](../../benchmarks/resolution/README.md) · [Build results](../../benchmarks/compatibility/README.md)
+subrosa resolved 99.00% of 391,462 crates. The top 1,000 build comparison matched Cargo on 854 of 867 judged crates (98.50%). [Registry results](../../benchmarks/resolution/README.md) · [Build results](../../benchmarks/compatibility/README.md)
 
 The Bun example compares a Cargo workspace before import and after export.
 [Bun migration results](../../benchmarks/bun/README.md)

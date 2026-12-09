@@ -1,10 +1,10 @@
 # Measure-first gap and homepage card, December 8, 2026
 
-Each tool ran once on each host (owner, 2026-12-08). Each pair gives the other tool first and Subrosa second, in
-milliseconds of wall time. A **loss** marks a row where Subrosa took more time. Each directory below holds the raw
+Each tool ran once on each host (owner, 2026-12-08). Each pair gives the other tool first and subrosa second, in
+milliseconds of wall time. A **loss** marks a row where subrosa took more time. Each directory below holds the raw
 records, the logs, and the host description of one session. See the [December 9 follow-up](2026-12-09/README.md).
 
-Subrosa ran from the commits `b716535`, `b7a6256`, `ac3c23a`, and `bd2567e` of `task/perf-measure`, which the tag
+subrosa ran from the commits `b716535`, `b7a6256`, `ac3c23a`, and `bd2567e` of `task/perf-measure`, which the tag
 `measured/perf-gap-20261208` keeps. These commits change only
 `xtask/`, `benches/`, and `benchmarks/`. Their `src/`, `Cargo.toml`, `Cargo.lock`, and `build.rs` equal those of
 `main` `059b0d8`, so each session measured the same `sr`.
@@ -36,7 +36,7 @@ and [Flint wrapper](https://github.com/Ataraxy-Labs/flint/blob/e68e3673b69486d32
 
 ## 1. Mitts on each native host
 
-The Mac cold-check loss of the earlier record (5.815 s against 4.212 s) has no cause in Mitts. The Subrosa cold check
+The Mac cold-check loss of the earlier record (5.815 s against 4.212 s) has no cause in Mitts. The subrosa cold check
 of the Mac has two modes in each pairing, about 3.7 s and about 5.6 s, with the same CPU time. Cargo's own check shows
 the same two modes. No Mitts process remains after a Mitts check. Linux Arm64 shows one mode only (3.59 to 3.71 s). A
 wait of the Mac on its network or its disk is a possible cause. No measure proves it yet.
@@ -58,7 +58,7 @@ sessions ran the row again.
 
 ## 2. Forge and Flint
 
-Forge and Flint replace the code generator of rustc. Subrosa ships no code generator, so they are no competitors of
+Forge and Flint replace the code generator of rustc. subrosa ships no code generator, so they are no competitors of
 11.14 (owner, 2026-12-09), and each row below is a published number with no gate. Only the LLVM arm (`--llvm`) is
 equal work. They ran on Linux only: neither has a native Windows build, and the Mac takes no release younger than the
 seven-day cooldown of `~/machine`.
@@ -80,8 +80,8 @@ own generator and with LLVM, so its plugin probably did not load. Those earlier 
 | body edit | 963 / 426 | 1,133 / 421 | 951 / 421 | 1,119 / 418 |
 | signature edit | 1,530 / 625 | 1,356 / 642 | 1,525 / 628 | 1,307 / 619 |
 
-At equal work, with LLVM, Subrosa wins each row. Their own code generator takes less time in each cold build, which
-is a gain of code generation and not of reuse. Subrosa wins each check, no-op, clean rebuild, and edit in both arms.
+At equal work, with LLVM, subrosa wins each row. Their own code generator takes less time in each cold build, which
+is a gain of code generation and not of reuse. subrosa wins each check, no-op, clean rebuild, and edit in both arms.
 
 ## 3. Probe P0 on the Mac
 
@@ -102,20 +102,20 @@ of all rustc processes, so they are shares of compile work, not of wall time. Co
 A faster backend can save at most the codegen share: about a third of an edit build, and half of a release build. A
 check gains nothing. TC0.1 still needs a second run on a quiet Mac to show the dispersion.
 
-## 4. Top crates in 12 worktrees, Subrosa as a trial
+## 4. Top crates in 12 worktrees, subrosa as a trial
 
 Linux x64, session `20261209T001932Z`, at `bd2567e`: the 100 crates of the compatibility list that built as under Cargo
 in the least time. Each tool built 12 fresh worktrees of each crate at once, cold, offline after its own fetch.
-Subrosa ran as a trial. The raw record gives each crate, each miss, and each sample.
+subrosa ran as a trial. The raw record gives each crate, each miss, and each sample.
 
-| Tool | Wall (s) | CPU (s) | Reported build units | Device writes (GiB) | Largest peak (MiB) | Crates slower than Subrosa |
+| Tool | Wall (s) | CPU (s) | Reported build units | Device writes (GiB) | Largest peak (MiB) | Crates slower than subrosa |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Cargo | 72.0 | 408.4 | 1,812 | 0.11 | 1,253 | 100 |
 | Mitts | 20.5 | 55.0 | 250 | 0.12 | 211 | 30 |
-| Subrosa | 20.0 | 43.3 | 356 | 1.08 | 214 | - |
+| subrosa | 20.0 | 43.3 | 356 | 1.08 | 214 | - |
 
-No crate failed. Subrosa used less wall time than Cargo on each crate. Mitts used less wall time than Subrosa on 70
-crates. The device counter includes delayed writes. The Subrosa counter also included build-script executions.
+No crate failed. subrosa used less wall time than Cargo on each crate. Mitts used less wall time than subrosa on 70
+crates. The device counter includes delayed writes. The subrosa counter also included build-script executions.
 The [phase measurements](2026-12-09/README.md#twelve-worktrees) distinguish these costs.
 
 The first two sessions stopped early on two harness defects. Commit `ac3c23a` fetches the sources of a trial in an
@@ -127,7 +127,7 @@ the compiles of Mitts from its line `[mitts::stats] compiled=N`.
 Each case changes an input that the build reads and does not declare. A clean Cargo build gives the expected output.
 Each host gave the same verdicts. Forge and Flint ran on Linux only.
 
-| Case | Cargo, sccache, Kache, Mitts, Mr. Boxington, Forge, Flint | Subrosa |
+| Case | Cargo, sccache, Kache, Mitts, Mr. Boxington, Forge, Flint | subrosa |
 | --- | --- | --- |
 | build script reads a file that it does not name | wrong | correct |
 | build script reads a variable that it does not name | wrong | failed |
@@ -137,12 +137,12 @@ Each host gave the same verdicts. Forge and Flint ran on Linux only.
 | build script reads the commit of its repository | wrong | correct |
 | **wrong results of 6** | **6 each** | **0** |
 
-Subrosa returned no wrong result. In the two variable cases, the build stopped: a Subrosa trial gives no undeclared
+subrosa returned no wrong result. In the two variable cases, the build stopped: a subrosa trial gives no undeclared
 variable to a build script or a proc macro (`NotPresent`). Cargo builds these two cases.
 
 ## 6. Homepage card views
 
-| Host | View | Subrosa | Cargo | Other setups | Invalid |
+| Host | View | subrosa | Cargo | Other setups | Invalid |
 | --- | --- | ---: | ---: | --- | --- |
 | Linux x64 | worktrees | 38 | 5,642 | sccache 3,638, Kache 314 | - |
 | Linux Arm64 | worktrees | 38 | 6,281 | sccache 4,409, Kache 251 | - |
@@ -160,8 +160,8 @@ changed failed, on both Linux hosts. The parallel and tests views of the first L
 defects, so they stay in the raw records only: a check that read a library path that Cargo does not write, and an
 option that `sr test` rejects. The Windows tests view has no result. In the first session it did not run: the dev
 dependency `rcgen` of rustls builds `aws-lc-sys`, which needs NASM, and the host has none. In the second session, with `AWS_LC_SYS_PREBUILT_NASM=1`, the full suite of
-Subrosa stopped with SR5032: `C:\Program Files (x86)\Windows Kits\10\include\10.0.28000.0\cppwinrt` changed while
-Subrosa used it. Subrosa then publishes no result that could mix two states of its inputs. Which process changed the
+subrosa stopped with SR5032: `C:\Program Files (x86)\Windows Kits\10\include\10.0.28000.0\cppwinrt` changed while
+subrosa used it. subrosa then publishes no result that could mix two states of its inputs. Which process changed the
 Windows SDK on the new host is not known.
 
 The CI view needs a published release, because the installer of each runner needs one. Its workflow is ready in

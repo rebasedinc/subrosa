@@ -17,7 +17,7 @@ Bun's Rust workspace provides a larger example. The guide builds `bun_hpack`, co
    Import report: 2 unsupported above, 1 at a boundary, 5 native facilities. `sr import --check` gives each line.
    ```
 
-   The trial reads the Cargo files as `sr import` does. Subrosa writes its trial outputs under `target/.subrosa/`.
+   The trial reads the Cargo files as `sr import` does. subrosa writes its trial outputs under `target/.subrosa/`.
    Project build scripts and tests can also write files.
    Each warning above the status is an unsupported line of the import report: a Cargo behavior that the trial does
    not keep. `sr check`, `sr test`, `sr run`, and `sr doc` run as a trial too.
@@ -90,7 +90,7 @@ A Cargo patch scoped to a source URL stops migration with SR3003. The Cargo file
    The import removes that edge from `Cargo.lock`. Run `cargo metadata --locked --offline` to check the imported lock with Cargo.
 
    For the default crates.io index, subrosa reads regular `.crate` files from Cargo's sparse registry cache.
-   Subrosa uses `CARGO_HOME` first. Otherwise it reads `.cargo` under `HOME` on Unix or `USERPROFILE` on Windows.
+   subrosa uses `CARGO_HOME` first. Otherwise it reads `.cargo` under `HOME` on Unix or `USERPROFILE` on Windows.
    If neither variable gives a location, subrosa uses the configured registry.
    The first fetch or build checks each archive against its locked SHA-256 checksum.
    If permissions or the directory layout block the cache, an online fetch uses crates.io.

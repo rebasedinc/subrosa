@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       sha:
-        description: Full commit of the reviewed Subrosa version
+        description: Full commit of the reviewed subrosa version
         type: string
         required: true
       dry_run:

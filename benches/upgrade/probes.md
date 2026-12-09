@@ -46,7 +46,7 @@ Its SHA-256 was `9f0306be79798c8ea4b9a5de77b6a29f462696737a789d0f13273cd83001012
 Three quiet pairs ran the frozen full-debug ripgrep edits.
 The candidate and clean Cargo produced the expected output at each step.
 
-| Endpoint | Frozen Subrosa (s) | Candidate (s) |
+| Endpoint | Frozen subrosa (s) | Candidate (s) |
 | --- | ---: | ---: |
 | Unchanged in the new worktree | 0.252 | 0.300 |
 | First edit | 1.928 | 0.804 |
@@ -141,7 +141,7 @@ A later installed build at `a3bfe516` completed three quiet pairs against the fr
 Its SHA-256 was `4218f77d0ba2c60155bcf77a79fa371e21d6d2b5694ac2c5e4667470bf49ab87`.
 Every edit ran a fresh ripgrep process and produced the expected output.
 
-| Endpoint | Frozen Subrosa (s) | Verified candidate (s) |
+| Endpoint | Frozen subrosa (s) | Verified candidate (s) |
 | --- | ---: | ---: |
 | Unchanged in the new worktree | 0.251 | 0.245 |
 | First edit | 1.929 | 0.923 |
@@ -254,7 +254,7 @@ The buffers, results, and allocation counts are under `u6-editor/`.
 
 On Windows x64, separate release builds at `3f3dd9f4` and `641b9c6c` produced distinct executables.
 The candidate's seed program printed `6 1 2 3 4 5` and reported the native relative crate path.
-In the edited worktree, rustc finished. Subrosa refused publication with `SR5032` on the workspace root.
+In the edited worktree, rustc finished. subrosa refused publication with `SR5032` on the workspace root.
 This run yielded zero timing pairs. The native PDB and first-edit qualification remain open.
 
 A separate Windows trace compared each observed root entry before and after rustc.
@@ -268,7 +268,7 @@ The installed Windows x64 build at `b5f5cbf7` passed all four target-directory c
 Each fresh process printed its expected values, relative crate path, and current manifest directory.
 With existing target directories, four of six native objects had matching contents and predated the new compiler session.
 After deleting the seed worktree, clean Cargo and the edited program printed the same output.
-Two separate cold Subrosa stores produced identical executable and PDB bytes. The edited pair matched them.
+Two separate cold subrosa stores produced identical executable and PDB bytes. The edited pair matched them.
 LLVM matched the executable's GUID and age to the 1,241,088-byte PDB.
 All seven source checksums and line tables resolved to the edited worktree.
 The archived commands, raw products, and inspection are in `u4-windows-output-link/`. This run collected no timing pairs.
@@ -296,7 +296,7 @@ The fixture and counters are in `u4-store-recovery/holds_profile.py` and `holds-
 ## Coverage, fuzzing, and edit inputs
 
 The installed macOS binary at `ee1d7f36` passed a real test with coverage.
-A second test edit chose the other branch. Subrosa and `cargo-llvm-cov` agreed on both branch counts and the untouched function.
+A second test edit chose the other branch. subrosa and `cargo-llvm-cov` agreed on both branch counts and the untouched function.
 The state fuzz target completed 2,000 inputs with seed 731927 and reported no finding.
 
 Three runs counted allocations and reallocations during the public edit reader call. Each input contained distinct paths and plain replacement text.
@@ -330,17 +330,17 @@ The profile and verified inventories are in `u4-snapshot-allocations/`.
 
 ## Affected build packages
 
-The old Cargo-Rail comparison included nine import changes in the Subrosa plan for one edited file.
-Committing the import left one changed file. Subrosa needed a completed workspace build to identify the affected packages.
+The old Cargo-Rail comparison included nine import changes in the subrosa plan for one edited file.
+Committing the import left one changed file. subrosa needed a completed workspace build to identify the affected packages.
 With both builds recorded, both planners selected `math` and its consumer `app`. Both excluded `spare`.
 In one semver trial, both tools selected `semver` for the edit to `src/lib.rs`.
-On ripgrep, the original Subrosa plan marked ten workspace packages as roots for an edit to `crates/core/main.rs`.
+On ripgrep, the original subrosa plan marked ten workspace packages as roots for an edit to `crates/core/main.rs`.
 The prerequisite closure contained 42 packages. The `grep-pcre2` compiler record examined the workspace root and read three other source files.
 Commit `3c8fe3a9` keeps each requested root and distinguishes a directory's kind from its entries.
-The corrected Subrosa plan and Cargo-Rail both requested only `ripgrep`. Subrosa retained the 34 packages its build required, including `ripgrep`.
+The corrected subrosa plan and Cargo-Rail both requested only `ripgrep`. subrosa retained the 34 packages its build required, including `ripgrep`.
 Cargo-Rail marked its build evidence incomplete because it lacked build-script output.
 Cargo-Rail 0.32.0 also emitted decisions for other work. These runs qualify the build package selection.
-One release pair took 191 ms for Subrosa and 261 ms for Cargo-Rail. Preparing their build evidence took 8.167 s and 7.672 s respectively.
+One release pair took 191 ms for subrosa and 261 ms for Cargo-Rail. Preparing their build evidence took 8.167 s and 7.672 s respectively.
 One pair gives no timing verdict. The plans and costs are in `u7-since/`.
 
 At `23197a51`, three Mac profiles measured an affected build plan on nine crates.
@@ -419,7 +419,7 @@ The executable still printed `2`. A fresh Cargo build printed `5`.
 The tracer recorded only the kind of the path.
 The installed commands and source fixture are under `u6-metadata/`. The regression at `4b41bf3a` also fails through `sr run`.
 
-An installed selected test read the length directly. After the file grew, Subrosa and Cargo both ran the case and reported its failed assertion.
+An installed selected test read the length directly. After the file grew, subrosa and Cargo both ran the case and reported its failed assertion.
 
 The candidate on macOS printed the same lengths as fresh Cargo. A second fixture declared the same input and read its modification time.
 With identical file bytes, the candidate matched four fresh Cargo executables. The build script ran on each edit and reused its result between edits.
@@ -456,7 +456,7 @@ Two cold Cargo checks of the same buffer also differed when a script checked the
 An in-place save passed. A replacement save failed. The commands and replies are under `u6-editor/`.
 
 An ordinary Mac build held a two-byte file open while a separate process replaced its name with a five-byte file.
-The script read the lengths through the open file and the name. Subrosa returned SR5032 and published no executable.
+The script read the lengths through the open file and the name. subrosa returned SR5032 and published no executable.
 With the same file at both reads, the program printed `2 2`. Both results are under `u6-metadata/`.
 
 At `889cb35d`, Linux x64 and arm64 passed the two editor checks and the trace version check.
@@ -470,7 +470,7 @@ This measures the file data. The limit for all retained workspaces on each suppo
 
 ## Blaze on Mac
 
-Blaze 0.20261105.4 identified compiler commit `16d1ffac1`. Fresh Cargo and Subrosa both used its installed sysroot.
+Blaze 0.20261105.4 identified compiler commit `16d1ffac1`. Fresh Cargo and subrosa both used its installed sysroot.
 Both printed only the lower-case match at the base. After the frozen body edit, both printed both matches.
 The Blaze build reached `ignore` before the six-minute probe ended. There is no matched executable time.
 The isolated daemon recorded its shutdown. The commands and program output are under `u7-blaze-ripgrep/`.
@@ -486,12 +486,12 @@ This single trial qualifies process isolation. The raw commands and both status 
 Blaze reports 56 ms against Cargo's 508 ms for a one-function edit on Linux x64. Blaze identifies these as v1 results.
 Dioxus Labs reports 360 ms against Cargo's 1.28 s for one ripgrep edit on a warm Linux x64 daemon.
 Its build compiles changed functions. Its check calls Cargo for the stock compiler verdict.
-These trials used each project's own edits and hosts. Subrosa has no matched speed ratio for either tool.
+These trials used each project's own edits and hosts. subrosa has no matched speed ratio for either tool.
 [Blaze v1 results](https://github.com/indexable-inc/blaze/blob/e930296/README.md#how-fast) · [rustd results and scope](https://github.com/DioxusLabs/rustd/blob/ebcd234a02f7/README.md#results)
 
 ## Released compilers on native arm64
 
-The November 27 comparison uses Subrosa `0d8df1d2`, Cargo 1.100.0, Blaze 0.20261127.0, rustd nightly, and huacnlee/cargo 0.103.0-1.
+The November 27 comparison uses subrosa `0d8df1d2`, Cargo 1.100.0, Blaze 0.20261127.0, rustd nightly, and huacnlee/cargo 0.103.0-1.
 The rustd archive identifies itself as 0.0.0. Its asset ID and SHA-256 identify the release.
 Rustd requires Rust 1.99.0. Blaze identifies its compiler as nightly-2026-10-27. The stock controls include these toolchains.
 [Blaze release](https://github.com/indexable-inc/blaze/releases/tag/v0.20261127.0) · [rustd release](https://github.com/DioxusLabs/rustd/releases/tag/nightly) · [Cargo fork release](https://github.com/huacnlee/cargo/releases/tag/v0.103.0-1)
@@ -503,16 +503,16 @@ The base and unchanged executable print one matching line. The edited executable
 
 | Tool | Build command after preparation |
 | --- | --- |
-| Subrosa | `sr --offline -j2 build --locked --isolated -p ripgrep --kind bin` |
+| subrosa | `sr --offline -j2 build --locked --isolated -p ripgrep --kind bin` |
 | Cargo | `cargo build --locked --offline -j2 -p ripgrep --bin rg` |
 | rustd | `cargo rustd build -p ripgrep --bin rg` |
 | Blaze, standalone | `blaze build --standalone --workers 2 -p ripgrep --bin rg -o target/rg` |
 | Blaze, default executable | `blaze build --workers 2 -p ripgrep --bin rg -o target/rg` |
 | huacnlee/cargo | Run the Cargo command with the fork's LLVM backend, one compiler frontend thread, and `--config profile.dev.debug=true`. |
 
-Blaze and rustd accepted a crate whose unused function used a moved `String`. Cargo and Subrosa rejected it with `E0382` on both hosts.
+Blaze and rustd accepted a crate whose unused function used a moved `String`. Cargo and subrosa rejected it with `E0382` on both hosts.
 The build and execution times cover the tested program output. Compiler verdicts and full debugger equivalence require their own checks.
-The Mac unchanged build reran 17 actions. Linux reran 16. Each action reported native metadata that Subrosa could not validate.
+The Mac unchanged build reran 17 actions. Linux reran 16. Each action reported native metadata that subrosa could not validate.
 The Mac final executable action took 2.876 s on the unchanged build. The Linux trace measured 2.339 s for that action.
 The raw turns, compiler identities, release digests, cleanup records, and scripts are under `u7-release-peers/` in the upgrade evidence.
 

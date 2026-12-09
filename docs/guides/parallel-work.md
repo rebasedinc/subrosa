@@ -27,7 +27,7 @@ store  /private/tmp/sr-guides/store · 486.2 MiB of 231.5 GiB · working set 486
 ```
 
 On APFS, the physical column counts shared blocks once. A file-by-file allocation total can count the same blocks for several clones.
-Subrosa can compress private Rust libraries, metadata, and build-script executables before it publishes them.
+subrosa can compress private Rust libraries, metadata, and build-script executables before it publishes them.
 
 ## A second worktree
 
@@ -108,7 +108,7 @@ SR5029 can therefore report a test with zero machine CPU slots and a memory rese
 A command that writes the workspace, such as `sr import`, waits for the workspace lock (SR5048).
 
 If the operating system reports a cleanup error, commands waiting for that process tree receive the error.
-Subrosa holds its CPU slots until the operating system confirms that the tree has stopped.
+subrosa holds its CPU slots until the operating system confirms that the tree has stopped.
 
 On Windows, `sr import` and `sr fetch` release their store files before returning. You can then move a private store.
 The shared admission service stays available for other commands.

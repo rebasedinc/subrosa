@@ -1,13 +1,13 @@
 # Repeated default workflows on Windows x64
 
-Subrosa executable BLAKE3 digest `33f623964b3839cacbc6224e66cc7f377ba9a932f2952c82cc6789b225d7fe22`.
+subrosa executable BLAKE3 digest `33f623964b3839cacbc6224e66cc7f377ba9a932f2952c82cc6789b225d7fe22`.
 
 The Windows runner used the corrected worktree reservation. It rebuilt the executable from the candidate's product sources.
 The rebuilt executable has a different digest from the daily run.
 
 Each trial invoked the same single-pair command from the daily suite. Both tools used the default project settings.
 Each invocation restarts the tool order. A multi-trial command alternates the tool order. The tables give median values across completed invocations.
-Each cell gives the comparison tool first and Subrosa second. Disk writes cover the whole device. A dash marks a missing or incompatible counter.
+Each cell gives the comparison tool first and subrosa second. Disk writes cover the whole device. A dash marks a missing or incompatible counter.
 
 [Commands, host, counters, and individual trials](pairs.jsonl.gz)
 

@@ -2,7 +2,7 @@
 //! Mitts. It takes the `N` crates ([`COUNT`] by default) of the compatibility list that built as under Cargo in the
 //! least time (`benchmarks/compatibility/results.jsonl`), at the versions and the lock time of that list. For each
 //! crate, Cargo, Mitts, and subrosa each build [`TREES`] fresh worktrees of one commit at once, cold. Each tool fetches
-//! the dependencies into its own empty state outside the measure, then builds offline. Subrosa runs as a trial, with no
+//! the dependencies into its own empty state outside the measure, then builds offline. subrosa runs as a trial, with no
 //! import, as a new user meets it first. Mitts shares the units of the workspace across worktrees, as subrosa does.
 //!
 //! Each crate gives the wall time, the CPU time, the reported compiler units, the bytes written, and the peak memory of each

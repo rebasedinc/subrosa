@@ -11,7 +11,7 @@ The daily suite used the executable from each verified platform archive. [Standa
 
 [Daily workflows](#macos-arm64) · [Repeated trials](additional/README.md) · [Cargo baselines](#cargo-baselines-and-model-benchmarks) · [Registry resolution](resolution/README.md) · [Top 1,000 builds](compatibility/README.md) · [Bun migration](bun/README.md)
 
-Each pair gives the comparison tool first and Subrosa second. CPU and peak memory cover the workload process tree.
+Each pair gives the comparison tool first and subrosa second. CPU and peak memory cover the workload process tree.
 Device writes cover the host device during the measurement. A dash marks a missing reading.
 Writeback can occur after a command exits. Compare allocated disk space in the separate worktree tables.
 
@@ -30,7 +30,7 @@ The Mac ran on AC power. The three busiest processes together used 16.6% of one 
 [Reproduce the daily workflows](../benches/README.md#quick-daily-benchmarks) · [Bun migration](bun/README.md)
 
 Each single pair describes one observation.
-The affected-package benchmark on this measured revision compared Subrosa with Cargo-Rail. The current harness checked both forms of the plan against a stock Cargo rebuild on all four platforms. [Current affected-package results](additional/README.md#affected-packages-after-a-change)
+The affected-package benchmark on this measured revision compared subrosa with Cargo-Rail. The current harness checked both forms of the plan against a stock Cargo rebuild on all four platforms. [Current affected-package results](additional/README.md#affected-packages-after-a-change)
 
 ![Wall time for the twelve daily workflows on four platforms](workflows.svg)
 
@@ -44,7 +44,7 @@ The affected-package benchmark on this measured revision compared Subrosa with C
 ## Daily performance targets
 
 The target for these four operations is a 10× reduction in elapsed time against Cargo.
-Each cell divides Cargo time by Subrosa time in the daily pair. A value below 10 falls short in that observation.
+Each cell divides Cargo time by subrosa time in the daily pair. A value below 10 falls short in that observation.
 
 | Host | Warm check | Warm build | Second worktree | Branch switch |
 | --- | ---: | ---: | ---: | ---: |
@@ -278,7 +278,7 @@ The 100, 1,000, and 10,000-member workspaces each used up to four dependencies p
 The Cargo records include CPU time and maximum RSS for a single process where the operating system supplied those counters.
 [Cargo samples](raw/macos/cargo/) · [Model microbenchmarks](raw/macos/micro.jsonl)
 
-Two Tokio worktrees ran 236 integration tests each. The Subrosa store occupied 416,731,136 bytes after both runs.
+Two Tokio worktrees ran 236 integration tests each. The subrosa store occupied 416,731,136 bytes after both runs.
 Of that total, 416,718,848 bytes were pinned. Its configured budget was 536,870,912 bytes.
 [Tokio worktree disk measurements](raw/macos/tokio-disk.txt)
 

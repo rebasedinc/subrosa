@@ -1,6 +1,6 @@
 # Crates.io resolution
 
-Subrosa `3530ef3a32b8cc5a63eb60fef1498a561a46b0d8` and Cargo read crates.io index `fe6b83c18e59e99352af20e4160fd7779fb577f7` from 2026-12-07T17:02:19+00:00.
+subrosa `3530ef3a32b8cc5a63eb60fef1498a561a46b0d8` and Cargo read crates.io index `fe6b83c18e59e99352af20e4160fd7779fb577f7` from 2026-12-07T17:02:19+00:00.
 The job ran on a 128 GiB Linux Arm64 host with sixteen workers.
 The independent Cargo resolver came from commit `3960fa69bb617e3d93c4ddc087c1b32bf12ad907`. [Comparison tool](../../tools/resolve-compare/Cargo.toml)
 
@@ -10,14 +10,14 @@ It included **391,462 crates** and excluded 8,840 all-yanked crates.
 | Measure | Numerator / denominator |
 | --- | --- |
 | Selected crates with a result | 391,462 / 391,462 (100.00%) |
-| Subrosa resolved among completed comparisons | 387,555 / 391,462 (99.00%) |
+| subrosa resolved among completed comparisons | 387,555 / 391,462 (99.00%) |
 | Cargo resolved among completed comparisons | 387,545 / 391,462 (99.00%) |
-| Subrosa resolved where Cargo resolved | 387,507 / 387,545 (99.99%) |
+| subrosa resolved where Cargo resolved | 387,507 / 387,545 (99.99%) |
 | Exact package versions, features, and bindings among joint successes | 310,330 / 387,507 (80.08%) |
 
-Each resolver had ten seconds per root. Subrosa reached that limit on 0 roots. Cargo reached it on 13.
+Each resolver had ten seconds per root. subrosa reached that limit on 0 roots. Cargo reached it on 13.
 A timeout counts as an unsuccessful solve. The comparison requested dependencies from all tables and enabled all root features.
-Cargo resolved 38 roots that Subrosa rejected. [Those root outcomes](solver-failures.jsonl)
+Cargo resolved 38 roots that subrosa rejected. [Those root outcomes](solver-failures.jsonl)
 
 | Comparison outcome | Crates |
 | --- | ---: |

@@ -178,7 +178,7 @@ fn an_update_keeps_the_previous_version_and_a_rollback_restores_it() {
 /// Contract (`docs/specs/v0.1.md`, install): with the URL of the releases of a GitHub repository, `sr self update`
 /// takes the archive and its receipt of the latest release, and those of the release of a version that it names. Catches
 /// an update that asks GitHub for another path, which no release answers, so no public update works. Oracle: the
-/// paths of the release assets of GitHub, `latest/download/<file>` and `download/<tag>/<file>`, and the Subrosa
+/// paths of the release assets of GitHub, `latest/download/<file>` and `download/<tag>/<file>`, and the subrosa
 /// release tag, `subrosa-v<version>`, written by hand.
 #[test]
 fn an_update_asks_for_the_latest_release_or_for_the_tag_of_a_version() {

@@ -827,7 +827,7 @@ impl Walk<'_> {
 
 /// Places the private copy of the file `source` at `target`, and gives the digest of its bytes: a hard link for a
 /// pinned debug name, a clone where the volume makes one, which the digest then reads, else one bounded read that
-/// fills the copy and its digest. Windows copies the file itself, and the digest reads the source.
+/// fills the copy and its digest.
 fn copied(source: &Path, target: &Path, metadata: &fs::Metadata, pinned: bool) -> io::Result<B3> {
     let mut output = None;
     let path = if pinned {
@@ -838,14 +838,6 @@ fn copied(source: &Path, target: &Path, metadata: &fs::Metadata, pinned: bool) -
         #[cfg(target_os = "linux")]
         fs::set_permissions(target, metadata.permissions())?;
         target
-    } else if cfg!(windows) {
-        // The copy of Windows takes less time than a read and a write of each block here: 123 ms against 272 ms for
-        // the 259 files of ripgrep. It keeps the read-only attribute of its source, and the compiler writes its state.
-        fs::copy(source, target)?;
-        if metadata.permissions().readonly() {
-            fs::set_permissions(target, crate::sys::fs::writable(metadata.permissions()))?;
-        }
-        source
     } else {
         output = Some(fs::File::create_new(target)?);
         source
@@ -863,7 +855,12 @@ fn copied(source: &Path, target: &Path, metadata: &fs::Metadata, pinned: bool) -
         return Err(io::ErrorKind::InvalidData.into());
     }
     if let Some(output) = output {
-        output.set_permissions(metadata.permissions())?;
+        let permissions = metadata.permissions();
+        output.set_permissions(if cfg!(windows) {
+            crate::sys::fs::writable(permissions)
+        } else {
+            permissions
+        })?;
     }
     Ok(hash.digest())
 }

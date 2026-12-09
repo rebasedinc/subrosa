@@ -229,16 +229,15 @@ impl Exec<'_> {
         kept.map_err(|error| vec![super::store_error(&error)])
     }
 
-    /// Why the failed run of action `index` in `miss`, which gave `result`, goes again at once ([`Again`]). Else its
-    /// failure, which names each path of `refused_writes` that its write rule refused. Cargo gives scripts its whole
-    /// environment. A script that fails without a variable can succeed when it receives that variable.
+    /// Retries a failed script when it needs sources or a declared environment variable.
+    /// Its final diagnostic names refused writes and omitted shell variables.
     pub(super) async fn failed_run(
         &self,
         cx: &mut Cx<'_>,
         index: usize,
         miss: &Miss,
         result: ProcessResult,
-        refused_writes: &[PathBuf],
+        observed: (&[PathBuf], Option<String>),
     ) -> Result<Again, Failed> {
         let (result, directives) = (cx.runtime())
             .blocking(0, move || {
@@ -258,7 +257,7 @@ impl Exec<'_> {
         if sources || !declared.is_empty() {
             Ok(Again { declared, sources })
         } else {
-            Err(vec![self.run_failed(cx, index, miss, &result, refused_writes).await?])
+            Err(vec![self.run_failed(cx, index, miss, &result, observed).await?])
         }
     }
 
@@ -399,7 +398,7 @@ impl Exec<'_> {
         index: usize,
         miss: &Miss,
         result: &ProcessResult,
-        refused_writes: &[PathBuf],
+        (refused_writes, missing): (&[PathBuf], Option<String>),
     ) -> Result<Diagnostic, Failure> {
         let commands = refused(miss, index);
         if !commands.is_empty() {
@@ -441,6 +440,7 @@ impl Exec<'_> {
                 failed = failed.note(format!("its standard {stream} begins:\n{head}"));
             }
         }
+        failed.notes.extend(missing);
         // A run that found no standard library of a target that the view lacks names the key that adds it.
         if let Ok(stderr) = result.stderr.reader() {
             let outline = cx.get::<crate::project::Load>(&self.project).await?;

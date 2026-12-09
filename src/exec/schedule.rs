@@ -2890,14 +2890,9 @@ impl<'p> Exec<'p> {
                 }
             }
             Step::Failed(index, miss, (result, refused, missing), token) => {
-                match self.failed_run(cx, index, &miss, result, &refused).await {
+                match self.failed_run(cx, index, &miss, result, (&refused, missing)).await {
                     Ok(again) => self.again(runtime, cx, index, (miss, token), again).await,
-                    Err(mut failure) => {
-                        if let (Some(error), Some(note)) = (failure.first_mut(), missing) {
-                            error.notes.push(note);
-                        }
-                        Stepped::Failed(index, failure)
-                    }
+                    Err(failure) => Stepped::Failed(index, failure),
                 }
             }
             Step::Doc(index, work) => Stepped::Doc(index, doc::step(self, cx, index, work).await),

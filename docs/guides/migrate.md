@@ -117,6 +117,10 @@ A Cargo patch scoped to a source URL stops migration with SR3003. The Cargo file
 
 A build script that runs Cargo can require extra configuration. [Nested builds](reference/nested-builds.md)
 
+Import reads package, source, license, and advisory rules from `deny.toml` and `.cargo/audit.toml`.
+Review each reported setting and each exception before retiring the corresponding Cargo check.
+Require `supply-chain` in the root policy and run `sr ci --locked` for your target and feature contexts. [Dependency policy](ci.md#check-dependency-policy)
+
 An import preserves Cargo’s `split-debuginfo` profile setting. Each compiler uses a layout that it supports for its target.
 For an older import, replace the generated `"-Csplit-debuginfo=unpacked"` entry in the profile’s `rustflags` with `split-debuginfo = "unpacked"`.
 Keep the other flags in their original order.

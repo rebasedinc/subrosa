@@ -19,7 +19,7 @@ Each link is a plain Markdown page.
 - [Shorten async rebuilds](async-builds.md): move selected async methods into a private helper crate.
 - [Parallel work](parallel-work.md): work in several worktrees and branches with one store.
 - [Agents](agent-workflows.md): let an agent run `sr` and read its results.
-- [CI](ci.md): run the required checks in GitHub Actions or another CI, and keep the store in the CI cache.
+- Enforce dependency policy and share signed release libraries with developers and CI runners. [CI](ci.md)
 - [Container images](containers.md): build an image whose layer of dependencies stays after an edit of your code.
 - [Editors](editors.md): connect rust-analyzer, and format on save.
 

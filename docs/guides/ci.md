@@ -87,6 +87,8 @@ deny = [{ package = "obsolete", reason = "The team removed this dependency" }]
 
 Run `sr ci --locked`. SR6020 names the package, the rule, and the fix.
 The check uses the sources, versions, features, and dependent packages that the build plan selects.
+A package ban or feature restriction can change which version `sr lock` selects. If no permitted version fits, resolution reports the conflict.
+CI checks advisories and licenses against the selected host and target packages, including after a build cache hit.
 A package can satisfy an SPDX `OR` expression with either license. It must satisfy both licenses in an `AND` expression.
 
 The release includes the checksum of a RustSec snapshot. The first check reads the archive and stores its verified index.
@@ -99,8 +101,9 @@ Use `git` for permitted repository URLs and `targets` for target triples. Use `f
 Give each exception a package, rule, reason, and expiry date. An optional `via` list restricts it to the named direct dependents.
 An expired exception fails CI. For a license file, `clarify` binds the reviewed `expression` to its `package`, `file`, and `blake3` digest.
 
-`sr import` reads `deny.toml` and `.cargo/audit.toml`. Its report names keys that need review.
-Review imported exceptions and set their expiry before enabling them.
+`sr import` reads `deny.toml` and `.cargo/audit.toml`. Review each reported key and set an expiry for each imported exception.
+Keep a separate check for any rule you still need outside the imported policy.
+Keep a full-lock audit when you also need findings for dependencies outside the configured build plans.
 
 ## Incremental state
 
@@ -142,13 +145,14 @@ states that commit. A tag or a branch names no commit, so the step fails unless 
 | --- | --- | --- |
 | `run` | `ci` | The arguments of `sr`, as words separated by spaces. No word is a glob, and a quote groups no words. |
 | `version` | The release of the commit of the action | The version of the release of `sr`, such as `0.1.0`. |
+| `remote` | Repository variable `SUBROSA_REMOTE` | The bucket URL and public verifier for signed team builds. [Team store setup](#share-a-protected-branchs-builds) |
 | `submit-dependencies` | `false` | When `true`, a push to the default branch submits the dependencies to GitHub. See [Dependency submission](#dependency-submission). |
 
 The action runs `sr` in the root of the checkout, so the root of the project is the root of the repository. It runs
 on the hosts of the release: Linux x86_64 and AArch64 with glibc 2.39 or later, such as `ubuntu-24.04`, macOS on Apple
 silicon, and Windows x86_64.
 
-The steps of the action:
+With the default repository cache, the action runs these steps.
 
 | Step | What it does |
 | --- | --- |
@@ -204,6 +208,10 @@ jobs:
       - uses: rebasedinc/subrosa@<release-commit>
         with:
           run: build --release
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.TEAM_READ_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.TEAM_READ_SECRET_ACCESS_KEY }}
   sign:
     needs: build
     if: github.event_name == 'push' && github.ref_protected && startsWith(github.ref, 'refs/heads/')
@@ -223,7 +231,8 @@ jobs:
           SUBROSA_REMOTE_SIGNING_KEY: ${{ secrets.SUBROSA_REMOTE_SIGNING_KEY }}
 ```
 
-Give a private bucket's build job separate read credentials. Keep write credentials and the signing seed in the protected `team-signing` environment.
+For a public bucket, omit the two reader credentials. Give a private bucket's build job separate read credentials.
+Keep write credentials and the signing seed in the protected `team-signing` environment.
 Restrict that environment to the protected branches. The signing job receives the build's files and runs no project command.
 
 A macOS Arm64 producer runs native library compiles in a private source tree with an enforced read policy.
@@ -246,7 +255,7 @@ The `build` record counts compiled and reused units. Run `sr store verify` to ve
 
 ## Keep the store in the CI cache
 
-The action keeps the store. On another CI system, do the same steps:
+The default GitHub action cache keeps the store. On another CI system, use these steps.
 
 1. Put the store on the volume of the checkout, with the variable `SUBROSA_STORE`. Each final file in `target/` then
    takes no new blocks ([Final files](reference/support.md#final-files-in-target)).

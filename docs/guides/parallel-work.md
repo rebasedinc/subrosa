@@ -7,6 +7,9 @@ Work in several worktrees and branches with one store.
 Worktrees and projects on the same machine can use one store. They reuse an output when subrosa verifies its compiler, configuration, and inputs.
 The machine key `store` names its directory ([Configuration](reference/configuration.md)).
 
+Give a new machine access to signed release libraries from a protected CI branch.
+An eligible build verifies the result before reuse. Further local hits send zero requests. [Set up the team store](ci.md#share-a-protected-branchs-builds)
+
 `sr store stats` counts the bytes of the store, by class:
 
 ```console

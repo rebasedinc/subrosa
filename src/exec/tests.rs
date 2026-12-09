@@ -5643,22 +5643,32 @@ fn serve(listener: &std::net::TcpListener, sdk: &Path, change: fn(&Path)) -> std
 
 /// `FindFirstFileW` on `..\sdk\*.dll`, as MSBuild asks for the assemblies of .NET.
 #[cfg(windows)]
-const DLLS: &str = r#"#[link(name = "kernel32")]
+fn dlls(body: &str) -> String {
+    const SEARCH: &str = r#"#[link(name = "kernel32")]
 unsafe extern "system" {
     fn FindFirstFileW(name: *const u16, found: *mut [u32; 148]) -> isize;
     fn FindNextFileW(find: isize, found: *mut [u32; 148]) -> i32;
     fn FindClose(find: isize) -> i32;
 }
 
-fn list() {
+fn searches(count: usize) -> usize {
     let name: Vec<u16> = "..\\sdk\\*.dll".encode_utf16().chain([0]).collect();
     let mut found = [0; 148];
-    let find = unsafe { FindFirstFileW(name.as_ptr(), &mut found) };
-    assert_ne!(find, -1);
-    while unsafe { FindNextFileW(find, &mut found) } != 0 {}
-    unsafe { FindClose(find) };
+    let handles: Vec<_> = (0..count).map(|_| {
+        let find = unsafe { FindFirstFileW(name.as_ptr(), &mut found) };
+        assert_ne!(find, -1);
+        find
+    }).collect();
+    let mut entries = handles.len();
+    for find in handles {
+        while unsafe { FindNextFileW(find, &mut found) } != 0 { entries += 1; }
+        unsafe { FindClose(find) };
+    }
+    entries
 }
 "#;
+    format!("{SEARCH}\nfn list() {{ {body} }}")
+}
 
 /// Contract: a directory query keys the entries that it returned. A build script lists `sdk` and then holds a
 /// connection of the test. Meanwhile the test makes and removes `ngen.lock` in `sdk`, as the NGen service of .NET does
@@ -5672,7 +5682,8 @@ fn list() {
 #[test]
 fn a_directory_query_keys_the_entries_that_it_returned() {
     let read_dir = "fn list() {\n    std::fs::read_dir(\"../sdk\").unwrap().for_each(drop);\n}\n";
-    for list in [DLLS, read_dir] {
+    let dlls = dlls("searches(1);");
+    for list in [dlls.as_str(), read_dir] {
         let scratch = Scratch::new();
         let (root, sdk, listener) = listing(&scratch, list);
         let writer = serve(&listener, &sdk, |sdk| {
@@ -5694,6 +5705,12 @@ fn a_directory_query_keys_the_entries_that_it_returned() {
         );
         let (_, warm) = scratch.build(&root);
         assert_eq!(warm, Vec::<String>::new(), "{list}");
+        // A change to an existing file can leave the parent directory timestamp unchanged.
+        fs::write(sdk.join("component-000.dll"), "longer").unwrap();
+        let writer = serve(&listener, &sdk, |_| {});
+        let (_, resized) = scratch.build(&root);
+        writer.join().unwrap();
+        assert_eq!(resized, ["build_script_build.exe"], "{list}");
         fs::write(sdk.join("new.dll"), "").unwrap();
         let writer = serve(&listener, &sdk, |_| {});
         let (_, again) = scratch.build(&root);
@@ -5703,6 +5720,21 @@ fn a_directory_query_keys_the_entries_that_it_returned() {
             "{list}: {again:?}"
         );
     }
+}
+
+/// Simultaneous SDK searches must let a build finish with a stable directory.
+/// A scan that starts recording on its second page falsely reports SR5032.
+#[cfg(windows)]
+#[test]
+fn concurrent_directory_searches_keep_their_own_start() {
+    let scratch = Scratch::new();
+    let list = dlls("assert_eq!(searches(24), 24 * 200);");
+    let (root, sdk, listener) = listing(&scratch, &list);
+    let writer = serve(&listener, &sdk, |_| {});
+    let (cold, _) = scratch.run(&root, Mode::Build);
+    writer.join().unwrap();
+    assert_eq!(cold.stale.as_ref().map(|error| error.code), None);
+    assert!(cold.passed(), "{:?}", cold.report.failed);
 }
 
 /// `FindFirstFileW` and one `FindNextFileW` on `..\sdk\*`, then `FindClose`: a query that its program stops before
@@ -5774,7 +5806,7 @@ fn a_directory_query_that_its_program_stops_keys_the_entries_that_it_returned() 
 #[test]
 fn a_new_entry_of_a_directory_query_while_its_program_runs_fails_the_build() {
     let scratch = Scratch::new();
-    let (root, sdk, listener) = listing(&scratch, DLLS);
+    let (root, sdk, listener) = listing(&scratch, &dlls("searches(1);"));
     let writer = serve(&listener, &sdk, |sdk| fs::write(sdk.join("late.dll"), "").unwrap());
     let (changed, _) = scratch.run(&root, Mode::Build);
     writer.join().unwrap();
@@ -7241,7 +7273,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (386, "e5affad9d4725d1a9761fbb0ea60469f92da71f8f1c7ef8ec46f3bbde9f7ba73");
+    const PINNED: (u32, &str) = (387, "ab7a8c394a407650de3363b3b6ae5530929886789b267d6e70f088a937265882");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),

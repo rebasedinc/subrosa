@@ -292,20 +292,33 @@ pub(crate) const DIRECTORY_BYTES: usize = 64 * 1024;
 #[cfg(windows)]
 pub(crate) const LISTING_ENTRIES: u32 = 1 << 20;
 
-/// The bytes that a listing digest takes for one entry of a directory query ([`Call::Listing`]): the bytes of its
-/// UTF-16 name as a little-endian `u16`, the name, and its kind in one byte. Bit 0 marks a directory, and bit 1 a
-/// reparse point. Each information class of a directory entry holds the attributes at offset 56, after the times and
-/// the sizes. `None` for a name of more than 255 units, or of an odd byte count.
+/// Appends the counted UTF-16 name and kind of one directory entry to its digest.
+/// Files also contribute their returned creation, write and change times, size, allocation and attributes.
+/// A read can change access time. A child can change directory times without changing the returned names.
 #[cfg(windows)]
-pub(crate) fn listed_entry<'o>(name: &[u8], attributes: u32, out: &'o mut [u8; 513]) -> Option<&'o [u8]> {
-    let len = u16::try_from(name.len())
-        .ok()
-        .filter(|&len| len <= 510 && len % 2 == 0)?;
-    let end = 2 + name.len();
-    out[..2].copy_from_slice(&len.to_le_bytes());
-    out[2..end].copy_from_slice(name);
-    out[end] = u8::from(attributes & 0x10 != 0) | u8::from(attributes & 0x400 != 0) << 1;
-    Some(&out[..=end])
+pub(crate) fn listed_entry(header: &[u8], name: &[u8], mut update: impl FnMut(&[u8])) -> bool {
+    let Some(attributes) = header
+        .get(56..60)
+        .and_then(|bytes| bytes.first_chunk())
+        .map(|bytes| u32::from_le_bytes(*bytes))
+    else {
+        return false;
+    };
+    let Ok(len) = u16::try_from(name.len()) else {
+        return false;
+    };
+    if len > 510 || !len.is_multiple_of(2) {
+        return false;
+    }
+    update(&len.to_le_bytes());
+    update(name);
+    let directory = attributes & 0x10 != 0;
+    update(&[u8::from(directory) | u8::from(attributes & 0x400 != 0) << 1]);
+    if !directory {
+        update(&header[8..16]);
+        update(&header[24..60]);
+    }
+    true
 }
 
 /// Visits the defined bytes of each FILE_ID_64_EXTD_DIR_INFORMATION entry in returned order.

@@ -1,7 +1,7 @@
 //! The digest of each complete directory query ([`Call::Listing`]). The entries that the query returned are its input:
 //! a search name such as `<.dll`, which `FindFirstFileW` makes of `*.dll`, selects some of them, and the name `*` each
 //! one. An entry that came and went at another time is no input. The first call of a query names the directory and
-//! the search name. Each call adds the name and the kind of each entry that it returned to a BLAKE3 hash. The call
+//! the search name. Each call hashes the returned entries with [`listed_entry`]. The call
 //! that ends the query records the digest, and the validator repeats the query after the run. A program can stop a
 //! query early: it closes the handle before the query ends, as the loader of the CLR does in a directory of native
 //! images. Such a query records the digest of the entries that it returned, at its path with `|` and their count. The
@@ -59,7 +59,7 @@ pub(super) struct Query {
 
 /// Starts the digest of the query on `handle`, whose first call names the directory `dir` and the search name `name`.
 pub(super) fn begin(handle: usize, dir: &[u8], name: &[u16]) {
-    forget(handle);
+    close(handle);
     for slot in &SLOTS {
         if slot.busy.swap(true, Acquire) {
             continue;
@@ -110,18 +110,22 @@ pub(super) fn reply(
     // Only the first call can restart the scan. Each other flag can change which entries the query returns.
     let plain = flags & !3 == 0 && (!query.started || flags & 1 == 0);
     let sequential = status == 0 && plain;
+    let ended = plain && (status == 0xc000_000f || (query.started && status == 0x8000_0006));
     let complete = page(sequential.then_some(&mut *query));
-    // STATUS_NO_MORE_FILES and STATUS_NO_SUCH_FILE end the query.
-    if matches!(status, 0x8000_0006 | 0xc000_000f) && slot.handle.load(Acquire) == handle {
-        record::reply(
-            Call::Listing,
-            (Validation::Repeat, later),
-            &query.hash.finish(),
-            query.path.event(),
-        );
-    }
     query.started = true;
     query.later |= later;
+    if slot.handle.load(Acquire) == handle {
+        if ended {
+            record::reply(
+                Call::Listing,
+                (Validation::Repeat, query.later),
+                &query.hash.finish(),
+                query.path.event(),
+            );
+        } else if !sequential || !complete {
+            query.prefix();
+        }
+    }
     // No other thread claims the slot while this thread holds `busy`.
     if !sequential || !complete {
         slot.handle.store(0, Release);
@@ -142,17 +146,8 @@ pub(super) fn close(handle: usize) {
     }
     // SAFETY: this thread holds `busy`.
     let query = unsafe { &mut *slot.query.get() };
-    if slot.handle.load(Acquire) == handle
-        && query.entries > 0
-        && query.path.push(b"|")
-        && query.path.number(u64::from(query.entries))
-    {
-        record::reply(
-            Call::Listing,
-            (Validation::Repeat, query.later),
-            &query.hash.finish(),
-            query.path.event(),
-        );
+    if slot.handle.load(Acquire) == handle {
+        query.prefix();
     }
     // No other thread claims the slot while this thread holds `busy`.
     slot.handle.store(0, Release);
@@ -162,21 +157,47 @@ pub(super) fn close(handle: usize) {
 /// Ends the query on `handle`, which failed, or which another thread also holds, with no record.
 pub(super) fn forget(handle: usize) {
     // One slot at most holds the handle.
-    let _ = (SLOTS.iter()).any(|slot| slot.handle.compare_exchange(handle, 0, AcqRel, Relaxed).is_ok());
+    if (SLOTS.iter()).any(|slot| slot.handle.compare_exchange(handle, 0, AcqRel, Relaxed).is_ok()) {
+        // Concurrent or interrupted calls cannot certify the order of the entries.
+        record::unverified(true);
+    }
 }
 
 impl Query {
-    /// Adds the name and kind in enumeration order. A query beyond the entry limit loses its digest.
-    pub(super) fn add(&mut self, name: &[u8], attributes: u32, out: &mut [u8; 513]) -> bool {
-        let Some(bytes) = listed_entry(name, attributes, out) else {
-            return false;
-        };
-        if self.entries == LISTING_ENTRIES {
+    /// Records the entries observed before an early close or a change of query.
+    fn prefix(&mut self) {
+        if self.entries == 0 {
+            return;
+        }
+        if self.path.push(b"|") && self.path.number(u64::from(self.entries)) {
+            record::reply(
+                Call::Listing,
+                (Validation::Repeat, self.later),
+                &self.hash.finish(),
+                self.path.event(),
+            );
+        } else {
+            record::unverified(self.later);
+        }
+    }
+
+    /// Adds one returned entry. Its native header supplies the fields that the program received.
+    pub(super) fn add(&mut self, header: &[u8], name: &[u8]) -> bool {
+        if self.entries == LISTING_ENTRIES || !listed_entry(header, name, |bytes| self.hash.update(bytes)) {
             return false;
         }
-        self.hash.update(bytes);
         self.entries += 1;
         true
+    }
+}
+
+/// Publishes prefixes from open directory handles when the image exits.
+pub(super) fn finish() {
+    for slot in &SLOTS {
+        let handle = slot.handle.load(Acquire);
+        if handle != 0 {
+            close(handle);
+        }
     }
 }
 

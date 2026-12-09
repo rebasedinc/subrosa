@@ -1413,7 +1413,12 @@ unsafe fn opened(
             };
             (call, validation)
         });
-        remember(handle, path.as_bytes(), (lookup, redirected.is_some()));
+        remember(
+            handle,
+            path.as_bytes(),
+            (lookup, redirected.is_some()),
+            object.attributes & 2 == 0,
+        );
     }
     if let Some(physical) = redirected {
         observed_served(tag, physical);
@@ -1889,6 +1894,7 @@ unsafe extern "system" fn directory(
     name: *const Unicode,
     restart: u8,
 ) -> i32 {
+    let first = first_scan(file);
     // SAFETY: forward the original ABI and arguments.
     let result = unsafe {
         NtQueryDirectoryFile(
@@ -1904,7 +1910,7 @@ unsafe extern "system" fn directory(
         flags,
     };
     // SAFETY: the counted name of the call, or null, stays valid through it, as its buffer and its status block do.
-    unsafe { listed(file, query, name, (info.cast(), status)) };
+    unsafe { listed(file, query, name, (info.cast(), status), first) };
     result
 }
 
@@ -1920,6 +1926,7 @@ unsafe extern "system" fn directory_ex(
     flags: u32,
     name: *const Unicode,
 ) -> i32 {
+    let first = first_scan(file);
     // SAFETY: forward the original ABI and arguments.
     let result = unsafe { NtQueryDirectoryFileEx(file, event, apc, context, status, info, len, class, flags, name) };
     let query = FileQuery {
@@ -1930,7 +1937,7 @@ unsafe extern "system" fn directory_ex(
         flags,
     };
     // SAFETY: the counted name of the call, or null, stays valid through it, as its buffer and its status block do.
-    unsafe { listed(file, query, name, (info.cast(), status)) };
+    unsafe { listed(file, query, name, (info.cast(), status), first) };
     result
 }
 
@@ -1943,7 +1950,13 @@ static LISTED: [AtomicUsize; 16] = [const { AtomicUsize::new(0) }; 16];
 /// component lookups would key every ancestor directory. Later calls on the handle continue the same search. A query
 /// that ends also gives the digest of the entries that it returned ([`listing`]). `reply` holds the buffer of the query
 /// and its status block.
-unsafe fn listed(file: Handle, query: FileQuery, name: *const Unicode, reply: (*const u8, *const IoStatus)) {
+unsafe fn listed(
+    file: Handle,
+    query: FileQuery,
+    name: *const Unicode,
+    reply: (*const u8, *const IoStatus),
+    first: bool,
+) {
     let (result, class) = (query.status.cast_signed(), query.class);
     // Pending, partial, and empty listings all observe entries, also when a search pattern finds no file.
     if !(result >= 0 || matches!(result.cast_unsigned(), 0x8000_0005 | 0x8000_0006 | 0xc000_000f)) {
@@ -1971,14 +1984,15 @@ unsafe fn listed(file: Handle, query: FileQuery, name: *const Unicode, reply: (*
     let handle = file as usize;
     // The event of the query comes before the frames of its entries, so a reader knows the listing of each of them.
     if !LISTED.iter().any(|slot| slot.load(Acquire) == handle) {
-        // A full table only records the query again in a later call.
-        let _ = (LISTED.iter()).any(|slot| slot.compare_exchange(0, handle, AcqRel, Relaxed).is_ok());
+        // A full table can observe a continuation without observing the start of its scan.
+        let tracked = (LISTED.iter()).any(|slot| slot.compare_exchange(0, handle, AcqRel, Relaxed).is_ok());
         match exact {
             None => {
                 observed(b'L', path);
                 // The digest of the query names the directory as its listing does. No search name selects each entry.
                 let mut dir = Text::new();
-                if matches!(self::named(b'L', path, &mut dir), Named::Path) {
+                let starts = first || pattern.is_some_and(|name| !name.is_empty());
+                if tracked && starts && matches!(self::named(b'L', path, &mut dir), Named::Path) {
                     let name = pattern.filter(|units| !units.is_empty()).unwrap_or(&[0x2a]);
                     listing::begin(handle, dir.as_bytes(), name);
                 }
@@ -2053,13 +2067,7 @@ unsafe fn entries(
     later: bool,
 ) -> (bool, bool) {
     let mut hashing = digest.is_some();
-    let mut out = [0; 513];
-    let mut add = |header: &[u8], name: &[u8]| {
-        let attributes = u32::from_le_bytes([header[56], header[57], header[58], header[59]]);
-        digest
-            .as_deref_mut()
-            .is_some_and(|query| query.add(name, attributes, &mut out))
-    };
+    let mut add = |header: &[u8], name: &[u8]| digest.as_deref_mut().is_some_and(|query| query.add(header, name));
     if class == 78
         && let Some(base) = base
     {
@@ -2089,7 +2097,9 @@ unsafe fn entries(
         63 => 114,
         _ => return (false, false),
     };
-    let mut fields = base.filter(|_| class != 78);
+    // A search digest holds the returned file fields. Exact names and untracked handles keep their single-file proof.
+    let grouped = base.is_some() && class != 78 && !exact && hashing;
+    let mut fields = base.filter(|_| class != 78 && !grouped);
     let mut at = 0;
     while (fields.is_some() || hashing) && len - at >= name_at {
         // SAFETY: all supported classes start with these 64 initialized bytes.
@@ -2108,7 +2118,7 @@ unsafe fn entries(
             (!exact || next == 0) && (entry[56] & 0x10 != 0 || file_entry(base.as_bytes(), exact, entry, name, later))
         });
         if next == 0 {
-            return (fields.is_some(), hashing);
+            return (fields.is_some() || grouped && hashing, hashing);
         }
         if next < name_at + size || next > len - at {
             break;
@@ -2169,6 +2179,7 @@ fn forget(handle: Handle) {
             slot.store(0, Release);
         }
     }
+    first_scan(handle);
     let opened = &place(handle).handle;
     if opened.load(Relaxed) == handle as usize {
         opened.store(0, Release);
@@ -2180,6 +2191,8 @@ fn forget(handle: Handle) {
 struct Opened {
     /// The handle, or 0. A close sets 0 with no lock.
     handle: AtomicUsize,
+    /// A new non-inheritable handle until its first directory query or duplication.
+    first: AtomicUsize,
     /// Held by the one thread that writes or reads the path. A thread that finds it held does without the slot, so no
     /// hook waits.
     busy: AtomicBool,
@@ -2195,6 +2208,7 @@ unsafe impl Sync for Opened {}
 static OPENED: [Opened; 16] = [const {
     Opened {
         handle: AtomicUsize::new(0),
+        first: AtomicUsize::new(0),
         busy: AtomicBool::new(false),
         path: UnsafeCell::new(Text::new()),
         lookup: UnsafeCell::new((None, false)),
@@ -2205,15 +2219,25 @@ fn place(handle: Handle) -> &'static Opened {
     &OPENED[(handle as usize >> 2) % OPENED.len()]
 }
 
+/// Takes the first query before it enters Windows. A later page on a shared handle cannot start a complete scan.
+fn first_scan(handle: Handle) -> bool {
+    !handle.is_null()
+        && place(handle)
+            .first
+            .compare_exchange(handle as usize, 0, AcqRel, Relaxed)
+            .is_ok()
+}
+
 /// Keeps the opening path and link policy of a file or directory when its slot is free.
 /// A device, such as the directory of pipes, keeps the name that Windows gives it.
-fn remember(handle: Handle, path: &[u8], lookup: (Option<(Call, Validation)>, bool)) {
+fn remember(handle: Handle, path: &[u8], lookup: (Option<(Call, Validation)>, bool), private: bool) {
     let slot = place(handle);
     let named = path.get(1) == Some(&b':') || path.starts_with(b"//");
     if !named || handle.is_null() || slot.busy.swap(true, Acquire) {
         return;
     }
     slot.handle.store(0, Relaxed);
+    slot.first.store(0, Relaxed);
     // SAFETY: this thread holds the slot.
     let kept = unsafe { &mut *slot.path.get() };
     kept.truncate(0);
@@ -2225,6 +2249,9 @@ fn remember(handle: Handle, path: &[u8], lookup: (Option<(Call, Validation)>, bo
     if kept.push(path) {
         // SAFETY: this thread holds the slot.
         unsafe { *slot.lookup.get() = lookup };
+        if private {
+            slot.first.store(handle as usize, Release);
+        }
         slot.handle.store(handle as usize, Release);
     }
     slot.busy.store(false, Release);
@@ -2287,6 +2314,7 @@ fn removing(handle: Handle) -> bool {
 /// Ends the record of the image. A handle of [`REMOVING`] that is still open removes its file after the record, with
 /// no sample.
 fn ended() {
+    listing::finish();
     if REMOVING.iter().any(|slot| slot.load(Acquire) != 0) {
         record::mark(record::UNSAMPLED);
     }
@@ -2343,6 +2371,9 @@ unsafe extern "system" fn duplicate(
     if draft::unsupported(source) {
         return 0xc000_0022u32.cast_signed();
     }
+    // Both handles can advance the same directory cursor.
+    first_scan(source);
+    listing::forget(source as usize);
     if options & 1 != 0 {
         forget(source);
         // The close of the source is inside the call, with no sample of a directory.

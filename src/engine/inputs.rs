@@ -1002,6 +1002,17 @@ impl NativeMetadata {
         Ok(*cx.get::<Self>(&key).await?)
     }
 
+    /// Takes the native reply from the batch or reads it once on a file worker.
+    async fn read(cx: &mut Cx<'_>, key: &(PathBuf, crate::format::trace::Call)) -> Option<B3> {
+        match cx.native_ahead(key) {
+            Some(reply) => reply,
+            None => {
+                let (path, call) = key.clone();
+                cx.runtime.blocking(0, move || fs::observed(&path, call)).await
+            }
+        }
+    }
+
     /// An unchanged file's saved reply is an input of the draft. A mismatch cannot match a retained native reply.
     async fn in_view(
         cx: &mut Cx<'_>,
@@ -1025,13 +1036,7 @@ impl Query for NativeMetadata {
     type Value = Option<B3>;
 
     async fn compute(cx: &mut Cx<'_>, key: &Self::Key) -> Result<Option<B3>, Failure> {
-        let reply = match cx.native_ahead(key) {
-            Some(reply) => reply,
-            None => {
-                let (path, call) = key.clone();
-                cx.runtime.blocking(0, move || fs::observed(&path, call)).await
-            }
-        };
+        let reply = Self::read(cx, key).await;
         Self::in_view(cx, key, reply).await
     }
 
@@ -1044,31 +1049,27 @@ impl Query for NativeMetadata {
     }
 }
 
-/// The digest of the entries that a Windows directory query returns: the directory and the search name of the path of
-/// its key ([`crate::format::trace::Call::Listing`]). Its stamp is the stat of the directory, taken before the query.
-/// So a later run stats the directory, and repeats the query only when the directory moved. An entry that came and went
-/// gives the same digest, and each result that the digest keys stands.
+/// The returned fields of a Windows directory search. A file can change size while the parent keeps its timestamp.
 #[derive(Debug)]
 pub struct Queried;
 
 impl Query for Queried {
     const NAME: &'static str = "Queried";
     const INPUT: bool = true;
+    const VERIFY_VALUE: bool = true;
     type Key = PathBuf;
     type Value = Option<B3>;
 
     async fn compute(cx: &mut Cx<'_>, path: &PathBuf) -> Result<Option<B3>, Failure> {
-        if let Some(dir) = path.parent() {
-            cx.stat(dir).await?;
-        }
-        let path = path.clone();
-        Ok((cx.runtime)
-            .blocking(0, move || fs::observed(&path, crate::format::trace::Call::Listing))
-            .await)
+        Ok(NativeMetadata::read(cx, &(path.clone(), crate::format::trace::Call::Listing)).await)
     }
 
     fn watched(path: PathBuf) -> Option<PathBuf> {
         path.parent().map(Path::to_path_buf)
+    }
+
+    fn native(path: &PathBuf) -> Option<(PathBuf, crate::format::trace::Call)> {
+        Some((path.clone(), crate::format::trace::Call::Listing))
     }
 }
 

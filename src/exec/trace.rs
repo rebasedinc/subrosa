@@ -856,8 +856,8 @@ pub(super) fn read(
                         seen.missed("a child queried the projected source outside its compiler".to_owned());
                     }
                     if call == trace::Call::Listing {
-                        // A compile keys the entries of the directory, as its tools take them (`L`).
-                        if compile {
+                        // A compiler keys directory membership. A loaded macro also observes the returned metadata.
+                        if compile && !later {
                             continue;
                         }
                         let dir = path

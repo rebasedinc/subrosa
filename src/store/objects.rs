@@ -200,20 +200,7 @@ fn replace(
             }
             private
         };
-        let times = fs::FileTimes::new()
-            .set_accessed(stat.accessed().ok()?)
-            .set_modified(stat.modified().ok()?)
-            .set_created(stat.created().ok()?);
-        clone.set_times(times).ok()?;
-        let current = fs::symlink_metadata(path).ok()?;
-        if current.ino() != stat.ino()
-            || current.nlink() != 1
-            || current.ctime() != stat.ctime()
-            || current.ctime_nsec() != stat.ctime_nsec()
-        {
-            return None;
-        }
-        fs::rename(&temporary, path).ok()?;
+        install(path, stat, &temporary, &clone)?;
         // The predecessor supplies the data fork. Charge any allocation outside that fork to the new output.
         let extra = copied.blocks().saturating_mul(512).saturating_sub(data);
         Some(
@@ -227,6 +214,25 @@ fn replace(
         drop(fs::remove_file(&temporary));
     }
     placed
+}
+
+/// Preserves the compiler timestamps and replaces only the private inode that supplied the data.
+fn install(path: &Path, stat: &fs::Metadata, temporary: &Path, file: &File) -> Option<()> {
+    let times = fs::FileTimes::new()
+        .set_accessed(stat.accessed().ok()?)
+        .set_modified(stat.modified().ok()?)
+        .set_created(stat.created().ok()?);
+    file.set_times(times).ok()?;
+    let current = fs::symlink_metadata(path).ok()?;
+    if current.ino() != stat.ino()
+        || current.nlink() != 1
+        || current.ctime() != stat.ctime()
+        || current.ctime_nsec() != stat.ctime_nsec()
+    {
+        return None;
+    }
+    fs::rename(temporary, path).ok()?;
+    Some(())
 }
 
 /// Copies differing 4 KiB pages to a private clone. A change to more than one eighth keeps the fresh file.

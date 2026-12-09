@@ -231,7 +231,9 @@ fn load(options: &Options, mismatches: &mut Vec<String>, candidacy: &mut Vec<Str
             .map(str::to_owned)
             .collect()
     });
-    let graph = subrosa::sys::rt::Runtime::new().expect("a runtime").run(async |runtime| runtime.graph().clone());
+    let graph = subrosa::sys::rt::Runtime::new()
+        .expect("a runtime")
+        .run(async |runtime| runtime.graph().clone());
     let names = Names::new(&graph);
     let source = crates_io();
     let (mut sr, mut cargo, mut roots) = (FastMap::default(), FastMap::default(), Vec::new());
@@ -307,10 +309,12 @@ fn request(root: &Candidate, names: &Names, deny: bool, msrv: bool) -> ResolveRe
         .features
         .iter()
         .flat_map(|feature| &feature.enables)
-        .filter_map(|&entry| match Entry::read(names, entry).expect("the names take each name") {
-            Entry::Dep(dep) => Some(dep),
-            _ => None,
-        })
+        .filter_map(
+            |&entry| match Entry::read(names, entry).expect("the names take each name") {
+                Entry::Dep(dep) => Some(dep),
+                _ => None,
+            },
+        )
         .collect();
     // The `msrv` solution leaves out the test tables.
     let mut requirements: Vec<Requirement> = (root.deps.iter())
@@ -353,6 +357,11 @@ fn request(root: &Candidate, names: &Names, deny: bool, msrv: bool) -> ResolveRe
             }
         }
     }
+    let mut policy = Policy::new(if deny { "deny" } else { "deny-public" }, 0);
+    policy.msrv = msrv
+        .then_some(root.rust_version.clone())
+        .flatten()
+        .map(|version| (version, 0));
     ResolveRequest {
         roots: vec![Member {
             name: root.name,
@@ -364,15 +373,7 @@ fn request(root: &Candidate, names: &Names, deny: bool, msrv: bool) -> ResolveRe
         requirements,
         removed: Vec::new(),
         patches: Vec::new(),
-        policy: Policy {
-            duplicates: if deny { "deny" } else { "deny-public" },
-            min_publish_age: 0,
-            allow: Vec::new(),
-            msrv: msrv
-                .then(|| root.rust_version.clone().map(|version| (version, 0)))
-                .flatten(),
-            toolchain: None,
-        },
+        policy,
         targets: Vec::new(),
         registries: Vec::new(),
         indexes: Vec::new(),
@@ -849,7 +850,8 @@ fn supervise(snapshot: &Snapshot, options: &Options, report: &File, slots: &[Slo
             let state = slot.state.load(SeqCst);
             let late = state != CLAIMED
                 && state & 7 != WRITE
-                && subrosa::sys::rt::elapsed(start).saturating_sub(state >> 3) > subrosa::sys::rt::micros(options.bound);
+                && subrosa::sys::rt::elapsed(start).saturating_sub(state >> 3)
+                    > subrosa::sys::rt::micros(options.bound);
             if claimed.is_none()
                 && slot.root.load(SeqCst) != 0
                 && late
@@ -941,7 +943,10 @@ pub fn run(options: &Options) -> io::Result<()> {
         .output()
         .ok()
         .filter(|output| output.status.success())
-        .map_or_else(|| "unknown".to_owned(), |output| String::from_utf8_lossy(&output.stdout).trim().to_owned());
+        .map_or_else(
+            || "unknown".to_owned(),
+            |output| String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+        );
     let mut summary = format!(
         "index: {}\nindex commit: {commit}\nroots: {}, resolved: {}{}\nloaded in {:.1} s, resolved in {:.1} s\n\
          bound of a resolve: {} s\nlines that read otherwise than in Cargo: {}\nversions that are a candidate of one \
@@ -1017,7 +1022,9 @@ pub fn pubgrub(output: &Path, csv: &Path) {
         .expect("the summary names its index commit");
     // The benchmark names its output `out_..._index_hash_<the first 4 hex digits of the commit>.csv`.
     let file = csv.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-    let hash = file.rsplit_once("_index_hash_").map(|(_, hash)| hash.trim_end_matches(".csv"));
+    let hash = file
+        .rsplit_once("_index_hash_")
+        .map(|(_, hash)| hash.trim_end_matches(".csv"));
     assert!(
         hash.is_some_and(|hash| hash.len() == 4 && commit.starts_with(hash)),
         "{file} comes from another index commit than {commit}"
@@ -1025,7 +1032,12 @@ pub fn pubgrub(output: &Path, csv: &Path) {
     let text = fs::read_to_string(csv).expect("the CSV reads");
     let mut lines = text.lines();
     let header: Vec<&str> = lines.next().expect("a header line").split(',').collect();
-    let column = |name: &str| header.iter().position(|field| *field == name).expect("the columns of the benchmark");
+    let column = |name: &str| {
+        header
+            .iter()
+            .position(|field| *field == name)
+            .expect("the columns of the benchmark")
+    };
     let (name, version, time, succeeded) = (column("name"), column("ver"), column("time"), column("succeeded"));
     // No crate name and no version holds a comma, so a row splits at each comma.
     let mut row = Vec::with_capacity(header.len());
@@ -1035,7 +1047,10 @@ pub fn pubgrub(output: &Path, csv: &Path) {
             row.extend(line.split(','));
             let seconds: f64 = row[time].parse().expect("a time in seconds");
             let micros = (seconds * 1e6) as u64;
-            (format!("{} {}", row[name], row[version]), (micros, row[succeeded] == "true"))
+            (
+                format!("{} {}", row[name], row[version]),
+                (micros, row[succeeded] == "true"),
+            )
         })
         .collect();
     let report = BufReader::new(File::open(output.join("roots.jsonl")).expect("the roots of the campaign read"));

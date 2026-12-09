@@ -120,7 +120,7 @@ const EXTRA_REQS: &[&str] = &[
 ];
 
 fn main() -> ExitCode {
-    let args: Vec<String> = env::args().skip(1).collect();
+    let args: Vec<_> = env::args_os().skip(1).collect();
     let [index, out] = args.as_slice() else {
         eprintln!("usage: semver-oracle <crates.io-index checkout> <output dir>");
         return ExitCode::from(2);

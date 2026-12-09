@@ -437,7 +437,8 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
         _ => Cow::Borrowed(&requested),
     };
     // A lock carries the selected versions. A local proof also depends on each active solver constraint.
-    let policy = if request.policy.denied.is_empty() && request.policy.features.is_empty() {
+    let logs = cx.lent::<Origins>().is_some_and(|origins| !origins.logs.is_empty());
+    let policy = if !logs && request.policy.denied.is_empty() && request.policy.features.is_empty() {
         None
     } else {
         let now = cx.lent::<Report>().map_or_else(instant, |report| report.now);
@@ -449,6 +450,13 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
             .chain(request.policy.features.iter().map(|(_, after)| *after));
         let mut key = Encoder::new(Domain::Fingerprint);
         key.digest(&cx.fingerprint::<Request>(&(root.clone(), domain)).await?);
+        if let Some(origins) = cx.lent::<Origins>() {
+            for (registry, log) in &origins.logs {
+                key.str("signed package identity");
+                key.str(registry);
+                key.str(&log.key.to_string());
+            }
+        }
         let mut timed = false;
         for expiry in expiries {
             key.bool(now >= expiry);
@@ -536,7 +544,7 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
         &cx.names().read(),
     )?;
     precise_update(update, &file, &new.packages)?;
-    let mut entering = self::entering(&solution, &prefer);
+    let mut entering = self::entering(&solution);
     new.bindings.clear();
     new.binds.clear();
     let (more, said) = proofs(
@@ -545,7 +553,7 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
         (root, &outline, domain),
         (&request, &file),
         (&reached, read.as_ref()),
-        (&prefer, update, now),
+        (update, now),
         (&mut new, &mut entering),
     )
     .await?;
@@ -781,9 +789,18 @@ async fn write<'e>(
         .store()
         .map(|store| store.join("state").join(crate::store::workspace(&root.dir)));
     // The commit can wait for the lock of the workspace, so it runs on a file worker.
-    let written = runtime.blocking(usize::MAX, move || commit(path, seen, text, state.as_deref()));
+    let intent = cx
+        .lent::<crate::ops::edit::FixLocks>()
+        .map(|round| round.intent(&path, seen, digest))
+        .transpose()
+        .map_err(|error| vec![unwritten(file, &error)])?
+        .flatten();
+    let written = runtime.blocking(usize::MAX, move || commit(path, seen, text, state.as_deref(), intent));
     let path = metadata.beside(runtime, written).await;
     let path = path.map_err(|error| vec![unwritten(file, &error)])?;
+    if let Some(round) = cx.lent::<crate::ops::edit::FixLocks>() {
+        round.wrote(&path, digest);
+    }
     if let Some(store) = store {
         store.check(&proof_key(digest, policy));
     }
@@ -826,7 +843,7 @@ async fn proofs<'e>(
     (root, outline, domain): (&Root, &project::Outline, usize),
     (request, file): (&ResolveRequest, &str),
     (reached, read): (&Reach, Option<&Read>),
-    (proving, update, now): (&Arc<Prefer>, Option<&Update>, i64),
+    (update, now): (Option<&Update>, i64),
     (new, entering): (&mut Lock, &mut Vec<(Source, Arc<super::LogEntry>)>),
 ) -> Result<(Stats, Vec<Diagnostic>), Failure> {
     let (mut stats, mut warnings) = (Stats::default(), Vec::new());
@@ -890,7 +907,7 @@ async fn proofs<'e>(
         bindings.sort();
         match proved {
             Ok(solution) => {
-                entering.extend(self::entering(&solution, proving));
+                entering.extend(self::entering(&solution));
                 let roots = Lock {
                     members: new.members.clone(),
                     ..Lock::default()
@@ -931,15 +948,10 @@ async fn proofs<'e>(
     Ok((stats, warnings))
 }
 
-/// The checksum log entry of each record of `solution` that `prefer` does not hold.
-fn entering(solution: &Solution, prefer: &Prefer) -> Vec<(Source, Arc<super::LogEntry>)> {
+/// The signed entries of the solution. The store recognizes entries it already proved.
+fn entering(solution: &Solution) -> Vec<(Source, Arc<super::LogEntry>)> {
     (solution.records().iter())
         .map(super::Record::candidate)
-        .filter(|candidate| {
-            !prefer
-                .versions(&candidate.source, candidate.name)
-                .contains(&candidate.version)
-        })
         .filter_map(|candidate| match &candidate.log {
             Logged::Entry(entry) => Some((candidate.source.clone(), Arc::clone(entry))),
             Logged::Unchecked | Logged::Absent | Logged::Staged => None,
@@ -1665,7 +1677,7 @@ impl Query for CargoLock {
         }
         checksums(cx, Some(&read), "Cargo.lock", &projected.packages)?;
         metadata
-            .prove(cx.runtime(), entering(&solution, &prefer))
+            .prove(cx.runtime(), entering(&solution))
             .await
             .map_err(|error| vec![error])?;
         Ok(projected)
@@ -3424,13 +3436,32 @@ fn age(seconds: u64) -> String {
 /// Replaces the lock file `path` with `text`, only while it holds the bytes of digest `seen`.
 /// With a store, the crash-released lock of the workspace in `state` covers the check and the rename. A file that
 /// another process changed to `text` is the commit: two builds of one workspace at once resolve the same lock.
-fn commit(path: PathBuf, seen: Option<B3>, text: String, state: Option<&Path>) -> io::Result<PathBuf> {
+fn commit(
+    path: PathBuf,
+    seen: Option<B3>,
+    text: String,
+    state: Option<&Path>,
+    intent: Option<(PathBuf, Arc<crate::sys::fs::Lock>)>,
+) -> io::Result<PathBuf> {
     let edit = Edit {
         path,
         base: seen,
         bytes: Some(text.into_bytes()),
     };
-    match crate::sys::fs::apply(std::slice::from_ref(&edit), state) {
+    let edits = std::slice::from_ref(&edit);
+    let published = if let Some((marker, _lease)) = intent {
+        let dir = marker.parent().expect("a lockfile intent belongs to its journal");
+        std::fs::create_dir_all(dir)?;
+        std::fs::write(&marker, [])?;
+        let dirs = [
+            dir.to_path_buf(),
+            dir.parent().expect("a journal has a state directory").to_path_buf(),
+        ];
+        crate::sys::fs::apply_ordered(edits, state, (&[marker], &dirs))
+    } else {
+        crate::sys::fs::apply(edits, state)
+    };
+    match published {
         Err((_, error))
             if error.kind() == io::ErrorKind::AlreadyExists
                 && crate::sys::fs::digest(&edit.path).ok() == edit.bytes.as_deref().map(B3::of) =>

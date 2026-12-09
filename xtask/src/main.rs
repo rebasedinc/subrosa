@@ -4,7 +4,7 @@
 //! lane, including Windows, with nothing installed beyond the pinned
 //! toolchain. It uses subrosa's own formats (TOML edits, JSON records).
 
-use std::{env, process::ExitCode};
+use std::{env, ffi::OsString, path::Path, process::ExitCode};
 
 mod bench;
 mod compat;
@@ -84,65 +84,26 @@ fn main() -> ExitCode {
     if let Some(exit) = subrosa::sys::process::helper() {
         return exit;
     }
-    if let Some(exit) = subrosa::sys::rt::admission_role(&env::args_os().skip(1).collect::<Vec<_>>()) {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    if let Some(exit) = subrosa::sys::rt::admission_role(&args) {
         return exit;
     }
     #[cfg(target_os = "macos")]
     if let Some(program) = env::args_os().next()
-        && let Some(exit) = subrosa::exec::mac_link(
-            std::path::Path::new(&program),
-            &env::args_os().skip(1).collect::<Vec<_>>(),
-        )
+        && let Some(exit) = subrosa::exec::mac_link(std::path::Path::new(&program), &args)
     {
         return exit;
     }
     // The ecosystem oracle runs this binary as the rustc wrapper of Cargo, and a copy named `rustc` as the rustc of subrosa.
     if let Some(dir) = env::var_os(oracle::RECORD) {
-        return oracle::record_run(std::path::Path::new(&dir));
-    }
-    // The scenario `concurrent-5` of the bench runs this binary as the parent of its checks.
-    if let Ok(toolchain) = env::var(bench::TOGETHER) {
-        return match bench::together(&toolchain, &env::args().skip(1).collect::<Vec<_>>()) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(message) => {
-                eprintln!("error: {message}");
-                ExitCode::FAILURE
-            }
-        };
+        return oracle::record_run(Path::new(&dir), &args);
     }
     if let Ok(exe) = env::current_exe()
         && exe.file_stem().is_some_and(|stem| stem == "rustc")
     {
-        return oracle::shim(&exe);
+        return oracle::shim(&exe, &args);
     }
-    let args: Vec<String> = env::args().skip(1).collect();
-    let result = match args.first().map(String::as_str) {
-        Some("bench") => bench::run(&args[1..]),
-        Some("compat") => compat::run(&args[1..]),
-        Some("dist") => dist::run(&args[1..]),
-        Some("gate") => gate::run(&args[1..]),
-        Some("fix") => gate::lint(true, &args[1..].iter().map(String::as_str).collect::<Vec<_>>()),
-        Some("test") => gate::test(&args[1..].iter().map(String::as_str).collect::<Vec<_>>()),
-        Some("explore") if args.len() == 1 => gate::explore(),
-        Some("tools") => toolchain::install(&args[1..]),
-        Some("tools-check") => toolchain::run(&args[1..]),
-        Some("sha256") => sha256(&args[1..]),
-        Some("update") => update::run(&args[1..]),
-        Some("self-host") => selfhost::run(&args[1..]),
-        Some("fixtures") => fixtures::run(&args[1..]),
-        Some("fuzz") => fuzz::run(&args[1..]),
-        Some("lab") => lab::run(&args[1..]),
-        Some("mutants") => mutants::run(&args[1..]),
-        Some("oracle") => oracle::run(&args[1..]),
-        Some("soak") => soak::run(&args[1..]),
-        Some("unicode") => unicode::run(&args[1..]),
-        Some("-h" | "--help") | None => {
-            print!("{USAGE}");
-            return ExitCode::SUCCESS;
-        }
-        Some(other) => Err(format!("unknown command `{other}`\n\n{USAGE}")),
-    };
-    match result {
+    match execute(args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("error: {message}");
@@ -151,11 +112,58 @@ fn main() -> ExitCode {
     }
 }
 
-fn sha256(paths: &[String]) -> Result<(), String> {
+fn execute(args: Vec<OsString>) -> Result<(), String> {
+    let text = |args: std::vec::IntoIter<OsString>| {
+        args.map(|arg| {
+            arg.into_string()
+                .map_err(|arg| format!("this command requires a Unicode argument: {arg:?}"))
+        })
+        .collect::<Result<Vec<_>, _>>()
+    };
+    let mut args = args.into_iter();
+    if let Ok(toolchain) = env::var(bench::TOGETHER) {
+        return bench::together(&toolchain, &text(args)?);
+    }
+    let verb = args.next().unwrap_or_else(|| "--help".into());
+    let verb = verb.to_str().ok_or("the command name must be Unicode")?;
+    match verb {
+        "-h" | "--help" => {
+            print!("{USAGE}");
+            return Ok(());
+        }
+        "sha256" => return sha256(args.as_slice()),
+        "dist" => return dist::run(args.as_slice()),
+        "unicode" => return unicode::run(args.as_slice()),
+        "fix" => return gate::lint(true, args.as_slice()),
+        "test" => return gate::test(args.as_slice()),
+        _ => {}
+    }
+    let args = text(args)?;
+    match verb {
+        "bench" => bench::run(&args),
+        "compat" => compat::run(&args),
+        "gate" => gate::run(&args),
+        "explore" if args.is_empty() => gate::explore(),
+        "tools" => toolchain::install(&args),
+        "tools-check" => toolchain::run(&args),
+        "update" => update::run(&args),
+        "self-host" => selfhost::run(&args),
+        "fixtures" => fixtures::run(&args),
+        "fuzz" => fuzz::run(&args),
+        "lab" => lab::run(&args),
+        "mutants" => mutants::run(&args),
+        "oracle" => oracle::run(&args),
+        "soak" => soak::run(&args),
+        other => Err(format!("unknown command `{other}`\n\n{USAGE}")),
+    }
+}
+
+fn sha256(paths: &[OsString]) -> Result<(), String> {
     if paths.is_empty() {
         return Err("sha256 requires at least one file path".to_owned());
     }
     for path in paths {
+        let path = Path::new(path);
         let mut hash = subrosa::digest::Sha256Stream::default();
         std::fs::File::open(path)
             .and_then(|mut file| {
@@ -164,8 +172,8 @@ fn sha256(paths: &[String]) -> Result<(), String> {
                     Ok(())
                 })
             })
-            .map_err(|error| format!("{path}: {error}"))?;
-        println!("{}  {path}", hash.digest());
+            .map_err(run::named(path))?;
+        println!("{}  {}", hash.digest(), path.display());
     }
     Ok(())
 }

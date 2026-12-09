@@ -620,10 +620,13 @@ fn measure_cargo(dir: &Path, toolchain: &str, args: &[&str]) -> Result<Sample, S
     let stderr = String::from_utf8_lossy(&output.stderr);
     if !output.status.success() {
         return Err(format!(
-            "`{program} {}` failed in {}:\n{}",
+            "`{program} {}` failed in {} ({status}):\n{stderr}",
             args.join(" "),
             dir.display(),
-            crate::run::tail(&stderr)
+            status = output
+                .status
+                .code()
+                .map_or_else(|| "signal".to_owned(), |code| code.to_string())
         ));
     }
     let mut sample = Sample {

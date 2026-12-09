@@ -21,7 +21,7 @@
 //!   the host lacks.
 //!
 //! The classes of Cargo come first: a crate that fails under Cargo is `cargo` or `prerequisite`, also when subrosa
-//! fails. `DIR` (`~/.cache/subrosa-bench/compat` by default) holds the logs of each crate in `DIR/<name>-<version>`.
+//! fails. Each default directory under `~/.cache/subrosa-bench/compat` identifies one candidate and its tools. `DIR` holds the logs of each crate in `DIR/<name>-<version>`.
 //! The project of a crate that is not `equal` stays there, for `cargo xtask oracle --project`. Each crate gets one line
 //! in `DIR/results.jsonl` ([`record`]). A run skips each crate that has a line for this list, unless it names the
 //! crate. Then it prints the count of each class and the share of the crates that build as under Cargo. It also writes
@@ -45,7 +45,7 @@ use std::{
 };
 
 use subrosa::{
-    digest::Sha256,
+    digest::{B3, Sha256},
     format::{index, json::Writer, semver::Version, toml::Datetime},
     source::archive::Unpack,
     sys::{
@@ -169,7 +169,7 @@ fn list(args: &[String]) -> Result<(), String> {
 /// `compat run`: judges each selected crate of the list that has no record, then prints the summary.
 fn judge_all(args: &[String]) -> Result<(), String> {
     let (mut count, mut jobs, mut seconds) = (None, 1, SECONDS);
-    let (mut work, mut names) = (bench::bench_dir().join("compat"), Vec::new());
+    let (mut work, mut names) = (None, Vec::new());
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("`{arg}` needs a value\n{USAGE}"));
@@ -177,7 +177,7 @@ fn judge_all(args: &[String]) -> Result<(), String> {
             "--count" => count = Some(number(value()?)?),
             "--jobs" => jobs = number(value()?)?,
             "--seconds" => seconds = number(value()?)?,
-            "--work" => work = PathBuf::from(value()?),
+            "--work" => work = Some(PathBuf::from(value()?)),
             flag if flag.starts_with('-') => return Err(format!("unexpected flag `{flag}`\n{USAGE}")),
             name => names.push(name),
         }
@@ -202,11 +202,41 @@ fn judge_all(args: &[String]) -> Result<(), String> {
             .filter(|(name, _)| names.contains(&name.as_str()))
             .collect(),
     };
+    let binary = run::build_sr("build subrosa")?;
+    let driver = env::current_exe().map_err(|error| error.to_string())?;
+    let fingerprint = identity(&binary, &driver, jobs, seconds)?;
+    let work = work.unwrap_or_else(|| {
+        bench::bench_dir()
+            .join("compat")
+            .join(B3::of(fingerprint.as_bytes()).hex().digits(64))
+    });
     fs::create_dir_all(&work).map_err(named(&work))?;
     // A path through a link, such as the temporary directory of macOS, reaches the tools in two forms, and the oracle
     // names only one of them.
     let work = fs::canonicalize(&work).map_err(named(&work))?;
     let results = work.join("results.jsonl");
+    let _lock = subrosa::sys::fs::lock_file(&work.join("compat.lock")).map_err(named(&work))?;
+    let identity_path = work.join("identity");
+    match fs::read_to_string(&identity_path) {
+        Ok(previous) if previous == fingerprint => {}
+        Err(error)
+            if error.kind() == ErrorKind::NotFound
+                && match results.metadata() {
+                    Ok(file) => file.len() == 0,
+                    Err(error) if error.kind() == ErrorKind::NotFound => true,
+                    Err(error) => return Err(named(&results)(error)),
+                } =>
+        {
+            write(&identity_path, &fingerprint)?
+        }
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(named(&identity_path)(error)),
+        _ => {
+            return Err(format!(
+                "{} contains records for another or unknown candidate. Choose a fresh --work directory",
+                work.display()
+            ));
+        }
+    }
     let done = classes(&results, &published)?;
     let pending: Vec<&(String, Version)> = (selected.iter().copied())
         .filter(|(name, version)| !names.is_empty() || !done.contains_key(&(name.clone(), version.to_string())))
@@ -218,9 +248,12 @@ fn judge_all(args: &[String]) -> Result<(), String> {
     );
     let exe = work.join("xtask").with_extension(env::consts::EXE_EXTENSION);
     if !pending.is_empty() {
-        let binary = run::build_sr("build subrosa")?;
-        run::replace(&binary, &work.join("sr").with_extension(env::consts::EXE_EXTENSION))?;
-        run::replace(&env::current_exe().map_err(|error| error.to_string())?, &exe)?;
+        let candidate = work.join("sr").with_extension(env::consts::EXE_EXTENSION);
+        run::replace(&binary, &candidate)?;
+        run::replace(&driver, &exe)?;
+        if identity(&candidate, &exe, jobs, seconds)? != fingerprint {
+            return Err("the candidate or its tools changed during qualification. Run the command again".to_owned());
+        }
     }
     let file = (fs::OpenOptions::new().create(true).append(true).open(&results)).map_err(named(&results))?;
     let (file, next, failed) = (Mutex::new(file), AtomicUsize::new(0), Mutex::new(Vec::new()));
@@ -265,6 +298,34 @@ fn judge_all(args: &[String]) -> Result<(), String> {
         return Err(format!("the floor of {FLOOR}% does not hold"));
     }
     Ok(())
+}
+
+/// Identifies the executables and crate list used by each verdict. The compiler identifies the host and its backend.
+fn identity(binary: &Path, driver: &Path, jobs: usize, seconds: u64) -> Result<String, String> {
+    let digest = |path: &Path| {
+        fs::File::open(path)
+            .and_then(|mut file| B3::read(&mut file))
+            .map_err(named(path))
+    };
+    let compiler = run::probe("rustc", &["-vV"])?;
+    let sysroot = PathBuf::from(run::probe("rustc", &["--print", "sysroot"])?.trim()).join("bin");
+    let mut identity = format!("{compiler}\nhost {}\njobs {jobs}\nseconds {seconds}\n", env::consts::OS);
+    for (name, path) in [
+        ("sr", binary),
+        ("oracle", driver),
+        ("list", &root().join(LIST)),
+        (
+            "cargo",
+            &sysroot.join("cargo").with_extension(env::consts::EXE_EXTENSION),
+        ),
+        (
+            "rustc",
+            &sysroot.join("rustc").with_extension(env::consts::EXE_EXTENSION),
+        ),
+    ] {
+        writeln!(identity, "{name} {}", digest(path)?).expect("writing to a String is infallible");
+    }
+    Ok(identity)
 }
 
 /// Runs `compat crate` for one crate within `deadline`, and gives the line of its record. A crate that passes its

@@ -82,7 +82,7 @@ fn cargo_workspace(root: &Path) {
     const FILES: &[(&str, &str)] = &[
         (
             "Cargo.toml",
-            "[workspace]\nmembers = [\"crates/a*p\", \"crates/c?re*\", \"crates/*hidden\"]\nresolver = \"2\"\n\n\
+            "[workspace]\nmembers = [\"crates/a*p\", \"crates/c?re*\"]\nresolver = \"2\"\n\n\
              [workspace.package]\nedition = \"2021\"\nlicense = \"MIT\"\nversion = \"0.9.0\"\npublish = false\n\n\
              [workspace.dependencies]\ncore = { path = \"crates/core\" }\noutside = { path = \"../outside\" }\n\
              serde = { version = \"1.0\", features = [\"derive\", \"rc\"] }\n\
@@ -122,7 +122,7 @@ fn cargo_workspace(root: &Path) {
         ("crates/core/benches/speed.rs", ""),
         ("crates/.hidden/Cargo.toml", "[package]\nname = \"hidden\"\n"),
         ("crates/other/Cargo.toml", "[package]\nname = \"other\"\n"),
-        ("crates/axp/notes.txt", ""),
+        ("crates/notes/notes.txt", ""),
         (
             "crates/app/Cargo.toml",
             "[package]\nname = \"app\"\npublish.workspace = true\nauthors = [\"a\"]\ndefault-run = \"app\"\n\n[lib]\nedition = \"2021\"\n\n\
@@ -454,33 +454,21 @@ fn cargo_workspace_members_inherit_their_root_settings() {
 #[test]
 fn cargo_import_keeps_members_inside_the_root() {
     let root = crate::scratch::Scratch::new("cargo-import").unwrap();
-    let read = |path: &str| fs::read_to_string(root.join(path)).unwrap();
-    // A member that leaves the root is not imported, so nothing is written outside it. Cargo needs
-    // `package.workspace` in that member.
-    let up = root.display().to_string();
-    write_files(
-        &root,
-        &[
-            ("Cargo.toml", "[package]\nname = \"up\"\nworkspace = \"ws\"\n"),
-            ("ws/Cargo.toml", &format!("[workspace]\nmembers = [\"./..\", {up:?}]\n")),
-        ],
-    );
-    assert_eq!(
-        (
-            report_lines(&import_at(&root.join("ws")).unwrap(), &root),
-            read("ws/subrosa.toml"),
-            root.join("subrosa.toml").exists()
-        ),
-        (
-            vec![
-                conversion("SR3002", "Cargo.toml: member `./..`"),
-                conversion("SR3002", &format!("Cargo.toml: member `{up}`")),
-                conversion("SR3004", "Cargo.toml: the default `resolver = \"1\"`")
-            ],
-            format!("[workspace]\nmembers = []\n{DEPS}{POLICY}"),
-            false
-        )
-    );
+    let ws = root.join("ws");
+    fs::create_dir(&ws).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"up\"\nworkspace = \"ws\"\n",
+    )
+    .unwrap();
+    for member in ["./..", &root.display().to_string()] {
+        fs::write(ws.join("Cargo.toml"), format!("[workspace]\nmembers = [{member:?}]\n")).unwrap();
+        let errors = import_at(&ws).unwrap_err();
+        assert_eq!(errors[0].code, "SR1011");
+        assert!(errors[0].message.contains(member), "{errors:?}");
+        assert!(!root.join("subrosa.toml").exists());
+        assert!(!ws.join("subrosa.toml").exists());
+    }
 }
 
 /// A lone package keeps named test and bench targets and reports unsupported feature and patch settings.

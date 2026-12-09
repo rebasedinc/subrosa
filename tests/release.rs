@@ -147,32 +147,75 @@ fn an_update_keeps_the_previous_version_and_a_rollback_restores_it() {
     );
     assert!(!bin.join(&previous).exists());
 
-    let updated = sr(&bin, program, &fixture(), &["self", "update", VERSION]);
-    assert_eq!(
-        updated.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&updated.stderr)
-    );
+    let update = &["self", "update", VERSION];
+    let rollback = &["self", "rollback"];
+    let succeeds = |executable: &str, args: &[&str]| {
+        let result = sr(&bin, executable, &fixture(), args);
+        assert_eq!(
+            result.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    succeeds(program, update);
     assert_eq!(fs::read(bin.join(program)).unwrap(), NEW);
     assert!(
         fs::read(bin.join(&previous)).unwrap() == running,
         "the update lost the running version"
     );
 
+    // The old installer could stop after exchanging the executable but before naming the displaced copy.
+    let displaced = format!("{program}.4123.0");
+    fs::rename(bin.join(&previous), bin.join(&displaced)).unwrap();
+    succeeds(&displaced, update);
+    assert!(fs::read(bin.join(&previous)).unwrap() == running);
     // The new program cannot run, so the previous one rolls back.
-    let rolled = sr(&bin, &previous, &fixture(), &["self", "rollback"]);
-    assert_eq!(
-        rolled.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&rolled.stderr)
-    );
+    succeeds(&previous, rollback);
     assert!(
         fs::read(bin.join(program)).unwrap() == running,
         "the rollback did not restore `sr`"
     );
     assert_eq!(fs::read(bin.join(&previous)).unwrap(), NEW);
+
+    // The candidate reached its pending name. The active name moved, then the installer stopped.
+    fs::rename(bin.join(&previous), bin.join(".sr-pending")).unwrap();
+    fs::rename(bin.join(program), bin.join(&previous)).unwrap();
+    succeeds(&previous, update);
+    assert_eq!(fs::read(bin.join(program)).unwrap(), NEW);
+    assert!(fs::read(bin.join(&previous)).unwrap() == running);
+
+    // A retry must finish an interrupted rollback exactly once.
+    fs::rename(bin.join(&previous), bin.join(".sr-rollback")).unwrap();
+    succeeds(&displaced, rollback);
+    assert!(fs::read(bin.join(program)).unwrap() == running);
+    assert_eq!(fs::read(bin.join(&previous)).unwrap(), NEW);
+    // Recovery can replace the very executable that runs the retry.
+    fs::rename(bin.join(&previous), bin.join(".sr-pending")).unwrap();
+    succeeds(program, update);
+    assert_eq!(fs::read(bin.join(program)).unwrap(), NEW);
+    assert!(fs::read(bin.join(&previous)).unwrap() == running);
+    // An old installer used one name for a download or a displaced release. File times cannot identify its owner.
+    fs::remove_file(bin.join(&displaced)).unwrap();
+    fs::rename(bin.join(program), bin.join(&displaced)).unwrap();
+    fs::rename(bin.join(&previous), bin.join(program)).unwrap();
+    fs::write(bin.join(&previous), b"older backup").unwrap();
+    let ambiguous = sr(&bin, program, &fixture(), rollback);
+    assert_eq!(ambiguous.status.code(), Some(1));
+    let error = String::from_utf8(ambiguous.stderr).unwrap();
+    assert!(
+        error.starts_with("error[SR5074]") && error.contains(&displaced),
+        "{error}"
+    );
+    assert!(fs::read(bin.join(program)).unwrap() == running);
+    assert_eq!(fs::read(bin.join(&previous)).unwrap(), b"older backup");
+    assert_eq!(fs::read(bin.join(&displaced)).unwrap(), NEW);
+    // An older fallback could leave the active name absent and the displaced executable callable.
+    fs::remove_file(bin.join(&displaced)).unwrap();
+    fs::rename(bin.join(program), bin.join(&displaced)).unwrap();
+    succeeds(&displaced, update);
+    assert_eq!(fs::read(bin.join(program)).unwrap(), NEW);
+    assert!(fs::read(bin.join(&previous)).unwrap() == running);
 }
 
 /// Contract (`docs/specs/v0.1.md`, install): with the URL of the releases of a GitHub repository, `sr self update`

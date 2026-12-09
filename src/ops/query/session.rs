@@ -972,7 +972,7 @@ impl Session {
                         for parent in new.filter_map(|path| path.parent()) {
                             std::fs::create_dir_all(parent).map_err(|error| (parent.to_path_buf(), error))?;
                         }
-                        crate::ops::edit::Revision::write(&edits, (backs, &[]), (&dir, journals)).map(Some)
+                        crate::ops::edit::Revision::write(&edits, (backs, &[]), (&dir, journals), None).map(Some)
                     }
                     None => (crate::sys::fs::apply(&edits, None).map(|()| None))
                         .map_err(|(index, error)| (edits[index].path.clone(), error)),

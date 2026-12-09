@@ -3,7 +3,7 @@
 use super::At;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use super::{NEW, SWAP, rename_flagged};
-use super::{order, real, slashed, unique, wait_lock, workspace_lock, write_new};
+use super::{order, real, slashed, unique, workspace_lock, write_new};
 use crate::digest::B3;
 use std::{
     fs, io,
@@ -41,6 +41,14 @@ pub(crate) struct Edit {
 }
 
 impl Edit {
+    /// Whether publication left this path at its original contents.
+    pub(crate) fn at_base(&self) -> bool {
+        match file_digest(&self.path) {
+            Ok(digest) => self.base == Some(digest),
+            Err(error) => self.base.is_none() && error.kind() == io::ErrorKind::NotFound,
+        }
+    }
+
     /// The edit that undoes this one after it publishes. `old` holds the bytes of its base, or `None` for a new file.
     pub(crate) fn back(&self, old: Option<Vec<u8>>) -> Self {
         Self {
@@ -176,9 +184,8 @@ fn unstage(staged: &[Option<PathBuf>]) {
 }
 
 fn published(edits: &[Edit], staged: &[Option<PathBuf>], state: Option<&Path>) -> Result<(), (usize, io::Error)> {
-    let wait = |file: fs::File, _: &[u8]| wait_lock(&file).map(|()| file.into());
     let _held = state
-        .map(|dir| workspace_lock(dir, wait))
+        .map(|dir| workspace_lock(dir, super::lock::wait_workspace))
         .transpose()
         .map_err(|error| {
             unstage(staged);
@@ -211,6 +218,21 @@ fn published(edits: &[Edit], staged: &[Option<PathBuf>], state: Option<&Path>) -
 pub(crate) fn write_private(path: &Path, saved: &Path, bytes: &[u8]) -> io::Result<()> {
     let temporary = stage(path, saved, bytes)?;
     fs::rename(&temporary, path).map_err(|error| uninstalled(error, &temporary))
+}
+
+/// Publishes a registry file below its output directory. Each existing path component must be free of links.
+///
+/// # Errors
+///
+/// An invalid relative path, a linked component, or an error creating the directory or replacing the file.
+pub fn write_below(root: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if path.is_absolute() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let file = root.join(confined(root, root, path)?);
+    let parent = file.parent().unwrap_or(root);
+    fs::create_dir_all(parent).at(parent)?;
+    write_private(&file, &file, bytes).at(&file)
 }
 
 fn uninstalled(error: io::Error, path: &Path) -> io::Error {
@@ -418,29 +440,6 @@ fn publish(from: Option<&Path>, edit: &Edit) -> io::Result<Option<PathBuf>> {
             Err(_) => Err(kept(error, &aside)),
         },
     }
-}
-
-/// Exchanges two installation files under their directory lock. The native exchange keeps both names live.
-pub(crate) fn exchange(first: &Path, second: &Path) -> io::Result<()> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    match rename_flagged(first, second, SWAP) {
-        Err(error) if unsupported(&error) => {}
-        exchanged => return exchanged,
-    }
-    let aside = unique(first);
-    let rename = |from: &Path, to: &Path| super::rename_unheld(from, to).at(from);
-    rename(first, &aside)?;
-    if let Err(error) = rename(second, first) {
-        rename(&aside, first).map_err(|restore| kept(restore, &aside))?;
-        return Err(error);
-    }
-    if let Err(error) = rename(&aside, second) {
-        rename(first, second)
-            .and_then(|()| rename(&aside, first))
-            .map_err(|restore| kept(restore, &aside))?;
-        return Err(error);
-    }
-    Ok(())
 }
 
 /// Renames `from` to `to`, where no entry may be, also no symlink: else `AlreadyExists` (see [`publish`]).

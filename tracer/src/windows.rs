@@ -3613,7 +3613,7 @@ unsafe fn original<F: Copy>(at: usize) -> F {
 fn given(data: *mut u8, len: usize) {
     let stream = ACTIVE.load(Acquire).then(|| state().stream.as_ref()).flatten();
     // SAFETY: the host wrote `len` bytes at `data`, which its caller owns and no other reference holds.
-    if len > 0 && !entropy::serve(stream, unsafe { core::slice::from_raw_parts_mut(data, len) }) {
+    if len > 0 && !entropy::serve(stream, unsafe { core::slice::from_raw_parts_mut(data.cast(), len) }) {
         record::mark(record::ENTROPY);
     }
 }

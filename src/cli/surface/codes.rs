@@ -189,7 +189,12 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR1011",
         summary: "invalid workspace members",
-        explanation: "The `members` list has a problem. A pattern must be relative path segments of names or `*`. A listed member must have a `subrosa.toml`. Two members cannot share a name, and a member cannot be in two domains. A `*` cannot take a member whose path is not UTF-8, because rustc takes no such argument. Rename the directory that the help names.",
+        explanation: "Check the member paths in the workspace manifest. \
+                      Native member patterns accept names and `*` in relative path segments. \
+                      Each native member needs a `subrosa.toml`, a unique package name, and one domain. \
+                      A wildcard can select only paths that rustc can read as UTF-8. \
+                      In a Cargo workspace, each selected directory needs a `Cargo.toml`. \
+                      An unsupported selection stops the command.",
     },
     Code {
         code: "SR1012",
@@ -345,21 +350,21 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR1032",
         summary: "edit set that did not settle kept",
-        explanation: "The next command in a workspace rolls back an edit set that did not settle (SR1029). Another \
-                      writer changed a file of that set after subrosa wrote it, so subrosa \
-                      keeps the whole set with that change, as a rollback in a command does (SR1028). A file that \
-                      the kill left with no entry takes the new bytes of the set from its temporary file. When \
-                      those bytes are gone, it takes its old bytes, and a note says that the set is not whole. A \
-                      note names each temporary file that keeps an earlier copy of a file. Check the workspace, and \
-                      edit it by hand.",
+        explanation: "Recovery keeps the whole edit set when another writer changes a file. \
+                      It also keeps a lockfile when the journal cannot identify its writer. \
+                      For a missing file, recovery uses its staged bytes or restores its original bytes. \
+                      A note identifies each incomplete restoration and each temporary file that holds an earlier copy. \
+                      An I/O error leaves the original bytes in the journal. \
+                      Correct the reported file error and run the command again.",
     },
     Code {
         code: "SR1033",
         summary: "journal of an edit set unread",
-        explanation: "The journal of an edit set that did not settle (SR1029) does not read: another version of \
-                      subrosa wrote it, or it is damaged. subrosa keeps it, and rolls nothing back, so \
-                      the workspace can hold a part of that set. Check the workspace, then remove the journal that \
-                      the message names.",
+        explanation: "subrosa cannot inspect an edit journal or acquire its lease. \
+                      The message names the path and cause. \
+                      Unreadable journals stay in place. \
+                      Check access to that path and retry the command. \
+                      Inspect the workspace before removing a damaged journal.",
     },
     Code {
         code: "SR1034",
@@ -1299,12 +1304,10 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR5048",
         summary: "work waits for the lock of the workspace",
-        explanation: "An edit, `sr fix`, `sr test --bless`, `sr import`, and the recovery of an edit set write the \
-                      workspace under its lock. Another process of subrosa holds the lock while it checks its inputs \
-                      and writes its files, so the wait is short. A note names that process from the record that it \
-                      keeps beside the lock: its process ID, its command, and its directory. subrosa continues when \
-                      that process lets the lock go, as Cargo does after \"Blocking waiting for file lock\". An \
-                      interrupt stops the wait, and the command writes nothing.",
+        explanation: "Another process holds the workspace lock while it validates and publishes an edit. \
+                      The notice identifies the holder when its record is available. \
+                      subrosa waits up to 30 seconds. \
+                      An interrupt or timeout ends the wait and leaves the holder in control.",
     },
     Code {
         code: "SR5049",
@@ -1763,11 +1766,11 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR7006",
         summary: "checksum log check failed",
-        explanation: "subrosa proves each version that enters a lock against the signed checkpoint of the checksum log \
-                      of its registry, which the machine key `registries.<name>.log` names. A \
-                      checkpoint that its key did not sign, a lookup, tile, or entry that the tree does not hold, \
-                      or two trees of one log that disagree fail. Two trees that disagree are two histories, which \
-                      the log showed to different clients. The resolve stops, and the lock stays as it was.",
+        explanation: "`registries.<name>.log` selects the checksum log and its verification key. \
+                      Each package entering a lock needs a signed tree that proves its name, version, and checksum. \
+                      Subrosa rejects an invalid signature, an invalid inclusion proof, or an entry for another package. \
+                      Two checkpoints for one registry key must share an append-only history, including during concurrent verification. \
+                      The command preserves the lockfile when verification fails.",
     },
     Code {
         code: "SR7007",

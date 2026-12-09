@@ -1,5 +1,5 @@
-# Install the latest release of sr, or the release of the version in the first argument. A second argument gives the
-# full Git revision that the release must state. The installer writes sr.exe only after each check passes.
+# Install the latest release of sr, or the release of the version in the first argument. Each release download has a 120-second deadline.
+# A second argument gives the full Git revision that the release must state. The installer writes sr.exe only after each check passes.
 #   irm https://github.com/rebasedinc/subrosa/releases/latest/download/install.ps1 | iex
 #   & ([scriptblock]::Create((irm https://github.com/rebasedinc/subrosa/releases/latest/download/install.ps1))) 0.1.0
 param([string]$Version = '', [string]$Revision = '')
@@ -33,8 +33,18 @@ param([string]$Version = '', [string]$Revision = '')
             $from = if ($Version) { "$releases/download/subrosa-v$Version" } else { "$releases/latest/download" }
             # Windows PowerShell 5.1 uses TLS 1.2 only when the session asks for it.
             [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-            foreach ($file in $name, "$name.sha256.sig") {
-                Invoke-WebRequest -UseBasicParsing -Uri "$from/$file" -OutFile (Join-Path $work $file)
+            $client = New-Object Net.WebClient
+            try {
+                foreach ($file in $name, "$name.sha256.sig") {
+                    $uri = [Uri]"$from/$file"
+                    $download = $client.DownloadFileTaskAsync($uri, (Join-Path $work $file))
+                    if (-not $download.Wait(120000)) {
+                        $client.CancelAsync()
+                        throw "Download of $uri exceeded 120 seconds"
+                    }
+                }
+            } finally {
+                $client.Dispose()
             }
         } else {
             [IO.File]::Copy([IO.Path]::Combine($releases, $name), $archive)

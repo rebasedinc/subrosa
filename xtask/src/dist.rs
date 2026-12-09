@@ -16,13 +16,13 @@ const USAGE: &str =
     "usage: cargo xtask dist build | cargo xtask dist check <old-dir> <dir> | cargo xtask dist publish <tag>";
 
 /// Runs `build` or `check`.
-pub(crate) fn run(args: &[String]) -> Result<(), String> {
+pub(crate) fn run(args: &[std::ffi::OsString]) -> Result<(), String> {
     let host = release::HOST.ok_or("this host has no release")?;
     let out = root().join("target/dist/release");
     match args {
         [verb] if verb == "build" => build(host, &out),
         [verb, old, next] if verb == "check" => check(host, Path::new(old), Path::new(next)),
-        [verb, tag] if verb == "publish" => publish(tag),
+        [verb, tag] if verb == "publish" => publish(tag.to_str().ok_or("a release tag must be Unicode")?),
         _ => Err(USAGE.to_owned()),
     }
 }

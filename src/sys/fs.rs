@@ -21,8 +21,9 @@ mod sharing;
 mod tree;
 #[cfg(windows)]
 pub(crate) use acl::{dir_sid, grant, grant_as, keep, store_sid};
+pub use edit::write_below;
 pub(crate) use edit::{
-    Edit, Unreplaced, apply, apply_ordered, below, confined, exchange, renew, replace, withdraw, write_private,
+    Edit, Unreplaced, apply, apply_ordered, below, confined, renew, replace, withdraw, write_private,
 };
 pub(crate) use flush::flush_behind;
 #[cfg(windows)]
@@ -41,8 +42,8 @@ pub(crate) use lock::lock_interrupts;
 pub(crate) use lock::wait_until;
 pub use lock::{Lock, lock_file};
 pub(crate) use lock::{
-    LockFile, WORKSPACE_LOCK, held, lock, open_lock, operation_lock, released, try_lock, wait_lock, wait_lock_until,
-    waited, workspace_lock,
+    LockFile, WORKSPACE_LOCK, WORKSPACE_WAIT, held, lock, open_lock, operation_lock, released, try_lock, wait_lock,
+    wait_lock_until, waited, workspace_lock,
 };
 #[cfg(windows)]
 use lock::{TRY_EXCLUSIVE, lock_byte};
@@ -54,8 +55,8 @@ pub(crate) use metadata::{
     Partial, RACY_NS, Started, change_now, changes_from, digest, metadata, nanos, read, start_read,
 };
 pub(crate) use notes::{
-    DIGEST_NOTES, MATERIALIZED_NOTES, PROBE_NOTES, checked, fetched, note_fetched, note_of, note_probe, noted,
-    noted_this_boot, noting, probed,
+    DIGEST_NOTES, MATERIALIZED_NOTES, PROBE_NOTES, checked, fetched, keep_fetched, note_fetched, note_of, note_probe,
+    noted, noted_this_boot, noting, probed, read_fetched,
 };
 use notes::{digest_note, note, write_note};
 pub(crate) use sharing::rename_unheld;

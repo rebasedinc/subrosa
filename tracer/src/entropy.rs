@@ -20,7 +20,10 @@
 //! A test of subrosa proves each served byte equal to the output of rscrypto.
 
 use super::blake3::{CHUNK_END, CHUNK_START, KEYED_HASH, ROOT, compress};
-use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use core::{
+    mem::MaybeUninit,
+    sync::atomic::{AtomicU64, Ordering::Relaxed},
+};
 
 const BLOCK: usize = 64;
 /// The bytes of a chunk. A token is shorter, so its stream is the output of one chunk.
@@ -76,7 +79,7 @@ impl Stream {
 
     /// Writes the bytes `at..at + out.len()` of the stream into `out`. Each block of 64 bytes of output is one
     /// compression with its own counter, so no block needs an earlier one.
-    fn fill(&self, at: u64, out: &mut [u8]) {
+    fn fill(&self, at: u64, out: &mut [MaybeUninit<u8>]) {
         let mut counter = at / 64;
         let mut offset = usize::try_from(at % 64).unwrap_or(0);
         let mut words = compress(&self.chaining, &self.block, counter, self.len, self.flags);
@@ -86,7 +89,7 @@ impl Stream {
                 words = compress(&self.chaining, &self.block, counter, self.len, self.flags);
                 offset = 0;
             }
-            *byte = words[offset / 4].to_le_bytes()[offset % 4];
+            byte.write(words[offset / 4].to_le_bytes()[offset % 4]);
             offset += 1;
         }
     }
@@ -97,7 +100,7 @@ static CURSOR: AtomicU64 = AtomicU64::new(0);
 
 /// Writes the next bytes of `stream` into `out`. So no two requests of the image get one byte, and no thread waits for
 /// another. Returns `false`, and writes nothing, with no stream.
-pub(crate) fn serve(stream: Option<&Stream>, out: &mut [u8]) -> bool {
+pub(crate) fn serve(stream: Option<&Stream>, out: &mut [MaybeUninit<u8>]) -> bool {
     let (Some(stream), Ok(len)) = (stream, u64::try_from(out.len())) else {
         return false;
     };

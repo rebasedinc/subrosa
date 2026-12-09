@@ -5069,6 +5069,11 @@ fn a_checksum_log_refuses_an_unlogged_version_a_moved_repository_a_changed_check
     let address = url.trim_start_matches("http://");
     let cases = [
         (
+            "ga/mm/gamma",
+            Some(log("al/ph/alpha")),
+            failed("` fails a check: the lookup for `gamma` names `alpha`"),
+        ),
+        (
             "checkpoint",
             Some(text(&log("checkpoint")).replace("\n6\n", "\n7\n").into_bytes()),
             failed("/checkpoint` fails a check: the signature of the key of the log does not verify"),

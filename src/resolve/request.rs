@@ -79,15 +79,15 @@ impl Query for Request {
             policy: Policy {
                 denied,
                 features,
-                duplicates: settings.duplicates.unwrap_or("deny-public"),
-                min_publish_age: settings.min_publish_age.unwrap_or(7 * 86_400),
                 // An entry of the invariant of unused dependencies is no input of a resolve, so no lock holds it.
                 allow: (settings.allow.iter())
                     .filter(|entry| entry.rule != "unused-dependencies")
                     .cloned()
                     .collect(),
-                msrv: None,
-                toolchain: None,
+                ..Policy::new(
+                    settings.duplicates.unwrap_or("deny-public"),
+                    settings.min_publish_age.unwrap_or(7 * 86_400),
+                )
             },
             targets: targets.to_vec(),
             registries: settings.registries.clone(),

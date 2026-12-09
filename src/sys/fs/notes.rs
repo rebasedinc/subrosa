@@ -18,7 +18,11 @@ pub(crate) const MATERIALIZED_NOTES: &str = "materialized-v1";
 
 /// The payload of the note in `notes` of the fetched file that `key` names, or `None` past `bound` bytes.
 pub(crate) fn fetched(notes: &Path, key: &str, bound: usize) -> Option<Vec<u8>> {
-    note(
+    read_fetched(notes, key, bound).ok()
+}
+
+pub(crate) fn read_fetched(notes: &Path, key: &str, bound: usize) -> io::Result<Vec<u8>> {
+    read_note(
         &notes.join(B3::of(key.as_bytes()).hex().digits(32)),
         key.as_bytes(),
         bound,
@@ -26,8 +30,14 @@ pub(crate) fn fetched(notes: &Path, key: &str, bound: usize) -> Option<Vec<u8>> 
 }
 
 pub(crate) fn note_fetched(notes: &Path, key: &str, payload: &[u8]) {
+    // Each ordinary note can be recomputed.
+    drop(keep_fetched(notes, key, payload));
+}
+
+pub(crate) fn keep_fetched(notes: &Path, key: &str, payload: &[u8]) -> io::Result<crate::digest::Hex> {
     let name = B3::of(key.as_bytes()).hex();
-    write_note(notes, name.digits(32), key.as_bytes().to_vec(), payload);
+    put_note(notes, name.digits(32), key.as_bytes().to_vec(), payload)?;
+    Ok(name)
 }
 
 /// The digest of the file at `path`, whose stat gave `tuple`: from its note in `notes` when the note holds `path` and
@@ -128,22 +138,25 @@ fn push_tuple(body: &mut Vec<u8>, (dev, ino, size, modified, changed, mode): Tup
 
 /// The payload of the note at `note` when the note starts with `body`, or `None` past `bound` bytes.
 pub(super) fn note(note: &Path, body: &[u8], bound: usize) -> Option<Vec<u8>> {
+    read_note(note, body, bound).ok()
+}
+
+fn read_note(note: &Path, body: &[u8], bound: usize) -> io::Result<Vec<u8>> {
     let most = body.len().saturating_add(bound).saturating_add(32);
-    let file = fs::File::open(note).ok()?;
-    let size = usize::try_from(file.metadata().ok()?.len())
+    let file = fs::File::open(note)?;
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid store note");
+    let size = usize::try_from(file.metadata()?.len())
         .ok()
-        .filter(|&size| size <= most)?;
+        .filter(|&size| size <= most)
+        .ok_or_else(invalid)?;
     let mut bytes = Vec::with_capacity(size);
-    // One byte past the bound shows a file that grew after its size.
-    (file.take(u64::try_from(most).ok()?.saturating_add(1)))
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() > most || !checked(&bytes)?.starts_with(body) {
-        return None;
+    file.take((most as u64).saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() > most || !checked(&bytes).is_some_and(|data| data.starts_with(body)) {
+        return Err(invalid());
     }
     bytes.truncate(bytes.len() - 32);
     bytes.drain(..body.len());
-    Some(bytes)
+    Ok(bytes)
 }
 
 /// The bytes of a note before its check, when its last 32 bytes are the BLAKE3 of the rest.
@@ -154,11 +167,15 @@ pub(crate) fn checked(note: &[u8]) -> Option<&[u8]> {
 
 /// Writes the note `name` in `notes`: `body`, then `payload`, then the BLAKE3 of both. A note that cannot be written
 /// costs only its work again in a later build.
-pub(super) fn write_note(notes: &Path, name: &str, mut body: Vec<u8>, payload: &[u8]) {
+pub(super) fn write_note(notes: &Path, name: &str, body: Vec<u8>, payload: &[u8]) {
+    // A missing cache note costs another read.
+    drop(put_note(notes, name, body, payload));
+}
+
+fn put_note(notes: &Path, name: &str, mut body: Vec<u8>, payload: &[u8]) -> io::Result<()> {
     body.extend_from_slice(payload);
     let check = B3::of(&body);
     body.extend_from_slice(check.as_bytes());
-    fs::create_dir_all(notes)
-        .and_then(|()| write_whole(notes, name, &body))
-        .unwrap_or_default();
+    fs::create_dir_all(notes)?;
+    write_whole(notes, name, &body)
 }

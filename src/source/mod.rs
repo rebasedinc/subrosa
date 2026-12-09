@@ -1005,6 +1005,7 @@ impl<'e> Metadata<'e> {
         let reading: Reading<'e> = match (self.registries[at].log.clone(), self.net.clone()) {
             (Some(log), Some(net)) => {
                 let floor = prefer.publisher(&key.0, name).cloned();
+                let package = self.names.read().text(name).to_owned();
                 Box::pin(async move {
                     let lookup = log::lookup(runtime, &net, store.as_ref(), (&log, &path), urgency(class));
                     let (read, lookup) = rt::both(index, lookup).await;
@@ -1013,7 +1014,7 @@ impl<'e> Metadata<'e> {
                         &net,
                         store.as_ref(),
                         (read, lookup),
-                        (&log, &file),
+                        (&log, &file, (&package, name)),
                         floor.as_ref(),
                     );
                     (key, read.await)
@@ -1240,12 +1241,12 @@ async fn checked(
     net: &Net,
     store: Option<&Store>,
     (read, lookup): (Result<Read, Diagnostic>, Result<Option<String>, Diagnostic>),
-    (log, file): (&Log, &str),
+    (log, file, package): (&Log, &str, (&str, Sym)),
     floor: Option<&(Version, String)>,
 ) -> Result<Read, Diagnostic> {
     let mut read = read?;
     let text = lookup?.unwrap_or_default();
-    let differs = log::attach(&mut read.versions, (&log.url, &text), floor)?;
+    let differs = log::attach(&mut read.versions, package, (&log.url, &text), floor)?;
     let Some((at, entry, logged)) = differs.into_iter().next() else {
         return Ok(read);
     };

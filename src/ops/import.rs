@@ -1202,7 +1202,7 @@ async fn export(
             let written = runtime
                 .blocking(bytes, move || {
                     let _held = held;
-                    super::edit::Revision::write(&edits, (backs, &[]), (&root, journals))
+                    super::edit::Revision::write(&edits, (backs, &[]), (&root, journals), None)
                 })
                 .await;
             match written {

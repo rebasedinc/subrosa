@@ -358,7 +358,7 @@ pub(crate) fn refused(name: &str, package: &super::Package) -> Vec<Diagnostic> {
 
 /// ASCII letters, digits, `-`, and `_`, starting with a letter, at most 64
 /// bytes.
-pub(super) fn is_name(text: &str) -> bool {
+pub(crate) fn is_name(text: &str) -> bool {
     is_crate_name(text, true) && !text.starts_with('_')
 }
 

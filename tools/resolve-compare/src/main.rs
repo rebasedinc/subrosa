@@ -44,8 +44,8 @@ fn main() -> ExitCode {
 }
 
 fn execute() -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let args: Vec<String> = env::args().skip(1).collect();
-    let options = |index: &str, output: &str| campaign::Options {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    let options = |index: &std::ffi::OsStr, output: &std::ffi::OsStr| campaign::Options {
         index: PathBuf::from(index),
         output: PathBuf::from(output),
         threads: 1,
@@ -55,7 +55,7 @@ fn execute() -> Result<ExitCode, Box<dyn std::error::Error>> {
         bound: Duration::ZERO,
         minutes: None,
     };
-    match args.first().map(String::as_str) {
+    match args.first().and_then(|arg| arg.to_str()) {
         Some("fixtures") if args.len() == 3 => {
             let text = fs::read_to_string(&args[1])?;
             let mut output = String::new();
@@ -73,11 +73,18 @@ fn execute() -> Result<ExitCode, Box<dyn std::error::Error>> {
             options.bound = Duration::from_secs(10);
             let mut rest = args.into_iter().skip(3);
             while let Some(flag) = rest.next() {
+                let flag = flag.to_str().ok_or("a flag must be Unicode")?;
                 let value = rest.next().ok_or_else(|| format!("missing value for {flag}"))?;
-                match flag.as_str() {
+                if flag == "--roots" {
+                    options.roots = Some(PathBuf::from(value));
+                    continue;
+                }
+                let value = value
+                    .into_string()
+                    .map_err(|_| format!("{flag} requires a Unicode value"))?;
+                match flag {
                     "--threads" => options.threads = value.parse()?,
                     "--filter" => options.filter = Some(value),
-                    "--roots" => options.roots = Some(PathBuf::from(value)),
                     "--skip-cargo" => options.skip_cargo.push(value),
                     "--bound" => options.bound = Duration::from_secs(value.parse()?),
                     "--minutes" => options.minutes = Some(value.parse()?),

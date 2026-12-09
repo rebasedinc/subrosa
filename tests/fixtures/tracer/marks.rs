@@ -66,8 +66,9 @@ fn each(first: bool) -> Vec<u8> {
         assert_eq!(syscall(GETRANDOM, bytes.as_mut_ptr(), 16usize, 0u32), 16);
         out.extend(bytes);
         out.extend(arc4random().to_le_bytes());
-        arc4random_buf(bytes.as_mut_ptr().cast(), 16);
-        out.extend(bytes);
+        let mut buffer = std::mem::MaybeUninit::<[u8; 16]>::uninit();
+        arc4random_buf(buffer.as_mut_ptr().cast(), 16);
+        out.extend(buffer.assume_init());
         out.extend(arc4random_uniform(BOUND).to_le_bytes());
     }
     out
@@ -101,8 +102,9 @@ fn each(first: bool) -> Vec<u8> {
         assert_eq!(CCRandomCopyBytes(kCCRandomDefault, bytes.as_mut_ptr().cast(), 16), 0);
         out.extend(bytes);
         out.extend(arc4random().to_le_bytes());
-        arc4random_buf(bytes.as_mut_ptr().cast(), 16);
-        out.extend(bytes);
+        let mut buffer = std::mem::MaybeUninit::<[u8; 16]>::uninit();
+        arc4random_buf(buffer.as_mut_ptr().cast(), 16);
+        out.extend(buffer.assume_init());
         out.extend(arc4random_uniform(BOUND).to_le_bytes());
     }
     out

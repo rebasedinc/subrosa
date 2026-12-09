@@ -38,7 +38,7 @@ pub(crate) use manifest::{
     TABLES, THIRD_PARTY, TOP, between, rooted, schema,
 };
 use manifest::{CrateDecl, Draft, Fields, PackageDraft, Role, Use, syms};
-pub(crate) use read::{is_crate_name, refused};
+pub(crate) use read::{is_crate_name, is_name, refused};
 pub(crate) use rustflags::{
     GLOBAL_CFG, backend, cfgs, custom_link, global, ignored, link_options, searches, selects_linker, split_debug,
 };

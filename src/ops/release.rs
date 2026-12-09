@@ -8,7 +8,7 @@ pub use receipt::verified;
 
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     ops::ControlFlow,
     path::{Path, PathBuf},
 };
@@ -164,7 +164,7 @@ pub async fn update(
             .help("build `sr` from its source, or set `releases` to the URL or the directory of the releases");
         return Err(vec![error]);
     };
-    let installed = installed().map_err(|error| vec![error])?;
+    let (installed, running) = installed().map_err(|error| vec![error])?;
     let base = match (Location::parse(releases), version) {
         (Location::Url(url), Some(version)) => Location::Url(format!("{url}/download/{}-v{version}", crate::NAME)),
         (Location::Url(url), None) => Location::Url(format!("{url}/latest/download")),
@@ -181,6 +181,7 @@ pub async fn update(
     let replaced_nothing = |message: String| vec![refused(message, "subrosa replaced nothing")];
     let [new, stated] =
         unpacked(&bytes, target).map_err(|rule| replaced_nothing(format!("`{source}` does not unpack: {rule}")))?;
+    drop(bytes);
     let Some((stated, revision)) = release(&stated) else {
         let message = format!("`{source}` does not state its version and its revision");
         return Err(replaced_nothing(message));
@@ -190,15 +191,33 @@ pub async fn update(
         return Err(replaced_nothing(message));
     }
     let (version, revision) = (stated.to_owned(), revision.to_owned());
-    let _lock = crate::sys::fs::lock_file(&beside(&installed.path, "install.lock"))
-        .map_err(|error| vec![placed(&installed, &error)])?;
-    let current = fs::read(&installed.path)
-        .at(&installed.path)
-        .map_err(|error| vec![placed(&installed, &error)])?;
-    let previous = (current != new).then(|| installed.previous.clone());
-    if previous.is_some() {
-        place(&installed, &new).map_err(|error| vec![placed(&installed, &error)])?;
-    }
+    let (_lock, _) = installed.resume().map_err(|error| vec![placed(&installed, &error)])?;
+    let previous = (|| {
+        match matches(&installed.path, &new) {
+            Ok(true) => {
+                installed.recover_previous(&running)?;
+                return Ok(None);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                // An old fallback could move the active name before installing the verified candidate.
+                if matches(&running, &new)? {
+                    return Err(io::Error::other(
+                        "run the displaced executable to recover the missing installation",
+                    ));
+                }
+                installed.recover_previous(&running)?;
+                if !installed.previous.try_exists()? {
+                    return Err(error);
+                }
+            }
+            result => {
+                result.at(&installed.path)?;
+            }
+        }
+        installed.place(&new)?;
+        Ok(Some(installed.previous.clone()))
+    })()
+    .map_err(|error| vec![placed(&installed, &error)])?;
     Ok(Updated {
         path: installed.path,
         source,
@@ -215,10 +234,19 @@ pub async fn update(
 ///
 /// SR5075 when the directory holds no `sr-previous`, and SR5074 when a rename fails.
 pub fn rollback() -> Result<Installed, Vec<Diagnostic>> {
-    let installed = installed().map_err(|error| vec![error])?;
-    let _lock = crate::sys::fs::lock_file(&beside(&installed.path, "install.lock"))
+    let (installed, running) = installed().map_err(|error| vec![error])?;
+    let (_lock, rolled) = installed.resume().map_err(|error| vec![placed(&installed, &error)])?;
+    if rolled {
+        return Ok(installed);
+    }
+    installed
+        .recover_previous(&running)
         .map_err(|error| vec![placed(&installed, &error)])?;
-    if !installed.previous.is_file() {
+    if !installed
+        .previous
+        .try_exists()
+        .map_err(|error| vec![placed(&installed, &error)])?
+    {
         let dir = installed.previous.parent().unwrap_or_else(|| Path::new("."));
         let error = Diagnostic::error(
             "SR5075",
@@ -227,21 +255,25 @@ pub fn rollback() -> Result<Installed, Vec<Diagnostic>> {
         .help("`sr self update` keeps the version that it replaces as `sr-previous`");
         return Err(vec![error]);
     }
-    crate::sys::fs::exchange(&installed.path, &installed.previous).map_err(|error| vec![placed(&installed, &error)])?;
+    let pending = beside(&installed.path, "rollback");
+    crate::sys::fs::rename_unheld(&installed.previous, &pending)
+        .and_then(|()| installed.activate(&pending))
+        .map_err(|error| vec![placed(&installed, &error)])?;
     Ok(installed)
 }
 
 /// The `sr` and the `sr-previous` of the directory of the running program. SR5074 when the host does not give its path.
-fn installed() -> Result<Installed, Diagnostic> {
+fn installed() -> Result<(Installed, PathBuf), Diagnostic> {
     let running = std::env::current_exe().and_then(|path| crate::sys::fs::real(&path));
-    let dir =
+    let running =
         running.map_err(|error| Diagnostic::error("SR5074", format!("subrosa cannot find its own path: {error}")))?;
-    let dir = dir.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
+    let dir = running.parent().unwrap_or_else(|| Path::new("."));
     let (name, suffix) = (crate::PROGRAM, std::env::consts::EXE_SUFFIX);
-    Ok(Installed {
+    let installed = Installed {
         path: dir.join(format!("{name}{suffix}")),
         previous: dir.join(format!("{name}-previous{suffix}")),
-    })
+    };
+    Ok((installed, running))
 }
 
 /// The bytes of the file `name` of `base`, at most `bound`, and how a diagnostic names it.
@@ -327,42 +359,124 @@ fn unpacked(bytes: &[u8], target: &str) -> Result<[Vec<u8>; 2], &'static str> {
     }
 }
 
-/// Puts `bytes` in place of `sr` of `installed`, and the old `sr` in place of `sr-previous`.
-fn place(installed: &Installed, bytes: &[u8]) -> io::Result<()> {
-    let new = crate::sys::fs::unique(&installed.path);
-    let mut options = fs::File::options();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o755);
-    let mut file = options.open(&new).at(&new)?;
-    let written = file.write_all(bytes).and_then(|()| file.sync_all()).at(&new);
-    drop(file);
-    if let Err(error) = written {
-        fs::remove_file(&new).at(&new)?;
-        return Err(error);
+impl Installed {
+    /// Finishes a verified pending installation under the same lock as a new update or rollback.
+    fn resume(&self) -> io::Result<(crate::sys::fs::Lock, bool)> {
+        let lock = crate::sys::fs::lock_file(&beside(&self.path, "install.lock"))?;
+        let pending = beside(&self.path, "pending");
+        if pending.try_exists()? {
+            self.activate(&pending)?;
+        }
+        let rollback = beside(&self.path, "rollback");
+        let rolled = rollback.try_exists()?;
+        if rolled {
+            self.activate(&rollback)?;
+        }
+        Ok((lock, rolled))
     }
-    let replace = || {
-        crate::sys::fs::exchange(&installed.path, &new)?;
-        if let Err(error) = crate::sys::fs::rename_unheld(&new, &installed.previous) {
-            crate::sys::fs::exchange(&installed.path, &new).map_err(|restore| {
-                io::Error::other(format!(
-                    "cannot restore `{}` from `{}`: {restore}",
-                    installed.path.display(),
-                    new.display()
-                ))
-            })?;
-            return Err(error);
+
+    /// Old installers used the same numbered names for incomplete downloads and displaced executables.
+    fn recover_previous(&self, running: &Path) -> io::Result<()> {
+        let program = self.path.file_name().and_then(|name| name.to_str());
+        let numbered = |path: &Path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| crate::sys::fs::temporary(name) && name.rsplitn(3, '.').nth(2) == program)
+        };
+        if numbered(running) {
+            return self.backup(running);
+        }
+        if running == self.previous {
+            return Ok(());
+        }
+        for entry in fs::read_dir(self.path.parent().unwrap_or(&self.path))? {
+            let entry = entry?;
+            let path = entry.path();
+            if numbered(&path)
+                && entry.file_type()?.is_file()
+                && !crate::sys::fs::same(&path, &self.path)
+                && !crate::sys::fs::same(&path, &self.previous)
+            {
+                return Err(io::Error::other(format!(
+                    "the old installer left `{}` without a transaction record. Run the known previous executable with `self rollback`",
+                    path.display()
+                )));
+            }
         }
         Ok(())
-    };
-    if let Err(error) = replace() {
-        // A file that holds the displaced executable, after a restore that failed, stays.
-        if fs::read(&new).is_ok_and(|staged| staged == bytes) {
-            fs::remove_file(&new).at(&new)?;
-        }
-        return Err(error);
     }
-    Ok(())
+
+    /// A complete, synced candidate acquires the pending name. Recovery ignores an incomplete staging file.
+    fn place(&self, bytes: &[u8]) -> io::Result<()> {
+        let staged = beside(&self.path, "staging");
+        match fs::remove_file(&staged) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            removed => removed.at(&staged)?,
+        }
+        let mut options = fs::File::options();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o755);
+        let mut file = options.open(&staged).at(&staged)?;
+        file.write_all(bytes).and_then(|()| file.sync_all()).at(&staged)?;
+        drop(file);
+        let pending = beside(&self.path, "pending");
+        crate::sys::fs::rename_unheld(&staged, &pending)?;
+        self.activate(&pending)
+    }
+
+    /// Publishes a second name for the executable. A filesystem without hard links gets a synced copy.
+    fn backup(&self, source: &Path) -> io::Result<()> {
+        if crate::sys::fs::same(source, &self.previous) {
+            return Ok(());
+        }
+        let backup = beside(&self.path, "backup");
+        if backup.try_exists()? {
+            fs::remove_file(&backup).at(&backup)?;
+        }
+        if fs::hard_link(source, &backup).is_err() {
+            fs::copy(source, &backup).at(&backup)?;
+            fs::File::options().write(true).open(&backup)?.sync_all().at(&backup)?;
+        }
+        crate::sys::fs::rename_unheld(&backup, &self.previous)
+    }
+
+    /// The pending name commits the operation. The backup reaches disk before activation.
+    fn activate(&self, pending: &Path) -> io::Result<()> {
+        let dir = self
+            .path
+            .parent()
+            .expect("an installed executable has a parent")
+            .to_path_buf();
+        let ordered = || crate::sys::fs::order(&[], std::slice::from_ref(&dir), &dir);
+        ordered()?;
+        if self.path.try_exists()? {
+            #[cfg(unix)]
+            self.backup(&self.path)?;
+            #[cfg(windows)]
+            crate::sys::fs::rename_unheld(&self.path, &self.previous)?;
+            ordered()?;
+        }
+        crate::sys::fs::rename_unheld(pending, &self.path)?;
+        ordered()
+    }
+}
+
+/// Compares the file at this path with the verified release using one buffer.
+fn matches(path: &Path, candidate: &[u8]) -> io::Result<bool> {
+    let mut file = fs::File::open(path)?;
+    if file.metadata()?.len() != candidate.len() as u64 {
+        return Ok(false);
+    }
+    let mut buffer = [0; 8192];
+    for bytes in candidate.chunks(buffer.len()) {
+        let block = &mut buffer[..bytes.len()];
+        file.read_exact(block)?;
+        if block != bytes {
+            return Ok(false);
+        }
+    }
+    Ok(file.read(&mut buffer[..1])? == 0)
 }
 
 /// A path beside `path` that the step `step` of an update or a rollback takes for a moment.

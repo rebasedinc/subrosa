@@ -5,7 +5,7 @@ Install `sr` with one command, check what you installed, update it, and remove i
 GitHub Releases supplies the native `sr` executable for each supported host. Install it without Cargo or a Rust toolchain. [Supported hosts](reference/support.md#hosts)
 
 On macOS and Linux, the installer needs `curl`, `tar`, and OpenSSH with SSH signature support. OpenSSH
-checks the signature of the release. On Windows, the installer also accepts the OpenSSH client of Git for Windows.
+checks the signature of the release. Each release download has a 120-second deadline. On Windows, the installer also accepts the OpenSSH client of Git for Windows.
 
 A build needs a linker: Xcode Command Line Tools on macOS, a C linker on Linux, or Visual Studio Build Tools on
 Windows.

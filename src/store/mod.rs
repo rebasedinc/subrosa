@@ -760,6 +760,21 @@ impl Store {
         crate::sys::fs::note_fetched(&self.root.join(area), &notes.key(key), payload);
     }
 
+    /// Reads the accepted checkpoint. Only a missing file starts a new history.
+    pub(crate) fn checkpoint(&self, key: &str, bound: usize) -> io::Result<Option<Vec<u8>>> {
+        match crate::sys::fs::read_fetched(&self.root.join(LOG_NOTES), key, bound) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            result => result.map(Some),
+        }
+    }
+
+    /// Orders the checkpoint before the first proof mark that depends on it.
+    pub(crate) fn keep_checkpoint(&self, key: &str, text: &[u8]) -> io::Result<()> {
+        let dir = self.root.join(LOG_NOTES);
+        let name = crate::sys::fs::keep_fetched(&dir, key, text)?;
+        crate::sys::fs::order(&[dir.join(name.digits(32))], &[dir.clone(), self.root.clone()], &dir)
+    }
+
     /// Writes the receipt of the tree `dir` (overview §9.4). Gives its file, for the flush.
     pub(crate) fn receipt(&self, dir: &str, registry: &str, archive: &Sha256, tree: &B3) -> io::Result<PathBuf> {
         let path = self.area("receipts", RECEIPT).join(tree_name(dir));
@@ -1795,32 +1810,69 @@ pub(crate) fn journal(state: &Path, record: &[u8]) -> io::Result<(PathBuf, crate
 /// journal becomes empty. If the order fails, the journal stays for recovery.
 pub(crate) fn end_journal(path: &Path, file: &fs::File, dirs: &[PathBuf]) -> io::Result<()> {
     crate::sys::fs::order(&[], dirs, path)?;
-    (file.set_len(0).and_then(|()| fs::remove_file(path))).at(path)
+    file.set_len(0).at(path)?;
+    let intents = path.with_extension("locks");
+    match fs::remove_dir_all(&intents) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        removed => removed.at(&intents)?,
+    }
+    fs::remove_file(path).at(path)
 }
 
-/// Each journal in the state directory `state` whose command ended: its path, the open journal with its lock, and its
-/// record, which is empty for a settled journal. A temporary journal goes: no edit of its set comes before its name.
-pub(crate) fn ended_journals(state: &Path) -> Vec<(PathBuf, crate::sys::fs::Lock, Vec<u8>)> {
+/// The path, locked file, and contents of a dead edit journal.
+pub(crate) type EndedJournal = (PathBuf, crate::sys::fs::Lock, Vec<u8>);
+
+/// Reads every dead journal before recovery changes the workspace. Only a live lease can skip a journal.
+pub(crate) fn ended_journals(state: &Path) -> io::Result<Vec<EndedJournal>> {
+    let dir = state.join(EDITS);
+    let entries = match fs::read_dir(&dir) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries.at(&dir)?,
+    };
     let mut ended = Vec::new();
-    for entry in fs::read_dir(state.join(EDITS)).into_iter().flatten().flatten() {
+    for entry in entries {
+        let entry = entry.at(&dir)?;
         let path = entry.path();
-        let Ok(file) = fs::File::options().read(true).write(true).open(&path) else {
-            continue;
-        };
-        if crate::sys::fs::try_lock(&file).is_err() {
+        let kind = entry.file_type().at(&path)?;
+        if kind.is_dir() && path.extension().is_some_and(|ext| ext == "locks") {
             continue;
         }
+        if !kind.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "an edit journal must be a regular file",
+            ))
+            .at(&path);
+        }
+        let mut options = fs::File::options();
+        options.read(true).write(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        let file = match options.open(&path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            file => file.at(&path)?,
+        };
+        if !file.metadata().at(&path)?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "an edit journal must be a regular file",
+            ))
+            .at(&path);
+        }
+        match crate::sys::fs::try_lock(&file) {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+            result => result.at(&path)?,
+        }
         let file = crate::sys::fs::Lock::from(file);
-        if path.extension().is_some_and(|extension| extension == "tmp") {
-            fs::remove_file(&path).unwrap_or_default();
+        if path.extension().is_some_and(|ext| ext == "tmp") {
+            fs::remove_file(&path).at(&path)?;
             continue;
         }
         let mut record = Vec::new();
-        if (&*file).read_to_end(&mut record).is_ok() {
-            ended.push((path, file, record));
-        }
+        (&*file).read_to_end(&mut record).at(&path)?;
+        ended.push((path, file, record));
     }
-    ended
+    Ok(ended)
 }
 
 /// The area of the split debug files of the incremental Linux compiles. An object names its `.dwo` file by a random

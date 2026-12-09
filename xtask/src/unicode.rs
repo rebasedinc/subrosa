@@ -14,7 +14,7 @@ use std::{fmt::Write as _, path::Path};
 
 use crate::run::{self, root, write};
 
-pub(crate) fn run(args: &[String]) -> Result<(), String> {
+pub(crate) fn run(args: &[std::ffi::OsString]) -> Result<(), String> {
     let [dir] = args else {
         return Err("usage: cargo xtask unicode <ucd-dir>".to_owned());
     };

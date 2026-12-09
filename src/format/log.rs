@@ -327,6 +327,9 @@ impl<'a> Entry<'a> {
         if name.is_empty() || version.is_empty() || line.contains(char::is_control) {
             return Err(Broken("an entry has an empty name or version, or a control character"));
         }
+        if !crate::project::is_name(name) || super::tar::differs(name, true).is_some() {
+            return Err(Broken("an entry has an invalid package name"));
+        }
         let checksum = (checksum.len() == 64)
             .then(|| format!("sha256:{checksum}").parse().ok())
             .flatten()

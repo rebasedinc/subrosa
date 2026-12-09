@@ -1,6 +1,7 @@
 //! The acceptance of an edit: the workspace lock, the check of the captured inputs, and the recovery of dead edits.
 
 use super::{Request, machine_of};
+use crate::sys::fs::WORKSPACE_WAIT;
 use crate::{diagnostic::Diagnostic, engine::Engine, sys::rt};
 use std::{
     io,
@@ -66,15 +67,24 @@ pub(crate) async fn accept(
 
 /// Rolls back the edit set of each command of the workspace at `root` that ended before its set settled,
 /// under the lock of the workspace, whose state is in `state`. A settled journal goes, so the lock is due only
-/// while a journal is there. Gives the diagnostic of the recovery, `None` when no set went back or stayed, or when the
-/// lock does not open.
+/// while a journal is there. Gives the diagnostic of the recovery, `None` when no set went back or stayed, or SR1033 when it cannot inspect recovery state.
 pub(in crate::ops) async fn recover(runtime: &rt::Context, root: PathBuf, state: PathBuf) -> Option<Diagnostic> {
     let journals = state.join(crate::store::EDITS);
-    let found = move || std::fs::read_dir(journals).is_ok_and(|mut entries| entries.next().is_some());
-    if !runtime.blocking(0, found).await {
-        return None;
+    let probe = journals.clone();
+    let found = move || match std::fs::read_dir(&probe) {
+        Ok(mut entries) => entries.next().transpose().map(|entry| entry.is_some()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    };
+    match runtime.blocking(0, found).await {
+        Ok(false) => return None,
+        Ok(true) => {}
+        Err(error) => return Some(crate::ops::edit::unreadable(&journals, &error)),
     }
-    let held = workspace(runtime, state.clone()).await.ok()?;
+    let held = match workspace(runtime, state.clone()).await {
+        Ok(held) => held,
+        Err(error) => return Some(crate::ops::edit::unreadable(&journals, &error)),
+    };
     let recover = move || {
         let _held = held;
         crate::ops::edit::recover(&root, &state)
@@ -102,10 +112,17 @@ async fn workspace(runtime: &rt::Context, dir: PathBuf) -> io::Result<(crate::sy
         Err(error) => Err(error),
     };
     let claims = rt::Claims::new(1);
-    let held = claims.work(runtime, open, std::future::pending());
+    let held = claims.work(runtime, open, rt::sleep(WORKSPACE_WAIT));
     let lock = held
         .expect("one lock of the workspace has one native wait")
-        .await?
+        .await
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::Interrupted => io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("workspace lock wait exceeded {} seconds", WORKSPACE_WAIT.as_secs()),
+            ),
+            _ => error,
+        })?
         .into_inner();
     Ok((lock, activity))
 }
@@ -124,5 +141,8 @@ fn waiting(dir: &Path, record: &[u8]) -> Diagnostic {
             dir.join(crate::sys::fs::WORKSPACE_LOCK).display()
         )),
     };
-    warning.help("subrosa continues when that process lets the lock go")
+    warning.help(format!(
+        "subrosa waits up to {} seconds for that process to release the lock",
+        WORKSPACE_WAIT.as_secs()
+    ))
 }

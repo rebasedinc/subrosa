@@ -16,6 +16,34 @@ pub(crate) fn lock(path: &Path) -> io::Result<Lock> {
 /// [`crate::LOCK`] beside the root manifest.
 pub(crate) const WORKSPACE_LOCK: &str = "subrosa.lock";
 
+/// The deadline for another command to finish publishing workspace edits.
+pub(crate) const WORKSPACE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// A synchronous rollback has no async cancellation task. Use the same deadline as a workspace command.
+pub(super) fn wait_workspace(file: fs::File, holder: &[u8]) -> io::Result<Lock> {
+    let deadline = std::time::Instant::now() + WORKSPACE_WAIT;
+    let mut delay = std::time::Duration::from_millis(1);
+    loop {
+        match try_lock(&file) {
+            Ok(()) => return Ok(file.into()),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            Err(error) => return Err(error),
+        }
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            let owner = crate::format::admission::holder_read(holder)
+                .map(|(pid, command, _)| format!(" by process {pid} (`{command}`)"))
+                .unwrap_or_default();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("workspace lock held{owner} for {} seconds", WORKSPACE_WAIT.as_secs()),
+            ));
+        }
+        std::thread::sleep(delay.min(left));
+        delay = (delay * 2).min(std::time::Duration::from_millis(100));
+    }
+}
+
 /// Takes the crash-released lock of the workspace whose state is in `dir`, and makes `dir` when it is absent. While
 /// another process holds the lock, `wait` gets the lock file and the record of that holder in `subrosa.holder`, and
 /// gives back its lock. A holder keeps the lock only while it checks its inputs and publishes its files

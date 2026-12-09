@@ -120,7 +120,7 @@ The nearest manifest is a `Cargo.toml`, and the command needs native manifests. 
 
 ## SR1011: invalid workspace members
 
-The `members` list has a problem. A pattern must be relative path segments of names or `*`. A listed member must have a `subrosa.toml`. Two members cannot share a name, and a member cannot be in two domains. A `*` cannot take a member whose path is not UTF-8, because rustc takes no such argument. Rename the directory that the help names.
+Check the member paths in the workspace manifest. Native member patterns accept names and `*` in relative path segments. Each native member needs a `subrosa.toml`, a unique package name, and one domain. A wildcard can select only paths that rustc can read as UTF-8. In a Cargo workspace, each selected directory needs a `Cargo.toml`. An unsupported selection stops the command.
 
 ## SR1012: publishable package with several libraries
 
@@ -196,11 +196,11 @@ A move to `[test-deps]` by `sr fix` takes only an entry of the `[deps]` of the p
 
 ## SR1032: edit set that did not settle kept
 
-The next command in a workspace rolls back an edit set that did not settle (SR1029). Another writer changed a file of that set after subrosa wrote it, so subrosa keeps the whole set with that change, as a rollback in a command does (SR1028). A file that the kill left with no entry takes the new bytes of the set from its temporary file. When those bytes are gone, it takes its old bytes, and a note says that the set is not whole. A note names each temporary file that keeps an earlier copy of a file. Check the workspace, and edit it by hand.
+Recovery keeps the whole edit set when another writer changes a file. It also keeps a lockfile when the journal cannot identify its writer. For a missing file, recovery uses its staged bytes or restores its original bytes. A note identifies each incomplete restoration and each temporary file that holds an earlier copy. An I/O error leaves the original bytes in the journal. Correct the reported file error and run the command again.
 
 ## SR1033: journal of an edit set unread
 
-The journal of an edit set that did not settle (SR1029) does not read: another version of subrosa wrote it, or it is damaged. subrosa keeps it, and rolls nothing back, so the workspace can hold a part of that set. Check the workspace, then remove the journal that the message names.
+subrosa cannot inspect an edit journal or acquire its lease. The message names the path and cause. Unreadable journals stay in place. Check access to that path and retry the command. Inspect the workspace before removing a damaged journal.
 
 ## SR1034: ui crate that cannot replace its test
 
@@ -612,7 +612,7 @@ The words of `sr test` before `--` select its tests: `package:<pattern>`, `crate
 
 ## SR5048: work waits for the lock of the workspace
 
-An edit, `sr fix`, `sr test --bless`, `sr import`, and the recovery of an edit set write the workspace under its lock. Another process of subrosa holds the lock while it checks its inputs and writes its files, so the wait is short. A note names that process from the record that it keeps beside the lock: its process ID, its command, and its directory. subrosa continues when that process lets the lock go, as Cargo does after "Blocking waiting for file lock". An interrupt stops the wait, and the command writes nothing.
+Another process holds the workspace lock while it validates and publishes an edit. The notice identifies the holder when its record is available. subrosa waits up to 30 seconds. An interrupt or timeout ends the wait and leaves the holder in control.
 
 ## SR5049: a command wrote more than the store budget
 
@@ -824,7 +824,7 @@ A registry asks for a credential: its `config.json` holds `auth-required`, or it
 
 ## SR7006: checksum log check failed
 
-subrosa proves each version that enters a lock against the signed checkpoint of the checksum log of its registry, which the machine key `registries.<name>.log` names. A checkpoint that its key did not sign, a lookup, tile, or entry that the tree does not hold, or two trees of one log that disagree fail. Two trees that disagree are two histories, which the log showed to different clients. The resolve stops, and the lock stays as it was.
+`registries.<name>.log` selects the checksum log and its verification key. Each package entering a lock needs a signed tree that proves its name, version, and checksum. Subrosa rejects an invalid signature, an invalid inclusion proof, or an entry for another package. Two checkpoints for one registry key must share an append-only history, including during concurrent verification. The command preserves the lockfile when verification fails.
 
 ## SR7007: not in the store, and offline
 

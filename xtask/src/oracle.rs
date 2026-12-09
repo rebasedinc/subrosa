@@ -1607,7 +1607,10 @@ fn crates(
         });
         let discovered = discovered(&env);
         env.retain(|name, _| {
-            let set = name == "CARGO" || name.starts_with("CARGO_") || name == "OUT_DIR";
+            // macOS sets the text encoding independently of build scripts. Compare its value on both sides.
+            let set = matches!(name.as_str(), "CARGO" | "OUT_DIR")
+                || name.starts_with("CARGO_")
+                || (cfg!(target_os = "macos") && name == "__CF_USER_TEXT_ENCODING");
             (set && !matches!(name.as_str(), "CARGO_HOME" | "CARGO_TARGET_DIR")) || discovered.contains(name)
         });
         for (name, text) in &mut env {
@@ -2566,8 +2569,7 @@ impl Side {
 }
 
 /// The recording wrapper of Cargo: records this rustc run into `dir`, then runs rustc.
-pub(crate) fn record_run(dir: &Path) -> ExitCode {
-    let args: Vec<String> = env::args().skip(1).collect();
+pub(crate) fn record_run(dir: &Path, args: &[std::ffi::OsString]) -> ExitCode {
     let Some((rustc, args)) = args.split_first() else {
         // Cargo runs the build script of a plan-only build ([`stub`]) with no argument. It prints nothing.
         return match env::var_os(PLAN_ONLY) {
@@ -2575,7 +2577,7 @@ pub(crate) fn record_run(dir: &Path) -> ExitCode {
             None => ExitCode::FAILURE,
         };
     };
-    record(dir, rustc, args, false)
+    record(dir, Path::new(rustc), args, false)
 }
 
 /// The file beside [`shim`] that names the real rustc and the directory of the records, one on each line.
@@ -2583,7 +2585,7 @@ const SHIM: &str = "oracle.txt";
 
 /// The recording `rustc` of the toolchain that subrosa builds with ([`recording_toolchain`]): a copy of this binary at
 /// `exe`. subrosa gives rustc no variable of its own, so it reads its settings from [`SHIM`] beside it.
-pub(crate) fn shim(exe: &Path) -> ExitCode {
+pub(crate) fn shim(exe: &Path, args: &[std::ffi::OsString]) -> ExitCode {
     let settings = fs::read_to_string(exe.with_file_name(SHIM)).unwrap_or_default();
     let (Some(rustc), Some(records)) = (settings.lines().next(), settings.lines().nth(1)) else {
         eprintln!(
@@ -2592,8 +2594,7 @@ pub(crate) fn shim(exe: &Path) -> ExitCode {
         );
         return ExitCode::FAILURE;
     };
-    let args: Vec<String> = env::args().skip(1).collect();
-    record(Path::new(records), rustc, &args, true)
+    record(Path::new(records), Path::new(rustc), args, true)
 }
 
 /// Writes the arguments of this rustc run and its environment into a new file of `dir`, then runs `rustc` with
@@ -2607,16 +2608,20 @@ pub(crate) fn shim(exe: &Path) -> ExitCode {
 /// and the trace of no action holds a path of the store. A rustc run of a build script keeps its file out of
 /// `OUT_DIR`, whose whole tree is the output of the run. The oracle reads the records of subrosa in the output
 /// directories of its store ([`record_files`]).
-fn record(dir: &Path, rustc: &str, args: &[String], out: bool) -> ExitCode {
+fn record(dir: &Path, rustc: &Path, args: &[std::ffi::OsString], out: bool) -> ExitCode {
     // Probes from build scripts have no crate. They must not write a record outside their output directory.
     if env::var_os("CARGO_CRATE_NAME").is_none() {
         return run_rustc(rustc, args);
     }
     let mut recorded = Vec::new();
     for arg in args {
+        let Some(arg) = arg.to_str() else {
+            eprintln!("oracle: the compiler record requires a Unicode argument: {arg:?}");
+            return ExitCode::FAILURE;
+        };
         match arg.strip_prefix('@').map(fs::read_to_string) {
             Some(Ok(text)) => recorded.extend(text.lines().map(str::to_owned)),
-            _ => recorded.push(arg.clone()),
+            _ => recorded.push(arg.to_owned()),
         }
     }
     let dir = match after(&recorded, "--out-dir").filter(|_| out) {
@@ -2657,11 +2662,11 @@ fn record(dir: &Path, rustc: &str, args: &[String], out: bool) -> ExitCode {
     run_rustc(rustc, args)
 }
 
-fn run_rustc(rustc: &str, args: &[String]) -> ExitCode {
+fn run_rustc(rustc: &Path, args: &[std::ffi::OsString]) -> ExitCode {
     match Command::new(rustc).args(args).status() {
         Ok(status) => ExitCode::from(u8::try_from(status.code().unwrap_or(1)).unwrap_or(1)),
         Err(error) => {
-            eprintln!("oracle: {rustc}: {error}");
+            eprintln!("oracle: {}: {error}", rustc.display());
             ExitCode::FAILURE
         }
     }

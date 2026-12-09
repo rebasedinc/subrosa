@@ -1,4 +1,7 @@
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use super::recover;
 use crate::{
@@ -25,12 +28,12 @@ fn read(root: &Path, names: &[&str]) -> Vec<Option<String>> {
 
 /// The journal of a dead command with the process ID 4242 in `state`: each file with what its set left there and the
 /// bytes that it gives back. The command ended, so the lock of the journal is free.
-fn dead(state: &Path, files: &[(&str, Wrote, Option<&str>)]) {
+fn dead(state: &Path, files: &[(&str, Wrote, Option<&str>)]) -> PathBuf {
     let files = (files.iter())
         .map(|(name, wrote, old)| ((*name).to_owned(), *wrote, old.map(|old| old.as_bytes().to_vec())))
         .collect();
     let record = journal(&Journal { process: 4242, files });
-    drop(crate::store::journal(state, &record).unwrap());
+    crate::store::journal(state, &record).unwrap().0
 }
 
 /// The count of the journals of `state`.
@@ -77,8 +80,14 @@ fn a_recovery_rolls_a_dead_set_back_whole_and_keeps_each_last_copy() {
         ("subrosa.lock", Wrote::Later, Some("lock-old")),
         ("e.txt", set("e-new"), Some("e-old")),
     ];
+    let interrupted = || {
+        let journal = dead(&state, &files);
+        let marker = super::lock_intent(&journal, Path::new("subrosa.lock"), B3::of(b"lock-new"));
+        fs::create_dir(marker.parent().unwrap()).unwrap();
+        fs::write(marker, []).unwrap();
+    };
     start();
-    dead(&state, &files);
+    interrupted();
     let found = recover(&root, &state).unwrap();
     let cause = "its command ended before its answer, or the host failed before the end of the set reached the disk";
     assert_eq!(
@@ -123,7 +132,7 @@ fn a_recovery_rolls_a_dead_set_back_whole_and_keeps_each_last_copy() {
     let earlier = |name: &str, of: &str| format!("`{}` keeps an earlier copy of `{of}`", root.join(name).display());
     start();
     write(&root, &[("e.txt", Some("e-other")), ("a.txt.4242.2", Some("a-old"))]);
-    dead(&state, &files);
+    interrupted();
     kept(
         &root,
         &[earlier("a.txt.4242.2", "a.txt"), earlier("b.txt.4242.0", "b.txt")],
@@ -136,10 +145,24 @@ fn a_recovery_rolls_a_dead_set_back_whole_and_keeps_each_last_copy() {
     // With no staged copy, `b.txt` takes its old bytes, and a note says that the set is not whole.
     start();
     write(&root, &[("e.txt", Some("e-other")), ("b.txt.4242.1", None)]);
-    dead(&state, &files);
+    interrupted();
     let torn = "`b.txt` takes its old bytes, because its new bytes are gone, so the set is not whole".to_owned();
     kept(&root, &[torn], "b-old");
     assert_eq!(read(&root, &["b.txt.4242.0"]), [None]);
+    // One unreadable journal prevents recovery of other edit sets until the workspace can inspect every lease.
+    start();
+    interrupted();
+    let unreadable = state.join(crate::store::EDITS).join("unreadable");
+    fs::create_dir(&unreadable).unwrap();
+    let problem = recover(&root, &state).unwrap();
+    assert_eq!(problem.code, "SR1033");
+    assert_eq!(
+        problem.notes[0],
+        format!("{}: an edit journal must be a regular file", unreadable.display())
+    );
+    assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"a-new");
+    fs::remove_dir(unreadable).unwrap();
+    assert_eq!(recover(&root, &state).unwrap().code, "SR1029");
     // A journal that does not read, a journal that a command holds, and a settled journal change nothing.
     start();
     let held = crate::store::journal(&state, b"sr-store\x0c\x02").unwrap();
@@ -164,6 +187,65 @@ fn a_recovery_rolls_a_dead_set_back_whole_and_keeps_each_last_copy() {
         .map(|bytes| bytes.map(str::to_owned))
     );
     assert_eq!(journals(&state), 1);
+}
+
+/// Recovery preserves a later writer's lockfile and the rest of its edit set.
+/// Both a legacy journal and a journal with a different intended digest must preserve the fixture bytes.
+#[test]
+fn a_later_lockfile_save_keeps_the_whole_interrupted_fix() {
+    let root = crate::scratch::Scratch::new("recover-later-lock").unwrap();
+    let state = root.join("state");
+    for known in [false, true] {
+        write(
+            &root,
+            &[("source.rs", Some("replacement")), ("subrosa.lock", Some("later save"))],
+        );
+        let journal = dead(
+            &state,
+            &[
+                ("source.rs", Wrote::Bytes(B3::of(b"replacement")), Some("original")),
+                ("subrosa.lock", Wrote::Later, Some("old lock")),
+            ],
+        );
+        if known {
+            let intent = super::lock_intent(&journal, Path::new("subrosa.lock"), B3::of(b"resolver save"));
+            fs::create_dir(intent.parent().unwrap()).unwrap();
+            fs::write(intent, []).unwrap();
+        }
+        let found = recover(&root, &state).unwrap();
+        assert_eq!(found.code, "SR1032", "{found:?}");
+        assert_eq!(
+            read(&root, &["source.rs", "subrosa.lock"]),
+            [Some("replacement".into()), Some("later save".into())]
+        );
+        assert!(!journal.exists());
+    }
+}
+
+/// Recovery keeps the original bytes after a failed restoration. A retry must restore both files.
+#[test]
+fn a_failed_rollback_keeps_its_journal_for_the_next_command() {
+    let root = crate::scratch::Scratch::new("retry-rollback").unwrap();
+    let state = root.join("state");
+    write(&root, &[("source.rs", Some("replacement"))]);
+    let journal = dead(
+        &state,
+        &[
+            ("source.rs", Wrote::Bytes(B3::of(b"replacement")), Some("original")),
+            ("missing/file", Wrote::Nothing, Some("restored")),
+        ],
+    );
+    let record = fs::read(&journal).unwrap();
+    assert_eq!(recover(&root, &state).unwrap().code, "SR1032");
+    assert_eq!(fs::read(&journal).unwrap(), record);
+    assert_eq!(fs::read(root.join("source.rs")).unwrap(), b"replacement");
+    fs::create_dir(root.join("missing")).unwrap();
+    assert_eq!(recover(&root, &state).unwrap().code, "SR1029");
+    assert_eq!(
+        read(&root, &["source.rs", "missing/file"]),
+        [Some("original".into()), Some("restored".into())]
+    );
+    assert!(!journal.exists());
 }
 
 /// A method selection supplies one Rust path and one supported argument count.

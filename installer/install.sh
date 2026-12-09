@@ -1,6 +1,6 @@
 #!/bin/sh
-# Install the latest release of sr, or the release of the version in the first argument. A second argument gives the
-# full Git revision that the release must state. The installer writes sr only after each check passes.
+# Install the latest release of sr, or the release of the version in the first argument. Each release download has a 120-second deadline.
+# A second argument gives the full Git revision that the release must state. The installer writes sr only after each check passes.
 #   curl -fsSL https://github.com/rebasedinc/subrosa/releases/latest/download/install.sh | sh
 #   curl -fsSL https://github.com/rebasedinc/subrosa/releases/latest/download/install.sh | sh -s -- 0.1.0
 set -eu
@@ -27,7 +27,7 @@ set -eu
             # GitHub serves the files of the latest release, or of the tag of a version, below these paths.
             if [ -n "$version" ]; then from=$releases/download/subrosa-v$version; else from=$releases/latest/download; fi
             for file in "$name" "$name.sha256.sig"; do
-                curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 -o "$work/$file" "$from/$file" ||
+                curl -fsSL --max-time 120 --proto '=https' --proto-redir '=https' --tlsv1.2 -o "$work/$file" "$from/$file" ||
                     fail "cannot download $from/$file"
             done
             ;;

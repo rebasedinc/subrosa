@@ -6,6 +6,7 @@ import json
 import os
 import platform
 import plistlib
+import re
 import shlex
 import signal
 import shutil
@@ -16,6 +17,24 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path
+
+
+def known_tokio_failure(status, log):
+    """Match stock Cargo's complete Windows diagnostic for the two Unix-only benchmarks."""
+    if status != 1:
+        return False
+    header = "error: `cargo check --workspace --all-targets --locked --offline --quiet` failed in "
+    errors = [line.strip() for line in log.splitlines() if line.lstrip().startswith(("error", "fatal error"))]
+    if not errors or not (errors[0].startswith(header) and errors[0].endswith(" (101):")):
+        return False
+    expected = [line for name in ("fs", "signal") for line in (
+        f"error[E0601]: `main` function not found in crate `{name}`",
+        f'error: could not compile `benches` (bench "{name}") due to 1 previous error',
+    )]
+    # The resource collector reports the nested Cargo command's exit after copying its complete stderr.
+    if re.fullmatch(r"error: (?:.*[\\/])?cargo(?:\.exe)?: it exited with code 1", errors[-1], re.IGNORECASE):
+        errors.pop()
+    return sorted(errors[1:]) == sorted(expected)
 
 
 def run_host(args):
@@ -104,13 +123,11 @@ def run_host(args):
         if status:
             log_text = log_path.read_text(encoding="utf-8", errors="replace")
             print(log_text[-2500:], flush=True)
-            if windows and label == "cargo-tokio-build" and "error[E0601]" in log_text:
-                names = [name for name in ("fs","signal") if ('bench "' + name + '"') in log_text
-                         or ("in crate " + chr(96) + name + chr(96)) in log_text]
-                if len(names) == 2:
-                    boundaries[label] = {"exit":status,"upstream_benchmarks":names,"diagnostic":"E0601","log":log_path.name}
-                    (out / "platform-boundaries.json").write_text(json.dumps(boundaries,indent=2)+"\n")
-                    return log_path
+            if windows and label == "cargo-tokio-build" and known_tokio_failure(status, log_text):
+                boundaries[label] = {"exit": status, "upstream_benchmarks": ["fs", "signal"],
+                                     "diagnostic": "E0601", "log": log_path.name}
+                (out / "platform-boundaries.json").write_text(json.dumps(boundaries, indent=2) + "\n")
+                return log_path
             raise RuntimeError(f"{label} exited {status}")
         return log_path
 

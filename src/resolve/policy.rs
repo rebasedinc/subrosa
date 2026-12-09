@@ -125,12 +125,12 @@ impl ResolveRequest {
                 Some(Filter::Msrv)
             } else if self.policy.toolchain.as_ref().is_some_and(above) {
                 Some(Filter::Toolchain)
+            } else if candidate.log == Logged::Absent {
+                Some(Filter::Log)
             } else if held || candidate.log == Logged::Staged {
                 None
             } else if candidate.yanked {
                 Some(Filter::Yanked)
-            } else if candidate.log == Logged::Absent {
-                Some(Filter::Log)
             } else if trusting && matches!(&candidate.log, Logged::Entry(entry) if entry.weaker.is_some()) {
                 Some(Filter::Publisher)
             } else if young {
@@ -371,6 +371,20 @@ pub(super) fn allowance(name: &str, buckets: &[Bucket]) -> String {
 }
 
 impl Policy {
+    /// Creates a resolver policy with the given duplicate rule and minimum publication age in seconds.
+    #[must_use]
+    pub const fn new(duplicates: &'static str, min_publish_age: u64) -> Self {
+        Self {
+            duplicates,
+            min_publish_age,
+            denied: Vec::new(),
+            features: Vec::new(),
+            allow: Vec::new(),
+            msrv: None,
+            toolchain: None,
+        }
+    }
+
     pub(super) fn edge_bans(&self, parent: Sym, name: Sym, now: i64) -> impl Iterator<Item = &super::Denied> {
         self.denied
             .iter()

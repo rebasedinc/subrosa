@@ -4427,8 +4427,8 @@ fn draw(out: *mut u8, len: usize) -> bool {
     if len == 0 {
         return true;
     }
-    // SAFETY: the caller gives `len` bytes at `out` that the process may write, and no other reference to them.
-    let out = unsafe { core::slice::from_raw_parts_mut(out, len) };
+    // SAFETY: the caller owns these writable bytes. The C buffer can contain uninitialized storage.
+    let out = unsafe { core::slice::from_raw_parts_mut(out.cast(), len) };
     entropy::serve(state.stream.as_ref(), out)
 }
 

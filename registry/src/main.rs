@@ -11,11 +11,11 @@
 //! Equal input gives equal output bytes.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     fmt::Write as _,
     fs,
     io::{self, IsTerminal, Read},
-    path::{Path, PathBuf},
+    path::Path,
     process::ExitCode,
 };
 
@@ -29,7 +29,7 @@ use subrosa::{
 };
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
     let (dir, origin, entries) = match args.as_slice() {
         [verb, dir, origin, entries] if verb == "log" => (dir, origin, entries),
         _ => {
@@ -38,6 +38,7 @@ fn main() -> ExitCode {
         }
     };
     let result = (|| {
+        let origin = origin.to_str().ok_or("the log origin must be Unicode")?;
         let input = io::stdin();
         if input.is_terminal() {
             return Err("redirect a protected seed file to standard input".to_owned());
@@ -70,11 +71,28 @@ fn write(dir: &Path, origin: &str, seed: &str, entries: &Path) -> Result<Key, St
     let key = Key::of(origin, Ed25519::from_bytes(secret.public_key().to_bytes())).map_err(|broken| broken.0)?;
     let text = fs::read_to_string(entries).map_err(|error| format!("{}: {error}", entries.display()))?;
     let mut leaves = Vec::new();
-    let mut lookups: BTreeMap<String, String> = BTreeMap::new();
+    let mut lookups = BTreeMap::new();
     for (index, line) in text.lines().enumerate() {
         let entry = Entry::read(line).map_err(|broken| format!("line {}: {}", index + 1, broken.0))?;
+        let (name, lookup, versions) = lookups
+            .entry(index::path(entry.name))
+            .or_insert_with(|| (entry.name, String::new(), HashSet::new()));
+        if *name != entry.name {
+            return Err(format!(
+                "line {}: {} shares a lookup with {name}",
+                index + 1,
+                entry.name
+            ));
+        }
+        if !versions.insert(entry.version) {
+            return Err(format!(
+                "line {}: duplicate version {} of {}",
+                index + 1,
+                entry.version,
+                entry.name
+            ));
+        }
         leaves.push(leaf(&entry));
-        let lookup = lookups.entry(index::path(entry.name)).or_default();
         writeln!(lookup, "{index} {line}").expect("writing to a String is infallible");
     }
     let size = u64::try_from(leaves.len()).map_err(|_| "too many entries")?;
@@ -84,7 +102,7 @@ fn write(dir: &Path, origin: &str, seed: &str, entries: &Path) -> Result<Key, St
         put(dir, &tile.path(), &bytes)?;
         tree.put(tile, hashes);
     }
-    for (path, lookup) in lookups {
+    for (path, (_, lookup, _)) in lookups {
         put(dir, &path, lookup.as_bytes())?;
     }
     let root = tree.root_of(size).map_err(|_| "a tile of the tree is missing")?;
@@ -124,9 +142,5 @@ fn tiles(mut level: Vec<Sha256>) -> Vec<(Tile, Vec<Sha256>)> {
 }
 
 fn put(dir: &Path, path: &str, bytes: &[u8]) -> Result<(), String> {
-    let file: PathBuf = dir.join(path);
-    if let Some(parent) = file.parent() {
-        fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-    }
-    fs::write(&file, bytes).map_err(|error| format!("{}: {error}", file.display()))
+    subrosa::sys::fs::write_below(dir, Path::new(path), bytes).map_err(|error| format!("{path}: {error}"))
 }

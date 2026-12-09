@@ -213,7 +213,7 @@ fn an_import_with_warnings_exits_0_and_ends_with_its_summary() {
         (
             ["waiting", "SR5048", "work waits for the lock of the workspace"].map(str::to_owned),
             vec![holder.as_str()],
-            vec!["subrosa continues when that process lets the lock go"]
+            vec!["subrosa waits up to 30 seconds for that process to release the lock"]
         ),
         "{first}"
     );
@@ -5755,5 +5755,51 @@ fn importing_supply_policy_preserves_requirements_and_reports_each_leaf() {
         "advisories.ignore",
     ] {
         assert!(report.contains(path), "{path}: {report}");
+    }
+}
+
+/// A Cargo workspace check diagnoses every selected package. Missing member manifests stop the check.
+/// A type error identifies the selected member for bracket, recursive, hidden, and literal paths.
+#[test]
+fn workspace_check_reports_errors_in_every_cargo_member_pattern() {
+    let dir = scratch::Scratch::new("workspace-patterns").unwrap();
+    let ws = dir.join("ws");
+    fs::create_dir_all(ws.join("src")).unwrap();
+    fs::write(ws.join("src/lib.rs"), "").unwrap();
+    let package = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"1.0.0\"\nedition = \"2024\"\n");
+    for (path, name) in [
+        ("crates/b", "bracket"),
+        ("hidden/.unit", "hidden"),
+        ("nested/deep/unit", "deep"),
+        ("..tool", "tool"),
+    ] {
+        let member = ws.join(path);
+        fs::create_dir_all(member.join("src")).unwrap();
+        fs::write(member.join("Cargo.toml"), package(name)).unwrap();
+        fs::write(member.join("src/lib.rs"), "pub const BROKEN: u32 = \"seven\";\n").unwrap();
+    }
+    fs::create_dir(ws.join("empty")).unwrap();
+    for (pattern, expected) in [
+        ("crates/[ab]", "E0308"),
+        ("hidden/*", "E0308"),
+        ("nested/**/unit", "E0308"),
+        ("..tool", "E0308"),
+        ("absent", "SR1011"),
+        ("empt?", "Cargo.toml"),
+    ] {
+        fs::write(
+            ws.join("Cargo.toml"),
+            format!(
+                "{}[workspace]\nresolver = \"3\"\nmembers = [\"{pattern}\"]\n",
+                package("top")
+            ),
+        )
+        .unwrap();
+        let (code, output, errors) = native(&dir, &["--offline", "check", "--workspace"]);
+        assert_eq!(code, Some(1), "{pattern}: {output} {errors}");
+        assert!(
+            errors.contains(expected) || output.contains(expected),
+            "{pattern}: {output} {errors}"
+        );
     }
 }

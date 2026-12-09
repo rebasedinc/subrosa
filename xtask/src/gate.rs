@@ -131,7 +131,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
 
 /// Formats each workspace, fails on a public item of the library that only tests name, then lints the selected Cargo
 /// scope of the main workspace. With `fix`, each step that can fix writes its fixes first. Else each step only checks.
-pub(crate) fn lint(fix: bool, scope: &[&str]) -> Result<(), String> {
+pub(crate) fn lint(fix: bool, scope: &[impl AsRef<std::ffi::OsStr>]) -> Result<(), String> {
     for manifest in WORKSPACES {
         let mut command = cargo(&["fmt", "--all", "--manifest-path", manifest]);
         if !fix {
@@ -146,7 +146,7 @@ pub(crate) fn lint(fix: bool, scope: &[&str]) -> Result<(), String> {
 /// Clippy over `scope`. With `fix`, a failed check runs the fixes of Clippy, then checks again. The fix pass runs only
 /// after a failure, because it shares no build fingerprint with a check and so costs a full check. It exits 0 when a
 /// lint that it cannot fix remains, so the second check decides.
-fn clippy(fix: bool, name: &str, scope: &[&str]) -> Result<(), String> {
+fn clippy(fix: bool, name: &str, scope: &[impl AsRef<std::ffi::OsStr>]) -> Result<(), String> {
     let check = || {
         step(
             name,
@@ -177,7 +177,7 @@ fn clippy(fix: bool, name: &str, scope: &[&str]) -> Result<(), String> {
 }
 
 /// `cargo xtask test`: Nextest for the selected scope, for focused runs. Required completion shells must exist.
-pub(crate) fn test(args: &[&str]) -> Result<(), String> {
+pub(crate) fn test(args: &[std::ffi::OsString]) -> Result<(), String> {
     step("test", cargo(&["nextest", "run", "--locked"]).args(args))
 }
 

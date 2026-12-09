@@ -113,6 +113,7 @@ fn held(digest: &B3) -> String {
 /// entry, with the entry and its checksum.
 pub(super) fn attach(
     versions: &mut Versions,
+    (name, symbol): (&str, crate::model::Sym),
     (url, text): (&str, &str),
     floor: Option<&(Version, String)>,
 ) -> Result<Vec<(usize, Arc<LogEntry>, Sha256)>, Diagnostic> {
@@ -120,6 +121,9 @@ pub(super) fn attach(
     let mut trusted: Option<(&str, &str)> = None;
     let mut logged: FastMap<Version, (Arc<LogEntry>, Sha256)> = FastMap::default();
     for (leaf, entry) in &entries {
+        if entry.name != name {
+            return Err(broken(url, &format!("the lookup for `{name}` names `{}`", entry.name)));
+        }
         let publisher = entry.publisher();
         let weaker = trusted.and_then(|(version, before)| {
             let why = publisher.weaker(&Publisher::read(before)?)?;
@@ -141,6 +145,9 @@ pub(super) fn attach(
     }
     let mut differs = Vec::new();
     for (at, candidate) in versions.candidates_mut().iter_mut().enumerate() {
+        if candidate.name != symbol {
+            return Err(broken(url, &format!("the index for `{name}` names another package")));
+        }
         let Some((entry, checksum)) = logged.get(&candidate.version) else {
             candidate.log = Logged::Absent;
             continue;
@@ -167,8 +174,8 @@ pub(super) fn attach(
 }
 
 /// Proves that `log` holds each entry of `entries`, a leaf index and the line of its entry, against its checkpoint.
-/// An entry that `store` marked before needs nothing, so a warm resolve reads no checkpoint. Else subrosa
-/// reads the checkpoint, and each tile that the proofs need, all at once. The store retains the larger checkpoint
+/// A warm resolve reads the stored checkpoint and proof marks without a network request. For a missing proof,
+/// subrosa fetches the checkpoint and the tiles that the proof needs. The store retains the larger checkpoint
 /// only when its tiles reconstruct the smaller tree's root. Thus, checkpoints form one history, and marks hold in
 /// later trees.
 ///
@@ -193,14 +200,21 @@ pub(super) async fn prove(
             (mark(log, leaf, &hash), leaf, hash, line)
         })
         .collect();
+    let key = checkpoint(log);
+    let store_error =
+        |error: std::io::Error| broken(&log.url, &format!("cannot retain the checkpoint history: {error}"));
     let todo = if let Some(store) = store.cloned() {
+        let key = key.clone();
         runtime
             .blocking(0, move || {
                 let mut marks = marks;
-                marks.retain(|(key, ..)| store.note(Notes::Log, key).is_none());
-                marks
+                if store.checkpoint(&key, LARGEST)?.is_some() {
+                    marks.retain(|(key, ..)| store.note(Notes::Log, key).is_none());
+                }
+                Ok(marks)
             })
             .await
+            .map_err(store_error)?
     } else {
         marks
     };
@@ -224,11 +238,32 @@ pub(super) async fn prove(
         Fetched::Absent | Fetched::Same(_) => return Err(sparse::answered(&url, 404)),
     };
     let fetched = Checkpoint::read(&text, &log.key).map_err(|rule| broken(&url, rule.0))?;
-    let (held, key) = (store.cloned(), checkpoint(log));
-    let kept = runtime.blocking(0, move || held?.note(Notes::Log, &key)).await;
+    // Only cold proofs take the per-log lock. The checkpoint and lookups can arrive concurrently.
+    let (claim, kept) = if let Some(store) = store {
+        let id = B3::of(key.as_bytes());
+        let opener = store.clone();
+        let limit = std::time::Duration::from_secs(600);
+        let claim = rt::Claims::new(1)
+            .take(runtime, move || opener.open_claim(&id), rt::sleep(limit))
+            .expect("one checksum log takes one claim")
+            .await
+            .map_err(store_error)?;
+        let (store, key) = (store.clone(), key.clone());
+        let kept = runtime
+            .blocking(0, move || store.checkpoint(&key, LARGEST))
+            .await
+            .map_err(store_error)?;
+        (Some(claim), kept)
+    } else {
+        (None, None)
+    };
     let kept = kept
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .and_then(|text| Some((Checkpoint::read(&text, &log.key).ok()?, text)));
+        .map(|bytes| {
+            let text = String::from_utf8(bytes).map_err(|_| broken(&url, "the stored checkpoint is not UTF-8"))?;
+            let checkpoint = Checkpoint::read(&text, &log.key).map_err(|rule| broken(&url, rule.0))?;
+            Ok((checkpoint, text))
+        })
+        .transpose()?;
     // The tree of the larger checkpoint proves each entry, and gives the root of the smaller.
     let (large, small, text) = match kept {
         Some((kept, kept_text)) if kept.size > fetched.size => (kept, Some(fetched), kept_text),
@@ -280,14 +315,15 @@ pub(super) async fn prove(
         }
     }
     if let Some(store) = store.cloned() {
-        let key = checkpoint(log);
         let noted = move || {
-            store.write_note(Notes::Log, &key, text.as_bytes());
+            let _claim = claim;
+            store.keep_checkpoint(&key, text.as_bytes())?;
             for (key, ..) in todo {
                 store.write_note(Notes::Log, &key, &[]);
             }
+            Ok(())
         };
-        runtime.blocking(0, noted).await;
+        runtime.blocking(0, noted).await.map_err(store_error)?;
     }
     Ok(())
 }
@@ -312,7 +348,7 @@ fn checkpoint(log: &Log) -> String {
 
 /// The key of the mark of the entry at `leaf` of `log`, whose leaf hash is `hash`.
 fn mark(log: &Log, leaf: u64, hash: &Sha256) -> String {
-    format!("entry {} {leaf} {}", log.key, hash.hex().digits(64))
+    format!("entry-v2 {} {leaf} {}", log.key, hash.hex().digits(64))
 }
 
 /// SR7006: the log at `url` breaks `rule`.

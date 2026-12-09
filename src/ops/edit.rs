@@ -323,14 +323,59 @@ struct Written {
     created: Option<String>,
     /// The directory of the new package.
     package: Option<PathBuf>,
-    /// The directories of the new package that did not exist, deepest first.
-    made: Vec<PathBuf>,
     /// The edits of the manifests, until they settle.
     revision: Revision,
 }
 
 /// Each file that a command writes after an edit set, with its bytes before the set, `None` for no file.
 type Before = [(PathBuf, Option<Vec<u8>>)];
+
+/// The lockfile digests that a fix round read or wrote. Each resolver checks its input before recording its intent.
+pub(crate) struct FixLocks {
+    journal: Option<(PathBuf, Arc<crate::sys::fs::Lock>)>,
+    files: Vec<(PathBuf, Option<B3>)>,
+}
+
+impl FixLocks {
+    pub(crate) fn intent(
+        &self,
+        path: &Path,
+        base: Option<B3>,
+        new: B3,
+    ) -> io::Result<Option<(PathBuf, Arc<crate::sys::fs::Lock>)>> {
+        if !self.files.iter().any(|(file, held)| file == path && *held == base) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "the lockfile changed during the fix",
+            ));
+        }
+        Ok(self
+            .journal
+            .as_ref()
+            .map(|(journal, lease)| (lock_intent(journal, path, new), lease.clone())))
+    }
+
+    pub(crate) fn wrote(&mut self, path: &Path, digest: B3) {
+        let (_, held) = self
+            .files
+            .iter_mut()
+            .find(|(file, _)| file == path)
+            .expect("the fix checked this lockfile");
+        *held = Some(digest);
+    }
+}
+
+/// Domain locks are peers in the project root. The journal owns each empty file that names an intended digest.
+fn lock_intent(journal: &Path, lock: &Path, digest: B3) -> PathBuf {
+    let name = lock.file_name().unwrap_or_default();
+    let key = B3::of(&crate::format::native::bytes(name)).hex();
+    journal
+        .with_extension("locks")
+        .join(format!("{}-{}", key.digits(64), digest.hex().digits(64)))
+}
+
+/// The journal path, its lease through the last write, and the directories to flush before settlement.
+type HeldJournal = (PathBuf, Arc<crate::sys::fs::Lock>, Vec<PathBuf>);
 
 /// An edit set that the workspace holds until it settles. A drop before it settles, such as on an interrupt, rolls it
 /// back. A revision that settles or goes back ends its journal.
@@ -340,18 +385,18 @@ pub(super) struct Revision {
     directories: Vec<PathBuf>,
     backs: Vec<Edit>,
     state: Option<PathBuf>,
-    journal: Option<(PathBuf, crate::sys::fs::Lock, Vec<PathBuf>)>,
+    journal: Option<HeldJournal>,
+    later: bool,
 }
 
 impl Revision {
-    /// Writes `edits` into the workspace at `root`: first the journal of the back edits `backs` and of the files
-    /// `later`, then the set through `apply_ordered`, which puts the journal and the new bytes on the disk before its
-    /// first rename. The caller holds the lock of the workspace. A set that fails restores itself and ends its journal.
-    /// Gives the file of an error.
+    /// Writes `edits` while the caller holds the workspace lock. The journal and the new bytes reach disk before the first rename.
+    /// If rollback fails, the journal keeps the original bytes for the next command. An error names the affected file.
     pub(super) fn write(
         edits: &[Edit],
         (backs, later): (Vec<Edit>, &Before),
         (root, state): (&Path, Option<PathBuf>),
+        new_package: Option<&Path>,
     ) -> Result<Self, (PathBuf, io::Error)> {
         let journal = match &state {
             Some(state) if !backs.is_empty() => Some(journaled(state, root, &backs, later)?),
@@ -363,26 +408,46 @@ impl Revision {
         let mut revision = Self {
             directories: Vec::new(),
             backs: Vec::new(),
+            later: !later.is_empty(),
             state,
             journal,
         };
+        if let Some(package) = new_package {
+            if let Some(parent) = package.parent() {
+                revision.create_parents(parent)?;
+            }
+            std::fs::create_dir(package).map_err(|error| (package.to_path_buf(), error))?;
+            revision.directories.push(package.to_path_buf());
+        }
         for edit in edits.iter().filter(|edit| edit.base.is_none()) {
             if let Some(parent) = edit.path.parent() {
-                let mut missing: Vec<_> = parent.ancestors().take_while(|dir| !dir.exists()).collect();
-                while let Some(dir) = missing.pop() {
-                    match std::fs::create_dir(dir) {
-                        Ok(()) => revision.directories.push(dir.to_path_buf()),
-                        Err(error)
-                            if error.kind() == io::ErrorKind::AlreadyExists
-                                && dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()) => {}
-                        Err(error) => return Err((dir.to_path_buf(), error)),
-                    }
-                }
+                revision.create_parents(parent)?;
             }
         }
-        apply_ordered(edits, None, (&files, &dirs)).map_err(|(index, error)| (edits[index].path.clone(), error))?;
+        if let Err((index, error)) = apply_ordered(edits, None, (&files, &dirs)) {
+            // A failed rollback needs recovery. A staged write that changed nothing can settle immediately.
+            if !edits.iter().all(Edit::at_base) {
+                drop(revision.journal.take());
+            }
+            return Err((edits[index].path.clone(), error));
+        }
         revision.backs = backs;
         Ok(revision)
+    }
+
+    /// Records ownership only when this revision creates a directory.
+    fn create_parents(&mut self, parent: &Path) -> Result<(), (PathBuf, io::Error)> {
+        let missing: Vec<_> = parent.ancestors().take_while(|dir| !dir.exists()).collect();
+        for dir in missing.into_iter().rev() {
+            match std::fs::create_dir(dir) {
+                Ok(()) => self.directories.push(dir.to_path_buf()),
+                Err(error)
+                    if error.kind() == io::ErrorKind::AlreadyExists
+                        && dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()) => {}
+                Err(error) => return Err((dir.to_path_buf(), error)),
+            }
+        }
+        Ok(())
     }
 
     /// Keeps the edit set, and ends its journal.
@@ -453,66 +518,45 @@ async fn write(
         created,
     } = plan;
     let package = files.as_ref().map(|files| files.dir.clone());
-    let made = package.as_ref().map_or_else(Vec::new, |dir| {
-        dir.join("src")
-            .ancestors()
-            .take_while(|dir| std::fs::symlink_metadata(dir).is_err())
-            .map(Path::to_path_buf)
-            .collect()
-    });
     let (mut edits, olds): (Vec<Edit>, Vec<Vec<u8>>) = edits.into_iter().unzip();
     let mut backs: Vec<Edit> = (edits.iter().zip(olds))
         .map(|(edit, old)| edit.back(Some(old)))
         .collect();
     let dir = root.map(|root| root.dir.to_path_buf()).unwrap_or_default();
-    let published = runtime
-        .blocking(0, move || -> Result<Revision, (bool, PathBuf, io::Error)> {
+    let revision = runtime
+        .blocking(0, move || {
             let _held = held;
+            let mut new_package = None;
             if let Some(PackageFiles { dir, existing, files }) = files {
-                if !existing {
-                    (dir.parent().map_or(Ok(()), std::fs::create_dir_all))
-                        .and_then(|()| std::fs::create_dir(&dir))
-                        .map_err(|error| (error.kind() != io::ErrorKind::AlreadyExists, dir.clone(), error))?;
-                }
                 for (file, text) in files {
-                    let path = dir.join(file);
-                    (path.parent().map_or(Ok(()), std::fs::create_dir_all))
-                        .map_err(|error| (true, path.clone(), error))?;
                     let edit = Edit {
-                        path,
+                        path: dir.join(file),
                         base: None,
                         bytes: Some(text.into_bytes()),
                     };
                     backs.push(edit.back(None));
                     edits.push(edit);
                 }
+                new_package = (!existing).then_some(dir);
             }
-            Revision::write(&edits, (backs, &[]), (&dir, state)).map_err(|(path, error)| (true, path, error))
+            Revision::write(&edits, (backs, &[]), (&dir, state), new_package.as_deref())
         })
-        .await;
-    let (revision, published) = match published {
-        Ok(revision) => (revision, Ok(())),
-        Err(error) => (Revision::default(), Err(error)),
-    };
-    let written = Written {
+        .await
+        .map_err(|(path, error)| vec![unedited(&path.display().to_string(), &error.to_string())])?;
+    Ok(Written {
         keys,
         created,
         package,
-        made,
         revision,
-    };
-    match published {
-        Ok(()) => Ok(written),
-        // A directory that another process made keeps its files, and a failed set of edits restores itself (`apply`).
-        Err((ours, path, error)) => {
-            let errors = vec![unedited(&path.display().to_string(), &error.to_string())];
-            Err(written.undo(runtime, errors, (ours, false)).await)
-        }
-    }
+    })
 }
 
 impl Drop for Revision {
     fn drop(&mut self) {
+        // A cancelled fix can still have a lockfile writer. Recovery reads every durable intent after its lease ends.
+        if self.later && !self.backs.is_empty() && self.journal.is_some() {
+            return;
+        }
         if !self.backs.is_empty() && apply_ordered(&self.backs, self.state.as_deref(), (&[], &[])).is_err() {
             // Drop has no caller for the error. Keep the journal for workspace recovery.
             return;
@@ -530,12 +574,7 @@ impl Drop for Revision {
 
 /// Creates the journal of `backs` and `later` in the state directory `state`. Gives it with the directory of each file
 /// of the set, or the file of an error.
-fn journaled(
-    state: &Path,
-    root: &Path,
-    backs: &[Edit],
-    later: &Before,
-) -> Result<(PathBuf, crate::sys::fs::Lock, Vec<PathBuf>), (PathBuf, io::Error)> {
+fn journaled(state: &Path, root: &Path, backs: &[Edit], later: &Before) -> Result<HeldJournal, (PathBuf, io::Error)> {
     let relative = |path: &Path| path.strip_prefix(root).map_or_else(|_| slashed(path), slashed);
     let files = (backs.iter())
         .map(|back| {
@@ -555,7 +594,7 @@ fn journaled(
     let paths = (backs.iter().map(|back| back.path.as_path())).chain(later.iter().map(|(path, _)| path.as_path()));
     let dirs = crate::sys::fs::parents(paths);
     (crate::store::journal(state, &format::edits::journal(&journal)))
-        .map(|(path, file)| (path, file, dirs))
+        .map(|(path, file)| (path, Arc::new(file), dirs))
         .map_err(|error| (state.to_path_buf(), error))
 }
 
@@ -566,7 +605,11 @@ fn journaled(
 pub(super) fn recover(root: &Path, state: &Path) -> Option<Diagnostic> {
     let real = crate::sys::fs::real(root).unwrap_or_else(|_| root.to_path_buf());
     let mut found = Vec::new();
-    for (path, file, record) in crate::store::ended_journals(state) {
+    let journals = match crate::store::ended_journals(state) {
+        Ok(journals) => journals,
+        Err(error) => return Some(unreadable(&state.join(crate::store::EDITS), &error)),
+    };
+    for (path, file, record) in journals {
         // A file of the journal must be below the root, as each edit of its set was.
         let files = (format::edits::journaled(&record)).and_then(|journal| {
             let files = (journal.files.into_iter())
@@ -581,18 +624,17 @@ pub(super) fn recover(root: &Path, state: &Path) -> Option<Diagnostic> {
             // An empty journal settled.
             _ if record.is_empty() => Vec::new(),
             Some((process, files)) => {
-                found.extend(recovered(process, &files));
+                match recovered(&path, process, &files) {
+                    Ok(diagnostic) => found.extend(diagnostic),
+                    Err(error) => {
+                        found.push(error);
+                        continue;
+                    }
+                }
                 crate::sys::fs::parents(files.iter().map(|(path, ..)| path.as_path()))
             }
             None => {
-                found.push(
-                    Diagnostic::warning(
-                        "SR1033",
-                        format!("subrosa cannot read the journal `{}` of an edit set", path.display()),
-                    )
-                    .note("another version of subrosa wrote it, or it is damaged, so the workspace can hold a part of its set")
-                    .help("check the workspace, then remove the journal"),
-                );
+                found.push(unreadable(&path, &"the journal is damaged or has an unknown format"));
                 continue;
             }
         };
@@ -605,21 +647,33 @@ pub(super) fn recover(root: &Path, state: &Path) -> Option<Diagnostic> {
     Some(found.fold(first, |first, later| first.note(later.message.clone())))
 }
 
+/// SR1033 preserves a journal when its contents or its lease cannot be established.
+pub(super) fn unreadable(path: &Path, cause: &dyn std::fmt::Display) -> Diagnostic {
+    Diagnostic::warning(
+        "SR1033",
+        format!("subrosa cannot read the journal `{}` of an edit set", path.display()),
+    )
+    .note(cause.to_string())
+    .note("the workspace can hold part of an edit set")
+    .help("check the workspace, then restore access or repair the journal before retrying")
+}
+
 /// The recovery of one edit set ([`recover`]) from the temporary files of the dead command `process`, which
 /// `sys::fs::apply` names. The set goes back whole, also a file that a kill left with no entry between the two renames
 /// of its replacement. When another writer changed a file, the set stays whole instead: a file with no entry takes the
 /// new bytes of the set from its staged temporary file, else its old bytes, with a note. A temporary file goes only
 /// when its file holds its bytes, or when it holds the bytes of the set at a file that went back.
-fn recovered(process: u32, files: &[(PathBuf, String, Wrote, Option<Vec<u8>>)]) -> Option<Diagnostic> {
+fn recovered(
+    journal: &Path,
+    process: u32,
+    files: &[(PathBuf, String, Wrote, Option<Vec<u8>>)],
+) -> Result<Option<Diagnostic>, Diagnostic> {
     let (mut backs, mut torn, mut changed, mut notes) = (Vec::new(), Vec::new(), None, Vec::new());
     for (path, name, wrote, old) in files {
         let holds = match crate::sys::fs::digest(path) {
             Ok(digest) => Some(digest),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(_) => {
-                changed.get_or_insert(name.as_str());
-                continue;
-            }
+            Err(error) => return Err(retry_recovery(path, &error)),
         };
         let was = old.as_deref().map(B3::of);
         if holds == was {
@@ -630,25 +684,50 @@ fn recovered(process: u32, files: &[(PathBuf, String, Wrote, Option<Vec<u8>>)]) 
             base: holds,
             bytes: old.clone(),
         };
+        let mut wrote = *wrote;
+        if wrote == Wrote::Later {
+            // During a fallback rename the new lockfile can still have its staging name.
+            let candidates = holds.into_iter().chain(
+                holds
+                    .is_none()
+                    .then(|| leftovers(path, process))
+                    .into_iter()
+                    .flatten()
+                    .map(|(_, digest)| digest),
+            );
+            let mut known = None;
+            for digest in candidates {
+                let marker = lock_intent(journal, path, digest);
+                if marker.try_exists().map_err(|error| retry_recovery(&marker, &error))? {
+                    known = Some(digest);
+                    break;
+                }
+            }
+            let Some(digest) = known else {
+                changed.get_or_insert(name.as_str());
+                continue;
+            };
+            wrote = Wrote::Bytes(digest);
+        }
         match wrote {
             Wrote::Nothing if holds.is_none() => backs.push(back),
-            Wrote::Bytes(digest) if holds == Some(*digest) => backs.push(back),
-            Wrote::Later => backs.push(back),
+            Wrote::Bytes(digest) if holds == Some(digest) => backs.push(back),
             _ if holds.is_none() && leftovers(path, process).any(|(_, digest)| Some(digest) == was) => {
-                torn.push((back, name, *wrote));
+                torn.push((back, name, wrote));
             }
             _ => {
                 changed.get_or_insert(name.as_str());
             }
         }
     }
-    let rolled = match changed {
+    let restore = match changed {
         Some(_) => {
             let mut whole = Vec::with_capacity(torn.len());
             for (back, name, wrote) in torn {
                 let staged = (leftovers(&back.path, process))
                     .find(|(_, digest)| wrote == Wrote::Bytes(*digest))
-                    .and_then(|(staged, _)| std::fs::read(staged).ok());
+                    .map(|(staged, _)| std::fs::read(&staged).map_err(|error| retry_recovery(&staged, &error)))
+                    .transpose()?;
                 if staged.is_none() {
                     notes.push(format!(
                         "`{name}` takes its old bytes, because its new bytes are gone, so the set is not whole"
@@ -659,14 +738,14 @@ fn recovered(process: u32, files: &[(PathBuf, String, Wrote, Option<Vec<u8>>)]) 
                     ..back
                 });
             }
-            (apply_ordered(&whole, None, (&[], &[])).err()).map(|(index, error)| (whole[index].path.clone(), error))
+            whole
         }
         None => {
             backs.extend(torn.into_iter().map(|(back, ..)| back));
-            (apply_ordered(&backs, None, (&[], &[])).err()).map(|(index, error)| (backs[index].path.clone(), error))
+            backs
         }
     };
-    let went = changed.is_none() && rolled.is_none();
+    apply_ordered(&restore, None, (&[], &[])).map_err(|(index, error)| retry_recovery(&restore[index].path, &error))?;
     for (path, name, wrote, old) in files {
         let holds = crate::sys::fs::digest(path).ok();
         let back =
@@ -683,16 +762,19 @@ fn recovered(process: u32, files: &[(PathBuf, String, Wrote, Option<Vec<u8>>)]) 
             }
         }
     }
-    let diagnostic = match (changed, rolled) {
-        _ if went && backs.is_empty() => return None,
-        _ if went => Diagnostic::warning("SR1029", "subrosa rolled back an edit set that did not settle")
+    let diagnostic = match changed {
+        None if restore.is_empty() => return Ok(None),
+        None => Diagnostic::warning("SR1029", "subrosa rolled back an edit set that did not settle")
             .note("its command ended before its answer, or the host failed before the end of the set reached the disk")
             .help("run the command of that edit set again"),
-        (Some(name), _) => kept_set(&format!("`{name}` changed after subrosa wrote it")),
-        (None, Some((path, error))) => kept_set(&format!("`{}`: {error}", path.display())),
-        (None, None) => return None,
+        Some(name) => kept_set(&format!("`{name}` changed after subrosa wrote it")),
     };
-    Some(notes.into_iter().fold(diagnostic, Diagnostic::note))
+    Ok(Some(notes.into_iter().fold(diagnostic, Diagnostic::note)))
+}
+
+fn retry_recovery(path: &Path, error: &io::Error) -> Diagnostic {
+    Diagnostic::warning("SR1032", format!("cannot recover `{}`: {error}", path.display()))
+        .help("correct the file error and run the command again. The journal retains the original files")
 }
 
 /// SR1032: the workspace keeps an edit set that did not settle, for `cause`.
@@ -772,49 +854,13 @@ impl Written {
                     locks,
                 })
             }
-            Err(errors) => Err(self.undo(runtime, errors, (true, true)).await),
+            Err(mut errors) => {
+                if let Err((path, error)) = self.revision.roll_back(runtime).await {
+                    errors.push(unedited(&path.display().to_string(), &error.to_string()));
+                }
+                Err(errors)
+            }
         }
-    }
-
-    /// `errors`, and the error of the undo: it removes the new package when `remove` holds, and writes each manifest
-    /// back when `restore` holds.
-    async fn undo(
-        self,
-        runtime: &rt::Context,
-        errors: Vec<Diagnostic>,
-        (remove, restore): (bool, bool),
-    ) -> Vec<Diagnostic> {
-        let Self { made, revision, .. } = self;
-        let undone = match restore {
-            true => revision
-                .roll_back(runtime)
-                .await
-                .map_err(|(path, error)| unedited(&path.display().to_string(), &error.to_string())),
-            false => revision.settle(runtime).await,
-        };
-        let mut errors = errors;
-        if let Err(error) = undone {
-            errors.push(error);
-        }
-        if remove && !made.is_empty() {
-            let failed = runtime
-                .blocking(0, move || {
-                    for dir in made {
-                        if let Err(error) = std::fs::remove_dir(&dir) {
-                            match error.kind() {
-                                io::ErrorKind::NotFound => continue,
-                                // A peer put a file in this directory. Its parents must stay too.
-                                io::ErrorKind::DirectoryNotEmpty => break,
-                                _ => return Some(unedited(&dir.display().to_string(), &error.to_string())),
-                            }
-                        }
-                    }
-                    None
-                })
-                .await;
-            errors.extend(failed);
-        }
-        errors
     }
 }
 
@@ -1242,7 +1288,7 @@ async fn written(
     let applied = runtime
         .blocking(0, move || {
             let _held = held;
-            Revision::write(&edits, (backs, &later), (&dir, state))
+            Revision::write(&edits, (backs, &later), (&dir, state), None)
         })
         .await;
     match applied {
@@ -1416,6 +1462,16 @@ pub async fn fix(
                 break;
             }
         };
+        session.engine.lend(FixLocks {
+            journal: revision
+                .journal
+                .as_ref()
+                .map(|(path, lease, _)| (path.clone(), lease.clone())),
+            files: locks
+                .iter()
+                .map(|(path, old)| (path.clone(), old.as_deref().map(B3::of)))
+                .collect(),
+        });
         // The fixes changed inputs that the session read, so the check reads them again in a new revision.
         let policy_changed = planned.fixes.iter().any(|(code, ..)| code == "SR4019");
         let updated = match session.engine.published(runtime, revision.edits()).await {
@@ -1432,6 +1488,11 @@ pub async fn fix(
                 ..Required::default()
             },
         };
+        let (session, _) = contexts.parts();
+        let written = session
+            .engine
+            .reclaim::<FixLocks>()
+            .expect("a fix round owns its lockfile writes");
         let mut seen = crate::model::hash::FastSet::default();
         let added: Vec<String> = (next.errors.iter())
             .filter(|error| !checked.errors.contains(error) && seen.insert(error.as_str()))
@@ -1452,20 +1513,14 @@ pub async fn fix(
             continue;
         }
         // The lock of each domain that the check wrote goes back with the round.
-        let (session, _) = contexts.parts();
         let mut revision = revision;
-        for (path, old) in locks {
-            let new = match session.engine.read(runtime, &path).await {
-                Ok(new) => new.map(|bytes| bytes.to_vec()),
-                Err(_) => continue,
-            };
-            if new != old {
-                let written = Edit {
+        for ((path, old), (_, new)) in locks.into_iter().zip(written.files) {
+            if new != old.as_deref().map(B3::of) {
+                revision.backs.push(Edit {
                     path,
-                    base: None,
-                    bytes: new,
-                };
-                revision.backs.push(written.back(old));
+                    base: new,
+                    bytes: old,
+                });
             }
         }
         let undone: Vec<(PathBuf, Option<B3>)> = (revision.backs.iter())
@@ -1518,7 +1573,7 @@ async fn locks(
     let (project, _) = project::load_in(runtime, &mut session.engine, root).await?;
     let mut locks = Vec::with_capacity(project.domains.len());
     for (index, domain) in project.domains.iter().enumerate() {
-        let path = root.dir.join(crate::resolve::file(index, &domain.name));
+        let path = root.native().join(crate::resolve::file(index, &domain.name));
         let bytes = session.engine.read(runtime, &path).await?;
         locks.push((path, bytes.map(|bytes| bytes.to_vec())));
     }

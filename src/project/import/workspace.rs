@@ -61,10 +61,6 @@ pub(super) fn workspace_text(
     text.item(&["workspace", "exclude"]);
     writeln!(text, "members = [{}]", listed.join(", ")).unwrap_or_default();
     default_text(defaults, text);
-    for pattern in workspace.members.iter().filter(|pattern| outside(pattern)) {
-        let why = "an import writes nothing outside its root";
-        report.push(line("SR3002", "Cargo.toml", format!("member `{pattern}`"), why));
-    }
     for (field, value) in &workspace.fields {
         text.item(&["workspace", "package", field]);
         writeln!(text, "{field} = {}", quote(value)).unwrap_or_default();

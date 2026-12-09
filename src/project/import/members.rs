@@ -3,7 +3,10 @@
 use super::Converted;
 use crate::{
     diagnostic::Diagnostic,
-    engine::{Cx, Failure, Query, inputs::DirEntries},
+    engine::{
+        Cx, Failure, Query,
+        inputs::{DirEntries, PathKind},
+    },
     format::toml::edit::Comments,
     project::{
         Crate, CrateKind, Inside, Package,
@@ -41,13 +44,20 @@ impl Query for CargoMembers {
         if manifest.package.is_some() {
             queue.push(String::new());
         }
-        // `translate` reports each member pattern that leaves the root.
+        // A partial workspace cannot answer a workspace build.
         for pattern in workspace.iter().flat_map(|workspace| &workspace.members) {
             if outside(pattern) {
-                continue;
+                return Err(member_error(pattern, "the path leaves the workspace"));
             }
-            for dir in expand(cx, root, pattern).await? {
-                if !excluded(&dir) {
+            let dirs = expand(cx, root, pattern).await?;
+            if dirs.is_empty() {
+                return Err(member_error(pattern, "the pattern matches no member path"));
+            }
+            for dir in dirs {
+                if !excluded(&dir)
+                    && *cx.get::<PathKind>(&root.join(&dir)).await?
+                        != Some(crate::engine::inputs::kind_value(EntryKind::File))
+                {
                     queue.push(dir);
                 }
             }
@@ -59,8 +69,17 @@ impl Query for CargoMembers {
             }
             let member = load(cx, root, Path::new(&dir)).await?;
             let Some(package) = &member.package else {
-                continue;
+                if dir.is_empty() {
+                    continue;
+                }
+                return Err(member_error(&dir, "the member manifest has no package"));
             };
+            if !dir.is_empty() && (dir.starts_with('!') || !crate::project::manifest::relative(&dir, false)) {
+                return Err(member_error(
+                    &dir,
+                    "the native manifest cannot represent this member path",
+                ));
+            }
             let paths = (member.deps.iter())
                 .filter_map(|dep| cargo::path_of(dep, cargo::shared(dep, workspace), (Path::new(&dir), Path::new(""))));
             for path in paths {
@@ -116,7 +135,7 @@ async fn default_names(
 ) -> Result<Vec<String>, Failure> {
     let mut defaults = Vec::new();
     for pattern in patterns {
-        if outside(pattern) || pattern.contains(['[', ']', '\\']) || pattern.contains("**") {
+        if outside(pattern) {
             return Err(vec![
                 Diagnostic::error(
                     "SR3002",
@@ -168,72 +187,159 @@ pub(super) const APART: &str = "the import takes the `[workspace]` of the packag
 /// Whether a path from the root leaves it, after `rooted`.
 pub(super) fn outside(path: &str) -> bool {
     let path = rooted(Path::new(""), path);
-    path.starts_with("..") || Path::new(&path).has_root()
+    Path::new(&path).starts_with("..") || Path::new(&path).has_root()
 }
 
-/// The directories that the Cargo glob `pattern` selects under `root`, each with a `Cargo.toml`. A segment matches
-/// with `*` and `?`.
+fn member_error(pattern: &str, why: &str) -> Failure {
+    vec![
+        Diagnostic::error(
+            "SR1011",
+            format!("cannot select Cargo workspace members with `{pattern}`: {why}"),
+        )
+        .help("check the member paths in Cargo.toml"),
+    ]
+}
+
+/// Expands Cargo member patterns before the importer loads their manifests.
+/// A recursive segment visits at most 64 directory levels. A cycle or a deeper tree fails the import.
 async fn expand(cx: &mut Cx<'_>, root: &Path, pattern: &str) -> Result<Vec<String>, Failure> {
     let mut dirs = vec![String::new()];
-    for segment in pattern.split('/') {
+    let mut segments = pattern.split('/').peekable();
+    while let Some(segment) = segments.next() {
+        let last = segments.peek().is_none();
+        if segment == "**" {
+            let mut next = Vec::new();
+            let mut work: Vec<_> = dirs.into_iter().map(|dir| (dir, 0)).collect();
+            while let Some((dir, depth)) = work.pop() {
+                if depth > 64 {
+                    return Err(member_error(
+                        pattern,
+                        "a recursive member path exceeds 64 directory levels",
+                    ));
+                }
+                if !last || depth != 0 {
+                    next.push(dir.clone());
+                }
+                let path = root.join(&dir);
+                let entries = cx.get::<DirEntries>(&path).await?;
+                for entry in entries.iter().flatten().filter(|entry| entry.kind == EntryKind::Dir) {
+                    let name = entry
+                        .name
+                        .to_str()
+                        .ok_or_else(|| member_error(pattern, "a directory name is not UTF-8"))?;
+                    work.push((rooted(Path::new(&dir), name), depth + 1));
+                }
+            }
+            dirs = next;
+            continue;
+        }
+        if segment.contains("**") || segment.contains('\\') || !valid_classes(segment) {
+            return Err(member_error(pattern, "invalid glob segment"));
+        }
+        let wildcard = segment.contains(['*', '?', '[']);
         let mut next = Vec::new();
         for dir in dirs {
-            if !segment.contains(['*', '?']) {
-                next.push(rooted(Path::new(&dir), segment));
+            if !wildcard {
+                let path = rooted(Path::new(&dir), segment);
+                if cx.get::<PathKind>(&root.join(&path)).await?.is_some() {
+                    next.push(path);
+                }
                 continue;
             }
             let entries = cx.get::<DirEntries>(&root.join(&dir)).await?;
+            // A literal leading dot in a Cargo glob can also select the current and parent directories.
+            if entries.is_some() && segment.starts_with('.') {
+                for name in [".", ".."].into_iter().filter(|name| glob(segment, name)) {
+                    let path = rooted(Path::new(&dir), name);
+                    if outside(&path) {
+                        return Err(member_error(
+                            pattern,
+                            "the pattern selects a path outside the workspace",
+                        ));
+                    }
+                    next.push(path);
+                }
+            }
             for entry in entries.iter().flatten() {
-                // Cargo takes no directory whose name is not UTF-8 as a member, and neither does the import.
-                let Some(name) = entry.name.to_str() else {
-                    continue;
-                };
-                if entry.kind == EntryKind::Dir && !name.starts_with('.') && glob(segment, name) {
+                let Some(name) = entry.name.to_str() else { continue };
+                if (last || entry.kind == EntryKind::Dir) && glob(segment, name) {
                     next.push(rooted(Path::new(&dir), name));
                 }
             }
         }
         dirs = next;
     }
-    let mut found = Vec::new();
-    for dir in dirs {
-        let entries = cx.get::<DirEntries>(&root.join(&dir)).await?;
-        if entries
-            .iter()
-            .flatten()
-            .any(|entry| entry.kind == EntryKind::File && entry.name == "Cargo.toml")
-        {
-            found.push(dir);
-        }
-    }
-    Ok(found)
+    dirs.sort_unstable();
+    dirs.dedup();
+    Ok(dirs)
 }
 
-/// Whether `name` matches the glob segment `pattern`: `*` matches any run of characters, and `?` matches one.
-pub(super) fn glob(pattern: &str, name: &str) -> bool {
-    if !pattern.contains('?') {
-        return crate::project::glob(pattern, name);
+/// Splits a bracket class after its closing bracket. A leading `]` belongs to the class.
+fn class(pattern: &str) -> Option<(&str, &str)> {
+    let items = pattern.strip_prefix('!').unwrap_or(pattern);
+    let mut chars = items.chars();
+    chars.next()?;
+    let (_, rest) = chars.as_str().split_once(']')?;
+    Some((pattern.strip_suffix(rest)?.strip_suffix(']')?, rest))
+}
+
+fn valid_classes(mut pattern: &str) -> bool {
+    while let Some((_, after)) = pattern.split_once('[') {
+        let Some((_, rest)) = class(after) else { return false };
+        pattern = rest;
     }
-    let (mut pattern, mut name) = (pattern.chars(), name.chars());
-    let (mut star, mut resume) = (None, name.clone());
-    while !name.as_str().is_empty() {
-        match pattern.next() {
-            Some('*') => {
-                star = Some(pattern.clone());
-                resume = name.clone();
-            }
-            Some(ch) if ch == '?' || name.as_str().starts_with(ch) => {
-                name.next();
-            }
-            _ => {
-                let Some(after) = &star else { return false };
-                pattern = after.clone();
-                resume.next();
-                name = resume.clone();
-            }
+    true
+}
+
+fn in_class(items: &str, value: char) -> bool {
+    let positive = items.strip_prefix('!');
+    let mut chars = positive.unwrap_or(items).chars();
+    let mut found = false;
+    while let Some(start) = chars.next() {
+        let mut range = chars.clone();
+        if range.next() == Some('-')
+            && let Some(end) = range.next()
+        {
+            found |= (start..=end).contains(&value);
+            chars = range;
+        } else {
+            found |= start == value;
         }
     }
-    pattern.all(|ch| ch == '*')
+    found != positive.is_some()
+}
+
+/// Matches a single Cargo glob segment. A star can resume at each subsequent character.
+pub(super) fn glob(pattern: &str, name: &str) -> bool {
+    if !pattern.contains(['?', '[']) {
+        return crate::project::glob(pattern, name);
+    }
+    let (mut pattern, mut name) = (pattern, name.chars());
+    let (mut star, mut resume) = (None, name.clone());
+    while let Some(value) = name.clone().next() {
+        let mut tokens = pattern.chars();
+        let after = match tokens.next() {
+            Some('*') => {
+                pattern = tokens.as_str();
+                star = Some(pattern);
+                resume = name.clone();
+                continue;
+            }
+            Some('[') => class(tokens.as_str()).and_then(|(items, rest)| in_class(items, value).then_some(rest)),
+            Some(ch) if ch == '?' || ch == value => Some(tokens.as_str()),
+            _ => None,
+        };
+        if let Some(after) = after {
+            pattern = after;
+            name.next();
+        } else {
+            let Some(after) = star else { return false };
+            resume.next();
+            name = resume.clone();
+            pattern = after;
+        }
+    }
+    pattern.chars().all(|ch| ch == '*')
 }
 
 /// A Cargo workspace member at an absolute root, lowered as a first-party package. Fields inherit from

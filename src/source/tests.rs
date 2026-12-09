@@ -229,6 +229,7 @@ fn each_log_keeps_one_history_of_checkpoints() {
     // A stale copy of the log: the checkpoint of `base` beside the tile of `fork`.
     answers.push(("/stale/checkpoint".to_owned(), ok(&logged("base/checkpoint"))));
     answers.push(("/stale/tile/0/000.p/7".to_owned(), ok(&tile("fork", 7))));
+    answers.push(("/fork6/tile/0/000.p/7".to_owned(), ok(&tile("fork", 7))));
     let port = raw(answers);
     let url = |log: &str| format!("http://127.0.0.1:{port}/{log}");
     let at = |log: &str| {
@@ -250,11 +251,38 @@ fn each_log_keeps_one_history_of_checkpoints() {
             let proved = log::prove(context, &net, Some(store), &at(log), vec![entry]).await;
             proved.map_err(|error| error.message.clone())
         };
+        // Two cold verifiers see conflicting signed trees. Only the first accepted history can survive.
+        let shared = Store::new(dir.join("shared"));
+        let (base, other) = crate::sys::rt::both(
+            prove(&shared, "base", entry("base", 1)),
+            prove(&shared, "fork6", entry("fork6", 2)),
+        )
+        .await;
+        match (base, other) {
+            (Ok(()), other) => assert_eq!(other, Err(forked("fork6", 6, 6))),
+            (base, Ok(())) => assert_eq!(base, Err(forked("base", 6, 6))),
+            rejected => panic!("neither signed history was accepted: {rejected:?}"),
+        }
         assert_eq!(prove(&one, "base", entry("base", 1)).await, Ok(()));
         assert_eq!(prove(&one, "fork6", entry("base", 2)).await, Err(forked("fork6", 6, 6)));
         assert_eq!(prove(&one, "witness", entry("base", 1)).await, Ok(()));
         assert_eq!(prove(&one, "fork", entry("fork", 6)).await, Err(forked("fork", 7, 6)));
-        assert_eq!(prove(&two, "fork", entry("fork", 6)).await, Ok(()));
-        assert_eq!(prove(&two, "stale", entry("base", 1)).await, Err(forked("stale", 7, 6)));
+        let both = crate::sys::rt::both(
+            prove(&two, "fork", entry("fork", 6)),
+            prove(&two, "fork6", entry("fork6", 1)),
+        )
+        .await;
+        assert_eq!(both, (Ok(()), Ok(())));
+        let key = format!("checkpoint {}", at("fork").key);
+        assert_eq!(two.checkpoint(&key, 1 << 20).unwrap(), Some(logged("fork/checkpoint")));
+        assert_eq!(prove(&two, "stale", entry("base", 2)).await, Err(forked("stale", 7, 6)));
+        let name = crate::digest::B3::of(key.as_bytes()).hex();
+        fs::write(
+            two.root().join("logs-v1").join(name.digits(32)),
+            b"incomplete checkpoint",
+        )
+        .unwrap();
+        let result = log::prove(context, &net, Some(&two), &at("fork"), vec![entry("fork", 6)]).await;
+        assert_eq!(result.unwrap_err().code, "SR7006");
     });
 }

@@ -15,12 +15,13 @@ fn redirected_seed_keeps_the_log_bytes() {
     let root = std::env::temp_dir().join(format!("sr-registry-seed-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/log");
-    let run = |output: &Path, seed: &[u8]| {
+    let entries = fixture.join("base.entries");
+    let run = |output: &Path, seed: &[u8], entries: &Path| {
         let mut child = Command::new(env!("CARGO_BIN_EXE_registry"))
             .arg("log")
             .arg(output)
             .arg("example.com/log")
-            .arg(fixture.join("base.entries"))
+            .arg(entries)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -31,7 +32,7 @@ fn redirected_seed_keeps_the_log_bytes() {
     };
     for (case, ending) in ["", "\n", "\r\n"].iter().enumerate() {
         let output = root.join(case.to_string());
-        let result = run(&output, format!("{}{ending}", "01".repeat(32)).as_bytes());
+        let result = run(&output, format!("{}{ending}", "01".repeat(32)).as_bytes(), &entries);
         assert!(result.status.success(), "{:?}", result.stderr);
         for path in [
             "checkpoint",
@@ -58,7 +59,7 @@ fn redirected_seed_keeps_the_log_bytes() {
     .enumerate()
     {
         let output = root.join(format!("bad-{case}"));
-        let result = run(&output, seed);
+        let result = run(&output, seed, &entries);
         assert_eq!(result.status.code(), Some(1));
         let error = if case == 4 {
             "cannot read the seed"
@@ -71,6 +72,76 @@ fn redirected_seed_keeps_the_log_bytes() {
         );
         assert_eq!(result.stdout, b"");
         assert!(!output.exists());
+    }
+    let seed = "01".repeat(32);
+    let malformed = root.join("invalid.entries");
+    let text = fs::read_to_string(&entries).unwrap();
+    for name in ["nested/name", "bad.name", "NUL"] {
+        fs::write(&malformed, text.replacen("alpha", name, 1)).unwrap();
+        let output = root.join("invalid-output");
+        let result = run(&output, seed.as_bytes(), &malformed);
+        assert_eq!(result.status.code(), Some(1));
+        assert_eq!(
+            result.stderr,
+            b"registry: line 1: an entry has an invalid package name\n"
+        );
+        assert!(!output.exists());
+    }
+    let line = text.lines().next().unwrap();
+    fs::write(&malformed, format!("{line}\n{line}\n")).unwrap();
+    let output = root.join("duplicate");
+    let result = run(&output, seed.as_bytes(), &malformed);
+    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(result.stderr, b"registry: line 2: duplicate version 1.0.0 of alpha\n");
+    assert!(!output.exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let native = root.join(std::ffi::OsStr::from_bytes(b"native-\xff"));
+        let list = native.with_extension("entries");
+        match fs::copy(&entries, &list) {
+            Ok(_) => {
+                let result = run(&native, seed.as_bytes(), &list);
+                assert_eq!(result.status.code(), Some(0), "{:?}", result.stderr);
+                assert_eq!(
+                    fs::read(native.join("checkpoint")).unwrap(),
+                    fs::read(fixture.join("base/checkpoint")).unwrap()
+                );
+            }
+            Err(_) => {
+                // APFS refuses this name. The command must report the native read error.
+                let cause = fs::read(&list).unwrap_err();
+                let result = run(&native, seed.as_bytes(), &list);
+                assert_eq!(result.status.code(), Some(1));
+                assert_eq!(
+                    String::from_utf8(result.stderr).unwrap(),
+                    format!("registry: {}: {cause}\n", list.display())
+                );
+            }
+        }
+    }
+    let outside = root.join("saved");
+    fs::write(&outside, b"original").unwrap();
+    let output = root.join("linked-file");
+    fs::create_dir_all(output.join("al/ph")).unwrap();
+    fs::hard_link(&outside, output.join("al/ph/alpha")).unwrap();
+    let result = run(&output, seed.as_bytes(), &entries);
+    assert_eq!(result.status.code(), Some(0), "{:?}", result.stderr);
+    assert_eq!(fs::read(&outside).unwrap(), b"original");
+    assert_eq!(
+        fs::read(output.join("al/ph/alpha")).unwrap(),
+        fs::read(fixture.join("base/al/ph/alpha")).unwrap()
+    );
+    #[cfg(unix)]
+    {
+        let output = root.join("linked-dir");
+        fs::create_dir(&output).unwrap();
+        std::os::unix::fs::symlink(&root, output.join("al")).unwrap();
+        let result = run(&output, seed.as_bytes(), &entries);
+        assert_eq!(result.status.code(), Some(1));
+        assert!(String::from_utf8(result.stderr).unwrap().contains("is a link"));
+        assert!(!root.join("ph").exists());
+        assert!(!output.join("checkpoint").exists());
     }
     fs::remove_dir_all(root).unwrap();
 }

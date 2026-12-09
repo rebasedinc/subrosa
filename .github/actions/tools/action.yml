@@ -11,20 +11,14 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Tool cache key
-      id: tools
-      shell: bash
-      env:
-        HOST: ${{ inputs.host-triple }}
-      run: echo "key=tools-$HOST-$(cat rust-toolchain.toml xtask/src/toolchain.rs | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
-
     - id: restore
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           ~/.cargo/bin/cargo-nextest*
           ~/.cargo/bin/cargo-deny*
-        key: ${{ steps.tools.outputs.key }}
+        key: tools-${{ inputs.host-triple }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('xtask/src/toolchain.rs') }}
+        restore-keys: tools-${{ inputs.host-triple }}-${{ hashFiles('rust-toolchain.toml') }}-
 
     - name: cargo xtask tools
       shell: bash
@@ -37,4 +31,4 @@ runs:
         path: |
           ~/.cargo/bin/cargo-nextest*
           ~/.cargo/bin/cargo-deny*
-        key: ${{ steps.tools.outputs.key }}
+        key: ${{ steps.restore.outputs.cache-primary-key }}

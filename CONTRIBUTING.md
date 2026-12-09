@@ -75,7 +75,7 @@ It then dispatches the website update for both languages.
 2. **Fuzz workspace and members.** Each target in `fuzz/Cargo.toml` has a committed corpus, and each corpus has a
    target. The fuzz workspace and `tools/semver-oracle` pin the same exact `semver`. Each member of the main
    workspace inherits the workspace lints. The gate runs `sr test --locked --profile replay kind:fuzz`.
-   The replay profile uses line tables to reduce compiler memory use on Windows.
+   The corpus and native tests share the replay profile and its compiled units. Its line tables retain file and line information.
 3. **Checks.** fmt and clippy over each workspace, which first write their fixes unless `--check` is given. Between
    them, the check of `xtask/src/test_only.rs` fails on each public item of the library that only tests name. The
    Cargo files of `sr export`, written first in the same way. Tests and doctests with `sr test`, whose `[test]` is the
@@ -125,8 +125,9 @@ It then dispatches the website update for both languages.
 ## Lanes
 
 The native lanes in `.github/workflows/ci.yml` cover Linux x64 and Arm64 with glibc, and Windows x64 with MSVC.
-The Runs-On definitions live in `.github/runs-on.yml`. Linux runners use `real-fsync` so the disk tests measure completed writes.
-Fork pull requests use GitHub-hosted runners.
+All three lanes and the Linux self-host job run in parallel on standard GitHub-hosted runners.
+The Linux jobs compare the kernel's memory kill count with the counts from the two memory recovery tests.
+An unexplained kill fails the job.
 A static `sr` cannot supply the tracer that native tests need (owner, 2026-11-25). `deny.toml` checks the graph of
 each lane target, of the local macOS lane, and of the run-only tier. macOS AArch64 is qualified by `cargo xtask gate`
 on the local development machine, never in CI. A lane that has not run is not qualified.

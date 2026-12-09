@@ -14,7 +14,7 @@ use crate::run::{
 /// Every tool beyond the toolchain: the installed crate, the Cargo
 /// subcommand, and the exact version. The only authority for these pins.
 pub(crate) const TOOLS: &[(&str, &str, &str)] = &[
-    ("cargo-deny", "deny", "0.22.2"),
+    ("cargo-deny", "deny", "0.22.3"),
     ("cargo-nextest", "nextest", "0.9.152"),
 ];
 
@@ -37,6 +37,7 @@ pub(crate) fn install(args: &[String]) -> Result<(), String> {
             continue;
         }
         let exact = format!("={version}");
+        // A cached binary can have no Cargo installation record. Replace it after the version check fails.
         step(
             &format!("install {krate} {version}"),
             &mut cargo(&[
@@ -45,6 +46,7 @@ pub(crate) fn install(args: &[String]) -> Result<(), String> {
                 "--version",
                 &exact,
                 "--locked",
+                "--force",
                 "--profile",
                 "release",
                 "--quiet",

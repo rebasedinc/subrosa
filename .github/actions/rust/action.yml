@@ -89,9 +89,9 @@ runs:
         & "$env:USERPROFILE\.cargo\bin\rustup.exe" toolchain install
         if ($LASTEXITCODE -ne 0) { throw 'toolchain install failed' }
 
-    - name: Cache locked crate downloads in Runs-On S3
-      if: runner.environment == 'self-hosted'
+    - name: Cache locked crate downloads
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cargo/registry/cache
         key: crates-${{ inputs.host-triple }}-${{ hashFiles('Cargo.lock', 'fuzz/Cargo.lock', 'tools/*/Cargo.lock') }}
+        restore-keys: crates-${{ inputs.host-triple }}-

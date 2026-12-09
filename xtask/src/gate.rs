@@ -72,15 +72,16 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     }
     let sr = fuzz::sr()?;
     export(&sr, fix)?;
-    reported_step(
-        "corpus replay",
-        &mut sr.command(&["test", "--locked", "--profile", "replay", "kind:fuzz"]),
-    )?;
+    // Both test runs share compiled units. Line tables keep file and line information for failures.
+    let tests = ["test", "--locked", "--profile", "replay"];
+    reported_step("corpus replay", sr.command(&tests).arg("kind:fuzz"))?;
     // The `[test]` of `subrosa.toml` is the import of `.config/nextest.toml`: the deadline of each test and the group
     // `machine-lease`. With no `--fail-fast`, `sr test` runs each test, as the profile `ci` does. The report keeps the
     // path of Nextest, which CI keeps when a lane fails.
-    let words = ["test", "--locked", "--junit", "target/nextest/ci/junit.xml"];
-    reported_step("test", &mut sr.command(&words))?;
+    reported_step(
+        "test",
+        sr.command(&tests).args(["--junit", "target/nextest/ci/junit.xml"]),
+    )?;
     step(
         "doc",
         cargo(&["doc", "--workspace", "--no-deps", "--locked", "--quiet"]).env("RUSTDOCFLAGS", "-D warnings"),

@@ -78,8 +78,7 @@ jobs:
           - lane: windows-x64-msvc
             runner: windows-2025
             host: x86_64-pc-windows-msvc
-    # Forks use the same native tests on GitHub-hosted runners.
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && matrix.runner || format('runs-on={0}/runner=subrosa-{1}/env=rebased-ci', github.run_id, matrix.lane) }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     steps:
       - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
@@ -122,9 +121,9 @@ jobs:
   # Reuse the warm store across pushes. A local self-host run can start with an empty store.
   self-host:
     name: self-host
-    needs: [plan, ci]
+    needs: plan
     if: needs.plan.outputs.run == 'true'
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || format('runs-on={0}/runner=subrosa-linux-x64-gnu/env=rebased-ci', github.run_id) }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
       - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
@@ -144,8 +143,8 @@ jobs:
       - uses: "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" # v6.1.0
         with:
           path: ~/.cache/sr-self-host
-          key: self-host-${{ github.sha }}
-          restore-keys: self-host-
+          # The native lock pins the compiler and dependencies. The trace version controls which results Subrosa can reuse.
+          key: self-host-${{ hashFiles('subrosa.lock', 'subrosa.toml', 'src/format/trace.rs') }}
 
       - name: Start the native self-host command
         run: .github/self-host start

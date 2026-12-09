@@ -1,69 +1,107 @@
 # December 9 performance follow-up
 
-Subrosa produced the checked-out ripgrep revision at all ten commits. Mitts produced it at four.
-The Windows first edit built one action and reused 70. The Windows warm check and macOS worktree storage still missed their targets.
+Subrosa built the correct ripgrep revision at all ten commits. Mitts did so at four.
+Two Mac worktrees used 198.1 MB of physical storage with Subrosa and 407.6 MB with Cargo.
+The same Subrosa files accounted for 314.3 MB when each clone counted its allocated blocks.
+The Windows warm check and Linux worktree writes still missed their targets.
+[Native qualification](qualification.md)
 
-The product baseline was `778878a`. The Linux x64 and Windows x64 drivers recorded diagnostics at `39a2f15`.
+The initial product baseline was `778878a`. The Linux x64 and Windows x64 diagnostic drivers ran at `39a2f15`.
 The Mac used an M1 Pro. Linux used a c8i.xlarge. Windows used a c8i.2xlarge.
-Each distinct comparison ran once. A difference within 10% is inconclusive.
+Each comparison ran once. A difference within 10% is inconclusive.
 
-## Build and test time
-
-| Item | Workload | Result |
+| Item | Investigation | Result |
 | --- | --- | --- |
-| L1 | Ten ripgrep commits | Subrosa embedded the current revision ten times. Mitts reused six obsolete binaries. The times cover different work. |
-| L2 | First worktree edit | Windows took 1.290 s with Subrosa and 1.442 s with Mitts. One action compiled `rg`. The other 70 reused their outputs. |
-| L3 | Alternative code generators | Forge and Flint use a different code generator. The original comparison with LLVM remains in the December 8 report. |
-| L4 | Mac cold check | An offline check of prefetched ripgrep took 3.10 s for 65 actions. No other Rust compilation ran. The cause of the earlier 5.6 s sample remains unknown. |
-| L5 | Missing shell variables | A failing build script or proc macro reports the missing variable name and its declaration. The diagnostic omits the value. |
-| L7 | Windows rustls suite | The baseline rejected 532 passing tests with SR5032. On the same host the corrected observer published all 532 passes. Eight tests were ignored. |
-| L8 | Windows cold check | Cargo took 8.190 s. Subrosa took 8.724 s. The sample does not establish a scanner cost. |
-| L9 | Windows warm check | Cargo took 128.40 ms. Subrosa took 61.85 ms. The ratio was 2.08 against a target of 10. |
-| L10 | Linux semver edit and test | On one host, `86c7763` took 0.465 s and `778878a` took 0.493 s. With optimized dependencies both took 0.476 s. |
-| L11 | Windows host variation | The two December 8 hosts differed by 12% for Cargo and about 1% for Subrosa. The edit comparison remains inconclusive. |
+| L1 | Ten ripgrep commits | Subrosa embedded all ten revisions. Mitts returned six old revisions. [Revision checks](replay.tsv) |
+| L2 | First Windows worktree edit | Subrosa took 1.290 s and Mitts took 1.442 s. Subrosa compiled one action and reused 70. [Windows measurements](windows-x64.jsonl) |
+| L3 | Alternative code generators | Forge and Flint replace LLVM. The owner excluded them from the default LLVM comparison. |
+| L4 | Cold Mac check | Prefetched ripgrep took 3.10 s offline for 65 actions. The cause of the earlier 5.6 s sample remains unknown. |
+| L5 | Missing environment input | A failed build script or proc macro reports the missing variable name and its declaration. The value stays private. |
+| L7 | Windows rustls suite | The baseline rejected the result with SR5032. The corrected observer published all 532 passes. Eight tests had an ignore attribute. [Observer results](windows-observer.tsv) |
+| L8 | Cold Windows check | Cargo took 8.190 s and Subrosa took 8.724 s. The sample did not establish a Defender cost. |
+| L9 | Warm Windows check | Cargo took 128.40 ms and Subrosa took 61.85 ms. The ratio was 2.08 against a target of 10. |
+| L10 | Linux semver edit and test | On one host, `86c7763` took 0.465 s and `778878a` took 0.493 s. Both optimized runs took 0.476 s. [Linux measurements](linux-x64.jsonl) |
+| L11 | Windows host variation | Cargo varied by 12% across the December 8 hosts. Subrosa varied by about 1%. |
 
-At ripgrep commit `432976d`, the version of `grep-pcre2` changed from 0.1.9 to 0.1.10.
-Subrosa compiled the library, ran the script that reads Git HEAD, and compiled and linked `rg`.
-Another edit with an observable result took 1.797 s with Subrosa and 1.847 s with Cargo on Windows.
-On Linux the same edit took 0.448 s and 0.490 s. [Commit-by-commit results](replay.tsv), [Windows samples](windows-x64.jsonl), [Linux samples](linux-x64.jsonl)
+At ripgrep commit `432976d`, the version of `grep-pcre2` changed.
+Subrosa built the library, ran the script that reads Git HEAD, then compiled and linked `rg`. [Revision checks](replay.tsv)
 
-The Windows SDK watcher recorded no changes during either rustls run. The baseline observer reported conflicting listings of five SDK directories.
-The corrected observer tracks the start of each scan and preserves the entries observed before an early close.
-In an untraced NTFS call, a continuation kept the first filter. A named restart selected the new filter.
-A restart from `one.txt` to an absent file returned `STATUS_NO_MORE_FILES`. The same call found an existing second file.
-Subrosa checks directory membership for a named restart. [Native call results](windows-cursor.tsv)
-MSVC searches keep file attributes by path. A build script can replace its own file with identical bytes and retain its result.
-An experimental combined digest rejected that case on Windows. The observer keeps directory membership and file metadata separate.
-The first corrected observer recorded 3,731 native metadata inputs in a traced warm ripgrep check.
-That check took 57 ms internally. The original timed comparison used a different host.
-[Windows qualification](windows-observer.tsv), [Microsoft directory query contract](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-ntquerydirectoryfile)
+## Windows input verification
 
-## Twelve worktrees
+An SDK watcher recorded no writes during either rustls run. The baseline observer reported conflicting listings of five SDK directories.
+An NTFS continuation used the first search filter. A named restart used the new filter.
+Subrosa now preserves the names from an early close and checks directory membership after a named restart.
+It records attributes separately for each path. This lets a build script replace its own file with identical bytes. [Native search results](windows-cursor.tsv)
 
-L6 measured twelve fresh checkouts of `ntapi` 0.4.3 on Linux.
-The first report counted 17 Subrosa actions. Four compiled Rust code. Thirteen ran build scripts.
-Mitts reported two compiler starts. Its counter covers different work from the original Subrosa counter.
-The Subrosa builds took 0.269 s. The Mitts builds took 0.418 s.
+The traced ripgrep check reused all 71 actions and verified 3,721 native metadata inputs. An earlier trace charged 47.1 ms across four native lookup jobs. Jobs can overlap.
+A directory listing can return stale attributes or the attributes of a symbolic link.
+NTFS can combine changes while a writer holds its handle open. The release design assigns a verified file watcher to the v0.2 coordinator.
+[Windows directory search](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-findfirstfilew) · [NTFS change records](https://learn.microsoft.com/en-us/windows/win32/fileio/change-journal-records)
 
-The first Subrosa sample attributed 119,623,680 device bytes to the build. Prefetch had already allocated 117,477,376 bytes of sources.
-Draining device writes between phases gave 7,806,976 build bytes for Subrosa, 2,187,264 for Mitts and 23,588,864 for Cargo.
-Linux charged 12,627,968 bytes to Subrosa and its waited-for children. It reported 1,060,864 cancelled bytes separately.
-The remaining difference with Mitts is real for this sample. This crate alone cannot establish the total for 100 crates. [Phase measurements](linux-writes.tsv)
+A native test checked 3,224 headers from Windows SDK 10.0.28000.0. It rotated the order of the three methods across groups.
+Two workers took 200.813 ms using full paths and 446.206 ms using 14 open parent directories.
+Eight workers took 60.753 ms using full paths. Every method returned identical metadata for every header.
+These times cover metadata calls in the test program. The end-to-end 10× target remains open. [Windows SDK measurements](windows-native.json)
 
-## Lock generation
+A full-build comparison compiled both worker counts. The driver imported the same workspace twice and stopped with SR3001.
+The run produced no paired warm measurement. The product keeps two workers. [Windows build comparison](windows-warm-comparison.json)
 
-L12 measured 0.509 s for Cargo and 2.470 s for Subrosa against the live registry.
-A fresh local HTTP/2 mirror took 0.2615 s for Cargo and 0.1304 s for Subrosa.
-The resolvers selected 49 and 61 package versions respectively.
-Two CDN addresses served the same 3,556,928 bytes in 0.448 s and 1.854 s.
-Both transfers used one HTTP/2 connection. The route of the original run remains unknown. [Network measurements](macos-network.tsv)
+## L6. Twelve worktrees
 
-## Worktree storage
+The original 100-crate study reported 356 Subrosa starts and 250 Mitts starts. Seven crates accounted for 97 of the 106 apparent extra starts. [Original study](../linux-x64/20261209T001932Z-46759/baselines/linux-c8i-2xlarge/study.jsonl)
 
-L13 counts the targets of both tools and their build stores. The original Subrosa store and targets occupied 276,193,280 distinct bytes on APFS.
-The store now shares matching pages between successive linked executables. The measured targets and store occupied 247,185,408 distinct bytes.
-Cargo occupied 407,633,920 distinct bytes. The physical ratio was 1.65 against the target of 2.
-The per-file allocation ratio was 1.20. APFS can report the same allocation for multiple clones. [Worktree samples and binary digest](macos-worktree.jsonl)
+The first Linux study counted 17 Subrosa actions for `ntapi` 0.4.3. Four compiled Rust code and thirteen ran build scripts.
+A workspace build script receives its worktree path. Linux native code can read that environment without calling a traced function.
+Subrosa therefore keeps that script result in its own worktree. Both package libraries compiled once.
 
-The Mac’s built-in filesystem compression copied a 17,936,038-byte compiler dependency graph without changing its bytes.
-Both files occupied 17,936,384 bytes. This operation gave no storage saving on the test volume.
+The previous Mitts counter omitted build-script compilers. A Mac compiler wrapper recorded two library compiles and two build-script compiles with Mitts caching enabled.
+The corrected study counted four compiler starts for Mitts and four for Subrosa. [Compiler launch record](macos-compiler-count.json)
+
+On Linux, flushing writes after prefetch separated 117,477,376 allocated source bytes from the build.
+The builds wrote 7,806,976 device bytes with Subrosa, 2,187,264 with Mitts, and 23,588,864 with Cargo.
+After writeback, workspace state occupied 1,302,528 bytes, final outputs occupied 1,400,832 bytes, and temporary files occupied zero bytes.
+Before writeback, temporary files occupied 8,478,720 bytes. Directory totals can count a hard link in multiple areas. [Device writes](linux-writes.tsv) · [Store inventory](linux-store-phases.tsv)
+
+A second Linux x64 run traced all 12 clients. Both tools compiled the two libraries and the two build-script executables once.
+Subrosa ran the workspace build script 12 times and the registry build script once.
+Compiler output paths received 7,499,704 bytes in write calls. Workspace state received 1,049,411 bytes.
+The 63 nonempty state files had distinct contents. The trace counts successful writes and excludes mapped writes and filesystem metadata.
+The earlier device counters include physical writes. The difference against Mitts remains open. [Linux file writes and compiler launches](linux-x64-native.json)
+
+## L12. Mac lock generation
+
+The original benchmark measured 0.509 s for Cargo and 2.470 s for Subrosa. It retained the Subrosa fuzz lock and timed only Cargo's primary workspace.
+Network route also mattered. Two registry addresses delivered the same bytes in 0.448 s and 1.854 s.
+
+The corrected benchmark removes both locks and measures both workspaces when the import declares a fuzz workspace.
+On one fixed live registry address, Cargo generated both locks in 2.377 s. Subrosa generated both in 0.550 s.
+Cargo used two TLS connections and Subrosa used one. Both fuzz locks added `libfuzzer-sys 0.4.13`.
+A local origin with 60 ms latency and a shared 2 MiB/s response limit honored HTTP validators. Cargo took 2.351 s and Subrosa took 2.053 s. [Network measurements](macos-network.tsv)
+
+On December 9, `cargo xtask lab quick lock` generated both locks through the ordinary live registry route.
+Cargo took 2.422 s and Subrosa took 0.617 s. The wall-time ratio was 3.925 against a target of 1. [Mac quick benchmarks](macos-quick.jsonl)
+
+## L13. Mac worktree storage
+
+The measurement includes both worktrees' targets and the Subrosa store. It counts each physical APFS block once.
+The retained uncompressed contents contain at least 217,563,136 bytes of distinct nonzero pages. Half of Cargo's footprint was 203,816,960 bytes.
+Sharing identical uncompressed pages cannot reach that target for this workload. [Earlier measurements](macos-worktree.jsonl) · [Compression measurements](macos-compression.tsv)
+
+Subrosa uses AppleArchive to compress private libraries, metadata, and build-script executables before publication.
+It verifies the bytes, permissions, and space saving before it installs a file. Released metadata keeps its inode. [AppleArchive](https://developer.apple.com/documentation/applearchive?language=objc)
+
+| Two ripgrep worktrees | Physical bytes | First build | First build CPU |
+| --- | ---: | ---: | ---: |
+| Cargo reference | 407,633,920 | — | — |
+| Subrosa without compression | 247,132,160 | 4.693 s | 26.958 s |
+| Subrosa archive pilot | 201,068,544 | 5.326 s | 28.903 s |
+| Subrosa release candidate | 198,111,232 | 5.293 s | 29.507 s |
+
+The focused run used `e3687c9`. The ratio of physical bytes was 2.06. Subrosa accounted for 314,277,888 bytes across individual files. The per-file allocation and the physical allocation each fell by 49,020,928 bytes. Compression added 0.600 s to the first build.
+The two source edits took 0.538 s and 0.538 s with compression. They took 0.557 s and 0.546 s without it.
+Each edit compiled one action and reused 64. Changing the commit also reran the build script that reads HEAD.
+Each warm build reused all 65 actions. All three Subrosa stores verified 215 records and 124 trees. [Paired worktree runs](macos-publication-pilot.json) · [Release candidate](macos-publication.json)
+
+The canonical `cargo xtask lab quick worktree` run used `040d1a6`. Cargo allocated 436.4 MB across files and Subrosa allocated 314.3 MB.
+The allocation ratio was 1.389 against a target of 2. APFS counted 407.0 MB and 198.1 MB in physical blocks.
+That ratio was 2.055. Including the tool homes raised the physical ratio to 2.252. [Mac quick benchmarks](macos-quick.jsonl)

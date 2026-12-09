@@ -1,0 +1,128 @@
+{
+  "source": "e3687c9d1ae8546adb036b851e7ac947768b768f",
+  "corpus": "e89fff89ac9af12e8d4ce9d5fd07beb408ca730f",
+  "variants": {
+    "production": {
+      "binary_sha256": "87ab89fb0ccac7b152e07f26ad9961a45edb2e957d5b835086185644554e8a1b",
+      "steps": [
+        {
+          "step": "worktree-1",
+          "exit": 0,
+          "seconds": 5.29302,
+          "cpu": 29.50744,
+          "compiled": 64,
+          "reused": 1,
+          "failed": []
+        },
+        {
+          "step": "worktree-2",
+          "exit": 0,
+          "seconds": 0.09677,
+          "cpu": 0.09657,
+          "compiled": 1,
+          "reused": 64,
+          "failed": []
+        },
+        {
+          "step": "edit-1",
+          "exit": 0,
+          "seconds": 0.53751,
+          "cpu": 1.15526,
+          "compiled": 1,
+          "reused": 64,
+          "failed": []
+        },
+        {
+          "step": "edit-2",
+          "exit": 0,
+          "seconds": 0.53804,
+          "cpu": 1.00243,
+          "compiled": 1,
+          "reused": 64,
+          "failed": []
+        },
+        {
+          "step": "edit-0",
+          "exit": 0,
+          "seconds": 0.02047,
+          "cpu": 0.01729,
+          "compiled": 0,
+          "reused": 65,
+          "failed": []
+        },
+        {
+          "step": "switch-away",
+          "exit": 0,
+          "seconds": 0.58487,
+          "cpu": 1.01512,
+          "compiled": 2,
+          "reused": 63,
+          "failed": []
+        },
+        {
+          "step": "switch-back",
+          "exit": 0,
+          "seconds": 0.02182,
+          "cpu": 0.0169,
+          "compiled": 0,
+          "reused": 65,
+          "failed": []
+        },
+        {
+          "step": "empty-target",
+          "exit": 0,
+          "seconds": 0.01273,
+          "cpu": 0.01246,
+          "compiled": 0,
+          "reused": 65,
+          "failed": []
+        },
+        {
+          "step": "verify",
+          "exit": 0,
+          "seconds": 0.26456,
+          "cpu": 0.26203,
+          "verify": {
+            "type": "verify",
+            "records": 215,
+            "trees": 124,
+            "files": 0
+          }
+        },
+        {
+          "step": "warm",
+          "exit": 0,
+          "seconds": 0.01694,
+          "cpu": 0.01562,
+          "compiled": 0,
+          "reused": 65,
+          "failed": []
+        }
+      ],
+      "footprint": {
+        "logical": 353683919,
+        "allocated": 314277888,
+        "physical": 198111232
+      },
+      "compressed": {
+        ".rlib": {
+          "names": 38,
+          "logical": 41371416,
+          "allocated": 11350016
+        },
+        ".rmeta": {
+          "names": 40,
+          "logical": 26185201,
+          "allocated": 12328960
+        },
+        "build_script_build": {
+          "names": 11,
+          "logical": 8256256,
+          "allocated": 3264512
+        }
+      },
+      "peak_scratch_after_builds": 730116096,
+      "version": "ripgrep 15.2.0 (rev e89fff89ac)"
+    }
+  }
+}

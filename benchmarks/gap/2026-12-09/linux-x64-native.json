@@ -1,0 +1,294 @@
+{
+  "source": "040d1a6f93b26da9511f900882902f64130fc301",
+  "crate": "ntapi 0.4.3",
+  "worktrees": 12,
+  "compiler_starts": 4,
+  "strace": true,
+  "retained_file_inventory": {
+    "after-fetch": {
+      "areas": {
+        "tmp/ended": {
+          "names": 1,
+          "logical": 0,
+          "named_blocks": 0,
+          "distinct_inode_blocks": 0
+        },
+        "tmp/flush": {
+          "names": 1,
+          "logical": 507377,
+          "named_blocks": 507904,
+          "distinct_inode_blocks": 507904
+        },
+        "tmp/operation.lock": {
+          "names": 1,
+          "logical": 0,
+          "named_blocks": 0,
+          "distinct_inode_blocks": 0
+        },
+        "state/active.lock": {
+          "names": 1,
+          "logical": 0,
+          "named_blocks": 0,
+          "distinct_inode_blocks": 0
+        },
+        "state/root": {
+          "names": 1,
+          "logical": 70,
+          "named_blocks": 4096,
+          "distinct_inode_blocks": 4096
+        },
+        "state/state-*": {
+          "names": 1,
+          "logical": 15956,
+          "named_blocks": 16384,
+          "distinct_inode_blocks": 16384
+        },
+        "state/state-*.lock": {
+          "names": 1,
+          "logical": 0,
+          "named_blocks": 0,
+          "distinct_inode_blocks": 0
+        },
+        "state/subrosa.holder": {
+          "names": 1,
+          "logical": 94,
+          "named_blocks": 4096,
+          "distinct_inode_blocks": 4096
+        },
+        "state/subrosa.lock": {
+          "names": 1,
+          "logical": 0,
+          "named_blocks": 0,
+          "distinct_inode_blocks": 0
+        }
+      },
+      "names_scanned": 9,
+      "names_that_disappeared": 0,
+      "state_content": {
+        "examined_bytes": 16120,
+        "unique_byte_strings": 3,
+        "duplicate_files": 0,
+        "duplicate_allocated_bytes": 0,
+        "skipped_files": 0
+      }
+    },
+    "after-clients": {
+      "areas": {
+        "state/active.lock": {
+          "names": 13,
+          "logical": 0,
+          "named_blocks": 0,
+          "distinct_inode_blocks": 0
+        },
+        "state/out": {
+          "names": 12,
+          "logical": 1224,
+          "named_blocks": 49152,
+          "distinct_inode_blocks": 49152
+        },
+        "state/root": {
+          "names": 13,
+          "logical": 910,
+          "named_blocks": 53248,
+          "distinct_inode_blocks": 53248
+        },
+        "state/state-*": {
+          "names": 13,
+          "logical": 1059094,
+          "named_blocks": 1097728,
+          "distinct_inode_blocks": 1097728
+        },
+        "state/state-*.lock": {
+          "names": 13,
+          "logical": 0,
+          "named_blocks": 0,
+          "distinct_inode_blocks": 0
+        },
+        "state/subrosa.holder": {
+          "names": 13,
+          "logical": 1210,
+          "named_blocks": 53248,
+          "distinct_inode_blocks": 53248
+        },
+        "state/subrosa.lock": {
+          "names": 13,
+          "logical": 0,
+          "named_blocks": 0,
+          "distinct_inode_blocks": 0
+        },
+        "state/events": {
+          "names": 12,
+          "logical": 3093,
+          "named_blocks": 49152,
+          "distinct_inode_blocks": 49152
+        }
+      },
+      "names_scanned": 102,
+      "names_that_disappeared": 0,
+      "state_content": {
+        "examined_bytes": 1065531,
+        "unique_byte_strings": 63,
+        "duplicate_files": 0,
+        "duplicate_allocated_bytes": 0,
+        "skipped_files": 0
+      }
+    }
+  },
+  "regular_file_bytes_by_write_path": {
+    "store/tmp/#*": 66266,
+    "store/state": 1049411,
+    "worktree targets": 38136,
+    "store/views-v1": 278664,
+    "store/tmp/*.facts": 8170,
+    "store/out": 7499704,
+    "store/tmp/flush": 10873,
+    "store/gc-v2": 741,
+    "store/locks-v1": 221,
+    "store/incr-v1": 837,
+    "store/tmp/*.record": 3860,
+    "store/tmp/*.tracer": 177360,
+    "store/digests-v1": 841,
+    "store/probes-v1": 1368,
+    "store/tmp/*.incr": 18753,
+    "store/tmp/*.metadata": 2145
+  },
+  "successful_calls_by_path": {
+    "store/tmp/#*": 39,
+    "store/state": 60,
+    "worktree targets": 48,
+    "store/views-v1": 48,
+    "store/tmp/*.facts": 15,
+    "store/out": 470,
+    "store/tmp/flush": 12,
+    "store/gc-v2": 13,
+    "store/locks-v1": 2,
+    "store/incr-v1": 2,
+    "store/tmp/*.record": 2,
+    "store/tmp/*.tracer": 1,
+    "store/digests-v1": 6,
+    "store/probes-v1": 1,
+    "store/tmp/*.incr": 3,
+    "store/tmp/*.metadata": 1
+  },
+  "other_paths_bytes": 3672,
+  "unclassified_copy_calls": 0,
+  "counter": "bytes returned by write, writev, pwrite64, pwritev, pwritev2, copy_file_range and sendfile; excludes mmap dirtying and filesystem metadata",
+  "subrosa": {
+    "compiler_actions": [
+      {
+        "package": "winapi",
+        "crate": "build-script-build"
+      },
+      {
+        "package": "ntapi",
+        "crate": "build-script-build"
+      },
+      {
+        "package": "winapi",
+        "crate": "winapi"
+      },
+      {
+        "package": "ntapi",
+        "crate": "ntapi"
+      }
+    ],
+    "build_script_runs": [
+      {
+        "package": "ntapi",
+        "crate": "build-script-build"
+      },
+      {
+        "package": "winapi",
+        "crate": "build-script-build"
+      },
+      {
+        "package": "ntapi",
+        "crate": "build-script-build"
+      },
+      {
+        "package": "ntapi",
+        "crate": "build-script-build"
+      },
+      {
+        "package": "ntapi",
+        "crate": "build-script-build"
+      },
+      {
+        "package": "ntapi",
+        "crate": "build-script-build"
+      },
+      {
+        "package": "ntapi",
+        "crate": "build-script-build"
+      },
+      {
+        "package": "ntapi",
+        "crate": "build-script-build"
+      },
+      {
+        "package": "ntapi",
+        "crate": "build-script-build"
+      },
+      {
+        "package": "ntapi",
+        "crate": "build-script-build"
+      },
+      {
+        "package": "ntapi",
+        "crate": "build-script-build"
+      },
+      {
+        "package": "ntapi",
+        "crate": "build-script-build"
+      },
+      {
+        "package": "ntapi",
+        "crate": "build-script-build"
+      }
+    ]
+  },
+  "mitts": {
+    "clients": 12,
+    "package_compiles": [
+      [
+        "ntapi",
+        "ntapi",
+        "lib"
+      ],
+      [
+        "winapi",
+        "winapi",
+        "lib"
+      ]
+    ],
+    "build_script_compiles": [
+      [
+        "ntapi",
+        "0.4.3"
+      ],
+      [
+        "winapi",
+        "0.3.9"
+      ]
+    ],
+    "rustc_invocations": [
+      {
+        "crate": "build_script_build",
+        "source": "build.rs"
+      },
+      {
+        "crate": "build_script_build",
+        "source": "build.rs"
+      },
+      {
+        "crate": "ntapi",
+        "source": "lib.rs"
+      },
+      {
+        "crate": "winapi",
+        "source": "lib.rs"
+      }
+    ],
+    "compiler_starts": 4
+  }
+}

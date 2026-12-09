@@ -1,0 +1,35 @@
+{
+  "source": "040d1a6f93b26da9511f900882902f64130fc301",
+  "compiler": "nightly-2026-12-05",
+  "gates": {
+    "macos-arm64": {
+      "start_commit": "0ccd8373c1984e39d6c8bd6b00860e801fa137ce",
+      "formatted_tree": "040d1a6f93b26da9511f900882902f64130fc301",
+      "formatter_files": [
+        "src/source/package.rs",
+        "src/store/mod.rs"
+      ],
+      "workspace_tests": 1347,
+      "corpus_replays": 269,
+      "exit": 0,
+      "seconds": 612
+    },
+    "linux-arm64": {
+      "workspace_tests": 1337,
+      "corpus_replays": 269,
+      "seconds": 587
+    },
+    "linux-x64": {
+      "workspace_tests": 1338,
+      "corpus_replays": 269,
+      "seconds": 563
+    },
+    "windows-x64": {
+      "workspace_tests": 1226,
+      "corpus_replays": 269,
+      "seconds": 933,
+      "additional_password_tests": 2
+    }
+  },
+  "release_qualification": "pending integration"
+}

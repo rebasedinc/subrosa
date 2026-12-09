@@ -1,0 +1,40 @@
+{
+  "source": "040d1a6f93b26da9511f900882902f64130fc301",
+  "target": "x86_64-unknown-linux-gnu",
+  "compiler": "nightly-2026-12-05",
+  "small_library": {
+    "first": {
+      "compiled": 1,
+      "reused": 0,
+      "failed": []
+    },
+    "recovered": {
+      "compiled": 0,
+      "reused": 1,
+      "failed": []
+    }
+  },
+  "criterion_after_index_loss": {
+    "compiled": 13,
+    "reused": 51,
+    "failed": []
+  },
+  "criterion_unchanged_sources": {
+    "ordinary-warm": {
+      "ran": 4,
+      "reused": 60,
+      "diagnostics": []
+    },
+    "index-only": {
+      "ran": 4,
+      "reused": 60,
+      "diagnostics": []
+    },
+    "index-and-state": {
+      "ran": 4,
+      "reused": 60,
+      "diagnostics": []
+    }
+  },
+  "ordinary_rebuild_reason": "`ar` wrote no record"
+}

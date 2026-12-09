@@ -1,0 +1,12 @@
+{
+  "files": 3224,
+  "directory_handles": 14,
+  "workers": 2,
+  "full_path_us": 200813,
+  "parent_relative_us": 446206,
+  "parallel_workers": 8,
+  "parallel_full_path_us": 60753,
+  "equal_native_replies": true,
+  "sdk": "10.0.28000.0",
+  "source": "040d1a6f93b26da9511f900882902f64130fc301"
+}

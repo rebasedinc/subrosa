@@ -1,5 +1,7 @@
 # Benchmark results
 
+[December 9 performance investigations and native qualification](gap/2026-12-09/README.md)
+
 These measurements predate the clean organizational Git history. Each report identifies the source that ran. The organizational snapshot has a new commit ID.
 
 Daily workflow revision `3530ef3a32b8cc5a63eb60fef1498a561a46b0d8` on December 7, 2026 UTC.

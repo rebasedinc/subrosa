@@ -1,0 +1,139 @@
+{
+  "source": "b2f3d067471ece878903815a9e61a15ea3df6331",
+  "compiler": "nightly-2026-12-05",
+  "gates": {
+    "macos": {
+      "seconds": 379,
+      "workspace_tests": 1347,
+      "corpus_replay": 269
+    },
+    "linux-x64": {
+      "seconds": 554,
+      "workspace_tests": 1338,
+      "corpus_replay": 269
+    },
+    "linux": {
+      "seconds": 552,
+      "workspace_tests": 1337,
+      "corpus_replay": 269
+    },
+    "windows": {
+      "seconds": 921,
+      "workspace_tests": 1226,
+      "corpus_replay": 269,
+      "additional_password_tests": 2
+    }
+  },
+  "soaks": [
+    {
+      "seed": 1,
+      "status": "failed",
+      "step": 2029,
+      "matched_passing_cases": 35,
+      "different_diagnostic": "SR5005",
+      "affected_libraries": [
+        "cast",
+        "criterion",
+        "half",
+        "zmij"
+      ]
+    },
+    {
+      "seed": 2,
+      "steps": 4883,
+      "comparisons": 483,
+      "seconds_through_sweep": 3605.6890625953674,
+      "boot_id": "dcffdf21-aad1-4522-b32e-0e00ba0ccb35",
+      "product_digest": "b3:b139737495d6deb69946c0e05f9098a98fa05822a2fec4c5f35f3c34c7626da3",
+      "sha256": "af96b150cead89aa6bac0d58d67b72e8ad1c407d2458b029188a85b6b3767710",
+      "status": "passed",
+      "store": {
+        "physical": 8095862784,
+        "size": 10120985600,
+        "working": 8095838208,
+        "free": 21080174592,
+        "waiting": 0
+      }
+    },
+    {
+      "seed": 3,
+      "steps": 4441,
+      "comparisons": 482,
+      "seconds_through_sweep": 3607.246685028076,
+      "boot_id": "f54a088f-65e6-408c-9d57-a2b57db17b27",
+      "product_digest": "b3:b139737495d6deb69946c0e05f9098a98fa05822a2fec4c5f35f3c34c7626da3",
+      "sha256": "7ec12a93c428f5a4c3e58427e3181f4114ce14dfcee18c20e1616cca51b48e36",
+      "status": "passed",
+      "store": {
+        "physical": 8091684864,
+        "size": 10120985600,
+        "working": 8091664384,
+        "free": 21027348480,
+        "waiting": 0
+      }
+    },
+    {
+      "seed": 4,
+      "steps": 4331,
+      "comparisons": 482,
+      "seconds_through_sweep": 3603.825269460678,
+      "boot_id": "f6fa1440-939a-4e3e-9c08-5f18299df7dd",
+      "product_digest": "b3:b139737495d6deb69946c0e05f9098a98fa05822a2fec4c5f35f3c34c7626da3",
+      "sha256": "9b44ed8f377c0f7ba0f7c95eb3f7a90cbc2df3c8174b2ee7bcdabf8561afae6b",
+      "status": "passed",
+      "store": {
+        "physical": 8094732288,
+        "size": 10120985600,
+        "working": 8094707712,
+        "free": 21155414016,
+        "waiting": 0
+      }
+    }
+  ],
+  "fuzz": {
+    "targets": 40,
+    "runs": 780256,
+    "runs_by_target": {
+      "nextest": 256,
+      "cfg": 20000,
+      "ci_plan": 20000,
+      "claim": 20000,
+      "coff": 20000,
+      "deflate": 20000,
+      "depinfo": 20000,
+      "directives": 20000,
+      "edits": 20000,
+      "events": 20000,
+      "evidence": 20000,
+      "gzip": 20000,
+      "h1": 20000,
+      "h2": 20000,
+      "hpack": 20000,
+      "history": 20000,
+      "index": 20000,
+      "log": 20000,
+      "json": 20000,
+      "lock": 20000,
+      "manifest": 20000,
+      "panic": 20000,
+      "render": 20000,
+      "response": 20000,
+      "rustc": 20000,
+      "selector": 20000,
+      "semver": 20000,
+      "semver_differential": 20000,
+      "slot": 20000,
+      "socks": 20000,
+      "state": 20000,
+      "trace": 20000,
+      "url": 20000,
+      "vcs": 20000,
+      "tar": 20000,
+      "toml": 20000,
+      "toml_edit": 20000,
+      "xz": 20000,
+      "admission": 20000,
+      "zip": 20000
+    }
+  }
+}

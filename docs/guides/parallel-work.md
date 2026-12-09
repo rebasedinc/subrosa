@@ -26,6 +26,9 @@ abandoned         0 B        0 B        0 B          0 B
 store  /private/tmp/sr-guides/store · 486.2 MiB of 231.5 GiB · working set 486.2 MiB · 230.9 GiB free
 ```
 
+On APFS, the physical column counts shared blocks once. A file-by-file allocation total can count the same blocks for several clones.
+Subrosa can compress private Rust libraries, metadata, and build-script executables before it publishes them.
+
 ## A second worktree
 
 These steps use the `semver` project of [First steps](first-steps.md), after its first build.

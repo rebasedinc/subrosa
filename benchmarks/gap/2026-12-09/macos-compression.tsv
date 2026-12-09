@@ -1,0 +1,55 @@
+workload	metric	value	unit
+two worktrees	distinct complete nonzero pages	53116	pages
+two worktrees	uncompressed lower bound	217563136	bytes
+two worktrees	half Cargo allocation	203816960	bytes
+private compiler files	input files	33	files
+private compiler files	compressed files	23	files
+private compiler files	before	82751488	bytes
+private compiler files	after	46407680	bytes
+private compiler files	archive extraction	0.1985528749646619	seconds
+registry sources	input files	1472	files
+registry sources	compressed files	319	files
+registry sources	before	29585408	bytes
+registry sources	after	15454208	bytes
+registry sources	archive extraction	0.8320294579607435	seconds
+combined projection	projected physical size	196710400	bytes
+combined projection	Cargo over projected size	2.0722540343571056	ratio
+one graph via system archive library	input	17936038	bytes
+one graph via system archive library	allocated	10489856	bytes
+one graph via system archive library	write	302.889	milliseconds
+private compiler files with LZFSE	projected size	204861440	bytes
+private compiler files with LZFSE	encode	523.658794	milliseconds
+private compiler files with LZFSE	decode	73.592581	milliseconds
+disposable compressed store	files compressed	339	files
+disposable compressed store	before	83566592	bytes
+disposable compressed store	after	43012096	bytes
+disposable compressed store	archive extraction	0.679	seconds
+disposable compressed store	warm actions reused	65	actions
+disposable compressed store	edit actions compiled	1	actions
+disposable compressed store	edit actions reused	64	actions
+disposable compressed store	verified records after edit	202	records
+immutable .rlib via system extractor	files	41	files
+immutable .rlib via system extractor	compressed	37	files
+immutable .rlib via system extractor	before	41467904	bytes
+immutable .rlib via system extractor	after	11345920	bytes
+immutable .rmeta via system extractor	files	41	files
+immutable .rmeta via system extractor	compressed	39	files
+immutable .rmeta via system extractor	before	26279936	bytes
+immutable .rmeta via system extractor	after	12337152	bytes
+immutable libraries via system extractor	projected_physical	203120640	bytes
+immutable libraries via system extractor	ratio	2.006856221012301	ratio
+immutable libraries via system extractor	archive_extract_seconds	0.183976	seconds
+immutable libraries via system archive API	savings	41099264	bytes
+immutable libraries via system archive API	projected_physical	206086144	bytes
+immutable libraries via system archive API	ratio	1.9779782962992407	ratio
+immutable libraries via system archive API	cpu_seconds	1.2053380000000002	seconds
+immutable libraries via system archive API	largest_single_write	0.13025395799195394	seconds
+two-worktree publication control	physical	247132160	bytes
+two-worktree publication control	cold elapsed	4.69349	seconds
+two-worktree publication control	cold CPU	26.9577	seconds
+two-worktree publication native	physical	201068544	bytes
+two-worktree publication native	cold elapsed	5.32569	seconds
+two-worktree publication native	cold CPU	28.90291	seconds
+two-worktree production AppleArchive	physical	198111232	bytes
+two-worktree production AppleArchive	cold elapsed	5.29302	seconds
+two-worktree production AppleArchive	cold CPU	29.50744	seconds

@@ -1,7 +1,15 @@
-workload	client	wall_s	selected_versions	transferred_bytes	connections
-live registry	Cargo	0.509	NA	NA	NA
-live registry	Subrosa	2.470	NA	NA	NA
-local HTTP/2	Cargo	0.2615	49	NA	NA
-local HTTP/2	Subrosa	0.1304	61	NA	NA
-2a04:4e42:400::649	curl	0.448	NA	3556928	1
-2a04:4e42::649	curl	1.854	NA	3556928	1
+workload	client	wall_s	registry_versions	bytes	byte_scope	connections	requests
+original live registry	Cargo	0.509	NA	NA	NA	NA	NA
+original live registry	Subrosa	2.47	NA	NA	NA	NA	NA
+local HTTP/2	Cargo	0.2615	49	NA	NA	NA	NA
+local HTTP/2	Subrosa	0.1304	63	NA	NA	NA	NA
+2a04:4e42:400::649	curl	0.448	NA	3556928	response bodies	1	NA
+2a04:4e42::649	curl	1.854	NA	3556928	response bodies	1	NA
+live 2a04:4e42:400::649	cargo	1.28936	49	3503482	TLS bytes received	1	NA
+live 2a04:4e42:400::649	sr	1.80277	63	3588232	TLS bytes received	1	NA
+local HTTP/2 with 60 ms delay	cargo	0.6543	49	3475822	response bodies	1	50
+local HTTP/2 with 60 ms delay	sr	0.54592	63	3842528	response bodies	1	62
+local HTTP/2 with 60 ms delay and shared 2 MiB/s	cargo	2.35139	49	3475822	response bodies	1	50
+local HTTP/2 with 60 ms delay and shared 2 MiB/s	sr	2.05251	63	3556984	response bodies	1	62
+two fresh workspaces at live 2a04:4e42:400::649	cargo	2.37731	50	3525652	TLS bytes received	2	NA
+two fresh workspaces at live 2a04:4e42:400::649	sr	0.54978	58	3537847	TLS bytes received	1	NA

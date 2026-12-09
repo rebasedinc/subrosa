@@ -133,9 +133,12 @@ each lane target, of the local macOS lane, and of the run-only tier. macOS AArch
 on the local development machine, never in CI. A lane that has not run is not qualified.
 
 Pushes compare with the last main commit that passed CI. Pull requests compare with their base commit.
-Changes limited to the recorded terminal demo and its replay guide skip the platform checks.
+CI skips the native lanes and self-host when all changes affect only benchmark records in `benchmarks/`,
+the recorded terminal demo, or its replay guide. Changes to benchmark code in `benches/` or `xtask/` run all checks.
+CI also runs all checks when it has no comparison commit.
 Manual CI runs every lane and self-hosting. Release rehearsals require their passing results.
-The Linux self-host job uploads its log after ten and twenty minutes. It uploads the final log when the command exits.
+The Linux self-host job uploads two snapshots of its log. Each checkpoint waits up to ten minutes or until the command exits.
+The job also uploads the final log.
 
 ## Long gates
 

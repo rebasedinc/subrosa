@@ -54,7 +54,8 @@ jobs:
         run: |
           run=true
           if [[ -n "$BASE" ]] && git diff --quiet --no-renames "$BASE" HEAD -- . \
-            ':(exclude)assets/*.cast.gz' ':(exclude)assets/subrosa-demo.*' ':(exclude)docs/guides/replay-the-demo.md'; then
+            ':(exclude)assets/*.cast.gz' ':(exclude)assets/subrosa-demo.*' \
+            ':(exclude)benchmarks/' ':(exclude)docs/guides/replay-the-demo.md'; then
             run=false
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"

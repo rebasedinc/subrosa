@@ -385,9 +385,12 @@ pub(crate) async fn plan_since(
 ) -> Answer<Planned> {
     Session::found(runtime, request, async |session, root| {
         session.lend_resolves(request.locked);
+        let root = session
+            .lower(runtime, (request.start, request.locked), root.clone())
+            .await?;
         let root = Root {
             deps: plan.deps,
-            ..(**root).clone()
+            ..(*root).clone()
         };
         session.planned(runtime, request, &root, (plan, mode), since).await
     })

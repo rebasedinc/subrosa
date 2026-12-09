@@ -4987,6 +4987,7 @@ fn paths(commands: &[json::Json], above: &str, into: &mut Vec<String>) {
 /// that the checkout does not use gives no line. Catches a trial that writes a native file into the checkout or into the
 /// Cargo home, a final file in `target/debug` of Cargo, a status that names no output directory or no report, a line of
 /// an unused registry, a trial that builds other units than the import, and a clean that removes `target/` of Cargo.
+/// A plan of this Cargo checkout must contain its application before the first compile.
 /// Oracle: the files of the fixture and of its Cargo home, the layout of the output directory in overview §3.3, the
 /// default `publish` of Cargo, and the counts of the build by hand.
 #[test]
@@ -5033,6 +5034,14 @@ fn a_trial_builds_a_cargo_checkout_in_its_own_output_directory() {
         ]
     };
     let before = outside();
+    let plan = sr(&["--format", "json", "build", "--plan"]);
+    let units: Vec<_> = plan
+        .lines()
+        .map(json::Json::parse)
+        .filter(|row| row.get("type").text() == "unit")
+        .map(|row| row.get("crate").text().to_owned())
+        .collect();
+    assert_eq!(units, ["app"]);
     let built = sr(&["build"]);
     let trial: Vec<String> = (trial_dirs(&ws).iter())
         .map(|dir| dir.file_name().unwrap().to_string_lossy().into_owned())

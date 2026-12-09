@@ -198,10 +198,8 @@ impl Session {
         start: &Path,
         (mode, locked): (crate::toolchain::Mode, bool),
     ) -> Result<crate::engine::Value<Root>, Vec<Diagnostic>> {
-        let mut root = project::find(runtime, &mut self.engine, start).await?;
-        if root.trial.is_some() {
-            root = self.lower(runtime, (start, locked), root).await?;
-        }
+        let root = project::find(runtime, &mut self.engine, start).await?;
+        let root = self.lower(runtime, (start, locked), root).await?;
         // A held CI session uses one input capture across commands.
         if mode == crate::toolchain::Mode::Build && self.held.is_none() {
             let out = root.out();
@@ -225,6 +223,9 @@ impl Session {
         (start, locked): (&Path, bool),
         root: crate::engine::Value<Root>,
     ) -> Result<crate::engine::Value<Root>, Vec<Diagnostic>> {
+        if root.trial.is_none() {
+            return Ok(root);
+        }
         let (lines, wrote) = crate::ops::import::trial_native(runtime, &mut self.engine, &root, locked).await?;
         self.trial_report = crate::project::import::ordered(lines);
         if !wrote {

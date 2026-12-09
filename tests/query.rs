@@ -426,8 +426,9 @@ fn interrupts_stop_the_query_and_a_second_one_exits_at_once() {
             // Distinct signals stay pending separately if the child has not received the first one yet.
             interrupt("-TERM");
         } else {
-            // The first read ends at 4096 bytes. Keep the writer open so the next open returns.
-            std::io::Write::write_all(&mut &writer, &[0; 4096]).unwrap();
+            // The header and state share one stream. Release that reader and prevent another open of the FIFO.
+            fs::remove_file(&fifo).unwrap();
+            drop(writer);
         }
         let status = query_ready("the interrupted command to exit", || child.try_wait().unwrap());
         if second {

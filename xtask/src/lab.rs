@@ -873,6 +873,19 @@ pub(crate) fn cargo_command(cargo: &Path, toolchain: &str, dir: &Path, home: &Pa
     command
 }
 
+/// A command of Mr. Boxington at `mbx` in `tree` with the Cargo arguments `args`: the Cargo at `cargo`, with its home
+/// and the cache of Mr. Boxington in `trial`, and no remote cache.
+fn mbx_command(mbx: &Path, (cargo, toolchain): (&Path, &str), (tree, trial): (&Path, &Path), args: &[&str]) -> Command {
+    let mut command = cargo_command(mbx, toolchain, tree, &trial.join("home"), args);
+    // The platform default can put compiled objects outside the trial.
+    command
+        .env("CARGO", cargo)
+        .env("MBX_CACHE_DIR", trial.join("cache/mbx"))
+        .env("MBX_REMOTE_URL", "")
+        .env("MBX_DISPLAY", "plain");
+    command
+}
+
 /// A command of `sr` in `dir` with the store, its private Cargo home, and the arguments of [`sr_toolchain`].
 pub(crate) fn sr_command(sr: &Path, dir: &Path, (store, toolchain): (&Path, &[String]), args: &[&str]) -> Command {
     let mut command = Command::new(sr);
@@ -1139,18 +1152,10 @@ impl Base {
                 sr_command(other, tree, (&trial.join("base-store"), compiler), native),
                 Some(tree.join("target")),
             ),
-            Self::Mbx(mbx) => {
-                let mut command = Command::new(mbx);
-                command.args(args).current_dir(tree);
-                // The platform default can put compiled objects outside the trial.
-                bench::plain_cargo(&mut command, toolchain)
-                    .env("CARGO", cargo)
-                    .env("CARGO_HOME", trial.join("home"))
-                    .env("MBX_CACHE_DIR", trial.join("cache/mbx"))
-                    .env("MBX_REMOTE_URL", "")
-                    .env("MBX_DISPLAY", "plain");
-                (command, Some(tree.join("target")))
-            }
+            Self::Mbx(mbx) => (
+                mbx_command(mbx, (cargo, toolchain), (tree, trial), args),
+                Some(tree.join("target")),
+            ),
             Self::Blaze(blaze) => {
                 let mut command = Command::new(blaze);
                 command.arg(args[0]).env("HOME", trial.join("home")).current_dir(tree);

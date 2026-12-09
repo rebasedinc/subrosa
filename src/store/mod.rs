@@ -429,9 +429,11 @@ impl Store {
     /// Opens the claim of `path` for the writers of one `kind`, without taking its lock. Its key holds the case fold of
     /// the path, so two writers of one file take one claim on a volume that ignores case.
     pub(crate) fn path_claim(&self, kind: &str, path: &Path) -> io::Result<crate::sys::fs::LockFile> {
-        let mut key = format!("sr-{kind}-v1\0").into_bytes();
-        key.extend_from_slice(&crate::sys::fs::folded(path));
-        self.open_claim(&B3::of(&key))
+        let mut key = digest::B3Stream::default();
+        for part in [&b"sr-"[..], kind.as_bytes(), b"-v1\0", &crate::sys::fs::folded(path)] {
+            key.update(part);
+        }
+        self.open_claim(&key.digest())
     }
 
     pub(crate) fn result_path(&self, key: &B3) -> PathBuf {

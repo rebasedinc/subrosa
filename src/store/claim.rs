@@ -247,8 +247,9 @@ impl super::Operation {
 
 /// The bounded directory name of one metadata payload and file name.
 pub(super) fn metadata_name(digest: &B3, name: &str) -> String {
-    let mut key = b"sr-metadata-v1\0".to_vec();
-    key.extend_from_slice(digest.as_bytes());
-    key.extend_from_slice(name.as_bytes());
-    format!("{}{}", B3::of(&key).hex().digits(32), super::METADATA)
+    let mut key = crate::digest::B3Stream::default();
+    for part in [&b"sr-metadata-v1\0"[..], digest.as_bytes(), name.as_bytes()] {
+        key.update(part);
+    }
+    format!("{}{}", key.digest().hex().digits(32), super::METADATA)
 }

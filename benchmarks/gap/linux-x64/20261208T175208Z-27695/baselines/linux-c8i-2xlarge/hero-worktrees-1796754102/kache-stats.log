@@ -1,0 +1,31 @@
+$ cd "/tmp/sr-tests/c7fbab06/8ccfbf17/0/r" && env -u CARGO_BUILD_BUILD_DIR -u CARGO_BUILD_PROFILE -u CARGO_BUILD_TARGET -u CARGO_BUILD_TARGET_DIR -u CARGO_ENCODED_RUSTDOCFLAGS -u CARGO_ENCODED_RUSTFLAGS -u CARGO_INCREMENTAL -u CARGO_INSTALL_PROFILE -u CARGO_TARGET_DIR -u CI -u RUSTC -u RUSTC_BOOTSTRAP -u RUSTDOC -u SUBROSA_BLESS CARGO_HOME="/tmp/sr-tests/c7fbab06/8ccfbf17/0/r/home" KACHE_CACHE_DIR="/tmp/sr-tests/c7fbab06/8ccfbf17/0/r/kache" KACHE_CACHE_EXECUTABLES="1" KACHE_CONFIG="/tmp/sr-tests/c7fbab06/8ccfbf17/0/r/kache.toml" KACHE_RUNTIME_DIR="/tmp/sr-tests/c7fbab06/8ccfbf17/0/r/kache-run" RUSTC_WORKSPACE_WRAPPER="" RUSTC_WRAPPER="/home/ubuntu/.local/opt/kache/kache" RUSTDOCFLAGS="" RUSTFLAGS="" RUSTUP_AUTO_INSTALL="0" RUSTUP_TOOLCHAIN="nightly-2026-11-25" "/home/ubuntu/.local/opt/kache/kache" "stats"
+Exited(0)
+kache · last 24h
+
+Builds
+  Hit rate                 14.7%    11 of 75 crates from cache
+  Sources                  local 11 · prefetch 0 · remote 0 · dup 0 · miss 64
+  By time                  14.1%    compile time served from cache
+  Time saved               3.4 s    compile work avoided
+  Miss time                22.5 s   98.6% of wrapper time
+  Longest scheduler wait   73 ms    Recorded scheduler wait for `log`: flight 0 ms, capacity 73 ms; discovery: admitted (0 ms); capacity: admitted (73 ms), requested up to 1 slots, least observed free 0, observed pressure calm
+
+Lifetime
+  Since        Dec 08
+  Time saved   3.4 s       compile work avoided over 11 hits
+  No-copy      552.3 KiB   restored without copying, 34.5 MiB copied
+
+Storage
+  Cache     104.9 MiB        blob bytes · 64 entries
+  Limit     8.0 GiB          registered blob budget (5% of 153.9 GiB, floor 5.0 GiB, cap 100.0 GiB)
+  Dedup     158 blobs        104.9 MiB logical, 0.0% saved
+  On disk   62.4 MiB         private, 42.5 MiB cloned into target/, which the limit leaves out
+  Volume    141.3 GiB free   of 153.9 GiB · 8% used · recovery keeps 10.0 GiB free · cache only
+  Index     4.7 MiB          WAL 4.2 MiB
+  Last GC   Dec 08 18:22     daemon, 0 evicted
+
+Services
+  Daemon   v2.4.0   running · /tmp/sr-tests/c7fbab06/8ccfbf17/0/r/kache.toml
+  Remote   not configured
+
+Details: `kache stats --full`

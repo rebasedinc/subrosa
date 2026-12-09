@@ -1,0 +1,61 @@
+cargo: cargo 1.102.0-nightly (ae8f06eb4 2026-11-21)
+mitts: mitts 0.5.10 (dd263888f91f6a9cafc2fdb7e066c298a88b31b8)
+── build the release subrosa
+   ok in 0.05s
+sr: subrosa 0.1.0
+── servo_arc: cargo fetch
+    Updating crates.io index
+ Downloading crates ...
+  Downloaded serde v1.0.229
+  Downloaded stable_deref_trait v1.2.1
+  Downloaded serde_core v1.0.229
+  Downloaded quote v1.0.47
+  Downloaded unicode-ident v1.0.27
+  Downloaded serde_derive v1.0.229
+  Downloaded proc-macro2 v1.0.107
+  Downloaded syn v3.0.10
+   ok in 0.26s
+── servo_arc: mitts fetch
+    Updating crates.io index
+ Downloading crates ...
+  Downloaded quote v1.0.47
+  Downloaded stable_deref_trait v1.2.1
+  Downloaded unicode-ident v1.0.27
+  Downloaded proc-macro2 v1.0.107
+  Downloaded serde_core v1.0.229
+  Downloaded serde v1.0.229
+  Downloaded serde_derive v1.0.229
+  Downloaded syn v3.0.10
+   ok in 0.25s
+── servo_arc: subrosa import
+wrote subrosa.toml
+wrote subrosa.lock
+warning[SR3002]: Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3003]: the environment: `RUSTDOCFLAGS` is not imported as written
+  = note: `sr doc` passes no flag of a project to rustdoc
+  = help: keep it for `cargo doc`
+warning[SR3002]: the environment: `RUSTFLAGS` is not imported as written
+  = note: subrosa ignores it, as each build does (SR4004): put each flag in the `rustflags` of a profile
+warning[SR3002]: the environment: `RUSTUP_TOOLCHAIN` is not imported as written
+  = note: subrosa takes the toolchain only from the root `[toolchain]` and from `subrosa.lock`
+warning[SR3004]: Cargo.toml: `package.resolver` is not imported as written
+  = note: native feature unification replaces the resolver of Cargo
+warning[SR3008]: the environment: `CARGO_HOME` is not imported as written
+  = note: subrosa reads sparse crates.io archives from this directory and keeps each verified package in its store
+warning[SR3008]: the environment: `CARGO` is not imported as written
+  = note: subrosa gives each action itself as `CARGO`
+warning[SR3008]: the environment: `RUSTC_WORKSPACE_WRAPPER` is not imported as written
+  = note: subrosa runs no wrapper of rustc: it keys and reuses each compile itself
+warning[SR3008]: the environment: `RUSTC_WRAPPER` is not imported as written
+  = note: subrosa runs no wrapper of rustc: it keys and reuses each compile itself
+The import writes the export of `subrosa.toml` over 1 `Cargo.toml` and `Cargo.lock`. `sr ci` fails while a tracked one differs from its export. subrosa reads none of these files again.
+Finished import in 151ms · 1 manifest and 1 lock written · 4 unsupported, 0 at a boundary, 5 native facilities
+   ok in 0.15s
+── servo_arc: subrosa fetch
+Finished fetch in 108ms · 1 lock, 8 sources, 0 toolchain components
+   ok in 0.11s
+study 1/100: servo_arc 0.6.0: cargo 0.326 s, 24 starts, mitts 0.094 s, 0 starts, subrosa 0.132 s, 2 starts, miss against ["mitts"]
+error: /home/ubuntu/.cargo/registry: File exists (os error 17)
+error: lab study failed

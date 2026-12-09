@@ -1,0 +1,596 @@
+against: mitts 0.5.10 (dd263888f91f6a9cafc2fdb7e066c298a88b31b8)
+against: mitts 0.5.10 (dd263888f91f6a9cafc2fdb7e066c298a88b31b8)
+cpus 2-7
+── build the release subrosa
+   ok in 0.05s
+sr: subrosa 0.1.0
+cargo: cargo 1.102.0-nightly (ae8f06eb4 2026-11-21)
+── ripgrep: /home/ubuntu/subrosa/target/release/sr import
+wrote subrosa.toml
+wrote crates/cli/subrosa.toml
+wrote crates/globset/subrosa.toml
+wrote crates/grep/subrosa.toml
+wrote crates/ignore/subrosa.toml
+wrote crates/matcher/subrosa.toml
+wrote crates/pcre2/subrosa.toml
+wrote crates/printer/subrosa.toml
+wrote crates/regex/subrosa.toml
+wrote crates/searcher/subrosa.toml
+wrote fuzz/subrosa.toml
+wrote subrosa.lock
+wrote subrosa.fuzz.lock
+subrosa.fuzz.lock: removed aho-corasick 1 1.1.2
+subrosa.fuzz.lock: removed bstr 1 1.9.0
+subrosa.fuzz.lock: removed derive_arbitrary 1 1.3.2
+subrosa.fuzz.lock: removed log 0.4 0.4.20
+subrosa.fuzz.lock: removed memchr 2 2.7.1
+subrosa.fuzz.lock: removed proc-macro2 1 1.0.78
+subrosa.fuzz.lock: removed quote 1 1.0.35
+subrosa.fuzz.lock: removed regex-automata 0.4 0.4.4
+subrosa.fuzz.lock: removed regex-syntax 0.8 0.8.2
+subrosa.fuzz.lock: removed serde 1 1.0.195
+subrosa.fuzz.lock: removed serde_derive 1 1.0.195
+subrosa.fuzz.lock: removed syn 2 2.0.48
+subrosa.fuzz.lock: removed unicode-ident 1 1.0.12
+  no requirement or edge of the solution binds it
+warning[SR3002]: Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/cli/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/cli/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/globset/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/globset/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/grep/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/grep/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/ignore/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/ignore/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/matcher/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/matcher/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/pcre2/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/pcre2/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/printer/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/printer/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/regex/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/regex/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/searcher/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/searcher/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3003]: the environment: `RUSTDOCFLAGS` is not imported as written
+  = note: `sr doc` passes no flag of a project to rustdoc
+  = help: keep it for `cargo doc`
+warning[SR3002]: the environment: `RUSTFLAGS` is not imported as written
+  = note: subrosa ignores it, as each build does (SR4004): put each flag in the `rustflags` of a profile
+warning[SR3002]: the environment: `RUSTUP_TOOLCHAIN` is not imported as written
+  = note: subrosa takes the toolchain only from the root `[toolchain]` and from `subrosa.lock`
+warning[SR3012]: `subrosa.toml`: the export leaves out `[target]`
+  = note: Cargo reads it from `.cargo/config.toml`, which the export does not write
+warning[SR3012]: `subrosa.lock`: the export leaves out each solution but `default`
+  = note: `Cargo.lock` holds the `default` solution of each domain.
+warning[SR3012]: `fuzz/subrosa.toml`: the export leaves out the fuzz crate `fuzz_glob`
+  = note: Cargo builds no fuzz crate of a package. cargo-fuzz takes its own package.
+warning[SR3010]: crates/ignore/Cargo.toml: the test layout of `ignore` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3004]: `subrosa.toml`: Cargo reads the features of each dependency with another meaning
+  = note: Cargo unifies the features of a dependency over the packages that one command selects. subrosa unifies them over each member of the domain.
+warning[SR3008]: Cargo.toml: `profile.release-lto.incremental` is not imported as written
+  = note: subrosa compiles each first-party crate in an incremental slot where that wins
+warning[SR3004]: crates/cli/Cargo.toml: the requirement `^0.4.18` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.4.18` to `^0.4.19` for `globset`
+warning[SR3004]: crates/grep/Cargo.toml: the requirement `^0.1.16` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.16` to `^0.1.17` for `grep-searcher`
+warning[SR3004]: crates/grep/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: crates/grep/Cargo.toml: the requirement `^0.1.9` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.9` to `^0.1.10` for `grep-pcre2`
+warning[SR3004]: crates/ignore/Cargo.toml: the requirement `^0.4.18` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.4.18` to `^0.4.19` for `globset`
+warning[SR3004]: crates/pcre2/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: crates/printer/Cargo.toml: the requirement `^0.1.14` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.1.14` to `*` for `grep-regex`
+warning[SR3004]: crates/printer/Cargo.toml: the requirement `^0.1.16` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.16` to `^0.1.17` for `grep-searcher`
+warning[SR3004]: crates/printer/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: crates/regex/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: crates/searcher/Cargo.toml: the requirement `^0.1.14` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.1.14` to `*` for `grep-regex`
+warning[SR3004]: crates/searcher/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: fuzz/Cargo.toml: the `[[bin]]` `fuzz_glob` is not imported as written
+  = note: it is a `fuzz` crate, and `sr test kind:fuzz` replays its corpus `corpus/fuzz_glob/`. `cargo fuzz init` makes git ignore `corpus/`, so the corpus can be on this machine only
+warning[SR3008]: the environment: `CARGO_HOME` is not imported as written
+  = note: subrosa reads sparse crates.io archives from this directory and keeps each verified package in its store
+warning[SR3008]: the environment: `CARGO` is not imported as written
+  = note: subrosa gives each action itself as `CARGO`
+warning[SR3008]: the environment: `RUSTC_WORKSPACE_WRAPPER` is not imported as written
+  = note: subrosa runs no wrapper of rustc: it keys and reuses each compile itself
+warning[SR3008]: the environment: `RUSTC_WRAPPER` is not imported as written
+  = note: subrosa runs no wrapper of rustc: it keys and reuses each compile itself
+The import writes the export of `subrosa.toml` over 10 `Cargo.toml` and `Cargo.lock`. `sr ci` fails while a tracked one differs from its export. subrosa reads none of these files again. It reads none of 1 `Cargo.toml`, `fuzz/Cargo.lock`, and `.cargo/config.toml` either, which stay.
+Finished import in 244ms · 11 manifests and 2 locks written · 13 unsupported, 4 at a boundary, 19 native facilities
+   ok in 0.25s
+── ripgrep: /home/ubuntu/subrosa/target/release/sr import
+wrote subrosa.toml
+wrote crates/cli/subrosa.toml
+wrote crates/globset/subrosa.toml
+wrote crates/grep/subrosa.toml
+wrote crates/ignore/subrosa.toml
+wrote crates/matcher/subrosa.toml
+wrote crates/pcre2/subrosa.toml
+wrote crates/printer/subrosa.toml
+wrote crates/regex/subrosa.toml
+wrote crates/searcher/subrosa.toml
+wrote fuzz/subrosa.toml
+wrote subrosa.lock
+wrote subrosa.fuzz.lock
+subrosa.fuzz.lock: removed aho-corasick 1 1.1.2
+subrosa.fuzz.lock: removed bstr 1 1.9.0
+subrosa.fuzz.lock: removed derive_arbitrary 1 1.3.2
+subrosa.fuzz.lock: removed log 0.4 0.4.20
+subrosa.fuzz.lock: removed memchr 2 2.7.1
+subrosa.fuzz.lock: removed proc-macro2 1 1.0.78
+subrosa.fuzz.lock: removed quote 1 1.0.35
+subrosa.fuzz.lock: removed regex-automata 0.4 0.4.4
+subrosa.fuzz.lock: removed regex-syntax 0.8 0.8.2
+subrosa.fuzz.lock: removed serde 1 1.0.195
+subrosa.fuzz.lock: removed serde_derive 1 1.0.195
+subrosa.fuzz.lock: removed syn 2 2.0.48
+subrosa.fuzz.lock: removed unicode-ident 1 1.0.12
+  no requirement or edge of the solution binds it
+warning[SR3002]: Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/cli/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/cli/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/globset/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/globset/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/grep/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/grep/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/ignore/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/ignore/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/matcher/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/matcher/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/pcre2/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/pcre2/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/printer/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/printer/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/regex/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/regex/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/searcher/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/searcher/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3003]: the environment: `RUSTDOCFLAGS` is not imported as written
+  = note: `sr doc` passes no flag of a project to rustdoc
+  = help: keep it for `cargo doc`
+warning[SR3002]: the environment: `RUSTFLAGS` is not imported as written
+  = note: subrosa ignores it, as each build does (SR4004): put each flag in the `rustflags` of a profile
+warning[SR3002]: the environment: `RUSTUP_TOOLCHAIN` is not imported as written
+  = note: subrosa takes the toolchain only from the root `[toolchain]` and from `subrosa.lock`
+warning[SR3012]: `subrosa.toml`: the export leaves out `[target]`
+  = note: Cargo reads it from `.cargo/config.toml`, which the export does not write
+warning[SR3012]: `subrosa.lock`: the export leaves out each solution but `default`
+  = note: `Cargo.lock` holds the `default` solution of each domain.
+warning[SR3012]: `fuzz/subrosa.toml`: the export leaves out the fuzz crate `fuzz_glob`
+  = note: Cargo builds no fuzz crate of a package. cargo-fuzz takes its own package.
+warning[SR3010]: crates/ignore/Cargo.toml: the test layout of `ignore` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3004]: `subrosa.toml`: Cargo reads the features of each dependency with another meaning
+  = note: Cargo unifies the features of a dependency over the packages that one command selects. subrosa unifies them over each member of the domain.
+warning[SR3008]: Cargo.toml: `profile.release-lto.incremental` is not imported as written
+  = note: subrosa compiles each first-party crate in an incremental slot where that wins
+warning[SR3004]: crates/cli/Cargo.toml: the requirement `^0.4.18` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.4.18` to `^0.4.19` for `globset`
+warning[SR3004]: crates/grep/Cargo.toml: the requirement `^0.1.16` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.16` to `^0.1.17` for `grep-searcher`
+warning[SR3004]: crates/grep/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: crates/grep/Cargo.toml: the requirement `^0.1.9` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.9` to `^0.1.10` for `grep-pcre2`
+warning[SR3004]: crates/ignore/Cargo.toml: the requirement `^0.4.18` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.4.18` to `^0.4.19` for `globset`
+warning[SR3004]: crates/pcre2/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: crates/printer/Cargo.toml: the requirement `^0.1.14` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.1.14` to `*` for `grep-regex`
+warning[SR3004]: crates/printer/Cargo.toml: the requirement `^0.1.16` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.16` to `^0.1.17` for `grep-searcher`
+warning[SR3004]: crates/printer/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: crates/regex/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: crates/searcher/Cargo.toml: the requirement `^0.1.14` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.1.14` to `*` for `grep-regex`
+warning[SR3004]: crates/searcher/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: fuzz/Cargo.toml: the `[[bin]]` `fuzz_glob` is not imported as written
+  = note: it is a `fuzz` crate, and `sr test kind:fuzz` replays its corpus `corpus/fuzz_glob/`. `cargo fuzz init` makes git ignore `corpus/`, so the corpus can be on this machine only
+warning[SR3008]: the environment: `CARGO_HOME` is not imported as written
+  = note: subrosa reads sparse crates.io archives from this directory and keeps each verified package in its store
+warning[SR3008]: the environment: `CARGO` is not imported as written
+  = note: subrosa gives each action itself as `CARGO`
+warning[SR3008]: the environment: `RUSTC_WORKSPACE_WRAPPER` is not imported as written
+  = note: subrosa runs no wrapper of rustc: it keys and reuses each compile itself
+warning[SR3008]: the environment: `RUSTC_WRAPPER` is not imported as written
+  = note: subrosa runs no wrapper of rustc: it keys and reuses each compile itself
+The import writes the export of `subrosa.toml` over 10 `Cargo.toml` and `Cargo.lock`. `sr ci` fails while a tracked one differs from its export. subrosa reads none of these files again. It reads none of 1 `Cargo.toml`, `fuzz/Cargo.lock`, and `.cargo/config.toml` either, which stay.
+Finished import in 178ms · 11 manifests and 2 locks written · 13 unsupported, 4 at a boundary, 19 native facilities
+   ok in 0.18s
+── ripgrep: /home/ubuntu/subrosa/target/release/sr import
+wrote subrosa.toml
+wrote crates/cli/subrosa.toml
+wrote crates/globset/subrosa.toml
+wrote crates/grep/subrosa.toml
+wrote crates/ignore/subrosa.toml
+wrote crates/matcher/subrosa.toml
+wrote crates/pcre2/subrosa.toml
+wrote crates/printer/subrosa.toml
+wrote crates/regex/subrosa.toml
+wrote crates/searcher/subrosa.toml
+wrote fuzz/subrosa.toml
+wrote subrosa.lock
+wrote subrosa.fuzz.lock
+subrosa.fuzz.lock: removed aho-corasick 1 1.1.2
+subrosa.fuzz.lock: removed bstr 1 1.9.0
+subrosa.fuzz.lock: removed derive_arbitrary 1 1.3.2
+subrosa.fuzz.lock: removed log 0.4 0.4.20
+subrosa.fuzz.lock: removed memchr 2 2.7.1
+subrosa.fuzz.lock: removed proc-macro2 1 1.0.78
+subrosa.fuzz.lock: removed quote 1 1.0.35
+subrosa.fuzz.lock: removed regex-automata 0.4 0.4.4
+subrosa.fuzz.lock: removed regex-syntax 0.8 0.8.2
+subrosa.fuzz.lock: removed serde 1 1.0.195
+subrosa.fuzz.lock: removed serde_derive 1 1.0.195
+subrosa.fuzz.lock: removed syn 2 2.0.48
+subrosa.fuzz.lock: removed unicode-ident 1 1.0.12
+  no requirement or edge of the solution binds it
+warning[SR3002]: Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/cli/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/cli/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/globset/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/globset/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/grep/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/grep/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/ignore/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/ignore/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/matcher/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/matcher/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/pcre2/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/pcre2/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/printer/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/printer/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/regex/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/regex/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/searcher/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/searcher/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3003]: the environment: `RUSTDOCFLAGS` is not imported as written
+  = note: `sr doc` passes no flag of a project to rustdoc
+  = help: keep it for `cargo doc`
+warning[SR3002]: the environment: `RUSTFLAGS` is not imported as written
+  = note: subrosa ignores it, as each build does (SR4004): put each flag in the `rustflags` of a profile
+warning[SR3002]: the environment: `RUSTUP_TOOLCHAIN` is not imported as written
+  = note: subrosa takes the toolchain only from the root `[toolchain]` and from `subrosa.lock`
+warning[SR3012]: `subrosa.toml`: the export leaves out `[target]`
+  = note: Cargo reads it from `.cargo/config.toml`, which the export does not write
+warning[SR3012]: `subrosa.lock`: the export leaves out each solution but `default`
+  = note: `Cargo.lock` holds the `default` solution of each domain.
+warning[SR3012]: `fuzz/subrosa.toml`: the export leaves out the fuzz crate `fuzz_glob`
+  = note: Cargo builds no fuzz crate of a package. cargo-fuzz takes its own package.
+warning[SR3010]: crates/ignore/Cargo.toml: the test layout of `ignore` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3004]: `subrosa.toml`: Cargo reads the features of each dependency with another meaning
+  = note: Cargo unifies the features of a dependency over the packages that one command selects. subrosa unifies them over each member of the domain.
+warning[SR3008]: Cargo.toml: `profile.release-lto.incremental` is not imported as written
+  = note: subrosa compiles each first-party crate in an incremental slot where that wins
+warning[SR3004]: crates/cli/Cargo.toml: the requirement `^0.4.18` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.4.18` to `^0.4.19` for `globset`
+warning[SR3004]: crates/grep/Cargo.toml: the requirement `^0.1.16` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.16` to `^0.1.17` for `grep-searcher`
+warning[SR3004]: crates/grep/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: crates/grep/Cargo.toml: the requirement `^0.1.9` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.9` to `^0.1.10` for `grep-pcre2`
+warning[SR3004]: crates/ignore/Cargo.toml: the requirement `^0.4.18` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.4.18` to `^0.4.19` for `globset`
+warning[SR3004]: crates/pcre2/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: crates/printer/Cargo.toml: the requirement `^0.1.14` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.1.14` to `*` for `grep-regex`
+warning[SR3004]: crates/printer/Cargo.toml: the requirement `^0.1.16` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.16` to `^0.1.17` for `grep-searcher`
+warning[SR3004]: crates/printer/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: crates/regex/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: crates/searcher/Cargo.toml: the requirement `^0.1.14` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.1.14` to `*` for `grep-regex`
+warning[SR3004]: crates/searcher/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: fuzz/Cargo.toml: the `[[bin]]` `fuzz_glob` is not imported as written
+  = note: it is a `fuzz` crate, and `sr test kind:fuzz` replays its corpus `corpus/fuzz_glob/`. `cargo fuzz init` makes git ignore `corpus/`, so the corpus can be on this machine only
+warning[SR3008]: the environment: `CARGO_HOME` is not imported as written
+  = note: subrosa reads sparse crates.io archives from this directory and keeps each verified package in its store
+warning[SR3008]: the environment: `CARGO` is not imported as written
+  = note: subrosa gives each action itself as `CARGO`
+warning[SR3008]: the environment: `RUSTC_WORKSPACE_WRAPPER` is not imported as written
+  = note: subrosa runs no wrapper of rustc: it keys and reuses each compile itself
+warning[SR3008]: the environment: `RUSTC_WRAPPER` is not imported as written
+  = note: subrosa runs no wrapper of rustc: it keys and reuses each compile itself
+The import writes the export of `subrosa.toml` over 10 `Cargo.toml` and `Cargo.lock`. `sr ci` fails while a tracked one differs from its export. subrosa reads none of these files again. It reads none of 1 `Cargo.toml`, `fuzz/Cargo.lock`, and `.cargo/config.toml` either, which stay.
+Finished import in 199ms · 11 manifests and 2 locks written · 13 unsupported, 4 at a boundary, 19 native facilities
+   ok in 0.20s
+── ripgrep: /home/ubuntu/subrosa/target/release/sr import
+wrote subrosa.toml
+wrote crates/cli/subrosa.toml
+wrote crates/globset/subrosa.toml
+wrote crates/grep/subrosa.toml
+wrote crates/ignore/subrosa.toml
+wrote crates/matcher/subrosa.toml
+wrote crates/pcre2/subrosa.toml
+wrote crates/printer/subrosa.toml
+wrote crates/regex/subrosa.toml
+wrote crates/searcher/subrosa.toml
+wrote fuzz/subrosa.toml
+wrote subrosa.lock
+wrote subrosa.fuzz.lock
+subrosa.fuzz.lock: removed aho-corasick 1 1.1.2
+subrosa.fuzz.lock: removed bstr 1 1.9.0
+subrosa.fuzz.lock: removed derive_arbitrary 1 1.3.2
+subrosa.fuzz.lock: removed log 0.4 0.4.20
+subrosa.fuzz.lock: removed memchr 2 2.7.1
+subrosa.fuzz.lock: removed proc-macro2 1 1.0.78
+subrosa.fuzz.lock: removed quote 1 1.0.35
+subrosa.fuzz.lock: removed regex-automata 0.4 0.4.4
+subrosa.fuzz.lock: removed regex-syntax 0.8 0.8.2
+subrosa.fuzz.lock: removed serde 1 1.0.195
+subrosa.fuzz.lock: removed serde_derive 1 1.0.195
+subrosa.fuzz.lock: removed syn 2 2.0.48
+subrosa.fuzz.lock: removed unicode-ident 1 1.0.12
+  no requirement or edge of the solution binds it
+warning[SR3002]: Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/cli/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/cli/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/globset/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/globset/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/grep/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/grep/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/ignore/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/ignore/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/matcher/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/matcher/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/pcre2/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/pcre2/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/printer/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/printer/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/regex/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/regex/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/searcher/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/searcher/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3003]: the environment: `RUSTDOCFLAGS` is not imported as written
+  = note: `sr doc` passes no flag of a project to rustdoc
+  = help: keep it for `cargo doc`
+warning[SR3002]: the environment: `RUSTFLAGS` is not imported as written
+  = note: subrosa ignores it, as each build does (SR4004): put each flag in the `rustflags` of a profile
+warning[SR3002]: the environment: `RUSTUP_TOOLCHAIN` is not imported as written
+  = note: subrosa takes the toolchain only from the root `[toolchain]` and from `subrosa.lock`
+warning[SR3012]: `subrosa.toml`: the export leaves out `[target]`
+  = note: Cargo reads it from `.cargo/config.toml`, which the export does not write
+warning[SR3012]: `subrosa.lock`: the export leaves out each solution but `default`
+  = note: `Cargo.lock` holds the `default` solution of each domain.
+warning[SR3012]: `fuzz/subrosa.toml`: the export leaves out the fuzz crate `fuzz_glob`
+  = note: Cargo builds no fuzz crate of a package. cargo-fuzz takes its own package.
+warning[SR3010]: crates/ignore/Cargo.toml: the test layout of `ignore` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3004]: `subrosa.toml`: Cargo reads the features of each dependency with another meaning
+  = note: Cargo unifies the features of a dependency over the packages that one command selects. subrosa unifies them over each member of the domain.
+warning[SR3008]: Cargo.toml: `profile.release-lto.incremental` is not imported as written
+  = note: subrosa compiles each first-party crate in an incremental slot where that wins
+warning[SR3004]: crates/cli/Cargo.toml: the requirement `^0.4.18` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.4.18` to `^0.4.19` for `globset`
+warning[SR3004]: crates/grep/Cargo.toml: the requirement `^0.1.16` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.16` to `^0.1.17` for `grep-searcher`
+warning[SR3004]: crates/grep/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: crates/grep/Cargo.toml: the requirement `^0.1.9` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.9` to `^0.1.10` for `grep-pcre2`
+warning[SR3004]: crates/ignore/Cargo.toml: the requirement `^0.4.18` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.4.18` to `^0.4.19` for `globset`
+warning[SR3004]: crates/pcre2/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: crates/printer/Cargo.toml: the requirement `^0.1.14` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.1.14` to `*` for `grep-regex`
+warning[SR3004]: crates/printer/Cargo.toml: the requirement `^0.1.16` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.16` to `^0.1.17` for `grep-searcher`
+warning[SR3004]: crates/printer/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: crates/regex/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: crates/searcher/Cargo.toml: the requirement `^0.1.14` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.1.14` to `*` for `grep-regex`
+warning[SR3004]: crates/searcher/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: fuzz/Cargo.toml: the `[[bin]]` `fuzz_glob` is not imported as written
+  = note: it is a `fuzz` crate, and `sr test kind:fuzz` replays its corpus `corpus/fuzz_glob/`. `cargo fuzz init` makes git ignore `corpus/`, so the corpus can be on this machine only
+warning[SR3008]: the environment: `CARGO_HOME` is not imported as written
+  = note: subrosa reads sparse crates.io archives from this directory and keeps each verified package in its store
+warning[SR3008]: the environment: `CARGO` is not imported as written
+  = note: subrosa gives each action itself as `CARGO`
+warning[SR3008]: the environment: `RUSTC_WORKSPACE_WRAPPER` is not imported as written
+  = note: subrosa runs no wrapper of rustc: it keys and reuses each compile itself
+warning[SR3008]: the environment: `RUSTC_WRAPPER` is not imported as written
+  = note: subrosa runs no wrapper of rustc: it keys and reuses each compile itself
+The import writes the export of `subrosa.toml` over 10 `Cargo.toml` and `Cargo.lock`. `sr ci` fails while a tracked one differs from its export. subrosa reads none of these files again. It reads none of 1 `Cargo.toml`, `fuzz/Cargo.lock`, and `.cargo/config.toml` either, which stay.
+Finished import in 167ms · 11 manifests and 2 locks written · 13 unsupported, 4 at a boundary, 19 native facilities
+   ok in 0.17s
+── ripgrep: /home/ubuntu/subrosa/target/release/sr import
+wrote subrosa.toml
+wrote crates/cli/subrosa.toml
+wrote crates/globset/subrosa.toml
+wrote crates/grep/subrosa.toml
+wrote crates/ignore/subrosa.toml
+wrote crates/matcher/subrosa.toml
+wrote crates/pcre2/subrosa.toml
+wrote crates/printer/subrosa.toml
+wrote crates/regex/subrosa.toml
+wrote crates/searcher/subrosa.toml
+wrote fuzz/subrosa.toml
+wrote subrosa.lock
+wrote subrosa.fuzz.lock
+subrosa.fuzz.lock: removed aho-corasick 1 1.1.2
+subrosa.fuzz.lock: removed bstr 1 1.9.0
+subrosa.fuzz.lock: removed derive_arbitrary 1 1.3.2
+subrosa.fuzz.lock: removed log 0.4 0.4.20
+subrosa.fuzz.lock: removed memchr 2 2.7.1
+subrosa.fuzz.lock: removed proc-macro2 1 1.0.78
+subrosa.fuzz.lock: removed quote 1 1.0.35
+subrosa.fuzz.lock: removed regex-automata 0.4 0.4.4
+subrosa.fuzz.lock: removed regex-syntax 0.8 0.8.2
+subrosa.fuzz.lock: removed serde 1 1.0.195
+subrosa.fuzz.lock: removed serde_derive 1 1.0.195
+subrosa.fuzz.lock: removed syn 2 2.0.48
+subrosa.fuzz.lock: removed unicode-ident 1 1.0.12
+  no requirement or edge of the solution binds it
+warning[SR3002]: Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/cli/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/cli/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/globset/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/globset/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/grep/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/grep/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/ignore/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/ignore/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/matcher/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/matcher/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/pcre2/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/pcre2/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/printer/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/printer/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/regex/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/regex/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/searcher/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/searcher/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3003]: the environment: `RUSTDOCFLAGS` is not imported as written
+  = note: `sr doc` passes no flag of a project to rustdoc
+  = help: keep it for `cargo doc`
+warning[SR3002]: the environment: `RUSTFLAGS` is not imported as written
+  = note: subrosa ignores it, as each build does (SR4004): put each flag in the `rustflags` of a profile
+warning[SR3002]: the environment: `RUSTUP_TOOLCHAIN` is not imported as written
+  = note: subrosa takes the toolchain only from the root `[toolchain]` and from `subrosa.lock`
+warning[SR3012]: `subrosa.toml`: the export leaves out `[target]`
+  = note: Cargo reads it from `.cargo/config.toml`, which the export does not write
+warning[SR3012]: `subrosa.lock`: the export leaves out each solution but `default`
+  = note: `Cargo.lock` holds the `default` solution of each domain.
+warning[SR3012]: `fuzz/subrosa.toml`: the export leaves out the fuzz crate `fuzz_glob`
+  = note: Cargo builds no fuzz crate of a package. cargo-fuzz takes its own package.
+warning[SR3010]: crates/ignore/Cargo.toml: the test layout of `ignore` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3004]: `subrosa.toml`: Cargo reads the features of each dependency with another meaning
+  = note: Cargo unifies the features of a dependency over the packages that one command selects. subrosa unifies them over each member of the domain.
+warning[SR3008]: Cargo.toml: `profile.release-lto.incremental` is not imported as written
+  = note: subrosa compiles each first-party crate in an incremental slot where that wins
+warning[SR3004]: crates/cli/Cargo.toml: the requirement `^0.4.18` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.4.18` to `^0.4.19` for `globset`
+warning[SR3004]: crates/grep/Cargo.toml: the requirement `^0.1.16` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.16` to `^0.1.17` for `grep-searcher`
+warning[SR3004]: crates/grep/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: crates/grep/Cargo.toml: the requirement `^0.1.9` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.9` to `^0.1.10` for `grep-pcre2`
+warning[SR3004]: crates/ignore/Cargo.toml: the requirement `^0.4.18` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.4.18` to `^0.4.19` for `globset`
+warning[SR3004]: crates/pcre2/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: crates/printer/Cargo.toml: the requirement `^0.1.14` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.1.14` to `*` for `grep-regex`
+warning[SR3004]: crates/printer/Cargo.toml: the requirement `^0.1.16` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.16` to `^0.1.17` for `grep-searcher`
+warning[SR3004]: crates/printer/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: crates/regex/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: crates/searcher/Cargo.toml: the requirement `^0.1.14` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.1.14` to `*` for `grep-regex`
+warning[SR3004]: crates/searcher/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: fuzz/Cargo.toml: the `[[bin]]` `fuzz_glob` is not imported as written
+  = note: it is a `fuzz` crate, and `sr test kind:fuzz` replays its corpus `corpus/fuzz_glob/`. `cargo fuzz init` makes git ignore `corpus/`, so the corpus can be on this machine only
+warning[SR3008]: the environment: `CARGO_HOME` is not imported as written
+  = note: subrosa reads sparse crates.io archives from this directory and keeps each verified package in its store
+warning[SR3008]: the environment: `CARGO` is not imported as written
+  = note: subrosa gives each action itself as `CARGO`
+warning[SR3008]: the environment: `RUSTC_WORKSPACE_WRAPPER` is not imported as written
+  = note: subrosa runs no wrapper of rustc: it keys and reuses each compile itself
+warning[SR3008]: the environment: `RUSTC_WRAPPER` is not imported as written
+  = note: subrosa runs no wrapper of rustc: it keys and reuses each compile itself
+The import writes the export of `subrosa.toml` over 10 `Cargo.toml` and `Cargo.lock`. `sr ci` fails while a tracked one differs from its export. subrosa reads none of these files again. It reads none of 1 `Cargo.toml`, `fuzz/Cargo.lock`, and `.cargo/config.toml` either, which stay.
+Finished import in 172ms · 11 manifests and 2 locks written · 13 unsupported, 4 at a boundary, 19 native facilities
+   ok in 0.18s
+ripgrep mitts warning in crates/globset/src/lib.rs: Cargo control true, worktrees [false, true, false, false, false]
+ripgrep sr warning in crates/globset/src/lib.rs: Cargo control true, worktrees [false, true, false, false, false]
+sample ripgrep cold, 5 clients of each mitts 0 Cost { wall: 5.940898291, cpu: Some(25.605596), cpu_counter: "waited-children", host: Some(Counters { received: 9544902, opens: 44, retransmits: 0 }), device_written: Some(286408704), memory: Memory { peak: 590966784, measure: ResidentSample, oom: false, limited: false } }
+ripgrep cold, 5 clients of each: mitts wall 5.941 s (5.941 to 5.941), cpu 25.606 s (25.606 to 25.606), device writes 286408704.000 bytes (286408704.000 to 286408704.000), received 9.5 MB, 44 connections, 0 retransmits
+sample ripgrep cold, 5 clients of each sr 0 Cost { wall: 5.5425080730000005, cpu: Some(23.158724), cpu_counter: "waited-children", host: Some(Counters { received: 5871695, opens: 11, retransmits: 0 }), device_written: Some(4808704), memory: Memory { peak: 565858304, measure: ResidentSample, oom: false, limited: false } }
+ripgrep cold, 5 clients of each: sr wall 5.543 s (5.543 to 5.543), cpu 23.159 s (23.159 to 23.159), device writes 4808704.000 bytes (4808704.000 to 4808704.000), received 5.9 MB, 11 connections, 0 retransmits
+ripgrep cold, 5 clients of each: mitts / sr in each turn, wall 1.072 (1.072 to 1.072), cpu 1.106 (1.106 to 1.106)
+sample ripgrep cold, 5 clients of each, against one client of subrosa sr (one client) 0 Cost { wall: 5.527398405, cpu: Some(22.622678), cpu_counter: "waited-children", host: Some(Counters { received: 5828535, opens: 2, retransmits: 0 }), device_written: Some(13127680), memory: Memory { peak: 509050880, measure: ResidentSample, oom: false, limited: false } }
+ripgrep cold, 5 clients of each, against one client of subrosa: sr (one client) wall 5.527 s (5.527 to 5.527), cpu 22.623 s (22.623 to 22.623), device writes 13127680.000 bytes (13127680.000 to 13127680.000), received 5.8 MB, 2 connections, 0 retransmits
+sample ripgrep cold, 5 clients of each, against one client of subrosa sr 0 Cost { wall: 5.5425080730000005, cpu: Some(23.158724), cpu_counter: "waited-children", host: Some(Counters { received: 5871695, opens: 11, retransmits: 0 }), device_written: Some(4808704), memory: Memory { peak: 565858304, measure: ResidentSample, oom: false, limited: false } }
+ripgrep cold, 5 clients of each, against one client of subrosa: sr wall 5.543 s (5.543 to 5.543), cpu 23.159 s (23.159 to 23.159), device writes 4808704.000 bytes (4808704.000 to 4808704.000), received 5.9 MB, 11 connections, 0 retransmits
+ripgrep cold, 5 clients of each, against one client of subrosa: sr (one client) / sr in each turn, wall 0.997 (0.997 to 0.997), cpu 0.977 (0.977 to 0.977)
+summary: geometric mean of the median ratios, wall 1.072 of 1 gates, cpu 1.106 of 1
+records: /home/ubuntu/subrosa/benchmark_results/hero-remote/baselines/linux-c8i-2xlarge/lab.jsonl

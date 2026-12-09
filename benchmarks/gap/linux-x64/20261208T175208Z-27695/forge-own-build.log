@@ -1,0 +1,165 @@
+against: forge v0.1.8 (971009de17c8, stable channel)
+against: forge v0.1.8 (971009de17c8, stable channel)
+cpus 2-7
+── build the release subrosa
+   ok in 0.06s
+sr: subrosa 0.1.0
+forge builds with 1.100.1
+cargo: cargo 1.100.1 (3acc79c0c 2026-11-05)
+ripgrep build: compiler 1.100.1
+── ripgrep: /home/ubuntu/subrosa/target/release/sr import
+wrote subrosa.toml
+wrote crates/cli/subrosa.toml
+wrote crates/globset/subrosa.toml
+wrote crates/grep/subrosa.toml
+wrote crates/ignore/subrosa.toml
+wrote crates/matcher/subrosa.toml
+wrote crates/pcre2/subrosa.toml
+wrote crates/printer/subrosa.toml
+wrote crates/regex/subrosa.toml
+wrote crates/searcher/subrosa.toml
+wrote fuzz/subrosa.toml
+wrote subrosa.lock
+wrote subrosa.fuzz.lock
+subrosa.fuzz.lock: removed aho-corasick 1 1.1.2
+subrosa.fuzz.lock: removed bstr 1 1.9.0
+subrosa.fuzz.lock: removed derive_arbitrary 1 1.3.2
+subrosa.fuzz.lock: removed log 0.4 0.4.20
+subrosa.fuzz.lock: removed memchr 2 2.7.1
+subrosa.fuzz.lock: removed proc-macro2 1 1.0.78
+subrosa.fuzz.lock: removed quote 1 1.0.35
+subrosa.fuzz.lock: removed regex-automata 0.4 0.4.4
+subrosa.fuzz.lock: removed regex-syntax 0.8 0.8.2
+subrosa.fuzz.lock: removed serde 1 1.0.195
+subrosa.fuzz.lock: removed serde_derive 1 1.0.195
+subrosa.fuzz.lock: removed syn 2 2.0.48
+subrosa.fuzz.lock: removed unicode-ident 1 1.0.12
+  no requirement or edge of the solution binds it
+warning[SR3002]: Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/cli/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/cli/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/globset/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/globset/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/grep/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/grep/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/ignore/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/ignore/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/matcher/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/matcher/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/pcre2/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/pcre2/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/printer/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/printer/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/regex/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/regex/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: crates/searcher/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `crates/searcher/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3003]: the environment: `RUSTDOCFLAGS` is not imported as written
+  = note: `sr doc` passes no flag of a project to rustdoc
+  = help: keep it for `cargo doc`
+warning[SR3002]: the environment: `RUSTFLAGS` is not imported as written
+  = note: subrosa ignores it, as each build does (SR4004): put each flag in the `rustflags` of a profile
+warning[SR3002]: the environment: `RUSTUP_TOOLCHAIN` is not imported as written
+  = note: subrosa takes the toolchain only from the root `[toolchain]` and from `subrosa.lock`
+warning[SR3012]: `subrosa.toml`: the export leaves out `[target]`
+  = note: Cargo reads it from `.cargo/config.toml`, which the export does not write
+warning[SR3012]: `subrosa.lock`: the export leaves out each solution but `default`
+  = note: `Cargo.lock` holds the `default` solution of each domain.
+warning[SR3012]: `fuzz/subrosa.toml`: the export leaves out the fuzz crate `fuzz_glob`
+  = note: Cargo builds no fuzz crate of a package. cargo-fuzz takes its own package.
+warning[SR3010]: crates/ignore/Cargo.toml: the test layout of `ignore` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3004]: `subrosa.toml`: Cargo reads the features of each dependency with another meaning
+  = note: Cargo unifies the features of a dependency over the packages that one command selects. subrosa unifies them over each member of the domain.
+warning[SR3008]: Cargo.toml: `profile.release-lto.incremental` is not imported as written
+  = note: subrosa compiles each first-party crate in an incremental slot where that wins
+warning[SR3004]: crates/cli/Cargo.toml: the requirement `^0.4.18` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.4.18` to `^0.4.19` for `globset`
+warning[SR3004]: crates/grep/Cargo.toml: the requirement `^0.1.16` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.16` to `^0.1.17` for `grep-searcher`
+warning[SR3004]: crates/grep/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: crates/grep/Cargo.toml: the requirement `^0.1.9` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.9` to `^0.1.10` for `grep-pcre2`
+warning[SR3004]: crates/ignore/Cargo.toml: the requirement `^0.4.18` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.4.18` to `^0.4.19` for `globset`
+warning[SR3004]: crates/pcre2/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: crates/printer/Cargo.toml: the requirement `^0.1.14` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.1.14` to `*` for `grep-regex`
+warning[SR3004]: crates/printer/Cargo.toml: the requirement `^0.1.16` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.16` to `^0.1.17` for `grep-searcher`
+warning[SR3004]: crates/printer/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: crates/regex/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: crates/searcher/Cargo.toml: the requirement `^0.1.14` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.1.14` to `*` for `grep-regex`
+warning[SR3004]: crates/searcher/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: fuzz/Cargo.toml: the `[[bin]]` `fuzz_glob` is not imported as written
+  = note: it is a `fuzz` crate, and `sr test kind:fuzz` replays its corpus `corpus/fuzz_glob/`. `cargo fuzz init` makes git ignore `corpus/`, so the corpus can be on this machine only
+warning[SR3008]: the environment: `CARGO_HOME` is not imported as written
+  = note: subrosa reads sparse crates.io archives from this directory and keeps each verified package in its store
+warning[SR3008]: the environment: `CARGO` is not imported as written
+  = note: subrosa gives each action itself as `CARGO`
+warning[SR3008]: the environment: `RUSTC_WORKSPACE_WRAPPER` is not imported as written
+  = note: subrosa runs no wrapper of rustc: it keys and reuses each compile itself
+warning[SR3008]: the environment: `RUSTC_WRAPPER` is not imported as written
+  = note: subrosa runs no wrapper of rustc: it keys and reuses each compile itself
+The import writes the export of `subrosa.toml` over 10 `Cargo.toml` and `Cargo.lock`. `sr ci` fails while a tracked one differs from its export. subrosa reads none of these files again. It reads none of 1 `Cargo.toml`, `fuzz/Cargo.lock`, and `.cargo/config.toml` either, which stay.
+Finished import in 257ms · 11 manifests and 2 locks written · 13 unsupported, 4 at a boundary, 19 native facilities
+   ok in 0.26s
+sample ripgrep cold build, defaults forge 0 Cost { wall: 6.762455198, cpu: Some(24.848787), cpu_counter: "waited-children", host: Some(Counters { received: 9449423, opens: 2, retransmits: 0 }), device_written: Some(4452352), memory: Memory { peak: 602529792, measure: ResidentSample, oom: false, limited: false } }
+ripgrep cold build, defaults: forge wall 6.762 s (6.762 to 6.762), cpu 24.849 s (24.849 to 24.849), device writes 4452352.000 bytes (4452352.000 to 4452352.000), received 9.4 MB, 2 connections, 0 retransmits
+sample ripgrep cold build, defaults sr 0 Cost { wall: 6.275193162, cpu: Some(24.228184), cpu_counter: "waited-children", host: Some(Counters { received: 5830121, opens: 6, retransmits: 0 }), device_written: Some(24981504), memory: Memory { peak: 539328512, measure: ResidentSample, oom: false, limited: false } }
+ripgrep cold build, defaults: sr wall 6.275 s (6.275 to 6.275), cpu 24.228 s (24.228 to 24.228), device writes 24981504.000 bytes (24981504.000 to 24981504.000), received 5.8 MB, 6 connections, 0 retransmits
+ripgrep cold build, defaults: forge / sr in each turn, wall 1.078 (1.078 to 1.078), cpu 1.026 (1.026 to 1.026)
+sample ripgrep warm no-op build, defaults forge 0 Cost { wall: 0.034506559, cpu: Some(0.032834), cpu_counter: "waited-children", host: Some(Counters { received: 360, opens: 0, retransmits: 0 }), device_written: Some(9392128), memory: Memory { peak: 11415552, measure: ResidentSample, oom: false, limited: false } }
+ripgrep warm no-op build, defaults: forge wall 0.035 s (0.035 to 0.035), cpu 0.033 s (0.033 to 0.033), device writes 9392128.000 bytes (9392128.000 to 9392128.000), received 0.0 MB, 0 connections, 0 retransmits
+sample ripgrep warm no-op build, defaults sr 0 Cost { wall: 0.007565759, cpu: Some(0.00702), cpu_counter: "waited-children", host: Some(Counters { received: 0, opens: 0, retransmits: 0 }), device_written: Some(3637248), memory: Memory { peak: 851968, measure: ResidentSample, oom: false, limited: false } }
+ripgrep warm no-op build, defaults: sr wall 0.008 s (0.008 to 0.008), cpu 0.007 s (0.007 to 0.007), device writes 3637248.000 bytes (3637248.000 to 3637248.000), received 0.0 MB, 0 connections, 0 retransmits
+ripgrep warm no-op build, defaults: forge / sr in each turn, wall 4.561 (4.561 to 4.561), cpu 4.677 (4.677 to 4.677)
+sample ripgrep clean rebuild, defaults forge 0 Cost { wall: 0.868831765, cpu: Some(2.639376), cpu_counter: "waited-children", host: Some(Counters { received: 290, opens: 0, retransmits: 0 }), device_written: Some(229392384), memory: Memory { peak: 76488704, measure: ResidentSample, oom: false, limited: false } }
+ripgrep clean rebuild, defaults: forge wall 0.869 s (0.869 to 0.869), cpu 2.639 s (2.639 to 2.639), device writes 229392384.000 bytes (229392384.000 to 229392384.000), received 0.0 MB, 0 connections, 0 retransmits
+sample ripgrep clean rebuild, defaults sr 0 Cost { wall: 0.050993831, cpu: Some(0.009614), cpu_counter: "waited-children", host: Some(Counters { received: 0, opens: 0, retransmits: 0 }), device_written: Some(6582272), memory: Memory { peak: 2617344, measure: ResidentSample, oom: false, limited: false } }
+ripgrep clean rebuild, defaults: sr wall 0.051 s (0.051 to 0.051), cpu 0.010 s (0.010 to 0.010), device writes 6582272.000 bytes (6582272.000 to 6582272.000), received 0.0 MB, 0 connections, 0 retransmits
+ripgrep clean rebuild, defaults: forge / sr in each turn, wall 17.038 (17.038 to 17.038), cpu 274.535 (274.535 to 274.535)
+sample ripgrep edit, build, defaults forge 0 Cost { wall: 1.6065724559999999, cpu: Some(3.322901), cpu_counter: "waited-children", host: Some(Counters { received: 201, opens: 0, retransmits: 0 }), device_written: Some(97021952), memory: Memory { peak: 214491136, measure: ResidentSample, oom: false, limited: false } }
+ripgrep edit, build, defaults: forge wall 1.607 s (1.607 to 1.607), cpu 3.323 s (3.323 to 3.323), device writes 97021952.000 bytes (97021952.000 to 97021952.000), received 0.0 MB, 0 connections, 0 retransmits
+sample ripgrep edit, build, defaults sr 0 Cost { wall: 0.35142711, cpu: Some(0.479347), cpu_counter: "waited-children", host: Some(Counters { received: 0, opens: 0, retransmits: 0 }), device_written: Some(618496), memory: Memory { peak: 117403648, measure: ResidentSample, oom: false, limited: false } }
+ripgrep edit, build, defaults: sr wall 0.351 s (0.351 to 0.351), cpu 0.479 s (0.479 to 0.479), device writes 618496.000 bytes (618496.000 to 618496.000), received 0.0 MB, 0 connections, 0 retransmits
+ripgrep edit, build, defaults: forge / sr in each turn, wall 4.572 (4.572 to 4.572), cpu 6.932 (6.932 to 6.932)
+sample ripgrep cold build, optimized dependencies forge 0 Cost { wall: 11.642945846, cpu: Some(53.860757), cpu_counter: "waited-children", host: Some(Counters { received: 9461509, opens: 2, retransmits: 0 }), device_written: Some(11468800), memory: Memory { peak: 755740672, measure: ResidentSample, oom: false, limited: false } }
+ripgrep cold build, optimized dependencies: forge wall 11.643 s (11.643 to 11.643), cpu 53.861 s (53.861 to 53.861), device writes 11468800.000 bytes (11468800.000 to 11468800.000), received 9.5 MB, 2 connections, 0 retransmits
+sample ripgrep cold build, optimized dependencies sr 0 Cost { wall: 10.243972999, cpu: Some(47.963467), cpu_counter: "waited-children", host: Some(Counters { received: 5831283, opens: 6, retransmits: 0 }), device_written: Some(10358784), memory: Memory { peak: 762384384, measure: ResidentSample, oom: false, limited: false } }
+ripgrep cold build, optimized dependencies: sr wall 10.244 s (10.244 to 10.244), cpu 47.963 s (47.963 to 47.963), device writes 10358784.000 bytes (10358784.000 to 10358784.000), received 5.8 MB, 6 connections, 0 retransmits
+ripgrep cold build, optimized dependencies: forge / sr in each turn, wall 1.137 (1.137 to 1.137), cpu 1.123 (1.123 to 1.123)
+sample ripgrep warm no-op build, optimized dependencies forge 0 Cost { wall: 0.044477875, cpu: Some(0.044155), cpu_counter: "waited-children", host: Some(Counters { received: 360, opens: 0, retransmits: 0 }), device_written: Some(13234176), memory: Memory { peak: 9224192, measure: ResidentSample, oom: false, limited: false } }
+ripgrep warm no-op build, optimized dependencies: forge wall 0.044 s (0.044 to 0.044), cpu 0.044 s (0.044 to 0.044), device writes 13234176.000 bytes (13234176.000 to 13234176.000), received 0.0 MB, 0 connections, 0 retransmits
+sample ripgrep warm no-op build, optimized dependencies sr 0 Cost { wall: 0.006654464, cpu: Some(0.006672), cpu_counter: "waited-children", host: Some(Counters { received: 0, opens: 0, retransmits: 0 }), device_written: Some(1781760), memory: Memory { peak: 1662976, measure: ResidentSample, oom: false, limited: false } }
+ripgrep warm no-op build, optimized dependencies: sr wall 0.007 s (0.007 to 0.007), cpu 0.007 s (0.007 to 0.007), device writes 1781760.000 bytes (1781760.000 to 1781760.000), received 0.0 MB, 0 connections, 0 retransmits
+ripgrep warm no-op build, optimized dependencies: forge / sr in each turn, wall 6.684 (6.684 to 6.684), cpu 6.618 (6.618 to 6.618)
+sample ripgrep clean rebuild, optimized dependencies forge 0 Cost { wall: 0.794941694, cpu: Some(2.910955), cpu_counter: "waited-children", host: Some(Counters { received: 76, opens: 0, retransmits: 0 }), device_written: Some(219848704), memory: Memory { peak: 116617216, measure: ResidentSample, oom: false, limited: false } }
+ripgrep clean rebuild, optimized dependencies: forge wall 0.795 s (0.795 to 0.795), cpu 2.911 s (2.911 to 2.911), device writes 219848704.000 bytes (219848704.000 to 219848704.000), received 0.0 MB, 0 connections, 0 retransmits
+sample ripgrep clean rebuild, optimized dependencies sr 0 Cost { wall: 0.024598578, cpu: Some(0.00885), cpu_counter: "waited-children", host: Some(Counters { received: 0, opens: 0, retransmits: 0 }), device_written: Some(3301376), memory: Memory { peak: 655360, measure: ResidentSample, oom: false, limited: false } }
+ripgrep clean rebuild, optimized dependencies: sr wall 0.025 s (0.025 to 0.025), cpu 0.009 s (0.009 to 0.009), device writes 3301376.000 bytes (3301376.000 to 3301376.000), received 0.0 MB, 0 connections, 0 retransmits
+ripgrep clean rebuild, optimized dependencies: forge / sr in each turn, wall 32.317 (32.317 to 32.317), cpu 328.921 (328.921 to 328.921)
+sample ripgrep edit, build, optimized dependencies forge 0 Cost { wall: 1.607535664, cpu: Some(3.272753), cpu_counter: "waited-children", host: Some(Counters { received: 138, opens: 0, retransmits: 0 }), device_written: Some(81985536), memory: Memory { peak: 212217856, measure: ResidentSample, oom: false, limited: false } }
+ripgrep edit, build, optimized dependencies: forge wall 1.608 s (1.608 to 1.608), cpu 3.273 s (3.273 to 3.273), device writes 81985536.000 bytes (81985536.000 to 81985536.000), received 0.0 MB, 0 connections, 0 retransmits
+sample ripgrep edit, build, optimized dependencies sr 0 Cost { wall: 0.349584662, cpu: Some(0.463978), cpu_counter: "waited-children", host: Some(Counters { received: 571, opens: 0, retransmits: 0 }), device_written: Some(630784), memory: Memory { peak: 98951168, measure: ResidentSample, oom: false, limited: false } }
+ripgrep edit, build, optimized dependencies: sr wall 0.350 s (0.350 to 0.350), cpu 0.464 s (0.464 to 0.464), device writes 630784.000 bytes (630784.000 to 630784.000), received 0.0 MB, 0 connections, 0 retransmits
+ripgrep edit, build, optimized dependencies: forge / sr in each turn, wall 4.598 (4.598 to 4.598), cpu 7.054 (7.054 to 7.054)
+records: /home/ubuntu/subrosa/benchmark_results/hero-remote/baselines/linux-c8i-2xlarge/lab.jsonl

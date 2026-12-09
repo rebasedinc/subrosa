@@ -1,0 +1,29 @@
+$ cd "/home/ubuntu/.cache/subrosa-bench/rustls-0.23.48.wt-21270/3" && env -u CARGO_BUILD_BUILD_DIR -u CARGO_BUILD_PROFILE -u CARGO_BUILD_TARGET -u CARGO_BUILD_TARGET_DIR -u CARGO_ENCODED_RUSTDOCFLAGS -u CARGO_ENCODED_RUSTFLAGS -u CARGO_INCREMENTAL -u CARGO_INSTALL_PROFILE -u CARGO_TARGET_DIR -u CI -u RUSTC -u RUSTC_BOOTSTRAP -u RUSTDOC -u SUBROSA_BLESS CARGO_HOME="/tmp/sr-tests/c7fbab06/ba20fef4/0/r/home" KACHE_CACHE_DIR="/tmp/sr-tests/c7fbab06/ba20fef4/0/r/kache" KACHE_CACHE_EXECUTABLES="1" KACHE_CONFIG="/tmp/sr-tests/c7fbab06/ba20fef4/0/r/kache.toml" KACHE_RUNTIME_DIR="/tmp/sr-tests/c7fbab06/ba20fef4/0/r/kache-run" RUSTC_WORKSPACE_WRAPPER="" RUSTC_WRAPPER="/home/ubuntu/.local/opt/kache/kache" RUSTDOCFLAGS="" RUSTFLAGS="" RUSTUP_AUTO_INSTALL="0" RUSTUP_TOOLCHAIN="nightly-2026-11-25" "/home/ubuntu/.rustup/toolchains/nightly-2026-11-25-x86_64-unknown-linux-gnu/bin/cargo" "test" "--locked" "--doc" "-p" "rustls" "--no-default-features" "--features" "ring,std,tls12,logging"
+Exited(0)
+
+running 20 tests
+test rustls/src/builder.rs - builder::ConfigBuilder (line 108) - compile ... ok
+test rustls/src/builder.rs - builder::ConfigBuilder (line 48) - compile ... ok
+test rustls/src/conn/kernel.rs - conn::kernel::KernelConnection<ClientConnectionData>::handle_new_session_ticket (line 167) - compile ... ok
+test rustls/src/lib.rs - (line 146) - compile ... ok
+test rustls/src/lib.rs - (line 161) - compile ... ok
+test rustls/src/manual/mod.rs - manual::_01_impl_vulnerabilities (line 65) ... ignored
+test rustls/src/manual/mod.rs - manual::_06_fips (line 51) ... ignored
+test rustls/src/manual/mod.rs - manual::_06_fips (line 68) ... ignored
+test rustls/src/msgs/handshake.rs - msgs::handshake::DistinguishedName (line 2223) ... ignored
+test rustls/src/msgs/handshake.rs - msgs::handshake::DistinguishedName::in_sequence (line 2240) ... ignored
+test rustls/src/lib.rs - (line 216) - compile ... ok
+test rustls/src/server/server_conn.rs - server::server_conn::connection::Acceptor (line 818) - compile ... ok
+test rustls/src/builder.rs - builder::ConfigBuilder (line 32) ... ok
+test rustls/src/builder.rs - builder::ConfigBuilder (line 84) ... ok
+test rustls/src/crypto/mod.rs - crypto::CryptoProvider (line 127) ... ok
+test rustls/src/webpki/client_verifier.rs - webpki::client_verifier::WebPkiClientVerifier (line 202) - compile ... ok
+test rustls/src/webpki/client_verifier.rs - webpki::client_verifier::WebPkiClientVerifier (line 215) - compile ... ok
+test rustls/src/webpki/client_verifier.rs - webpki::client_verifier::WebPkiClientVerifier (line 228) - compile ... ok
+test rustls/src/lib.rs - (line 173) ... ok
+test rustls/src/webpki/client_verifier.rs - webpki::client_verifier::WebPkiClientVerifier (line 237) - compile ... ok
+
+test result: ok. 15 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.10s
+   Doc-tests rustls

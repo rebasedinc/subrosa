@@ -1,0 +1,20 @@
+{"name":"hero","exit":0,"seconds":1053,"command":"lab hero"}
+{"name":"stale","exit":1,"seconds":14,"command":"lab stale"}
+{"name":"mitts-build","exit":0,"seconds":40,"command":"lab build --against /home/ubuntu/.local/opt/mitts/mitts ripgrep"}
+{"name":"mitts-edit","exit":0,"seconds":18,"command":"lab edit --against /home/ubuntu/.local/opt/mitts/mitts"}
+{"name":"mitts-replay","exit":0,"seconds":44,"command":"lab replay --against /home/ubuntu/.local/opt/mitts/mitts ripgrep"}
+{"name":"mitts-worktree","exit":0,"seconds":27,"command":"lab worktree --against /home/ubuntu/.local/opt/mitts/mitts ripgrep"}
+{"name":"mitts-agents","exit":1,"seconds":0,"command":"lab agents --clients 5 --against /home/ubuntu/.local/opt/mitts/mitts ripgrep"}
+{"name":"forge-own-check","exit":0,"seconds":17,"command":"lab check --against /home/ubuntu/.local/opt/forge/bin/forge ripgrep"}
+{"name":"forge-own-build","exit":0,"seconds":42,"command":"lab build --against /home/ubuntu/.local/opt/forge/bin/forge ripgrep"}
+{"name":"forge-own-edit","exit":0,"seconds":20,"command":"lab edit --against /home/ubuntu/.local/opt/forge/bin/forge"}
+{"name":"forge-llvm-check","exit":0,"seconds":17,"command":"lab check --against /home/ubuntu/.local/opt/forge/bin/forge --llvm ripgrep"}
+{"name":"forge-llvm-build","exit":0,"seconds":42,"command":"lab build --against /home/ubuntu/.local/opt/forge/bin/forge --llvm ripgrep"}
+{"name":"forge-llvm-edit","exit":0,"seconds":20,"command":"lab edit --against /home/ubuntu/.local/opt/forge/bin/forge --llvm"}
+{"name":"flint-own-check","exit":0,"seconds":16,"command":"lab check --against /home/ubuntu/.local/opt/flint/bin/flint ripgrep"}
+{"name":"flint-own-build","exit":0,"seconds":43,"command":"lab build --against /home/ubuntu/.local/opt/flint/bin/flint ripgrep"}
+{"name":"flint-own-edit","exit":0,"seconds":19,"command":"lab edit --against /home/ubuntu/.local/opt/flint/bin/flint"}
+{"name":"flint-llvm-check","exit":0,"seconds":17,"command":"lab check --against /home/ubuntu/.local/opt/flint/bin/flint --llvm ripgrep"}
+{"name":"flint-llvm-build","exit":0,"seconds":42,"command":"lab build --against /home/ubuntu/.local/opt/flint/bin/flint --llvm ripgrep"}
+{"name":"flint-llvm-edit","exit":0,"seconds":20,"command":"lab edit --against /home/ubuntu/.local/opt/flint/bin/flint --llvm"}
+{"name":"study","exit":1,"seconds":1,"command":"lab study"}

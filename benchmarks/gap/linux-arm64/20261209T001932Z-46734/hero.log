@@ -1,0 +1,1026 @@
+── build the release subrosa
+   ok in 278.00s
+sr: subrosa 0.1.0
+cargo: cargo 1.102.0-nightly (ae8f06eb4 2026-11-21)
+parallel: tokio at /home/ubuntu/.cache/subrosa-bench/tokio, order ["mitts", "subrosa", "cargo-isolated", "cargo-shared"]
+mitts: mitts 0.5.10 (dd263888f91f6a9cafc2fdb7e066c298a88b31b8)
+parallel mitts check: worktree 1 reports the warnings of the edits [1]: passed
+parallel mitts check: worktree 2 reports the warnings of the edits [2]: passed
+parallel mitts check: worktree 3 reports the warnings of the edits [3]: passed
+parallel mitts check: worktree 4 reports the warnings of the edits [4]: passed
+parallel mitts check: worktree 5 reports the warnings of the edits [5]: passed
+parallel mitts five builds at once: 9.624 s [("allocated_bytes", 1036513280)]
+── import Tokio
+wrote subrosa.toml
+wrote benches/subrosa.toml
+wrote examples/subrosa.toml
+wrote stress-test/subrosa.toml
+wrote tests-build/subrosa.toml
+wrote tests-integration/subrosa.toml
+wrote tokio/subrosa.toml
+wrote tokio-macros/subrosa.toml
+wrote tokio-stream/subrosa.toml
+wrote tokio-test/subrosa.toml
+wrote tokio-util/subrosa.toml
+wrote subrosa.lock
+subrosa.lock: removed aho-corasick 1 1.1.5
+subrosa.lock: removed equivalent 1 1.0.2
+subrosa.lock: removed hashbrown 0.17 0.17.1
+subrosa.lock: removed indexmap 2 2.14.2
+subrosa.lock: removed valuable 0.1 0.1.1
+  no requirement or edge of the solution binds it
+warning[SR3002]: stress-test/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `stress-test/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tests-build/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tests-build/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tests-integration/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tests-integration/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3003]: the environment: `RUSTDOCFLAGS` is not imported as written
+  = note: `sr doc` passes no flag of a project to rustdoc
+  = help: keep it for `cargo doc`
+warning[SR3002]: the environment: `RUSTFLAGS` is not imported as written
+  = note: subrosa ignores it, as each build does (SR4004): put each flag in the `rustflags` of a profile
+warning[SR3002]: the environment: `RUSTUP_TOOLCHAIN` is not imported as written
+  = note: subrosa takes the toolchain only from the root `[toolchain]` and from `subrosa.lock`
+warning[SR3002]: tokio-macros/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tokio-macros/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tokio-stream/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tokio-stream/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tokio-stream/fuzz/Cargo.toml: the package `tokio-stream-fuzz` of cargo-fuzz is not imported as written
+  = note: the import takes a package of cargo-fuzz as a member, or at `fuzz/` of the root as the domain `fuzz`
+warning[SR3002]: tokio-test/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tokio-test/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tokio-util/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tokio-util/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tokio/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tokio/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tokio/fuzz/Cargo.toml: the package `tokio-fuzz` of cargo-fuzz is not imported as written
+  = note: the import takes a package of cargo-fuzz as a member, or at `fuzz/` of the root as the domain `fuzz`
+warning[SR3012]: `subrosa.toml`: the export leaves out `[policy] allow`
+  = note: Cargo runs no check of the policy. `sr ci` runs it.
+warning[SR3012]: `subrosa.lock`: the export leaves out each solution but `default`
+  = note: `Cargo.lock` holds the `default` solution of each domain.
+warning[SR3011]: `Cross.toml` configures cross, a tool outside subrosa
+  = note: subrosa builds each target with the toolchain of the host, in no container
+  = help: keep the Cargo files that it reads while the project uses it
+warning[SR3011]: `deny.toml` configures cargo-deny, a tool outside subrosa
+  = note: it reads `Cargo.lock`, and the root `[policy]` of subrosa checks only duplicates and the publish age
+  = help: keep the Cargo files that it reads while the project uses it
+warning[SR3010]: tests-build/Cargo.toml: the test layout of `tests-build` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3010]: tests-integration/Cargo.toml: the test layout of `tests-integration` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3010]: tokio-stream/Cargo.toml: the test layout of `tokio-stream` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3010]: tokio-test/Cargo.toml: the test layout of `tokio-test` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3010]: tokio-util/Cargo.toml: the test layout of `tokio-util` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3010]: tokio/Cargo.toml: the test layout of `tokio` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3004]: Cargo.toml: `workspace.resolver` is not imported as written
+  = note: native feature unification replaces the resolver of Cargo
+warning[SR3004]: benches/Cargo.toml: the requirement `^0.1` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.1` to `*` for `tokio-stream`
+warning[SR3004]: benches/Cargo.toml: the requirement `^0.7.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.7.0` to `*` for `tokio-util`
+warning[SR3004]: benches/Cargo.toml: the requirement `^1.5.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.5.0` to `^1.53.1` for `tokio`
+warning[SR3004]: examples/Cargo.toml: the requirement `^0.1` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.1` to `*` for `tokio-stream`
+warning[SR3004]: examples/Cargo.toml: the requirement `^0.7.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.7.0` to `*` for `tokio-util`
+warning[SR3004]: examples/Cargo.toml: the requirement `^1.0.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^1.0.0` to `*` for `tokio`
+warning[SR3004]: stress-test/Cargo.toml: the requirement `^1.0.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.0.0` to `^1.53.1` for `tokio`
+warning[SR3004]: tests-build/Cargo.toml: the requirement `^1.0.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.0.0` to `^1.53.1` for `tokio`
+warning[SR3004]: tests-build/tests/macros.rs: the trybuild test `compile_fail_full` is not imported as written
+  = note: the crate `macros-ui` of kind `ui` replaces the test. `sr test` compiles each case of `macros-ui` as a unit of the plan. `cargo test` still runs the test
+warning[SR3004]: tests-integration/Cargo.toml: the requirement `^0.4` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.4` to `^0.4.5` for `tokio-test`
+warning[SR3004]: tests-integration/Cargo.toml: the requirement `^1.0.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.0.0` to `^1.53.1` for `tokio`
+warning[SR3008]: the environment: `CARGO_HOME` is not imported as written
+  = note: subrosa reads sparse crates.io archives from this directory and keeps each verified package in its store
+warning[SR3008]: the environment: `CARGO` is not imported as written
+  = note: subrosa gives each action itself as `CARGO`
+warning[SR3008]: the environment: `RUSTC_WORKSPACE_WRAPPER` is not imported as written
+  = note: subrosa runs no wrapper of rustc: it keys and reuses each compile itself
+warning[SR3008]: the environment: `RUSTC_WRAPPER` is not imported as written
+  = note: subrosa runs no wrapper of rustc: it keys and reuses each compile itself
+warning[SR3004]: tokio-macros/Cargo.toml: the requirement `^1.0.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^1.0.0` to `*` for `tokio`
+warning[SR3004]: tokio-stream/Cargo.toml: the requirement `^0.4` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.4` to `*` for `tokio-test`
+warning[SR3004]: tokio-stream/Cargo.toml: the requirement `^0.7.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.7.0` to `^0.7.18` for `tokio-util`
+warning[SR3004]: tokio-stream/Cargo.toml: the requirement `^1.38.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.38.0` to `^1.53.1` for `tokio`
+warning[SR3004]: tokio-stream/Cargo.toml: the requirement `^1.38.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^1.38.0` to `*` for `tokio`
+warning[SR3004]: tokio-test/Cargo.toml: the requirement `^0.1.1` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.1` to `^0.1.18` for `tokio-stream`
+warning[SR3004]: tokio-test/Cargo.toml: the requirement `^1.2.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.2.0` to `^1.53.1` for `tokio`
+warning[SR3004]: tokio-test/Cargo.toml: the requirement `^1.2.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^1.2.0` to `*` for `tokio`
+warning[SR3004]: tokio-util/Cargo.toml: the features `full`, `rt` of the tests of `tokio-util` is not imported as written
+  = note: Cargo builds each member in one build, so the tests of `tokio-util` get the features that `benches`, `examples`, `tokio` enable. subrosa builds them with the features that the request names (`--features`)
+warning[SR3004]: tokio-util/Cargo.toml: the requirement `^0.1` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.1` to `*` for `tokio-stream`
+warning[SR3004]: tokio-util/Cargo.toml: the requirement `^0.4.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.4.0` to `*` for `tokio-test`
+warning[SR3004]: tokio-util/Cargo.toml: the requirement `^1.0.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^1.0.0` to `*` for `tokio`
+warning[SR3004]: tokio-util/Cargo.toml: the requirement `^1.47.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.47.0` to `^1.53.1` for `tokio`
+warning[SR3004]: tokio/Cargo.toml: `windows-sys/…` in feature `net` is not imported as written
+  = note: native enables the feature `windows-sys` on each platform, Cargo only where `windows-sys` applies
+warning[SR3004]: tokio/Cargo.toml: `windows-sys/…` in feature `process` is not imported as written
+  = note: native enables the feature `windows-sys` on each platform, Cargo only where `windows-sys` applies
+warning[SR3004]: tokio/Cargo.toml: `windows-sys/…` in feature `signal` is not imported as written
+  = note: native enables the feature `windows-sys` on each platform, Cargo only where `windows-sys` applies
+warning[SR3004]: tokio/Cargo.toml: the features `full`, `tracing`, `taskdump`, `test-util`, `sync`, `rt`, `time` of the tests of `tokio` is not imported as written
+  = note: Cargo builds each member in one build, so the tests of `tokio` get the features that `benches`, `examples`, `stress-test`, `tokio-macros`, `tokio-stream`, `tokio-test`, `tokio-util` enable. subrosa builds them with the features that the request names (`--features`)
+warning[SR3004]: tokio/Cargo.toml: the requirement `^0.1` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.1` to `*` for `tokio-stream`
+warning[SR3004]: tokio/Cargo.toml: the requirement `^0.4.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.4.0` to `*` for `tokio-test`
+warning[SR3004]: tokio/Cargo.toml: the requirement `^0.7` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.7` to `*` for `tokio-util`
+warning[SR3004]: tokio/Cargo.toml: the requirement `~2.7.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `~2.7.0` to `^2.7.1` for `tokio-macros`
+warning[SR6002]: `serde 1.0.229` is yanked, and it stays because the lock holds it
+warning[SR6002]: `serde_derive 1.0.229` is yanked, and it stays because the lock holds it
+warning[SR6002]: `pin-project-lite 0.2.17` is yanked, and it stays because the lock holds it
+warning[SR6002]: `serde_core 1.0.229` is yanked, and it stays because the lock holds it
+The import writes the export of `subrosa.toml` over 11 `Cargo.toml` and `Cargo.lock`. `sr ci` fails while a tracked one differs from its export. subrosa reads none of these files again.
+Finished import in 623ms · 11 manifests and 1 lock written · 13 unsupported, 10 at a boundary, 37 native facilities
+   ok in 0.64s
+── import Tokio
+wrote subrosa.toml
+wrote benches/subrosa.toml
+wrote examples/subrosa.toml
+wrote stress-test/subrosa.toml
+wrote tests-build/subrosa.toml
+wrote tests-integration/subrosa.toml
+wrote tokio/subrosa.toml
+wrote tokio-macros/subrosa.toml
+wrote tokio-stream/subrosa.toml
+wrote tokio-test/subrosa.toml
+wrote tokio-util/subrosa.toml
+wrote subrosa.lock
+subrosa.lock: removed aho-corasick 1 1.1.5
+subrosa.lock: removed equivalent 1 1.0.2
+subrosa.lock: removed hashbrown 0.17 0.17.1
+subrosa.lock: removed indexmap 2 2.14.2
+subrosa.lock: removed valuable 0.1 0.1.1
+  no requirement or edge of the solution binds it
+warning[SR3002]: stress-test/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `stress-test/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tests-build/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tests-build/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tests-integration/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tests-integration/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3003]: the environment: `RUSTDOCFLAGS` is not imported as written
+  = note: `sr doc` passes no flag of a project to rustdoc
+  = help: keep it for `cargo doc`
+warning[SR3002]: the environment: `RUSTFLAGS` is not imported as written
+  = note: subrosa ignores it, as each build does (SR4004): put each flag in the `rustflags` of a profile
+warning[SR3002]: the environment: `RUSTUP_TOOLCHAIN` is not imported as written
+  = note: subrosa takes the toolchain only from the root `[toolchain]` and from `subrosa.lock`
+warning[SR3002]: tokio-macros/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tokio-macros/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tokio-stream/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tokio-stream/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tokio-stream/fuzz/Cargo.toml: the package `tokio-stream-fuzz` of cargo-fuzz is not imported as written
+  = note: the import takes a package of cargo-fuzz as a member, or at `fuzz/` of the root as the domain `fuzz`
+warning[SR3002]: tokio-test/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tokio-test/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tokio-util/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tokio-util/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tokio/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tokio/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tokio/fuzz/Cargo.toml: the package `tokio-fuzz` of cargo-fuzz is not imported as written
+  = note: the import takes a package of cargo-fuzz as a member, or at `fuzz/` of the root as the domain `fuzz`
+warning[SR3012]: `subrosa.toml`: the export leaves out `[policy] allow`
+  = note: Cargo runs no check of the policy. `sr ci` runs it.
+warning[SR3012]: `subrosa.lock`: the export leaves out each solution but `default`
+  = note: `Cargo.lock` holds the `default` solution of each domain.
+warning[SR3011]: `Cross.toml` configures cross, a tool outside subrosa
+  = note: subrosa builds each target with the toolchain of the host, in no container
+  = help: keep the Cargo files that it reads while the project uses it
+warning[SR3011]: `deny.toml` configures cargo-deny, a tool outside subrosa
+  = note: it reads `Cargo.lock`, and the root `[policy]` of subrosa checks only duplicates and the publish age
+  = help: keep the Cargo files that it reads while the project uses it
+warning[SR3010]: tests-build/Cargo.toml: the test layout of `tests-build` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3010]: tests-integration/Cargo.toml: the test layout of `tests-integration` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3010]: tokio-stream/Cargo.toml: the test layout of `tokio-stream` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3010]: tokio-test/Cargo.toml: the test layout of `tokio-test` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3010]: tokio-util/Cargo.toml: the test layout of `tokio-util` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3010]: tokio/Cargo.toml: the test layout of `tokio` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3004]: Cargo.toml: `workspace.resolver` is not imported as written
+  = note: native feature unification replaces the resolver of Cargo
+warning[SR3004]: benches/Cargo.toml: the requirement `^0.1` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.1` to `*` for `tokio-stream`
+warning[SR3004]: benches/Cargo.toml: the requirement `^0.7.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.7.0` to `*` for `tokio-util`
+warning[SR3004]: benches/Cargo.toml: the requirement `^1.5.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.5.0` to `^1.53.1` for `tokio`
+warning[SR3004]: examples/Cargo.toml: the requirement `^0.1` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.1` to `*` for `tokio-stream`
+warning[SR3004]: examples/Cargo.toml: the requirement `^0.7.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.7.0` to `*` for `tokio-util`
+warning[SR3004]: examples/Cargo.toml: the requirement `^1.0.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^1.0.0` to `*` for `tokio`
+warning[SR3004]: stress-test/Cargo.toml: the requirement `^1.0.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.0.0` to `^1.53.1` for `tokio`
+warning[SR3004]: tests-build/Cargo.toml: the requirement `^1.0.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.0.0` to `^1.53.1` for `tokio`
+warning[SR3004]: tests-build/tests/macros.rs: the trybuild test `compile_fail_full` is not imported as written
+  = note: the crate `macros-ui` of kind `ui` replaces the test. `sr test` compiles each case of `macros-ui` as a unit of the plan. `cargo test` still runs the test
+warning[SR3004]: tests-integration/Cargo.toml: the requirement `^0.4` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.4` to `^0.4.5` for `tokio-test`
+warning[SR3004]: tests-integration/Cargo.toml: the requirement `^1.0.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.0.0` to `^1.53.1` for `tokio`
+warning[SR3008]: the environment: `CARGO_HOME` is not imported as written
+  = note: subrosa reads sparse crates.io archives from this directory and keeps each verified package in its store
+warning[SR3008]: the environment: `CARGO` is not imported as written
+  = note: subrosa gives each action itself as `CARGO`
+warning[SR3008]: the environment: `RUSTC_WORKSPACE_WRAPPER` is not imported as written
+  = note: subrosa runs no wrapper of rustc: it keys and reuses each compile itself
+warning[SR3008]: the environment: `RUSTC_WRAPPER` is not imported as written
+  = note: subrosa runs no wrapper of rustc: it keys and reuses each compile itself
+warning[SR3004]: tokio-macros/Cargo.toml: the requirement `^1.0.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^1.0.0` to `*` for `tokio`
+warning[SR3004]: tokio-stream/Cargo.toml: the requirement `^0.4` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.4` to `*` for `tokio-test`
+warning[SR3004]: tokio-stream/Cargo.toml: the requirement `^0.7.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.7.0` to `^0.7.18` for `tokio-util`
+warning[SR3004]: tokio-stream/Cargo.toml: the requirement `^1.38.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.38.0` to `^1.53.1` for `tokio`
+warning[SR3004]: tokio-stream/Cargo.toml: the requirement `^1.38.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^1.38.0` to `*` for `tokio`
+warning[SR3004]: tokio-test/Cargo.toml: the requirement `^0.1.1` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.1` to `^0.1.18` for `tokio-stream`
+warning[SR3004]: tokio-test/Cargo.toml: the requirement `^1.2.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.2.0` to `^1.53.1` for `tokio`
+warning[SR3004]: tokio-test/Cargo.toml: the requirement `^1.2.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^1.2.0` to `*` for `tokio`
+warning[SR3004]: tokio-util/Cargo.toml: the features `full`, `rt` of the tests of `tokio-util` is not imported as written
+  = note: Cargo builds each member in one build, so the tests of `tokio-util` get the features that `benches`, `examples`, `tokio` enable. subrosa builds them with the features that the request names (`--features`)
+warning[SR3004]: tokio-util/Cargo.toml: the requirement `^0.1` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.1` to `*` for `tokio-stream`
+warning[SR3004]: tokio-util/Cargo.toml: the requirement `^0.4.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.4.0` to `*` for `tokio-test`
+warning[SR3004]: tokio-util/Cargo.toml: the requirement `^1.0.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^1.0.0` to `*` for `tokio`
+warning[SR3004]: tokio-util/Cargo.toml: the requirement `^1.47.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.47.0` to `^1.53.1` for `tokio`
+warning[SR3004]: tokio/Cargo.toml: `windows-sys/…` in feature `net` is not imported as written
+  = note: native enables the feature `windows-sys` on each platform, Cargo only where `windows-sys` applies
+warning[SR3004]: tokio/Cargo.toml: `windows-sys/…` in feature `process` is not imported as written
+  = note: native enables the feature `windows-sys` on each platform, Cargo only where `windows-sys` applies
+warning[SR3004]: tokio/Cargo.toml: `windows-sys/…` in feature `signal` is not imported as written
+  = note: native enables the feature `windows-sys` on each platform, Cargo only where `windows-sys` applies
+warning[SR3004]: tokio/Cargo.toml: the features `full`, `tracing`, `taskdump`, `test-util`, `sync`, `rt`, `time` of the tests of `tokio` is not imported as written
+  = note: Cargo builds each member in one build, so the tests of `tokio` get the features that `benches`, `examples`, `stress-test`, `tokio-macros`, `tokio-stream`, `tokio-test`, `tokio-util` enable. subrosa builds them with the features that the request names (`--features`)
+warning[SR3004]: tokio/Cargo.toml: the requirement `^0.1` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.1` to `*` for `tokio-stream`
+warning[SR3004]: tokio/Cargo.toml: the requirement `^0.4.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.4.0` to `*` for `tokio-test`
+warning[SR3004]: tokio/Cargo.toml: the requirement `^0.7` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.7` to `*` for `tokio-util`
+warning[SR3004]: tokio/Cargo.toml: the requirement `~2.7.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `~2.7.0` to `^2.7.1` for `tokio-macros`
+warning[SR6002]: `serde 1.0.229` is yanked, and it stays because the lock holds it
+warning[SR6002]: `serde_derive 1.0.229` is yanked, and it stays because the lock holds it
+warning[SR6002]: `pin-project-lite 0.2.17` is yanked, and it stays because the lock holds it
+warning[SR6002]: `serde_core 1.0.229` is yanked, and it stays because the lock holds it
+The import writes the export of `subrosa.toml` over 11 `Cargo.toml` and `Cargo.lock`. `sr ci` fails while a tracked one differs from its export. subrosa reads none of these files again.
+Finished import in 548ms · 11 manifests and 1 lock written · 13 unsupported, 10 at a boundary, 37 native facilities
+   ok in 0.56s
+── import Tokio
+wrote subrosa.toml
+wrote benches/subrosa.toml
+wrote examples/subrosa.toml
+wrote stress-test/subrosa.toml
+wrote tests-build/subrosa.toml
+wrote tests-integration/subrosa.toml
+wrote tokio/subrosa.toml
+wrote tokio-macros/subrosa.toml
+wrote tokio-stream/subrosa.toml
+wrote tokio-test/subrosa.toml
+wrote tokio-util/subrosa.toml
+wrote subrosa.lock
+subrosa.lock: removed aho-corasick 1 1.1.5
+subrosa.lock: removed equivalent 1 1.0.2
+subrosa.lock: removed hashbrown 0.17 0.17.1
+subrosa.lock: removed indexmap 2 2.14.2
+subrosa.lock: removed valuable 0.1 0.1.1
+  no requirement or edge of the solution binds it
+warning[SR3002]: stress-test/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `stress-test/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tests-build/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tests-build/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tests-integration/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tests-integration/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3003]: the environment: `RUSTDOCFLAGS` is not imported as written
+  = note: `sr doc` passes no flag of a project to rustdoc
+  = help: keep it for `cargo doc`
+warning[SR3002]: the environment: `RUSTFLAGS` is not imported as written
+  = note: subrosa ignores it, as each build does (SR4004): put each flag in the `rustflags` of a profile
+warning[SR3002]: the environment: `RUSTUP_TOOLCHAIN` is not imported as written
+  = note: subrosa takes the toolchain only from the root `[toolchain]` and from `subrosa.lock`
+warning[SR3002]: tokio-macros/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tokio-macros/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tokio-stream/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tokio-stream/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tokio-stream/fuzz/Cargo.toml: the package `tokio-stream-fuzz` of cargo-fuzz is not imported as written
+  = note: the import takes a package of cargo-fuzz as a member, or at `fuzz/` of the root as the domain `fuzz`
+warning[SR3002]: tokio-test/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tokio-test/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tokio-util/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tokio-util/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tokio/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tokio/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tokio/fuzz/Cargo.toml: the package `tokio-fuzz` of cargo-fuzz is not imported as written
+  = note: the import takes a package of cargo-fuzz as a member, or at `fuzz/` of the root as the domain `fuzz`
+warning[SR3012]: `subrosa.toml`: the export leaves out `[policy] allow`
+  = note: Cargo runs no check of the policy. `sr ci` runs it.
+warning[SR3012]: `subrosa.lock`: the export leaves out each solution but `default`
+  = note: `Cargo.lock` holds the `default` solution of each domain.
+warning[SR3011]: `Cross.toml` configures cross, a tool outside subrosa
+  = note: subrosa builds each target with the toolchain of the host, in no container
+  = help: keep the Cargo files that it reads while the project uses it
+warning[SR3011]: `deny.toml` configures cargo-deny, a tool outside subrosa
+  = note: it reads `Cargo.lock`, and the root `[policy]` of subrosa checks only duplicates and the publish age
+  = help: keep the Cargo files that it reads while the project uses it
+warning[SR3010]: tests-build/Cargo.toml: the test layout of `tests-build` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3010]: tests-integration/Cargo.toml: the test layout of `tests-integration` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3010]: tokio-stream/Cargo.toml: the test layout of `tokio-stream` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3010]: tokio-test/Cargo.toml: the test layout of `tokio-test` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3010]: tokio-util/Cargo.toml: the test layout of `tokio-util` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3010]: tokio/Cargo.toml: the test layout of `tokio` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3004]: Cargo.toml: `workspace.resolver` is not imported as written
+  = note: native feature unification replaces the resolver of Cargo
+warning[SR3004]: benches/Cargo.toml: the requirement `^0.1` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.1` to `*` for `tokio-stream`
+warning[SR3004]: benches/Cargo.toml: the requirement `^0.7.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.7.0` to `*` for `tokio-util`
+warning[SR3004]: benches/Cargo.toml: the requirement `^1.5.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.5.0` to `^1.53.1` for `tokio`
+warning[SR3004]: examples/Cargo.toml: the requirement `^0.1` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.1` to `*` for `tokio-stream`
+warning[SR3004]: examples/Cargo.toml: the requirement `^0.7.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.7.0` to `*` for `tokio-util`
+warning[SR3004]: examples/Cargo.toml: the requirement `^1.0.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^1.0.0` to `*` for `tokio`
+warning[SR3004]: stress-test/Cargo.toml: the requirement `^1.0.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.0.0` to `^1.53.1` for `tokio`
+warning[SR3004]: tests-build/Cargo.toml: the requirement `^1.0.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.0.0` to `^1.53.1` for `tokio`
+warning[SR3004]: tests-build/tests/macros.rs: the trybuild test `compile_fail_full` is not imported as written
+  = note: the crate `macros-ui` of kind `ui` replaces the test. `sr test` compiles each case of `macros-ui` as a unit of the plan. `cargo test` still runs the test
+warning[SR3004]: tests-integration/Cargo.toml: the requirement `^0.4` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.4` to `^0.4.5` for `tokio-test`
+warning[SR3004]: tests-integration/Cargo.toml: the requirement `^1.0.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.0.0` to `^1.53.1` for `tokio`
+warning[SR3008]: the environment: `CARGO_HOME` is not imported as written
+  = note: subrosa reads sparse crates.io archives from this directory and keeps each verified package in its store
+warning[SR3008]: the environment: `CARGO` is not imported as written
+  = note: subrosa gives each action itself as `CARGO`
+warning[SR3008]: the environment: `RUSTC_WORKSPACE_WRAPPER` is not imported as written
+  = note: subrosa runs no wrapper of rustc: it keys and reuses each compile itself
+warning[SR3008]: the environment: `RUSTC_WRAPPER` is not imported as written
+  = note: subrosa runs no wrapper of rustc: it keys and reuses each compile itself
+warning[SR3004]: tokio-macros/Cargo.toml: the requirement `^1.0.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^1.0.0` to `*` for `tokio`
+warning[SR3004]: tokio-stream/Cargo.toml: the requirement `^0.4` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.4` to `*` for `tokio-test`
+warning[SR3004]: tokio-stream/Cargo.toml: the requirement `^0.7.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.7.0` to `^0.7.18` for `tokio-util`
+warning[SR3004]: tokio-stream/Cargo.toml: the requirement `^1.38.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.38.0` to `^1.53.1` for `tokio`
+warning[SR3004]: tokio-stream/Cargo.toml: the requirement `^1.38.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^1.38.0` to `*` for `tokio`
+warning[SR3004]: tokio-test/Cargo.toml: the requirement `^0.1.1` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.1` to `^0.1.18` for `tokio-stream`
+warning[SR3004]: tokio-test/Cargo.toml: the requirement `^1.2.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.2.0` to `^1.53.1` for `tokio`
+warning[SR3004]: tokio-test/Cargo.toml: the requirement `^1.2.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^1.2.0` to `*` for `tokio`
+warning[SR3004]: tokio-util/Cargo.toml: the features `full`, `rt` of the tests of `tokio-util` is not imported as written
+  = note: Cargo builds each member in one build, so the tests of `tokio-util` get the features that `benches`, `examples`, `tokio` enable. subrosa builds them with the features that the request names (`--features`)
+warning[SR3004]: tokio-util/Cargo.toml: the requirement `^0.1` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.1` to `*` for `tokio-stream`
+warning[SR3004]: tokio-util/Cargo.toml: the requirement `^0.4.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.4.0` to `*` for `tokio-test`
+warning[SR3004]: tokio-util/Cargo.toml: the requirement `^1.0.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^1.0.0` to `*` for `tokio`
+warning[SR3004]: tokio-util/Cargo.toml: the requirement `^1.47.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.47.0` to `^1.53.1` for `tokio`
+warning[SR3004]: tokio/Cargo.toml: `windows-sys/…` in feature `net` is not imported as written
+  = note: native enables the feature `windows-sys` on each platform, Cargo only where `windows-sys` applies
+warning[SR3004]: tokio/Cargo.toml: `windows-sys/…` in feature `process` is not imported as written
+  = note: native enables the feature `windows-sys` on each platform, Cargo only where `windows-sys` applies
+warning[SR3004]: tokio/Cargo.toml: `windows-sys/…` in feature `signal` is not imported as written
+  = note: native enables the feature `windows-sys` on each platform, Cargo only where `windows-sys` applies
+warning[SR3004]: tokio/Cargo.toml: the features `full`, `tracing`, `taskdump`, `test-util`, `sync`, `rt`, `time` of the tests of `tokio` is not imported as written
+  = note: Cargo builds each member in one build, so the tests of `tokio` get the features that `benches`, `examples`, `stress-test`, `tokio-macros`, `tokio-stream`, `tokio-test`, `tokio-util` enable. subrosa builds them with the features that the request names (`--features`)
+warning[SR3004]: tokio/Cargo.toml: the requirement `^0.1` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.1` to `*` for `tokio-stream`
+warning[SR3004]: tokio/Cargo.toml: the requirement `^0.4.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.4.0` to `*` for `tokio-test`
+warning[SR3004]: tokio/Cargo.toml: the requirement `^0.7` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.7` to `*` for `tokio-util`
+warning[SR3004]: tokio/Cargo.toml: the requirement `~2.7.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `~2.7.0` to `^2.7.1` for `tokio-macros`
+warning[SR6002]: `serde 1.0.229` is yanked, and it stays because the lock holds it
+warning[SR6002]: `serde_derive 1.0.229` is yanked, and it stays because the lock holds it
+warning[SR6002]: `pin-project-lite 0.2.17` is yanked, and it stays because the lock holds it
+warning[SR6002]: `serde_core 1.0.229` is yanked, and it stays because the lock holds it
+The import writes the export of `subrosa.toml` over 11 `Cargo.toml` and `Cargo.lock`. `sr ci` fails while a tracked one differs from its export. subrosa reads none of these files again.
+Finished import in 384ms · 11 manifests and 1 lock written · 13 unsupported, 10 at a boundary, 37 native facilities
+   ok in 0.39s
+── import Tokio
+wrote subrosa.toml
+wrote benches/subrosa.toml
+wrote examples/subrosa.toml
+wrote stress-test/subrosa.toml
+wrote tests-build/subrosa.toml
+wrote tests-integration/subrosa.toml
+wrote tokio/subrosa.toml
+wrote tokio-macros/subrosa.toml
+wrote tokio-stream/subrosa.toml
+wrote tokio-test/subrosa.toml
+wrote tokio-util/subrosa.toml
+wrote subrosa.lock
+subrosa.lock: removed aho-corasick 1 1.1.5
+subrosa.lock: removed equivalent 1 1.0.2
+subrosa.lock: removed hashbrown 0.17 0.17.1
+subrosa.lock: removed indexmap 2 2.14.2
+subrosa.lock: removed valuable 0.1 0.1.1
+  no requirement or edge of the solution binds it
+warning[SR3002]: stress-test/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `stress-test/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tests-build/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tests-build/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tests-integration/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tests-integration/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3003]: the environment: `RUSTDOCFLAGS` is not imported as written
+  = note: `sr doc` passes no flag of a project to rustdoc
+  = help: keep it for `cargo doc`
+warning[SR3002]: the environment: `RUSTFLAGS` is not imported as written
+  = note: subrosa ignores it, as each build does (SR4004): put each flag in the `rustflags` of a profile
+warning[SR3002]: the environment: `RUSTUP_TOOLCHAIN` is not imported as written
+  = note: subrosa takes the toolchain only from the root `[toolchain]` and from `subrosa.lock`
+warning[SR3002]: tokio-macros/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tokio-macros/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tokio-stream/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tokio-stream/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tokio-stream/fuzz/Cargo.toml: the package `tokio-stream-fuzz` of cargo-fuzz is not imported as written
+  = note: the import takes a package of cargo-fuzz as a member, or at `fuzz/` of the root as the domain `fuzz`
+warning[SR3002]: tokio-test/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tokio-test/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tokio-util/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tokio-util/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tokio/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tokio/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tokio/fuzz/Cargo.toml: the package `tokio-fuzz` of cargo-fuzz is not imported as written
+  = note: the import takes a package of cargo-fuzz as a member, or at `fuzz/` of the root as the domain `fuzz`
+warning[SR3012]: `subrosa.toml`: the export leaves out `[policy] allow`
+  = note: Cargo runs no check of the policy. `sr ci` runs it.
+warning[SR3012]: `subrosa.lock`: the export leaves out each solution but `default`
+  = note: `Cargo.lock` holds the `default` solution of each domain.
+warning[SR3011]: `Cross.toml` configures cross, a tool outside subrosa
+  = note: subrosa builds each target with the toolchain of the host, in no container
+  = help: keep the Cargo files that it reads while the project uses it
+warning[SR3011]: `deny.toml` configures cargo-deny, a tool outside subrosa
+  = note: it reads `Cargo.lock`, and the root `[policy]` of subrosa checks only duplicates and the publish age
+  = help: keep the Cargo files that it reads while the project uses it
+warning[SR3010]: tests-build/Cargo.toml: the test layout of `tests-build` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3010]: tests-integration/Cargo.toml: the test layout of `tests-integration` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3010]: tokio-stream/Cargo.toml: the test layout of `tokio-stream` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3010]: tokio-test/Cargo.toml: the test layout of `tokio-test` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3010]: tokio-util/Cargo.toml: the test layout of `tokio-util` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3010]: tokio/Cargo.toml: the test layout of `tokio` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3004]: Cargo.toml: `workspace.resolver` is not imported as written
+  = note: native feature unification replaces the resolver of Cargo
+warning[SR3004]: benches/Cargo.toml: the requirement `^0.1` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.1` to `*` for `tokio-stream`
+warning[SR3004]: benches/Cargo.toml: the requirement `^0.7.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.7.0` to `*` for `tokio-util`
+warning[SR3004]: benches/Cargo.toml: the requirement `^1.5.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.5.0` to `^1.53.1` for `tokio`
+warning[SR3004]: examples/Cargo.toml: the requirement `^0.1` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.1` to `*` for `tokio-stream`
+warning[SR3004]: examples/Cargo.toml: the requirement `^0.7.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.7.0` to `*` for `tokio-util`
+warning[SR3004]: examples/Cargo.toml: the requirement `^1.0.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^1.0.0` to `*` for `tokio`
+warning[SR3004]: stress-test/Cargo.toml: the requirement `^1.0.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.0.0` to `^1.53.1` for `tokio`
+warning[SR3004]: tests-build/Cargo.toml: the requirement `^1.0.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.0.0` to `^1.53.1` for `tokio`
+warning[SR3004]: tests-build/tests/macros.rs: the trybuild test `compile_fail_full` is not imported as written
+  = note: the crate `macros-ui` of kind `ui` replaces the test. `sr test` compiles each case of `macros-ui` as a unit of the plan. `cargo test` still runs the test
+warning[SR3004]: tests-integration/Cargo.toml: the requirement `^0.4` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.4` to `^0.4.5` for `tokio-test`
+warning[SR3004]: tests-integration/Cargo.toml: the requirement `^1.0.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.0.0` to `^1.53.1` for `tokio`
+warning[SR3008]: the environment: `CARGO_HOME` is not imported as written
+  = note: subrosa reads sparse crates.io archives from this directory and keeps each verified package in its store
+warning[SR3008]: the environment: `CARGO` is not imported as written
+  = note: subrosa gives each action itself as `CARGO`
+warning[SR3008]: the environment: `RUSTC_WORKSPACE_WRAPPER` is not imported as written
+  = note: subrosa runs no wrapper of rustc: it keys and reuses each compile itself
+warning[SR3008]: the environment: `RUSTC_WRAPPER` is not imported as written
+  = note: subrosa runs no wrapper of rustc: it keys and reuses each compile itself
+warning[SR3004]: tokio-macros/Cargo.toml: the requirement `^1.0.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^1.0.0` to `*` for `tokio`
+warning[SR3004]: tokio-stream/Cargo.toml: the requirement `^0.4` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.4` to `*` for `tokio-test`
+warning[SR3004]: tokio-stream/Cargo.toml: the requirement `^0.7.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.7.0` to `^0.7.18` for `tokio-util`
+warning[SR3004]: tokio-stream/Cargo.toml: the requirement `^1.38.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.38.0` to `^1.53.1` for `tokio`
+warning[SR3004]: tokio-stream/Cargo.toml: the requirement `^1.38.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^1.38.0` to `*` for `tokio`
+warning[SR3004]: tokio-test/Cargo.toml: the requirement `^0.1.1` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.1` to `^0.1.18` for `tokio-stream`
+warning[SR3004]: tokio-test/Cargo.toml: the requirement `^1.2.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.2.0` to `^1.53.1` for `tokio`
+warning[SR3004]: tokio-test/Cargo.toml: the requirement `^1.2.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^1.2.0` to `*` for `tokio`
+warning[SR3004]: tokio-util/Cargo.toml: the features `full`, `rt` of the tests of `tokio-util` is not imported as written
+  = note: Cargo builds each member in one build, so the tests of `tokio-util` get the features that `benches`, `examples`, `tokio` enable. subrosa builds them with the features that the request names (`--features`)
+warning[SR3004]: tokio-util/Cargo.toml: the requirement `^0.1` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.1` to `*` for `tokio-stream`
+warning[SR3004]: tokio-util/Cargo.toml: the requirement `^0.4.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.4.0` to `*` for `tokio-test`
+warning[SR3004]: tokio-util/Cargo.toml: the requirement `^1.0.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^1.0.0` to `*` for `tokio`
+warning[SR3004]: tokio-util/Cargo.toml: the requirement `^1.47.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.47.0` to `^1.53.1` for `tokio`
+warning[SR3004]: tokio/Cargo.toml: `windows-sys/…` in feature `net` is not imported as written
+  = note: native enables the feature `windows-sys` on each platform, Cargo only where `windows-sys` applies
+warning[SR3004]: tokio/Cargo.toml: `windows-sys/…` in feature `process` is not imported as written
+  = note: native enables the feature `windows-sys` on each platform, Cargo only where `windows-sys` applies
+warning[SR3004]: tokio/Cargo.toml: `windows-sys/…` in feature `signal` is not imported as written
+  = note: native enables the feature `windows-sys` on each platform, Cargo only where `windows-sys` applies
+warning[SR3004]: tokio/Cargo.toml: the features `full`, `tracing`, `taskdump`, `test-util`, `sync`, `rt`, `time` of the tests of `tokio` is not imported as written
+  = note: Cargo builds each member in one build, so the tests of `tokio` get the features that `benches`, `examples`, `stress-test`, `tokio-macros`, `tokio-stream`, `tokio-test`, `tokio-util` enable. subrosa builds them with the features that the request names (`--features`)
+warning[SR3004]: tokio/Cargo.toml: the requirement `^0.1` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.1` to `*` for `tokio-stream`
+warning[SR3004]: tokio/Cargo.toml: the requirement `^0.4.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.4.0` to `*` for `tokio-test`
+warning[SR3004]: tokio/Cargo.toml: the requirement `^0.7` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.7` to `*` for `tokio-util`
+warning[SR3004]: tokio/Cargo.toml: the requirement `~2.7.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `~2.7.0` to `^2.7.1` for `tokio-macros`
+warning[SR6002]: `serde 1.0.229` is yanked, and it stays because the lock holds it
+warning[SR6002]: `serde_derive 1.0.229` is yanked, and it stays because the lock holds it
+warning[SR6002]: `pin-project-lite 0.2.17` is yanked, and it stays because the lock holds it
+warning[SR6002]: `serde_core 1.0.229` is yanked, and it stays because the lock holds it
+The import writes the export of `subrosa.toml` over 11 `Cargo.toml` and `Cargo.lock`. `sr ci` fails while a tracked one differs from its export. subrosa reads none of these files again.
+Finished import in 366ms · 11 manifests and 1 lock written · 13 unsupported, 10 at a boundary, 37 native facilities
+   ok in 0.38s
+── import Tokio
+wrote subrosa.toml
+wrote benches/subrosa.toml
+wrote examples/subrosa.toml
+wrote stress-test/subrosa.toml
+wrote tests-build/subrosa.toml
+wrote tests-integration/subrosa.toml
+wrote tokio/subrosa.toml
+wrote tokio-macros/subrosa.toml
+wrote tokio-stream/subrosa.toml
+wrote tokio-test/subrosa.toml
+wrote tokio-util/subrosa.toml
+wrote subrosa.lock
+subrosa.lock: removed aho-corasick 1 1.1.5
+subrosa.lock: removed equivalent 1 1.0.2
+subrosa.lock: removed hashbrown 0.17 0.17.1
+subrosa.lock: removed indexmap 2 2.14.2
+subrosa.lock: removed valuable 0.1 0.1.1
+  no requirement or edge of the solution binds it
+warning[SR3002]: stress-test/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `stress-test/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tests-build/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tests-build/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tests-integration/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tests-integration/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3003]: the environment: `RUSTDOCFLAGS` is not imported as written
+  = note: `sr doc` passes no flag of a project to rustdoc
+  = help: keep it for `cargo doc`
+warning[SR3002]: the environment: `RUSTFLAGS` is not imported as written
+  = note: subrosa ignores it, as each build does (SR4004): put each flag in the `rustflags` of a profile
+warning[SR3002]: the environment: `RUSTUP_TOOLCHAIN` is not imported as written
+  = note: subrosa takes the toolchain only from the root `[toolchain]` and from `subrosa.lock`
+warning[SR3002]: tokio-macros/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tokio-macros/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tokio-stream/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tokio-stream/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tokio-stream/fuzz/Cargo.toml: the package `tokio-stream-fuzz` of cargo-fuzz is not imported as written
+  = note: the import takes a package of cargo-fuzz as a member, or at `fuzz/` of the root as the domain `fuzz`
+warning[SR3002]: tokio-test/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tokio-test/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tokio-util/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tokio-util/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tokio/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+  = note: the export of `tokio/Cargo.toml` holds no `package.authors`, so the item leaves the project
+warning[SR3002]: tokio/fuzz/Cargo.toml: the package `tokio-fuzz` of cargo-fuzz is not imported as written
+  = note: the import takes a package of cargo-fuzz as a member, or at `fuzz/` of the root as the domain `fuzz`
+warning[SR3012]: `subrosa.toml`: the export leaves out `[policy] allow`
+  = note: Cargo runs no check of the policy. `sr ci` runs it.
+warning[SR3012]: `subrosa.lock`: the export leaves out each solution but `default`
+  = note: `Cargo.lock` holds the `default` solution of each domain.
+warning[SR3011]: `Cross.toml` configures cross, a tool outside subrosa
+  = note: subrosa builds each target with the toolchain of the host, in no container
+  = help: keep the Cargo files that it reads while the project uses it
+warning[SR3011]: `deny.toml` configures cargo-deny, a tool outside subrosa
+  = note: it reads `Cargo.lock`, and the root `[policy]` of subrosa checks only duplicates and the publish age
+  = help: keep the Cargo files that it reads while the project uses it
+warning[SR3010]: tests-build/Cargo.toml: the test layout of `tests-build` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3010]: tests-integration/Cargo.toml: the test layout of `tests-integration` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3010]: tokio-stream/Cargo.toml: the test layout of `tokio-stream` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3010]: tokio-test/Cargo.toml: the test layout of `tokio-test` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3010]: tokio-util/Cargo.toml: the test layout of `tokio-util` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3010]: tokio/Cargo.toml: the test layout of `tokio` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3004]: Cargo.toml: `workspace.resolver` is not imported as written
+  = note: native feature unification replaces the resolver of Cargo
+warning[SR3004]: benches/Cargo.toml: the requirement `^0.1` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.1` to `*` for `tokio-stream`
+warning[SR3004]: benches/Cargo.toml: the requirement `^0.7.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.7.0` to `*` for `tokio-util`
+warning[SR3004]: benches/Cargo.toml: the requirement `^1.5.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.5.0` to `^1.53.1` for `tokio`
+warning[SR3004]: examples/Cargo.toml: the requirement `^0.1` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.1` to `*` for `tokio-stream`
+warning[SR3004]: examples/Cargo.toml: the requirement `^0.7.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.7.0` to `*` for `tokio-util`
+warning[SR3004]: examples/Cargo.toml: the requirement `^1.0.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^1.0.0` to `*` for `tokio`
+warning[SR3004]: stress-test/Cargo.toml: the requirement `^1.0.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.0.0` to `^1.53.1` for `tokio`
+warning[SR3004]: tests-build/Cargo.toml: the requirement `^1.0.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.0.0` to `^1.53.1` for `tokio`
+warning[SR3004]: tests-build/tests/macros.rs: the trybuild test `compile_fail_full` is not imported as written
+  = note: the crate `macros-ui` of kind `ui` replaces the test. `sr test` compiles each case of `macros-ui` as a unit of the plan. `cargo test` still runs the test
+warning[SR3004]: tests-integration/Cargo.toml: the requirement `^0.4` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.4` to `^0.4.5` for `tokio-test`
+warning[SR3004]: tests-integration/Cargo.toml: the requirement `^1.0.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.0.0` to `^1.53.1` for `tokio`
+warning[SR3008]: the environment: `CARGO_HOME` is not imported as written
+  = note: subrosa reads sparse crates.io archives from this directory and keeps each verified package in its store
+warning[SR3008]: the environment: `CARGO` is not imported as written
+  = note: subrosa gives each action itself as `CARGO`
+warning[SR3008]: the environment: `RUSTC_WORKSPACE_WRAPPER` is not imported as written
+  = note: subrosa runs no wrapper of rustc: it keys and reuses each compile itself
+warning[SR3008]: the environment: `RUSTC_WRAPPER` is not imported as written
+  = note: subrosa runs no wrapper of rustc: it keys and reuses each compile itself
+warning[SR3004]: tokio-macros/Cargo.toml: the requirement `^1.0.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^1.0.0` to `*` for `tokio`
+warning[SR3004]: tokio-stream/Cargo.toml: the requirement `^0.4` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.4` to `*` for `tokio-test`
+warning[SR3004]: tokio-stream/Cargo.toml: the requirement `^0.7.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.7.0` to `^0.7.18` for `tokio-util`
+warning[SR3004]: tokio-stream/Cargo.toml: the requirement `^1.38.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.38.0` to `^1.53.1` for `tokio`
+warning[SR3004]: tokio-stream/Cargo.toml: the requirement `^1.38.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^1.38.0` to `*` for `tokio`
+warning[SR3004]: tokio-test/Cargo.toml: the requirement `^0.1.1` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.1.1` to `^0.1.18` for `tokio-stream`
+warning[SR3004]: tokio-test/Cargo.toml: the requirement `^1.2.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.2.0` to `^1.53.1` for `tokio`
+warning[SR3004]: tokio-test/Cargo.toml: the requirement `^1.2.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^1.2.0` to `*` for `tokio`
+warning[SR3004]: tokio-util/Cargo.toml: the features `full`, `rt` of the tests of `tokio-util` is not imported as written
+  = note: Cargo builds each member in one build, so the tests of `tokio-util` get the features that `benches`, `examples`, `tokio` enable. subrosa builds them with the features that the request names (`--features`)
+warning[SR3004]: tokio-util/Cargo.toml: the requirement `^0.1` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.1` to `*` for `tokio-stream`
+warning[SR3004]: tokio-util/Cargo.toml: the requirement `^0.4.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.4.0` to `*` for `tokio-test`
+warning[SR3004]: tokio-util/Cargo.toml: the requirement `^1.0.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^1.0.0` to `*` for `tokio`
+warning[SR3004]: tokio-util/Cargo.toml: the requirement `^1.47.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^1.47.0` to `^1.53.1` for `tokio`
+warning[SR3004]: tokio/Cargo.toml: `windows-sys/…` in feature `net` is not imported as written
+  = note: native enables the feature `windows-sys` on each platform, Cargo only where `windows-sys` applies
+warning[SR3004]: tokio/Cargo.toml: `windows-sys/…` in feature `process` is not imported as written
+  = note: native enables the feature `windows-sys` on each platform, Cargo only where `windows-sys` applies
+warning[SR3004]: tokio/Cargo.toml: `windows-sys/…` in feature `signal` is not imported as written
+  = note: native enables the feature `windows-sys` on each platform, Cargo only where `windows-sys` applies
+warning[SR3004]: tokio/Cargo.toml: the features `full`, `tracing`, `taskdump`, `test-util`, `sync`, `rt`, `time` of the tests of `tokio` is not imported as written
+  = note: Cargo builds each member in one build, so the tests of `tokio` get the features that `benches`, `examples`, `stress-test`, `tokio-macros`, `tokio-stream`, `tokio-test`, `tokio-util` enable. subrosa builds them with the features that the request names (`--features`)
+warning[SR3004]: tokio/Cargo.toml: the requirement `^0.1` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.1` to `*` for `tokio-stream`
+warning[SR3004]: tokio/Cargo.toml: the requirement `^0.4.0` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.4.0` to `*` for `tokio-test`
+warning[SR3004]: tokio/Cargo.toml: the requirement `^0.7` on member paths in `[dev-dependencies]` is not imported as written
+  = note: export changes `^0.7` to `*` for `tokio-util`
+warning[SR3004]: tokio/Cargo.toml: the requirement `~2.7.0` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `~2.7.0` to `^2.7.1` for `tokio-macros`
+warning[SR6002]: `serde 1.0.229` is yanked, and it stays because the lock holds it
+warning[SR6002]: `serde_derive 1.0.229` is yanked, and it stays because the lock holds it
+warning[SR6002]: `pin-project-lite 0.2.17` is yanked, and it stays because the lock holds it
+warning[SR6002]: `serde_core 1.0.229` is yanked, and it stays because the lock holds it
+The import writes the export of `subrosa.toml` over 11 `Cargo.toml` and `Cargo.lock`. `sr ci` fails while a tracked one differs from its export. subrosa reads none of these files again.
+Finished import in 349ms · 11 manifests and 1 lock written · 13 unsupported, 10 at a boundary, 37 native facilities
+   ok in 0.36s
+parallel subrosa check: worktree 1 reports the warnings of the edits [1]: passed
+parallel subrosa check: worktree 2 reports the warnings of the edits [2]: passed
+parallel subrosa check: worktree 3 reports the warnings of the edits [3]: passed
+parallel subrosa check: worktree 4 reports the warnings of the edits [4]: passed
+parallel subrosa check: worktree 5 reports the warnings of the edits [5]: passed
+parallel subrosa five builds at once: 6.567 s [("allocated_bytes", 382914560)]
+parallel cargo-isolated check: worktree 1 reports the warnings of the edits [1]: passed
+parallel cargo-isolated check: worktree 2 reports the warnings of the edits [2]: passed
+parallel cargo-isolated check: worktree 3 reports the warnings of the edits [3]: passed
+parallel cargo-isolated check: worktree 4 reports the warnings of the edits [4]: passed
+parallel cargo-isolated check: worktree 5 reports the warnings of the edits [5]: passed
+parallel cargo-isolated five builds at once: 18.583 s [("allocated_bytes", 869150720)]
+parallel cargo-shared check: worktree 1 reports the warnings of the edits [2]: FAILED
+parallel cargo-shared check: worktree 2 reports the warnings of the edits [2]: passed
+parallel cargo-shared check: worktree 3 reports the warnings of the edits [2]: FAILED
+parallel cargo-shared check: worktree 4 reports the warnings of the edits [2]: FAILED
+parallel cargo-shared check: worktree 5 reports the warnings of the edits [2]: FAILED
+parallel cargo-shared five builds at once: 7.828 s [("allocated_bytes", 173830144)]
+parallel: medians {"cargo-isolated": 18.582544271, "cargo-shared": 7.827915581, "mitts": 9.623559219, "subrosa": 6.567237478}, verified true, invalid ["cargo-shared"], record in /home/ubuntu/subrosa/benchmark_results/hero-remote/baselines/linux-c8g-2xlarge/hero.jsonl
+cargo: cargo 1.102.0-nightly (ae8f06eb4 2026-11-21)
+tests: rustls-0.23.48 at /home/ubuntu/.cache/subrosa-bench/rustls-0.23.48, order ["subrosa", "cargo-test", "nextest", "kache-nextest"]
+cargo-nextest: cargo-nextest 0.9.152 (26ebeda79 2026-11-13)
+kache: kache 2.4.0
+── import rustls
+wrote subrosa.toml
+wrote bogo/subrosa.toml
+wrote ci-bench/subrosa.toml
+wrote connect-tests/subrosa.toml
+wrote examples/subrosa.toml
+wrote fuzz/subrosa.toml
+wrote openssl-tests/subrosa.toml
+wrote provider-example/subrosa.toml
+wrote rustls/subrosa.toml
+wrote rustls-bench/subrosa.toml
+wrote rustls-fuzzing-provider/subrosa.toml
+wrote rustls-post-quantum/subrosa.toml
+wrote rustls-provider-test/subrosa.toml
+wrote rustls-test/subrosa.toml
+wrote subrosa.lock
+wrote subrosa.fuzz.lock
+subrosa.lock: removed base64ct 1 1.8.3
+subrosa.lock: removed bit-vec 0.9 0.9.1
+subrosa.lock: removed hpke-rs-libcrux 0.6 0.6.1
+subrosa.lock: removed libcrux-aead 0.0.7 0.0.7
+subrosa.lock: removed libcrux-aesgcm 0.0.7 0.0.7
+subrosa.lock: removed libcrux-chacha20poly1305 0.0.7 0.0.7
+subrosa.lock: removed libcrux-curve25519 0.0.6 0.0.6
+subrosa.lock: removed libcrux-ecdh 0.0.6 0.0.6
+subrosa.lock: removed libcrux-hacl-rs 0.0.4 0.0.4
+subrosa.lock: removed libcrux-hkdf 0.0.6 0.0.6
+subrosa.lock: removed libcrux-hmac 0.0.6 0.0.6
+subrosa.lock: removed libcrux-kem 0.0.7 0.0.7
+subrosa.lock: removed libcrux-macros 0.0.3 0.0.3
+subrosa.lock: removed libcrux-ml-kem 0.0.8 0.0.8
+subrosa.lock: removed libcrux-p256 0.0.6 0.0.6
+subrosa.lock: removed libcrux-poly1305 0.0.5 0.0.5
+subrosa.lock: removed libcrux-sha2 0.0.6 0.0.6
+subrosa.lock: removed rand_chacha 0.10 0.10.0
+subrosa.lock: removed tls_codec 0.4 0.4.2
+subrosa.lock: removed tls_codec_derive 0.4 0.4.2
+subrosa.lock: removed untrusted 0.7 0.7.1
+subrosa.lock: removed x509-parser 0.18 0.18.1
+  no requirement or edge of the solution binds it
+subrosa.fuzz.lock: removed cfg-if 1 1.0.0
+subrosa.fuzz.lock: removed getrandom 0.2 0.2.15
+subrosa.fuzz.lock: removed ring 0.17 0.17.14
+subrosa.fuzz.lock: removed rustls-pki-types 1 1.12.0
+subrosa.fuzz.lock: removed rustls-webpki 0.103 0.103.15
+subrosa.fuzz.lock: removed serde 1 1.0.219
+subrosa.fuzz.lock: removed serde_derive 1 1.0.219
+subrosa.fuzz.lock: removed subtle 2 2.6.1
+subrosa.fuzz.lock: removed untrusted 0.9 0.9.0
+subrosa.fuzz.lock: removed wasi 0.11 0.11.0+wasi-snapshot-preview1
+subrosa.fuzz.lock: removed windows-sys 0.52 0.52.0
+subrosa.fuzz.lock: removed zeroize 1 1.8.1
+  no requirement or edge of the solution binds it
+warning[SR3002]: .cargo/config.toml: `alias.fmt-unstable` is not imported as written
+  = note: `--config-path`: `sr fmt` passes no word to rustfmt, so its settings go in `rustfmt.toml`
+warning[SR3002]: fuzz/Cargo.toml: `package.authors` is not imported as written
+  = note: crates.io shows no authors (RFC 3052)
+warning[SR3003]: the environment: `RUSTDOCFLAGS` is not imported as written
+  = note: `sr doc` passes no flag of a project to rustdoc
+  = help: keep it for `cargo doc`
+warning[SR3002]: the environment: `RUSTFLAGS` is not imported as written
+  = note: subrosa ignores it, as each build does (SR4004): put each flag in the `rustflags` of a profile
+warning[SR3002]: the environment: `RUSTUP_TOOLCHAIN` is not imported as written
+  = note: subrosa takes the toolchain only from the root `[toolchain]` and from `subrosa.lock`
+warning[SR3012]: `subrosa.toml`: the export leaves out `[policy] allow`
+  = note: Cargo runs no check of the policy. `sr ci` runs it.
+warning[SR3012]: `fuzz/subrosa.toml`: the export leaves out the fuzz crate `message`
+  = note: Cargo builds no fuzz crate of a package. cargo-fuzz takes its own package.
+warning[SR3012]: `fuzz/subrosa.toml`: the export leaves out the fuzz crate `deframer`
+  = note: Cargo builds no fuzz crate of a package. cargo-fuzz takes its own package.
+warning[SR3012]: `fuzz/subrosa.toml`: the export leaves out the fuzz crate `fragment`
+  = note: Cargo builds no fuzz crate of a package. cargo-fuzz takes its own package.
+warning[SR3012]: `fuzz/subrosa.toml`: the export leaves out the fuzz crate `persist`
+  = note: Cargo builds no fuzz crate of a package. cargo-fuzz takes its own package.
+warning[SR3012]: `fuzz/subrosa.toml`: the export leaves out the fuzz crate `client`
+  = note: Cargo builds no fuzz crate of a package. cargo-fuzz takes its own package.
+warning[SR3012]: `fuzz/subrosa.toml`: the export leaves out the fuzz crate `server`
+  = note: Cargo builds no fuzz crate of a package. cargo-fuzz takes its own package.
+warning[SR3012]: `fuzz/subrosa.toml`: the export leaves out the fuzz crate `server_name`
+  = note: Cargo builds no fuzz crate of a package. cargo-fuzz takes its own package.
+warning[SR3012]: `fuzz/subrosa.toml`: the export leaves out the fuzz crate `unbuffered`
+  = note: Cargo builds no fuzz crate of a package. cargo-fuzz takes its own package.
+warning[SR3011]: `.github/renovate.json` configures Renovate, a tool outside subrosa
+  = note: it reads `Cargo.toml` and `Cargo.lock`, not `subrosa.toml` and `subrosa.lock`
+  = note: its version updates edit the export, so `sr ci` fails each such pull request
+  = note: its alerts read the export
+  = help: apply the update with `sr update <package>` or an edit of `subrosa.toml`, then run `sr export`
+warning[SR3010]: connect-tests/Cargo.toml: the test layout of `rustls-connect-tests` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3011]: `deny.toml` configures cargo-deny, a tool outside subrosa
+  = note: it reads `Cargo.lock`, and the root `[policy]` of subrosa checks only duplicates and the publish age
+  = help: keep the Cargo files that it reads while the project uses it
+warning[SR3004]: Cargo.toml: `patch.crates-io.rustls` is not imported as written
+  = note: a native patch replaces the package in each domain, also in the domain `fuzz`
+warning[SR3004]: Cargo.toml: `workspace.resolver` is not imported as written
+  = note: native feature unification replaces the resolver of Cargo
+warning[SR3004]: bogo/Cargo.toml: the requirement `*` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `*` to `^0.23.48` for `rustls`
+warning[SR3004]: ci-bench/Cargo.toml: the requirement `*` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `*` to `^0.1.0` for `rustls-fuzzing-provider`, `rustls-test`
+warning[SR3004]: ci-bench/Cargo.toml: the requirement `*` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `*` to `^0.23.48` for `rustls`
+warning[SR3004]: connect-tests/Cargo.toml: the requirement `*` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `*` to `^0.23.48` for `rustls`
+warning[SR3004]: examples/Cargo.toml: the requirement `*` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `*` to `^0.23.48` for `rustls`
+warning[SR3004]: fuzz/Cargo.toml: the `[[bin]]` `client` is not imported as written
+  = note: it is a `fuzz` crate, and `sr test kind:fuzz` replays its corpus `corpus/client/`. `cargo fuzz init` makes git ignore `corpus/`, so the corpus can be on this machine only
+warning[SR3004]: fuzz/Cargo.toml: the `[[bin]]` `deframer` is not imported as written
+  = note: it is a `fuzz` crate, and `sr test kind:fuzz` replays its corpus `corpus/deframer/`. `cargo fuzz init` makes git ignore `corpus/`, so the corpus can be on this machine only
+warning[SR3004]: fuzz/Cargo.toml: the `[[bin]]` `fragment` is not imported as written
+  = note: it is a `fuzz` crate, and `sr test kind:fuzz` replays its corpus `corpus/fragment/`. `cargo fuzz init` makes git ignore `corpus/`, so the corpus can be on this machine only
+warning[SR3004]: fuzz/Cargo.toml: the `[[bin]]` `message` is not imported as written
+  = note: it is a `fuzz` crate, and `sr test kind:fuzz` replays its corpus `corpus/message/`. `cargo fuzz init` makes git ignore `corpus/`, so the corpus can be on this machine only
+warning[SR3004]: fuzz/Cargo.toml: the `[[bin]]` `persist` is not imported as written
+  = note: it is a `fuzz` crate, and `sr test kind:fuzz` replays its corpus `corpus/persist/`. `cargo fuzz init` makes git ignore `corpus/`, so the corpus can be on this machine only
+warning[SR3004]: fuzz/Cargo.toml: the `[[bin]]` `server_name` is not imported as written
+  = note: it is a `fuzz` crate, and `sr test kind:fuzz` replays its corpus `corpus/server_name/`. `cargo fuzz init` makes git ignore `corpus/`, so the corpus can be on this machine only
+warning[SR3004]: fuzz/Cargo.toml: the `[[bin]]` `server` is not imported as written
+  = note: it is a `fuzz` crate, and `sr test kind:fuzz` replays its corpus `corpus/server/`. `cargo fuzz init` makes git ignore `corpus/`, so the corpus can be on this machine only
+warning[SR3004]: fuzz/Cargo.toml: the `[[bin]]` `unbuffered` is not imported as written
+  = note: it is a `fuzz` crate, and `sr test kind:fuzz` replays its corpus `corpus/unbuffered/`. `cargo fuzz init` makes git ignore `corpus/`, so the corpus can be on this machine only
+warning[SR3004]: openssl-tests/Cargo.toml: the requirement `*` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `*` to `^0.23.48` for `rustls`
+warning[SR3004]: provider-example/Cargo.toml: the requirement `*` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `*` to `^0.23.48` for `rustls`
+warning[SR3004]: rustls-bench/Cargo.toml: the requirement `*` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `*` to `^0.1.0` for `rustls-test`
+warning[SR3004]: rustls-bench/Cargo.toml: the requirement `*` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `*` to `^0.2.2` for `rustls-post-quantum`
+warning[SR3004]: rustls-bench/Cargo.toml: the requirement `*` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `*` to `^0.23.48` for `rustls`
+warning[SR3004]: rustls-fuzzing-provider/Cargo.toml: the requirement `*` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `*` to `^0.23.48` for `rustls`
+warning[SR3004]: rustls-post-quantum/Cargo.toml: the requirement `^0.23.22` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.23.22` to `^0.23.48` for `rustls`
+warning[SR3004]: rustls-provider-test/Cargo.toml: the requirement `^0.23.8` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `^0.23.8` to `^0.23.48` for `rustls`
+warning[SR3004]: rustls-test/Cargo.toml: the requirement `*` on member paths in `[dependencies]` is not imported as written
+  = note: export changes `*` to `^0.23.48` for `rustls`
+warning[SR3004]: rustls/Cargo.toml: the features `ring`, `custom-provider` of the tests of `rustls` is not imported as written
+  = note: Cargo builds each member in one build, so the tests of `rustls` get the features that `bogo`, `rustls-ci-bench`, `rustls-fuzz` enable. subrosa builds them with the features that the request names (`--features`)
+warning[SR3008]: the environment: `CARGO_HOME` is not imported as written
+  = note: subrosa reads sparse crates.io archives from this directory and keeps each verified package in its store
+warning[SR3008]: the environment: `CARGO` is not imported as written
+  = note: subrosa gives each action itself as `CARGO`
+warning[SR3008]: the environment: `RUSTC_WORKSPACE_WRAPPER` is not imported as written
+  = note: subrosa runs no wrapper of rustc: it keys and reuses each compile itself
+warning[SR3008]: the environment: `RUSTC_WRAPPER` is not imported as written
+  = note: subrosa runs no wrapper of rustc: it keys and reuses each compile itself
+warning[SR6002]: `serde 1.0.229` is yanked, and it stays because the lock holds it
+warning[SR6002]: `pin-project-lite 0.2.18` is yanked, and it stays because the lock holds it
+warning[SR6002]: `serde_core 1.0.229` is yanked, and it stays because the lock holds it
+warning[SR6002]: `serde_derive 1.0.229` is yanked, and it stays because the lock holds it
+warning[SR6014]: `rust-version` 1.71.0 does not hold: no versions of the dependencies build with it
+  = note: Because no version of `zlib-rs` matches `^0.6` (`0.6.0`–`0.6.9` (10 versions), each needs rustc 1.75.0, above `rust-version` 1.71.0), the requirements have no solution.
+  = note: `default` stays usable
+  = help: require `zlib-rs 0.1.1` at `workspace.deps.zlib-rs` in `subrosa.toml`
+  = help: raise `rust-version` of `rustls` to 1.75.0
+The import writes the export of `subrosa.toml` over 13 `Cargo.toml` and `Cargo.lock`. `sr ci` fails while a tracked one differs from its export. subrosa reads none of these files again. It reads none of 1 `Cargo.toml`, `fuzz/Cargo.lock`, and `.cargo/config.toml` either, which stay.
+Finished import in 750ms · 14 manifests and 2 locks written · 5 unsupported, 12 at a boundary, 29 native facilities
+   ok in 0.76s
+tests subrosa full suite: 20.774 s [("tests", 536), ("compiled", 128)]
+tests subrosa validation after the edit: 2.264 s [("tests", 191), ("reused", 346), ("compiled", 1)]
+tests subrosa check: --verify-reuse gives (verified, differed) Some((348, 0)): passed
+tests subrosa check: large_client_hello after its input changed gives ["failed"]: passed
+tests subrosa check: large_client_hello_acceptor after its input changed gives ["failed"]: passed
+tests cargo-test full suite: 22.208 s [("tests", 536), ("compiled", 86)]
+tests cargo-test validation after the edit: 3.774 s [("tests", 537), ("reused", 0), ("compiled", 1)]
+tests nextest full suite: 23.812 s [("tests", 536), ("compiled", 86)]
+tests nextest validation after the edit: 3.647 s [("tests", 537), ("reused", 0), ("compiled", 1)]
+tests kache-nextest full suite: 28.856 s [("tests", 536), ("compiled", 86)]
+tests kache-nextest validation after the edit: 3.791 s [("tests", 537), ("reused", 0), ("compiled", 1)]
+tests subrosa check: 542 case names against 542 fresh ones of cargo test, 0 differ: passed
+tests: medians {"cargo-test": 3.773777013, "kache-nextest": 3.7910934629999997, "nextest": 3.646669257, "subrosa": 2.264273018}, verified true, invalid [], record in /home/ubuntu/subrosa/benchmark_results/hero-remote/baselines/linux-c8g-2xlarge/hero.jsonl

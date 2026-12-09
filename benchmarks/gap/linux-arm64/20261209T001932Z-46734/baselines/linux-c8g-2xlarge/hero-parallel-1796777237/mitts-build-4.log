@@ -1,0 +1,37 @@
+⚡ Mitts Build build [dev] · mitts 0.5.10 ──────────────────────────────────────────
+┌─ 🔨 Compiled target [dev]
+│  ├─ [compile] 38 units: 26 compiled, 12 from the cache
+│  └─ [compile] Compiled tests-integration@0.1.0::bin:test-cat
+│  toolchain: rustc 1.102.0-nightly (739adecd4 2026-11-24) · nightly-2026-11-25-aarch64-unknown-linux-gnu
+│  linker: cc (cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0)
+│  time: fast lock 0.00s · resolve and plan 0.25s · keys 0.01s · build 8.96s · rustc 14.87s over 26 units (compile 14.77s, link 0.10s in 1) · cache restore 0.00s over 12 units
+└─ ✨ dev profile completed in 9.25s (26 compiled, 12 from the cache)
+
+warning: unused variable: `subrosa_lab_edit_4`
+   --> tokio/src/lib.rs:712:21
+    |
+712 | const _: () = { let subrosa_lab_edit_4 = (); };
+    |                     ^^^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_subrosa_lab_edit_4`
+    |
+note: the lint level is defined here
+   --> tokio/src/lib.rs:711:8
+    |
+711 | #[warn(unused_variables)]
+    |        ^^^^^^^^^^^^^^^^
+
+warning: use of deprecated method `std::sync::atomic::Atomic::<usize>::fetch_update`: renamed to `try_update` for consistency
+   --> tokio/src/runtime/io/scheduled_io.rs:208:32
+    |
+208 |         let _ = self.readiness.fetch_update(AcqRel, Acquire, |curr| {
+    |                                ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+    |
+208 -         let _ = self.readiness.fetch_update(AcqRel, Acquire, |curr| {
+208 +         let _ = self.readiness.try_update(AcqRel, Acquire, |curr| {
+    |
+
+warning: 2 warnings emitted
+
+[mitts::stats] compiled=26 cached=12 tainted=0 total=38 fast_lock=0

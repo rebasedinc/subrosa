@@ -1,0 +1,189 @@
+$ cd "/Users/mr.wolf/.cache/subrosa-bench/ripgrep.wt-94202/4" && env -u CARGO_BUILD_BUILD_DIR -u CARGO_BUILD_PROFILE -u CARGO_BUILD_TARGET -u CARGO_BUILD_TARGET_DIR -u CARGO_ENCODED_RUSTDOCFLAGS -u CARGO_ENCODED_RUSTFLAGS -u CARGO_INCREMENTAL -u CARGO_INSTALL_PROFILE -u CARGO_TARGET_DIR -u CI -u RUSTC -u RUSTC_BOOTSTRAP -u RUSTDOC -u SUBROSA_BLESS CARGO_HOME="/tmp/sr-501/sr-tests/33f0d1a9/8da8344f/0/r/home" RUSTC_WORKSPACE_WRAPPER="" RUSTC_WRAPPER="/Users/mr.wolf/.cargo/bin/sccache" RUSTDOCFLAGS="" RUSTFLAGS="" RUSTUP_AUTO_INSTALL="0" RUSTUP_TOOLCHAIN="nightly-2026-11-25" SCCACHE_CONF="/tmp/sr-501/sr-tests/33f0d1a9/8da8344f/0/r/sccache.toml" SCCACHE_DIR="/tmp/sr-501/sr-tests/33f0d1a9/8da8344f/0/r/sccache" SCCACHE_SERVER_PORT="4227" "/Users/mr.wolf/.rustup/toolchains/nightly-2026-11-25-aarch64-apple-darwin/bin/cargo" "build" "--locked" "--workspace"
+Exited(0)
+warning: `package.homepage` is redundant with `package.repository`
+  --> crates/printer/Cargo.toml:10:12
+   |
+10 | homepage = "https://github.com/BurntSushi/ripgrep/tree/master/crates/printer"
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+11 | repository = "https://github.com/BurntSushi/ripgrep/tree/master/crates/printer"
+   |              ------------------------------------------------------------------
+   |
+   = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `grep-printer` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+  --> crates/ignore/Cargo.toml:10:12
+   |
+10 | homepage = "https://github.com/BurntSushi/ripgrep/tree/master/crates/ignore"
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+11 | repository = "https://github.com/BurntSushi/ripgrep/tree/master/crates/ignore"
+   |              -----------------------------------------------------------------
+   |
+   = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `ignore` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+  --> Cargo.toml:11:12
+   |
+11 | homepage = "https://github.com/BurntSushi/ripgrep"
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+12 | repository = "https://github.com/BurntSushi/ripgrep"
+   |              ---------------------------------------
+   |
+   = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `ripgrep` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+  --> crates/globset/Cargo.toml:11:12
+   |
+11 | homepage = "https://github.com/BurntSushi/ripgrep/tree/master/crates/globset"
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+12 | repository = "https://github.com/BurntSushi/ripgrep/tree/master/crates/globset"
+   |              ------------------------------------------------------------------
+   |
+   = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `globset` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+  --> crates/grep/Cargo.toml:9:12
+   |
+ 9 | homepage = "https://github.com/BurntSushi/ripgrep/tree/master/crates/grep"
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+10 | repository = "https://github.com/BurntSushi/ripgrep/tree/master/crates/grep"
+   |              ---------------------------------------------------------------
+   |
+   = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `grep` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+  --> crates/cli/Cargo.toml:9:12
+   |
+ 9 | homepage = "https://github.com/BurntSushi/ripgrep/tree/master/crates/cli"
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+10 | repository = "https://github.com/BurntSushi/ripgrep/tree/master/crates/cli"
+   |              --------------------------------------------------------------
+   |
+   = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `grep-cli` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+  --> crates/matcher/Cargo.toml:9:12
+   |
+ 9 | homepage = "https://github.com/BurntSushi/ripgrep/tree/master/crates/matcher"
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+10 | repository = "https://github.com/BurntSushi/ripgrep/tree/master/crates/matcher"
+   |              ------------------------------------------------------------------
+   |
+   = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `grep-matcher` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+  --> crates/pcre2/Cargo.toml:9:12
+   |
+ 9 | homepage = "https://github.com/BurntSushi/ripgrep/tree/master/crates/pcre2"
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+10 | repository = "https://github.com/BurntSushi/ripgrep/tree/master/crates/pcre2"
+   |              ----------------------------------------------------------------
+   |
+   = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `grep-pcre2` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+  --> crates/searcher/Cargo.toml:9:12
+   |
+ 9 | homepage = "https://github.com/BurntSushi/ripgrep/tree/master/crates/searcher"
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+10 | repository = "https://github.com/BurntSushi/ripgrep/tree/master/crates/searcher"
+   |              -------------------------------------------------------------------
+   |
+   = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `grep-searcher` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+  --> crates/regex/Cargo.toml:9:12
+   |
+ 9 | homepage = "https://github.com/BurntSushi/ripgrep/tree/master/crates/regex"
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+10 | repository = "https://github.com/BurntSushi/ripgrep/tree/master/crates/regex"
+   |              ----------------------------------------------------------------
+   |
+   = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `grep-regex` (manifest) generated 1 warning
+    Updating crates.io index
+ Downloading crates ...
+  Downloaded anyhow v1.0.103
+  Downloaded cfg-if v1.0.4
+  Downloaded itoa v1.0.18
+  Downloaded same-file v1.0.6
+  Downloaded encoding_rs_io v0.1.7
+  Downloaded find-msvc-tools v0.1.9
+  Downloaded termcolor v1.4.1
+  Downloaded zmij v1.0.23
+  Downloaded jobserver v0.1.35
+  Downloaded crossbeam-deque v0.8.7
+  Downloaded lexopt v0.3.2
+  Downloaded pcre2 v0.2.11
+  Downloaded pkg-config v0.3.33
+  Downloaded shlex v2.0.1
+  Downloaded walkdir v2.5.0
+  Downloaded memmap2 v0.9.11
+  Downloaded cc v1.2.67
+  Downloaded crossbeam-utils v0.8.22
+  Downloaded textwrap v0.16.2
+  Downloaded crossbeam-epoch v0.9.20
+  Downloaded serde_core v1.0.228
+  Downloaded log v0.4.33
+  Downloaded serde v1.0.228
+  Downloaded memchr v2.8.3
+  Downloaded aho-corasick v1.1.4
+  Downloaded serde_json v1.0.150
+  Downloaded bstr v1.13.0
+  Downloaded regex-syntax v0.8.11
+  Downloaded regex-automata v0.4.15
+  Downloaded pcre2-sys v0.2.10
+  Downloaded libc v0.2.186
+  Downloaded encoding_rs v0.8.35
+   Compiling libc v0.2.186
+   Compiling memchr v2.8.3
+   Compiling log v0.4.33
+   Compiling regex-syntax v0.8.11
+   Compiling serde_core v1.0.228
+   Compiling zmij v1.0.23
+   Compiling shlex v2.0.1
+   Compiling cfg-if v1.0.4
+   Compiling crossbeam-utils v0.8.22
+   Compiling find-msvc-tools v0.1.9
+   Compiling encoding_rs v0.8.35
+   Compiling serde_json v1.0.150
+   Compiling serde v1.0.228
+   Compiling crossbeam-epoch v0.9.20
+   Compiling pkg-config v0.3.33
+   Compiling itoa v1.0.18
+   Compiling termcolor v1.4.1
+   Compiling aho-corasick v1.1.4
+   Compiling grep-matcher v0.1.9 (/Users/mr.wolf/.cache/subrosa-bench/ripgrep.wt-94202/4/crates/matcher)
+   Compiling crossbeam-deque v0.8.7
+   Compiling anyhow v1.0.103
+   Compiling same-file v1.0.6
+   Compiling ripgrep v15.2.0 (/Users/mr.wolf/.cache/subrosa-bench/ripgrep.wt-94202/4)
+   Compiling textwrap v0.16.2
+   Compiling jobserver v0.1.35
+   Compiling memmap2 v0.9.11
+   Compiling cc v1.2.67
+   Compiling walkdir v2.5.0
+   Compiling lexopt v0.3.2
+   Compiling encoding_rs_io v0.1.7
+   Compiling regex-automata v0.4.15
+   Compiling pcre2-sys v0.2.10
+   Compiling pcre2 v0.2.11
+   Compiling grep-pcre2 v0.1.10 (/Users/mr.wolf/.cache/subrosa-bench/ripgrep.wt-94202/4/crates/pcre2)
+   Compiling bstr v1.13.0
+   Compiling globset v0.4.19 (/Users/mr.wolf/.cache/subrosa-bench/ripgrep.wt-94202/4/crates/globset)
+   Compiling grep-searcher v0.1.17 (/Users/mr.wolf/.cache/subrosa-bench/ripgrep.wt-94202/4/crates/searcher)
+   Compiling grep-regex v0.1.14 (/Users/mr.wolf/.cache/subrosa-bench/ripgrep.wt-94202/4/crates/regex)
+   Compiling grep-printer v0.3.1 (/Users/mr.wolf/.cache/subrosa-bench/ripgrep.wt-94202/4/crates/printer)
+   Compiling grep-cli v0.1.12 (/Users/mr.wolf/.cache/subrosa-bench/ripgrep.wt-94202/4/crates/cli)
+   Compiling ignore v0.4.29 (/Users/mr.wolf/.cache/subrosa-bench/ripgrep.wt-94202/4/crates/ignore)
+   Compiling grep v0.4.1 (/Users/mr.wolf/.cache/subrosa-bench/ripgrep.wt-94202/4/crates/grep)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 52.00s

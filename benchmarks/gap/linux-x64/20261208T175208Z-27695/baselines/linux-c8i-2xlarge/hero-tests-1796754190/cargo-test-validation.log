@@ -1,0 +1,625 @@
+$ cd "/home/ubuntu/.cache/subrosa-bench/rustls-0.23.48.wt-20560/2" && env -u CARGO_BUILD_BUILD_DIR -u CARGO_BUILD_PROFILE -u CARGO_BUILD_TARGET -u CARGO_BUILD_TARGET_DIR -u CARGO_ENCODED_RUSTDOCFLAGS -u CARGO_ENCODED_RUSTFLAGS -u CARGO_INCREMENTAL -u CARGO_INSTALL_PROFILE -u CARGO_TARGET_DIR -u CI -u RUSTC -u RUSTC_BOOTSTRAP -u RUSTDOC -u SUBROSA_BLESS CARGO_HOME="/tmp/sr-tests/c7fbab06/4f951f21/0/r/home" RUSTC_WORKSPACE_WRAPPER="" RUSTC_WRAPPER="" RUSTDOCFLAGS="" RUSTFLAGS="" RUSTUP_AUTO_INSTALL="0" RUSTUP_TOOLCHAIN="nightly-2026-11-25" "/home/ubuntu/.rustup/toolchains/nightly-2026-11-25-x86_64-unknown-linux-gnu/bin/cargo" "test" "--locked" "--no-fail-fast" "-p" "rustls" "--no-default-features" "--features" "ring,std,tls12,logging"
+Exited(0)
+
+running 237 tests
+test bs_debug::tests::debug ... ok
+test client::ech::tests::server_hello_conf_alters_server_hello_random ... ok
+test client::handy::test_with_ring::tests::debug_of_session_types ... ok
+test client::ech::tests::test_with_ring::hello_retry_request::ech_acceptance_in_server_hello_after_rejection_in_hello_retry_request ... ok
+test client::ech::tests::test_with_ring::hello_retry_request::ech_rejection_in_server_hello_after_acceptance_in_hello_retry_request ... ok
+test client::handy::test_with_ring::tests::test_clientsessionmemorycache_evicts_oldest_server ... ok
+test client::handy::test_with_ring::tests::test_noclientsessionstorage_does_nothing ... ok
+test client::handy::test_with_ring::tests::test_clientsessionmemorycache_small_sizes_retain_server ... ok
+test client::test::test_with_ring::tests::cas_extension_in_client_hello_if_server_verifier_requests_it ... ok
+test client::test::test_with_ring::tests::test_client_rejects_no_extended_master_secret_extension_when_require_ems_or_fips ... ok
+test client::test::test_with_ring::tests::test_client_rejects_hrr_with_varied_session_id ... ok
+test client::test::test_with_ring::tests::test_client_does_not_offer_sha1 ... ok
+test client::test::test_with_ring::tests::test_client_rejects_protected_change_cipher_spec ... ok
+test client::test::test_with_ring::tests::test_client_requiring_rpk_rejects_server_that_only_demands_x509_by_omission ... ok
+test client::ech::tests::inner_client_hello_length_conceals_inner_name_length ... ok
+test client::test::test_with_ring::tests::test_client_requiring_rpk_accepts_rpk_server ... ok
+test client::ech::tests::inner_client_hello_length_does_not_leak_length_of_omitted_inner_name ... ok
+test client::test::test_with_ring::tests::test_client_requiring_rpk_rejects_server_that_only_demands_x509 ... ok
+test crypto::ring::kx::tests::kxgroup_fmt_yields_name ... ok
+test crypto::ring::quic::test_with_ring::tests::initial_test_vector_v2 ... ok
+test crypto::ring::quic::test_with_ring::tests::key_update_test_vector ... ok
+test crypto::ring::quic::test_with_ring::tests::short_packet_header_protection ... ok
+test crypto::ring::quic::test_with_ring::tests::short_packet_header_protection_v2 ... ok
+test crypto::ring::quic::test_with_ring::tests::test_multipath_aead_basic ... ok
+test client::test::test_with_ring::tests::test_client_requiring_rpk_rejects_server_that_only_offers_x509_id ... ok
+test crypto::ring::quic::test_with_ring::tests::test_multipath_aead_roundtrip ... ok
+test client::test::test_with_ring::tests::test_client_with_custom_verifier_can_accept_ecdsa_sha1_signatures ... ok
+test client::test::test_with_ring::tests::test_client_requiring_rpk_rejects_server_that_only_offers_x509_id_by_omission ... ok
+test client::test::test_with_ring::tests::test_no_renegotiation_scsv_on_tls_1_3 ... ok
+test crypto::ring::sign::tests::can_load_ecdsa_nistp256_pkcs8 ... ok
+test crypto::ring::sign::tests::can_load_ecdsa_nistp256_sec1 ... ok
+test client::test::test_with_ring::tests::test_no_session_ticket_request_on_tls_1_3 ... ok
+test crypto::ring::sign::tests::can_load_rsa2048_pkcs1 ... ok
+test crypto::ring::sign::tests::can_sign_ecdsa_nistp256 ... ok
+test crypto::ring::sign::tests::can_load_rsa2048_pkcs8 ... ok
+test crypto::ring::sign::tests::can_load_eddsa_pkcs8 ... ok
+test crypto::ring::sign::tests::cannot_load_invalid_pkcs8_encoding ... ok
+test crypto::ring::ticketer::tests::aeadticketer_is_debug_and_producestickets ... ok
+test crypto::ring::ticketer::tests::basic_pairwise_test ... ok
+test crypto::ring::sign::tests::can_sign_eddsa ... ok
+test crypto::ring::ticketer::tests::refuses_decrypt_before_encrypt ... ok
+test crypto::ring::ticketer::tests::refuses_decrypt_larger_than_largest_encryption ... ok
+test crypto::ring::ticketer::tests::ticketrotator_remains_usable_over_temporary_ticketer_creation_failure ... ok
+test crypto::ring::ticketer::tests::ticketrotator_switching_test ... ok
+test crypto::ring::ticketer::tests::ticketswitcher_recover_test ... ok
+test crypto::ring::ticketer::tests::ticketswitcher_switching_test ... ok
+test crypto::tests::test_shared_secret_strip_leading_zeros ... ok
+test enums::tests::tls13_signature_restrictions ... ok
+test crypto::ring::sign::tests::can_load_ecdsa_nistp384_pkcs8 ... ok
+test enums::tests::test_enums ... ok
+test error::tests::certificate_error_equality ... ok
+test error::tests::other_error_equality ... ok
+test error::tests::rand_error_mapping ... ok
+test error::tests::time_error_mapping ... ok
+test error::tests::crl_error_equality ... ok
+test error::tests::smoke ... ok
+test hash_hs::test_with_ring::tests::abandon ... ok
+test hash_hs::test_with_ring::tests::buffers_correctly ... ok
+test hash_hs::test_with_ring::tests::clones_correctly ... ok
+test hash_hs::test_with_ring::tests::hashes_correctly ... ok
+test hash_hs::test_with_ring::tests::hashes_message_types ... ok
+test key_log_file::tests::test_created_file_has_owner_only_permissions ... ok
+test crypto::ring::sign::tests::can_sign_rsa2048 ... ok
+test key_log_file::tests::test_env_var_cannot_be_opened ... ok
+test key_log_file::tests::test_env_var_cannot_be_written ... ok
+test key_log_file::tests::test_env_var_is_not_set ... ok
+test limited_cache::tests::test_capacity_one_retains_the_item ... ok
+test limited_cache::tests::test_evicts_after_second_oldest_item_removed ... ok
+test limited_cache::tests::test_evicts_oldest_item ... ok
+test limited_cache::tests::test_get_or_insert_default_and_edit_edits_existing_item ... ok
+test limited_cache::tests::test_evicts_second_oldest_item_if_first_removed ... ok
+test limited_cache::tests::test_get_or_insert_default_and_edit_evicts_old_items_to_meet_capacity ... ok
+test limited_cache::tests::test_removes_all_items ... ok
+test limited_cache::tests::test_updates_existing_item ... ok
+test msgs::codec::tests::interrupted_length_prefixed_buffer_leaves_maximum_length ... ok
+test crypto::ring::sign::tests::can_sign_ecdsa_nistp384 ... ok
+test msgs::deframer::handshake::tests::coalesce ... ok
+test msgs::deframer::handshake::tests::coalesce_rejects_excess_size_message ... ok
+test msgs::deframer::handshake::tests::append ... ok
+test msgs::deframer::handshake::tests::iter_only_returns_full_messages ... ok
+test msgs::deframer::tests::exercise_fuzz_deframer ... ok
+test msgs::deframer::tests::iterate_one_message ... ok
+test msgs::deframer::handshake::tests::handshake_flight ... ok
+test msgs::deframer::tests::iterate_two_messages ... ok
+test msgs::deframer::tests::iterator_empty_before_header_received ... ok
+test msgs::deframer::tests::iterator_invalid_content_type_rejected ... ok
+test msgs::deframer::tests::iterator_excess_message_length_rejected ... ok
+test crypto::ring::sign::tests::can_load_ecdsa_nistp384_sec1 ... ok
+test msgs::deframer::tests::iterator_invalid_protocol_version_rejected ... ok
+test msgs::deframer::tests::iterator_over_many_messages ... ok
+test msgs::deframer::tests::iterator_zero_message_length_rejected ... ok
+test msgs::ffdhe_groups::named_group_ffdhe_group_roundtrip ... ok
+test msgs::enums::tests::test_enums ... ok
+test msgs::fragmenter::tests::fragment_multiple_slices ... ok
+test msgs::fragmenter::tests::non_fragment ... ok
+test msgs::fragmenter::tests::smoke ... ok
+test msgs::handshake::tests::test_ech_config_dupe_exts ... ok
+test msgs::handshake::tests::test_ech_config_mandatory_exts ... ok
+test msgs::handshake_test::accepts_empty_session_id ... ok
+test msgs::handshake_test::accepts_short_session_id ... ok
+test msgs::handshake_test::can_clone_all_server_extensions ... ok
+test msgs::handshake_test::can_clone_all_client_extensions ... ok
+test msgs::handshake_test::can_decode_server_hello_from_api_devicecheck_apple_com ... ok
+test msgs::handshake_test::can_into_owned_all_tls12_handshake_payloads ... ok
+test msgs::handshake_test::can_print_all_client_extensions ... ok
+test msgs::handshake_test::can_print_all_server_extensions ... ok
+test msgs::handshake_test::can_into_owned_all_tls13_handshake_payloads ... ok
+test msgs::handshake_test::can_round_trip_all_tls12_handshake_payloads ... ok
+test msgs::handshake_test::can_round_trip_all_tls13_handshake_payloads ... ok
+test msgs::handshake_test::can_round_trip_cert_status_req_for_ocsp ... ok
+test msgs::handshake_test::can_round_trip_cert_status_req_for_other ... ok
+test msgs::handshake_test::can_round_trip_psk_identity ... ok
+test msgs::handshake_test::can_round_trip_psk_offer ... ok
+test msgs::handshake_test::cannot_read_message_hash_from_network ... ok
+test msgs::handshake_test::client_extensions_basics ... ok
+test msgs::handshake_test::cannot_decode_huge_certificate ... ok
+test msgs::handshake_test::client_extensions_decode_checks_duplicates ... ok
+test msgs::handshake_test::client_extensions_empty ... ok
+test msgs::handshake_test::debug_random ... ok
+test msgs::handshake_test::debug_session_id ... ok
+test msgs::handshake_test::reads_random ... ok
+test msgs::handshake_test::refuses_certificate_ext_with_unknown_type ... ok
+test msgs::handshake_test::refuses_certificate_ext_with_unparsed_bytes ... ok
+test msgs::handshake_test::refuses_certificate_req_ext_with_duplicate ... ok
+test msgs::handshake_test::refuses_certificate_req_ext_with_unparsed_bytes ... ok
+test msgs::handshake_test::refuses_client_exts_with_unparsed_bytes ... ok
+test msgs::handshake_test::refuses_new_session_ticket_ext_with_duplicate_extension ... ok
+test msgs::handshake_test::refuses_new_session_ticket_ext_with_unparsed_bytes ... ok
+test msgs::handshake_test::refuses_server_ext_with_unparsed_bytes ... ok
+test msgs::handshake_test::rejects_duplicate_names_in_sni_extension ... ok
+test msgs::handshake_test::rejects_empty_sni_extension ... ok
+test msgs::handshake_test::rejects_session_id_with_bad_length ... ok
+test msgs::handshake_test::rejects_short_random ... ok
+test msgs::handshake_test::rejects_truncated_session_id ... ok
+test msgs::handshake_test::rejects_truncated_sni ... ok
+test msgs::handshake_test::session_id_with_different_lengths_are_unequal ... ok
+test msgs::handshake_test::test_truncated_client_extension_is_detected ... ok
+test msgs::handshake_test::test_truncated_hello_retry_extension_is_detected ... ok
+test msgs::handshake_test::test_truncated_psk_offer ... ok
+test msgs::handshake_test::can_detect_truncation_of_all_tls12_handshake_payloads ... ok
+test msgs::handshake_test::test_truncated_server_extension_is_detected ... ok
+test msgs::handshake_test::wrapped_dn_encoding ... ok
+test msgs::handshake_test::test_truncated_client_hello_is_detected ... ok
+test msgs::message::outbound::tests::empty_slices_mixed ... ok
+test msgs::message::outbound::tests::split_at_with_multiple_slices ... ok
+test msgs::message::outbound::tests::split_at_with_single_slice ... ok
+test msgs::message::outbound::tests::split_out_of_bounds ... ok
+test msgs::message_test::alert_is_not_handshake ... ok
+test msgs::message_test::construct_all_types ... ok
+test msgs::message_test::debug_payload ... ok
+test msgs::message_test::can_read_safari_client_hello_with_ip_address_in_sni_extension ... ok
+test msgs::message_test::into_wire_format ... ok
+test msgs::message_test::tls13_unpadded_message_rejects_protected_change_cipher_spec ... ok
+test msgs::persist::tests::serversessionvalue_is_debug ... ok
+test msgs::persist::tests::serversessionvalue_no_sni ... ok
+test msgs::persist::tests::serversessionvalue_with_cert ... ok
+test msgs::tests::smoketest ... ok
+test msgs::handshake_test::can_detect_truncation_of_all_tls13_handshake_payloads ... ok
+test quic::tests::auto_traits ... ok
+test record_layer::tests::pre_encrypt_action_checks_limits ... ok
+test record_layer::tests::test_has_decrypted ... ok
+test server::handy::cache::tests::test_serversessionmemorycache_accepts_put ... ok
+test server::handy::cache::tests::test_serversessionmemorycache_drops_to_maintain_size_invariant ... ok
+test server::handy::cache::tests::test_serversessionmemorycache_overwrites_put ... ok
+test server::handy::cache::tests::test_serversessionmemorycache_persists_put ... ok
+test server::handy::cache::tests::test_serversessionmemorycache_size_one_retains_session ... ok
+test server::handy::sni_resolver::tests::test_resolvesservercertusingsni_handles_unknown_name ... ok
+test server::handy::sni_resolver::tests::test_resolvesservercertusingsni_requires_sni ... ok
+test server::handy::tests::test_neverproducestickets_does_nothing ... ok
+test server::handy::tests::test_noserversessionstorage_denies_gets ... ok
+test server::handy::tests::test_noserversessionstorage_denies_takes ... ok
+test server::handy::tests::test_noserversessionstorage_drops_put ... ok
+test server::server_conn::tests::test_read_in_new_state ... ok
+test server::test::null_compression_required ... ok
+test server::test::server_ignores_sni_with_ip_address ... ok
+test server::test::server_rejects_sni_with_illegal_dns_name ... ok
+test server::test::test_with_ring::tests::early_data_accepted_for_first_psk_identity ... ok
+test server::test::test_with_ring::tests::second_client_hello_cannot_change_cipher_suite ... ok
+test server::test::test_with_ring::tests::early_data_rejected_for_later_psk_identity ... ok
+test server::test::test_with_ring::tests::second_client_hello_cannot_withdraw_psk_offer ... ok
+test limited_cache::tests::test_inserts_many_items ... ok
+test server::test::test_with_ring::tests::server_accepts_client_with_no_ecpoints_extension_and_only_ffdhe_cipher_suites ... ok
+test server::test::test_with_ring::tests::test_rpk_only_server_rejects_x509_only_client ... ok
+test server::test::test_with_ring::tests::test_server_rejects_no_extended_master_secret_extension_when_require_ems_or_fips ... ok
+test server::test::test_with_ring::tests::server_picks_ffdhe_group_when_clienthello_has_no_groups_ext ... ok
+test server::test::test_with_ring::tests::server_picks_ffdhe_group_when_clienthello_has_no_ffdhe_group_in_groups_ext ... ok
+test stream::tests::stream_can_be_created_for_connection_and_tcpstream ... ok
+test stream::tests::streamowned_can_be_created_for_client_and_tcpstream ... ok
+test stream::tests::streamowned_can_be_created_for_server_and_tcpstream ... ok
+test suites::test_with_ring::tests::test_scs_is_debug ... ok
+test suites::test_with_ring::tests::test_can_resume_to ... ok
+test server::test::test_with_ring::tests::test_server_requiring_rpk_client_rejects_x509_client ... ok
+test test_macros::test_with_ring::tests::test_each_provider ... ok
+test tls12::test_with_ring::tests::client_ecdhe_invalid ... ok
+test tls13::key_schedule::test_with_ring::tests::empty_hash ... ok
+test tls12::test_with_ring::tests::server_ecdhe_remaining_bytes ... ok
+test tls13::key_schedule::test_with_ring::tests::test_vectors ... ok
+test vecbuf::tests::read_byte_by_byte ... ok
+test vecbuf::tests::short_append_copy_with_limit ... ok
+test verify::assertions_are_debug ... ok
+test webpki::anchors::root_cert_store_debug ... ok
+test webpki::client_verifier::test_with_ring::tests::smoke ... ok
+test webpki::client_verifier::test_with_ring::tests::test_builder_no_roots ... ok
+test webpki::client_verifier::test_with_ring::tests::test_client_verifier_allow_unknown ... ok
+test webpki::client_verifier::test_with_ring::tests::test_client_verifier_ee_only ... ok
+test webpki::client_verifier::test_with_ring::tests::test_client_verifier_no_auth ... ok
+test webpki::client_verifier::test_with_ring::tests::test_client_verifier_enforce_expiration ... ok
+test webpki::client_verifier::test_with_ring::tests::test_client_verifier_optional_auth ... ok
+test webpki::client_verifier::test_with_ring::tests::test_client_verifier_required_auth ... ok
+test webpki::client_verifier::test_with_ring::tests::test_client_verifier_with_crls_optional_auth ... ok
+test webpki::client_verifier::test_with_ring::tests::test_client_verifier_with_crls_required_auth_implicit ... ok
+test webpki::client_verifier::test_with_ring::tests::test_client_verifier_without_crls_required_auth ... ok
+test webpki::client_verifier::test_with_ring::tests::test_client_verifier_without_crls_opptional_auth ... ok
+test webpki::client_verifier::test_with_ring::tests::test_with_crls_multiple_calls ... ok
+test webpki::server_verifier::test_with_ring::tests::test_builder_no_roots ... ok
+test webpki::client_verifier::test_with_ring::tests::test_with_invalid_crls ... ok
+test webpki::server_verifier::test_with_ring::tests::test_server_verifier_allow_unknown ... ok
+test webpki::server_verifier::test_with_ring::tests::test_server_verifier_allow_unknown_ee_only ... ok
+test webpki::server_verifier::test_with_ring::tests::test_server_verifier_ee_only ... ok
+test webpki::server_verifier::test_with_ring::tests::test_server_verifier_enforce_expiration ... ok
+test webpki::server_verifier::test_with_ring::tests::test_with_crls_multiple_calls ... ok
+test webpki::server_verifier::test_with_ring::tests::test_with_invalid_crls ... ok
+test webpki::tests::crl_error_from_webpki ... ok
+test webpki::tests::pki_crl_errors ... ok
+test webpki::verify::tests::certificate_debug ... ok
+test x509::tests::test_empty ... ok
+test x509::tests::test_huge ... ok
+test x509::tests::test_large ... ok
+test msgs::message_test::test_read_fuzz_corpus ... ok
+test x509::tests::test_medium ... ok
+test x509::tests::test_small ... ok
+test x509::tests::test_wrap_in_bit_string ... ok
+test x509::tests::test_gigantic ... ok
+test msgs::message::outbound::tests::exhaustive_splitting ... ok
+test x509::tests::test_ludicrous ... ok
+test vecbuf::tests::every_possible_chunk_interleaving ... ok
+test msgs::handshake_test::client_extensions_ordering ... ok
+
+test result: ok. 237 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s
+
+
+running 237 tests
+test tests_with_ring::tests::all_suites_covered ... ok
+test tests_with_ring::tests::bad_client_max_fragment_sizes ... ok
+test tests_with_ring::tests::buf_read ... ok
+test tests_with_ring::tests::buffered_client_complete_io_for_handshake ... ok
+test tests_with_ring::tests::buffered_both_data_sent ... ok
+test tests_with_ring::tests::buffered_client_data_sent ... ok
+test tests_with_ring::tests::buffered_server_data_sent ... ok
+test tests_with_ring::tests::buffered_client_complete_io_for_write ... ok
+test tests_with_ring::tests::alpn ... ok
+test tests_with_ring::tests::client_can_get_server_cert_after_resumption ... ok
+test tests_with_ring::tests::client_auth_works ... ok
+test tests_with_ring::tests::client_cert_resolve_default ... ok
+test tests_with_ring::tests::client_can_get_server_cert ... ok
+test tests_with_ring::tests::client_check_server_certificate_helper_api ... ok
+test tests_with_ring::tests::client_cert_resolve_server_added_hint ... ok
+test tests_with_ring::tests::client_check_server_valid_purpose ... ok
+test tests_with_ring::tests::client_cert_resolve_server_no_hints ... ok
+test tests_with_ring::tests::client_check_server_certificate_ee_revoked ... ok
+test tests_with_ring::tests::client_close_notify ... ok
+test tests_with_ring::tests::client_closes_uncleanly ... ok
+test tests_with_ring::tests::client_complete_io_for_handshake ... ok
+test tests_with_ring::tests::client_complete_io_for_handshake_eof ... ok
+test tests_with_ring::tests::client_checks_server_certificate_with_given_name ... ok
+test tests_with_ring::tests::client_complete_io_for_read ... ok
+test tests_with_ring::tests::client_complete_io_with_nonblocking_io ... ok
+test tests_with_ring::tests::client_config_is_clone ... ok
+test tests_with_ring::tests::client_connection_is_debug ... ok
+test tests_with_ring::tests::client_connection_rejects_record_containing_subsequent_messages ... ok
+test tests_with_ring::tests::client_check_server_certificate_ee_unknown_revocation ... ok
+test tests_with_ring::tests::client_detects_broken_write_vectored_impl ... ok
+test tests_with_ring::tests::client_fill_buf_returns_wouldblock_when_no_data ... ok
+test tests_with_ring::tests::client_error_is_sticky ... ok
+test tests_with_ring::tests::client_hello_acceptor_rejects_record_containing_subsequent_messages ... ok
+test tests_with_ring::tests::client_flush_does_nothing ... ok
+test tests_with_ring::tests::client_is_send_and_sync ... ok
+test tests_with_ring::tests::client_complete_io_for_write ... ok
+test tests_with_ring::tests::client_check_server_certificate_intermediate_revoked ... ok
+test tests_with_ring::tests::client_check_server_certificate_ee_crl_expired ... ok
+test tests_with_ring::tests::client_read_returns_wouldblock_when_no_data ... ok
+test tests_with_ring::tests::client_rejects_encrypted_extensions_in_server_hello_record ... ok
+test tests_with_ring::tests::client_respects_buffer_limit_post_handshake ... ok
+test tests_with_ring::tests::client_respects_buffer_limit_pre_handshake ... ok
+test tests_with_ring::tests::client_respects_buffer_limit_pre_handshake_with_vectored_write ... ok
+test tests_with_ring::tests::client_stream_handshake_error ... ok
+test tests_with_ring::tests::client_only_attempts_resumption_with_compatible_security ... ok
+test tests_with_ring::tests::client_stream_read_after_renegotiation_refusal ... ok
+test tests_with_ring::tests::client_checks_server_certificate_with_given_ip_address ... ok
+test tests_with_ring::tests::client_streamowned_handshake_error ... ok
+test tests_with_ring::tests::client_trims_terminating_dot ... ok
+test tests_with_ring::tests::client_with_sni_disabled_does_not_send_sni ... ok
+test tests_with_ring::tests::config_builder_for_client_rejects_empty_cipher_suites ... ok
+test tests_with_ring::tests::config_builder_for_client_rejects_empty_kx_groups ... ok
+test tests_with_ring::tests::config_builder_for_client_rejects_incompatible_cipher_suites ... ok
+test tests_with_ring::tests::config_builder_for_client_with_time ... ok
+test tests_with_ring::tests::config_builder_for_server_rejects_empty_cipher_suites ... ok
+test tests_with_ring::tests::config_builder_for_server_rejects_empty_kx_groups ... ok
+test tests_with_ring::tests::config_builder_for_server_rejects_incompatible_cipher_suites ... ok
+test tests_with_ring::tests::config_builder_for_server_with_time ... ok
+test tests_with_ring::tests::client_mandatory_auth_intermediate_revocation_works ... ok
+test tests_with_ring::tests::client_optional_auth_client_revocation_works ... ok
+test tests_with_ring::tests::connection_types_are_not_huge ... ok
+test tests_with_ring::tests::connection_level_alpn_protocols ... ok
+test tests_with_ring::tests::early_data_can_be_rejected_by_server ... ok
+test tests_with_ring::tests::early_data_not_available ... ok
+test tests_with_ring::tests::early_data_not_available_on_server_before_client_hello ... ok
+test tests_with_ring::tests::early_data_is_available_on_resumption ... ok
+test tests_with_ring::tests::early_data_is_limited_on_client ... ok
+test tests_with_ring::tests::client_stream_write ... ok
+test tests_with_ring::tests::client_stream_read ... ok
+test tests_with_ring::tests::hybrid_kx_component_share_offered_but_server_chooses_something_else ... ok
+test tests_with_ring::tests::key_log_for_tls12 ... ok
+test tests_with_ring::tests::large_client_hello_acceptor ... ok
+test tests_with_ring::tests::key_log_for_tls13 ... ok
+test tests_with_ring::tests::exercise_all_key_exchange_methods ... ok
+test tests_with_ring::tests::large_client_hello ... ok
+test tests_with_ring::tests::negotiated_ciphersuite_default ... ok
+test tests_with_ring::tests::new_client_returns_initial_io_state ... ok
+test tests_with_ring::tests::new_server_returns_initial_io_state ... ok
+test tests_with_ring::tests::negotiated_ciphersuite_client ... ok
+test tests_with_ring::tests::server_allow_any_anonymous_or_authenticated_client ... ok
+test tests_with_ring::tests::negotiated_ciphersuite_server_ignoring_client_preference ... ok
+test tests_with_ring::tests::negotiated_ciphersuite_server ... ok
+test tests_with_ring::tests::server_cert_resolve_reduces_sigalgs_for_ecdsa_ciphersuite ... ok
+test tests_with_ring::tests::server_cert_resolve_reduces_sigalgs_for_rsa_ciphersuite ... ok
+test tests_with_ring::tests::server_cert_resolve_with_alpn ... ok
+test tests_with_ring::tests::server_cert_resolve_with_named_groups ... ok
+test tests_with_ring::tests::server_cert_resolve_with_sni ... ok
+test tests_with_ring::tests::resumption_combinations ... ok
+test tests_with_ring::tests::server_closes_uncleanly ... ok
+test tests_with_ring::tests::server_close_notify ... ok
+test tests_with_ring::tests::server_complete_io_for_handshake_ending_with_alert ... ok
+test tests_with_ring::tests::server_complete_io_for_handshake_eof ... ok
+test tests_with_ring::tests::server_complete_io_for_handshake ... ok
+test tests_with_ring::tests::client_mandatory_auth_client_revocation_works ... ok
+test tests_with_ring::tests::server_complete_io_for_read ... ok
+test tests_with_ring::tests::server_config_is_clone ... ok
+test tests_with_ring::tests::server_connection_is_debug ... ok
+test tests_with_ring::tests::server_connection_rejects_record_containing_subsequent_messages ... ok
+test tests_with_ring::tests::server_complete_io_for_write ... ok
+test tests_with_ring::tests::server_detects_excess_early_data ... ok
+test tests_with_ring::tests::server_does_not_negotiate_tls12_after_hrr ... ok
+test tests_with_ring::tests::server_detects_excess_streamed_early_data ... ok
+test tests_with_ring::tests::server_error_is_sticky ... ok
+test tests_with_ring::tests::server_exposes_offered_sni_even_if_resolver_fails ... ok
+test tests_with_ring::tests::server_exposes_offered_sni ... ok
+test tests_with_ring::tests::server_fill_buf_returns_wouldblock_when_no_data ... ok
+test tests_with_ring::tests::server_exposes_offered_sni_smashed_to_lowercase ... ok
+test tests_with_ring::tests::server_flush_does_nothing ... ok
+test tests_with_ring::tests::server_is_send_and_sync ... ok
+test tests_with_ring::tests::server_read_returns_wouldblock_when_no_data ... ok
+test tests_with_ring::tests::server_can_get_client_cert ... ok
+test tests_with_ring::tests::server_respects_buffer_limit_pre_handshake ... ok
+test tests_with_ring::tests::server_respects_buffer_limit_post_handshake ... ok
+test tests_with_ring::tests::server_complete_io_for_write_eof ... ok
+test tests_with_ring::tests::server_respects_buffer_limit_pre_handshake_with_vectored_write ... ok
+test tests_with_ring::tests::server_rejects_finished_in_end_of_early_data_record ... ok
+test tests_with_ring::tests::server_selects_unoffered_alpn_checked ... ok
+test tests_with_ring::tests::server_stream_handshake_error ... ok
+test tests_with_ring::tests::server_selects_unoffered_alpn_unchecked ... ok
+test tests_with_ring::tests::server_streamowned_handshake_error ... ok
+test tests_with_ring::tests::sni_resolver_lower_cases_configured_names ... ok
+test tests_with_ring::tests::sni_resolver_rejects_bad_certs ... ok
+test tests_with_ring::tests::sni_resolver_rejects_wrong_names ... ok
+test tests_with_ring::tests::sni_resolver_lower_cases_queried_names ... ok
+test tests_with_ring::tests::sni_resolver_works ... ok
+test tests_with_ring::tests::stream_flush_would_block_with_pending_output ... ok
+test tests_with_ring::tests::server_can_get_client_cert_after_resumption ... ok
+test tests_with_ring::tests::stream_flush_retries_failed_transport_flush ... ok
+test tests_with_ring::tests::stream_reports_error_after_write_accepted_plaintext ... ok
+test tests_with_ring::tests::stream_write_reports_underlying_io_error_before_plaintext_processed ... ok
+test tests_with_ring::tests::test_acceptor ... ok
+test tests_with_ring::tests::stream_write_swallows_underlying_io_error_after_plaintext_processed ... ok
+test tests_with_ring::tests::test_acceptor_rejected_handshake ... ok
+test tests_with_ring::tests::stream_write_applies_backpressure_to_received_plaintext ... ok
+test tests_with_ring::tests::test_cert_decompression_by_client_produces_invalid_cert_payload ... ok
+test tests_with_ring::tests::test_cert_decompression_by_server_fails ... ok
+test tests_with_ring::tests::test_cert_decompression_by_server_produces_invalid_cert_payload ... ok
+test tests_with_ring::tests::test_automatic_refresh_traffic_keys ... ok
+test tests_with_ring::tests::test_client_config_keyshare ... ok
+test tests_with_ring::tests::test_cert_decompression_by_server_rejects_nonempty_context ... ok
+test tests_with_ring::tests::test_client_construction_fails_if_random_source_fails_in_first_request ... ok
+test tests_with_ring::tests::test_client_construction_fails_if_random_source_fails_in_second_request ... ok
+test tests_with_ring::tests::test_client_config_keyshare_mismatch ... ok
+test tests_with_ring::tests::test_client_attempts_to_use_unsupported_kx_group ... ok
+test tests_with_ring::tests::test_client_fips_service_indicator_includes_require_ems ... ok
+test tests_with_ring::tests::test_client_fips_service_indicator ... ok
+test tests_with_ring::tests::test_client_construction_requires_66_bytes_of_random_material ... ok
+test tests_with_ring::tests::test_client_mtu_reduction ... ok
+test tests_with_ring::tests::test_client_rejects_illegal_tls13_ccs ... ok
+test tests_with_ring::tests::test_client_removes_tls12_session_if_server_sends_undecryptable_first_message ... ok
+test tests_with_ring::tests::test_client_sends_helloretryrequest ... ok
+test tests_with_ring::tests::test_client_uses_uncompressed_certificate_if_compression_fails ... ok
+test tests_with_ring::tests::test_client_tls12_no_resume_after_server_downgrade ... ok
+test tests_with_ring::tests::test_client_sends_share_for_less_preferred_group ... ok
+test tests_with_ring::tests::test_client_write_and_vectored_write_equivalence ... ok
+test tests_with_ring::tests::test_complete_io_errors_if_close_notify_received_too_early ... ok
+test tests_with_ring::tests::test_config_builders_debug ... ok
+test tests_with_ring::tests::test_close_notify_sent_prior_to_handshake_complete ... ok
+test tests_with_ring::tests::test_connection_fips_service_indicator ... ok
+test tests_with_ring::tests::test_debug_server_name_from_ip ... ok
+test tests_with_ring::tests::test_debug_server_name_from_string ... ok
+test tests_with_ring::tests::test_complete_io_with_no_io_needed ... ok
+test tests_with_ring::tests::test_illegal_client_renegotiation_attempt_during_tls12_handshake ... ok
+test tests_with_ring::tests::test_data_after_close_notify_is_ignored ... ok
+test tests_with_ring::tests::test_illegal_client_renegotiation_attempt_after_tls13_handshake ... ok
+test tests_with_ring::tests::test_illegal_server_renegotiation_attempt_after_tls12_handshake ... ok
+test tests_with_ring::tests::test_keys_match ... ok
+test tests_with_ring::tests::test_illegal_server_renegotiation_attempt_after_tls13_handshake ... ok
+test tests_with_ring::tests::test_keys_match_for_all_signing_key_types ... ok
+test tests_with_ring::tests::test_junk_after_close_notify_received ... ok
+test tests_with_ring::tests::test_quic::client_rejects_server_choosing_non_quic_suite ... ok
+test tests_with_ring::tests::test_quic::packet_key_api ... ok
+test tests_with_ring::tests::test_quic::server_rejects_client_hello_spanning_spaces ... ok
+test tests_with_ring::tests::test_quic::test_fragmented_append ... ok
+test tests_with_ring::tests::test_quic::test_quic_client_config_check ... ok
+test tests_with_ring::tests::test_pinned_ocsp_response_given_to_custom_server_cert_verifier ... ok
+test tests_with_ring::tests::test_quic::test_quic_client_rejects_tls12_server ... ok
+test tests_with_ring::tests::test_quic::test_quic_client_rejects_ticket_with_invalid_max_early_data_size ... ok
+test tests_with_ring::tests::server_stream_write ... ok
+test tests_with_ring::tests::test_quic::test_quic_invalid_early_data_size ... ok
+test tests_with_ring::tests::test_quic::test_quic_no_tls13_error ... ok
+test tests_with_ring::tests::test_quic::test_quic_handshake ... ok
+test tests_with_ring::tests::test_quic::test_quic_server_config_check ... ok
+test tests_with_ring::tests::test_quic::test_quic_server_no_params_received ... ok
+test tests_with_ring::tests::test_quic::test_quic_server_no_tls12 ... ok
+test tests_with_ring::tests::test_quic::test_quic_server_rejects_tls12_hello ... ok
+test tests_with_ring::tests::handshakes_complete_and_data_flows_with_gratuitious_max_fragment_sizes ... ok
+test tests_with_ring::tests::test_raw_keys::correct_certificate_type_extensions_from_client_hello ... ok
+test tests_with_ring::tests::test_quic::test_quic_rejects_missing_alpn ... ok
+test tests_with_ring::tests::test_raw_keys::only_server_supports_raw_keys ... ok
+test tests_with_ring::tests::test_read_tls_artificial_eof_after_close_notify ... ok
+test tests_with_ring::tests::test_quic::test_quic_exporter ... ok
+test tests_with_ring::tests::test_received_plaintext_backpressure ... ok
+test tests_with_ring::tests::test_raw_keys::only_client_supports_raw_keys ... ok
+test tests_with_ring::tests::test_refresh_traffic_keys_during_handshake ... ok
+test tests_with_ring::tests::test_no_warning_logging_during_successful_sessions ... ok
+test tests_with_ring::tests::test_refresh_traffic_keys ... ok
+test tests_with_ring::tests::test_second_close_notify_after_handshake ... ok
+test tests_with_ring::tests::test_server_fips_service_indicator ... ok
+test tests_with_ring::tests::test_server_fips_service_indicator_includes_require_ems ... ok
+test tests_with_ring::tests::test_secret_extraction_disabled_or_too_early ... ok
+test tests_with_ring::tests::test_server_rejects_clients_without_any_kx_group_overlap ... ok
+test tests_with_ring::tests::test_server_rejects_clients_without_any_kx_groups ... ok
+test tests_with_ring::tests::test_server_mtu_reduction ... ok
+test tests_with_ring::tests::test_server_uses_uncompressed_certificate_if_compression_fails ... ok
+test tests_with_ring::tests::test_subsequent_close_notify_ignored ... ok
+test tests_with_ring::tests::test_secret_extract_produces_correct_variant ... ok
+test tests_with_ring::tests::test_raw_keys::successful_raw_key_connection_and_correct_peer_certificates ... ok
+test tests_with_ring::tests::test_secret_extraction_enabled ... ok
+test tests_with_ring::tests::test_tls12_exporter ... ok
+test tests_with_ring::tests::test_tls13_client_resumption_does_not_reuse_tickets ... ok
+test tests_with_ring::tests::test_tls13_too_short_early_plaintext_alert ... ok
+test tests_with_ring::tests::test_tls13_late_plaintext_alert ... ok
+test tests_with_ring::tests::test_tls13_valid_early_plaintext_alert ... ok
+test tests_with_ring::tests::test_tls13_exporter_maximum_output_length ... ok
+test tests_with_ring::tests::server_stream_read ... ok
+test tests_with_ring::tests::test_tls13_exporter ... ok
+test tests_with_ring::tests::tls12_connection_fails_after_alert_at_confidentiality_limit ... ok
+test tests_with_ring::tests::tls13_packed_handshake ... ok
+test tests_with_ring::tests::tls12_connection_fails_after_key_reaches_confidentiality_limit ... ok
+test tests_with_ring::tests::tls13_ticket_request_capped_by_server ... ok
+test tests_with_ring::tests::tls12_write_is_not_split_across_confidentiality_limit ... ok
+test tests_with_ring::tests::tls13_keys_are_updated_within_fragmented_write ... ok
+test tests_with_ring::tests::tls13_stateful_resumption ... ok
+test tests_with_ring::tests::tls13_ticket_request_not_sent_when_none ... ok
+test tests_with_ring::tests::tls13_ticket_request_zero_means_no_tickets ... ok
+test tests_with_ring::tests::vectored_write_for_client_appdata ... ok
+test tests_with_ring::tests::vectored_write_for_client_handshake ... ok
+test tests_with_ring::tests::tls13_ticket_request_new_vs_resumed ... ok
+test tests_with_ring::tests::vectored_write_for_server_handshake_no_half_rtt_by_default ... ok
+test tests_with_ring::tests::tls13_stateless_resumption ... ok
+test tests_with_ring::tests::vectored_write_for_server_appdata ... ok
+test tests_with_ring::tests::vectored_write_for_server_handshake_no_half_rtt_with_client_auth ... ok
+test tests_with_ring::tests::vectored_write_for_server_handshake_with_half_rtt_data ... ok
+test tests_with_ring::tests::vectored_write_with_slow_client ... ok
+test tests_with_ring::tests::write_reports_sticky_error ... ok
+test tests_with_ring::tests::versions ... ok
+
+test result: ok. 237 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.00s
+
+
+running 5 tests
+test tests_with_ring::tests::config_builder_for_client_rejects_cipher_suites_without_compatible_kx_groups ... ok
+test tests_with_ring::tests::non_ffdhe_kx_does_not_have_ffdhe_group ... ok
+test tests_with_ring::tests::server_avoids_dhe_cipher_suites_when_client_has_no_known_dhe_in_groups_ext ... ok
+test tests_with_ring::tests::ffdhe_ciphersuite ... ok
+test tests_with_ring::tests::server_avoids_cipher_suite_with_no_common_kx_groups ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+
+running 3 tests
+test run_bogo_tests_aws_lc_rs ... ignored
+test run_bogo_tests_aws_lc_rs_fips ... ignored
+test run_bogo_tests_ring ... ignored
+
+test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 4 tests
+test tests_with_ring::tests::client_verifier_no_schemes ... ok
+test tests_with_ring::tests::client_verifier_no_auth_yes_root ... ok
+test tests_with_ring::tests::client_verifier_fails_properly ... ok
+test tests_with_ring::tests::client_verifier_works ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+
+running 2 tests
+test test_decode_config_list ... ok
+test test_echconfig_serialization ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 2 tests
+test tests_with_ring::tests::exercise_key_log_file_for_client ... ok
+test tests_with_ring::tests::exercise_key_log_file_for_server ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+
+running 1 test
+test test_process_provider ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 7 tests
+test tests_with_ring::tests::client_can_override_certificate_verification_and_offer_no_signature_schemes ... ok
+test tests_with_ring::tests::subrosa_lab_edit ... ok
+test tests_with_ring::tests::client_can_override_certificate_verification_and_reject_tls12_signatures ... ok
+test tests_with_ring::tests::client_can_override_certificate_verification_and_reject_tls13_signatures ... ok
+test tests_with_ring::tests::client_can_request_certain_trusted_cas ... ok
+test tests_with_ring::tests::client_can_override_certificate_verification_and_reject_certificate ... ok
+test tests_with_ring::tests::client_can_override_certificate_verification ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+
+running 27 tests
+test tests_with_ring::tests::app_data_server_to_client ... ok
+test tests_with_ring::tests::close_notify_client_to_server ... ok
+test tests_with_ring::tests::kernel_err_on_handshake_not_complete ... ok
+test tests_with_ring::tests::early_data ... ok
+test tests_with_ring::tests::app_data_client_to_server ... ok
+test tests_with_ring::tests::close_notify_server_to_client ... ok
+test tests_with_ring::tests::full_closure_server_to_client ... ok
+test tests_with_ring::tests::kernel_err_on_secret_extraction_not_enabled ... ok
+test tests_with_ring::tests::junk_after_close_notify_received ... ok
+test tests_with_ring::tests::kernel_initial_traffic_secrets_match ... ok
+test tests_with_ring::tests::kernel_key_updates_tls12 ... ok
+test tests_with_ring::tests::queue_close_notify_is_idempotent ... ok
+test tests_with_ring::tests::rejects_junk ... ok
+test tests_with_ring::tests::kernel_key_updates_tls13 ... ok
+test tests_with_ring::tests::read_traffic_not_consumed_too_early ... ok
+test tests_with_ring::tests::server_receives_incorrect_first_handshake_message ... ok
+test tests_with_ring::tests::server_receives_handshake_byte_by_byte ... ok
+test tests_with_ring::tests::refresh_traffic_keys_automatically ... ok
+test tests_with_ring::tests::refresh_traffic_keys_on_tls12_connection ... ok
+test tests_with_ring::tests::refresh_traffic_keys_manually ... ok
+test tests_with_ring::tests::tls12_handshake_fragmented ... ok
+test tests_with_ring::tests::tls13_packed_handshake ... ok
+test tests_with_ring::tests::tls12_handshake ... ok
+test tests_with_ring::tests::tls13_handshake_fragmented ... ok
+test tests_with_ring::tests::tls13_handshake ... ok
+test tests_with_ring::tests::tls12_connection_fails_after_key_reaches_confidentiality_limit ... ok
+test tests_with_ring::tests::test_secret_extraction_enabled ... ok
+
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+
+running 20 tests
+test rustls/src/builder.rs - builder::ConfigBuilder (line 108) - compile ... ok
+test rustls/src/builder.rs - builder::ConfigBuilder (line 48) - compile ... ok
+test rustls/src/conn/kernel.rs - conn::kernel::KernelConnection<ClientConnectionData>::handle_new_session_ticket (line 167) - compile ... ok
+test rustls/src/lib.rs - (line 146) - compile ... ok
+test rustls/src/lib.rs - (line 161) - compile ... ok
+test rustls/src/manual/mod.rs - manual::_01_impl_vulnerabilities (line 65) ... ignored
+test rustls/src/manual/mod.rs - manual::_06_fips (line 51) ... ignored
+test rustls/src/manual/mod.rs - manual::_06_fips (line 68) ... ignored
+test rustls/src/msgs/handshake.rs - msgs::handshake::DistinguishedName (line 2223) ... ignored
+test rustls/src/msgs/handshake.rs - msgs::handshake::DistinguishedName::in_sequence (line 2240) ... ignored
+test rustls/src/lib.rs - (line 216) - compile ... ok
+test rustls/src/builder.rs - builder::ConfigBuilder (line 84) ... ok
+test rustls/src/server/server_conn.rs - server::server_conn::connection::Acceptor (line 818) - compile ... ok
+test rustls/src/crypto/mod.rs - crypto::CryptoProvider (line 127) ... ok
+test rustls/src/builder.rs - builder::ConfigBuilder (line 32) ... ok
+test rustls/src/webpki/client_verifier.rs - webpki::client_verifier::WebPkiClientVerifier (line 202) - compile ... ok
+test rustls/src/webpki/client_verifier.rs - webpki::client_verifier::WebPkiClientVerifier (line 228) - compile ... ok
+test rustls/src/webpki/client_verifier.rs - webpki::client_verifier::WebPkiClientVerifier (line 215) - compile ... ok
+test rustls/src/webpki/client_verifier.rs - webpki::client_verifier::WebPkiClientVerifier (line 237) - compile ... ok
+test rustls/src/lib.rs - (line 173) ... ok
+
+test result: ok. 15 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+warning: unused imports: `CertificateParams`, `CertifiedIssuer`, `ExtendedKeyUsagePurpose`, `IsCa`, `KeyPair`, and `KeyUsagePurpose`
+  --> rustls/tests/runners/./../api.rs:16:5
+   |
+16 |     CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose,
+   |     ^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^  ^^^^  ^^^^^^^  ^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+   Compiling rustls v0.23.48 (/home/ubuntu/.cache/subrosa-bench/rustls-0.23.48.wt-20560/2/rustls)
+warning: `rustls` (test "api") generated 1 warning (run `cargo fix --test "api" -p rustls` to apply 1 suggestion)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.23s
+     Running unittests src/lib.rs (target/debug/build/rustls/62e5aa5632403bb3/out/rustls-62e5aa5632403bb3)
+     Running tests/runners/api.rs (target/debug/build/rustls/b95c83ebfd4d29d8/out/api-b95c83ebfd4d29d8)
+     Running tests/runners/api_ffdhe.rs (target/debug/build/rustls/d2912c8eee544891/out/api_ffdhe-d2912c8eee544891)
+     Running tests/bogo.rs (target/debug/build/rustls/a433818dfd8243c1/out/bogo-a433818dfd8243c1)
+     Running tests/runners/client_cert_verifier.rs (target/debug/build/rustls/8cf115d0ac75d988/out/client_cert_verifier-8cf115d0ac75d988)
+     Running tests/ech.rs (target/debug/build/rustls/a272ff4723bd15f6/out/ech-a272ff4723bd15f6)
+     Running tests/runners/key_log_file_env.rs (target/debug/build/rustls/95d5933de5a8b05a/out/key_log_file_env-95d5933de5a8b05a)
+     Running tests/process_provider.rs (target/debug/build/rustls/aff050b0a2795d8a/out/process_provider-aff050b0a2795d8a)
+     Running tests/runners/server_cert_verifier.rs (target/debug/build/rustls/b78544928a0bd3f5/out/server_cert_verifier-b78544928a0bd3f5)
+     Running tests/runners/unbuffered.rs (target/debug/build/rustls/2ea0ed232a860f54/out/unbuffered-2ea0ed232a860f54)
+[2026-12-08T18:24:30Z ERROR rustls::common_state] traffic keys exhausted, closing connection to prevent security failure
+   Doc-tests rustls

@@ -1,0 +1,3 @@
+{"name":"hero","exit":0,"seconds":977,"command":"lab hero parallel tests"}
+{"name":"mitts-agents","exit":0,"seconds":26,"command":"lab agents --against /home/ubuntu/.local/opt/mitts/mitts --clients 5 ripgrep"}
+{"name":"study","exit":1,"seconds":2,"command":"lab study"}

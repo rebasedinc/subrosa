@@ -1,0 +1,80 @@
+= note: Cargo reads it from `.cargo/config.toml`, which the export does not write
+warning[SR3012]: `subrosa.lock`: the export leaves out each solution but `default`
+  = note: `Cargo.lock` holds the `default` solution of each domain.
+warning[SR3012]: `fuzz/subrosa.toml`: the export leaves out the fuzz crate `fuzz_glob`
+  = note: Cargo builds no fuzz crate of a package. cargo-fuzz takes its own package.
+warning[SR3010]: crates/ignore/Cargo.toml: the test layout of `ignore` is not imported as written
+  = note: run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: 
+one test crate links once, in place of one link for each file
+  = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = "cargo"`
+warning[SR3004]: `subrosa.toml`: Cargo reads the features of each dependency with another meaning
+  = note: Cargo unifies the features of a dependency over the packages that one command selects. subrosa unifies them 
+over each member of the domain.
+warning[SR3008]: Cargo.toml: `profile.release-lto.incremental` is not imported as written
+  = note: subrosa compiles each first-party crate in an incremental slot where that wins
+warning[SR3004]: crates/cli/Cargo.toml: the requirement `^0.4.18` on member paths in `[dependencies]` is not imported 
+as written
+  = note: export changes `^0.4.18` to `^0.4.19` for `globset`
+warning[SR3004]: crates/grep/Cargo.toml: the requirement `^0.1.16` on member paths in `[dependencies]` is not imported 
+as written
+  = note: export changes `^0.1.16` to `^0.1.17` for `grep-searcher`
+warning[SR3004]: crates/grep/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported 
+as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: crates/grep/Cargo.toml: the requirement `^0.1.9` on member paths in `[dependencies]` is not imported 
+as written
+  = note: export changes `^0.1.9` to `^0.1.10` for `grep-pcre2`
+warning[SR3004]: crates/ignore/Cargo.toml: the requirement `^0.4.18` on member paths in `[dependencies]` is not 
+imported as written
+  = note: export changes `^0.4.18` to `^0.4.19` for `globset`
+warning[SR3004]: crates/pcre2/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported 
+as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: crates/printer/Cargo.toml: the requirement `^0.1.14` on member paths in `[dev-dependencies]` is not 
+imported as written
+  = note: export changes `^0.1.14` to `*` for `grep-regex`
+warning[SR3004]: crates/printer/Cargo.toml: the requirement `^0.1.16` on member paths in `[dependencies]` is not 
+imported as written
+  = note: export changes `^0.1.16` to `^0.1.17` for `grep-searcher`
+warning[SR3004]: crates/printer/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not 
+imported as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: crates/regex/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported 
+as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: crates/searcher/Cargo.toml: the requirement `^0.1.14` on member paths in `[dev-dependencies]` is not 
+imported as written
+  = note: export changes `^0.1.14` to `*` for `grep-regex`
+warning[SR3004]: crates/searcher/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not 
+imported as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: fuzz/Cargo.toml: the `[[bin]]` `fuzz_glob` is not imported as written
+  = note: it is a `fuzz` crate, and `sr test kind:fuzz` replays its corpus `corpus/fuzz_glob/`. `cargo fuzz init` 
+makes git ignore `corpus/`, so the corpus can be on this machine only
+warning[SR3008]: the environment: `CARGO_HOME` is not imported as written
+  = note: subrosa reads sparse crates.io archives from this directory and keeps each verified package in its store
+warning[SR3008]: the environment: `CARGO` is not imported as written
+  = note: subrosa gives each action itself as `CARGO`
+warning[SR3008]: the environment: `RUSTC_WORKSPACE_WRAPPER` is not imported as written
+  = note: subrosa runs no wrapper of rustc: it keys and reuses each compile itself
+warning[SR3008]: the environment: `RUSTC_WRAPPER` is not imported as written
+  = note: subrosa runs no wrapper of rustc: it keys and reuses each compile itself
+The import writes the export of `subrosa.toml` over 10 `Cargo.toml` and `Cargo.lock`. `sr ci` fails while a tracked 
+one differs from its export. subrosa reads none of these files again. It reads none of 1 `Cargo.toml`, 
+`fuzz/Cargo.lock`, and `.cargo/config.toml` either, which stay.
+Finished import in 333ms · 11 manifests and 2 locks written · 13 unsupported, 4 at a boundary, 19 native facilities
+   ok in 0.35s
+ripgrep mitts warning in crates\globset\src\lib.rs: Cargo control true, worktrees [false, true, false, false, false]
+ripgrep sr warning in crates\globset\src\lib.rs: Cargo control true, worktrees [false, true, false, false, false]
+sample ripgrep cold, 5 clients of each mitts 0 Cost { wall: 20.1280748, cpu: Some(84.84375), cpu_counter: "job-accounting", host: Some(Counters { received: 9468272, opens: 42, retransmits: 0 }), device_written: Some(607424512), memory: Memory { peak: 1685913600, measure: CommittedKernel, oom: false, limited: false } }
+ripgrep cold, 5 clients of each: mitts wall 20.128 s (20.128 to 20.128), cpu 84.844 s (84.844 to 84.844), device writes 607424512.000 bytes (607424512.000 to 607424512.000), received 9.5 MB, 42 connections, 0 retransmits
+sample ripgrep cold, 5 clients of each sr 0 Cost { wall: 14.8001679, cpu: Some(56.109375), cpu_counter: "job-accounting", host: Some(Counters { received: 8567451, opens: 7, retransmits: 0 }), device_written: Some(576102400), memory: Memory { peak: 1264971776, measure: CommittedKernel, oom: false, limited: false } }
+ripgrep cold, 5 clients of each: sr wall 14.800 s (14.800 to 14.800), cpu 56.109 s (56.109 to 56.109), device writes 576102400.000 bytes (576102400.000 to 576102400.000), received 8.6 MB, 7 connections, 0 retransmits
+ripgrep cold, 5 clients of each: mitts / sr in each turn, wall 1.360 (1.360 to 1.360), cpu 1.512 (1.512 to 1.512)
+sample ripgrep cold, 5 clients of each, against one client of subrosa sr (one client) 0 Cost { wall: 14.9724518, cpu: Some(53.6875), cpu_counter: "job-accounting", host: Some(Counters { received: 8530675, opens: 2, retransmits: 0 }), device_written: Some(446525440), memory: Memory { peak: 1153003520, measure: CommittedKernel, oom: false, limited: false } }
+ripgrep cold, 5 clients of each, against one client of subrosa: sr (one client) wall 14.972 s (14.972 to 14.972), cpu 53.688 s (53.688 to 53.688), device writes 446525440.000 bytes (446525440.000 to 446525440.000), received 8.5 MB, 2 connections, 0 retransmits
+sample ripgrep cold, 5 clients of each, against one client of subrosa sr 0 Cost { wall: 14.8001679, cpu: Some(56.109375), cpu_counter: "job-accounting", host: Some(Counters { received: 8567451, opens: 7, retransmits: 0 }), device_written: Some(576102400), memory: Memory { peak: 1264971776, measure: CommittedKernel, oom: false, limited: false } }
+ripgrep cold, 5 clients of each, against one client of subrosa: sr wall 14.800 s (14.800 to 14.800), cpu 56.109 s (56.109 to 56.109), device writes 576102400.000 bytes (576102400.000 to 576102400.000), received 8.6 MB, 7 connections, 0 retransmits
+ripgrep cold, 5 clients of each, against one client of subrosa: sr (one client) / sr in each turn, wall 1.012 (1.012 to 1.012), cpu 0.957 (0.957 to 0.957)
+summary: geometric mean of the median ratios, wall 1.360 of 1 gates, cpu 1.512 of 1
+records: C:\Users\Administrator\subrosa\benchmark_results\hero-remote\baselines\windows-c8i-2xlarge\lab.jsonl

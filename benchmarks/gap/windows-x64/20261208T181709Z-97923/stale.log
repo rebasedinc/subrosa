@@ -1,0 +1,64 @@
+build script reads a variable that it does not name: cargo: wrong
+── start the trial sccache server
+sccache: Starting the server...
+sccache: Listening on address 127.0.0.1:4227
+   ok in 0.03s
+build script reads a variable that it does not name: sccache: wrong
+build script reads a variable that it does not name: kache: wrong
+build script reads a variable that it does not name: mitts: wrong
+build script reads a variable that it does not name: mbx: wrong
+build script reads a variable that it does not name: subrosa: failed
+build script reads a file outside its package: cargo: wrong
+── start the trial sccache server
+sccache: Starting the server...
+sccache: Listening on address 127.0.0.1:4227
+   ok in 0.03s
+build script reads a file outside its package: sccache: wrong
+build script reads a file outside its package: kache: wrong
+build script reads a file outside its package: mitts: wrong
+build script reads a file outside its package: mbx: wrong
+build script reads a file outside its package: subrosa: correct
+proc macro reads a file: cargo: wrong
+── start the trial sccache server
+sccache: Starting the server...
+sccache: Listening on address 127.0.0.1:4227
+   ok in 0.03s
+proc macro reads a file: sccache: wrong
+proc macro reads a file: kache: wrong
+proc macro reads a file: mitts: wrong
+proc macro reads a file: mbx: wrong
+proc macro reads a file: subrosa: correct
+proc macro reads a variable: cargo: wrong
+── start the trial sccache server
+sccache: Starting the server...
+sccache: Listening on address 127.0.0.1:4227
+   ok in 0.03s
+proc macro reads a variable: sccache: wrong
+proc macro reads a variable: kache: wrong
+proc macro reads a variable: mitts: wrong
+proc macro reads a variable: mbx: wrong
+proc macro reads a variable: subrosa: failed
+build script reads the commit of its repository: cargo: wrong
+── start the trial sccache server
+sccache: Starting the server...
+sccache: Listening on address 127.0.0.1:4227
+   ok in 0.03s
+build script reads the commit of its repository: sccache: wrong
+build script reads the commit of its repository: kache: wrong
+build script reads the commit of its repository: mitts: wrong
+build script reads the commit of its repository: mbx: wrong
+build script reads the commit of its repository: subrosa: correct
+summary: cargo: 6 wrong and 0 failed of 6 cases
+summary: sccache: 6 wrong and 0 failed of 6 cases
+summary: kache: 6 wrong and 0 failed of 6 cases
+summary: mitts: 6 wrong and 0 failed of 6 cases
+summary: mbx: 6 wrong and 0 failed of 6 cases
+summary: subrosa: 0 wrong and 2 failed of 6 cases
+records: C:\Users\Administrator\subrosa\benchmark_results\hero-remote\baselines\windows-c8i-2xlarge\stale.jsonl
+kept fixture: C:\Users\ADMINI~1\AppData\Local\Temp\sr-tests\bfe33460\73662ec0\0
+error: subrosa: 0 wrong and 2 failed cases
+error: lab stale failed
+mutagen: starting isolated dev-machines daemon
+mutagen: stopping idle dev-machines daemon
+vol-00a6b8ba23dc92c31: deleted
+run evidence: /Users/mr.wolf/.local/state/wt/subrosa/f6-remote2/target/dev-machine/aws-windows-x64/20261208T181709Z-97923

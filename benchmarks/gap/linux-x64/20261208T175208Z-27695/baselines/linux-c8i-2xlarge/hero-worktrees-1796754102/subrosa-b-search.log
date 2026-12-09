@@ -1,0 +1,13 @@
+$ cd "/home/ubuntu/.cache/subrosa-bench/ripgrep.wt-20560/7" && CARGO_HOME="/tmp/sr-tests/c7fbab06/a2355349/0/r/store.cargo-home" "/home/ubuntu/subrosa/target/release/sr" "--set" "store=/tmp/sr-tests/c7fbab06/a2355349/0/r/store" "--set" "toolchains.nightly-2026-11-25=/home/ubuntu/.rustup/toolchains/nightly-2026-11-25-x86_64-unknown-linux-gnu" "--set" "toolchains.stable=/home/ubuntu/.rustup/toolchains/nightly-2026-11-25-x86_64-unknown-linux-gnu" "--offline" "run" "--locked" "-p" "ripgrep" "--bin" "rg" "--" "--no-config" "-j1" "--stats" "-N" "-I" "--color" "never" "needle" "upgrade-input.txt"
+Exited(0)
+needle lower
+
+1 matches
+1 matched lines
+1 files contained matches
+1 files searched
+13 bytes printed
+13 bytes searched
+0.000033 seconds spent searching
+0.000379 seconds total
+build        passed      6ms  54 units reused

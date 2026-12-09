@@ -1,0 +1,91 @@
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.26
+   Compiling libc v0.2.190
+   Compiling pin-project-lite v0.2.17
+   Compiling parking_lot_core v0.9.12
+   Compiling futures-core v0.3.34
+   Compiling cfg-if v1.0.5
+   Compiling smallvec v1.16.2
+   Compiling scopeguard v1.2.0
+   Compiling lock_api v0.4.14
+   Compiling futures-sink v0.3.34
+   Compiling bytes v1.12.1
+   Compiling futures-channel v0.3.34
+   Compiling futures-task v0.3.34
+   Compiling futures-io v0.3.34
+   Compiling memchr v2.8.3
+   Compiling slab v0.4.12
+   Compiling doc-comment v0.3.4
+   Compiling tests-build v0.1.0 (/home/ubuntu/.cache/subrosa-bench/tokio.wt-21270/5/tests-build)
+   Compiling errno v0.3.14
+   Compiling mio v1.2.4
+   Compiling socket2 v0.6.5
+   Compiling parking_lot v0.12.5
+   Compiling signal-hook-registry v1.4.8
+   Compiling syn v2.0.119
+   Compiling syn v3.0.6
+   Compiling tokio-macros v2.7.1 (/home/ubuntu/.cache/subrosa-bench/tokio.wt-21270/5/tokio-macros)
+   Compiling futures-macro v0.3.34
+   Compiling tokio v1.53.1 (/home/ubuntu/.cache/subrosa-bench/tokio.wt-21270/5/tokio)
+   Compiling futures-util v0.3.34
+warning: unused variable: `subrosa_lab_edit_1`
+   --> tokio/src/lib.rs:712:21
+    |
+712 | const _: () = { let subrosa_lab_edit_1 = (); };
+    |                     ^^^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_subrosa_lab_edit_1`
+    |
+note: the lint level is defined here
+   --> tokio/src/lib.rs:711:8
+    |
+711 | #[warn(unused_variables)]
+    |        ^^^^^^^^^^^^^^^^
+
+   Compiling futures-executor v0.3.34
+warning: use of deprecated method `std::sync::atomic::Atomic::<usize>::fetch_update`: renamed to `try_update` for consistency
+   --> tokio/src/runtime/io/scheduled_io.rs:208:32
+    |
+208 |         let _ = self.readiness.fetch_update(AcqRel, Acquire, |curr| {
+    |                                ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+    |
+208 -         let _ = self.readiness.fetch_update(AcqRel, Acquire, |curr| {
+208 +         let _ = self.readiness.try_update(AcqRel, Acquire, |curr| {
+    |
+
+   Compiling futures v0.3.34
+   Compiling tests-integration v0.1.0 (/home/ubuntu/.cache/subrosa-bench/tokio.wt-21270/5/tests-integration)
+   Compiling tokio-stream v0.1.18 (/home/ubuntu/.cache/subrosa-bench/tokio.wt-21270/5/tokio-stream)
+   Compiling tokio-util v0.7.18 (/home/ubuntu/.cache/subrosa-bench/tokio.wt-21270/5/tokio-util)
+   Compiling tokio-test v0.4.5 (/home/ubuntu/.cache/subrosa-bench/tokio.wt-21270/5/tokio-test)
+warning: `tokio` (lib) generated 2 warnings (run `cargo fix --lib -p tokio` to apply 2 suggestions)
+warning: unused dependency `doc-comment`
+  --> tests-integration/Cargo.toml:61:1
+   |
+61 | doc-comment = "0.3.1"
+   | ^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `doc-comment`
+warning: unused dependency `futures`
+  --> tests-integration/Cargo.toml:62:1
+   |
+62 | futures = { version = "0.3.0", features = ["async-await"] }
+   | ^^^^^^^
+   |
+help: consider removing the dependency on `futures`
+warning: unused dependency `tokio`
+  --> tests-integration/Cargo.toml:59:1
+   |
+59 | tokio = { version = "1.0.0", path = "../tokio" }
+   | ^^^^^
+   |
+help: consider removing the dependency on `tokio`
+warning: `tests-integration` (manifest) generated 3 warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 18.52s

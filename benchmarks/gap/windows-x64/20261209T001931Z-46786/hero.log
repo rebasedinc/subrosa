@@ -1,0 +1,80 @@
+imported as written
+  = note: export changes `^0.23.22` to `^0.23.48` for `rustls`
+warning[SR3004]: rustls-provider-test/Cargo.toml: the requirement `^0.23.8` on member paths in `[dependencies]` is not 
+imported as written
+  = note: export changes `^0.23.8` to `^0.23.48` for `rustls`
+warning[SR3004]: rustls-test/Cargo.toml: the requirement `*` on member paths in `[dependencies]` is not imported as 
+written
+  = note: export changes `*` to `^0.23.48` for `rustls`
+warning[SR3004]: rustls/Cargo.toml: the features `ring`, `custom-provider` of the tests of `rustls` is not imported as 
+written
+  = note: Cargo builds each member in one build, so the tests of `rustls` get the features that `bogo`, 
+`rustls-ci-bench`, `rustls-fuzz` enable. subrosa builds them with the features that the request names (`--features`)
+warning[SR3008]: the environment: `CARGO_HOME` is not imported as written
+  = note: subrosa reads sparse crates.io archives from this directory and keeps each verified package in its store
+warning[SR3008]: the environment: `CARGO` is not imported as written
+  = note: subrosa gives each action itself as `CARGO`
+warning[SR3008]: the environment: `RUSTC_WORKSPACE_WRAPPER` is not imported as written
+  = note: subrosa runs no wrapper of rustc: it keys and reuses each compile itself
+warning[SR3008]: the environment: `RUSTC_WRAPPER` is not imported as written
+  = note: subrosa runs no wrapper of rustc: it keys and reuses each compile itself
+warning[SR6002]: `serde 1.0.229` is yanked, and it stays because the lock holds it
+warning[SR6002]: `pin-project-lite 0.2.18` is yanked, and it stays because the lock holds it
+warning[SR6002]: `serde_core 1.0.229` is yanked, and it stays because the lock holds it
+warning[SR6002]: `serde_derive 1.0.229` is yanked, and it stays because the lock holds it
+warning[SR6014]: `rust-version` 1.71.0 does not hold: no versions of the dependencies build with it
+  = note: Because no version of `zlib-rs` matches `^0.6` (`0.6.0`–`0.6.9` (10 versions), each needs rustc 1.75.0, 
+above `rust-version` 1.71.0), the requirements have no solution.
+  = note: `default` stays usable
+  = help: require `zlib-rs 0.1.1` at `workspace.deps.zlib-rs` in `subrosa.toml`
+  = help: raise `rust-version` of `rustls` to 1.75.0
+The import writes the export of `subrosa.toml` over 13 `Cargo.toml` and `Cargo.lock`. `sr ci` fails while a tracked 
+one differs from its export. subrosa reads none of these files again. It reads none of 1 `Cargo.toml`, 
+`fuzz/Cargo.lock`, and `.cargo/config.toml` either, which stay.
+Finished import in 2.34s · 14 manifests and 2 locks written · 5 unsupported, 12 at a boundary, 29 native facilities
+   ok in 2.59s
+kept fixture: C:\Users\ADMINI~1\AppData\Local\Temp\sr-tests\bfe33460\a805956d\0
+error: subrosa-suite: it exited with code 1
+{"type":"case","package":"rustls","crate":"unbuffered","kind":"test","name":"tests_with_ring::tests::refresh_traffic_ke
+ys_manually","outcome":"passed","status":"exit 
+0","duration":53981,"stdout":null,"stderr":null,"reused":null,"seed":"ce2b855e73d4b14e"}
+{"type":"case","package":"rustls","crate":"unbuffered","kind":"test","name":"tests_with_ring::tests::refresh_traffic_ke
+ys_on_tls12_connection","outcome":"passed","status":"exit 
+0","duration":55188,"stdout":null,"stderr":null,"reused":null,"seed":"5c834bef5b5abff4"}
+{"type":"case","package":"rustls","crate":"unbuffered","kind":"test","name":"tests_with_ring::tests::rejects_junk","out
+come":"passed","status":"exit 0","duration":34953,"stdout":null,"stderr":null,"reused":null,"seed":"d1dece2af152ef0e"}
+{"type":"case","package":"rustls","crate":"unbuffered","kind":"test","name":"tests_with_ring::tests::server_receives_ha
+ndshake_byte_by_byte","outcome":"passed","status":"exit 
+0","duration":48670,"stdout":null,"stderr":null,"reused":null,"seed":"f74f38ddb9418893"}
+{"type":"case","package":"rustls","crate":"unbuffered","kind":"test","name":"tests_with_ring::tests::server_receives_in
+correct_first_handshake_message","outcome":"passed","status":"exit 
+0","duration":42838,"stdout":null,"stderr":null,"reused":null,"seed":"90dc7111dcd6b3fd"}
+{"type":"case","package":"rustls","crate":"unbuffered","kind":"test","name":"tests_with_ring::tests::test_secret_extrac
+tion_enabled","outcome":"passed","status":"exit 
+0","duration":84749,"stdout":null,"stderr":null,"reused":null,"seed":"ed626af876adc96e"}
+{"type":"case","package":"rustls","crate":"unbuffered","kind":"test","name":"tests_with_ring::tests::tls12_connection_f
+ails_after_key_reaches_confidentiality_limit","outcome":"passed","status":"exit 
+0","duration":56633,"stdout":null,"stderr":null,"reused":null,"seed":"3b610ee0ebd85746"}
+{"type":"case","package":"rustls","crate":"unbuffered","kind":"test","name":"tests_with_ring::tests::tls12_handshake","
+outcome":"passed","status":"exit 
+0","duration":50433,"stdout":null,"stderr":null,"reused":null,"seed":"016c31d69abad0ec"}
+{"type":"case","package":"rustls","crate":"unbuffered","kind":"test","name":"tests_with_ring::tests::tls12_handshake_fr
+agmented","outcome":"passed","status":"exit 
+0","duration":38006,"stdout":null,"stderr":null,"reused":null,"seed":"cbd54983b92cc039"}
+{"type":"case","package":"rustls","crate":"unbuffered","kind":"test","name":"tests_with_ring::tests::tls13_handshake","
+outcome":"passed","status":"exit 
+0","duration":41934,"stdout":null,"stderr":null,"reused":null,"seed":"faa31e6c43c88ffe"}
+{"type":"case","package":"rustls","crate":"unbuffered","kind":"test","name":"tests_with_ring::tests::tls13_handshake_fr
+agmented","outcome":"passed","status":"exit 
+0","duration":36438,"stdout":null,"stderr":null,"reused":null,"seed":"789d970eaf39c76f"}
+{"type":"case","package":"rustls","crate":"unbuffered","kind":"test","name":"tests_with_ring::tests::tls13_packed_hands
+hake","outcome":"passed","status":"exit 
+0","duration":23519,"stdout":null,"stderr":null,"reused":null,"seed":"61b6ac88578ae463"}
+{"type":"test","package":"rustls","crate":"unbuffered","kind":"test","harness":"libtest","class":"shared","status":"exi
+t 0","duration":919260,"stdout":null,"stderr":null,"counters":{}}
+{"type":"tests","runs":11,"passed":532,"failed":0,"ignored":8,"filtered":0,"unstarted":0,"verified":0,"differed":0}
+{"type":"diagnostic","severity":"error","code":"SR5032","message":"`C:\\Program Files (x86)\\Windows 
+Kits\\10\\include\\10.0.28000.0\\cppwinrt` changed while subrosa used it","source":null,"labels":[],"notes":["the 
+result could mix two states of the inputs, so subrosa publishes no part of it"],"help":["run the command again"]}
+worktrees retained at C:\Users\Administrator\.cache/subrosa-bench\rustls-0.23.48.wt-3448
+error: lab hero failed

@@ -1,0 +1,36 @@
+cargo: cargo 1.102.0-nightly (ae8f06eb4 2026-11-21)
+mitts: mitts 0.5.10 (dd263888f91f6a9cafc2fdb7e066c298a88b31b8)
+── build the release subrosa
+   ok in 0.06s
+sr: subrosa 0.1.0
+── servo_arc: cargo fetch
+    Updating crates.io index
+ Downloading crates ...
+  Downloaded stable_deref_trait v1.2.1
+  Downloaded unicode-ident v1.0.27
+  Downloaded quote v1.0.47
+  Downloaded serde_derive v1.0.229
+  Downloaded serde_core v1.0.229
+  Downloaded proc-macro2 v1.0.107
+  Downloaded serde v1.0.229
+  Downloaded syn v3.0.10
+   ok in 0.27s
+── servo_arc: mitts fetch
+    Updating crates.io index
+ Downloading crates ...
+  Downloaded unicode-ident v1.0.27
+  Downloaded proc-macro2 v1.0.107
+  Downloaded quote v1.0.47
+  Downloaded stable_deref_trait v1.2.1
+  Downloaded serde_derive v1.0.229
+  Downloaded serde_core v1.0.229
+  Downloaded serde v1.0.229
+  Downloaded syn v3.0.10
+   ok in 0.28s
+── servo_arc: subrosa fetch
+error[SR1010]: `/home/ubuntu/.cache/subrosa-bench/study/servo_arc-0.6.0.wt-209952/24` is a Cargo project with no `subrosa.toml`
+  = help: run `sr import` to write native manifests beside the Cargo files
+kept fixture: /tmp/sr-tests/c7fbab06/1feab48d/0
+error: servo_arc: subrosa fetch failed (exit status: 1)
+worktrees retained at /home/ubuntu/.cache/subrosa-bench/study/servo_arc-0.6.0.wt-209952
+error: lab study failed

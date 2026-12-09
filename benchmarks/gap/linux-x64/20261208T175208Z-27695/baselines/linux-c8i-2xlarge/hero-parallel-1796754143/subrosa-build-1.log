@@ -1,0 +1,13 @@
+warning: unused variable: `subrosa_lab_edit_1`
+   --> tokio/src/lib.rs:714:21
+    |
+714 | const _: () = { let subrosa_lab_edit_1 = (); };
+    |                     ^^^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_subrosa_lab_edit_1`
+    |
+note: the lint level is defined here
+   --> tokio/src/lib.rs:713:8
+    |
+713 | #[warn(unused_variables)]
+    |        ^^^^^^^^^^^^^^^^
+
+build        passed    5.87s  7 units compiled · 26 units reused

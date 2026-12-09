@@ -1,0 +1,540 @@
+$ cd "/home/ubuntu/.cache/subrosa-bench/rustls-0.23.48.wt-20560/3" && env -u CARGO_BUILD_BUILD_DIR -u CARGO_BUILD_PROFILE -u CARGO_BUILD_TARGET -u CARGO_BUILD_TARGET_DIR -u CARGO_ENCODED_RUSTDOCFLAGS -u CARGO_ENCODED_RUSTFLAGS -u CARGO_INCREMENTAL -u CARGO_INSTALL_PROFILE -u CARGO_TARGET_DIR -u CI -u RUSTC -u RUSTC_BOOTSTRAP -u RUSTDOC -u SUBROSA_BLESS CARGO="/home/ubuntu/.rustup/toolchains/nightly-2026-11-25-x86_64-unknown-linux-gnu/bin/cargo" CARGO_HOME="/tmp/sr-tests/c7fbab06/6eddc445/0/r/home" RUSTC_WORKSPACE_WRAPPER="" RUSTC_WRAPPER="" RUSTDOCFLAGS="" RUSTFLAGS="" RUSTUP_AUTO_INSTALL="0" RUSTUP_TOOLCHAIN="nightly-2026-11-25" "/home/ubuntu/.cargo/bin/cargo-nextest" "nextest" "run" "--locked" "--no-fail-fast" "-p" "rustls" "--no-default-features" "--features" "ring,std,tls12,logging"
+Exited(0)
+warning: unused imports: `CertificateParams`, `CertifiedIssuer`, `ExtendedKeyUsagePurpose`, `IsCa`, `KeyPair`, and `KeyUsagePurpose`
+  --> rustls/tests/runners/./../api.rs:16:5
+   |
+16 |     CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose,
+   |     ^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^  ^^^^  ^^^^^^^  ^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+   Compiling rustls v0.23.48 (/home/ubuntu/.cache/subrosa-bench/rustls-0.23.48.wt-20560/3/rustls)
+warning: `rustls` (test "api") generated 1 warning (run `cargo fix --test "api" -p rustls` to apply 1 suggestion)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.24s
+────────────
+ Nextest run ID ca78a172-d88f-482f-88b7-a4e9a09de1ee with nextest profile: default
+    Starting 522 tests across 10 binaries (3 tests skipped)
+        PASS [   0.003s] (  1/522) rustls client::ech::tests::test_with_ring::hello_retry_request::ech_acceptance_in_server_hello_after_rejection_in_hello_retry_request
+        PASS [   0.004s] (  2/522) rustls bs_debug::tests::debug
+        PASS [   0.004s] (  3/522) rustls client::ech::tests::test_with_ring::hello_retry_request::ech_rejection_in_server_hello_after_acceptance_in_hello_retry_request
+        PASS [   0.004s] (  4/522) rustls client::ech::tests::server_hello_conf_alters_server_hello_random
+        PASS [   0.006s] (  5/522) rustls client::ech::tests::inner_client_hello_length_conceals_inner_name_length
+        PASS [   0.003s] (  6/522) rustls client::handy::test_with_ring::tests::test_noclientsessionstorage_does_nothing
+        PASS [   0.004s] (  7/522) rustls client::handy::test_with_ring::tests::test_clientsessionmemorycache_evicts_oldest_server
+        PASS [   0.005s] (  8/522) rustls client::handy::test_with_ring::tests::debug_of_session_types
+        PASS [   0.009s] (  9/522) rustls client::ech::tests::inner_client_hello_length_does_not_leak_length_of_omitted_inner_name
+        PASS [   0.005s] ( 10/522) rustls client::handy::test_with_ring::tests::test_clientsessionmemorycache_small_sizes_retain_server
+        PASS [   0.005s] ( 11/522) rustls client::test::test_with_ring::tests::cas_extension_in_client_hello_if_server_verifier_requests_it
+        PASS [   0.005s] ( 12/522) rustls client::test::test_with_ring::tests::test_client_does_not_offer_sha1
+        PASS [   0.005s] ( 13/522) rustls client::test::test_with_ring::tests::test_client_rejects_no_extended_master_secret_extension_when_require_ems_or_fips
+        PASS [   0.005s] ( 14/522) rustls client::test::test_with_ring::tests::test_client_rejects_hrr_with_varied_session_id
+        PASS [   0.004s] ( 15/522) rustls client::test::test_with_ring::tests::test_client_rejects_protected_change_cipher_spec
+        PASS [   0.004s] ( 16/522) rustls client::test::test_with_ring::tests::test_client_requiring_rpk_accepts_rpk_server
+        PASS [   0.005s] ( 17/522) rustls client::test::test_with_ring::tests::test_client_requiring_rpk_rejects_server_that_only_demands_x509
+        PASS [   0.004s] ( 18/522) rustls client::test::test_with_ring::tests::test_client_requiring_rpk_rejects_server_that_only_offers_x509_id
+        PASS [   0.005s] ( 19/522) rustls client::test::test_with_ring::tests::test_client_with_custom_verifier_can_accept_ecdsa_sha1_signatures
+        PASS [   0.005s] ( 20/522) rustls client::test::test_with_ring::tests::test_client_requiring_rpk_rejects_server_that_only_demands_x509_by_omission
+        PASS [   0.005s] ( 21/522) rustls client::test::test_with_ring::tests::test_client_requiring_rpk_rejects_server_that_only_offers_x509_id_by_omission
+        PASS [   0.005s] ( 22/522) rustls client::test::test_with_ring::tests::test_no_renegotiation_scsv_on_tls_1_3
+        PASS [   0.004s] ( 23/522) rustls crypto::ring::kx::tests::kxgroup_fmt_yields_name
+        PASS [   0.005s] ( 24/522) rustls client::test::test_with_ring::tests::test_no_session_ticket_request_on_tls_1_3
+        PASS [   0.004s] ( 25/522) rustls crypto::ring::quic::test_with_ring::tests::key_update_test_vector
+        PASS [   0.004s] ( 26/522) rustls crypto::ring::quic::test_with_ring::tests::short_packet_header_protection_v2
+        PASS [   0.004s] ( 27/522) rustls crypto::ring::quic::test_with_ring::tests::short_packet_header_protection
+        PASS [   0.005s] ( 28/522) rustls crypto::ring::quic::test_with_ring::tests::initial_test_vector_v2
+        PASS [   0.003s] ( 29/522) rustls crypto::ring::quic::test_with_ring::tests::test_multipath_aead_basic
+        PASS [   0.004s] ( 30/522) rustls crypto::ring::sign::tests::can_load_ecdsa_nistp256_pkcs8
+        PASS [   0.004s] ( 31/522) rustls crypto::ring::quic::test_with_ring::tests::test_multipath_aead_roundtrip
+        PASS [   0.004s] ( 32/522) rustls crypto::ring::sign::tests::can_load_ecdsa_nistp256_sec1
+        PASS [   0.004s] ( 33/522) rustls crypto::ring::sign::tests::can_load_ecdsa_nistp384_pkcs8
+        PASS [   0.005s] ( 34/522) rustls crypto::ring::sign::tests::can_load_ecdsa_nistp384_sec1
+        PASS [   0.004s] ( 35/522) rustls crypto::ring::sign::tests::can_load_eddsa_pkcs8
+        PASS [   0.004s] ( 36/522) rustls crypto::ring::sign::tests::can_load_rsa2048_pkcs8
+        PASS [   0.004s] ( 37/522) rustls crypto::ring::sign::tests::can_load_rsa2048_pkcs1
+        PASS [   0.003s] ( 38/522) rustls crypto::ring::sign::tests::can_sign_ecdsa_nistp256
+        PASS [   0.003s] ( 39/522) rustls crypto::ring::sign::tests::can_sign_eddsa
+        PASS [   0.006s] ( 40/522) rustls crypto::ring::sign::tests::can_sign_ecdsa_nistp384
+        PASS [   0.005s] ( 41/522) rustls crypto::ring::sign::tests::can_sign_rsa2048
+        PASS [   0.004s] ( 42/522) rustls crypto::ring::ticketer::tests::aeadticketer_is_debug_and_producestickets
+        PASS [   0.004s] ( 43/522) rustls crypto::ring::sign::tests::cannot_load_invalid_pkcs8_encoding
+        PASS [   0.003s] ( 44/522) rustls crypto::ring::ticketer::tests::refuses_decrypt_before_encrypt
+        PASS [   0.005s] ( 45/522) rustls crypto::ring::ticketer::tests::basic_pairwise_test
+        PASS [   0.004s] ( 46/522) rustls crypto::ring::ticketer::tests::refuses_decrypt_larger_than_largest_encryption
+        PASS [   0.004s] ( 47/522) rustls crypto::ring::ticketer::tests::ticketrotator_switching_test
+        PASS [   0.004s] ( 48/522) rustls crypto::ring::ticketer::tests::ticketswitcher_recover_test
+        PASS [   0.004s] ( 49/522) rustls crypto::ring::ticketer::tests::ticketrotator_remains_usable_over_temporary_ticketer_creation_failure
+        PASS [   0.003s] ( 50/522) rustls crypto::ring::ticketer::tests::ticketswitcher_switching_test
+        PASS [   0.003s] ( 51/522) rustls crypto::tests::test_shared_secret_strip_leading_zeros
+        PASS [   0.004s] ( 52/522) rustls enums::tests::test_enums
+        PASS [   0.003s] ( 53/522) rustls error::tests::other_error_equality
+        PASS [   0.004s] ( 54/522) rustls error::tests::certificate_error_equality
+        PASS [   0.003s] ( 55/522) rustls error::tests::rand_error_mapping
+        PASS [   0.004s] ( 56/522) rustls error::tests::crl_error_equality
+        PASS [   0.005s] ( 57/522) rustls enums::tests::tls13_signature_restrictions
+        PASS [   0.003s] ( 58/522) rustls error::tests::time_error_mapping
+        PASS [   0.004s] ( 59/522) rustls error::tests::smoke
+        PASS [   0.003s] ( 60/522) rustls hash_hs::test_with_ring::tests::clones_correctly
+        PASS [   0.004s] ( 61/522) rustls hash_hs::test_with_ring::tests::abandon
+        PASS [   0.004s] ( 62/522) rustls hash_hs::test_with_ring::tests::buffers_correctly
+        PASS [   0.004s] ( 63/522) rustls hash_hs::test_with_ring::tests::hashes_correctly
+        PASS [   0.003s] ( 64/522) rustls key_log_file::tests::test_env_var_cannot_be_opened
+        PASS [   0.004s] ( 65/522) rustls hash_hs::test_with_ring::tests::hashes_message_types
+        PASS [   0.004s] ( 66/522) rustls key_log_file::tests::test_created_file_has_owner_only_permissions
+        PASS [   0.003s] ( 67/522) rustls key_log_file::tests::test_env_var_is_not_set
+        PASS [   0.004s] ( 68/522) rustls key_log_file::tests::test_env_var_cannot_be_written
+        PASS [   0.004s] ( 69/522) rustls limited_cache::tests::test_capacity_one_retains_the_item
+        PASS [   0.003s] ( 70/522) rustls limited_cache::tests::test_evicts_after_second_oldest_item_removed
+        PASS [   0.003s] ( 71/522) rustls limited_cache::tests::test_get_or_insert_default_and_edit_edits_existing_item
+        PASS [   0.004s] ( 72/522) rustls limited_cache::tests::test_evicts_oldest_item
+        PASS [   0.004s] ( 73/522) rustls limited_cache::tests::test_evicts_second_oldest_item_if_first_removed
+        PASS [   0.003s] ( 74/522) rustls limited_cache::tests::test_removes_all_items
+        PASS [   0.005s] ( 75/522) rustls limited_cache::tests::test_get_or_insert_default_and_edit_evicts_old_items_to_meet_capacity
+        PASS [   0.003s] ( 76/522) rustls limited_cache::tests::test_updates_existing_item
+        PASS [   0.004s] ( 77/522) rustls msgs::codec::tests::interrupted_length_prefixed_buffer_leaves_maximum_length
+        PASS [   0.004s] ( 78/522) rustls msgs::deframer::handshake::tests::append
+        PASS [   0.003s] ( 79/522) rustls msgs::deframer::handshake::tests::coalesce_rejects_excess_size_message
+        PASS [   0.005s] ( 80/522) rustls msgs::deframer::handshake::tests::handshake_flight
+        PASS [   0.003s] ( 81/522) rustls msgs::deframer::tests::iterate_one_message
+        PASS [   0.006s] ( 82/522) rustls msgs::deframer::handshake::tests::coalesce
+        PASS [   0.010s] ( 83/522) rustls limited_cache::tests::test_inserts_many_items
+        PASS [   0.004s] ( 84/522) rustls msgs::deframer::handshake::tests::iter_only_returns_full_messages
+        PASS [   0.007s] ( 85/522) rustls msgs::deframer::tests::exercise_fuzz_deframer
+        PASS [   0.003s] ( 86/522) rustls msgs::deframer::tests::iterator_empty_before_header_received
+        PASS [   0.003s] ( 87/522) rustls msgs::deframer::tests::iterator_invalid_content_type_rejected
+        PASS [   0.004s] ( 88/522) rustls msgs::deframer::tests::iterate_two_messages
+        PASS [   0.004s] ( 89/522) rustls msgs::deframer::tests::iterator_excess_message_length_rejected
+        PASS [   0.004s] ( 90/522) rustls msgs::deframer::tests::iterator_invalid_protocol_version_rejected
+        PASS [   0.003s] ( 91/522) rustls msgs::deframer::tests::iterator_zero_message_length_rejected
+        PASS [   0.003s] ( 92/522) rustls msgs::enums::tests::test_enums
+        PASS [   0.004s] ( 93/522) rustls msgs::deframer::tests::iterator_over_many_messages
+        PASS [   0.004s] ( 94/522) rustls msgs::ffdhe_groups::named_group_ffdhe_group_roundtrip
+        PASS [   0.004s] ( 95/522) rustls msgs::fragmenter::tests::fragment_multiple_slices
+        PASS [   0.003s] ( 96/522) rustls msgs::fragmenter::tests::smoke
+        PASS [   0.005s] ( 97/522) rustls msgs::fragmenter::tests::non_fragment
+        PASS [   0.003s] ( 98/522) rustls msgs::handshake::tests::test_ech_config_dupe_exts
+        PASS [   0.004s] ( 99/522) rustls msgs::handshake::tests::test_ech_config_mandatory_exts
+        PASS [   0.004s] (100/522) rustls msgs::handshake_test::accepts_empty_session_id
+        PASS [   0.003s] (101/522) rustls msgs::handshake_test::accepts_short_session_id
+        PASS [   0.003s] (102/522) rustls msgs::handshake_test::can_decode_server_hello_from_api_devicecheck_apple_com
+        PASS [   0.004s] (103/522) rustls msgs::handshake_test::can_clone_all_server_extensions
+        PASS [   0.004s] (104/522) rustls msgs::handshake_test::can_clone_all_client_extensions
+        PASS [   0.003s] (105/522) rustls msgs::handshake_test::can_into_owned_all_tls12_handshake_payloads
+        PASS [   0.004s] (106/522) rustls msgs::handshake_test::can_into_owned_all_tls13_handshake_payloads
+        PASS [   0.005s] (107/522) rustls msgs::handshake_test::can_print_all_client_extensions
+        PASS [   0.004s] (108/522) rustls msgs::handshake_test::can_print_all_server_extensions
+        PASS [   0.009s] (109/522) rustls msgs::handshake_test::can_detect_truncation_of_all_tls12_handshake_payloads
+        PASS [   0.009s] (110/522) rustls msgs::handshake_test::can_detect_truncation_of_all_tls13_handshake_payloads
+        PASS [   0.005s] (111/522) rustls msgs::handshake_test::can_round_trip_all_tls12_handshake_payloads
+        PASS [   0.004s] (112/522) rustls msgs::handshake_test::can_round_trip_all_tls13_handshake_payloads
+        PASS [   0.003s] (113/522) rustls msgs::handshake_test::can_round_trip_cert_status_req_for_ocsp
+        PASS [   0.003s] (114/522) rustls msgs::handshake_test::can_round_trip_cert_status_req_for_other
+        PASS [   0.003s] (115/522) rustls msgs::handshake_test::cannot_read_message_hash_from_network
+        PASS [   0.004s] (116/522) rustls msgs::handshake_test::cannot_decode_huge_certificate
+        PASS [   0.004s] (117/522) rustls msgs::handshake_test::can_round_trip_psk_identity
+        PASS [   0.004s] (118/522) rustls msgs::handshake_test::can_round_trip_psk_offer
+        PASS [   0.003s] (119/522) rustls msgs::handshake_test::client_extensions_basics
+        PASS [   0.004s] (120/522) rustls msgs::handshake_test::client_extensions_decode_checks_duplicates
+        PASS [   0.003s] (121/522) rustls msgs::handshake_test::refuses_certificate_ext_with_unknown_type
+        PASS [   0.004s] (122/522) rustls msgs::handshake_test::debug_random
+        PASS [   0.004s] (123/522) rustls msgs::handshake_test::debug_session_id
+        PASS [   0.005s] (124/522) rustls msgs::handshake_test::client_extensions_empty
+        PASS [   0.005s] (125/522) rustls msgs::handshake_test::reads_random
+        PASS [   0.003s] (126/522) rustls msgs::handshake_test::refuses_certificate_req_ext_with_duplicate
+        PASS [   0.003s] (127/522) rustls msgs::handshake_test::refuses_certificate_req_ext_with_unparsed_bytes
+        PASS [   0.004s] (128/522) rustls msgs::handshake_test::refuses_certificate_ext_with_unparsed_bytes
+        PASS [   0.004s] (129/522) rustls msgs::handshake_test::refuses_client_exts_with_unparsed_bytes
+        PASS [   0.004s] (130/522) rustls msgs::handshake_test::refuses_new_session_ticket_ext_with_duplicate_extension
+        PASS [   0.003s] (131/522) rustls msgs::handshake_test::refuses_new_session_ticket_ext_with_unparsed_bytes
+        PASS [   0.003s] (132/522) rustls msgs::handshake_test::refuses_server_ext_with_unparsed_bytes
+        PASS [   0.004s] (133/522) rustls msgs::handshake_test::rejects_duplicate_names_in_sni_extension
+        PASS [   0.004s] (134/522) rustls msgs::handshake_test::rejects_empty_sni_extension
+        PASS [   0.004s] (135/522) rustls msgs::handshake_test::rejects_session_id_with_bad_length
+        PASS [   0.003s] (136/522) rustls msgs::handshake_test::rejects_short_random
+        PASS [   0.003s] (137/522) rustls msgs::handshake_test::rejects_truncated_session_id
+        PASS [   0.004s] (138/522) rustls msgs::handshake_test::rejects_truncated_sni
+        PASS [   0.004s] (139/522) rustls msgs::handshake_test::session_id_with_different_lengths_are_unequal
+        PASS [   0.003s] (140/522) rustls msgs::handshake_test::test_truncated_hello_retry_extension_is_detected
+        PASS [   0.004s] (141/522) rustls msgs::handshake_test::test_truncated_client_extension_is_detected
+        PASS [   0.004s] (142/522) rustls msgs::handshake_test::test_truncated_client_hello_is_detected
+        PASS [   0.003s] (143/522) rustls msgs::handshake_test::test_truncated_server_extension_is_detected
+        PASS [   0.003s] (144/522) rustls msgs::message::outbound::tests::empty_slices_mixed
+        PASS [   0.004s] (145/522) rustls msgs::handshake_test::test_truncated_psk_offer
+        PASS [   0.004s] (146/522) rustls msgs::handshake_test::wrapped_dn_encoding
+        PASS [   0.003s] (147/522) rustls msgs::message::outbound::tests::split_at_with_multiple_slices
+        PASS [   0.003s] (148/522) rustls msgs::message::outbound::tests::split_out_of_bounds
+        PASS [   0.003s] (149/522) rustls msgs::message_test::alert_is_not_handshake
+        PASS [   0.004s] (150/522) rustls msgs::message::outbound::tests::split_at_with_single_slice
+        PASS [   0.003s] (151/522) rustls msgs::message_test::can_read_safari_client_hello_with_ip_address_in_sni_extension
+        PASS [   0.004s] (152/522) rustls msgs::message_test::debug_payload
+        PASS [   0.004s] (153/522) rustls msgs::message_test::construct_all_types
+        PASS [   0.004s] (154/522) rustls msgs::message_test::into_wire_format
+        PASS [   0.004s] (155/522) rustls msgs::persist::tests::serversessionvalue_is_debug
+        PASS [   0.004s] (156/522) rustls msgs::persist::tests::serversessionvalue_no_sni
+        PASS [   0.006s] (157/522) rustls msgs::message_test::tls13_unpadded_message_rejects_protected_change_cipher_spec
+        PASS [   0.003s] (158/522) rustls msgs::persist::tests::serversessionvalue_with_cert
+        PASS [   0.004s] (159/522) rustls msgs::tests::smoketest
+        PASS [   0.003s] (160/522) rustls record_layer::tests::pre_encrypt_action_checks_limits
+        PASS [   0.004s] (161/522) rustls quic::tests::auto_traits
+        PASS [   0.004s] (162/522) rustls record_layer::tests::test_has_decrypted
+        PASS [   0.003s] (163/522) rustls server::handy::cache::tests::test_serversessionmemorycache_drops_to_maintain_size_invariant
+        PASS [   0.004s] (164/522) rustls server::handy::cache::tests::test_serversessionmemorycache_accepts_put
+        PASS [   0.003s] (165/522) rustls server::handy::cache::tests::test_serversessionmemorycache_persists_put
+        PASS [   0.004s] (166/522) rustls server::handy::cache::tests::test_serversessionmemorycache_overwrites_put
+        PASS [   0.004s] (167/522) rustls server::handy::cache::tests::test_serversessionmemorycache_size_one_retains_session
+        PASS [   0.003s] (168/522) rustls server::handy::sni_resolver::tests::test_resolvesservercertusingsni_requires_sni
+        PASS [   0.004s] (169/522) rustls server::handy::sni_resolver::tests::test_resolvesservercertusingsni_handles_unknown_name
+        PASS [   0.023s] (170/522) rustls msgs::message_test::test_read_fuzz_corpus
+        PASS [   0.004s] (171/522) rustls server::handy::tests::test_neverproducestickets_does_nothing
+        PASS [   0.003s] (172/522) rustls server::handy::tests::test_noserversessionstorage_denies_gets
+        PASS [   0.004s] (173/522) rustls server::handy::tests::test_noserversessionstorage_denies_takes
+        PASS [   0.003s] (174/522) rustls server::handy::tests::test_noserversessionstorage_drops_put
+        PASS [   0.004s] (175/522) rustls server::server_conn::tests::test_read_in_new_state
+        PASS [   0.003s] (176/522) rustls server::test::null_compression_required
+        PASS [   0.004s] (177/522) rustls server::test::server_ignores_sni_with_ip_address
+        PASS [   0.005s] (178/522) rustls server::test::server_rejects_sni_with_illegal_dns_name
+        PASS [   0.004s] (179/522) rustls server::test::test_with_ring::tests::early_data_rejected_for_later_psk_identity
+        PASS [   0.006s] (180/522) rustls server::test::test_with_ring::tests::early_data_accepted_for_first_psk_identity
+        PASS [   0.005s] (181/522) rustls server::test::test_with_ring::tests::second_client_hello_cannot_change_cipher_suite
+        PASS [   0.004s] (182/522) rustls server::test::test_with_ring::tests::second_client_hello_cannot_withdraw_psk_offer
+        PASS [   0.004s] (183/522) rustls server::test::test_with_ring::tests::server_accepts_client_with_no_ecpoints_extension_and_only_ffdhe_cipher_suites
+        PASS [   0.004s] (184/522) rustls server::test::test_with_ring::tests::test_rpk_only_server_rejects_x509_only_client
+        PASS [   0.007s] (185/522) rustls server::test::test_with_ring::tests::server_picks_ffdhe_group_when_clienthello_has_no_ffdhe_group_in_groups_ext
+        PASS [   0.006s] (186/522) rustls server::test::test_with_ring::tests::server_picks_ffdhe_group_when_clienthello_has_no_groups_ext
+        PASS [   0.004s] (187/522) rustls server::test::test_with_ring::tests::test_server_rejects_no_extended_master_secret_extension_when_require_ems_or_fips
+        PASS [   0.004s] (188/522) rustls server::test::test_with_ring::tests::test_server_requiring_rpk_client_rejects_x509_client
+        PASS [   0.003s] (189/522) rustls stream::tests::streamowned_can_be_created_for_client_and_tcpstream
+        PASS [   0.003s] (190/522) rustls stream::tests::streamowned_can_be_created_for_server_and_tcpstream
+        PASS [   0.004s] (191/522) rustls stream::tests::stream_can_be_created_for_connection_and_tcpstream
+        PASS [   0.004s] (192/522) rustls suites::test_with_ring::tests::test_can_resume_to
+        PASS [   0.003s] (193/522) rustls suites::test_with_ring::tests::test_scs_is_debug
+        PASS [   0.003s] (194/522) rustls test_macros::test_with_ring::tests::test_each_provider
+        PASS [   0.004s] (195/522) rustls tls12::test_with_ring::tests::client_ecdhe_invalid
+        PASS [   0.004s] (196/522) rustls tls13::key_schedule::test_with_ring::tests::empty_hash
+        PASS [   0.004s] (197/522) rustls tls13::key_schedule::test_with_ring::tests::test_vectors
+        PASS [   0.005s] (198/522) rustls tls12::test_with_ring::tests::server_ecdhe_remaining_bytes
+        PASS [   0.004s] (199/522) rustls vecbuf::tests::read_byte_by_byte
+        PASS [   0.003s] (200/522) rustls vecbuf::tests::short_append_copy_with_limit
+        PASS [   0.004s] (201/522) rustls verify::assertions_are_debug
+        PASS [   0.004s] (202/522) rustls webpki::anchors::root_cert_store_debug
+        PASS [   0.004s] (203/522) rustls webpki::client_verifier::test_with_ring::tests::smoke
+        PASS [   0.004s] (204/522) rustls webpki::client_verifier::test_with_ring::tests::test_builder_no_roots
+        PASS [   0.003s] (205/522) rustls webpki::client_verifier::test_with_ring::tests::test_client_verifier_allow_unknown
+        PASS [   0.005s] (206/522) rustls webpki::client_verifier::test_with_ring::tests::test_client_verifier_enforce_expiration
+        PASS [   0.005s] (207/522) rustls webpki::client_verifier::test_with_ring::tests::test_client_verifier_ee_only
+        PASS [   0.003s] (208/522) rustls webpki::client_verifier::test_with_ring::tests::test_client_verifier_no_auth
+        PASS [   0.004s] (209/522) rustls webpki::client_verifier::test_with_ring::tests::test_client_verifier_optional_auth
+        PASS [   0.004s] (210/522) rustls webpki::client_verifier::test_with_ring::tests::test_client_verifier_required_auth
+        PASS [   0.003s] (211/522) rustls webpki::client_verifier::test_with_ring::tests::test_client_verifier_with_crls_optional_auth
+        PASS [   0.003s] (212/522) rustls webpki::client_verifier::test_with_ring::tests::test_client_verifier_without_crls_required_auth
+        PASS [   0.004s] (213/522) rustls webpki::client_verifier::test_with_ring::tests::test_client_verifier_without_crls_opptional_auth
+        PASS [   0.004s] (214/522) rustls webpki::client_verifier::test_with_ring::tests::test_client_verifier_with_crls_required_auth_implicit
+        PASS [   0.003s] (215/522) rustls webpki::client_verifier::test_with_ring::tests::test_with_crls_multiple_calls
+        PASS [   0.004s] (216/522) rustls webpki::server_verifier::test_with_ring::tests::test_builder_no_roots
+        PASS [   0.004s] (217/522) rustls webpki::client_verifier::test_with_ring::tests::test_with_invalid_crls
+        PASS [   0.003s] (218/522) rustls webpki::server_verifier::test_with_ring::tests::test_server_verifier_allow_unknown
+        PASS [   0.004s] (219/522) rustls webpki::server_verifier::test_with_ring::tests::test_server_verifier_ee_only
+        PASS [   0.004s] (220/522) rustls webpki::server_verifier::test_with_ring::tests::test_server_verifier_allow_unknown_ee_only
+        PASS [   0.003s] (221/522) rustls webpki::server_verifier::test_with_ring::tests::test_server_verifier_enforce_expiration
+        PASS [   0.004s] (222/522) rustls webpki::server_verifier::test_with_ring::tests::test_with_invalid_crls
+        PASS [   0.003s] (223/522) rustls webpki::tests::crl_error_from_webpki
+        PASS [   0.004s] (224/522) rustls webpki::server_verifier::test_with_ring::tests::test_with_crls_multiple_calls
+        PASS [   0.003s] (225/522) rustls webpki::tests::pki_crl_errors
+        PASS [   0.004s] (226/522) rustls webpki::verify::tests::certificate_debug
+        PASS [   0.006s] (227/522) rustls x509::tests::test_empty
+        PASS [   0.005s] (228/522) rustls x509::tests::test_huge
+        PASS [   0.004s] (229/522) rustls x509::tests::test_large
+        PASS [   0.004s] (230/522) rustls x509::tests::test_medium
+        PASS [   0.014s] (231/522) rustls x509::tests::test_gigantic
+        PASS [   0.005s] (232/522) rustls x509::tests::test_small
+        PASS [   0.003s] (233/522) rustls x509::tests::test_wrap_in_bit_string
+        PASS [   0.003s] (234/522) rustls::api tests_with_ring::tests::all_suites_covered
+        PASS [   0.006s] (235/522) rustls::api tests_with_ring::tests::bad_client_max_fragment_sizes
+        PASS [   0.009s] (236/522) rustls::api tests_with_ring::tests::buf_read
+        PASS [   0.011s] (237/522) rustls::api tests_with_ring::tests::buffered_both_data_sent
+        PASS [   0.007s] (238/522) rustls::api tests_with_ring::tests::buffered_client_complete_io_for_handshake
+        PASS [   0.167s] (239/522) rustls msgs::message::outbound::tests::exhaustive_splitting
+        PASS [   0.062s] (240/522) rustls::api tests_with_ring::tests::alpn
+        PASS [   0.016s] (241/522) rustls::api tests_with_ring::tests::buffered_client_data_sent
+        PASS [   0.037s] (242/522) rustls::api tests_with_ring::tests::buffered_client_complete_io_for_write
+        PASS [   0.018s] (243/522) rustls::api tests_with_ring::tests::buffered_server_data_sent
+        PASS [   0.071s] (244/522) rustls::api tests_with_ring::tests::client_can_get_server_cert
+        PASS [   0.240s] (245/522) rustls vecbuf::tests::every_possible_chunk_interleaving
+        PASS [   0.064s] (246/522) rustls::api tests_with_ring::tests::client_cert_resolve_default
+        PASS [   0.142s] (247/522) rustls::api tests_with_ring::tests::client_auth_works
+        PASS [   0.138s] (248/522) rustls::api tests_with_ring::tests::client_can_get_server_cert_after_resumption
+        PASS [   0.063s] (249/522) rustls::api tests_with_ring::tests::client_cert_resolve_server_added_hint
+        PASS [   0.281s] (250/522) rustls x509::tests::test_ludicrous
+        PASS [   0.063s] (251/522) rustls::api tests_with_ring::tests::client_cert_resolve_server_no_hints
+        PASS [   0.012s] (252/522) rustls::api tests_with_ring::tests::client_check_server_certificate_helper_api
+        PASS [   0.004s] (253/522) rustls::api tests_with_ring::tests::client_check_server_valid_purpose
+        PASS [   0.427s] (254/522) rustls msgs::handshake_test::client_extensions_ordering
+        PASS [   0.102s] (255/522) rustls::api tests_with_ring::tests::client_check_server_certificate_ee_revoked
+        PASS [   0.020s] (256/522) rustls::api tests_with_ring::tests::client_close_notify
+        PASS [   0.019s] (257/522) rustls::api tests_with_ring::tests::client_closes_uncleanly
+        PASS [   0.010s] (258/522) rustls::api tests_with_ring::tests::client_complete_io_for_handshake
+        PASS [   0.122s] (259/522) rustls::api tests_with_ring::tests::client_check_server_certificate_ee_unknown_revocation
+        PASS [   0.075s] (260/522) rustls::api tests_with_ring::tests::client_checks_server_certificate_with_given_name
+        PASS [   0.005s] (261/522) rustls::api tests_with_ring::tests::client_complete_io_for_handshake_eof
+        PASS [   0.012s] (262/522) rustls::api tests_with_ring::tests::client_complete_io_with_nonblocking_io
+        PASS [   0.004s] (263/522) rustls::api tests_with_ring::tests::client_config_is_clone
+        PASS [   0.005s] (264/522) rustls::api tests_with_ring::tests::client_connection_is_debug
+        PASS [   0.125s] (265/522) rustls::api tests_with_ring::tests::client_check_server_certificate_intermediate_revoked
+        PASS [   0.004s] (266/522) rustls::api tests_with_ring::tests::client_detects_broken_write_vectored_impl
+        PASS [   0.006s] (267/522) rustls::api tests_with_ring::tests::client_connection_rejects_record_containing_subsequent_messages
+        PASS [   0.004s] (268/522) rustls::api tests_with_ring::tests::client_error_is_sticky
+        PASS [   0.005s] (269/522) rustls::api tests_with_ring::tests::client_fill_buf_returns_wouldblock_when_no_data
+        PASS [   0.004s] (270/522) rustls::api tests_with_ring::tests::client_flush_does_nothing
+        PASS [   0.004s] (271/522) rustls::api tests_with_ring::tests::client_hello_acceptor_rejects_record_containing_subsequent_messages
+        PASS [   0.004s] (272/522) rustls::api tests_with_ring::tests::client_is_send_and_sync
+        PASS [   0.204s] (273/522) rustls::api tests_with_ring::tests::client_check_server_certificate_ee_crl_expired
+        PASS [   0.057s] (274/522) rustls::api tests_with_ring::tests::client_complete_io_for_read
+        PASS [   0.057s] (275/522) rustls::api tests_with_ring::tests::client_complete_io_for_write
+        PASS [   0.006s] (276/522) rustls::api tests_with_ring::tests::client_read_returns_wouldblock_when_no_data
+        PASS [   0.010s] (277/522) rustls::api tests_with_ring::tests::client_rejects_encrypted_extensions_in_server_hello_record
+        PASS [   0.013s] (278/522) rustls::api tests_with_ring::tests::client_respects_buffer_limit_post_handshake
+        PASS [   0.045s] (279/522) rustls::api tests_with_ring::tests::client_only_attempts_resumption_with_compatible_security
+        PASS [   0.011s] (280/522) rustls::api tests_with_ring::tests::client_respects_buffer_limit_pre_handshake
+        PASS [   0.008s] (281/522) rustls::api tests_with_ring::tests::client_respects_buffer_limit_pre_handshake_with_vectored_write
+        PASS [   0.006s] (282/522) rustls::api tests_with_ring::tests::client_stream_handshake_error
+        PASS [   0.032s] (283/522) rustls::api tests_with_ring::tests::client_stream_read_after_renegotiation_refusal
+        PASS [   0.157s] (284/522) rustls::api tests_with_ring::tests::client_optional_auth_client_revocation_works
+        PASS [   0.009s] (285/522) rustls::api tests_with_ring::tests::client_streamowned_handshake_error
+        PASS [   0.130s] (286/522) rustls::api tests_with_ring::tests::client_stream_read
+        PASS [   0.015s] (287/522) rustls::api tests_with_ring::tests::client_trims_terminating_dot
+        PASS [   0.004s] (288/522) rustls::api tests_with_ring::tests::config_builder_for_client_rejects_empty_cipher_suites
+        PASS [   0.011s] (289/522) rustls::api tests_with_ring::tests::client_with_sni_disabled_does_not_send_sni
+        PASS [   0.004s] (290/522) rustls::api tests_with_ring::tests::config_builder_for_client_rejects_empty_kx_groups
+        PASS [   0.110s] (291/522) rustls::api tests_with_ring::tests::client_stream_write
+        PASS [   0.003s] (292/522) rustls::api tests_with_ring::tests::config_builder_for_client_rejects_incompatible_cipher_suites
+        PASS [   0.333s] (293/522) rustls::api tests_with_ring::tests::client_checks_server_certificate_with_given_ip_address
+        PASS [   0.004s] (294/522) rustls::api tests_with_ring::tests::config_builder_for_client_with_time
+        PASS [   0.004s] (295/522) rustls::api tests_with_ring::tests::config_builder_for_server_rejects_empty_cipher_suites
+        PASS [   0.004s] (296/522) rustls::api tests_with_ring::tests::config_builder_for_server_rejects_empty_kx_groups
+        PASS [   0.004s] (297/522) rustls::api tests_with_ring::tests::config_builder_for_server_rejects_incompatible_cipher_suites
+        PASS [   0.004s] (298/522) rustls::api tests_with_ring::tests::config_builder_for_server_with_time
+        PASS [   0.003s] (299/522) rustls::api tests_with_ring::tests::connection_types_are_not_huge
+        PASS [   0.010s] (300/522) rustls::api tests_with_ring::tests::early_data_is_limited_on_client
+        PASS [   0.015s] (301/522) rustls::api tests_with_ring::tests::connection_level_alpn_protocols
+        PASS [   0.015s] (302/522) rustls::api tests_with_ring::tests::early_data_can_be_rejected_by_server
+        PASS [   0.004s] (303/522) rustls::api tests_with_ring::tests::early_data_not_available
+        PASS [   0.004s] (304/522) rustls::api tests_with_ring::tests::early_data_not_available_on_server_before_client_hello
+        PASS [   0.016s] (305/522) rustls::api tests_with_ring::tests::early_data_is_available_on_resumption
+        PASS [   0.011s] (306/522) rustls::api tests_with_ring::tests::key_log_for_tls12
+        PASS [   0.011s] (307/522) rustls::api tests_with_ring::tests::hybrid_kx_component_share_offered_but_server_chooses_something_else
+        PASS [   0.007s] (308/522) rustls::api tests_with_ring::tests::large_client_hello
+        PASS [   0.004s] (309/522) rustls::api tests_with_ring::tests::large_client_hello_acceptor
+        PASS [   0.027s] (310/522) rustls::api tests_with_ring::tests::exercise_all_key_exchange_methods
+        PASS [   0.018s] (311/522) rustls::api tests_with_ring::tests::key_log_for_tls13
+        PASS [   0.262s] (312/522) rustls::api tests_with_ring::tests::client_mandatory_auth_intermediate_revocation_works
+        PASS [   0.055s] (313/522) rustls::api tests_with_ring::tests::negotiated_ciphersuite_default
+        PASS [   0.006s] (314/522) rustls::api tests_with_ring::tests::new_client_returns_initial_io_state
+        PASS [   0.007s] (315/522) rustls::api tests_with_ring::tests::new_server_returns_initial_io_state
+        PASS [   0.073s] (316/522) rustls::api tests_with_ring::tests::negotiated_ciphersuite_client
+        PASS [   0.075s] (317/522) rustls::api tests_with_ring::tests::negotiated_ciphersuite_server
+        PASS [   0.083s] (318/522) rustls::api tests_with_ring::tests::negotiated_ciphersuite_server_ignoring_client_preference
+        PASS [   0.032s] (319/522) rustls::api tests_with_ring::tests::server_allow_any_anonymous_or_authenticated_client
+        PASS [   0.004s] (320/522) rustls::api tests_with_ring::tests::server_cert_resolve_reduces_sigalgs_for_ecdsa_ciphersuite
+        PASS [   0.005s] (321/522) rustls::api tests_with_ring::tests::server_cert_resolve_reduces_sigalgs_for_rsa_ciphersuite
+        PASS [   0.017s] (322/522) rustls::api tests_with_ring::tests::server_cert_resolve_with_alpn
+        PASS [   0.015s] (323/522) rustls::api tests_with_ring::tests::server_cert_resolve_with_named_groups
+        PASS [   0.017s] (324/522) rustls::api tests_with_ring::tests::server_cert_resolve_with_sni
+        PASS [   0.097s] (325/522) rustls::api tests_with_ring::tests::server_can_get_client_cert
+        PASS [   0.429s] (326/522) rustls::api tests_with_ring::tests::client_mandatory_auth_client_revocation_works
+        PASS [   0.019s] (327/522) rustls::api tests_with_ring::tests::server_close_notify
+        PASS [   0.006s] (328/522) rustls::api tests_with_ring::tests::server_complete_io_for_handshake_ending_with_alert
+        PASS [   0.005s] (329/522) rustls::api tests_with_ring::tests::server_complete_io_for_handshake_eof
+        PASS [   0.017s] (330/522) rustls::api tests_with_ring::tests::server_closes_uncleanly
+        PASS [   0.129s] (331/522) rustls::api tests_with_ring::tests::resumption_combinations
+        PASS [   0.039s] (332/522) rustls::api tests_with_ring::tests::server_complete_io_for_handshake
+        PASS [   0.003s] (333/522) rustls::api tests_with_ring::tests::server_config_is_clone
+        PASS [   0.004s] (334/522) rustls::api tests_with_ring::tests::server_connection_is_debug
+        PASS [   0.004s] (335/522) rustls::api tests_with_ring::tests::server_connection_rejects_record_containing_subsequent_messages
+        PASS [   0.011s] (336/522) rustls::api tests_with_ring::tests::server_detects_excess_early_data
+        PASS [   0.272s] (337/522) rustls::api tests_with_ring::tests::handshakes_complete_and_data_flows_with_gratuitious_max_fragment_sizes
+        PASS [   0.009s] (338/522) rustls::api tests_with_ring::tests::server_detects_excess_streamed_early_data
+        PASS [   0.055s] (339/522) rustls::api tests_with_ring::tests::server_complete_io_for_read
+        PASS [   0.056s] (340/522) rustls::api tests_with_ring::tests::server_complete_io_for_write
+        PASS [   0.004s] (341/522) rustls::api tests_with_ring::tests::server_error_is_sticky
+        PASS [   0.005s] (342/522) rustls::api tests_with_ring::tests::server_does_not_negotiate_tls12_after_hrr
+        PASS [   0.004s] (343/522) rustls::api tests_with_ring::tests::server_fill_buf_returns_wouldblock_when_no_data
+        PASS [   0.058s] (344/522) rustls::api tests_with_ring::tests::server_complete_io_for_write_eof
+        PASS [   0.008s] (345/522) rustls::api tests_with_ring::tests::server_exposes_offered_sni_even_if_resolver_fails
+        PASS [   0.005s] (346/522) rustls::api tests_with_ring::tests::server_flush_does_nothing
+        PASS [   0.005s] (347/522) rustls::api tests_with_ring::tests::server_read_returns_wouldblock_when_no_data
+        PASS [   0.016s] (348/522) rustls::api tests_with_ring::tests::server_exposes_offered_sni
+        PASS [   0.014s] (349/522) rustls::api tests_with_ring::tests::server_exposes_offered_sni_smashed_to_lowercase
+        PASS [   0.007s] (350/522) rustls::api tests_with_ring::tests::server_is_send_and_sync
+        PASS [   0.174s] (351/522) rustls::api tests_with_ring::tests::server_can_get_client_cert_after_resumption
+        PASS [   0.005s] (352/522) rustls::api tests_with_ring::tests::server_selects_unoffered_alpn_checked
+        PASS [   0.008s] (353/522) rustls::api tests_with_ring::tests::server_respects_buffer_limit_pre_handshake_with_vectored_write
+        PASS [   0.005s] (354/522) rustls::api tests_with_ring::tests::server_selects_unoffered_alpn_unchecked
+        PASS [   0.010s] (355/522) rustls::api tests_with_ring::tests::server_respects_buffer_limit_post_handshake
+        PASS [   0.013s] (356/522) rustls::api tests_with_ring::tests::server_rejects_finished_in_end_of_early_data_record
+        PASS [   0.011s] (357/522) rustls::api tests_with_ring::tests::server_respects_buffer_limit_pre_handshake
+        PASS [   0.005s] (358/522) rustls::api tests_with_ring::tests::server_stream_handshake_error
+        PASS [   0.003s] (359/522) rustls::api tests_with_ring::tests::sni_resolver_rejects_bad_certs
+        PASS [   0.006s] (360/522) rustls::api tests_with_ring::tests::server_streamowned_handshake_error
+        PASS [   0.003s] (361/522) rustls::api tests_with_ring::tests::sni_resolver_rejects_wrong_names
+        PASS [   0.010s] (362/522) rustls::api tests_with_ring::tests::sni_resolver_lower_cases_queried_names
+        PASS [   0.010s] (363/522) rustls::api tests_with_ring::tests::sni_resolver_lower_cases_configured_names
+        PASS [   0.011s] (364/522) rustls::api tests_with_ring::tests::sni_resolver_works
+        PASS [   0.008s] (365/522) rustls::api tests_with_ring::tests::stream_flush_retries_failed_transport_flush
+        PASS [   0.010s] (366/522) rustls::api tests_with_ring::tests::stream_reports_error_after_write_accepted_plaintext
+        PASS [   0.011s] (367/522) rustls::api tests_with_ring::tests::stream_flush_would_block_with_pending_output
+        PASS [   0.007s] (368/522) rustls::api tests_with_ring::tests::stream_write_reports_underlying_io_error_before_plaintext_processed
+        PASS [   0.010s] (369/522) rustls::api tests_with_ring::tests::stream_write_applies_backpressure_to_received_plaintext
+        PASS [   0.004s] (370/522) rustls::api tests_with_ring::tests::test_acceptor_rejected_handshake
+        PASS [   0.008s] (371/522) rustls::api tests_with_ring::tests::test_acceptor
+        PASS [   0.010s] (372/522) rustls::api tests_with_ring::tests::stream_write_swallows_underlying_io_error_after_plaintext_processed
+        PASS [   0.007s] (373/522) rustls::api tests_with_ring::tests::test_cert_decompression_by_client_produces_invalid_cert_payload
+        PASS [   0.012s] (374/522) rustls::api tests_with_ring::tests::test_cert_decompression_by_server_fails
+        PASS [   0.011s] (375/522) rustls::api tests_with_ring::tests::test_cert_decompression_by_server_produces_invalid_cert_payload
+        PASS [   0.008s] (376/522) rustls::api tests_with_ring::tests::test_cert_decompression_by_server_rejects_nonempty_context
+        PASS [   0.004s] (377/522) rustls::api tests_with_ring::tests::test_client_config_keyshare_mismatch
+        PASS [   0.003s] (378/522) rustls::api tests_with_ring::tests::test_client_construction_fails_if_random_source_fails_in_first_request
+        PASS [   0.010s] (379/522) rustls::api tests_with_ring::tests::test_client_config_keyshare
+        PASS [   0.025s] (380/522) rustls::api tests_with_ring::tests::test_automatic_refresh_traffic_keys
+        PASS [   0.012s] (381/522) rustls::api tests_with_ring::tests::test_client_attempts_to_use_unsupported_kx_group
+        PASS [   0.003s] (382/522) rustls::api tests_with_ring::tests::test_client_construction_fails_if_random_source_fails_in_second_request
+        PASS [   0.004s] (383/522) rustls::api tests_with_ring::tests::test_client_fips_service_indicator
+        PASS [   0.004s] (384/522) rustls::api tests_with_ring::tests::test_client_fips_service_indicator_includes_require_ems
+        PASS [   0.005s] (385/522) rustls::api tests_with_ring::tests::test_client_construction_requires_66_bytes_of_random_material
+        PASS [   0.007s] (386/522) rustls::api tests_with_ring::tests::test_client_mtu_reduction
+        PASS [   0.008s] (387/522) rustls::api tests_with_ring::tests::test_client_sends_helloretryrequest
+        PASS [   0.067s] (388/522) rustls::api tests_with_ring::tests::server_stream_write
+        PASS [   0.010s] (389/522) rustls::api tests_with_ring::tests::test_client_rejects_illegal_tls13_ccs
+        PASS [   0.011s] (390/522) rustls::api tests_with_ring::tests::test_client_removes_tls12_session_if_server_sends_undecryptable_first_message
+        PASS [   0.008s] (391/522) rustls::api tests_with_ring::tests::test_client_write_and_vectored_write_equivalence
+        PASS [   0.011s] (392/522) rustls::api tests_with_ring::tests::test_client_sends_share_for_less_preferred_group
+        PASS [   0.009s] (393/522) rustls::api tests_with_ring::tests::test_close_notify_sent_prior_to_handshake_complete
+        PASS [   0.012s] (394/522) rustls::api tests_with_ring::tests::test_client_uses_uncompressed_certificate_if_compression_fails
+        PASS [   0.006s] (395/522) rustls::api tests_with_ring::tests::test_complete_io_errors_if_close_notify_received_too_early
+        PASS [   0.003s] (396/522) rustls::api tests_with_ring::tests::test_config_builders_debug
+        PASS [   0.008s] (397/522) rustls::api tests_with_ring::tests::test_complete_io_with_no_io_needed
+        PASS [   0.017s] (398/522) rustls::api tests_with_ring::tests::test_client_tls12_no_resume_after_server_downgrade
+        PASS [   0.003s] (399/522) rustls::api tests_with_ring::tests::test_debug_server_name_from_ip
+        PASS [   0.006s] (400/522) rustls::api tests_with_ring::tests::test_connection_fips_service_indicator
+        PASS [   0.004s] (401/522) rustls::api tests_with_ring::tests::test_debug_server_name_from_string
+        PASS [   0.008s] (402/522) rustls::api tests_with_ring::tests::test_data_after_close_notify_is_ignored
+        PASS [   0.006s] (403/522) rustls::api tests_with_ring::tests::test_illegal_client_renegotiation_attempt_during_tls12_handshake
+        PASS [   0.007s] (404/522) rustls::api tests_with_ring::tests::test_illegal_client_renegotiation_attempt_after_tls13_handshake
+        PASS [   0.010s] (405/522) rustls::api tests_with_ring::tests::test_illegal_server_renegotiation_attempt_after_tls12_handshake
+        PASS [   0.004s] (406/522) rustls::api tests_with_ring::tests::test_keys_match
+        PASS [   0.010s] (407/522) rustls::api tests_with_ring::tests::test_illegal_server_renegotiation_attempt_after_tls13_handshake
+        PASS [   0.010s] (408/522) rustls::api tests_with_ring::tests::test_junk_after_close_notify_received
+        PASS [   0.005s] (409/522) rustls::api tests_with_ring::tests::test_keys_match_for_all_signing_key_types
+        PASS [   0.004s] (410/522) rustls::api tests_with_ring::tests::test_quic::client_rejects_server_choosing_non_quic_suite
+        PASS [   0.003s] (411/522) rustls::api tests_with_ring::tests::test_quic::packet_key_api
+        PASS [   0.004s] (412/522) rustls::api tests_with_ring::tests::test_quic::server_rejects_client_hello_spanning_spaces
+        PASS [   0.010s] (413/522) rustls::api tests_with_ring::tests::test_pinned_ocsp_response_given_to_custom_server_cert_verifier
+        PASS [   0.003s] (414/522) rustls::api tests_with_ring::tests::test_quic::test_quic_client_config_check
+        PASS [   0.005s] (415/522) rustls::api tests_with_ring::tests::test_quic::test_fragmented_append
+        PASS [   0.004s] (416/522) rustls::api tests_with_ring::tests::test_quic::test_quic_client_rejects_tls12_server
+        PASS [   0.003s] (417/522) rustls::api tests_with_ring::tests::test_quic::test_quic_invalid_early_data_size
+        PASS [   0.003s] (418/522) rustls::api tests_with_ring::tests::test_quic::test_quic_no_tls13_error
+        PASS [   0.018s] (419/522) rustls::api tests_with_ring::tests::test_quic::test_quic_client_rejects_ticket_with_invalid_max_early_data_size
+        PASS [   0.004s] (420/522) rustls::api tests_with_ring::tests::test_quic::test_quic_server_config_check
+        PASS [   0.003s] (421/522) rustls::api tests_with_ring::tests::test_quic::test_quic_server_no_params_received
+        PASS [   0.003s] (422/522) rustls::api tests_with_ring::tests::test_quic::test_quic_server_no_tls12
+        PASS [   0.017s] (423/522) rustls::api tests_with_ring::tests::test_quic::test_quic_rejects_missing_alpn
+        PASS [   0.026s] (424/522) rustls::api tests_with_ring::tests::test_quic::test_quic_handshake
+        PASS [   0.003s] (425/522) rustls::api tests_with_ring::tests::test_quic::test_quic_server_rejects_tls12_hello
+        PASS [   0.012s] (426/522) rustls::api tests_with_ring::tests::test_raw_keys::correct_certificate_type_extensions_from_client_hello
+        PASS [   0.018s] (427/522) rustls::api tests_with_ring::tests::test_raw_keys::only_server_supports_raw_keys
+        PASS [   0.007s] (428/522) rustls::api tests_with_ring::tests::test_read_tls_artificial_eof_after_close_notify
+        PASS [   0.056s] (429/522) rustls::api tests_with_ring::tests::test_quic::test_quic_exporter
+        PASS [   0.030s] (430/522) rustls::api tests_with_ring::tests::test_raw_keys::only_client_supports_raw_keys
+        PASS [   0.005s] (431/522) rustls::api tests_with_ring::tests::test_refresh_traffic_keys_during_handshake
+        PASS [   0.009s] (432/522) rustls::api tests_with_ring::tests::test_received_plaintext_backpressure
+        PASS [   0.010s] (433/522) rustls::api tests_with_ring::tests::test_refresh_traffic_keys
+        PASS [   0.010s] (434/522) rustls::api tests_with_ring::tests::test_second_close_notify_after_handshake
+        PASS [   0.044s] (435/522) rustls::api tests_with_ring::tests::test_raw_keys::successful_raw_key_connection_and_correct_peer_certificates
+        PASS [   0.003s] (436/522) rustls::api tests_with_ring::tests::test_server_fips_service_indicator
+        PASS [   0.020s] (437/522) rustls::api tests_with_ring::tests::test_secret_extraction_disabled_or_too_early
+        PASS [   0.004s] (438/522) rustls::api tests_with_ring::tests::test_server_fips_service_indicator_includes_require_ems
+        PASS [   0.027s] (439/522) rustls::api tests_with_ring::tests::test_secret_extract_produces_correct_variant
+        PASS [   0.004s] (440/522) rustls::api tests_with_ring::tests::test_server_rejects_clients_without_any_kx_group_overlap
+        PASS [   0.005s] (441/522) rustls::api tests_with_ring::tests::test_server_rejects_clients_without_any_kx_groups
+        PASS [   0.203s] (442/522) rustls::api tests_with_ring::tests::server_stream_read
+        PASS [   0.011s] (443/522) rustls::api tests_with_ring::tests::test_server_mtu_reduction
+        PASS [   0.006s] (444/522) rustls::api tests_with_ring::tests::test_subsequent_close_notify_ignored
+        PASS [   0.010s] (445/522) rustls::api tests_with_ring::tests::test_server_uses_uncompressed_certificate_if_compression_fails
+        PASS [   0.122s] (446/522) rustls::api tests_with_ring::tests::test_no_warning_logging_during_successful_sessions
+        PASS [   0.012s] (447/522) rustls::api tests_with_ring::tests::test_tls13_exporter_maximum_output_length
+        PASS [   0.043s] (448/522) rustls::api tests_with_ring::tests::test_secret_extraction_enabled
+        PASS [   0.021s] (449/522) rustls::api tests_with_ring::tests::test_tls13_client_resumption_does_not_reuse_tickets
+        PASS [   0.011s] (450/522) rustls::api tests_with_ring::tests::test_tls13_late_plaintext_alert
+        PASS [   0.009s] (451/522) rustls::api tests_with_ring::tests::test_tls13_valid_early_plaintext_alert
+        PASS [   0.009s] (452/522) rustls::api tests_with_ring::tests::test_tls13_too_short_early_plaintext_alert
+        PASS [   0.036s] (453/522) rustls::api tests_with_ring::tests::test_tls12_exporter
+        PASS [   0.015s] (454/522) rustls::api tests_with_ring::tests::tls12_connection_fails_after_alert_at_confidentiality_limit
+        PASS [   0.004s] (455/522) rustls::api tests_with_ring::tests::tls13_packed_handshake
+        PASS [   0.020s] (456/522) rustls::api tests_with_ring::tests::tls12_connection_fails_after_key_reaches_confidentiality_limit
+        PASS [   0.021s] (457/522) rustls::api tests_with_ring::tests::tls12_write_is_not_split_across_confidentiality_limit
+        PASS [   0.019s] (458/522) rustls::api tests_with_ring::tests::tls13_keys_are_updated_within_fragmented_write
+        PASS [   0.013s] (459/522) rustls::api tests_with_ring::tests::tls13_stateful_resumption
+        PASS [   0.013s] (460/522) rustls::api tests_with_ring::tests::tls13_stateless_resumption
+        PASS [   0.011s] (461/522) rustls::api tests_with_ring::tests::tls13_ticket_request_capped_by_server
+        PASS [   0.007s] (462/522) rustls::api tests_with_ring::tests::tls13_ticket_request_zero_means_no_tickets
+        PASS [   0.054s] (463/522) rustls::api tests_with_ring::tests::test_tls13_exporter
+        PASS [   0.011s] (464/522) rustls::api tests_with_ring::tests::tls13_ticket_request_not_sent_when_none
+        PASS [   0.010s] (465/522) rustls::api tests_with_ring::tests::vectored_write_for_client_appdata
+        PASS [   0.015s] (466/522) rustls::api tests_with_ring::tests::tls13_ticket_request_new_vs_resumed
+        PASS [   0.007s] (467/522) rustls::api tests_with_ring::tests::vectored_write_for_server_appdata
+        PASS [   0.010s] (468/522) rustls::api tests_with_ring::tests::vectored_write_for_client_handshake
+        PASS [   0.009s] (469/522) rustls::api tests_with_ring::tests::vectored_write_for_server_handshake_no_half_rtt_by_default
+        PASS [   0.003s] (470/522) rustls::api_ffdhe tests_with_ring::tests::config_builder_for_client_rejects_cipher_suites_without_compatible_kx_groups
+        PASS [   0.012s] (471/522) rustls::api tests_with_ring::tests::vectored_write_for_server_handshake_no_half_rtt_with_client_auth
+        PASS [   0.011s] (472/522) rustls::api tests_with_ring::tests::vectored_write_for_server_handshake_with_half_rtt_data
+        PASS [   0.009s] (473/522) rustls::api tests_with_ring::tests::vectored_write_with_slow_client
+        PASS [   0.010s] (474/522) rustls::api tests_with_ring::tests::write_reports_sticky_error
+        PASS [   0.004s] (475/522) rustls::api_ffdhe tests_with_ring::tests::non_ffdhe_kx_does_not_have_ffdhe_group
+        PASS [   0.005s] (476/522) rustls::api_ffdhe tests_with_ring::tests::server_avoids_dhe_cipher_suites_when_client_has_no_known_dhe_in_groups_ext
+        PASS [   0.026s] (477/522) rustls::api tests_with_ring::tests::versions
+        PASS [   0.047s] (478/522) rustls::client_cert_verifier tests_with_ring::tests::client_verifier_no_schemes
+        PASS [   0.003s] (479/522) rustls::ech test_decode_config_list
+        PASS [   0.003s] (480/522) rustls::ech test_echconfig_serialization
+        PASS [   0.013s] (481/522) rustls::key_log_file_env tests_with_ring::tests::exercise_key_log_file_for_client
+        PASS [   0.011s] (482/522) rustls::key_log_file_env tests_with_ring::tests::exercise_key_log_file_for_server
+        PASS [   0.003s] (483/522) rustls::process_provider test_process_provider
+        PASS [   0.095s] (484/522) rustls::client_cert_verifier tests_with_ring::tests::client_verifier_no_auth_yes_root
+        PASS [   0.088s] (485/522) rustls::client_cert_verifier tests_with_ring::tests::client_verifier_works
+        PASS [   0.017s] (486/522) rustls::server_cert_verifier tests_with_ring::tests::client_can_override_certificate_verification_and_offer_no_signature_schemes
+        PASS [   0.119s] (487/522) rustls::client_cert_verifier tests_with_ring::tests::client_verifier_fails_properly
+        PASS [   0.028s] (488/522) rustls::server_cert_verifier tests_with_ring::tests::client_can_override_certificate_verification_and_reject_tls12_signatures
+        PASS [   0.058s] (489/522) rustls::server_cert_verifier tests_with_ring::tests::client_can_override_certificate_verification
+        PASS [   0.043s] (490/522) rustls::server_cert_verifier tests_with_ring::tests::client_can_override_certificate_verification_and_reject_certificate
+        PASS [   0.003s] (491/522) rustls::server_cert_verifier tests_with_ring::tests::subrosa_lab_edit
+        PASS [   0.013s] (492/522) rustls::unbuffered tests_with_ring::tests::app_data_client_to_server
+        PASS [   0.012s] (493/522) rustls::unbuffered tests_with_ring::tests::app_data_server_to_client
+        PASS [   0.047s] (494/522) rustls::server_cert_verifier tests_with_ring::tests::client_can_override_certificate_verification_and_reject_tls13_signatures
+        PASS [   0.177s] (495/522) rustls::api_ffdhe tests_with_ring::tests::ffdhe_ciphersuite
+        PASS [   0.013s] (496/522) rustls::unbuffered tests_with_ring::tests::close_notify_client_to_server
+        PASS [   0.012s] (497/522) rustls::unbuffered tests_with_ring::tests::close_notify_server_to_client
+        PASS [   0.004s] (498/522) rustls::unbuffered tests_with_ring::tests::kernel_err_on_handshake_not_complete
+        PASS [   0.018s] (499/522) rustls::unbuffered tests_with_ring::tests::early_data
+        PASS [   0.012s] (500/522) rustls::unbuffered tests_with_ring::tests::full_closure_server_to_client
+        PASS [   0.007s] (501/522) rustls::unbuffered tests_with_ring::tests::kernel_err_on_secret_extraction_not_enabled
+        PASS [   0.186s] (502/522) rustls::api_ffdhe tests_with_ring::tests::server_avoids_cipher_suite_with_no_common_kx_groups
+        PASS [   0.018s] (503/522) rustls::unbuffered tests_with_ring::tests::junk_after_close_notify_received
+        PASS [   0.050s] (504/522) rustls::server_cert_verifier tests_with_ring::tests::client_can_request_certain_trusted_cas
+        PASS [   0.007s] (505/522) rustls::unbuffered tests_with_ring::tests::kernel_key_updates_tls12
+        PASS [   0.008s] (506/522) rustls::unbuffered tests_with_ring::tests::queue_close_notify_is_idempotent
+        PASS [   0.011s] (507/522) rustls::unbuffered tests_with_ring::tests::kernel_initial_traffic_secrets_match
+        PASS [   0.010s] (508/522) rustls::unbuffered tests_with_ring::tests::kernel_key_updates_tls13
+        PASS [   0.004s] (509/522) rustls::unbuffered tests_with_ring::tests::rejects_junk
+        PASS [   0.008s] (510/522) rustls::unbuffered tests_with_ring::tests::refresh_traffic_keys_manually
+        PASS [   0.011s] (511/522) rustls::unbuffered tests_with_ring::tests::read_traffic_not_consumed_too_early
+        PASS [   0.008s] (512/522) rustls::unbuffered tests_with_ring::tests::server_receives_handshake_byte_by_byte
+        PASS [   0.010s] (513/522) rustls::unbuffered tests_with_ring::tests::refresh_traffic_keys_on_tls12_connection
+        PASS [   0.004s] (514/522) rustls::unbuffered tests_with_ring::tests::server_receives_incorrect_first_handshake_message
+        PASS [   0.020s] (515/522) rustls::unbuffered tests_with_ring::tests::refresh_traffic_keys_automatically
+        PASS [   0.008s] (516/522) rustls::unbuffered tests_with_ring::tests::tls12_handshake
+        PASS [   0.008s] (517/522) rustls::unbuffered tests_with_ring::tests::tls12_handshake_fragmented
+        PASS [   0.010s] (518/522) rustls::unbuffered tests_with_ring::tests::tls13_handshake
+        PASS [   0.004s] (519/522) rustls::unbuffered tests_with_ring::tests::tls13_packed_handshake
+        PASS [   0.016s] (520/522) rustls::unbuffered tests_with_ring::tests::tls12_connection_fails_after_key_reaches_confidentiality_limit
+        PASS [   0.008s] (521/522) rustls::unbuffered tests_with_ring::tests::tls13_handshake_fragmented
+        PASS [   0.033s] (522/522) rustls::unbuffered tests_with_ring::tests::test_secret_extraction_enabled
+────────────
+     Summary [   1.667s] 522 tests run: 522 passed, 3 skipped

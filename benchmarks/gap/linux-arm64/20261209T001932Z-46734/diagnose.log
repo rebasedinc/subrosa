@@ -1,0 +1,56 @@
+== forge, RUSTFLAGS unset
+pass  PATH       /home/ubuntu/.local/opt/forge/bin/forge (not installed by `forge setup`)
+pass  host       aarch64-unknown-linux-gnu: native Linux host, rustc loads librustc_codegen_forge.so
+pass  toolchain  1.100.1 (RUSTUP_TOOLCHAIN): rustc 1.100.1 (20ddd0171 2026-11-25)
+warn  plugin     /home/ubuntu/.local/opt/forge/backend/librustc_codegen_forge.so, built for this rustc, has no marker
+                 forge setup
+pass  linker     /usr/bin/cc
+pass  ccache     not on PATH: C and C++ objects are cached in /tmp/diag-forge-home-unset/native-cache
+pass  store      /tmp/diag-forge-home-unset/store: 0 units, 0 files (0 B), reused 0 times (default)
+
+Forge works (1 warning).
+   Compiling diag-forge v0.1.0 (/tmp/diag-forge)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.13s
+forge: 0 units from the store, 1 compiled (1 added to the store)
+== forge, RUSTFLAGS empty
+pass  PATH       /home/ubuntu/.local/opt/forge/bin/forge (not installed by `forge setup`)
+pass  host       aarch64-unknown-linux-gnu: native Linux host, rustc loads librustc_codegen_forge.so
+pass  toolchain  1.100.1 (RUSTUP_TOOLCHAIN): rustc 1.100.1 (20ddd0171 2026-11-25)
+warn  plugin     /home/ubuntu/.local/opt/forge/backend/librustc_codegen_forge.so, built for this rustc, has no marker
+                 forge setup
+pass  linker     /usr/bin/cc
+pass  ccache     not on PATH: C and C++ objects are cached in /tmp/diag-forge-home-empty/native-cache
+pass  store      /tmp/diag-forge-home-empty/store: 0 units, 0 files (0 B), reused 0 times (default)
+
+Forge works (1 warning).
+   Compiling diag-forge v0.1.0 (/tmp/diag-forge)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.12s
+forge: 0 units from the store, 1 compiled (1 added to the store)
+== flint, RUSTFLAGS unset
+pass  PATH       /home/ubuntu/.local/opt/flint/bin/flint (not installed by `flint setup`)
+pass  host       aarch64-unknown-linux-gnu: native Linux host, rustc loads librustc_codegen_flint.so
+pass  toolchain  1.100.1 (RUSTUP_TOOLCHAIN): rustc 1.100.1 (20ddd0171 2026-11-25)
+warn  plugin     /home/ubuntu/.local/opt/flint/backend/librustc_codegen_flint.so, built for this rustc, has no marker
+                 flint setup
+pass  linker     /usr/bin/cc
+pass  ccache     not on PATH: C and C++ objects are cached in /tmp/diag-flint-home-unset/native-cache
+pass  store      /tmp/diag-flint-home-unset/store: 0 units, 0 files (0 B), reused 0 times (default)
+
+flint works (1 warning).
+   Compiling diag-flint v0.1.0 (/tmp/diag-flint)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.13s
+flint: 0 units from the store, 1 compiled (1 added to the store)
+== flint, RUSTFLAGS empty
+pass  PATH       /home/ubuntu/.local/opt/flint/bin/flint (not installed by `flint setup`)
+pass  host       aarch64-unknown-linux-gnu: native Linux host, rustc loads librustc_codegen_flint.so
+pass  toolchain  1.100.1 (RUSTUP_TOOLCHAIN): rustc 1.100.1 (20ddd0171 2026-11-25)
+warn  plugin     /home/ubuntu/.local/opt/flint/backend/librustc_codegen_flint.so, built for this rustc, has no marker
+                 flint setup
+pass  linker     /usr/bin/cc
+pass  ccache     not on PATH: C and C++ objects are cached in /tmp/diag-flint-home-empty/native-cache
+pass  store      /tmp/diag-flint-home-empty/store: 0 units, 0 files (0 B), reused 0 times (default)
+
+flint works (1 warning).
+   Compiling diag-flint v0.1.0 (/tmp/diag-flint)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.13s
+flint: 0 units from the store, 1 compiled (1 added to the store)

@@ -1,0 +1,60 @@
+as written
+  = note: export changes `^0.1.16` to `^0.1.17` for `grep-searcher`
+warning[SR3004]: crates/grep/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported 
+as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: crates/grep/Cargo.toml: the requirement `^0.1.9` on member paths in `[dependencies]` is not imported 
+as written
+  = note: export changes `^0.1.9` to `^0.1.10` for `grep-pcre2`
+warning[SR3004]: crates/ignore/Cargo.toml: the requirement `^0.4.18` on member paths in `[dependencies]` is not 
+imported as written
+  = note: export changes `^0.4.18` to `^0.4.19` for `globset`
+warning[SR3004]: crates/pcre2/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported 
+as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: crates/printer/Cargo.toml: the requirement `^0.1.14` on member paths in `[dev-dependencies]` is not 
+imported as written
+  = note: export changes `^0.1.14` to `*` for `grep-regex`
+warning[SR3004]: crates/printer/Cargo.toml: the requirement `^0.1.16` on member paths in `[dependencies]` is not 
+imported as written
+  = note: export changes `^0.1.16` to `^0.1.17` for `grep-searcher`
+warning[SR3004]: crates/printer/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not 
+imported as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: crates/regex/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not imported 
+as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: crates/searcher/Cargo.toml: the requirement `^0.1.14` on member paths in `[dev-dependencies]` is not 
+imported as written
+  = note: export changes `^0.1.14` to `*` for `grep-regex`
+warning[SR3004]: crates/searcher/Cargo.toml: the requirement `^0.1.8` on member paths in `[dependencies]` is not 
+imported as written
+  = note: export changes `^0.1.8` to `^0.1.9` for `grep-matcher`
+warning[SR3004]: fuzz/Cargo.toml: the `[[bin]]` `fuzz_glob` is not imported as written
+  = note: it is a `fuzz` crate, and `sr test kind:fuzz` replays its corpus `corpus/fuzz_glob/`. `cargo fuzz init` 
+makes git ignore `corpus/`, so the corpus can be on this machine only
+warning[SR3008]: the environment: `CARGO_HOME` is not imported as written
+  = note: subrosa reads sparse crates.io archives from this directory and keeps each verified package in its store
+warning[SR3008]: the environment: `CARGO` is not imported as written
+  = note: subrosa gives each action itself as `CARGO`
+warning[SR3008]: the environment: `RUSTC_WORKSPACE_WRAPPER` is not imported as written
+  = note: subrosa runs no wrapper of rustc: it keys and reuses each compile itself
+warning[SR3008]: the environment: `RUSTC_WRAPPER` is not imported as written
+  = note: subrosa runs no wrapper of rustc: it keys and reuses each compile itself
+The import writes the export of `subrosa.toml` over 10 `Cargo.toml` and `Cargo.lock`. `sr ci` fails while a tracked 
+one differs from its export. subrosa reads none of these files again. It reads none of 1 `Cargo.toml`, 
+`fuzz/Cargo.lock`, and `.cargo/config.toml` either, which stay.
+Finished import in 597ms · 11 manifests and 2 locks written · 13 unsupported, 4 at a boundary, 19 native facilities
+   ok in 0.61s
+sample ripgrep body edit mitts 0 Cost { wall: 1.5825013, cpu: Some(2.21875), cpu_counter: "job-accounting", host: Some(Counters { received: 152, opens: 0, retransmits: 0 }), device_written: Some(62636032), memory: Memory { peak: 308604928, measure: CommittedKernel, oom: false, limited: false } }
+ripgrep body edit: mitts wall 1.583 s (1.583 to 1.583), cpu 2.219 s (2.219 to 2.219), device writes 62636032.000 bytes (62636032.000 to 62636032.000), received 0.0 MB, 0 connections, 0 retransmits
+sample ripgrep body edit sr 0 Cost { wall: 1.2361642, cpu: Some(1.53125), cpu_counter: "job-accounting", host: Some(Counters { received: 2709, opens: 1, retransmits: 0 }), device_written: Some(52297728), memory: Memory { peak: 213721088, measure: CommittedKernel, oom: false, limited: false } }
+ripgrep body edit: sr wall 1.236 s (1.236 to 1.236), cpu 1.531 s (1.531 to 1.531), device writes 52297728.000 bytes (52297728.000 to 52297728.000), received 0.0 MB, 1 connections, 0 retransmits
+ripgrep body edit: mitts / sr in each turn, wall 1.280 (1.280 to 1.280), cpu 1.449 (1.449 to 1.449)
+sample ripgrep signature edit mitts 0 Cost { wall: 1.9584021, cpu: Some(2.75), cpu_counter: "job-accounting", host: Some(Counters { received: 217, opens: 0, retransmits: 0 }), device_written: Some(48304128), memory: Memory { peak: 285675520, measure: CommittedKernel, oom: false, limited: false } }
+ripgrep signature edit: mitts wall 1.958 s (1.958 to 1.958), cpu 2.750 s (2.750 to 2.750), device writes 48304128.000 bytes (48304128.000 to 48304128.000), received 0.0 MB, 0 connections, 0 retransmits
+sample ripgrep signature edit sr 0 Cost { wall: 1.7036734999999998, cpu: Some(2.296875), cpu_counter: "job-accounting", host: Some(Counters { received: 0, opens: 0, retransmits: 0 }), device_written: Some(43995136), memory: Memory { peak: 277921792, measure: CommittedKernel, oom: false, limited: false } }
+ripgrep signature edit: sr wall 1.704 s (1.704 to 1.704), cpu 2.297 s (2.297 to 2.297), device writes 43995136.000 bytes (43995136.000 to 43995136.000), received 0.0 MB, 0 connections, 0 retransmits
+ripgrep signature edit: mitts / sr in each turn, wall 1.150 (1.150 to 1.150), cpu 1.197 (1.197 to 1.197)
+summary: geometric mean of the median ratios, wall 1.213 of 2 gates, cpu 1.317 of 2
+records: C:\Users\Administrator\subrosa\benchmark_results\hero-remote\baselines\windows-c8i-2xlarge\lab.jsonl

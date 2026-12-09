@@ -1,0 +1,96 @@
+cargo: cargo 1.102.0-nightly (ae8f06eb4 2026-11-21)
+sccache: sccache 0.20.1
+kache: kache 2.4.0
+mitts: mitts 0.5.10 (dd263888f91f6a9cafc2fdb7e066c298a88b31b8)
+mbx: mbx 1.31.0
+against: forge v0.1.8 (971009de17c8, stable channel)
+forge builds with 1.100.1
+against: flint nightly (e68e3673b694, nightly channel)
+flint builds with 1.100.1
+── build the release subrosa
+   ok in 0.06s
+sr: subrosa 0.1.0
+build script reads a file that it does not name: cargo: wrong
+── start the trial sccache server
+sccache: Starting the server...
+sccache: Listening on address 127.0.0.1:4227
+   ok in 0.00s
+build script reads a file that it does not name: sccache: wrong
+build script reads a file that it does not name: kache: wrong
+build script reads a file that it does not name: mitts: wrong
+build script reads a file that it does not name: mbx: wrong
+build script reads a file that it does not name: forge: wrong
+build script reads a file that it does not name: flint: wrong
+build script reads a file that it does not name: subrosa: correct
+build script reads a variable that it does not name: cargo: wrong
+── start the trial sccache server
+sccache: Starting the server...
+sccache: Listening on address 127.0.0.1:4227
+   ok in 0.00s
+build script reads a variable that it does not name: sccache: wrong
+build script reads a variable that it does not name: kache: wrong
+build script reads a variable that it does not name: mitts: wrong
+build script reads a variable that it does not name: mbx: wrong
+build script reads a variable that it does not name: forge: wrong
+build script reads a variable that it does not name: flint: wrong
+build script reads a variable that it does not name: subrosa: failed
+build script reads a file outside its package: cargo: wrong
+── start the trial sccache server
+sccache: Starting the server...
+sccache: Listening on address 127.0.0.1:4227
+   ok in 0.00s
+build script reads a file outside its package: sccache: wrong
+build script reads a file outside its package: kache: wrong
+build script reads a file outside its package: mitts: wrong
+build script reads a file outside its package: mbx: wrong
+build script reads a file outside its package: forge: wrong
+build script reads a file outside its package: flint: wrong
+build script reads a file outside its package: subrosa: correct
+proc macro reads a file: cargo: wrong
+── start the trial sccache server
+sccache: Starting the server...
+sccache: Listening on address 127.0.0.1:4227
+   ok in 0.00s
+proc macro reads a file: sccache: wrong
+proc macro reads a file: kache: wrong
+proc macro reads a file: mitts: wrong
+proc macro reads a file: mbx: wrong
+proc macro reads a file: forge: wrong
+proc macro reads a file: flint: wrong
+proc macro reads a file: subrosa: correct
+proc macro reads a variable: cargo: wrong
+── start the trial sccache server
+sccache: Starting the server...
+sccache: Listening on address 127.0.0.1:4227
+   ok in 0.00s
+proc macro reads a variable: sccache: wrong
+proc macro reads a variable: kache: wrong
+proc macro reads a variable: mitts: wrong
+proc macro reads a variable: mbx: wrong
+proc macro reads a variable: forge: wrong
+proc macro reads a variable: flint: wrong
+proc macro reads a variable: subrosa: failed
+build script reads the commit of its repository: cargo: wrong
+── start the trial sccache server
+sccache: Starting the server...
+sccache: Listening on address 127.0.0.1:4227
+   ok in 0.00s
+build script reads the commit of its repository: sccache: wrong
+build script reads the commit of its repository: kache: wrong
+build script reads the commit of its repository: mitts: wrong
+build script reads the commit of its repository: mbx: wrong
+build script reads the commit of its repository: forge: wrong
+build script reads the commit of its repository: flint: wrong
+build script reads the commit of its repository: subrosa: correct
+summary: cargo: 6 wrong and 0 failed of 6 cases
+summary: sccache: 6 wrong and 0 failed of 6 cases
+summary: kache: 6 wrong and 0 failed of 6 cases
+summary: mitts: 6 wrong and 0 failed of 6 cases
+summary: mbx: 6 wrong and 0 failed of 6 cases
+summary: forge: 6 wrong and 0 failed of 6 cases
+summary: flint: 6 wrong and 0 failed of 6 cases
+summary: subrosa: 0 wrong and 2 failed of 6 cases
+records: /home/ubuntu/subrosa/benchmark_results/hero-remote/baselines/linux-c8g-2xlarge/stale.jsonl
+kept fixture: /tmp/sr-tests/c7fbab06/73662ec0/0
+error: subrosa: 0 wrong and 2 failed cases
+error: lab stale failed

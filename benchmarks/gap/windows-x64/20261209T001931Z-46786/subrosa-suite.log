@@ -1,0 +1,13 @@
+Get-Content : Cannot find path 'C:\Users\Administrator\subrosa\subrosa-suite.log' because it does not exist.
+At C:\Users\Administrator\subrosa\scripts\remote\hero-remote.ps1:48 char:117
++ ... brosa-*.log') { "=== LOG $($file.Name)"; Get-Content $file -Tail 40 }
++                                              ~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : ObjectNotFound: (C:\Users\Admini...brosa-suite.log:String) [Get-Content], ItemNotFoundEx 
+   ception
+    + FullyQualifiedErrorId : PathNotFound,Microsoft.PowerShell.Commands.GetContentCommand
+ 
+mutagen: starting isolated dev-machines daemon
+mutagen: stopping idle dev-machines daemon
+vol-05d7d1a2bd103b56b: deleted
+run evidence: /Users/mr.wolf/.local/state/wt/subrosa/f6-r/target/dev-machine/aws-windows-x64/20261209T001931Z-46786
+exit 1

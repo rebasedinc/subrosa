@@ -1,0 +1,14 @@
+{"name":"hero","exit":0,"seconds":1001,"command":"lab hero parallel tests"}
+{"name":"mitts-agents","exit":0,"seconds":30,"command":"lab agents --against /home/ubuntu/.local/opt/mitts/mitts --clients 5 ripgrep"}
+{"name":"forge-own-check","exit":0,"seconds":16,"command":"lab check --against /home/ubuntu/.local/opt/forge/bin/forge ripgrep"}
+{"name":"forge-own-build","exit":0,"seconds":32,"command":"lab build --against /home/ubuntu/.local/opt/forge/bin/forge ripgrep"}
+{"name":"forge-own-edit","exit":0,"seconds":21,"command":"lab edit --against /home/ubuntu/.local/opt/forge/bin/forge"}
+{"name":"forge-llvm-check","exit":0,"seconds":16,"command":"lab check --against /home/ubuntu/.local/opt/forge/bin/forge --llvm ripgrep"}
+{"name":"forge-llvm-build","exit":0,"seconds":39,"command":"lab build --against /home/ubuntu/.local/opt/forge/bin/forge --llvm ripgrep"}
+{"name":"forge-llvm-edit","exit":0,"seconds":23,"command":"lab edit --against /home/ubuntu/.local/opt/forge/bin/forge --llvm"}
+{"name":"flint-own-check","exit":0,"seconds":16,"command":"lab check --against /home/ubuntu/.local/opt/flint/bin/flint ripgrep"}
+{"name":"flint-own-build","exit":0,"seconds":34,"command":"lab build --against /home/ubuntu/.local/opt/flint/bin/flint ripgrep"}
+{"name":"flint-own-edit","exit":0,"seconds":21,"command":"lab edit --against /home/ubuntu/.local/opt/flint/bin/flint"}
+{"name":"flint-llvm-check","exit":0,"seconds":16,"command":"lab check --against /home/ubuntu/.local/opt/flint/bin/flint --llvm ripgrep"}
+{"name":"flint-llvm-build","exit":0,"seconds":42,"command":"lab build --against /home/ubuntu/.local/opt/flint/bin/flint --llvm ripgrep"}
+{"name":"flint-llvm-edit","exit":0,"seconds":22,"command":"lab edit --against /home/ubuntu/.local/opt/flint/bin/flint --llvm"}

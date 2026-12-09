@@ -1,0 +1,24 @@
+Model                     : c8i.2xlarge
+NumberOfLogicalProcessors : 8
+TotalPhysicalMemory       : 16773066752
+
+
+
+
+
+Name : Intel(R) Xeon(R) 6975P-C
+
+
+
+rustc 1.102.0-nightly (739adecd4 2026-11-24)
+binary: rustc
+commit-hash: 739adecd444342128b4ef32cbbd8352856cb1651
+commit-date: 2026-11-24
+host: x86_64-pc-windows-msvc
+release: 1.102.0-nightly
+LLVM version: 23.1.6
+sccache C:\Users\Administrator\.cargo\bin\sccache.exe
+kache C:\Users\Administrator\.local\opt\kache\kache.exe
+mitts C:\Users\Administrator\.local\opt\mitts\mitts.exe
+cargo-nextest C:\Users\Administrator\.cargo\bin\cargo-nextest.exe
+EBE3464D2567349D6C9226726E6E9B4C52825D6764A2A0E718458F3CA8E90CB9

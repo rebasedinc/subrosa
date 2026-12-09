@@ -1,0 +1,60 @@
+warning[SR3004]: tokio/Cargo.toml: the requirement `^0.1` on member paths in `[dev-dependencies]` is not imported as 
+written
+  = note: export changes `^0.1` to `*` for `tokio-stream`
+warning[SR3004]: tokio/Cargo.toml: the requirement `^0.4.0` on member paths in `[dev-dependencies]` is not imported as 
+written
+  = note: export changes `^0.4.0` to `*` for `tokio-test`
+warning[SR3004]: tokio/Cargo.toml: the requirement `^0.7` on member paths in `[dev-dependencies]` is not imported as 
+written
+  = note: export changes `^0.7` to `*` for `tokio-util`
+warning[SR3004]: tokio/Cargo.toml: the requirement `~2.7.0` on member paths in `[dependencies]` is not imported as 
+written
+  = note: export changes `~2.7.0` to `^2.7.1` for `tokio-macros`
+warning[SR6002]: `pin-project-lite 0.2.17` is yanked, and it stays because the lock holds it
+The import writes the export of `subrosa.toml` over 11 `Cargo.toml` and `Cargo.lock`. `sr ci` fails while a tracked 
+one differs from its export. subrosa reads none of these files again.
+Finished import in 1.07s · 11 manifests and 1 lock written · 13 unsupported, 10 at a boundary, 37 native facilities
+   ok in 1.09s
+parallel subrosa check: worktree 1 reports the warnings of the edits [1]: passed
+parallel subrosa check: worktree 2 reports the warnings of the edits [2]: passed
+parallel subrosa check: worktree 3 reports the warnings of the edits [3]: passed
+parallel subrosa check: worktree 4 reports the warnings of the edits [4]: passed
+parallel subrosa check: worktree 5 reports the warnings of the edits [5]: passed
+parallel subrosa five builds at once: 17.788 s [("allocated_bytes", 380905392)]
+parallel cargo-isolated check: worktree 1 reports the warnings of the edits [1]: passed
+parallel cargo-isolated check: worktree 2 reports the warnings of the edits [2]: passed
+parallel cargo-isolated check: worktree 3 reports the warnings of the edits [3]: passed
+parallel cargo-isolated check: worktree 4 reports the warnings of the edits [4]: passed
+parallel cargo-isolated check: worktree 5 reports the warnings of the edits [5]: passed
+parallel cargo-isolated five builds at once: 35.292 s [("allocated_bytes", 915371680)]
+parallel cargo-shared check: worktree 1 reports the warnings of the edits [2]: FAILED
+parallel cargo-shared check: worktree 2 reports the warnings of the edits [2]: passed
+parallel cargo-shared check: worktree 3 reports the warnings of the edits [2]: FAILED
+parallel cargo-shared check: worktree 4 reports the warnings of the edits [2]: FAILED
+parallel cargo-shared check: worktree 5 reports the warnings of the edits [2]: FAILED
+parallel cargo-shared five builds at once: 15.900 s [("allocated_bytes", 183078520)]
+parallel: medians {"cargo-isolated": 35.2918346, "cargo-shared": 15.9000622, "mitts": 29.8081054, "subrosa": 17.7880953}, verified true, invalid ["cargo-shared"], record in C:\Users\Administrator\subrosa\benchmark_results\hero-remote\baselines\windows-c8i-2xlarge\hero.jsonl
+cargo: cargo 1.102.0-nightly (ae8f06eb4 2026-11-21)
+tests: rustls-0.23.48 at C:\Users\Administrator\.cache/subrosa-bench\rustls-0.23.48, order ["cargo-test", "nextest", "kache-nextest", "subrosa"]
+cargo-nextest: cargo-nextest 0.9.152 (26ebeda79 2026-11-13)
+kache: kache 2.4.0
+kept fixture: C:\Users\ADMINI~1\AppData\Local\Temp\sr-tests\bfe33460\4f951f21\0
+error: cargo-test-suite: it exited with code 101
+  jitterentropy-base.c
+  jitterentropy-gcd.c
+  jitterentropy-health.c
+  jitterentropy-noise.c
+  jitterentropy-sha3.c
+  jitterentropy-timer.c
+  cargo:warning=NASM command not found or failed to execute.
+  cargo:warning=NASM command not found or failed to execute.
+
+  --- stderr
+
+  thread 'main' (7620) panicked at C:\Users\ADMINI~1\AppData\Local\Temp\sr-tests\bfe33460\4f951f21\0\r\home\registry\sr
+c\index.crates.io-1949cf8c6b5b557f\aws-lc-sys-0.47.0\builder\nasm_builder.rs:137:13:
+  NASM command not found! Build cannot continue.
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+warning: build failed, waiting for other jobs to finish...
+worktrees retained at C:\Users\Administrator\.cache/subrosa-bench\rustls-0.23.48.wt-5792
+error: lab hero failed

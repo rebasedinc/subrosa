@@ -1,0 +1,172 @@
+    Updating crates.io index
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+ Downloading crates ...
+  Downloaded doc-comment v0.3.4
+  Downloaded scopeguard v1.2.0
+  Downloaded cfg-if v1.0.5
+  Downloaded plotters-backend v0.3.7
+  Downloaded same-file v1.0.6
+  Downloaded itoa v1.0.18
+  Downloaded futures-core v0.3.34
+  Downloaded cast v0.3.0
+  Downloaded futures-io v0.3.34
+  Downloaded clap_lex v1.1.1
+  Downloaded futures-sink v0.3.34
+  Downloaded futures-task v0.3.34
+  Downloaded is-terminal v0.4.17
+  Downloaded plotters-svg v0.3.7
+  Downloaded errno v0.3.14
+  Downloaded ciborium-io v0.2.2
+  Downloaded crossbeam-deque v0.8.8
+  Downloaded oorandom v11.1.5
+  Downloaded futures-macro v0.3.34
+  Downloaded anes v0.1.6
+  Downloaded ciborium-ll v0.2.2
+  Downloaded rand_chacha v0.9.0
+  Downloaded slab v0.4.12
+  Downloaded pin-project-lite v0.2.17
+  Downloaded walkdir v2.5.0
+  Downloaded autocfg v1.5.1
+  Downloaded futures-executor v0.3.34
+  Downloaded rand_core v0.9.5
+  Downloaded tinytemplate v1.2.1
+  Downloaded zmij v1.0.23
+  Downloaded ciborium v0.2.2
+  Downloaded either v1.19.0
+  Downloaded ppv-lite86 v0.2.21
+  Downloaded unicode-ident v1.0.26
+  Downloaded anstyle v1.0.14
+  Downloaded parking_lot v0.12.5
+  Downloaded parking_lot_core v0.9.12
+  Downloaded criterion-plot v0.5.0
+  Downloaded crossbeam-epoch v0.9.21
+  Downloaded futures-channel v0.3.34
+  Downloaded lock_api v0.4.14
+  Downloaded once_cell v1.21.4
+  Downloaded quote v1.0.47
+  Downloaded serde_core v1.0.229
+  Downloaded num-traits v0.2.19
+  Downloaded futures v0.3.34
+  Downloaded getrandom v0.3.4
+  Downloaded log v0.4.34
+  Downloaded socket2 v0.6.5
+  Downloaded aho-corasick v1.1.5
+  Downloaded crossbeam-utils v0.8.23
+  Downloaded half v2.7.1
+  Downloaded proc-macro2 v1.0.107
+  Downloaded signal-hook-registry v1.4.8
+  Downloaded smallvec v1.16.2
+  Downloaded clap v4.6.7
+  Downloaded serde_derive v1.0.229
+  Downloaded rayon-core v1.13.0
+  Downloaded hashbrown v0.15.5
+  Downloaded bytes v1.12.1
+  Downloaded serde v1.0.229
+  Downloaded memchr v2.8.3
+  Downloaded rand v0.9.5
+  Downloaded criterion v0.5.1
+  Downloaded itertools v0.10.5
+  Downloaded mio v1.2.4
+  Downloaded zerocopy-derive v0.8.60
+  Downloaded plotters v0.3.7
+  Downloaded regex v1.13.1
+  Downloaded serde_json v1.0.151
+  Downloaded futures-util v0.3.34
+  Downloaded libm v0.2.16
+  Downloaded clap_builder v4.6.7
+  Downloaded rayon v1.12.0
+  Downloaded syn v2.0.119
+  Downloaded zerocopy v0.8.60
+  Downloaded syn v3.0.6
+  Downloaded regex-syntax v0.8.11
+  Downloaded regex-automata v0.4.18
+  Downloaded libc v0.2.190
+    Blocking waiting for file lock on package cache
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.26
+   Compiling quote v1.0.47
+   Compiling libc v0.2.190
+   Compiling futures-core v0.3.34
+   Compiling pin-project-lite v0.2.17
+   Compiling parking_lot_core v0.9.12
+   Compiling scopeguard v1.2.0
+   Compiling cfg-if v1.0.5
+   Compiling smallvec v1.16.2
+   Compiling lock_api v0.4.14
+   Compiling futures-sink v0.3.34
+   Compiling bytes v1.12.1
+   Compiling futures-channel v0.3.34
+   Compiling slab v0.4.12
+   Compiling futures-io v0.3.34
+   Compiling memchr v2.8.3
+   Compiling futures-task v0.3.34
+   Compiling doc-comment v0.3.4
+   Compiling tests-build v0.1.0 (/home/ubuntu/.cache/subrosa-bench/tokio.wt-22761/16/tests-build)
+   Compiling syn v2.0.119
+   Compiling syn v3.0.6
+   Compiling errno v0.3.14
+   Compiling socket2 v0.6.5
+   Compiling mio v1.2.4
+   Compiling signal-hook-registry v1.4.8
+   Compiling parking_lot v0.12.5
+   Compiling futures-macro v0.3.34
+   Compiling tokio-macros v2.7.1 (/home/ubuntu/.cache/subrosa-bench/tokio.wt-22761/16/tokio-macros)
+   Compiling futures-util v0.3.34
+   Compiling tokio v1.53.1 (/home/ubuntu/.cache/subrosa-bench/tokio.wt-22761/16/tokio)
+   Compiling futures-executor v0.3.34
+   Compiling futures v0.3.34
+warning: unused variable: `subrosa_lab_edit_2`
+   --> tokio/src/lib.rs:712:21
+    |
+712 | const _: () = { let subrosa_lab_edit_2 = (); };
+    |                     ^^^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_subrosa_lab_edit_2`
+    |
+note: the lint level is defined here
+   --> tokio/src/lib.rs:711:8
+    |
+711 | #[warn(unused_variables)]
+    |        ^^^^^^^^^^^^^^^^
+
+warning: use of deprecated method `std::sync::atomic::Atomic::<usize>::fetch_update`: renamed to `try_update` for consistency
+   --> tokio/src/runtime/io/scheduled_io.rs:208:32
+    |
+208 |         let _ = self.readiness.fetch_update(AcqRel, Acquire, |curr| {
+    |                                ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+    |
+208 -         let _ = self.readiness.fetch_update(AcqRel, Acquire, |curr| {
+208 +         let _ = self.readiness.try_update(AcqRel, Acquire, |curr| {
+    |
+
+   Compiling tokio-stream v0.1.18 (/home/ubuntu/.cache/subrosa-bench/tokio.wt-22761/16/tokio-stream)
+   Compiling tests-integration v0.1.0 (/home/ubuntu/.cache/subrosa-bench/tokio.wt-22761/16/tests-integration)
+   Compiling tokio-util v0.7.18 (/home/ubuntu/.cache/subrosa-bench/tokio.wt-22761/16/tokio-util)
+   Compiling tokio-test v0.4.5 (/home/ubuntu/.cache/subrosa-bench/tokio.wt-22761/16/tokio-test)
+warning: `tokio` (lib) generated 2 warnings (run `cargo fix --lib -p tokio` to apply 2 suggestions)
+warning: unused dependency `doc-comment`
+  --> tests-integration/Cargo.toml:61:1
+   |
+61 | doc-comment = "0.3.1"
+   | ^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `doc-comment`
+warning: unused dependency `futures`
+  --> tests-integration/Cargo.toml:62:1
+   |
+62 | futures = { version = "0.3.0", features = ["async-await"] }
+   | ^^^^^^^
+   |
+help: consider removing the dependency on `futures`
+warning: unused dependency `tokio`
+  --> tests-integration/Cargo.toml:59:1
+   |
+59 | tokio = { version = "1.0.0", path = "../tokio" }
+   | ^^^^^
+   |
+help: consider removing the dependency on `tokio`
+warning: `tests-integration` (manifest) generated 3 warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 7.77s

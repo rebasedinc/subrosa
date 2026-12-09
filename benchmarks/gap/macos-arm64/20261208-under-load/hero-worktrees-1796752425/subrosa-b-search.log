@@ -1,0 +1,13 @@
+$ cd "/Users/mr.wolf/.cache/subrosa-bench/ripgrep.wt-67334/7" && CARGO_HOME="/tmp/sr-501/sr-tests/33f0d1a9/a2355349/0/r/store.cargo-home" "/Users/mr.wolf/.local/state/wt/subrosa/f6/target/release/sr" "--set" "store=/tmp/sr-501/sr-tests/33f0d1a9/a2355349/0/r/store" "--set" "toolchains.nightly-2026-11-25=/Users/mr.wolf/.rustup/toolchains/nightly-2026-11-25-aarch64-apple-darwin" "--set" "toolchains.stable=/Users/mr.wolf/.rustup/toolchains/nightly-2026-11-25-aarch64-apple-darwin" "--offline" "run" "--locked" "-p" "ripgrep" "--bin" "rg" "--" "--no-config" "-j1" "--stats" "-N" "-I" "--color" "never" "needle" "upgrade-input.txt"
+Exited(0)
+needle lower
+
+1 matches
+1 matched lines
+1 files contained matches
+1 files searched
+13 bytes printed
+13 bytes searched
+0.000092 seconds spent searching
+0.002438 seconds total
+build        passed     15ms  54 units reused

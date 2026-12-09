@@ -1,0 +1,12 @@
+cargo.exe : ── build the release subrosa
+At C:\Users\Administrator\subrosa\scripts\remote\hero-remote.ps1:37 char:5
++     & cargo xtask lab @Rest *> "$out\$Name.log"
++     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (── build the release subrosa:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+   ok in 0.17s
+sr: subrosa 0.1.0
+cargo: cargo 1.102.0-nightly (ae8f06eb4 2026-11-21)
+error: unknown corpus project `--against`
+error: lab agents failed

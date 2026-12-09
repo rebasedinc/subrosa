@@ -565,19 +565,7 @@ impl Store {
             .flatten();
         let workspaces = dirs.filter_map(|dir| {
             let id = dir.file_name().to_str()?.to_owned();
-            let root = PathBuf::from(std::fs::read_to_string(dir.path().join("root")).ok()?);
-            // The root of a trial is a Cargo project, and the `out` file names its output directory.
-            let out = std::fs::read_to_string(dir.path().join(crate::store::TRIAL_OUT))
-                .ok()
-                .map(PathBuf::from);
-            let project = match &out {
-                Some(_) => root.join("Cargo.toml").is_file() && !root.join(crate::MANIFEST).exists(),
-                None => root.join(crate::MANIFEST).is_file(),
-            };
-            if !(project && crate::store::workspace(&root) == id) {
-                return None;
-            }
-            let target = out.unwrap_or_else(|| root.join("target"));
+            let (root, target) = crate::store::workspace_paths(&dir.path(), &id)?;
             let last = crate::store::last_view(&id);
             let mut held = vec![last.clone()];
             if let Ok(view) = std::fs::read_to_string(self.path(&last)) {

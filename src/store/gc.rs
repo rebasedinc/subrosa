@@ -2470,16 +2470,7 @@ pub(crate) fn clean(store: Option<&Store>, (root, target): (&Path, &Path)) -> io
     }
     let remove = || {
         if directory {
-            for entry in fs::read_dir(target)? {
-                let entry = entry?;
-                if entry.file_name() != TARGET_ACTIVITY {
-                    remove_counted(&entry.path(), &mut cleaned.removed)?;
-                }
-            }
-            // A new reader can create a replacement lock after unlink. Only remove an empty directory from here.
-            fs::remove_file(target_lock)?;
-            drop(guard);
-            fs::remove_dir(target)
+            remove_locked_dir(target, TARGET_ACTIVITY, guard, &mut cleaned.removed)
         } else if target_kind.is_some() {
             // Unlink a target symlink without following it. Its shared directory keeps the lock file.
             let _guard = guard;
@@ -2499,6 +2490,19 @@ pub(crate) fn clean(store: Option<&Store>, (root, target): (&Path, &Path)) -> io
         store.account_clean()?;
     }
     Ok(cleaned)
+}
+
+/// Removes the lock last. A new reader can claim the directory as soon as its name becomes free.
+fn remove_locked_dir(dir: &Path, name: &str, guard: Option<crate::sys::fs::Lock>, removed: &mut u64) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_name() != name {
+            remove_counted(&entry.path(), removed)?;
+        }
+    }
+    fs::remove_file(dir.join(name))?;
+    drop(guard);
+    fs::remove_dir(dir)
 }
 
 fn area_name(dir: &Path) -> String {

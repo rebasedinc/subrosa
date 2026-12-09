@@ -349,6 +349,22 @@ pub(crate) fn workspace(root: &Path) -> String {
     B3::of(&native::bytes(root.as_os_str())).hex().digits(NAME).to_owned()
 }
 
+/// Resolves the saved project and its target. The state directory must name that project's workspace ID.
+pub(crate) fn workspace_paths(state: &Path, id: &str) -> Option<(PathBuf, PathBuf)> {
+    let root = PathBuf::from(std::fs::read_to_string(state.join("root")).ok()?);
+    let out = std::fs::read_to_string(state.join(TRIAL_OUT)).ok().map(PathBuf::from);
+    let manifest = root.join(crate::MANIFEST);
+    let project = match &out {
+        Some(_) => root.join("Cargo.toml").is_file() && !manifest.exists(),
+        None => manifest.is_file(),
+    };
+    if !project || workspace(&root) != id {
+        return None;
+    }
+    let target = out.unwrap_or_else(|| root.join("target"));
+    Some((root, target))
+}
+
 /// The action key of an invocation with one observed set (overview §5).
 pub(crate) fn key(invocation: &B3, observed: &B3) -> B3 {
     let mut e = Encoder::new(Domain::Action);

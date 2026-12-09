@@ -139,7 +139,7 @@ pub async fn evidence(
         Ok(store) => store,
         Err(errors) => return Answer::failed(errors),
     };
-    let found = session.find(runtime, &start).await;
+    let found = project::find(runtime, &mut session.engine, &start).await;
     let result = match &found {
         Ok(root) => {
             session.lend_resolves(true);

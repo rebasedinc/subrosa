@@ -146,12 +146,12 @@ pub async fn project(runtime: &rt::Context, request: &Request<'_>) -> Answer<Pro
         let key = ((**root).clone(), plan, (store.clone(), buildfile.clone()));
         let (project, report) = (session.traced_query::<Editor>(runtime, (root, &store), &key)).await;
         if let Ok(project) = &project {
-            let file = store
-                .join("state")
-                .join(crate::store::workspace(&root.dir))
-                .join("editor");
-            let given = crate::engine::Value::clone(project);
-            runtime.blocking(0, move || keep(&file, &given)).await;
+            let state = store.join("state").join(crate::store::workspace(&root.dir));
+            // A project file that cannot be cached still goes to the editor.
+            if session.hold_state(runtime, &state).await.is_ok() {
+                let given = crate::engine::Value::clone(project);
+                runtime.blocking(0, move || keep(&state.join("editor"), &given)).await;
+            }
         }
         project.map(|project| Project {
             root: root.dir.to_path_buf(),

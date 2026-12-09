@@ -135,7 +135,7 @@ struct Package {
 /// change, SR6010 for a package that no version solves, SR9003 for a defect of the editor, and those of [`query::lock`].
 pub async fn add(runtime: &rt::Context, request: &Request<'_>, add: &Add) -> Answer<Edited> {
     edit(runtime, request, async |session, start| {
-        let root = session.find(runtime, start).await?;
+        let root = project::find(runtime, &mut session.engine, start).await?;
         let (package, mut document) = package(runtime, session, (&root, start), add.package.as_deref()).await?;
         let drafted = drafted(runtime, session, (&root, &package), add, &document).await?;
         for (name, requirement) in &add.deps {
@@ -157,7 +157,7 @@ pub async fn add(runtime: &rt::Context, request: &Request<'_>, add: &Add) -> Ans
 /// one. SR1006 for a name with no entry. The other errors are those of [`add`].
 pub async fn remove(runtime: &rt::Context, request: &Request<'_>, remove: &Remove) -> Answer<Edited> {
     edit(runtime, request, async |session, start| {
-        let root = session.find(runtime, start).await?;
+        let root = project::find(runtime, &mut session.engine, start).await?;
         let (_, mut document) = package(runtime, session, (&root, start), remove.package.as_deref()).await?;
         for name in &remove.names {
             document.remove_entry(&[remove.table], name, remove.when.as_ref())?;
@@ -251,7 +251,7 @@ async fn create(runtime: &rt::Context, request: &Request<'_>, new: &New, init: b
             };
             return Ok((None, plan));
         };
-        let root = session.find(runtime, above).await?;
+        let root = project::find(runtime, &mut session.engine, above).await?;
         let member = dir.strip_prefix(&root.dir).unwrap_or(&dir);
         // Cargo refuses such a member also where a `!` entry holds it.
         if member.to_str().is_none() {

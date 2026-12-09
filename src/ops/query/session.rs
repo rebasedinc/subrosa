@@ -62,7 +62,7 @@ pub(in crate::ops) struct Session {
     /// The absolute directory that the command starts in. A plain build takes the member that holds it.
     start: PathBuf,
     /// Shared locks keep each workspace state in this store until the command closes (disk spec D7).
-    active: Vec<(Arc<Path>, crate::sys::fs::Lock)>,
+    active: Vec<(PathBuf, crate::sys::fs::Lock)>,
     /// Target locks survive all builds of a held session, including test bundles.
     targets: Vec<(PathBuf, crate::sys::fs::Lock)>,
     /// The import report of the lowering of a trial, by class ([`crate::project::import::ordered`]).
@@ -90,10 +90,10 @@ impl Session {
                 let machine = machine(&env, &set, &buffers)?;
                 let start = std::path::absolute(&start).unwrap_or(start);
                 let (storage, loaded) = Storage::open(machine.store.clone(), &start);
-                // Protect existing states before headroom collection. A new state waits for the actual project root.
+                // Hold existing workspace states before headroom collection. New states take the lock before publication.
                 let active = (storage.seen.iter())
-                    .filter_map(|(path, root, _)| Some((path.parent().filter(|dir| dir.is_dir())?, root)))
-                    .map(|(dir, root)| crate::store::activity(dir).map(|lock| (Arc::from(root.as_path()), lock)))
+                    .filter_map(|(path, ..)| path.parent().filter(|dir| dir.is_dir()))
+                    .map(|dir| crate::store::activity(dir).map(|lock| (dir.to_path_buf(), lock)))
                     .collect::<io::Result<Vec<_>>>()
                     .map_err(|error| vec![crate::ops::store::failed(&error)])?;
                 Ok((storage, loaded, start, env, set, machine, active))
@@ -191,26 +191,16 @@ impl Session {
         Ok((session, start))
     }
 
-    /// Finds the project and protects its state before the first command publishes any file there.
-    pub(in crate::ops) async fn find(
-        &mut self,
-        runtime: &rt::Context,
-        start: &Path,
-    ) -> Result<crate::engine::Value<Root>, Vec<Diagnostic>> {
-        let root = project::find(runtime, &mut self.engine, start).await?;
-        if let Some(dir) = &self.storage.dir
-            && !self.active.iter().any(|(held, _)| *held == root.dir)
-        {
-            let (dir, project) = (dir.clone(), Arc::clone(&root.dir));
+    /// Protects the state directory before a command writes its first file there.
+    pub(in crate::ops) async fn hold_state(&mut self, runtime: &rt::Context, dir: &Path) -> io::Result<()> {
+        if !self.active.iter().any(|(held, _)| held == dir) {
+            let dir = dir.to_path_buf();
             let held = runtime
-                .blocking(0, move || {
-                    crate::store::activity(&dir.join(crate::store::workspace(&project)))
-                })
-                .await
-                .map_err(|error| vec![crate::ops::store::failed(&error)])?;
-            self.active.push((Arc::clone(&root.dir), held));
+                .blocking(0, move || crate::store::activity(&dir).map(|lock| (dir, lock)))
+                .await?;
+            self.active.push(held);
         }
-        Ok(root)
+        Ok(())
     }
 
     /// Finds the workspace before planning. A build can then use the same relative output path on its first compile.
@@ -220,7 +210,7 @@ impl Session {
         start: &Path,
         (mode, locked): (crate::toolchain::Mode, bool),
     ) -> Result<crate::engine::Value<Root>, Vec<Diagnostic>> {
-        let root = self.find(runtime, start).await?;
+        let root = project::find(runtime, &mut self.engine, start).await?;
         let root = self.lower(runtime, (start, locked), root).await?;
         // A held CI session uses one input capture across commands.
         if mode == crate::toolchain::Mode::Build && self.held.is_none() {
@@ -228,7 +218,7 @@ impl Session {
             // An existing entry or a refusal leaves output placement to its owner. A read-only library can use the store.
             if runtime.blocking(0, move || std::fs::create_dir(out).is_ok()).await {
                 self.engine.next_revision();
-                if *self.find(runtime, start).await? != *root {
+                if *project::find(runtime, &mut self.engine, start).await? != *root {
                     return Err(vec![stale(&root.anchor(), Some(&root.dir))]);
                 }
             }
@@ -254,7 +244,7 @@ impl Session {
             return Ok(root);
         }
         self.engine.next_revision();
-        self.find(runtime, start).await
+        project::find(runtime, &mut self.engine, start).await
     }
 
     /// Runs the actions of `plan` in `mode` for the project at `root`, through `store`.
@@ -297,7 +287,7 @@ impl Session {
     ) -> Result<bool, Vec<Diagnostic>> {
         self.engine.next_revision();
         let start = self.start.clone();
-        let found = self.find(runtime, &start).await?;
+        let found = project::find(runtime, &mut self.engine, &start).await?;
         Ok(found.trial.is_some() && *self.lower(runtime, (&start, locked), found).await? == *root)
     }
 
@@ -350,8 +340,7 @@ impl Session {
         request: &Request<'_>,
         run: impl AsyncFnOnce(&mut Self, &Value<Root>) -> Result<T, Vec<Diagnostic>>,
     ) -> Answer<T> {
-        let start = self.start.clone();
-        let found = self.find(runtime, &start).await;
+        let found = project::find(runtime, &mut self.engine, &self.start).await;
         let result = match &found {
             Ok(root) => run(&mut self, root).await,
             Err(errors) => Err(errors.clone()),
@@ -689,7 +678,13 @@ impl Session {
         };
         // A build that runs work marks itself in the directory of its event logs until it reaches its log.
         let workspace = crate::store::workspace(&root.dir);
-        let log_dir = (self.storage.dir.as_ref()).map(|dir| dir.join(&workspace).join("events"));
+        let state = (self.storage.dir.as_ref()).map(|dir| dir.join(&workspace));
+        if let Some(dir) = &state {
+            self.hold_state(runtime, dir)
+                .await
+                .map_err(|error| vec![crate::ops::store::failed(&error)])?;
+        }
+        let log_dir = state.map(|dir| dir.join("events"));
         // The evictor of the command frees room in the store beside the build and its runs.
         let room = Arc::new(crate::exec::Room::default());
         self.engine.lend(crate::exec::Report {
@@ -1172,6 +1167,11 @@ impl Session {
         // The base check of the edit covers the manifest, so the new table is no change of another writer.
         self.engine.wrote(&manifest)?;
         let state = (self.storage.dir.as_ref()).map(|dir| dir.join(crate::store::workspace(&root.dir)));
+        if let Some(dir) = &state {
+            self.hold_state(runtime, dir)
+                .await
+                .map_err(|error| vec![crate::ops::store::failed(&error)])?;
+        }
         let (path, budget) = (manifest.clone(), runtime.buffers().clone());
         let appended = runtime
             .blocking(0, move || -> io::Result<()> {
@@ -1413,33 +1413,40 @@ impl Session {
                 // trial names its output directory, which a demotion takes in place of `target/`.
                 let (named, file) = (root.dir.to_str().map(str::to_owned), path.with_file_name("root"));
                 let out = (path.with_file_name(crate::store::TRIAL_OUT), root.trial.clone());
+                let state = path.parent().expect("a state file is below its workspace directory");
+                let held = self.hold_state(runtime, state).await;
                 let saved = runtime
-                    .blocking(bytes.len(), move || match save(&bytes, &path, seen) {
-                        Ok(saved) => {
-                            // A store with no cache directory tag costs only its copy in a backup.
-                            crate::sys::fs::tag(&store).unwrap_or_default();
-                            if let Some(named) = named.filter(|_| !file.exists()) {
-                                drop(crate::sys::fs::replace(&file, named.as_bytes()));
-                            }
-                            // A failed write of the `out` file leaves the demotion of the trial to the next save.
-                            match out {
-                                (file, Some(dir)) => {
-                                    if let Some(dir) = dir.to_str()
-                                        && fs::read(&file).ok().as_deref() != Some(dir.as_bytes())
-                                    {
-                                        drop(crate::sys::fs::replace(&file, dir.as_bytes()));
-                                    }
+                    .blocking(bytes.len(), move || {
+                        match held
+                            .map_err(|error| (error, None))
+                            .and_then(|()| save(&bytes, &path, seen))
+                        {
+                            Ok(saved) => {
+                                // A store with no cache directory tag costs only its copy in a backup.
+                                crate::sys::fs::tag(&store).unwrap_or_default();
+                                if let Some(named) = named.filter(|_| !file.exists()) {
+                                    drop(crate::sys::fs::replace(&file, named.as_bytes()));
                                 }
-                                (file, None) => drop(fs::remove_file(file)),
+                                // A failed write of the `out` file leaves the demotion of the trial to the next save.
+                                match out {
+                                    (file, Some(dir)) => {
+                                        if let Some(dir) = dir.to_str()
+                                            && fs::read(&file).ok().as_deref() != Some(dir.as_bytes())
+                                        {
+                                            drop(crate::sys::fs::replace(&file, dir.as_bytes()));
+                                        }
+                                    }
+                                    (file, None) => drop(fs::remove_file(file)),
+                                }
+                                if saved && let Some((loaded, seen)) = obsolete {
+                                    discard(&loaded, seen);
+                                }
+                                None
                             }
-                            if saved && let Some((loaded, seen)) = obsolete {
-                                discard(&loaded, seen);
-                            }
-                            None
+                            // A busy writer skips its save.
+                            Err((error, _)) if error.kind() == io::ErrorKind::WouldBlock => None,
+                            Err((error, remains)) => Some(unsaved(&path, &error, remains.as_deref())),
                         }
-                        // A busy writer skips its save.
-                        Err((error, _)) if error.kind() == io::ErrorKind::WouldBlock => None,
-                        Err((error, remains)) => Some(unsaved(&path, &error, remains.as_deref())),
                     })
                     .await;
                 warnings.extend(saved);

@@ -25,7 +25,7 @@ pub(crate) async fn state(
 /// The workspace lock that [`accept`] holds. A publication runs while it lives.
 #[derive(Debug)]
 pub(crate) struct Accepted {
-    _lock: Option<crate::sys::fs::Lock>,
+    _locks: Option<(crate::sys::fs::Lock, crate::sys::fs::Lock)>,
 }
 
 /// Why [`accept`] holds no workspace lock.
@@ -55,7 +55,7 @@ pub(crate) async fn accept(
         None => Ok(None),
     };
     let held = match held {
-        Ok(held) => Accepted { _lock: held },
+        Ok(held) => Accepted { _locks: held },
         Err(error) => return Ok(Err(Refused::Locked(error))),
     };
     Ok(match engine.drifted(runtime).await? {
@@ -85,7 +85,9 @@ pub(in crate::ops) async fn recover(runtime: &rt::Context, root: PathBuf, state:
 /// The crash-released lock of the workspace whose state is in `dir` (`sys::fs::workspace_lock`). While another process
 /// holds it, the wait gives SR5048 at once ([`waiting`]), and runs on a helper thread of its own, off the root, which
 /// an interrupt stops.
-async fn workspace(runtime: &rt::Context, dir: PathBuf) -> io::Result<crate::sys::fs::Lock> {
+async fn workspace(runtime: &rt::Context, dir: PathBuf) -> io::Result<(crate::sys::fs::Lock, crate::sys::fs::Lock)> {
+    let state = dir.clone();
+    let activity = runtime.blocking(0, move || crate::store::activity(&state)).await?;
     let notices = runtime.notices();
     let open = move || match crate::sys::fs::workspace_lock(&dir, |_, _| Err(io::ErrorKind::WouldBlock.into())) {
         Ok(lock) => Ok(rt::Acquisition::Ready(lock)),
@@ -101,10 +103,11 @@ async fn workspace(runtime: &rt::Context, dir: PathBuf) -> io::Result<crate::sys
     };
     let claims = rt::Claims::new(1);
     let held = claims.work(runtime, open, std::future::pending());
-    Ok(held
+    let lock = held
         .expect("one lock of the workspace has one native wait")
         .await?
-        .into_inner())
+        .into_inner();
+    Ok((lock, activity))
 }
 
 /// SR5048, a warning when work starts to wait for the lock of the workspace whose state is in `dir`. A note names the

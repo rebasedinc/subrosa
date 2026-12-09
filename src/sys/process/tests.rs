@@ -896,7 +896,9 @@ fn a_tail_keeps_the_head_and_the_end_of_a_stream() {
 /// of "1 bytes". Oracle: the test holds the capture class in blocks of 256 KiB until it is full, then frees five, so
 /// the room is 1.25 MiB. A ring of 1 MiB and a head of less than 128 KiB fit it, and a ring of 2 MiB does not. The
 /// first child writes one byte more than the head and the ring hold. The second child writes `first` and waits until
-/// the caller sees it, so the head holds 6 bytes, and the chunk that fills the head goes on past it.
+/// the caller sees it, so the head holds 6 bytes, and the chunk that fills the head goes on past it. The second child
+/// still writes when the ring fails, because only a child that runs ends with `CaptureFailed`. A Windows pipe holds
+/// 64 KiB and a read takes 16 KiB, so that child writes 200,000 bytes: more than the head, the pipe, and one read.
 #[test]
 fn a_tail_costs_the_capture_class_its_bound() {
     let seen = std::env::temp_dir().join(format!("sr-process-tail-{}", std::process::id()));
@@ -914,7 +916,8 @@ fn a_tail_costs_the_capture_class_its_bound() {
         format!(
             "$e = [Console]::OpenStandardError(); \
              function W($t) {{ $b = [Text.Encoding]::ASCII.GetBytes($t); $e.Write($b, 0, $b.Length); $e.Flush() }}; \
-             W ('first' + [char]10); while (-not [IO.File]::Exists('{}')) {{ [Threading.Thread]::Sleep(10) }}; W ('b' * 70000)",
+             W ('first' + [char]10); while (-not [IO.File]::Exists('{}')) {{ [Threading.Thread]::Sleep(10) }}; \
+             W ('b' * 200000)",
             seen.display()
         ),
     );

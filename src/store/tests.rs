@@ -1016,6 +1016,49 @@ fn an_eviction_waits_for_its_own_process_only_through_its_holds() {
     own.end(&store, Vec::new(), true).unwrap();
 }
 
+/// A new publication must provide the executable when collection removed the previous output.
+/// Returning the old record can send a test to a missing file or give a reused directory the wrong digest.
+#[test]
+fn a_publication_replaces_a_result_whose_output_went() {
+    use super::{Observed, Purity, Recorded, Store};
+    use crate::digest::B3;
+    use std::fs;
+
+    let root = crate::scratch::Scratch::new("republished").unwrap();
+    let store = Store::new(root.join("store"));
+    let operation = store.begin(&crate::sys::fs::operation_id()).unwrap();
+    let invocation = B3::of(b"compile");
+    let key = super::key(&invocation, &Observed::default().digest());
+    let publish = |dir: &str, bytes: &[u8]| {
+        fs::create_dir_all(store.path(dir)).unwrap();
+        fs::write(store.path(dir).join("test"), bytes).unwrap();
+        let record = Recorded {
+            dir: dir.to_owned(),
+            tree: store.tree(dir).unwrap(),
+            artifacts: vec![("test".into(), B3::of(bytes))],
+            shared: Vec::new(),
+            consumed: Vec::new(),
+            runs: Vec::new(),
+            observed: Observed::default(),
+            diagnostics: Vec::new(),
+            found: None,
+            duration: 0,
+            front: 0,
+            purity: Purity::Tracked,
+            operation: operation.id().to_owned(),
+        };
+        operation.record(&store, (&key, &invocation), record).unwrap().0
+    };
+    publish("out/first", b"first");
+    assert_eq!(publish("out/other", b"other").dir, "out/first");
+    fs::remove_dir_all(store.path("out/first")).unwrap();
+    let winner = publish("out/new", b"second");
+    assert_eq!(fs::read(store.path(&winner.dir).join("test")).unwrap(), b"second");
+    fs::remove_dir_all(store.path("out/new")).unwrap();
+    let winner = publish("out/new", b"third");
+    assert_eq!(winner.artifacts, [("test".to_owned(), B3::of(b"third"))]);
+}
+
 /// Contract: a take of a result holds each run directory that the result names, as it holds its own output directory
 /// ([`Store::read_result`]). So the eviction of a command keeps each one while the operation of the take lives.
 /// Catches a take that holds its own output directory alone: the evictor of a build then removes a run directory that

@@ -1405,7 +1405,7 @@ impl Operation {
 
     /// Creates the result record of `key` of `invocation`, or finds the record that exists, which wins. Returns the
     /// record that the key has, and its file, for the flush. A winner with another tree is a nondeterminism finding.
-    /// A record of this directory and this tree with other stats does not win: an earlier run wrote it.
+    /// An older record wins only while its output and run directories still hold its result.
     /// The key, the output directory, and the invocation come first, so a sweep reads them in the first 128 bytes.
     pub(crate) fn record(
         &self,
@@ -1451,15 +1451,21 @@ impl Operation {
             if self.create(&path, &bytes)? {
                 return Ok((recorded, path));
             }
-            match store.result(key) {
-                Some(existing) if existing.dir == recorded.dir && existing.tree == recorded.tree => {
-                    if existing.shared == recorded.shared {
-                        return Ok((existing, path));
-                    }
-                    store.forget(key);
+            if let Some(existing) = store.result(key) {
+                // Collection can remove an older output before this publication. A reused name now holds the new seal.
+                let intact = if existing.dir == recorded.dir {
+                    existing.tree == recorded.tree && existing.shared == recorded.shared
+                } else {
+                    // A record that cannot verify yields to the complete output of this run.
+                    existing.dir.is_empty()
+                        || store
+                            .sealed(&existing, invocation)
+                            .is_ok_and(|tree| tree == existing.tree)
+                };
+                if intact && existing.runs.iter().all(|dir| store.path(dir).is_dir()) {
+                    return Ok((existing, path));
                 }
-                Some(existing) => return Ok((existing, path)),
-                None => {}
+                store.forget(key);
             }
         }
         Err(io::Error::other("the result record of the key cannot be created")).at(&path)

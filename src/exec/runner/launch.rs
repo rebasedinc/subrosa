@@ -668,7 +668,9 @@ impl<'r> Launch<'r> {
                 held,
             } in &places
             {
-                let unplaced = |error| unstarted(path, &error);
+                let unplaced = |error| {
+                    crate::exec::bundle::unwritten(path, &error).note(format!("the stored test artifact is `{source}`"))
+                };
                 match held {
                     Some(held) if !store.share(source, path, *held).map_err(unplaced)? => {
                         return Err(crate::exec::materialize::changed(path));

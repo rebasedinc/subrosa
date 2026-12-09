@@ -49,6 +49,10 @@ With unchanged source files, the ordinary warm build reused 60 of 64 actions. Re
 The build script invoked `ar`, which supplied no observation record. The script and three dependent compiles ran in each case.
 The regression tests also changed the observed inputs and checked that Subrosa compiled again. [Recovery results](split-debug-recovery.json)
 
+A native Linux Arm64 replay used the original semver commit and seed. Its first 2,029 events matched the original event digest.
+It completed 2,030 steps and 236 comparisons against clean builds. The test comparison at step 2,029 passed.
+After collection, the store occupied 8,091,865,088 physical bytes against its 10,120,985,600-byte budget. The run stopped at the requested step. [Seed 1 replay](native-seed1-replay.json)
+
 ## Duplicate script output on `fd168ab`
 
 Two versions of a build script can emit different directives and leave the same empty output directory.
@@ -56,4 +60,5 @@ Subrosa kept one copy of the directory. In that case, the recovery change also d
 The corrected order keeps the index in the flush and publishes it before its result.
 
 The integration test held the machine service's flush and checked its manifest. It failed on `040d1a6` and passed on `fd168ab`.
-All five related tests passed. Formatting, Clippy, and the Windows x64 and Linux x64 test type checks passed. [Flush verification](publication-flush.json)
+All five related tests passed. The Windows x64 and Linux x64 test targets type-checked on the Mac.
+The full Mac gate passed 1,347 workspace tests and 269 corpus cases in 407 seconds. [Flush verification](publication-flush.json)

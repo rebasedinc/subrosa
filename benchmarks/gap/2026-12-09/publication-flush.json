@@ -22,5 +22,13 @@
       "status": "passed",
       "seconds": 24.46
     }
+  },
+  "native_macos_arm64_gate": {
+    "checkout": "3310db0",
+    "product": "fd168ab",
+    "status": "passed",
+    "workspace_tests": 1347,
+    "corpus_cases": 269,
+    "reported_seconds": 407
   }
 }

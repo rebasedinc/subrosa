@@ -119,9 +119,10 @@ Each warm build reused all 65 actions. All three Subrosa stores verified 215 rec
 
 The canonical `cargo xtask lab quick worktree` run used `040d1a6`. Cargo allocated 436.4 MB across files and Subrosa allocated 314.3 MB.
 The allocation ratio was 1.389 against a target of 2. APFS counted 407.0 MB and 198.1 MB in physical blocks.
-That ratio was 2.055. Including the tool homes raised the physical ratio to 2.252. [Mac quick benchmarks](macos-quick.jsonl)
+That ratio was 2.055. Including the tool homes raised the physical ratio to 2.252. The per-file target required a further 96.1 MB saving. [Mac quick benchmarks](macos-quick.jsonl)
 
 A later trial compressed private incremental files and attempted to compress signed executables. File allocation reached 278.3 MB and physical storage reached 162.1 MB.
-The file allocation ratio was 1.569. The first edit took 1.026 s and the next took 0.908 s.
+The file allocation ratio was 1.569, leaving 60.0 MB above the target. The first edit took 1.026 s and the next took 0.908 s.
 The qualified build took 0.564 s and 0.573 s for those edits. The trial missed both edit targets against Cargo.
+One retained signed executable fell from 14.67 MB to 4.33 MB. Its bytes, permissions, owner, group, and extended attributes matched. Its signature verified.
 The release keeps its earlier compression policy. [Rejected storage trial](macos-incremental-trial.json) · [Qualified Mac results](macos-quick.jsonl)

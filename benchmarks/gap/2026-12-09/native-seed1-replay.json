@@ -1,0 +1,33 @@
+{
+  "source": "040d1a6f93b26da9511f900882902f64130fc301",
+  "seed": 1,
+  "sysname": "aarch64",
+  "status": 0,
+  "steps": 2030,
+  "comparisons": 236,
+  "terminal_record": "end",
+  "seconds_including_setup": 2082.08,
+  "product_digest": "b3:2a34bfb32eb8a5170eee03fb359c68969667e66ada4fca5151f6aac586baa5ae",
+  "record_sha256": "69d02292021093590d4c8a4adac80db3da7c2606136f5c5d1577c33dbdc9199f",
+  "prior_events_equal": true,
+  "step_2029_comparison": "tree 0 test",
+  "store": {
+    "physical": 8091865088,
+    "size": 10120985600,
+    "working": 8091848704,
+    "free": 21147832320,
+    "waiting": 0
+  },
+  "original_source": "b2f3d067471ece878903815a9e61a15ea3df6331",
+  "original_base": "ea4d371944b2310a672004ff830a041c29a57c74",
+  "original_prefix_steps": 2029,
+  "original_prefix_sha256": "945d1d9467169f9e609f15d3b6f9a34acdc6b4eff3737e4c7c455a31ef8c8146",
+  "event_digest_fields": [
+    "step",
+    "seed",
+    "event",
+    "trees"
+  ],
+  "archive_verified": true,
+  "scope": "Deterministic prefix through step 2029 of the original Linux Arm64 failure."
+}

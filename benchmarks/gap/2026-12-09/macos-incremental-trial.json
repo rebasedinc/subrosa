@@ -107,5 +107,24 @@
         "sr": "5eed25d63f9295479ca1f8eb8f44482dbdb2110a8ff6a087722a6cc027cbe983"
       }
     }
-  ]
+  ],
+  "signed_output_check": {
+    "sample": "One retained signed ripgrep executable",
+    "source_logical_bytes": 14667088,
+    "source_allocated": 14667776,
+    "compressed_allocated": 4333568,
+    "source_private": 14667776,
+    "source_attribute_names": [
+      "com.apple.provenance"
+    ],
+    "compressed_attribute_names": [
+      "com.apple.provenance"
+    ],
+    "visible_attributes_equal": true,
+    "bytes_equal": true,
+    "permissions_equal": true,
+    "owner_and_group_equal": true,
+    "signature_verifies": true,
+    "scope": "Static check of a sealed output. It does not identify file metadata at the instant of production publication."
+  }
 }

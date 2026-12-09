@@ -939,8 +939,9 @@ pub(super) fn doc_events(stdout: &[u8]) -> (Vec<String>, Vec<(String, usize)>) {
 /// other step run at once. Here the step of `x` writes its mark and waits for the mark of `y`, and the step of `y` does
 /// the reverse. Catches steps that run one at a time: the first one then waits for a step that never starts. Oracle:
 /// the fixture, by hand: the steps meet only when both run.
+/// The two steps need two CPU slots at one time. The machine lease keeps both slots available.
 #[test]
-fn the_steps_of_sr_doc_run_at_once() {
+fn machine_lease_the_steps_of_sr_doc_run_at_once() {
     let scratch = gated(
         "doc-at-once",
         &[
@@ -966,8 +967,10 @@ fn the_steps_of_sr_doc_run_at_once() {
 /// for no step, started. The step of `b`, which links `a`, starts only after the step of `a` ends, and its page links
 /// to `a`. Catches a step that runs before the step of a name of its closure: it starts before the step of `c`, and its
 /// page has no link to `a`. Oracle: the fixture, by hand, and the href that rustdoc 1.99.1 writes for it.
+/// The step of `a` holds one CPU slot at its gate, and the step of `c` needs another. The machine lease keeps both
+/// slots available.
 #[test]
-fn name_order_holds_while_steps_run_at_once() {
+fn machine_lease_name_order_holds_while_steps_run_at_once() {
     let scratch = gated(
         "doc-name-order",
         &[
@@ -1137,8 +1140,9 @@ fn a_failed_cold_step_lets_each_hot_step_go() {
 /// A failed base copy reports SR5013 and leaves no documentation state. Each stored record still names its output directory.
 /// Two independent writers wait before the snapshot. A file blocks its destination before either writer finishes.
 /// This catches publication of the last writer's record before the copy succeeds.
+/// The two writers hold two CPU slots at their gates. The machine lease keeps both slots available.
 #[test]
-fn a_base_that_cannot_be_copied_fails_sr_doc_and_keeps_each_record() {
+fn machine_lease_a_base_that_cannot_be_copied_fails_sr_doc_and_keeps_each_record() {
     let [c, d] = ["c", "d"].map(|name| {
         format!(
             "#[cfg(doc)]\nm::mark!(\"{name}\");\n#[cfg(doc)]\nm::wait!(\"go\");\n\n/// Nothing.\npub fn item() {{}}\n"
@@ -1313,8 +1317,10 @@ fn doc_files(scratch: &Scratch, name: &str) -> (PathBuf, PathBuf) {
 /// The public tree appears only after all shared steps succeed.
 /// The fixture holds one dependency before it finishes. Serial scheduling would prevent the ready dependency
 /// from starting.
+/// The compile of `slow` holds one CPU slot at its gate, and the step of `ready` needs another. The machine lease keeps
+/// both slots available.
 #[test]
-fn cold_documentation_starts_before_unrelated_compiler_inputs_finish() {
+fn machine_lease_cold_documentation_starts_before_unrelated_compiler_inputs_finish() {
     let ready = "#[cfg(doc)] g::mark!(\"ready\");\npub struct Ready;";
     let slow = "#[cfg(not(doc))] g::wait!(\"go\");\npub struct Slow;";
     let crates: [(&str, &[&str], &str); 3] = [
@@ -1347,8 +1353,9 @@ fn cold_documentation_starts_before_unrelated_compiler_inputs_finish() {
 /// one of them, which its key needs. Catches a shared step that starts before its key:
 /// each run then documents `g`. Oracle: the fixture, by hand: over both runs, the steps of `g`, `p`, `q`, and `r` start
 /// once each.
+/// The compiles of `p` and `q` hold two CPU slots at the gate. The machine lease keeps both slots available.
 #[test]
-fn two_cold_worktrees_document_each_dependency_once() {
+fn machine_lease_two_cold_worktrees_document_each_dependency_once() {
     let thing = "#[cfg(not(doc))]\ng::wait!(\"go\");\n\n/// A thing.\npub struct Thing;\n";
     let crates: [(&str, &[&str], &str); 3] = [
         ("p", &["g"], thing),
@@ -1410,9 +1417,11 @@ fn two_cold_worktrees_document_each_dependency_once() {
 /// for the gate `go`. The test interrupts it once the second run waits. Catches a key that does not key again after
 /// its wait, and a second run that fails or waits on. Oracle: the fixture, by hand: the second run warns once and
 /// documents `g` and `t` once, and the store holds one group.
+/// The rustdoc of `t` holds one CPU slot at its gate, and the second run needs another. The machine lease keeps both
+/// slots available.
 #[cfg(unix)]
 #[test]
-fn a_key_that_waited_for_an_interrupted_run_documents_the_dependencies() {
+fn machine_lease_a_key_that_waited_for_an_interrupted_run_documents_the_dependencies() {
     let t = "#[cfg(doc)]\ng::mark!(\"t\");\n#[cfg(doc)]\ng::wait!(\"go\");\n\n/// A thing.\npub struct Thing;\n";
     let scratch = grouped("doc-claim-interrupted", &["one", "two"], &[("t", &["g"], t)], &["t"]);
     let (one, two) = (doc_files(&scratch, "one"), doc_files(&scratch, "two"));
@@ -1495,8 +1504,10 @@ fn machine_lease_a_failed_group_lets_the_claim_of_its_key_go_at_once() {
 /// The script of `s`, a crate of the doc state, fails after that mark. The test writes `go` after the failure, so the
 /// decision becomes ready after the stop. Catches a decision that rebuilds after the stop: it removes the state and
 /// each page, and no local step runs. Oracle: the doc directory before the run.
+/// The script of `a` holds one CPU slot at its gate, and the script of `s` needs another. The machine lease keeps both
+/// slots available.
 #[test]
-fn a_stop_before_the_decision_keeps_the_doc_directory() {
+fn machine_lease_a_stop_before_the_decision_keeps_the_doc_directory() {
     let scratch = grouped("doc-stop-decision", &["one"], &[], &[]);
     scratch.write(
         "one/subrosa.toml",
@@ -1560,9 +1571,10 @@ fn a_member_that_does_not_compile_keeps_the_records_of_the_group() {
 /// The directory of the group can stay for GC when the cleanup of a process takes more than one second,
 /// so the test does not count the directories. Catches a group that keeps the record of an interrupted run, and a
 /// group that takes a file of the interrupted run. Oracle: the fixture, by hand, and the tree of one run on a new store.
+/// The two rustdoc steps hold two CPU slots at their gates. The machine lease keeps both slots available.
 #[cfg(unix)]
 #[test]
-fn an_interrupt_of_two_shared_steps_leaves_no_record_of_the_group() {
+fn machine_lease_an_interrupt_of_two_shared_steps_leaves_no_record_of_the_group() {
     let root = |name: &str| {
         format!(
             "#[cfg(doc)]\ng::mark!(\"{name}\");\n#[cfg(doc)]\ng::wait!(\"go\");\n\n/// A thing.\npub struct Thing;\n"
@@ -1673,8 +1685,10 @@ fn a_failed_documentation_input_ends_each_step_once() {
 /// again. Here the rustdoc of `slow` marks its gate and waits for `go`, which comes only before the second run. The
 /// rustdoc of `bad` waits for that mark, then fails. Catches a group that lets its other steps run on: the rustdoc of
 /// `slow` then fails after 300 s. Catches a record of a group that failed. Oracle: the fixture, by hand.
+/// The rustdoc of `slow` holds one CPU slot at its gate, and the rustdoc of `bad` needs another. The machine lease
+/// keeps both slots available.
 #[test]
-fn a_failed_shared_step_stops_each_other_shared_step() {
+fn machine_lease_a_failed_shared_step_stops_each_other_shared_step() {
     let slow = "#[cfg(doc)]\ng::mark!(\"slow\");\n#[cfg(doc)]\ng::wait!(\"go\");\n\n/// A thing.\npub struct Thing;\n";
     let bad = "#[cfg(doc)]\ng::wait!(\"slow\");\n#[cfg(doc)]\ncompile_error!(\"no docs of `bad`\");\n\n/// A thing.\npub struct Thing;\n";
     let crates: [(&str, &[&str], &str); 2] = [("slow", &["g"], slow), ("bad", &["g"], bad)];
@@ -1725,8 +1739,10 @@ fn the_directory_of_a_failed_group_goes() {
 /// the run as failed. A failed build script names no crate in the report, so the stop comes once. The step of `mid`
 /// waits for the step of `leaf` in name order. Catches a step that starts after the stop: the step of `mid`. Oracle:
 /// the fixture, by hand.
+/// The rustdoc of `leaf` holds one CPU slot at its gate, and the build script of `s` needs another. The machine lease
+/// keeps both slots available.
 #[test]
-fn a_step_that_becomes_ready_after_a_stop_does_not_start() {
+fn machine_lease_a_step_that_becomes_ready_after_a_stop_does_not_start() {
     let leaf = "#[cfg(doc)]\ng::mark!(\"leaf\");\n#[cfg(doc)]\ng::wait!(\"go\");\n\n/// A leaf.\npub struct Leaf;\n";
     let crates: [(&str, &[&str], &str); 2] = [("leaf", &["g"], leaf), ("mid", &["leaf"], "pub use leaf::Leaf;\n")];
     let scratch = grouped("doc-fail-fast-later", &["one"], &crates, &["mid"]);

@@ -1305,9 +1305,11 @@ fn the_replay_reads_the_lines_of_libfuzzer() {
 /// libFuzzer fuzzes with no limit, a missing final file, a dependency under `cfg(fuzzing)` that does not link, and a `sr
 /// fuzz` that fuzzes nothing or leaves out a named crate and passes. Oracle: the command above and the lines of
 /// the probe of libFuzzer, which the fixture prints, by hand.
+/// The campaigns of `lex` and `parse` run at one time, which needs two CPU slots. The machine lease keeps both slots
+/// available.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn a_campaign_gets_a_reproducible_command() {
+fn machine_lease_a_campaign_gets_a_reproducible_command() {
     let crates = ["parse", "lex", "boom", "bang", "bare", "slow"];
     let scratch = fuzzed("fuzz-campaign", &crates, &[("a-seed", "hello")]);
     // `lex` holds one directory, and `bare` has no corpus. `boom` and `bang` crash, and `slow` finds a slow unit.

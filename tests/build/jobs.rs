@@ -284,8 +284,10 @@ fn main() {
 /// failing builds, incremental findings, broken final files, and keys recording ancestor directory kinds absent from
 /// the second worktree. Oracle: the [`Gate`] holds the first compile of `util` until the test opens it, and lets each
 /// later compile go at once. The store lies in the first worktree. No ancestor kind enters keys.
+/// The first compile of `util` holds one CPU slot at the gate, and `sr check` needs another. The machine lease keeps
+/// both slots available.
 #[test]
-fn a_build_waits_only_for_a_compile_of_equal_inputs() {
+fn machine_lease_a_build_waits_only_for_a_compile_of_equal_inputs() {
     let scratch = Scratch::new("concurrent");
     let mut gate = Gate::new(&scratch);
     let two = scratch.0.join("two");

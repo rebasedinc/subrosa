@@ -77,8 +77,10 @@ fn a_build_runs_when_the_parent_of_sr_ignores_the_signal_of_its_lock_waits() {
 /// overflowed that stack at once (0xC00000FD, 2026-11-17). Oracle: the written contract. The other build is a copy of
 /// this `sr` with an older time, so its digest of the build (`store::build`) differs. A build script that waits until it
 /// removes `go` keeps the service of this build alive, and a removed file is no input of its run.
+/// The build script holds one CPU slot, and the other build needs another. The machine lease keeps both slots
+/// available.
 #[test]
-fn a_command_of_another_build_works_beside_the_admission_service_of_this_one() {
+fn machine_lease_a_command_of_another_build_works_beside_the_admission_service_of_this_one() {
     let scratch = Scratch::new("other-build");
     let base = scratch.0.parent().unwrap().to_path_buf();
     let (go, started, log) = (base.join("go"), base.join("started"), base.join("held.log"));

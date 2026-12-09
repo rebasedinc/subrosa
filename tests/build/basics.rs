@@ -195,8 +195,9 @@ fn a_directory_outside_the_checkout_can_change_while_a_script_examines_it() {
 /// no result, so the build reports SR5012 and goes on. Catches a run whose two answers, no entry and then an entry,
 /// stop the build with SR5032 as two revisions of one input do. Oracle: the fixture, by hand. The script of `app`
 /// finds no `marks/two`, makes `marks/one`, and waits for `marks/two`, which the script of `util` makes.
+/// The two build scripts need two CPU slots at one time. The machine lease keeps both slots available.
 #[test]
-fn a_file_of_another_script_that_comes_while_a_script_waits_stops_no_build() {
+fn machine_lease_a_file_of_another_script_that_comes_while_a_script_waits_stops_no_build() {
     let scratch = Scratch::new("awaited-entry");
     let marks = scratch.0.join("marks");
     fs::create_dir(&marks).unwrap();

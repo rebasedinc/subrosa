@@ -9,7 +9,7 @@ const HEADER: &[u8] = b"sr-admit\x01";
 
 /// The namespace version of the admission messages, native ledger, and shared files.
 /// Processes with different versions use separate services.
-pub const WIRE: u32 = 17;
+pub const WIRE: u32 = 18;
 
 /// The most additional case identities in one offer for a waiting local place.
 pub const CASES: usize = 64;
@@ -32,8 +32,10 @@ pub fn scope_name(name: &str) -> bool {
 }
 /// Maximum bytes of one message, including its header.
 pub const MAX_BYTES: usize = 128 * 1024;
-/// Maximum memory observations that the history retains: the newest one of each unit of work.
-pub const HISTORY: usize = 512;
+/// Maximum memory observations that the history retains: the newest one of each unit of work. One cold build of Bevy
+/// has 689 units. A full history fits one message: a sample has at most 44 bytes.
+pub const HISTORY: usize = 2048;
+const _: () = assert!(16 + 44 * HISTORY <= MAX_BYTES);
 /// Bytes of the shared ledger header. Counter rows follow it at 64-byte boundaries.
 pub const LEDGER_HEADER: usize = 64;
 /// The shared ledger ABI. All supported hosts store its integer fields in little-endian order.

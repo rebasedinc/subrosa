@@ -6,7 +6,7 @@ archives hold four components in the
 layout of the Rust dist. Each holds its top directory `<package>-1.99.1-<target>/`, the directory of its component
 with its files and its `manifest.in`, and the files at the top that rustup reads (`install.sh`, `components`).
 
-- `rustc.tar.gz`, `rustc.tar.xz`: `bin/rustc` (a script that prints the `rustc -vV` of 1.99.1, and each target’s cfg facts, crate name, and split debug layouts), a `lib/libLLVM*`, a `lib/librustc_driver*`, a `gcc-ld/ld.lld`, and a license.
+- `rustc.tar.gz`, `rustc.tar.xz`: `bin/rustc` (a script that prints the `rustc -vV` of 1.99.1, and each target's cfg facts, crate name, and split debug layouts), a `lib/libLLVM*`, a `lib/librustc_driver*`, a `gcc-ld/ld.lld`, and a license.
 - `rust-std-a.tar.gz`, `rust-std-a.tar.xz`: a standard library of the target `a`, and the same license at the same path.
 - `rust-std-b.tar.gz`, `rust-std-b.tar.xz`: a standard library of the target `b`.
 - `rust-src.tar.gz`, `rust-src.tar.xz`: the roots of `core` and `std` below `lib/rustlib/src/rust/library`, the

@@ -73,7 +73,7 @@ pub(in crate::ops) async fn machine_of(
     runtime.blocking(0, move || machine(&env, &set, &buffers)).await
 }
 
-/// The configured machine settings. SR1016 means `jobs` is outside the whole numbers 1–4096, `offline` is neither
+/// The configured machine settings. SR1016 means `jobs` is outside the whole numbers 1 to 4096, `offline` is neither
 /// `true` nor `false`, or Linux `net-driver` is not `epoll`. It also covers a proxy variable with no proxy URL.
 /// SR0016 means a configuration variable is not valid UTF-8.
 pub(super) fn machine(

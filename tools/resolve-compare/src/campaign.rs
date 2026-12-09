@@ -85,7 +85,8 @@ const WRITE: u64 = 4;
 /// The state of a slot whose worker the parent ends.
 const CLAIMED: u64 = u64::MAX;
 
-/// The versions of the snapshot: for subrosa, each candidate of each name; for Cargo, each summary that is not yanked.
+/// The versions of the snapshot: for subrosa, each candidate of each name, and for Cargo, each summary that is not
+/// yanked.
 struct Snapshot {
     names: Names,
     sr: FastMap<Sym, Arc<Versions>>,

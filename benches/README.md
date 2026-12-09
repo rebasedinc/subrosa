@@ -184,7 +184,7 @@ measure.
 
 - **Noise floor.** An A/A run measures two copies of one binary in the same turns. The range of its ratios is the
   noise floor of that measure on that host. A ratio inside the noise floor is inconclusive. On 2026-11-21, two
-  identical binaries differed by 1–2% on the Mac.
+  identical binaries differed by 1 to 2% on the Mac.
 - **Before and after.** `--against` with the `sr` of another revision measures a change. Build that `sr` in a worktree
   of the revision.
 - **CPU set (Linux).** `taskset -c <set> cargo xtask lab ...` runs each tool on one fixed set of CPUs, and the first
@@ -299,7 +299,7 @@ Subrosa generates both locks in one command. Each turn starts with empty caches 
   Each compiler result identifies a new executable or one reused from the preceding commit.
   A failed build or disk check keeps the worktrees and the build output. Set `SUBROSA_BENCH_DIR` on the filesystem under test.
 - **Worktree storage.** The disk target compares workspace targets and build stores. Per-file allocation counts each hard link once.
-  On APFS, the physical measurement also counts each shared extent once. A separate total includes each tool’s private package home.
+  On APFS, the physical measurement also counts each shared extent once. A separate total includes each tool's private package home.
 - **Worktree diagnostics.** After timing, `lab worktree` and `lab agents` add one unused variable to a workspace library in the second checkout.
   A separate Cargo check must report the warning. Each tool builds every checkout and must report the warning only in the second.
   The shared-target Cargo clients use the same target directory for this check. A failed check keeps the worktrees and rejects the times.

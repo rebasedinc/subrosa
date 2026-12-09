@@ -1,6 +1,6 @@
 //! The pin of the admission wire.
 
-/// Contract: each process of one admission namespace speaks one wire, so a command never reaches a service of another
+/// Contract: each process of one admission namespace uses one wire, so a command never reaches a service of another
 /// build whose wire differs ([`super::WIRE`]). Catches a change of the wire that keeps its version: a command of the new
 /// build then reaches the service of the old one, which waits ten minutes for its next client, and fails or misreads its
 /// messages. Oracle: the digest of the code of each source of the wire ([`crate::code::digest`]), which a person pins

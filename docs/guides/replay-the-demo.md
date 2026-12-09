@@ -10,7 +10,7 @@ Replay the uncut terminal sessions with asciinema. Download a cast for [Zed](../
 gzip -dc zed.cast.gz | asciinema play -
 ```
 
-Use Git, a POSIX shell, the projects’ build prerequisites, and a working installation of `sr`. [Install Subrosa](install.md)
+Use Git, a POSIX shell, the projects' build prerequisites, and a working installation of `sr`. [Install Subrosa](install.md)
 
 ## Set up a disposable directory
 
@@ -42,7 +42,7 @@ finish_jobs() {
 
 ## Zed · five worktrees at once
 
-1. Check out Zed at the recorded revision. Each worktree uses Zed’s Rust 1.98.1 pin.
+1. Check out Zed at the recorded revision. Each worktree uses Zed's Rust 1.98.1 pin.
 2. Start two builds, two checks, and one test run. Each job writes its own log.
 
 ```sh
@@ -64,7 +64,7 @@ done
 ```
 
 All five commands overlapped in the recording. The `rope` build reused 296 units. The `collections` suite passed 19 tests.
-If a job reports `SR0013` with “no free byte credits,” the machine cannot admit its memory request.
+If a job reports `SR0013` with "no free byte credits," the machine cannot admit its memory request.
 Keep its log. Run the five jobs again when other memory-intensive work finishes.
 
 ## uv · verify a reused pass

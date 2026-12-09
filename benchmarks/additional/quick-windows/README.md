@@ -2,7 +2,7 @@
 
 Subrosa executable BLAKE3 digest `33f623964b3839cacbc6224e66cc7f377ba9a932f2952c82cc6789b225d7fe22`.
 
-The Windows runner used the corrected worktree reservation. It rebuilt the executable from the candidate’s product sources.
+The Windows runner used the corrected worktree reservation. It rebuilt the executable from the candidate's product sources.
 The rebuilt executable has a different digest from the daily run.
 
 Each trial invoked the same single-pair command from the daily suite. Both tools used the default project settings.

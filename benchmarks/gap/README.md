@@ -11,8 +11,8 @@ Subrosa ran from the commits `b716535`, `b7a6256`, `ac3c23a`, and `bd2567e` of `
 
 | Host | Hardware | CPUs of the lab | Directory |
 | --- | --- | --- | --- |
-| Linux x64 | AWS c8i.2xlarge, on demand | 2–7 | [linux-x64](linux-x64/) |
-| Linux Arm64 | AWS c8g.2xlarge, on demand | 2–7 | [linux-arm64](linux-arm64/) |
+| Linux x64 | AWS c8i.2xlarge, on demand | 2 to 7 | [linux-x64](linux-x64/) |
+| Linux Arm64 | AWS c8g.2xlarge, on demand | 2 to 7 | [linux-arm64](linux-arm64/) |
 | Windows x64 | AWS c8i.2xlarge, on demand | Host scheduler | [windows-x64](windows-x64/) |
 | macOS Arm64 | Apple M1 Pro, 10 CPUs | Host scheduler | [macos-arm64](macos-arm64/) |
 
@@ -38,7 +38,7 @@ and [Flint wrapper](https://github.com/Ataraxy-Labs/flint/blob/e68e3673b69486d32
 
 The Mac cold-check loss of the earlier record (5.815 s against 4.212 s) has no cause in Mitts. The Subrosa cold check
 of the Mac has two modes in each pairing, about 3.7 s and about 5.6 s, with the same CPU time. Cargo's own check shows
-the same two modes. No Mitts process remains after a Mitts check. Linux Arm64 shows one mode only (3.59–3.71 s). A
+the same two modes. No Mitts process remains after a Mitts check. Linux Arm64 shows one mode only (3.59 to 3.71 s). A
 wait of the Mac on its network or its disk is a possible cause. No measure proves it yet.
 
 | Measure | Linux x64 | Linux Arm64 | Windows x64 |

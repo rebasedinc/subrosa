@@ -1,5 +1,5 @@
 //! The stock Windows compiler opens one unchanged crate root for synchronous reads.
-//! The supervisor holds its filter lock. This reader compares the bytes that the compiler actually receives.
+//! The supervisor holds its filter lock. This reader compares the bytes that the compiler receives.
 
 use super::{
     Call, CloseHandle, CreateFileW, GetFileInformationByHandle, GetFileInformationByHandleEx, GetFileType,

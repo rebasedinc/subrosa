@@ -1,6 +1,6 @@
 # cargo-deny: advisories, licenses, bans, and sources over the locked graph of
 # each member of every workspace (main with xtask, fuzz/, tools/semver-oracle/).
-# The version is pinned in xtask/src/toolchain.rs; `cargo xtask gate` runs
+# The version is pinned in xtask/src/toolchain.rs. `cargo xtask gate` runs
 # `cargo deny --workspace --locked check all`.
 
 [graph]
@@ -23,11 +23,11 @@ unsound = "all"
 unused-ignored-advisory = "deny"
 
 [licenses]
-# subrosa is Apache-2.0 and ships as a binary; every crate in the
+# subrosa is Apache-2.0 and ships as a binary. Every crate in the
 # graph must be usable under one of these.
 allow = ["Apache-2.0", "MIT"]
 confidence-threshold = 0.93
-# One policy covers three workspaces; the libfuzzer-sys exception applies only
+# One policy covers three workspaces. The libfuzzer-sys exception applies only
 # to fuzz/, so it is expected to be unmatched in the other two.
 unused-license-exception = "allow"
 
@@ -74,7 +74,7 @@ deny = [
   { crate = "getrandom", wrappers = ["jobserver"], reason = "subrosa takes entropy from `sys`" },
 ]
 
-# rscrypto (overview §13.5) is linked with exactly these features; its closure
+# rscrypto (overview §13.5) is linked with exactly these features. Its closure
 # is rscrypto alone. `parallel` would bring rayon. The TLS primitives come
 # through rscrypto-rustls (owner approval 2026-10-22).
 [[bans.features]]

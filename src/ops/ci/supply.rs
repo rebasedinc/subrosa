@@ -1,4 +1,4 @@
-//! Supply-chain evidence for the packages that the required contexts actually build.
+//! Supply-chain evidence for the packages that the required contexts build.
 
 use std::{
     collections::{BTreeMap, BTreeSet},

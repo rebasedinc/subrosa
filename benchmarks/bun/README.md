@@ -1,10 +1,10 @@
 # Bun migration on macOS Arm64
 
-Original Cargo, Subrosa, and exported Cargo built the libraries of Bun’s Rust workspace. All three passed the same 57 named codec tests.
-Bun’s own build produced the complete executable from each Cargo checkout. Both executables passed the same 116 runtime cases and skipped the same 18.
+Original Cargo, Subrosa, and exported Cargo built the libraries of Bun's Rust workspace. All three passed the same 57 named codec tests.
+Bun's own build produced the complete executable from each Cargo checkout. Both executables passed the same 116 runtime cases and skipped the same 18.
 All 145 members kept their Cargo publication settings. The two Cargo checkouts had identical lockfile bytes, targets, and resolved graphs.
 
-The Rust comparison uses Subrosa `56c2617f`, Bun `b3072c3a`, and Bun’s pinned nightly from November 14, 2026.
+The Rust comparison uses Subrosa `56c2617f`, Bun `b3072c3a`, and Bun's pinned nightly from November 14, 2026.
 The Rust compiler commit was `5f4effd579500175af844241eb179e756190f1e7`.
 [Upstream workspace](https://github.com/oven-sh/bun/blob/b3072c3a40d5169b12617042107c0fdf6bab10b1/Cargo.toml) · [Commands, source revisions, and named results](comparison.json)
 
@@ -17,7 +17,7 @@ The Rust compiler commit was `5f4effd579500175af844241eb179e756190f1e7`.
 ## Reproduce the comparison
 
 1. Check out Bun at `b3072c3a40d5169b12617042107c0fdf6bab10b1` in two disposable directories.
-2. Prepare Bun’s pinned `vendor/lolhtml` and `vendor/rust-argon2` sources in both directories. Apply Bun’s two rust-argon2 patches.
+2. Prepare Bun's pinned `vendor/lolhtml` and `vendor/rust-argon2` sources in both directories. Apply Bun's two rust-argon2 patches.
 3. Set `WEBKIT` to a WebKit checkout at `2a55c6971f2840c02bf3b2f1e113869832cae705`. Generate the Rust inputs in each Bun checkout.
 4. Run `sr import` in one checkout. Read its diagnostics. Run `sr export` there.
 5. Run the locked Cargo commands in both checkouts. Compare the metadata after normalizing checkout paths.
@@ -54,12 +54,12 @@ Import reported every changed requirement through `SR3004`. Both checkouts resol
 [Per-dependency results](requirements.jsonl.gz)
 
 After code generation, the Rust-only binary build reached the linker in all three configurations.
-Each needed symbols supplied by Bun’s C++ build, including `_Bun__AOT__offsetInCode`.
+Each needed symbols supplied by Bun's C++ build, including `_Bun__AOT__offsetInCode`.
 
 ## Complete Bun executable
 
-Run Bun’s build in each checkout. It supplies the C++ objects and performs the final link.
-Both builds passed Bun’s executable verification. Both executables reported version `1.4.6-debug`.
+Run Bun's build in each checkout. It supplies the C++ objects and performs the final link.
+Both builds passed Bun's executable verification. Both executables reported version `1.4.6-debug`.
 
 ```sh
 bun scripts/build.ts --profile=debug -j2

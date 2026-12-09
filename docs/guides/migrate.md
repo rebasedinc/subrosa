@@ -2,7 +2,7 @@
 
 Move a Cargo project to subrosa, and read the import report.
 
-Bun’s Rust workspace provides a larger example. The guide builds `bun_hpack`, compares its 57 codec tests, and identifies the settings that changed on export.
+Bun's Rust workspace provides a larger example. The guide builds `bun_hpack`, compares its 57 codec tests, and identifies the settings that changed on export.
 [Bun migration example](../../benchmarks/bun/README.md)
 
 ## Try the project first
@@ -76,7 +76,7 @@ A Cargo patch scoped to a source URL stops migration with SR3003. The Cargo file
    The native files become the project inputs. The report also names each Cargo file that the export rewrites.
    Review the changes in Git before you commit them.
 
-   Import and export preserve Cargo’s publication setting. An unrestricted package can publish to any configured registry.
+   Import and export preserve Cargo's publication setting. An unrestricted package can publish to any configured registry.
    A registry list restricts publication to its entries. A private package stays private.
    You can build before you supply publication metadata. `sr package` and `sr publish` check every selected package and its packaged dependencies.
 
@@ -121,14 +121,14 @@ Import reads package, source, license, and advisory rules from `deny.toml` and `
 Review each reported setting and each exception before retiring the corresponding Cargo check.
 Require `supply-chain` in the root policy and run `sr ci --locked` for your target and feature contexts. [Dependency policy](ci.md#check-dependency-policy)
 
-An import preserves Cargo’s `split-debuginfo` profile setting. Each compiler uses a layout that it supports for its target.
-For an older import, replace the generated `"-Csplit-debuginfo=unpacked"` entry in the profile’s `rustflags` with `split-debuginfo = "unpacked"`.
+An import preserves Cargo's `split-debuginfo` profile setting. Each compiler uses a layout that it supports for its target.
+For an older import, replace the generated `"-Csplit-debuginfo=unpacked"` entry in the profile's `rustflags` with `split-debuginfo = "unpacked"`.
 Keep the other flags in their original order.
 
 ## Example from Bun
 
-Bun’s Rust workspace pins a nightly compiler. Use that compiler for both sides of the comparison.
-After import and code generation, build the libraries and run the codec tests in Bun’s checkout.
+Bun's Rust workspace pins a nightly compiler. Use that compiler for both sides of the comparison.
+After import and code generation, build the libraries and run the codec tests in Bun's checkout.
 
 ```sh
 bun_toolchain=$(rustc +nightly-2026-11-14 --print sysroot)

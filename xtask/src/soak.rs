@@ -1225,7 +1225,7 @@ impl Ran {
     }
 }
 
-/// Accept a named failure only when a test inserted by the soak actually panicked and the test summary reports failure.
+/// Accept a named failure only when a test inserted by the soak panicked and the test summary reports failure.
 fn unexpected(log: &Path) -> Result<bool, String> {
     let mut failed_cases = Vec::new();
     let mut reported = Vec::new();

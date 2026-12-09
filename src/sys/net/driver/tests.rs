@@ -80,7 +80,7 @@ fn drain(tested: &mut Tested, token: Token) -> Vec<u8> {
 /// once with `ResourceBusy`, and the first one goes on. On Unix, a send that its peer resets ends with the reset. 64
 /// connections complete together, more than one wait takes at a time. Catches early send completion and writes
 /// waiting for past edges. Catches a short send that completes as whole, and a reset send that never ends. Catches
-/// lost or repeated receive bytes and subsequent receives taking earlier buffers. Catches closed peers treated as open
+/// lost or repeated receive bytes and later receives taking earlier buffers. Catches closed peers treated as open
 /// and readiness lost beyond one wait's events. Oracle: the bytes that each peer sent and counted, and the reset of
 /// a peer that closes with bytes unread.
 #[test]

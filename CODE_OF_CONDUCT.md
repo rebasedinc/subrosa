@@ -1,4 +1,4 @@
-# Code of Conduct
+# Code of conduct
 
 This code applies in each project space, such as issues, pull requests, and discussions.
 

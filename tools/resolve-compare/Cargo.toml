@@ -17,5 +17,5 @@ cargo-util-schemas = { git = "https://github.com/rust-lang/cargo", rev = "3960fa
 # `fork` and a shared mapping: the campaign ends a worker process whose resolve runs past the bound.
 libc = "0.2"
 serde_json = "1"
-# The reader and the resolver under test, and the JSON writer of the fixtures; never for expected values.
+# The reader and the resolver under test, and the JSON writer of the fixtures. Never for expected values.
 subrosa = { path = "../.." }

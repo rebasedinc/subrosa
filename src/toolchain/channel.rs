@@ -173,7 +173,7 @@ pub(crate) fn published(bytes: &[u8]) -> Option<(Version, String, String)> {
 /// # Errors
 ///
 /// SR6006 means the checksum file is absent, unreadable, or lacks SHA-256. SR2004 means manifest bytes differ.
-/// Request failures use SR7001–SR7004.
+/// Request failures use SR7001 to SR7004.
 pub(crate) async fn current(cx: &mut Cx<'_>, dist: &Location, path: &str) -> Result<(Sha256, Vec<u8>), Failure> {
     let file = format!("{path}.sha256");
     let text = read(cx, dist, &file).await?;

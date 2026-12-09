@@ -2727,7 +2727,7 @@ fn since(name: &str, runs: usize, sr: &Path, summary: &mut Summary) -> Result<()
             || timed(&stock(&build), BUILD),
             || {
                 let import = timed(&sr_command(sr, sr_tree, project, &["import"]), BUILD)?;
-                // The detached import is the baseline. Both tools must report only the subsequent source edit.
+                // The detached import is the baseline. Both tools must report only the source edit that follows.
                 bench::git(sr_tree, &["add", "--all"])?;
                 let commit = [
                     "-c",

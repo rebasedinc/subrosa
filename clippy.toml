@@ -1,7 +1,7 @@
 # Private unsafe functions have safety contracts too.
 check-private-items = true
 
-# Panics provide useful failure output in tests; production remains strict.
+# Panics provide useful failure output in tests. Production remains strict.
 allow-panic-in-tests = true
 allow-unwrap-in-tests = true
 

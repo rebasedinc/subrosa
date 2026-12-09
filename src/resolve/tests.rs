@@ -1964,10 +1964,10 @@ fn generated(
 /// Contract (the named regressions of Cargo's `crates/resolver-tests`): each case resolves as the satisfiability
 /// oracle of Cargo says, within a bound of decisions. Registries come from Cargo's `resolve.rs`, `validated.rs`, and
 /// `pubgrub.rs`, including `pubgrub-crates-benchmark` RON-index cases. Each version's features use native semantics
-/// through the Cargo manifest mapping. `incomplete_information_skipping` 1–3 also resolve with the version that their
-/// answer does not hold removed. Where Cargo's resolver rejects oracle-accepted cycles (`test_06`–`test_08`), the
-/// answer retains the cycle. Resolution has no package-cycle rule. Planning reports unit cycles. The versions of each
-/// answer are derived by hand: the newest first, and a bucket that the solution holds before a new one. Catches
+/// through the Cargo manifest mapping. `incomplete_information_skipping` 1 to 3 also resolve with the version that
+/// their answer does not hold removed. Where Cargo's resolver rejects oracle-accepted cycles (`test_06` to `test_08`),
+/// the answer retains the cycle. Resolution has no package-cycle rule. Planning reports unit cycles. The versions of
+/// each answer are derived by hand: the newest first, and a bucket that the solution holds before a new one. Catches
 /// searches skipping solutions on incomplete information and features applied at incorrect versions or buckets.
 /// Catches weak entries enabling edges, dev edges applying, lost implicit features, and searches exceeding bounds.
 /// Catches a refuted version taken as a decision, and a feature that takes the newest version of its package. The
@@ -2742,7 +2742,7 @@ fn direct(names: &mut Interner, roots: &[(String, String)], deny: bool) -> Resol
 /// where two match. It implements rules without solver, encoding, or validator code. It computes feature fixed points
 /// independently. Catches learned incompatibilities stronger than their causes that prune solutions, including lost
 /// partial satisfiers and backjumps to incorrect levels. Catches shared encoding and validator defects in feature
-/// grammar and filters. Seeds 0–499 and 1420 give equal domains on each host. Seed 1420 catches a missing first
+/// grammar and filters. Seeds 0 to 499 and 1420 give equal domains on each host. Seed 1420 catches a missing first
 /// version tie after a bucket retry.
 #[test]
 fn the_solver_agrees_with_an_exhaustive_oracle() {

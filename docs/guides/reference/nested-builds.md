@@ -14,7 +14,7 @@ An offline build can use a local archive or a previously fetched source.
 | `risc0-build` | The builder reads the user's home directory. Its Cargo build requires the RISC Zero toolchain. |
 | `aya-build` | Both the native build and Cargo require the builder's nightly toolchain. |
 
-The corpus includes rust-analyzer’s `proc-macro-test` and wasmtime’s `test-programs`. Their full builder workflows still need qualification.
+The corpus includes rust-analyzer's `proc-macro-test` and wasmtime's `test-programs`. Their full builder workflows still need qualification.
 
 For a project-specific builder, check the command in SR5011. Declare the guest binary or library in `[build-deps]` when the diagnostic gives an artifact entry.
 

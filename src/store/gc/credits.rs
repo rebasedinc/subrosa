@@ -1,4 +1,4 @@
-//! Disk charges for incremental state. A scan measures the private and sealed trees it actually visits.
+//! Disk charges for incremental state. A scan measures the private and sealed trees that it visits.
 
 use super::{Growth, Store};
 use crate::{digest::B3, format::native, sys::fs::At};

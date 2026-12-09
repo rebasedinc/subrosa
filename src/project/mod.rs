@@ -1168,7 +1168,7 @@ pub struct Profile {
 /// Codegen settings. `None` keeps the inherited value.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProfileSettings {
-    /// `0`–`3`, `s`, or `z`.
+    /// `0` to `3`, `s`, or `z`.
     pub opt_level: Option<&'static str>,
     /// `none`, `line-directives`, `line-tables`, `limited`, or `full`.
     pub debug: Option<&'static str>,

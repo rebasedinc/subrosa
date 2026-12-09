@@ -15,7 +15,7 @@ use crate::{
 /// The codegen settings of a unit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Codegen {
-    /// `0`–`3`, `s`, or `z`.
+    /// `0` to `3`, `s`, or `z`.
     pub opt_level: &'static str,
     /// `none`, `line-directives`, `line-tables`, `limited`, or `full`.
     pub debug: &'static str,

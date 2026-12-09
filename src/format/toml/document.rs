@@ -329,9 +329,9 @@ pub struct Datetime {
 /// A calendar date.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Date {
-    /// The year, 0000–9999.
+    /// The year, 0000 to 9999.
     pub year: u16,
-    /// The month, 1–12.
+    /// The month, 1 to 12.
     pub month: u8,
     /// The day, valid for the month and year.
     pub day: u8,
@@ -377,11 +377,11 @@ impl Date {
 /// A time of day.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Time {
-    /// 0–23.
+    /// 0 to 23.
     pub hour: u8,
-    /// 0–59.
+    /// 0 to 59.
     pub minute: u8,
-    /// 0–60 (60 for a leap second). 0 when omitted.
+    /// 0 to 60 (60 for a leap second). 0 when omitted.
     pub second: u8,
     /// Fractional seconds in nanoseconds. Digits after the ninth are dropped.
     pub nanosecond: u32,

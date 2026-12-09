@@ -1351,9 +1351,9 @@ fn a_request_with_a_body_goes_out_once() {
     }
 }
 
-/// Contract (RFC 3986, Sections 3.1–3.5): HTTP URL parsing gives scheme, lowercase host, explicit or default port,
+/// Contract (RFC 3986, Sections 3.1 to 3.5): HTTP URL parsing gives scheme, lowercase host, explicit or default port,
 /// and path with query. Omits fragments. Rejects unsupported schemes, credentials, missing hosts, and ports outside
-/// 1–65535. Rejects non-RFC-3986 characters and `%` without two following hex digits. Each URL that it reads prints
+/// 1 to 65535. Rejects non-RFC-3986 characters and `%` without two following hex digits. Each URL that it reads prints
 /// as one that reads back the same, with the default port left out. Catches retained host case, lost queries,
 /// transmitted fragments, and URL credentials. Catches spaces or backslashes in request lines and default ports
 /// creating second origins. Oracle: the grammar of RFC 3986, by hand.

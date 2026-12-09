@@ -2411,7 +2411,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
         ControlFlow::Continue(())
     }
 
-    /// Serves the pool as the jobserver of the operation, which lives in its private directory, once an action is
+    /// Serves the pool as the jobserver of the operation, which is in its private directory, once an action is
     /// queued. Breaks when the turn ends at once.
     fn serve(&mut self) -> ControlFlow<()> {
         if self.serving.is_none()

@@ -559,7 +559,7 @@ impl Client {
         self.choose(demand, |_| Vec::new(), None, wait).await
     }
 
-    /// Adds choices only after the preferred case actually waits. The service grants at most one case.
+    /// Adds choices only after the preferred case waits. The service grants at most one case.
     pub(in crate::sys::rt) async fn choose(
         &self,
         demand: Demand,

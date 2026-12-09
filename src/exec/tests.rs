@@ -2093,12 +2093,12 @@ fn a_build_below_the_floor_starts_no_more_actions() {
 /// written is SR5006, and the build keeps its result. A trace holds the run of each action on the lane of its token,
 /// from its start to its end, so around its process. Catches lost or misplaced events, missing or unreadable logs,
 /// reused log numbers, exceeded bounds, and lost write errors. Also catches trace spans with incorrect lanes, clocks,
-/// or actions. Oracle: the fixture is a chain `util` ← `mid` ← `app`, and one token runs it. Each action therefore
-/// runs alone, in that order, on the first token. Each `sys::process` trace process matches the action at that
-/// position. `mid` becomes ready at the metadata of `util`, so the events of the two interleave, and each action has
-/// its events in order. Sixteen logs wait in the directory before the first build, and the log after them is 64 MiB.
-/// A prior build makes the state of the workspace, where the logs are. Source edits then force all three units to
-/// compile for the event proof.
+/// or actions. Oracle: in the fixture, `mid` needs `util`, `app` needs `mid`, and one token runs it. Each action
+/// therefore runs alone on the first token, in the order `util`, `mid`, `app`. Each `sys::process` trace process
+/// matches the action at that position. `mid` becomes ready at the metadata of `util`, so the events of the two
+/// interleave, and each action has its events in order. Sixteen logs wait in the directory before the first build,
+/// and the log after them is 64 MiB. A prior build makes the state of the workspace, where the logs are. Source edits
+/// then force all three units to compile for the event proof.
 #[test]
 fn a_build_writes_its_events_into_the_next_log() {
     let scratch = Scratch::new();

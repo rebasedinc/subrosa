@@ -561,9 +561,9 @@ pub(crate) async fn sdk_answer(cx: &mut Cx<'_>, name: &OsStr) -> Result<Option<B
 /// toolchain of Xcode, then those of the Command Line Tools.
 const DEVELOPER_TOOLS: [&str; 2] = ["Toolchains/XcodeDefault.xctoolchain/usr/bin", "usr/bin"];
 
-/// The developer directory, as `xcrun` selects it: `DEVELOPER_DIR`, where an app bundle names its
-/// `Contents/Developer`; else the selection of `xcode-select`, the link `/var/db/xcode_select_link`; else Xcode in
-/// `/Applications`, else the Command Line Tools. `None` with none of them.
+/// The developer directory, as `xcrun` selects it. `DEVELOPER_DIR` comes first, where an app bundle names its
+/// `Contents/Developer`. Then comes the selection of `xcode-select`, the link `/var/db/xcode_select_link`. Then comes
+/// Xcode in `/Applications`, then the Command Line Tools. `None` with none of them.
 async fn developer(cx: &mut Cx<'_>) -> Result<Option<PathBuf>, Failure> {
     let dir = Some(kind_value(EntryKind::Dir));
     if let Some(given) = (*cx.get::<EnvOs>(&DEVELOPER_DIR.to_owned()).await?).clone() {

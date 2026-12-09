@@ -1,4 +1,4 @@
-//! Native Windows effects. Import slots call the hooks; the tracer's own imports keep the original functions.
+//! Native Windows effects. Import slots call the hooks. The tracer's own imports keep the original functions.
 
 mod draft;
 mod listing;
@@ -198,7 +198,7 @@ unsafe extern "system" {
     fn getpeername(socket: usize, address: *mut u8, len: *mut i32) -> i32;
 }
 
-// LLVM emits these calls for fixed buffers. The system supplies them; the tracer links no C runtime.
+// LLVM emits these calls for fixed buffers. The system supplies them. The tracer links no C runtime.
 #[link(name = "ntdll", kind = "raw-dylib")]
 unsafe extern "C" {
     fn memcpy(to: *mut c_void, from: *const c_void, len: usize) -> *mut c_void;
@@ -2649,7 +2649,7 @@ impl Starting {
         if !ACTIVE.load(Acquire) {
             return None;
         }
-        // SAFETY: the index is live. Bit 2 marks only process creation; bit 1 still guards recorded effects.
+        // SAFETY: the index is live. Bit 2 marks only process creation. Bit 1 still guards recorded effects.
         unsafe {
             let error = GetLastError();
             let old = TlsGetValue(state().tls) as usize;

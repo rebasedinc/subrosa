@@ -109,7 +109,7 @@ store, on one host with one toolchain, with the exceptions below.
   dependency reads `serde-1.0.219/src/de.rs:10:5`.
 - A build for CI keeps its debug information in the binary on Linux, and in a `.dSYM` directory beside the binary on
   macOS. A developer build keeps it beside its objects in the store.
-  Each host or target compile uses its profile’s `split-debuginfo` layout when its rustc lists that layout.
+  Each host or target compile uses its profile's `split-debuginfo` layout when its rustc lists that layout.
 - On macOS, the `LC_UUID` and the code signature of a binary differ in each store. ld64 derives them from the debug map
   of the link, which names each object in the store, before rustc strips that map. The relocation map of the `.dSYM`
   names the binary in the store.

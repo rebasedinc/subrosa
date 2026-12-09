@@ -14,7 +14,7 @@ Select public async methods on concrete types in a direct, unconditional library
 Give the Rust path and the number of arguments, including `self`. The crate supports zero through twelve arguments.
 
 For example, `api::Store::read/1` names `async fn read(&self)`. Give each additional method as another argument.
-Keep the methods that the consumer actually uses. A method can fail to compile when its first caller requests machine code.
+Keep the methods that the consumer uses. A method can fail to compile when its first caller requests machine code.
 
 ## Review and apply the edit
 

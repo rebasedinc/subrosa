@@ -1,7 +1,7 @@
 use super::{Run, Step, Timings, Waits, runs};
 use crate::format::events::{Action, End, Event, Kind, Log, Wait};
 
-/// A build by hand with two tokens: `util` ← `mid` ← `app`, and `tool` beside them, which `app` also needs. `util` and
+/// A build by hand with two tokens. `app` needs `mid`, `mid` needs `util`, and `app` also needs `tool`. `util` and
 /// `tool` run at once, `mid` runs on the token of `util`, and `app` takes an earlier result.
 fn log() -> Log {
     let event = |at, action, kind| Event { at, action, kind };

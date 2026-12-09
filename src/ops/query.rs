@@ -365,7 +365,7 @@ pub struct Planned {
 }
 
 /// The units and actions that `plan` gives in `mode`, in the project containing `request.start`.
-/// SR2001 when no toolchain is found, SR2002 when a probe fails, and SR4001–SR4003 when the units cannot be
+/// SR2001 when no toolchain is found, SR2002 when a probe fails, and SR4001 to SR4003 when the units cannot be
 /// derived.
 pub async fn plan(
     runtime: &rt::Context,

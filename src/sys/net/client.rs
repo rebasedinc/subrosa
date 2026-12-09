@@ -659,7 +659,7 @@ impl std::fmt::Display for Url {
     }
 }
 
-/// Whether `text` uses valid path, query, or fragment characters (RFC 3986, Sections 3.3–3.5). Requires two hex
+/// Whether `text` uses valid path, query, or fragment characters (RFC 3986, Sections 3.3 to 3.5). Requires two hex
 /// digits after each `%`.
 fn text(text: &str) -> bool {
     let mut bytes = text.bytes();

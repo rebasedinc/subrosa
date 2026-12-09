@@ -11,5 +11,5 @@ description = "Generates tests/fixtures/semver from the crates.io index, with th
 
 [dependencies]
 semver = "=1.0.28"
-# Only for reading index lines and writing fixtures; never for expected values.
+# Only for reading index lines and writing fixtures. Never for expected values.
 subrosa = { path = "../.." }

@@ -18,7 +18,7 @@ c_void_returns = "deny"
 invalid_runtime_symbol_definitions = "deny"
 suspicious_runtime_symbol_definitions = "deny"
 unsafe_op_in_unsafe_fn = "deny"
-# Safe Rust everywhere; the future `sys/` modules take a reasoned `expect`.
+# Safe Rust by default. Unsafe code takes a reasoned `expect`, mostly in the `sys/` modules.
 unsafe_code = "deny"
 # Library documentation and `Debug` coverage.
 missing_docs = "deny"

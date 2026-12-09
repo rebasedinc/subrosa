@@ -1,5 +1,5 @@
 //! The token pool of a root: the only CPU admission. Each child process holds a token while
-//! it runs. During builds, the pool serves as a jobserver. Children acquire tokens for extra threads, and subrosa acquires
+//! it runs. During builds, the pool is a jobserver. Children acquire tokens for extra threads, and subrosa acquires
 //! action tokens in the same way.
 
 use std::{

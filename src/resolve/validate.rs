@@ -1068,7 +1068,7 @@ enum Work {
     Optional(usize, Sym),
 }
 
-/// The check of one solution: the least closure of its requirements under rules 2–6, then rules 7 and 8.
+/// The check of one solution: the least closure of its requirements under rules 2 to 6, then rules 7 and 8.
 struct Check<'a, I> {
     validator: Validator<'a, I>,
     held: Vec<Held>,

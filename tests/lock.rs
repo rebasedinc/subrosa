@@ -2135,7 +2135,7 @@ const BETA_0_3_2: &str = concat!(
 /// requirement takes is SR6010, and `--precise` with no package is a usage error. Catches updates moving unnamed
 /// packages or replaying locks, ignored pins, rejected prerelease pins, and pins lost on later resolves. Catches pins
 /// satisfying requirements outside their release, ineffective pins accepted, and other buckets moving. Also catches
-/// failures in domains without the pinned package and subsequent runs retaining pre-write inputs. Oracle: the
+/// failures in domains without the pinned package and later runs retaining pre-write inputs. Oracle: the
 /// fixture, read by hand.
 #[test]
 fn an_update_moves_only_what_it_names() {
@@ -2445,7 +2445,7 @@ fn a_locked_version_that_left_the_index_fails() {
     );
 }
 
-/// Contract: `sr import` translates Cargo lock formats 1–4 into `subrosa.lock`, then locks the
+/// Contract: `sr import` translates Cargo lock formats 1 to 4 into `subrosa.lock`, then locks the
 /// project. Retains versions permitted by requirements. It reports each version of `Cargo.lock` that moves, and no
 /// record of another source, such as a path package. A checksum of `Cargo.lock` that differs from the index is
 /// SR6011, and the translated lock stays, so the next resolve fails too. No resolve reads `Cargo.lock`: with the lock

@@ -21,8 +21,8 @@ The raw records identify each counter and sampling interval. Sampling can miss t
 | Host | Hardware | Logical CPUs | Installed memory | Benchmark CPU allocation |
 | --- | --- | ---: | ---: | --- |
 | macOS 27.2.1 Arm64 | Apple M1 Pro | 10 | 16 GiB | Host scheduler |
-| Linux x64 (Ubuntu 24.04, glibc 2.39) | c8i.8xlarge, Xeon 6975P-C | 32 | 64 GiB | CPUs 2–7 |
-| Linux Arm64 (Ubuntu 24.04, glibc 2.39) | r8g.4xlarge, Neoverse V2 | 16 | 128 GiB | CPUs 2–7 |
+| Linux x64 (Ubuntu 24.04, glibc 2.39) | c8i.8xlarge, Xeon 6975P-C | 32 | 64 GiB | CPUs 2 to 7 |
+| Linux Arm64 (Ubuntu 24.04, glibc 2.39) | r8g.4xlarge, Neoverse V2 | 16 | 128 GiB | CPUs 2 to 7 |
 | Windows Server 2025 x64 | c8i.2xlarge | 8 | 16 GiB | Host scheduler |
 
 The Mac ran on AC power. The three busiest processes together used 16.6% of one logical CPU before the run.

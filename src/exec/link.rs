@@ -532,7 +532,7 @@ mod tests {
     /// path inside one option. A response holds at most 64 MiB. A larger or missing response fails with SR5016. The
     /// private variables leave a normal start of subrosa unchanged. Catches response files forwarded with mutable paths, and
     /// an option with only its first path resolved. Catches a bound that refuses 64 MiB or reads a larger response in
-    /// part. Also catches a swallowed read error and Cargo mistaken for the linker. Oracle: clang's printed link command
+    /// part. Also catches a dropped read error and Cargo mistaken for the linker. Oracle: clang's printed link command
     /// names the physical paths. ld64 takes `-filelist file,dirname`. The package version defines normal stdout.
     #[test]
     fn the_mac_linker_resolves_responses_and_reports_missing_files() {

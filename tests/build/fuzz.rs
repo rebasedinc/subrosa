@@ -478,7 +478,7 @@ fn unhashed(line: &str) -> String {
     out
 }
 
-/// A program that speaks the mode of libFuzzer for files, line for line as libFuzzer of libfuzzer-sys 0.4.13 speaks it.
+/// A program that takes the mode of libFuzzer for files. It writes each line as libFuzzer of libfuzzer-sys 0.4.13 does.
 /// Each argument that starts with `-` is a flag, and each other one an input, in
 /// the order of the arguments. The start of each input chooses what its target does:
 /// - `crash` fails as a panic fails, and so does `flaky` in the first process that runs it.

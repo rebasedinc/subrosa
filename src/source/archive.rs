@@ -6,10 +6,10 @@
 //! The writer contains each entry. Its path is UTF-8, under the `<name>-<version>/` of the archive, as Cargo
 //! requires, with no `.`, `..`, or empty component. Components must have the same name on every host. Rejects
 //! trailing dots or spaces and Windows-reserved characters: `:`, `\`, `<`, `>`, `"`, `|`, `?`, `*`, and control
-//! characters. Rejects device names with any extension: `CON`, `PRN`, `AUX`, `NUL`, `COM0`–`COM9`, and `LPT0`–`LPT9`.
-//! A file or a link does not repeat a path, and no directory has the path of another kind of entry, also in another
-//! case. `format::tar` holds the rules of each name (`differs`, `Folded`), which the writer of a package takes too. A
-//! symbolic link stays inside the tree, and a hard link names an earlier file. The sizes that the headers
+//! characters. Rejects device names with any extension: `CON`, `PRN`, `AUX`, `NUL`, `COM0` to `COM9`, and `LPT0` to
+//! `LPT9`. A file or a link does not repeat a path, and no directory has the path of another kind of entry, also in
+//! another case. `format::tar` holds the rules of each name (`differs`, `Folded`), which the writer of a package
+//! takes too. A symbolic link stays inside the tree, and a hard link names an earlier file. The sizes that the headers
 //! declare hold at most 512 MiB, or 20 times the archive when that is more, as Cargo bounds an unpack.
 //!
 //! Paths differing only by case remain distinct on case-sensitive volumes. On case-folding volumes, the last entry
@@ -984,8 +984,8 @@ pub enum Failed {
 }
 
 impl Failed {
-    /// Diagnostic for failed acquisition from `url`. Uses SR7001–SR7004 for request failures, as index reads do. Uses
-    /// `refused` for extraction failures.
+    /// Diagnostic for failed acquisition from `url`. Uses SR7001 to SR7004 for request failures, as index reads do.
+    /// Uses `refused` for extraction failures.
     pub(crate) fn diagnostic(self, url: &str, refused: impl FnOnce(Refused) -> Diagnostic) -> Diagnostic {
         match self {
             Self::Status(status) => super::answered(url, status),

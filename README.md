@@ -109,7 +109,7 @@ To return to Cargo, run `sr export`. Review its warnings and run Cargo's locked 
 
 The exported Bun workspace preserved the publication settings of all 145 members and reproduced the original `Cargo.lock` byte for byte.
 Original Cargo, Subrosa, and exported Cargo built the workspace libraries and passed the same 57 codec tests.
-Bun’s own build produced both executables. Each passed 116 runtime cases and skipped the same 18.
+Bun's own build produced both executables. Each passed 116 runtime cases and skipped the same 18.
 Import reported all 1,022 dependency requirements that export changed across 131 packages.
 [Bun comparison](benchmarks/bun/README.md) · [Migration](docs/guides/migrate.md) · [Export limits](docs/guides/export.md)
 
@@ -132,7 +132,7 @@ Peak memory covers the process tree. Device writes cover the host device during 
 
 The report includes cold builds, edits, tests, allocated disk space, and the limits of each counter.
 The repeated Windows warm-build median was 125.8 ms for Cargo and 47.5 ms for Subrosa.
-On Arm64, changing the compiler’s path map for build-script output reduced incremental object reuse during the first edit in another worktree.
+On Arm64, changing the compiler's path map for build-script output reduced incremental object reuse during the first edit in another worktree.
 [All daily measurements](benchmarks/README.md) · [Repeated measurements and compiler controls](benchmarks/additional/README.md#first-edits-on-arm64-and-warm-builds-on-windows) · [Reproduce the benchmarks](benches/README.md#quick-daily-benchmarks)
 
 In the December 9 follow-up, macOS per-file allocation, Windows warm checks, and Linux worktree writes still missed their targets. [Follow-up measurements and open targets](benchmarks/gap/2026-12-09/README.md)

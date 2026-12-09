@@ -454,7 +454,7 @@ pub struct Resolution {
     pub outcome: Result<Solution, Conflict>,
     /// What the solve did.
     pub stats: Stats,
-    /// The warnings of the filters and the policy (SR6002–SR6004), and each error of the policy (SR6005).
+    /// The warnings of the filters and the policy (SR6002 to SR6004), and each error of the policy (SR6005).
     pub diagnostics: Vec<Diagnostic>,
 }
 

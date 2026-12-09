@@ -1043,7 +1043,7 @@ pub(super) const CFG_IF_ARCHIVE: &[u8] = include_bytes!("../fixtures/gzip/cfg-if
 /// code: an archive of `sr package` whose build script writes a marker into its `OUT_DIR` builds, and one of other bytes under that lock
 /// is SR4008 with no tree and no marker. Offline builds send no requests.
 /// Missing trees cause SR7007 naming versions. Stores holding every tree build successfully. `sr fetch` stores every
-/// locked tree, enabling later offline builds without requests. Offline fetch names every missing tree. A stored tree
+/// locked tree, so later offline builds send no requests. Offline fetch names every missing tree. A stored tree
 /// whose manifest does not parse is SR1001 for `sr fetch`, which downloads no tree for it. In JSON, `sr fetch` ends
 /// with one `fetch` record of its counts. Catches SR4001 for URL indexes, repeated downloads, downloads of unused
 /// trees, and incorrect `dl` expansion. Catches unfetched configured registries and unit IDs using registry names
@@ -2168,7 +2168,7 @@ fn a_cold_build_downloads_only_the_trees_that_the_domain_of_its_scope_reads() {
 /// Contract (the plan, and the views): members build and run with git-tree-root packages
 /// and their subdirectory path dependencies. Locks hold revisions without `dir`. New-store `--locked` builds acquire
 /// locked revision trees alongside walks. Uses four git processes plus git probes. Warm builds start no git process.
-/// `sr fetch` restores missing trees from store-checked locks. Subsequent offline builds start no git process.
+/// `sr fetch` restores missing trees from store-checked locks. Later offline builds start no git process.
 /// A stored tree whose manifest does not parse is SR1001 for a build and for `sr fetch`, and neither acquires the tree
 /// again. Catches git records
 /// without packages, SR4001 for acquirable trees, and branch acquisition replacing locked revisions. Also catches git
@@ -2266,7 +2266,7 @@ fn a_git_dependency_builds_from_the_tree_of_its_locked_revision() {
         "{error}"
     );
     fs::write(lock_file, valid).unwrap();
-    // Store-checked locks replay without resolution. `sr fetch` restores missing revision trees, and subsequent
+    // Store-checked locks replay without resolution. `sr fetch` restores missing revision trees, and later
     // builds need neither network nor git.
     let checked = scratch.sr(&["lock", "--locked"]);
     assert!(checked.status.success());

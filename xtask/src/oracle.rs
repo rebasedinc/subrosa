@@ -1224,7 +1224,7 @@ fn after<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
 /// Builds `copy` with [`recording_toolchain`]'s `toolchain` arguments, recording rustc runs in `records` and in the
 /// output directory of each compile ([`record`]). A fresh store forces every action to run. Loads executed compiles
 /// into `plan`. SR5011 warnings identify packages whose build scripts run `$CARGO` and continue. Errors identify
-/// scripts that subsequently fail. A compile stands for each unit of `plan` with its `-C metadata`, in the role of that
+/// scripts that then fail. A compile stands for each unit of `plan` with its `-C metadata`, in the role of that
 /// unit. Returns each crate that failed.
 fn sr_build(
     (sr, toolchain): (&Path, &[String]),

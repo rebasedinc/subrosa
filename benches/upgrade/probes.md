@@ -74,7 +74,7 @@ Keep downstream invalidation until the selected compiler supplies compatibility 
 
 On Mac arm64, installed `8e90fe57` rebuilt `globset`, `grep-cli`, `grep`, `ignore`, and `rg` after either frozen edit.
 Both executables printed the same two matches as fresh Cargo. The compiler started the Apple SDK linker in each ordinary build.
-The body edit spent 80.754–82.265 ms in the linker process. The API edit spent 74.947–76.496 ms there.
+The body edit spent 80.754 to 82.265 ms in the linker process. The API edit spent 74.947 to 76.496 ms there.
 The bounds use the kernel's process start time and the samples around exit. Each interval comes from one run.
 Separately, stock rustc reported 109.212 ms and 117.938 ms in its `run_linker` pass for the fresh Cargo builds.
 The process observations, compiler reports, and executable results are under `u3-native-link/`.
@@ -354,8 +354,8 @@ The kernel allowed 12 logical CPUs and 32 GiB of memory. The first and last wind
 
 | Project | Mean CPUs in first window | Mean CPUs in last window | CPU service divided by 12 |
 | --- | ---: | ---: | ---: |
-| Zed | 11.20–11.21 | 0.78–1.80 | 166.06–166.49 s |
-| Bevy | 11.34–11.45 | 2.37–2.39 | 61.57–61.90 s |
+| Zed | 11.20 to 11.21 | 0.78 to 1.80 | 166.06 to 166.49 s |
+| Bevy | 11.34 to 11.45 | 2.37 to 2.39 | 61.57 to 61.90 s |
 
 The last column gives the minimum time for the observed CPU work at that capacity. Dependencies and admission can increase elapsed time.
 In the separate Bevy control trace, `bevy_dylib` spent 28.335 s from process start through release.

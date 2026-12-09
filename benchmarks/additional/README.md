@@ -34,7 +34,7 @@ Both tools used the same compiler. Each had its own checkout and completed an in
 
 The warm Subrosa trace showed no compiler or linker process. The December 7 daily suite measured one warm build at 156.22 ms for Subrosa and 137.47 ms for Cargo.
 
-Five more trials kept each tool’s checkout and build outputs. Each fresh coordinator used its own `SUBROSA_ADMISSION` directory.
+Five more trials kept each tool's checkout and build outputs. Each fresh coordinator used its own `SUBROSA_ADMISSION` directory.
 The coordinator distributes CPU and memory among Subrosa commands on the host.
 
 | Windows warm build | Cargo median | Subrosa median |
@@ -72,7 +72,7 @@ Windows x64 used the verified `a93c438b` archive on a two-CPU GitHub runner. The
 ## Repeated daily workflow coverage
 
 A number gives the largest completed set of paired trials for the default comparison. Each timed trial used the measured candidate.
-“Limit” marks a command that reached its deadline. “Failed” marks another command error. A dash means no completed or attempted set appears in these receipts.
+"Limit" marks a command that reached its deadline. "Failed" marks another command error. A dash means no completed or attempted set appears in these receipts.
 
 | Workflow | macOS Arm64 | Linux x64 | Linux Arm64 | Windows x64 |
 | --- | ---: | ---: | ---: | ---: |
@@ -433,7 +433,7 @@ The build command reached its time limit after printing 50 individual samples. [
 | semver warm coverage, defaults | cargo | 5 | 2.713 / 0.310 | 4.922 / 0.484 | 724.1 / 25.2 | 42.5 / 1.5 |
 | semver edit, coverage, defaults | cargo | 5 | 2.680 / 0.632 | 4.922 / 1.000 | 726.7 / 236.9 | 41.2 / 14.9 |
 
-Stock Cargo returned E0601 for Tokio’s fs and signal benchmarks. Both disable the Cargo harness and compile their entry points only on Unix.
+Stock Cargo returned E0601 for Tokio's fs and signal benchmarks. Both disable the Cargo harness and compile their entry points only on Unix.
 The Windows all-targets check therefore supplied no successful timing. [Cargo diagnostic](windows-repeats/tokio-cargo-diagnostic.json)
 
 The repeated edit command stopped before sampling. A worktree directory from an earlier run already had its process ID.
@@ -584,20 +584,20 @@ The two Linux Arm64 machines use c8g.2xlarge instances with CPUs 2 through 7.
 
 | Host | Workload | Pairs | Cargo median (range), s | Subrosa median (range), s |
 | --- | --- | ---: | ---: | ---: |
-| macOS Arm64 | Five clients | 3 | 23.164 (20.183–25.230) | 7.375 (6.159–7.881) |
-| macOS Arm64 | Second worktree | 5 | 4.697 (4.631–4.745) | 0.081 (0.081–0.082) |
-| macOS Arm64 | First edit in second worktree | 5 | 0.606 (0.605–0.616) | 1.310 (1.299–1.326) |
-| Linux x64 | Five clients | 3 | 18.743 (18.625–18.967) | 5.007 (4.923–5.011) |
-| Linux Arm64, first host | Five clients | 3 | 28.375 (28.048–28.801) | 7.373 (7.309–7.396) |
-| Linux Arm64, first host | Second worktree | 5 | 7.859 (7.631–7.949) | 0.059 (0.055–0.066) |
-| Linux Arm64, first host | First edit in second worktree | 5 | 1.175 (1.152–1.182) | 2.031 (1.978–2.047) |
-| Linux Arm64, independent host | Second worktree | 5 | 6.538 (6.509–6.567) | 0.052 (0.049–0.054) |
-| Linux Arm64, independent host | First edit in second worktree | 5 | 1.029 (1.025–1.060) | 1.636 (1.627–1.709) |
-| Windows x64 | Five clients | 3 | 46.446 (46.324–48.398) | 13.478 (13.215–13.518) |
+| macOS Arm64 | Five clients | 3 | 23.164 (20.183 to 25.230) | 7.375 (6.159 to 7.881) |
+| macOS Arm64 | Second worktree | 5 | 4.697 (4.631 to 4.745) | 0.081 (0.081 to 0.082) |
+| macOS Arm64 | First edit in second worktree | 5 | 0.606 (0.605 to 0.616) | 1.310 (1.299 to 1.326) |
+| Linux x64 | Five clients | 3 | 18.743 (18.625 to 18.967) | 5.007 (4.923 to 5.011) |
+| Linux Arm64, first host | Five clients | 3 | 28.375 (28.048 to 28.801) | 7.373 (7.309 to 7.396) |
+| Linux Arm64, first host | Second worktree | 5 | 7.859 (7.631 to 7.949) | 0.059 (0.055 to 0.066) |
+| Linux Arm64, first host | First edit in second worktree | 5 | 1.175 (1.152 to 1.182) | 2.031 (1.978 to 2.047) |
+| Linux Arm64, independent host | Second worktree | 5 | 6.538 (6.509 to 6.567) | 0.052 (0.049 to 0.054) |
+| Linux Arm64, independent host | First edit in second worktree | 5 | 1.029 (1.025 to 1.060) | 1.636 (1.627 to 1.709) |
+| Windows x64 | Five clients | 3 | 46.446 (46.324 to 48.398) | 13.478 (13.215 to 13.518) |
 
 Each Arm64 host used the same Subrosa executable. The five paired Cargo-to-Subrosa wall-time ratios ranged from 115.40 to 142.36 on the first host.
-The second host ranged from 122.02 to 132.34. Its absolute times for both tools fell outside the first host’s ranges.
-The first edit took longer with Subrosa on both hosts. The two observed ratio ranges were 0.57–0.59 and 0.62–0.63.
+The second host ranged from 122.02 to 132.34. Its absolute times for both tools fell outside the first host's ranges.
+The first edit took longer with Subrosa on both hosts. The two observed ratio ranges were 0.57 to 0.59 and 0.62 to 0.63.
 
 
 ## Linux x64 default comparisons

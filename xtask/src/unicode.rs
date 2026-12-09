@@ -7,7 +7,7 @@
 //! zero or two columns:
 //!
 //! - Zero: nonspacing and enclosing marks (Mn, Me), and format characters (Cf) except the soft hyphen.
-//!   Also includes Hangul medial and final jamo (U+1160–U+11FF), which join preceding syllables.
+//!   Also includes Hangul medial and final jamo (U+1160 to U+11FF), which join preceding syllables.
 //! - Two: East Asian Wide (W) and Fullwidth (F).
 
 use std::{fmt::Write as _, path::Path};

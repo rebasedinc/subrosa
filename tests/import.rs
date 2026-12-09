@@ -4818,10 +4818,10 @@ enum Class {
 /// fix` gives SR1010, not an error of the fetch of its dependency. `sr new` refuses because its package joins the
 /// project above it, and `sr fmt --stdin` and `sr editor` refuse at the project of their path. Each command that needs
 /// no project gives the exit code and the output that it gives outside a project. Catches a refusal after the store
-/// operation of a session, after a fetch, or after the write of a new package; a command that needs no project but
-/// stops with SR1010; and a command of the surface with no class. Oracle: the table below, by hand from the first-use
-/// spec and the summary of each command, against each command that `sr debug surface` lists. The text of SR1010 is
-/// that of discovery, which names `sr import`.
+/// operation of a session, after a fetch, or after the write of a new package. Catches a command that needs no project
+/// but stops with SR1010, and a command of the surface with no class. Oracle: the table below, by hand from the
+/// first-use spec and the summary of each command, against each command that `sr debug surface` lists. The text of
+/// SR1010 is that of discovery, which names `sr import`.
 #[test]
 fn each_project_command_of_a_cargo_checkout_stops_before_any_effect() {
     let scratch = scratch::Scratch::new("boundary").unwrap();

@@ -1470,14 +1470,11 @@ fn asked(control: &mut Control, message: &[u8]) -> Option<subrosa::format::admis
     subrosa::format::admission::read(&answer.expect("the service gives no answer"))
 }
 
-/// Contract: an operation removes the records of its runs before it hands its flush to the machine service. The flush
-/// takes only the files of its manifest, which the operation lists from the store, and no record that a run wrote for
-/// subrosa. The end of a `RUN` step of a container build ends the service with `sr`. So a record that the service had
-/// to remove stayed in the image: a sparse file of 256 MiB that the layer stores whole. Catches a mark that keeps
-/// `reports/` until its flush. Oracle: the gate of the service holds the flush of the second build, as in
-/// `a_service_answers_a_flush_handoff_that_it_holds_or_whose_mark_is_gone`, and its compile is a traced run.
+/// The flush contains each new invocation index, including a script whose output tree already exists.
+/// The service must also receive a mark without the sparse observation reports that would bloat a container image.
+/// Holding the flush exposes its manifest. Two script versions give different directives and the same empty output tree.
 #[test]
-fn an_operation_removes_the_records_of_its_runs_before_its_flush() {
+fn a_flush_keeps_new_script_indexes_and_removes_observation_reports() {
     use subrosa::format::{
         admission::{self, Message},
         state::{Decoder, Persist},
@@ -1486,12 +1483,21 @@ fn an_operation_removes_the_records_of_its_runs_before_its_flush() {
     let scratch = Scratch::new("handoff-records");
     let store = scratch.0.join("store");
     let build = |greeting: &str| {
-        let util = format!("pub fn greet() -> &'static str {{\n    \"{greeting}\"\n}}\n");
-        scratch.write("util/src/lib.rs", &util);
+        scratch.write(
+            "util/build.rs",
+            &format!("fn main() {{ println!(\"cargo::rustc-env=GREETING={greeting}\"); }}\n"),
+        );
         assert_eq!(scratch.sr(&["build"]).status.code(), Some(0));
     };
     build("one");
     settled(&store);
+    let indexes = || {
+        fs::read_dir(store.join("invocations-v4"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let previous = indexes();
     let gates: Vec<fs::File> = (admission_namespaces().iter())
         .filter_map(|namespace| fs::File::open(namespace.join("machine.lock")).ok())
         .inspect(|gate| gate.lock().unwrap())
@@ -1508,6 +1514,17 @@ fn an_operation_removes_the_records_of_its_runs_before_its_flush() {
     let mark = PathBuf::decode(&mut Decoder::new(&mark)).unwrap();
     assert!(mark.join("operation.lock").is_file(), "{}", mark.display());
     assert!(!mark.join("reports").exists(), "{}", mark.display());
+    let (_, writes) = admission::flush_read(&fs::read(mark.join("flush")).unwrap()).unwrap();
+    let mut added = indexes();
+    added.retain(|index| !previous.contains(index));
+    assert!(!added.is_empty());
+    for index in &added {
+        assert!(
+            writes.iter().any(|path| path == index),
+            "missing index {}",
+            index.display()
+        );
+    }
     drop(gates);
     settled(&store);
 }

@@ -505,10 +505,7 @@ impl Publication {
                 Some((name, sealed))
             })
             .collect();
-        let set = observed.path_set();
         let mut written = sealed.written;
-        // A kill after result publication must leave the index that locates that result.
-        written.extend(operation.observe(store, &miss.invocation, (miss.sets, set), &miss.lines)?);
         // The run of a build script takes the one directory of its tree, and its own directory goes. A run that names
         // its own directory keeps it.
         let first = match &found {
@@ -523,6 +520,8 @@ impl Publication {
             }
             _ => dir.clone(),
         };
+        // Discarding a duplicate output must keep its index in the flush. Publish the index before its result.
+        written.extend(operation.observe(store, &miss.invocation, (miss.sets, observed.path_set()), &miss.lines)?);
         let recorded = Recorded {
             dir: first,
             tree: sealed.tree,

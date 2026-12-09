@@ -98,6 +98,13 @@ pub fn read(bytes: Vec<u8>, format: (Kind, u8)) -> Option<Body> {
     Some(Body(bytes))
 }
 
+impl Body {
+    /// The on-disk length of a record with this many body bytes.
+    pub(crate) const fn stored_len(body: usize) -> usize {
+        HEAD + body + TAIL
+    }
+}
+
 impl Deref for Body {
     type Target = [u8];
 

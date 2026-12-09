@@ -227,15 +227,15 @@ fn an_edit_recomputes_only_what_read_it_and_stops_at_unchanged_values() {
     });
 }
 
-/// Contract (format version 14): a save writes these exact bytes, with the boot of the
+/// Contract (format version 15): a save writes these exact bytes, with the boot of the
 /// host in its header. This is true for values computed in the run, values decoded from the loaded file, and values
 /// never read from it. It is also true for a value past the 64 KiB inline limit, and for a value that a reader lowered.
 /// A later reader decodes a lowered value without a computation. Catches a layout change that still loads its own
-/// output, such as keys without shared prefixes. Version 14 would then name two layouts. Also catches a
+/// output, such as keys without shared prefixes. Version 15 would then name two layouts. Also catches a
 /// lowered value saved from a wrong buffer, or computed again. Oracle: the layout table in
 /// `format::state`, applied by hand to the graph of `Odd(0)`, one large input, and `Twice(1)`.
 #[test]
-fn a_save_writes_the_version_14_layout() {
+fn a_save_writes_the_version_15_layout() {
     rt::Runtime::new().unwrap().run(async |runtime| {
         let large = "x".repeat(64 * 1024);
         // Five kind names in order of first use, then twelve records. Records hold kind, key prefix shared with the
@@ -262,7 +262,7 @@ fn a_save_writes_the_version_14_layout() {
         let file = |generation: u8, revision: u8| {
             let boot = crate::sys::fs::boot().unwrap_or_default();
             [
-                &b"sr-state\x0e\x04test"[..],
+                &b"sr-state\x0f\x04test"[..],
                 &[u8::try_from(boot.len()).unwrap()],
                 boot.as_bytes(),
                 &[generation, revision],

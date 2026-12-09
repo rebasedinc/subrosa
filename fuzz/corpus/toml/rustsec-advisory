@@ -1,0 +1,10 @@
+```toml
+[advisory]
+id="RUSTSEC-2026-9999"
+package="util"
+date="2026-01-01"
+[versions]
+patched=[">= 1.0.0"]
+```
+
+# A synthetic policy fixture

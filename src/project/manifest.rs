@@ -784,6 +784,10 @@ const POLICY: &[ManifestKey] = &[
          `weeks`. The default is 7 days.",
     ),
     key("allow", "The exceptions to each rule, each with its reason."),
+    key(
+        "supply-chain",
+        "The snapshot, licenses, sources, package rules, and dated exceptions for the supply-chain check.",
+    ),
     ManifestKey {
         values: FEATURE_MODES,
         ..key(
@@ -3075,6 +3079,17 @@ impl<'d, 'a> Cx<'d, 'a> {
                         (self.read.string(node, name)).and_then(|text| self.age(text, node.span));
                 }
                 "allow" => settings.allow = self.allow(node),
+                "supply-chain" => {
+                    if let Some(table) = self.read.table(node, name) {
+                        match super::supply::read(self.read.document, table) {
+                            Ok(policy) => settings.supply = Some(Box::new(policy)),
+                            Err(why) => {
+                                self.read
+                                    .push(self.read.error("SR1003", node.span, why, "invalid supply-chain policy"))
+                            }
+                        }
+                    }
+                }
                 _ => {
                     parts.first.get_or_insert(key.span);
                     parts.feature_policy = match &node.value {

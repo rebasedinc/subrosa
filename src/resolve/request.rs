@@ -42,12 +42,43 @@ impl Query for Request {
             0 => "workspace".to_owned(),
             name => format!("domains.{}", outline.domains[*name].name),
         };
+        let mut denied = Vec::new();
+        let mut features = Vec::new();
+        if let Some(policy) = &settings.supply {
+            // A scoped exception leaves the linked-context check to decide its dependents.
+            let after = |package: &str, rule: &str| {
+                policy
+                    .exceptions
+                    .iter()
+                    .filter(|e| e.package == package && e.rule == rule)
+                    .map(|e| e.expires)
+                    .max()
+                    .unwrap_or(i64::MIN)
+            };
+            features.extend(
+                policy
+                    .features
+                    .iter()
+                    .map(|rule| (rule.clone(), after(&rule.package, "features"))),
+            );
+            for rule in &policy.denied {
+                denied.push(super::Denied {
+                    name: cx.intern(&rule.package)?,
+                    via: rule.via.iter().map(|s| cx.intern(s)).collect::<Result<Vec<_>, _>>()?,
+                    version: rule.version.clone(),
+                    reason: rule.reason.clone(),
+                    after: after(&rule.package, "denied-package"),
+                });
+            }
+        }
         let mut request = ResolveRequest {
             roots: Vec::with_capacity(packages.len()),
             requirements: Vec::new(),
             removed: Vec::new(),
             patches: settings.patches.clone(),
             policy: Policy {
+                denied,
+                features,
                 duplicates: settings.duplicates.unwrap_or("deny-public"),
                 min_publish_age: settings.min_publish_age.unwrap_or(7 * 86_400),
                 // An entry of the invariant of unused dependencies is no input of a resolve, so no lock holds it.

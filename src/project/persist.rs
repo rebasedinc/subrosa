@@ -576,6 +576,7 @@ impl Persist for Settings {
         words(e, &self.required);
         self.unify_exempt.encode(e);
         self.min_publish_age.encode(e);
+        self.supply.encode(e);
         self.allow.encode(e);
         self.env.encode(e);
     }
@@ -596,6 +597,7 @@ impl Persist for Settings {
             required: decode_words(d, REQUIRED)?,
             unify_exempt: Persist::decode(d)?,
             min_publish_age: Persist::decode(d)?,
+            supply: Persist::decode(d)?,
             allow: Persist::decode(d)?,
             env: Persist::decode(d)?,
         })

@@ -254,6 +254,7 @@ subrosa writes this page from the key tables of `subrosa.toml` (`sr debug refere
 | `unify-exempt` | Names third-party packages that take features from the selected packages. Use `["*"]` for all dependencies. Other dependencies take features from the domain. |
 | `min-publish-age` | How old a version must be before a resolve takes it: `"0"`, or a count and `minutes`, `hours`, `days`, or `weeks`. The default is 7 days. |
 | `allow` | The exceptions to each rule, each with its reason. |
+| `supply-chain` | The snapshot, licenses, sources, package rules, and dated exceptions for the supply-chain check. |
 | `features` | The feature sets that `sr ci` checks for this package. Give a mode or list individual features and modes such as `mode:default`. Values: `none`, `default`, `each`, `all`. |
 
 ## `[policy.allow]`

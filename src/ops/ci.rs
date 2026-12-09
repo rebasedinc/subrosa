@@ -1,6 +1,8 @@
 //! CI project selection, shard planning, and verification. A Cargo trial uses the workspace checks.
 //! A native project supplies its policy and can bind a plan across hosts.
 
+pub(crate) mod supply;
+
 use std::{cmp::Reverse, collections::BinaryHeap, path::Path};
 
 use super::query::{Answer, Request, Session};

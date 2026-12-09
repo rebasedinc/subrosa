@@ -151,7 +151,8 @@ path of the store. For each dependency that you step into, map its name to that 
 | In a linked worktree, the private copy of `sr import --check` shares the objects and the refs of the main repository. A git command of build-time code that writes an object or a ref writes that repository. | | [Migrate from Cargo](../migrate.md#preview-the-changes) |
 | After a change of `subrosa.lock`, the packages that only Cargo locks can be stale in the export. Cargo then refuses `--locked` until one run of Cargo completes `Cargo.lock`, which `sr export` keeps. | | [Return to Cargo](../export.md#limits) |
 | SQLx needs the preparation of its database. | | [Other tools](tools.md) |
-| `[policy] required` takes `supply-chain`, but subrosa runs no check of supply-chain policy, so `sr ci` fails. Remove `supply-chain` from `[policy] required`, or run cargo-deny on the Cargo files that `sr export` writes. | SR5030 | [CI](../ci.md#required-checks) |
+| The supply-chain check needs a verified RustSec snapshot. Restore access to its HTTPS source or configure a local archive and its SHA-256. | SR6019 | [Dependency policy](../ci.md#check-dependency-policy) |
+| A linked package violates the root policy. Review the package, rule, and fix in the diagnostic. | SR6020 | [Dependency policy](../ci.md#check-dependency-policy) |
 | `sr test --since` keeps each test on each change, because no test run records what it read. Each test whose inputs did not change takes its earlier result, so it costs no run. | | [CI](../ci.md#affected-work) |
 | A Cargo workspace supports unsharded `sr ci`. Import the workspace to create a CI shard plan. | SR1010 | [Cargo CI trial](../ci.md#try-ci-on-a-cargo-workspace) |
 | A shard of `sr ci` holds each test binary whole. A partition of the tests of one binary, as `hash:k/n` of nextest gives, waits for v0.2. | | [CI](../ci.md#shards) |

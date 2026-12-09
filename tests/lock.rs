@@ -3837,6 +3837,92 @@ fn a_resolve_names_what_the_age_held_back() {
     assert!(text(&json.stdout).contains("\"wasted\":1}"), "{}", text(&json.stdout));
 }
 
+/// A denied version falls out of a fresh solve. A conflict identifies the ban when no alternative remains.
+#[test]
+fn the_solver_proves_the_supply_ban_and_chooses_an_allowed_version() {
+    let scratch = Scratch::new("supply-ban", "beta = \"0.3\"\n");
+    let manifest = scratch.read("project/subrosa.toml");
+    let check = |version: &str| {
+        scratch.write("project/subrosa.toml", &format!(
+            "{manifest}\n[policy.supply-chain]\ndeny=[{{package='beta',version='{version}',reason='team decision'}}]\n",
+        ));
+        scratch.sr("registry", &["lock"])
+    };
+    let alternate = check("=0.3.1");
+    assert_eq!(alternate.status.code(), Some(0), "{}", text(&alternate.stderr));
+    assert!(
+        scratch
+            .read("project/subrosa.lock")
+            .contains("[package.\"beta 0.3\"]\nversion = \"0.3.0\"")
+    );
+    let conflict = check("0.3");
+    assert_eq!(conflict.status.code(), Some(1));
+    assert!(
+        text(&conflict.stderr).contains("is denied by the project supply-chain policy (team decision)"),
+        "{}",
+        text(&conflict.stderr)
+    );
+}
+
+/// A transitive feature or wrapper ban selects an allowed release. An exact root pin gives a checked conflict.
+#[test]
+fn the_solver_respects_the_features_and_dependents_of_a_linked_release() {
+    let scratch = Scratch::new("supply-edges", "beta='0.3'\n");
+    let beta = scratch.read("registry/be/ta/beta");
+    let (older, newer) = beta.split_once('\n').unwrap();
+    scratch.write(
+        "registry/be/ta/beta",
+        &format!(
+            "{older}\n{}",
+            newer.replace("\"features\":[]", "\"features\":[\"native\"]")
+        ),
+    );
+    let alpha = scratch
+        .read("registry/al/ph/alpha")
+        .replace("\"features\":{}", "\"features\":{\"native\":[]}");
+    scratch.write("registry/al/ph/alpha", &alpha);
+    let resolve = |req: &str, policy: &str| {
+        scratch.write(
+            "project/subrosa.toml",
+            &format!("[package]\nname='app'\n[deps]\nbeta='{req}'\n[policy.supply-chain]\n{policy}\n"),
+        );
+        scratch.sr("registry", &["lock"])
+    };
+    let wrappers = "deny=[{package='alpha',version='=1.1.0',via=['approved'],reason='reviewed dependent'}]";
+    let output = resolve("0.3", wrappers);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert!(
+        scratch
+            .read("project/subrosa.lock")
+            .contains("[package.\"alpha 1\"]\nversion = \"1.0.0\"")
+    );
+    let output = resolve(
+        "0.3",
+        "deny=[{package='alpha',via=['approved'],reason='reviewed dependent'}]",
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let proof = text(&output.stderr);
+    assert!(
+        proof.contains("only through `approved` (reviewed dependent)"),
+        "{proof}"
+    );
+    let features = "features=[{package='alpha',deny=['native']}]";
+    let output = resolve("0.3", features);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert!(
+        scratch
+            .read("project/subrosa.lock")
+            .contains("[package.\"beta 0.3\"]\nversion = \"0.3.0\"")
+    );
+    let output = resolve("=0.3.1", features);
+    assert_eq!(output.status.code(), Some(1));
+    let proof = text(&output.stderr);
+    assert!(
+        proof.contains("the project supply-chain policy forbids") && proof.contains("native"),
+        "{proof}"
+    );
+}
+
 /// Contract: unsatisfiable resolution gives SR6010 and writes no lock. Labels the manifest requirement
 /// key, reports proof steps as notes, and gives solve-proved fixes as help. Catches a report with no label, no proof,
 /// or no fix, and a conflict that writes a lock. Oracle: the fixture, whose `beta` has 0.3.0 and 0.3.1, and the

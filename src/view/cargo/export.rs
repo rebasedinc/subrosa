@@ -1046,6 +1046,7 @@ fn lines(view: &View, built: &View, inputs: &Inputs<'_>) -> Vec<Diagnostic> {
     for (key, set) in [
         ("duplicates", settings.duplicates.is_some()),
         ("required", !settings.required.is_empty()),
+        ("supply-chain", settings.supply.is_some()),
         ("min-publish-age", settings.min_publish_age.is_some()),
         ("allow", !settings.allow.is_empty()),
     ] {

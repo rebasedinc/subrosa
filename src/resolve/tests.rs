@@ -1237,6 +1237,7 @@ fn kind(fact: &super::encode::Fact, first: &super::validate::Subject) -> &'stati
         (Fact::Duplicate(_), _) => "duplicate",
         (Fact::Newest(_), _) => "newest",
         (Fact::Together(..), _) => "together",
+        (Fact::FeaturePolicy, _) => "feature policy",
     }
 }
 
@@ -2721,6 +2722,8 @@ fn direct(names: &mut Interner, roots: &[(String, String)], deny: bool) -> Resol
         removed: Vec::new(),
         patches: Vec::new(),
         policy: super::Policy {
+            denied: Vec::new(),
+            features: Vec::new(),
             duplicates: if deny { "deny" } else { "deny-public" },
             min_publish_age: 0,
             allow: Vec::new(),

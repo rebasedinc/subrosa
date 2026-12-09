@@ -592,6 +592,9 @@ fn config_text(
     if !workspace_features {
         policy.insert_str(0, "unify-exempt = [\"*\"]\n");
     }
+    if inherited.supply.iter().any(Option::is_some) {
+        policy.push_str("required = [\"check\", \"test\", \"supply-chain\"]\n");
+    }
     if !policy.is_empty() {
         write!(root_text, "\n[policy]\n{policy}").unwrap_or_default();
     }
@@ -858,6 +861,11 @@ fn translate(
         let targets = nextest_targets(members, names);
         let (text, lines) = nextest::convert(bytes, &targets);
         root_text.push_str(&text);
+        report.extend(lines);
+    }
+    if inherited.supply.iter().any(Option::is_some) {
+        let (policy, lines) = supply::convert(inherited.supply);
+        root_text.push_str(&policy);
         report.extend(lines);
     }
     // The comments of `rust-toolchain.toml` go to the root manifest too.
@@ -1169,6 +1177,8 @@ pub(crate) async fn plan(
         packages.push(package);
     }
     let nextest = r.read(&root.join(nextest::FILE)).await?;
+    let deny = r.read(&root.join(supply::FILES[0])).await?;
+    let audit = r.read(&root.join(supply::FILES[1])).await?;
     // A virtual workspace has no root package, so its manifest is not a member.
     let virtual_root;
     let root_manifest = match members.iter().position(|member| member.dir.is_empty()) {
@@ -1215,6 +1225,7 @@ pub(crate) async fn plan(
         configs,
         config,
         paths,
+        supply: [deny.as_deref().map(|b| &b[..]), audit.as_deref().map(|b| &b[..])],
         nextest: nextest.as_deref().map(|bytes| &bytes[..]),
         walk: &walk,
         spelled,
@@ -1275,6 +1286,7 @@ pub(crate) async fn plan(
 }
 
 mod nextest;
+mod supply;
 pub(crate) mod table;
 #[cfg(test)]
 mod tests;

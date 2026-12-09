@@ -152,14 +152,11 @@ fn sr_ci_plans_each_item_on_one_shard_and_binds_its_source() {
     );
     let root = fs::read_to_string(scratch.0.join("subrosa.toml")).unwrap();
     scratch.write("subrosa.toml", &root.replace(r#""fmt"]"#, r#""fmt", "supply-chain"]"#));
-    let missing = sr(&scratch.0, &["ci", "--plan", "--format", "json"]);
-    assert_eq!(missing.status.code(), Some(1));
-    let stdout = String::from_utf8(missing.stdout).unwrap();
-    assert_eq!(obligations(&stdout).last().unwrap(), "supply-chain missing");
-    let codes: Vec<String> = (records(&stdout, "diagnostic").into_iter().map(Json::parse))
-        .map(|diagnostic| diagnostic.get("code").text().to_owned())
-        .collect();
-    assert_eq!(codes, ["SR5030"]);
+    let supply = sr(&scratch.0, &["ci", "--plan", "--format", "json"]);
+    assert_eq!(supply.status.code(), Some(0));
+    let stdout = String::from_utf8(supply.stdout).unwrap();
+    assert_eq!(obligations(&stdout).last().unwrap(), "supply-chain planned");
+    assert!(records(&stdout, "diagnostic").is_empty(), "{stdout}");
     git::run(&scratch.0, &["checkout", "-q", "--", "subrosa.toml"]);
     git::run(&scratch.0, &["rm", "-q", "subrosa.lock"]);
     git::run(&scratch.0, &["commit", "-q", "-m", "no lock"]);
@@ -1747,19 +1744,16 @@ fn sr_ci_verify_covers_a_plan_only_with_one_complete_record_of_each_shard() {
 
     // A plan of another policy is another plan.
     let root = fs::read_to_string(scratch.0.join("subrosa.toml")).unwrap();
-    scratch.write(
-        "subrosa.toml",
-        &root.replace(r#""test"]"#, r#""test", "supply-chain"]"#),
-    );
+    scratch.write("subrosa.toml", &root.replace(r#""test"]"#, r#""test", "fuzz"]"#));
     let wider = plan("wider");
-    assert_eq!(obligations(&wider).last().unwrap(), "supply-chain missing");
+    assert_eq!(obligations(&wider).last().unwrap(), "fuzz missing");
     let (wide_one, wide_two) = (shard("1/2", "one", "wider"), shard("2/2", "two", "wider"));
     assert_eq!((wide_one.0, wide_two.0), (Some(0), Some(0)));
     assert_eq!(json("plan", &[&wide_one.1, &two]), failed(each(1, "missing")));
     let all: Vec<String> = assignments(&wider).iter().map(|_| "verified".to_owned()).collect();
     assert_eq!(
         json("wider", &[&wide_one.1, &wide_two.1]),
-        (Some(1), all, vec!["supply-chain".to_owned()])
+        (Some(1), all, vec!["fuzz".to_owned()])
     );
     // The digest covers the status of each check, so a plan file that states the missing check `planned` is not intact.
     let forged = wider.replace("\"status\":\"missing\"", "\"status\":\"planned\"");
@@ -2050,16 +2044,20 @@ fn sr_ci_runs_each_required_check_and_reuses_each_validated_result() {
     assert_eq!(runs, ["app libtest", "util doctest", "util libtest"]);
 }
 
-/// Contract: a check that subrosa cannot run is `missing` and never
-/// passes, and the format check of `sr ci` is `sr fmt --check` itself: the same diff bytes, and SR5018. SR5030 then
-/// names each check that did not pass, with the reason of each missing one, and the fix of a missing `supply-chain`.
-/// Catches a missing check that passes or disappears, an `msrv` check with no minimum compiler that passes, a `fuzz`
-/// check with no fuzz crate that fails with words that no user wrote, a `supply-chain` with no fix, and a second
-/// formatting path. Oracle: no member of the fixture states `rust-version` or has a fuzz crate, subrosa runs no check of
-/// supply-chain policy, and `sr fmt --check` of the same tree.
+/// A missing RustSec snapshot, minimum compiler, or fuzz crate cannot pass CI.
+/// The format check reports the same diff as `sr fmt --check`, and each missing check names its cause.
 #[test]
 fn sr_ci_fails_on_a_missing_check_and_on_format_drift() {
     let scratch = required("ci-fail", r#"["supply-chain", "fmt", "msrv", "fuzz"]"#);
+    let path = scratch.0.join("subrosa.toml");
+    let root = fs::read_to_string(path).unwrap();
+    let checksum = "0".repeat(64);
+    scratch.write(
+        "subrosa.toml",
+        &format!(
+            "{root}\n[policy.supply-chain]\nsnapshot = {{ source = \"missing.tar.gz\", sha256 = \"{checksum}\" }}\n"
+        ),
+    );
     scratch.write("util/src/lib.rs", "pub fn greet()->&'static str{\"hi\"}\n");
     let fmt = scratch.sr(&["fmt", "--check"]);
     let ci = scratch.sr(&["ci"]);
@@ -2080,23 +2078,118 @@ fn sr_ci_fails_on_a_missing_check_and_on_format_drift() {
     let codes: Vec<String> = (records(&stdout, "diagnostic").into_iter().map(Json::parse))
         .map(|diagnostic| diagnostic.get("code").text().to_owned())
         .collect();
-    assert_eq!(codes, ["SR5018", "SR5030"]);
-    let last = Json::parse(records(&stdout, "diagnostic")[1]);
+    assert_eq!(codes, ["SR5018", "SR6019", "SR5030"]);
+    let last = Json::parse(records(&stdout, "diagnostic")[2]);
+    let reason = format!("`supply-chain` is missing: the supply-chain check needs RustSec snapshot sha256:{checksum}");
     assert_eq!(
         last.get("notes").texts(),
         [
             "`fuzz` is missing: no member has a fuzz crate",
             "`msrv` is missing: no member states `rust-version`, so no minimum compiler is known",
             "`fmt` failed",
-            "`supply-chain` is missing: subrosa runs no check of supply-chain policy",
+            &reason,
         ]
     );
     assert_eq!(
         last.get("help").texts(),
-        [
-            "fix each failed check, or remove a check that subrosa cannot run from `[policy] required`",
-            "remove `supply-chain` from `[policy] required`, or run cargo-deny on the Cargo files that `sr export` writes",
-        ]
+        ["fix each failed check, or remove a check that subrosa cannot run from `[policy] required`"]
+    );
+}
+
+/// A change to the verified snapshot or exception must change the verdict of the same locked package.
+/// The two archives place the fixed release on opposite sides of the linked version 0.9.0.
+#[test]
+fn supply_chain_rechecks_the_archive_and_the_expiry() {
+    const A: &str = "e9f1a49561884c9027bf77ac9ca7268b844d91dc5e4ed6df36cf07cd795d71ad";
+    const B: &str = "653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f";
+    let scratch = Scratch::new("supply-chain-change");
+    scratch.write(
+        "util/subrosa.toml",
+        "[package]\nname = \"util\"\nversion = \"0.9.0\"\nlicense = \"MIT OR ISC\"\n",
+    );
+    fs::write(
+        scratch.0.join("a.gz"),
+        include_bytes!("../fixtures/advisory/affected.tar.gz"),
+    )
+    .unwrap();
+    fs::write(
+        scratch.0.join("b.gz"),
+        include_bytes!("../fixtures/advisory/fixed.tar.gz"),
+    )
+    .unwrap();
+    let check = |file: &str, hash: &str, extra: &str| {
+        scratch.root(&["util"],&format!("[policy]\nrequired=[\"supply-chain\"]\n[policy.supply-chain]\nsnapshot={{source=\"{file}\",sha256=\"{hash}\"}}\n{extra}"));
+        let output = scratch.sr(&["ci", "--format", "json"]);
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let diagnostics = records(&stdout, "diagnostic")
+            .into_iter()
+            .map(Json::parse)
+            .map(|r| (r.get("code").text().to_owned(), r.get("message").text().to_owned()))
+            .collect::<Vec<_>>();
+        (output.status.code(), obligations(&stdout), diagnostics)
+    };
+    let (code, rows, reasons) = check("a.gz", A, "");
+    assert_eq!(code, Some(1));
+    assert_eq!(rows, ["supply-chain failed"]);
+    assert_eq!(
+        reasons[0],
+        (
+            "SR6020".into(),
+            "package `util 0.9.0` violates `RUSTSEC-2026-9999`".into()
+        )
+    );
+    let waiver = |date: &str| {
+        format!(
+            "exceptions=[{{package=\"util\",rule=\"RUSTSEC-2026-9999\",reason=\"scheduled vendor update\",expires={date}}}]"
+        )
+    };
+    let pass = (Some(0), vec!["supply-chain passed".to_owned()], Vec::new());
+    assert_eq!(check("a.gz", A, &waiver("2999-01-01")), pass);
+    let (code, _, reasons) = check("a.gz", A, &waiver("2000-01-01"));
+    assert_eq!(code, Some(1));
+    assert_eq!(reasons[0].0, "SR6020");
+    assert_eq!(check("b.gz", B, ""), pass);
+    let (code, rows, reasons) = check("a.gz", &"0".repeat(64), "");
+    assert_eq!(code, Some(1));
+    assert_eq!(rows, ["supply-chain missing"]);
+    assert_eq!(reasons[0].0, "SR6019");
+}
+
+/// Identical Git trees keep both origins in the linked policy check. An allowed mirror cannot approve the other origin.
+#[test]
+fn a_shared_git_tree_keeps_each_linked_origin() {
+    let scratch = Scratch::new("policy-identical-origins");
+    scratch.write(
+        "first/Cargo.toml",
+        "[package]\nname='upstream'\nversion='1.0.0'\nlicense='MIT'\nedition='2021'\n",
+    );
+    scratch.write("first/src/lib.rs", "pub fn value() {}\n");
+    let first = scratch.0.join("first");
+    git::run(&first, &["init", "-q", "-b", "main"]);
+    git::run(&first, &["add", "."]);
+    git::run(&first, &["commit", "-qm", "fixture"]);
+    git::run(&scratch.0, &["clone", "-q", "first", "second"]);
+    let (first, second) = (git::file_url(&first), git::file_url(&scratch.0.join("second")));
+    scratch.write("consumer/subrosa.toml", &format!("[package]\nname='consumer'\nversion='1.0.0'\nlicense='MIT'\n[deps]\nleft={{package='upstream',git='{first}',branch='main'}}\nright={{package='upstream',git='{second}',branch='main'}}\n"));
+    scratch.write(
+        "consumer/src/lib.rs",
+        "pub fn both() { left::value(); right::value(); }\n",
+    );
+    fs::write(
+        scratch.0.join("fixed.gz"),
+        include_bytes!("../fixtures/advisory/fixed.tar.gz"),
+    )
+    .unwrap();
+    scratch.root(&["consumer"], &format!("[policy]\nduplicates='warn'\nrequired=['supply-chain']\n[policy.supply-chain]\ngit=['{first}']\nsnapshot={{source='fixed.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}}\n"));
+    let output = scratch.sr(&["ci", "--format", "json"]);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{stdout}");
+    let diagnostics = records(&stdout, "diagnostic");
+    assert!(
+        diagnostics
+            .iter()
+            .any(|r| r.contains("SR6020") && r.contains("violates `source`") && r.contains(&second)),
+        "{stdout}"
     );
 }
 

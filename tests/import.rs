@@ -5689,3 +5689,61 @@ fn a_trial_writes_a_skeleton_that_builds_its_dependencies_alone() {
         Some("profile=dev · 1 compiled, 4 reused")
     );
 }
+
+/// The root deny policy retains its wrapper restrictions and feature rules. Audit settings that need review name each leaf.
+#[test]
+fn importing_supply_policy_preserves_requirements_and_reports_each_leaf() {
+    let scratch = scratch::Scratch::new("import-supply-policy").unwrap();
+    let root = scratch.join("workspace");
+    let deny = include_str!("../deny.toml")
+        .replace("allow-git = [", "allow-git = [\"file:///local/policy-fixture\", ")
+        .replace("deny = [", "deny = [\"legacy@1.2.3\", {crate=\"older:>=1.1, <2\"}, ");
+    write_files(
+        &root,
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname='native'\nversion='1.0.0'\nedition='2024'\nlicense='MIT'\n",
+            ),
+            ("src/lib.rs", "pub const VALUE:u8=1;\n"),
+            ("deny.toml", &deny),
+            (
+                ".cargo/audit.toml",
+                "[advisories]\nignore=['RUSTSEC-2026-9999']\n[database]\noptions={one=1,two=2}\n",
+            ),
+        ],
+    );
+    let output = crate::support::sr(&root)
+        .args(["--set", "dist=", "import", "--format", "json"])
+        .output()
+        .unwrap();
+    let report = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{report}");
+    let native = fs::read_to_string(root.join("subrosa.toml")).unwrap();
+    assert!(!native.contains("file:///local/policy-fixture"));
+    for expected in [
+        "required = [\"check\", \"test\", \"supply-chain\"]",
+        "version = \"=1.2.3\"",
+        "version = \">=1.1, <2\"",
+        "via = [\"libfuzzer-sys\"]",
+        "via = [\"jobserver\"]",
+        "package = \"rscrypto\"",
+        "exact = true",
+        "wildcards = \"deny\"",
+        "license-confidence = 0.93",
+        "std-replacements = \"warn\"",
+        "rule = \"RUSTSEC-2026-9999\"",
+        "expires = 1970-01-01",
+    ] {
+        assert!(native.contains(expected), "{expected}: {native}");
+    }
+    for path in [
+        "sources.allow-git[0]",
+        "database.options.one",
+        "database.options.two",
+        "licenses.exceptions[0]",
+        "advisories.ignore",
+    ] {
+        assert!(report.contains(path), "{path}: {report}");
+    }
+}

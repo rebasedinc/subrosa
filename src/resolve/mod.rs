@@ -25,6 +25,7 @@ use std::{
 
 pub use encode::Index;
 pub use explain::{Explanation, explain};
+pub(crate) use lock::YankStatus;
 pub use lock::{
     Added, Addition, Bound, Drafted, Locked, Minimum, Move, Nightly, Owner, Precise, Replayed, Report, Resolved,
     Solved, Update, Updated, file, holds, instant, lowest, unsolved,
@@ -148,6 +149,10 @@ pub struct Policy {
     pub duplicates: &'static str,
     /// `[policy] min-publish-age`, in seconds. 0 turns it off.
     pub min_publish_age: u64,
+    /// The version bans, their permitted dependents, and the last expiry that can exempt each rule.
+    pub(crate) denied: Vec<Denied>,
+    /// Restrictions on features that a dependency requests, with the last expiry that can exempt each rule.
+    pub(crate) features: Vec<(crate::project::supply::Features, i64)>,
     /// `[policy.allow]`: each entry, in source order.
     pub allow: Vec<Allowance>,
     /// The MSRV bound of an `msrv` solution, with the first member that declares it. Each member holds its own
@@ -157,6 +162,22 @@ pub struct Policy {
     /// The lock holds the toolchain, so only a resolve sets it, on its own copy of the request, and no state keeps it.
     pub toolchain: Option<Version>,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Denied {
+    name: Sym,
+    via: Vec<Sym>,
+    version: Option<VersionReq>,
+    reason: String,
+    after: i64,
+}
+crate::format::state::persist!(Denied {
+    name,
+    via,
+    version,
+    reason,
+    after
+});
 
 /// One version of one package: the index record type that the registry also serves (overview §9.5).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -644,6 +665,8 @@ impl Persist for Policy {
         e.str(self.duplicates);
         e.u64(self.min_publish_age);
         self.allow.encode(e);
+        self.denied.encode(e);
+        self.features.encode(e);
         self.msrv.encode(e);
     }
 
@@ -652,6 +675,8 @@ impl Persist for Policy {
             duplicates: d.word(DUPLICATES)?,
             min_publish_age: d.u64()?,
             allow: Persist::decode(d)?,
+            denied: Persist::decode(d)?,
+            features: Persist::decode(d)?,
             msrv: Persist::decode(d)?,
             toolchain: None,
         })

@@ -12,6 +12,8 @@ use crate::{
 /// A filter that removes a candidate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Filter {
+    /// A version ban of the root supply-chain policy, by its index.
+    Denied(usize),
     /// The record holds what the encoding cannot state.
     Unsupported,
     /// It comes from the source of a `[patch]` entry of its name, and the `version` of the entry does not match it.
@@ -82,6 +84,13 @@ impl ResolveRequest {
         let patches: Vec<_> = (self.patches.iter())
             .filter(|patch| patch.source == first.source && patch.name == name)
             .collect();
+        let bans: Vec<_> = self
+            .policy
+            .denied
+            .iter()
+            .enumerate()
+            .filter(|(_, rule)| rule.name == first.name && rule.via.is_empty() && now >= rule.after)
+            .collect();
         let age = self.age(name, first, now);
         let trusting = !self.covers("publisher", name, first, now);
         let (locked, pin) = (
@@ -103,6 +112,11 @@ impl ResolveRequest {
             });
             let filter = if candidate.unsupported.is_some() {
                 Some(Filter::Unsupported)
+            } else if let Some(&(index, _)) = bans
+                .iter()
+                .find(|(_, rule)| rule.version.as_ref().is_none_or(|v| v.matches(&candidate.version)))
+            {
+                Some(Filter::Denied(index))
             } else if unpatched {
                 Some(Filter::Patch)
             } else if other {
@@ -357,6 +371,18 @@ pub(super) fn allowance(name: &str, buckets: &[Bucket]) -> String {
 }
 
 impl Policy {
+    pub(super) fn edge_bans(&self, parent: Sym, name: Sym, now: i64) -> impl Iterator<Item = &super::Denied> {
+        self.denied
+            .iter()
+            .filter(move |r| r.name == name && now >= r.after && !r.via.is_empty() && !r.via.contains(&parent))
+    }
+
+    pub(super) fn excludes_feature(&self, names: &Interner, package: Sym, feature: Sym, now: i64) -> bool {
+        self.features.iter().any(|(rule, after)| {
+            now >= *after && rule.package == names.text(package) && rule.excludes(names.text(feature))
+        })
+    }
+
     /// A warning for each entry of `[policy.allow]` that expired at `now` (SR6003): it applies to nothing.
     #[must_use]
     pub fn expired(&self, now: i64) -> Vec<Diagnostic> {

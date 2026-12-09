@@ -21,7 +21,7 @@ pub(super) fn req(req: &VersionReq, version: &Version) -> bool {
             .any(|comparator| names_prerelease_of(comparator, version))
 }
 
-fn comparator_matches(comparator: &Comparator, version: &Version) -> bool {
+pub(super) fn comparator_matches(comparator: &Comparator, version: &Version) -> bool {
     match comparator.op() {
         Op::Exact | Op::Wildcard => exact(comparator, version),
         Op::Greater => compare(comparator, version) == Some(Ordering::Greater),

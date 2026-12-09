@@ -18,6 +18,7 @@ mod persist;
 mod read;
 mod rustflags;
 mod selector;
+pub mod supply;
 pub(crate) use selector::glob;
 mod trybuild;
 
@@ -795,6 +796,8 @@ pub struct Settings {
     pub unify_exempt: Vec<String>,
     /// `[policy] min-publish-age`, in seconds. `None` when absent: 7 days.
     pub min_publish_age: Option<u64>,
+    /// The root supply-chain policy.
+    pub supply: Option<Box<supply::Supply>>,
     /// `[policy.allow]`: each entry, in source order.
     pub allow: Vec<Allowance>,
     /// `[env]`: each variable that each action, each run unit, and the program of `sr run` get, in source order.

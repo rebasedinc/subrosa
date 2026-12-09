@@ -51,8 +51,7 @@ const WASM: &str = "subrosa does not run `wasm-bindgen` after a build";
 const BINDINGS: &str =
     "subrosa answers `cargo metadata` in a build script, and the command line tool reads Cargo files";
 /// What subrosa does for a supply-chain gate.
-const POLICY: &str =
-    "it reads `Cargo.lock`, and the root `[policy]` of subrosa checks only duplicates and the publish age";
+const POLICY: &str = "it reads Cargo files for the third-party audits that its own policy requires";
 /// What subrosa does for a tool that updates the dependencies: it reads the export.
 const UPDATES: [&str; 3] = [
     "it reads `Cargo.toml` and `Cargo.lock`, not `subrosa.toml` and `subrosa.lock`",
@@ -100,8 +99,6 @@ const TOOLS: &[(Found, &str, &[&str], &str)] = &[
     (Found::File(".github/renovate.json"), "Renovate", &UPDATES, APPLY),
     (Found::File(".renovaterc"), "Renovate", &UPDATES, APPLY),
     (Found::File(".renovaterc.json"), "Renovate", &UPDATES, APPLY),
-    (Found::File("deny.toml"), "cargo-deny", &[POLICY], KEEP),
-    (Found::File(".cargo/audit.toml"), "cargo-audit", &[POLICY], KEEP),
     (Found::File("supply-chain/config.toml"), "cargo-vet", &[POLICY], KEEP),
     (
         Found::File(".config/nextest.toml"),

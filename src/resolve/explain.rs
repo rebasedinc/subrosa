@@ -349,6 +349,24 @@ impl<I: Index> Render<'_, I> {
         self.names.read().text(sym).to_owned()
     }
 
+    fn permitted_parents(&self, parent: Sym, name: Sym) -> Option<String> {
+        let rules: Vec<_> = self
+            .request
+            .policy
+            .edge_bans(parent, name, self.now)
+            .map(|ban| {
+                let parents = ban.via.iter().map(|&p| self.text(p)).collect::<Vec<_>>().join(", ");
+                let range = ban.version.as_ref().map_or_else(String::new, |v| format!(" {v}"));
+                format!(
+                    "the supply-chain policy permits `{}{range}` only through `{parents}` ({})",
+                    self.text(name),
+                    ban.reason
+                )
+            })
+            .collect();
+        (!rules.is_empty()).then(|| rules.join(". "))
+    }
+
     /// The sentence of the fact of incompatibility `at`.
     fn external(&mut self, at: u32) -> Result<String, Stop> {
         let conflict = self.conflict;
@@ -368,7 +386,10 @@ impl<I: Index> Render<'_, I> {
                 };
                 let text = format!("`{} {}`", self.text(name), shown(wanted));
                 match terms.last().filter(|_| terms.len() > 1) {
-                    None => self.unmatched(source, name, wanted)?,
+                    None => match self.permitted_parents(self.request.roots[requirement.member as usize].name, name) {
+                        Some(policy) => policy,
+                        None => self.unmatched(source, name, wanted)?,
+                    },
                     Some(target) => {
                         if let Subject::Feature(_, feature) = &conflict.subjects[target.var as usize] {
                             self.owned(Owned::Feature(*index, *feature));
@@ -395,7 +416,10 @@ impl<I: Index> Render<'_, I> {
                 };
                 match terms.len() {
                     1 => {
-                        let unmatched = self.unmatched(source, name, wanted)?;
+                        let unmatched = match self.permitted_parents(package.1, name) {
+                            Some(policy) => policy,
+                            None => self.unmatched(source, name, wanted)?,
+                        };
                         format!(
                             "{dependent} depends on `{} {}`, and {unmatched}",
                             self.text(name),
@@ -425,6 +449,10 @@ impl<I: Index> Render<'_, I> {
                 }
             }
             Fact::Default => format!("{} enables feature `default`", self.term(&terms[0], false)?),
+            Fact::FeaturePolicy => format!(
+                "the project supply-chain policy forbids {}",
+                self.term(&terms[0], false)?
+            ),
             Fact::Missing => {
                 let first = &terms[0];
                 match &conflict.subjects[first.var as usize] {
@@ -652,6 +680,10 @@ pub(super) fn removed(policy: &super::Policy, now: i64, candidate: &super::Candi
             let content = candidate.unsupported.as_deref().unwrap_or_default();
             format!("holds what subrosa cannot read ({content})")
         }
+        Filter::Denied(index) => format!(
+            "is denied by the project supply-chain policy ({})",
+            policy.denied[index].reason
+        ),
         Filter::Patch => "is not the version of the `[patch]` of its name".to_owned(),
         Filter::Yanked => "is yanked".to_owned(),
         Filter::Precise => "is not the pinned version".to_owned(),

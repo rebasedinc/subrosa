@@ -18,6 +18,7 @@ use std::{
     task::Poll,
 };
 
+pub mod advisory;
 pub mod archive;
 mod credential;
 mod git;
@@ -233,6 +234,11 @@ impl<'a> Asking<'a> {
             asked: FastMap::default(),
             trace: None,
         }
+    }
+
+    /// Starts a linked package lookup while other reads of its batch are in flight.
+    pub(crate) fn request_registry(&mut self, registry: &str, name: Sym) {
+        self.ask(&(Source::Registry(registry.into()), name), Class::Wait, None);
     }
 
     /// Records each metadata read on the solve worker, including its wait for an answer.

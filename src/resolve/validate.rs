@@ -494,7 +494,12 @@ impl<'a, I: Index> Validator<'a, I> {
         for requirement in &request.requirements {
             let (.., features, default) =
                 want(&requirement.dep).ok_or_else(|| broken("a requirement of no package"))?;
-            requirements.push(check.bind(None, &requirement.dep, features, default)?);
+            requirements.push(check.bind(
+                (None, request.roots[requirement.member as usize].name),
+                &requirement.dep,
+                features,
+                default,
+            )?);
         }
         check.settle()?;
         check.finish(&requirements)
@@ -556,9 +561,12 @@ impl<'a, I: Index> Validator<'a, I> {
         Ok(match (fact, terms) {
             (Fact::Root, [root]) => *of(root) == Subject::Root && values(&root.set).next().is_none(),
             (Fact::Requirement(index), [root, rest @ ..]) => match request.requirements.get(*index as usize) {
-                Some(requirement) if *of(root) == Subject::Root && !absent(&root.set) => {
-                    self.wants(subjects, None, &requirement.dep, rest)?
-                }
+                Some(requirement) if *of(root) == Subject::Root && !absent(&root.set) => self.wants(
+                    subjects,
+                    (None, request.roots[requirement.member as usize].name),
+                    &requirement.dep,
+                    rest,
+                )?,
                 _ => false,
             },
             (Fact::Edge(version, edge), [first, rest @ ..]) => {
@@ -581,6 +589,8 @@ impl<'a, I: Index> Validator<'a, I> {
                 }
                 _ => false,
             },
+            (Fact::FeaturePolicy, [term]) => matches!(of(term), Subject::Feature(package, feature)
+                if !absent(&term.set) && request.policy.excludes_feature(&self.names.read(), package.1, *feature, self.now)),
             (Fact::Missing, [first]) => match of(first) {
                 Subject::Feature(package, feature) => {
                     self.lacking(package, &first.set, |candidate| !declares(candidate, *feature))?
@@ -637,7 +647,7 @@ impl<'a, I: Index> Validator<'a, I> {
     fn wants(
         &mut self,
         subjects: &[Subject],
-        dependent: Option<&Package>,
+        dependent: (Option<&Package>, Sym),
         dep: &Dep,
         rest: &[Term],
     ) -> Result<bool, Stop> {
@@ -652,7 +662,7 @@ impl<'a, I: Index> Validator<'a, I> {
     fn binds(
         &mut self,
         subjects: &[Subject],
-        dependent: Option<&Package>,
+        (dependent, parent): (Option<&Package>, Sym),
         (source, name, requirement, features, default): Want<'_>,
         rest: &[Term],
     ) -> Result<bool, Stop> {
@@ -662,26 +672,42 @@ impl<'a, I: Index> Validator<'a, I> {
         let choice = Subject::Choice(dependent.cloned(), source.clone(), name, requirement.cloned());
         let (bucket, target) = match (buckets, rest) {
             ([], []) => return Ok(true),
-            ([bucket], [target]) => (*bucket, target),
-            ([_, _, ..], [chosen]) => return Ok(*of(chosen) == choice && values(&chosen.set).next().is_none()),
-            ([_, _, ..], [chosen, target]) => match only(&chosen.set) {
-                Some(at) if *of(chosen) == choice => (buckets[at], target),
-                _ => return Ok(false),
-            },
+            ([bucket], []) => (*bucket, None),
+            ([bucket], [target]) => (*bucket, Some(target)),
+            ([_, _, ..], [chosen, tail @ ..]) if *of(chosen) == choice => {
+                if tail.is_empty() && values(&chosen.set).next().is_none() {
+                    return Ok(true);
+                }
+                let Some(bucket) = only(&chosen.set).and_then(|at| buckets.get(at)) else {
+                    return Ok(false);
+                };
+                match tail {
+                    [] => (*bucket, None),
+                    [target] => (*bucket, Some(target)),
+                    _ => return Ok(false),
+                }
+            }
             _ => return Ok(false),
         };
         let package = (source, name, bucket);
-        let fits = match of(target) {
+        let fits = target.is_none_or(|target| match of(target) {
             Subject::Package(other) => *other == package,
             Subject::Default(other) => *other == package && default,
             Subject::Feature(other, feature) => *other == package && features.contains(feature),
             _ => false,
-        };
+        });
         let prefer = self.prefer;
+        let policy = &self.request.policy;
+        let now = self.now;
         let (candidates, versions) = self.versions(&package)?;
         let outside = (versions.iter().enumerate()).all(|(at, &index)| {
-            !target.set.contains(value(at))
+            target.is_some_and(|target| !target.set.contains(value(at)))
                 || !prefer.takes((&package.0, name), requirement, &candidates[index].version)
+                || policy.edge_bans(parent, name, now).any(|r| {
+                    r.version
+                        .as_ref()
+                        .is_none_or(|req| req.matches(&candidates[index].version))
+                })
         });
         Ok(fits && outside)
     }
@@ -696,9 +722,12 @@ impl<'a, I: Index> Validator<'a, I> {
         rest: &[Term],
     ) -> Result<bool, Stop> {
         match (subject, self.edge(subject, at, set)?) {
-            (Subject::Package(package) | Subject::Dep(package, _), Some((candidates, index))) => {
-                self.wants(subjects, Some(package), &candidates[index].deps[at.1 as usize], rest)
-            }
+            (Subject::Package(package) | Subject::Dep(package, _), Some((candidates, index))) => self.wants(
+                subjects,
+                (Some(package), package.1),
+                &candidates[index].deps[at.1 as usize],
+                rest,
+            ),
             _ => Ok(false),
         }
     }
@@ -919,7 +948,7 @@ impl<'a, I: Index> Validator<'a, I> {
                         continue;
                     };
                     let wanted = (source, name, requirement, std::slice::from_ref(&wanted), false);
-                    if self.binds(subjects, Some(package), wanted, rest)? {
+                    if self.binds(subjects, (Some(package), package.1), wanted, rest)? {
                         follows = true;
                         break;
                     }
@@ -1053,7 +1082,13 @@ struct Check<'a, I> {
 impl<I: Index> Check<'_, I> {
     /// Binds `dep`, a requirement (`from` is `None`) or an edge of record `from`, with `features` and `default` (rule
     /// 2). Returns the record that it binds: none for an edge to a member, which is a root.
-    fn bind(&mut self, from: Option<usize>, dep: &Dep, features: &[Sym], default: bool) -> Result<Option<usize>, Stop> {
+    fn bind(
+        &mut self,
+        (from, parent): (Option<usize>, Sym),
+        dep: &Dep,
+        features: &[Sym],
+        default: bool,
+    ) -> Result<Option<usize>, Stop> {
         let Some((source, name, requirement, ..)) = want(dep) else {
             return match dep.target {
                 Target::Member(member) => {
@@ -1088,6 +1123,19 @@ impl<I: Index> Check<'_, I> {
         let record = *(self.by_package.get(&(source, name, bucket)))
             .ok_or_else(|| broken("an edge that binds a bucket that the solution does not hold"))?;
         let held = &mut self.held[record];
+        if self
+            .validator
+            .request
+            .policy
+            .edge_bans(parent, name, self.validator.now)
+            .any(|ban| {
+                ban.version
+                    .as_ref()
+                    .is_none_or(|req| req.matches(&held.candidate().version))
+            })
+        {
+            return Err(broken("a dependency of a package outside its permitted dependents"));
+        }
         if !(self.validator.prefer).takes((&held.package.0, name), requirement, &held.candidate().version) {
             return Err(broken("an edge that binds a version that it does not match"));
         }
@@ -1110,7 +1158,12 @@ impl<I: Index> Check<'_, I> {
                     let (candidates, index) = self.held[record].version.clone();
                     for (edge, dep) in (candidates[index].deps.iter().enumerate()).filter(|(_, dep)| applies(dep)) {
                         let spec = dep.spec();
-                        if let Some(to) = self.bind(Some(record), dep, &spec.features, spec.default_features)? {
+                        if let Some(to) = self.bind(
+                            (Some(record), self.held[record].package.1),
+                            dep,
+                            &spec.features,
+                            spec.default_features,
+                        )? {
                             self.held[record].edges.push((narrow(edge), narrow(to)));
                         }
                     }
@@ -1126,6 +1179,16 @@ impl<I: Index> Check<'_, I> {
     fn feature(&mut self, record: usize, feature: Sym) -> Result<(), Stop> {
         if self.held[record].features.contains(&feature) {
             return Ok(());
+        }
+        if self.validator.request.policy.excludes_feature(
+            &self.validator.names.read(),
+            self.held[record].package.1,
+            feature,
+            self.validator.now,
+        ) {
+            return Err(broken(
+                "an enabled feature that the project supply-chain policy forbids",
+            ));
         }
         self.held[record].features.push(feature);
         let (candidates, index) = self.held[record].version.clone();
@@ -1153,7 +1216,7 @@ impl<I: Index> Check<'_, I> {
         let on = self.held[record].optional.contains(&dep);
         for edge in candidates[index].deps.iter() {
             if edge.name == dep && (applies(edge) || (on && optional(edge, dep))) {
-                self.bind(Some(record), edge, &[wanted], false)?;
+                self.bind((Some(record), self.held[record].package.1), edge, &[wanted], false)?;
             }
         }
         Ok(())
@@ -1171,7 +1234,12 @@ impl<I: Index> Check<'_, I> {
         for (edge, dep) in (candidate.deps.iter().enumerate()).filter(|(_, dep)| optional(dep, name)) {
             found = true;
             let spec = dep.spec();
-            if let Some(to) = self.bind(Some(record), dep, &spec.features, spec.default_features)? {
+            if let Some(to) = self.bind(
+                (Some(record), self.held[record].package.1),
+                dep,
+                &spec.features,
+                spec.default_features,
+            )? {
                 self.held[record].edges.push((narrow(edge), narrow(to)));
             }
         }

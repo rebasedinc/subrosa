@@ -37,6 +37,8 @@ pub(super) struct Inherited<'t> {
     pub(super) config: CargoManifest,
     /// Each path of `paths` of the configuration file of the root, with its packages ([`CargoPaths`]).
     pub(super) paths: Vec<(String, Vec<(String, String)>)>,
+    /// The Cargo supply-chain policies in the root.
+    pub(super) supply: [Option<&'t [u8]>; 2],
     /// The configuration of Nextest of the root, when it exists.
     pub(super) nextest: Option<&'t [u8]>,
     /// The name of each absolute directory that a path of the manifests names outside the spelling of the root

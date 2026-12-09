@@ -540,7 +540,7 @@ The machine admission service holds work back. The reason is `cpu` for CPU slots
 
 ## SR5030: a required check did not pass
 
-`sr ci` ran each check that the root `[policy] required` names, and a check failed or subrosa cannot run it. The diagnostics of each failed check come first. A note names each check that failed, and each one that is missing, with its reason. `supply-chain` is missing, because subrosa runs no check of supply-chain policy: remove it from `[policy] required`, or run cargo-deny on the Cargo files that `sr export` writes. `msrv` is missing when no member states `rust-version`. Fix each failed check, or remove a check that subrosa cannot run.
+A required CI check failed or lacks an input. Each failed check gives its diagnostic. The summary names each missing input. Restore the verified snapshot when the supply-chain check cannot read it.
 
 ## SR5031: subrosa writes no step summary
 
@@ -789,6 +789,14 @@ The checksum log of a registry records the checksum of each version once. The in
 ## SR6018: a locked version left the index
 
 A resolve keeps the versions of the lock, and the index of the registry no longer lists this one. A yanked version stays in the index, so the registry removed it, as a registry removes malware or a publish by mistake. subrosa moves a locked version only when you ask. Check why the registry removed it. Then run `sr update <package>`, which locks another version.
+
+## SR6019: the advisory snapshot is unavailable
+
+The supply-chain check needs a RustSec archive with the configured SHA-256. Restore access to the snapshot or select a verified archive.
+
+## SR6020: a package violates supply-chain policy
+
+A required context includes a package that the project policy rejects. The finding names the rule and the correction. Each exception needs a reason and an expiry date.
 
 ## SR7001: no trusted roots
 

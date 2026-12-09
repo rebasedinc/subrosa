@@ -7,6 +7,10 @@
 use subrosa::format::toml::{self, Document, Node, Span, Table, Value};
 
 fn run(data: &[u8]) {
+    let _ = subrosa::source::advisory::parse(data);
+    if let Ok(text) = std::str::from_utf8(data) {
+        let _ = subrosa::project::supply::licensed(text, |id| id == "MIT");
+    }
     match toml::parse(data) {
         Ok(document) => {
             let text = std::str::from_utf8(data).expect("accepted input is UTF-8");

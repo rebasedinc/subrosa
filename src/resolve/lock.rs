@@ -14,7 +14,7 @@ use std::{
 use super::{Conflict, Explanation, Key, Logged, Prefer, Request, ResolveRequest, Solution, Stats, Stop};
 use crate::{
     diagnostic::{Diagnostic, Severity},
-    digest::B3,
+    digest::{B3, Domain, Encoder},
     engine::{
         Cx, Failure, Query, Value,
         inputs::{Drift, Written},
@@ -436,6 +436,29 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
         Settle::Add(addition) => Cow::Owned(added(cx, &requested, addition)?),
         _ => Cow::Borrowed(&requested),
     };
+    // A lock carries the selected versions. A local proof also depends on each active solver constraint.
+    let policy = if request.policy.denied.is_empty() && request.policy.features.is_empty() {
+        None
+    } else {
+        let now = cx.lent::<Report>().map_or_else(instant, |report| report.now);
+        let expiries = request
+            .policy
+            .denied
+            .iter()
+            .map(|r| r.after)
+            .chain(request.policy.features.iter().map(|(_, after)| *after));
+        let mut key = Encoder::new(Domain::Fingerprint);
+        key.digest(&cx.fingerprint::<Request>(&(root.clone(), domain)).await?);
+        let mut timed = false;
+        for expiry in expiries {
+            key.bool(now >= expiry);
+            timed |= expiry > now;
+        }
+        if timed {
+            cx.get::<Drift>(&path).await?;
+        }
+        Some(key.finish())
+    };
     let (mut read, seen) = read_bound(cx, &path, &file, &request).await?;
     let order = order(cx, root, (&outline, domain), &request).await?;
     let mut inputs = inputs(&request, &cx.names().read(), &order);
@@ -470,12 +493,12 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
         let checked = store
             .as_ref()
             .zip(seen)
-            .is_some_and(|(store, seen)| store.checked(&seen));
+            .is_some_and(|(store, seen)| store.checked(&proof_key(seen, policy)));
         if planned && !checked {
             let now = cx.lent::<Report>().map_or_else(instant, |report| report.now);
             forbidden = self::forbidden(&file, lock, &request, cx.names(), now).map_err(resource)?;
         }
-        if checked || (planned && forbidden.is_empty()) {
+        if checked || (policy.is_none() && planned && forbidden.is_empty()) {
             replays(cx, draft, &file);
             return Ok(std::mem::take(lock));
         }
@@ -538,7 +561,7 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
     if current && let Some(Read::One(lock)) = &mut read {
         if same_records(lock, &new) {
             if let (Some(store), Some(seen)) = (&store, seen) {
-                store.check(&seen);
+                store.check(&proof_key(seen, policy));
             }
             metadata.end(runtime, solution).await;
             replays(cx, draft, &file);
@@ -563,7 +586,7 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
             &mut metadata,
             (root, path, &file),
             (&new, &request, seen),
-            store.as_ref(),
+            (store.as_ref(), policy),
         )
         .await?;
     }
@@ -733,13 +756,23 @@ fn precise_update(update: Option<&Update>, file: &str, packages: &[Package]) -> 
     Ok(())
 }
 
+/// A checked lock without policy keeps its existing key and performs no extra hashing.
+fn proof_key(lock: B3, policy: Option<B3>) -> B3 {
+    let Some(policy) = policy else { return lock };
+    let mut key = Encoder::new(Domain::Fingerprint);
+    key.str("supply-chain lock proof");
+    key.digest(&lock);
+    key.digest(&policy);
+    key.finish()
+}
+
 /// Writes `new` at `path` over the bytes of digest `seen` that the settle read. The store notes the written bytes.
 async fn write<'e>(
     cx: &mut Cx<'e>,
     metadata: &mut Metadata<'e>,
     (root, path, file): (&Root, PathBuf, &str),
     (new, request, seen): (&Lock, &ResolveRequest, Option<B3>),
-    store: Option<&crate::store::Store>,
+    (store, policy): (Option<&crate::store::Store>, Option<B3>),
 ) -> Result<(), Failure> {
     let runtime = cx.runtime();
     let text = lock::write(&unbound(new, request, &cx.names().read())?);
@@ -752,7 +785,7 @@ async fn write<'e>(
     let path = metadata.beside(runtime, written).await;
     let path = path.map_err(|error| vec![unwritten(file, &error)])?;
     if let Some(store) = store {
-        store.check(&digest);
+        store.check(&proof_key(digest, policy));
     }
     metadata.beside(runtime, cx.renew::<Written>(&path)).await?;
 
@@ -1376,6 +1409,55 @@ pub(super) fn bounded(request: &ResolveRequest, release: Option<&Version>) -> Re
     default.policy.msrv = None;
     default.policy.toolchain = release.map(|release| Version::new(release.major, release.minor, release.patch));
     default
+}
+
+/// The current yank status of the linked registry versions. A missing index entry gives no status.
+#[derive(Debug)]
+pub(crate) struct YankStatus;
+
+impl Query for YankStatus {
+    const NAME: &'static str = "YankStatus";
+    type Key = (Root, Vec<(String, Sym, Version)>);
+    type Value = Vec<Option<bool>>;
+
+    async fn compute(cx: &mut Cx<'_>, (root, selected): &Self::Key) -> Result<Self::Value, Failure> {
+        use super::Index as _;
+        cx.get::<Drift>(&root.native().join("subrosa.toml")).await?;
+        let manifest = cx.get::<project::Load>(root).await?;
+        let (mut metadata, _) = service(cx, root, &manifest.packages, &manifest.settings.registries);
+        let selected = selected.clone();
+        let runtime = cx.runtime();
+        let prefer = Prefer::default();
+        let answer = runtime
+            .ask(
+                move |asker| {
+                    let mut index = Asking::new(asker);
+                    let mut state = Vec::with_capacity(selected.len());
+                    for batch in selected.chunks(64) {
+                        for (registry, name, _) in batch {
+                            index.request_registry(registry, *name);
+                        }
+                        for (registry, name, version) in batch {
+                            let records = index
+                                .versions(&project::Source::Registry(registry.as_str().into()), *name)
+                                .map_err(|error| vec![error])?;
+                            state.push(
+                                records
+                                    .candidates()
+                                    .iter()
+                                    .find(|candidate| candidate.version == *version)
+                                    .map(|candidate| candidate.yanked),
+                            );
+                        }
+                    }
+                    Ok(state)
+                },
+                async |asks, answers| metadata.serve(cx, &prefer, asks, answers).await,
+            )
+            .await;
+        metadata.end(runtime, ()).await;
+        answer
+    }
 }
 
 /// The metadata service and the resolution instant of an operation. Each solve of the operation shares the service.

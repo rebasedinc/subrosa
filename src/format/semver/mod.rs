@@ -313,6 +313,14 @@ impl VersionReq {
         matches::req(self, version)
     }
 
+    /// Whether each comparator holds for this installed version, including a prerelease of a later compiler.
+    /// Advisory checks compare installed versions without the resolver's opt-in for a prerelease.
+    pub(crate) fn contains_installed(&self, version: &Version) -> bool {
+        self.comparators
+            .iter()
+            .all(|comparator| matches::comparator_matches(comparator, version))
+    }
+
     /// Whether the requirement names its versions exactly: it has a comparator, and each one is `=`. `*` has none, so
     /// it takes each release and is not exact.
     pub fn is_exact(&self) -> bool {

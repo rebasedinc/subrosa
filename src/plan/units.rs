@@ -1288,8 +1288,8 @@ struct Walk {
     pkgs: Vec<Pkg>,
     members: FastMap<Sym, usize>,
     paths: FastMap<String, usize>,
-    /// The package of each tree in the store, by its directory there.
-    trees: FastMap<String, usize>,
+    /// The linked package by its stored directory and source. Identical bytes can come from different origins.
+    trees: FastMap<(Sym, Sym), usize>,
     /// Each registry whose trees that the store lacks wait for their download, in place of SR4001.
     fetches: Vec<String>,
     /// The root `[registries]`: each alternative registry and the URL of its index.
@@ -2528,7 +2528,8 @@ impl Walk {
         (version, checksum): (&Version, &crate::digest::Sha256),
     ) -> Result<Option<usize>, Failure> {
         let dir = crate::store::source_dir(name, version, checksum);
-        if let Some(&package) = self.trees.get(&dir) {
+        let key = (cx.intern(&dir)?, cx.intern(self::registry(&self.registries, registry))?);
+        if let Some(&package) = self.trees.get(&key) {
             return Ok(Some(package));
         }
         let package = match cx.get::<Acquired>(&dir).await {
@@ -2558,10 +2559,10 @@ impl Walk {
         };
         let place = Place::Store {
             registry: cx.intern(registry)?,
-            identity: cx.intern(self::registry(&self.registries, registry))?,
+            identity: key.1,
         };
         self.pkgs.push(Pkg::new(cx, package, place, None)?);
-        self.trees.insert(dir, self.pkgs.len() - 1);
+        self.trees.insert(key, self.pkgs.len() - 1);
         Ok(Some(self.pkgs.len() - 1))
     }
 
@@ -2577,7 +2578,8 @@ impl Walk {
     ) -> Result<Option<usize>, Failure> {
         let tree = crate::store::git_dir(revision);
         let path = dir.map_or_else(|| tree.clone(), |dir| format!("{tree}/{dir}"));
-        if let Some(&package) = self.trees.get(&path) {
+        let key = (cx.intern(&path)?, cx.intern(record)?);
+        if let Some(&package) = self.trees.get(&key) {
             return Ok(Some(package));
         }
         let Source::Git { url, reference } = source else {
@@ -2606,11 +2608,11 @@ impl Walk {
             }
         };
         let place = Place::Git {
-            record: cx.intern(record)?,
+            record: key.1,
             cargo: cx.intern(&crate::view::cargo::git_source(url, reference, Some(revision)))?,
         };
         self.pkgs.push(Pkg::new(cx, package, place, None)?);
-        self.trees.insert(path, self.pkgs.len() - 1);
+        self.trees.insert(key, self.pkgs.len() - 1);
         Ok(Some(self.pkgs.len() - 1))
     }
 

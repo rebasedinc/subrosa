@@ -60,16 +60,47 @@ required = ["check", "test", "fmt"]
 | `features` | `sr check --all-contexts`: each feature context that `[policy] features` of a package names. |
 | `msrv` | `sr check --msrv`: each package that states `rust-version`, with that exact rustc. |
 | `fmt` | `sr fmt --check`, which changes no file. |
-| `supply-chain` | No check in v0.1. Remove `supply-chain` from `[policy] required`, or run cargo-deny on the Cargo files that `sr export` writes. |
+| `supply-chain` | Check the packages of each required feature and target context against the root policy and a checksum-pinned RustSec snapshot. |
 
 `sr ci` runs the checks in the order of this table. When git tracks a native project's exported Cargo file, `sr ci` also
 checks that the file equals its export.
 
 A check that has nothing to check is missing, and `sr ci` fails with SR5030. `fuzz` is missing when no fuzz crate has
-an input, and `msrv` when no member states `rust-version`. `supply-chain` is always missing in v0.1.
+an input, and `msrv` when no member states `rust-version`. SR6019 names a missing or invalid supply-chain snapshot.
 
 The output names each check, its result, and its elapsed time. Counts show what compiled or what subrosa reused.
 For a failed test, the diagnostic names the test and gives the command that runs it again.
+
+## Check dependency policy
+
+Add `supply-chain` to the required checks in the root manifest. This policy permits two licenses.
+
+```toml
+[policy]
+required = ["check", "test", "supply-chain"]
+
+[policy.supply-chain]
+licenses = ["MIT", "Apache-2.0"]
+registries = ["crates-io"]
+deny = [{ package = "obsolete", reason = "The team removed this dependency" }]
+```
+
+Run `sr ci --locked`. SR6020 names the package, the rule, and the fix.
+The check uses the sources, versions, features, and dependent packages that the build plan selects.
+A package can satisfy an SPDX `OR` expression with either license. It must satisfy both licenses in an `AND` expression.
+
+The release includes the checksum of a RustSec snapshot. The first check reads the archive and stores its verified index.
+RustSec publishes most records under CC0. Records adapted from GitHub use CC BY 4.0 and identify their source. [RustSec license](https://github.com/RustSec/advisory-db/blob/35cac1c5054654c38bccc4e77818412dd03f1f3d/LICENSE.txt)
+
+Subsequent checks reuse that index. To update it, set `snapshot = { source = "advisories.tar.gz", sha256 = "<64 lowercase hex digits>" }`.
+The source can also be an HTTPS URL. The JSON `supply-chain` record gives the checksum, stored bytes, and acquisition, parsing, and check times.
+
+Use `git` for permitted repository URLs and `targets` for target triples. Use `features` to permit or deny package features.
+Give each exception a package, rule, reason, and expiry date. An optional `via` list restricts it to the named direct dependents.
+An expired exception fails CI. For a license file, `clarify` binds the reviewed `expression` to its `package`, `file`, and `blake3` digest.
+
+`sr import` reads `deny.toml` and `.cargo/audit.toml`. Its report names keys that need review.
+Review imported exceptions and set their expiry before enabling them.
 
 ## Incremental state
 

@@ -43,7 +43,7 @@ pub(in crate::ops) struct Session {
     /// The trust and the driver of the client of the network.
     pub(super) net: crate::sys::net::client::Config,
     /// The client of the network, which the engine shares.
-    client: Arc<crate::sys::net::client::Net>,
+    pub(in crate::ops) client: Arc<crate::sys::net::client::Net>,
     /// The store operation of the command, from its first use to the close of the session.
     shared: Option<Arc<crate::exec::Shared>>,
     /// The budgets of the store, and the `--set` options of the command, which a sweep at its close takes.
@@ -391,7 +391,7 @@ impl Session {
     }
 
     /// The units and actions that `plan` gives in `mode` for the project at `root` (see [`plan`](super::plan)).
-    pub(super) async fn planned(
+    pub(in crate::ops) async fn planned(
         &mut self,
         runtime: &rt::Context,
         request: &Request<'_>,

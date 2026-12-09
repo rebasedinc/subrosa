@@ -71,6 +71,8 @@ pub(super) enum Fact {
     Default,
     /// No version of the first term has a feature or an optional dependency of its name.
     Missing,
+    /// The project policy forbids an enabled dependency feature.
+    FeaturePolicy,
     /// Two packages with one `links` value, or a package with the `links` value of a member.
     Links(Sym),
     /// Two buckets of one package that the duplicate policy forbids.
@@ -570,14 +572,44 @@ impl<'a, I: Index> Encoding<'a, I> {
                 Some(choice)
             }
         };
+        let policy = &self.request.policy;
+        let parent = if policy.denied.is_empty() {
+            None
+        } else if from != 0 {
+            Some(self.packages[self.bucket(from).0 as usize].name)
+        } else if let Cause::Fact(at) = cause
+            && let Fact::Requirement(index) = self.facts[at as usize]
+        {
+            Some(self.request.roots[self.request.requirements[index as usize].member as usize].name)
+        } else {
+            None
+        };
         for bucket in 0..count {
             let (var, set) = &self.sets[start as usize + bucket];
-            let (var, outside) = (*var, set.complement());
+            let (var, mut outside) = (*var, set.complement());
+            let mut excluded = false;
+            if let Some(parent) = parent {
+                for ban in policy.edge_bans(parent, name, self.now) {
+                    outside.union_with(
+                        &self.matching(var, |c| ban.version.as_ref().is_none_or(|r| r.matches(&c.version))),
+                    );
+                    excluded = outside.len() == self.size(var) + 1;
+                    if excluded {
+                        break;
+                    }
+                }
+            }
             self.vars[var as usize].direct |= from == 0 && choice.is_none();
             let taken = choice.map(|choice| Term {
                 var: choice,
                 set: self.one(choice, bucket),
             });
+            if excluded {
+                let mut terms = when.to_vec();
+                terms.extend(taken);
+                out.push(Incompatibility { terms, cause });
+                continue;
+            }
             // The package, then `default` where the edge asks for it, then each feature.
             for ask in 0..1 + usize::from(default) + features.len() {
                 let target = match ask {
@@ -1193,6 +1225,21 @@ impl<I: Index> Encoding<'_, I> {
         out: &mut Vec<Incompatibility>,
     ) -> Result<(), Diagnostic> {
         let (candidates, index) = self.candidates(package, candidate);
+        if self
+            .request
+            .policy
+            .excludes_feature(&self.names.read(), candidates[index].name, feature, self.now)
+        {
+            let cause = self.fact(Fact::FeaturePolicy);
+            out.push(Incompatibility {
+                terms: vec![Term {
+                    var,
+                    set: self.matching(var, |_| true),
+                }],
+                cause,
+            });
+            return Ok(());
+        }
         let when = Term {
             var,
             set: self.one(var, candidate),

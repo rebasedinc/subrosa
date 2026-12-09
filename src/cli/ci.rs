@@ -98,12 +98,6 @@ const NO_MINIMUM: &str = "no member states `rust-version`, so no minimum compile
 const NO_FUZZ_CRATE: &str = "no member has a fuzz crate";
 /// Why `fuzz` has nothing to replay: no input.
 const NO_INPUT: &str = "no fuzz crate of a member has an input in its corpus";
-/// Why subrosa cannot run `supply-chain`.
-const NO_SUPPLY_CHAIN: &str = "subrosa runs no check of supply-chain policy";
-/// The fix of a missing `supply-chain`.
-const SUPPLY_CHAIN: &str =
-    "remove `supply-chain` from `[policy] required`, or run cargo-deny on the Cargo files that `sr export` writes";
-
 /// What each command of `sr ci` takes from it: the session of `sr ci`, with `--partition`, the shard
 /// that it runs, which keeps how the work of each of its items ended, and with `--run-bundle`, the file of
 /// the bundle and its bundle, whose run units run in place of a build of `sr test`.
@@ -484,9 +478,6 @@ pub(super) async fn ci(
         ),
     )
     .help("fix each failed check, or remove a check that subrosa cannot run from `[policy] required`");
-    if unmet.iter().any(|(name, _)| *name == "supply-chain") {
-        error = error.help(SUPPLY_CHAIN);
-    }
     for (name, status) in unmet {
         error = error.note(match status {
             Status::Missing(reason) => format!("`{name}` is missing: {reason}"),
@@ -548,8 +539,8 @@ async fn run(
                 Ok(Checked::Unlisted(why)) => Err(export::unlisted(&why)),
                 Err(failed) => Ok(Err(failed)),
             },
-            // `supply-chain` is the one value of `[policy] required` with no command yet.
-            _ => Err(NO_SUPPLY_CHAIN.to_owned()),
+            "supply-chain" => supply(runtime, parsed, ci, format, environment, io).await,
+            _ => Err(format!("unknown CI check `{name}`")),
         };
         let status = match ran {
             Ok(Ok(())) => Status::Passed,
@@ -583,6 +574,73 @@ async fn run(
         ended.push((name, status));
     }
     ended
+}
+
+/// Runs the supply-chain check of the plan. A missing snapshot is a distinct CI status.
+async fn supply(
+    runtime: &rt::Context,
+    parsed: &Parsed,
+    ci: &Ci,
+    format: Format,
+    environment: Environment,
+    (stdout, stderr): (&mut impl Write, &mut String),
+) -> Result<Result<(), Failed>, String> {
+    let inputs = match inputs(parsed) {
+        Ok(inputs) => inputs,
+        Err(errors) => return Ok(Err(errors)),
+    };
+    let wanted = match plan::request(parsed, Mode::Check) {
+        Ok(wanted) => wanted,
+        Err(errors) => return Ok(Err(errors)),
+    };
+    let request = Request {
+        locked: parsed.flag("locked"),
+        held: Some(&ci.held),
+        ..inputs.request()
+    };
+    let answer = ci::supply::run(runtime, &request, &wanted).await;
+    super::reports(&answer.warnings, format, environment, (stdout, stderr));
+    let report = match answer.result {
+        Err(errors) => return Ok(Err((errors, EXIT_FAILED))),
+        Ok(Err(reason)) => {
+            let message = reason.message.clone();
+            super::report(stderr, stdout, &reason, format, environment);
+            return Err(message);
+        }
+        Ok(Ok(report)) => report,
+    };
+    super::reports(&report.warnings, format, environment, (stdout, stderr));
+    if format == Format::Json {
+        let mut row = crate::format::json::Writer::new();
+        row.object_start();
+        row.key("type");
+        row.string("supply-chain");
+        row.key("snapshot");
+        row.string(report.snapshot.hex().digits(64));
+        for (key, value) in [
+            ("packages", report.packages as u64),
+            ("stored_bytes", report.bytes as u64),
+            (
+                "acquisition_us",
+                u64::try_from(report.waited.as_micros()).unwrap_or(u64::MAX),
+            ),
+            ("parse_us", u64::try_from(report.parsed.as_micros()).unwrap_or(u64::MAX)),
+            (
+                "check_us",
+                u64::try_from(report.checked.as_micros()).unwrap_or(u64::MAX),
+            ),
+        ] {
+            row.key(key);
+            row.u64(value);
+        }
+        row.object_end();
+        super::emit_line(stdout, format_args!("{}", row.finish()));
+    }
+    Ok(if report.findings.is_empty() {
+        Ok(())
+    } else {
+        Err((report.findings, EXIT_FAILED))
+    })
 }
 
 /// `parsed` with `words` before `--`, the words of the command of an obligation.
@@ -708,8 +766,8 @@ async fn planned(
                 }
                 Status::Passed
             }
-            "fmt" => {
-                single.push("fmt");
+            "fmt" | "supply-chain" => {
+                single.push(name);
                 Status::Passed
             }
             // A plan binds the source, so each shard sees the paths that git tracks here.
@@ -722,7 +780,7 @@ async fn planned(
                 Ok((Checked::Unlisted(why), _)) => Status::Missing(export::unlisted(&why)),
                 Err(errors) => return Err((errors, EXIT_FAILED)),
             },
-            _ => Status::Missing(NO_SUPPLY_CHAIN.to_owned()),
+            _ => Status::Missing(format!("unknown CI check `{name}`")),
         };
         ended.push((name, status));
     }

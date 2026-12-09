@@ -5,12 +5,12 @@
 //! the dependencies into its own empty state outside the measure, then builds offline. Subrosa runs as a trial, with no
 //! import, as a new user meets it first. Mitts shares the units of the workspace across worktrees, as subrosa does.
 //!
-//! Each crate gives the wall time, the CPU time, the compiler starts, the bytes written, and the peak memory of each
+//! Each crate gives the wall time, the CPU time, the reported compiler units, the bytes written, and the peak memory of each
 //! tool. A miss is a crate where subrosa took more wall time than another tool, or failed where that tool built. The
 //! order of the tools rotates from crate to crate. Each run appends one line for each crate to
 //! `benchmarks/raw/<host>/study.jsonl`, and prints the misses and the totals.
 
-use std::{fs, io::Write as _, path::Path, process::Command};
+use std::{collections::BTreeSet, fs, io::Write as _, path::Path, process::Command};
 
 use subrosa::{
     format::json::Writer,
@@ -30,6 +30,23 @@ pub(super) const COUNT: usize = 100;
 const TREES: usize = 12;
 
 const TOOLS: [&str; 3] = ["cargo", "mitts", "subrosa"];
+
+struct Sample {
+    cost: Cost,
+    units: Result<u64, String>,
+    writes: Option<(u64, u64)>,
+}
+
+/// Linux charges writes and cancellations to the process and its waited-for children before device writeback.
+fn process_writes() -> Option<(u64, u64)> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let fields = fs::read_to_string("/proc/self/io").ok()?;
+    let field = |name: &str| fields.lines().find_map(|line| line.strip_prefix(name))?.trim().parse::<u64>().ok();
+    Some((field("write_bytes:")?, field("cancelled_write_bytes:")?))
+}
+
 
 pub(super) fn run(count: usize, summary: &mut Summary) -> Result<(), String> {
     let toolchain = run::pinned_toolchain()?.channel;
@@ -78,7 +95,7 @@ pub(super) fn run(count: usize, summary: &mut Summary) -> Result<(), String> {
             fs::remove_dir_all(&work).map_err(named(&work))?;
         }
         let order: Vec<usize> = (0..TOOLS.len()).map(|at| (number + at) % TOOLS.len()).collect();
-        let mut costs: Vec<Option<(Cost, u64, Option<String>)>> = vec![None; TOOLS.len()];
+        let mut costs = TOOLS.map(|_| None);
         // One more worktree, after those of the tools, where subrosa imports the crate to fetch its sources.
         bench::trial_worktrees(&project, TREES * TOOLS.len() + 1, true, |trees| {
             for &tool in &order {
@@ -103,6 +120,11 @@ pub(super) fn run(count: usize, summary: &mut Summary) -> Result<(), String> {
                         &["fetch", "--locked"],
                         &["--format", "json", "--offline", "build", "--locked"],
                     )
+                } else if TOOLS[tool] == "cargo" {
+                    (
+                        &["fetch", "--locked"],
+                        &["build", "--locked", "--offline", "--message-format=json"],
+                    )
                 } else {
                     (&["fetch", "--locked"], &["build", "--locked", "--offline"])
                 };
@@ -119,21 +141,61 @@ pub(super) fn run(count: usize, summary: &mut Summary) -> Result<(), String> {
                 };
                 step(&format!("{name}: {} fetch", TOOLS[tool]), &mut prefetch)?;
                 let commands: Vec<Command> = group.iter().map(|tree| command(tree, build)).collect();
+                let before = process_writes();
                 let (cost, outputs) = clients(&commands)?;
-                let starts = outputs.iter().map(|(_, text)| compiled(text)).sum();
-                let failure = (outputs.iter())
-                    .find(|(status, _)| *status != Status::Exited(0))
-                    .map(|(status, text)| format!("{}: {}", status.ended(None), run::tail(text)));
-                costs[tool] = Some((cost, starts, failure));
+                let writes = before.zip(process_writes()).and_then(|((wb, cb), (wa, ca))| {
+                    Some((wa.checked_sub(wb)?, ca.checked_sub(cb)?))
+                });
+                let records = || {
+                    outputs
+                        .iter()
+                        .flat_map(|(_, text)| text.lines())
+                        .filter_map(|line| Json::parse(line).ok())
+                };
+                let starts = if let Some((status, text)) = outputs.iter().find(|(status, _)| *status != Status::Exited(0)) {
+                    Err(format!("{}: {}", status.ended(None), run::tail(text)))
+                } else {
+                    Ok(match TOOLS[tool] {
+                    "cargo" => records()
+                        .filter(|row| {
+                            row.get("reason").text() == "compiler-artifact"
+                                && matches!(row.get("fresh"), Json::Bool(false))
+                        })
+                        .count() as u64,
+                    "subrosa" => {
+                        // The trials build the same plan. Classify their starts after the timed builds finish.
+                        let plan = run::output(&mut command(
+                            &group[0],
+                            &["--format", "json", "--offline", "build", "--locked", "--plan"],
+                        ))?;
+                        let mut compiles = BTreeSet::new();
+                        for line in plan.lines() {
+                            let action = Json::parse(line)?;
+                            if action.get("type").text() == "action" && matches!(action.get("run"), Json::Bool(false)) {
+                                compiles.insert(action.get("index").number());
+                            }
+                        }
+                        records()
+                            .filter(|row| {
+                                row.get("type").text() == "event"
+                                    && row.get("event").text() == "start"
+                                    && compiles.contains(&row.get("action").number())
+                            })
+                            .count() as u64
+                    }
+                    _ => outputs.iter().map(|(_, text)| compiled(text)).sum(),
+                })
+                };
+                costs[tool] = Some(Sample { cost, units: starts, writes });
                 trial.keep = false;
             }
             Ok(())
         })?;
         let ours = TOOLS.len() - 1;
-        let built = |tool: usize| costs[tool].as_ref().filter(|(_, _, failure)| failure.is_none());
+        let built = |tool: usize| costs[tool].as_ref().filter(|sample| sample.units.is_ok());
         let miss: Vec<&str> = (0..ours)
             .filter(|&tool| match (built(tool), built(ours)) {
-                (Some((theirs, ..)), Some((sr, ..))) => sr.wall > theirs.wall,
+                (Some(theirs), Some(sr)) => sr.cost.wall > theirs.cost.wall,
                 (Some(_), None) => true,
                 _ => false,
             })
@@ -159,19 +221,23 @@ pub(super) fn run(count: usize, summary: &mut Summary) -> Result<(), String> {
         for (tool, cost) in TOOLS.iter().zip(&costs) {
             w.key(tool);
             w.object_start();
-            if let Some((cost, starts, failure)) = cost {
+            if let Some(Sample { cost, units: starts, writes }) = cost {
                 cost.write_fields(&mut w);
                 w.key("compiler_starts");
-                w.u64(*starts);
+                match starts { Ok(units) => w.u64(*units), Err(_) => w.null() }
                 w.key("device_written_bytes");
                 match cost.device_written {
                     Some(bytes) => w.u64(bytes),
                     None => w.null(),
                 }
+                for (key, bytes) in [("process_write_bytes", writes.map(|w| w.0)), ("cancelled_write_bytes", writes.map(|w| w.1))] {
+                    w.key(key);
+                    match bytes { Some(bytes) => w.u64(bytes), None => w.null() }
+                }
                 w.key("failure");
-                match failure {
-                    Some(failure) => w.string(failure),
-                    None => w.null(),
+                match starts {
+                    Err(failure) => w.string(failure),
+                    Ok(_) => w.null(),
                 }
             }
             w.object_end();
@@ -183,8 +249,8 @@ pub(super) fn run(count: usize, summary: &mut Summary) -> Result<(), String> {
         writeln!(file, "{}", w.finish()).map_err(named(&path))?;
         let walls: Vec<String> = (TOOLS.iter().zip(&costs))
             .map(|(tool, cost)| match cost {
-                Some((cost, starts, None)) => format!("{tool} {:.3} s, {starts} starts", cost.wall),
-                Some((_, _, Some(_))) => format!("{tool} failed"),
+                Some(Sample { cost, units: Ok(starts), .. }) => format!("{tool} {:.3} s, {starts} compiler units", cost.wall),
+                Some(Sample { units: Err(_), .. }) => format!("{tool} failed"),
                 None => format!("{tool} absent"),
             })
             .collect();
@@ -200,7 +266,7 @@ pub(super) fn run(count: usize, summary: &mut Summary) -> Result<(), String> {
             }
         );
         for (tool, cost) in costs.iter().enumerate() {
-            if let Some((cost, _, None)) = cost {
+            if let Some(Sample { cost, units: Ok(_), .. }) = cost {
                 totals[tool].0 += cost.wall;
                 totals[tool].1 += cost.cpu.unwrap_or_default();
             }

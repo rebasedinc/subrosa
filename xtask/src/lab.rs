@@ -954,7 +954,13 @@ enum Base {
 impl Base {
     /// The tool at `path`, which the first word of its `--version` names. `summary` records that line.
     fn of(path: &Path, summary: &mut Summary) -> Result<Self, String> {
-        let path = fs::canonicalize(path).map_err(named(&path))?;
+        let path = match fs::canonicalize(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && path.components().count() == 1 => {
+                process::found(path).ok_or(error)
+            }
+            result => result,
+        }
+        .map_err(named(&path))?;
         // Forge and Flint pass `--version` to Cargo, so the name of the executable names each of them.
         if let Some(name) = ["forge", "flint"]
             .into_iter()
@@ -1360,7 +1366,7 @@ impl Summary {
     }
 
     /// Prints and keeps the logical and the allocated bytes of the state of the base tool `base` and of subrosa after
-    /// the workload `what` ([`usage`]): a gate of the ratio of their allocated bytes with `floor`, or a published number.
+    /// the workload `what` ([`subrosa::store::footprint`]): a gate of the ratio of their allocated bytes with `floor`, or a published number.
     fn disk(&mut self, what: String, (base, floor): (&'static str, Option<u32>), [theirs, ours]: [(u64, u64); 2]) {
         println!(
             "{what}: {base} / sr, logical {:.3}, allocated {:.3}",
@@ -2584,17 +2590,18 @@ fn worktree(
                     .filter(|path| path.symlink_metadata().is_ok())
                     .map(PathBuf::as_path)
                     .collect();
-                let (logical, allocated) = usage(&paths)?;
+                let size = subrosa::store::footprint(&paths).map_err(|error| error.to_string())?;
                 let mb = |bytes: f64| format!("{:.1} MB", bytes / 1e6);
                 println!(
-                    "{} worktree, trial {index}: {} {} logical, {} allocated, {} lost by the volume",
+                    "{} worktree, trial {index}: {} {} logical, {} allocated, {} physical, {} lost by the volume",
                     names.join(" "),
                     tools[tool],
-                    mb(logical as f64),
-                    mb(allocated as f64),
+                    mb(size.logical as f64),
+                    mb(size.allocated as f64),
+                    mb(size.physical as f64),
                     mb(lost.get() as f64)
                 );
-                held.push((logical, allocated));
+                held.push(size);
             }
             if !observed {
                 for ((name, _, compiler, _), trees) in projects.iter().zip(trees) {
@@ -2636,39 +2643,14 @@ fn worktree(
     }
     for (tool, theirs) in held.iter().enumerate().take(ours) {
         let floor = (!observed && tools[tool] == "cargo").then_some(2);
-        summary.disk(
-            format!(
-                "{} worktree workload, bytes{}",
-                names.join(" "),
-                if observed { ", observed edit" } else { "" }
-            ),
-            (tools[tool], floor),
-            [*theirs, held[ours]],
-        );
+        let suffix = if observed { ", observed edit" } else { "" };
+        let what = format!("{} worktree workload, bytes{suffix}", names.join(" "));
+        let sizes = [*theirs, held[ours]];
+        summary.disk(what.clone(), (tools[tool], floor), sizes.map(|size| (size.logical, size.allocated)));
+        #[cfg(target_os = "macos")]
+        summary.disk(format!("{what}, physical extents"), (tools[tool], floor), sizes.map(|size| (size.logical, size.physical)));
     }
     Ok(())
-}
-
-/// The logical bytes of the files below each of `paths`, and their allocated bytes, with each hard link once. The walk
-/// follows no link.
-fn usage(paths: &[&Path]) -> Result<(u64, u64), String> {
-    let (mut logical, mut allocated, mut seen) = (0, 0, BTreeSet::new());
-    let mut pending: Vec<PathBuf> = paths.iter().map(|path| path.to_path_buf()).collect();
-    while let Some(path) = pending.pop() {
-        let metadata = fs::symlink_metadata(&path).map_err(named(&path))?;
-        if metadata.is_dir() {
-            for entry in fs::read_dir(&path).map_err(named(&path))? {
-                pending.push(entry.map_err(named(&path))?.path());
-            }
-            continue;
-        }
-        let (bytes, identity, _) = subrosa::sys::fs::physical(&path, &metadata);
-        if identity.is_none_or(|identity| seen.insert(identity)) {
-            logical += metadata.len();
-            allocated += bytes;
-        }
-    }
-    Ok((logical, allocated))
 }
 
 /// Times the affected build plan with and without explanations. A stock Cargo rebuild checks its workspace package selection.

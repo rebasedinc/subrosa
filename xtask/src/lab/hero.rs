@@ -25,7 +25,7 @@ use subrosa::{
 
 use super::{
     BUILD, Cost, Json, Sccache, Summary, WORKTREE_RUN, bench, cargo_binary, cargo_command, clients, compiled,
-    completed, named, nanoseconds, revision, scratch, spec, sr_command, sr_toolchain, step, usage, worktree_patch,
+    completed, named, nanoseconds, revision, scratch, spec, sr_command, sr_toolchain, step, worktree_patch,
     write,
 };
 use crate::run;
@@ -154,7 +154,7 @@ impl View {
 
     /// The command of `tool` that runs the Cargo arguments `args` in `tree` with the state of `trial`.
     fn command(&self, tool: &str, (trial, tree): (&Path, &Path), args: &[&str], tools: &Tools) -> Command {
-        match tool {
+        let mut command = match tool {
             "subrosa" => sr_command(&self.sr, tree, (&trial.join("store"), &self.compiler), args),
             "mitts" => {
                 let mut command = cargo_command(&tools.mitts, &self.toolchain, tree, &trial.join("home"), args);
@@ -180,7 +180,11 @@ impl View {
                 }
                 command
             }
+        };
+        if cfg!(windows) && self.name == "tests" {
+            command.env("AWS_LC_SYS_PREBUILT_NASM", "1");
         }
+        command
     }
 
     /// The command `program args` with the environment of `tool` in `trial`.
@@ -584,7 +588,7 @@ fn parallel(view: &View, out: &mut Out, summary: &mut Summary) -> Result<(), Str
                 .filter(|path| path.symlink_metadata().is_ok())
                 .map(PathBuf::as_path)
                 .collect();
-            let (_, allocated) = usage(&paths)?;
+            let allocated = subrosa::store::footprint(&paths).map_err(|error| error.to_string())?.physical;
             out.sample(
                 view,
                 (tool, "five builds at once"),

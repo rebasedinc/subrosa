@@ -348,7 +348,7 @@ fn judge(name: &str, version: &str, published: &str, dir: &Path) -> Result<(), S
 
 /// Gets the archive of `name` `version` from crates.io, and unpacks it into `project`. The unpack of subrosa checks the
 /// checksum of the index and each entry, into a store under `dir` that it removes after.
-fn unpack(name: &str, version: &Version, dir: &Path, project: &Path) -> Result<(), String> {
+pub(crate) fn unpack(name: &str, version: &Version, dir: &Path, project: &Path) -> Result<(), String> {
     let store = dir.join("unpack");
     let runtime = Runtime::new().map_err(|error| error.to_string())?;
     let net = Net::new(Config::default());
@@ -377,7 +377,7 @@ fn unpack(name: &str, version: &Version, dir: &Path, project: &Path) -> Result<(
 
 /// Resolves the lock of `project` at `published` with the pinned Cargo, then commits the crate and its lock for the
 /// export of the oracle. Gives the verdict `cargo` when Cargo finds no versions for the dependencies.
-fn lock(name: &str, project: &Path, published: &str) -> Result<Option<Verdict>, String> {
+pub(crate) fn lock(name: &str, project: &Path, published: &str) -> Result<Option<Verdict>, String> {
     // The archive can hold a lock. The unpack makes each file read-only, so Cargo cannot write over it.
     let packaged = project.join("Cargo.lock");
     match fs::remove_file(&packaged) {
@@ -498,7 +498,7 @@ fn oracle(name: &str, project: &Path, dir: &Path) -> Result<Verdict, String> {
 }
 
 /// The class of a crate, who acts on it, and why.
-struct Verdict {
+pub(crate) struct Verdict {
     class: &'static str,
     /// `subrosa`, `host`, `harness`, or the package that Cargo cannot build. Empty for `equal`.
     owner: String,
@@ -625,7 +625,7 @@ fn read_list() -> Result<(String, Vec<(String, Version)>), String> {
 
 /// A crate of a list: its name and its version. A name holds only ASCII letters, digits, `-`, and `_`, so it makes a
 /// safe path and URL.
-fn entry(name: &str, version: &str) -> Result<(String, Version), String> {
+pub(crate) fn entry(name: &str, version: &str) -> Result<(String, Version), String> {
     let valid =
         !name.is_empty() && (name.bytes()).all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
     match Version::parse(version) {

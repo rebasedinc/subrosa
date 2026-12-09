@@ -1325,23 +1325,13 @@ impl Summary {
         if self.measures.is_empty() && self.disks.is_empty() {
             return Ok(());
         }
-        // A synchronized dev-machine checkout has source identity and no Git metadata.
-        let revision = match (std::env::var("DM_SOURCE_REVISION"), std::env::var("DM_SOURCE_STATE")) {
-            (Ok(revision), Ok(state)) if !revision.is_empty() && matches!(state.as_str(), "clean" | "dirty") => {
-                if state == "dirty" {
-                    format!("{revision}-dirty")
-                } else {
-                    revision
-                }
-            }
-            _ => run::output(run::git(root()).args(["describe", "--always", "--dirty", "--match", "", "--abbrev=40"]))?,
-        };
+        let revision = revision()?;
         let head = |w: &mut Writer, kind: &str, (what, base, floor): (&str, &str, Option<u32>)| {
             w.object_start();
             for (key, value) in [
                 ("type", kind),
                 ("command", command),
-                ("revision", revision.trim()),
+                ("revision", revision.as_str()),
                 (
                     "mode",
                     self.special_mode
@@ -1417,6 +1407,25 @@ impl Summary {
         println!("records: {}", path.display());
         Ok(())
     }
+}
+
+/// The revision of this checkout, with `-dirty` after it when the checkout has changes. A synchronized dev-machine
+/// checkout has source identity and no Git metadata.
+fn revision() -> Result<String, String> {
+    Ok(
+        match (std::env::var("DM_SOURCE_REVISION"), std::env::var("DM_SOURCE_STATE")) {
+            (Ok(revision), Ok(state)) if !revision.is_empty() && matches!(state.as_str(), "clean" | "dirty") => {
+                if state == "dirty" {
+                    format!("{revision}-dirty")
+                } else {
+                    revision
+                }
+            }
+            _ => run::output(run::git(root()).args(["describe", "--always", "--dirty", "--match", "", "--abbrev=40"]))?
+                .trim()
+                .to_owned(),
+        },
+    )
 }
 
 /// `seconds` as whole nanoseconds. A cost is a finite time, never negative, so the conversion holds.

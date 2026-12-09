@@ -3595,51 +3595,58 @@ fn sr_test_runs_the_doctests_in_a_profile_that_aborts() {
 }
 
 /// A child without a terminal leads its own session and reads standard input from the null device.
-/// The shell checks descriptor zero before the Rust runtime can reopen it.
-/// POSIX gives a session leader its own process ID as its session ID.
+/// Each formatter checks its open descriptor before a Rust runtime can reopen it.
+/// Each crate gets its own marker after the check, so one child cannot hide a failure of the other.
 #[cfg(unix)]
 #[test]
 fn a_child_with_no_terminal_leads_its_own_session() {
     use std::os::unix::fs::PermissionsExt;
     let scratch = Scratch::new("fmt-session");
-    scratch.write("util/src/lib.rs", "pub fn greet() -> &'static str {\n    \"hi\"\n}\n");
     let bare = scratch.0.join("bare");
     let rustc = format!("#!/bin/sh\nexec '{}/bin/rustc' \"$@\"\n", pinned::sysroot());
     scratch.write("bare/bin/rustc", &rustc);
     fs::set_permissions(bare.join("bin/rustc"), fs::Permissions::from_mode(0o755)).unwrap();
     fs::create_dir_all(bare.join("lib/rustlib")).unwrap();
-    let led = scratch.0.with_file_name("led");
-    let probe = format!(
-        "use std::os::unix::process::CommandExt;\n\
-         unsafe extern \"C\" {{ fn getsid(pid: i32) -> i32; fn getpid() -> i32; }}\n\
-         fn main() {{\n    \
-         let led = unsafe {{ getsid(0) == getpid() }};\n    \
-         std::fs::write({led:?}, if led {{ \"leads\" }} else {{ \"does not lead\" }}).unwrap();\n    \
-         let error = std::process::Command::new({real:?}).args(std::env::args_os().skip(1)).exec();\n    \
-         panic!(\"{{error}}\");\n}}\n",
-        real = format!("{}/bin/rustfmt", pinned::sysroot()),
+    scratch.write(
+        "session.c",
+        r#"#include <libgen.h>
+#include <stdio.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+int main(int argc, char **argv) {
+    struct stat input, device;
+    char byte;
+    if (fstat(STDIN_FILENO, &input) || stat("/dev/null", &device) ||
+        input.st_dev != device.st_dev || input.st_ino != device.st_ino || read(STDIN_FILENO, &byte, 1) != 0) {
+        fputs("standard input must read EOF from /dev/null\n", stderr);
+        return 1;
+    }
+    if (getsid(0) != getpid()) {
+        fputs("the formatter must lead its own session\n", stderr);
+        return 1;
+    }
+    if (argc < 2 || chdir(dirname(argv[argc - 1])) || mkdir("session-checked", 0700)) {
+        perror("session-checked");
+        return 1;
+    }
+    return 0;
+}
+"#,
     );
-    scratch.write("probe.rs", &probe);
-    let built = std::process::Command::new(format!("{}/bin/rustc", pinned::sysroot()))
-        .args(["--edition", "2021", "-o"])
-        .arg(bare.join("bin/session-probe"))
-        .arg(scratch.0.join("probe.rs"))
+    let built = std::process::Command::new("cc")
+        .current_dir(&scratch.0)
+        .args(["session.c", "-o", "bare/bin/rustfmt"])
         .output()
         .unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-    scratch.write(
-        "bare/bin/rustfmt",
-        "#!/bin/sh\n[ /dev/fd/0 -ef /dev/null ] || exit 3\nexec \"${0%/*}/session-probe\" \"$@\"\n",
-    );
-    fs::set_permissions(bare.join("bin/rustfmt"), fs::Permissions::from_mode(0o755)).unwrap();
     let key = format!("toolchains.{}={}", pinned::channel(), bare.display());
     let output = scratch.sr(&["--set", &key, "fmt", "--check"]);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(
-        (output.status.code(), fs::read_to_string(&led).ok().as_deref()),
-        (Some(0), Some("leads")),
-        "{stderr}"
-    );
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    for dir in ["app/src", "util/src"] {
+        assert!(scratch.0.join(dir).join("session-checked").is_dir(), "{dir}");
+    }
 }
 
 /// A whole-library doctest run starts rustdoc once, including when a selector takes the whole library.

@@ -1,4 +1,4 @@
-//! APFS shares identical compiler objects and unchanged blocks of successive executables before publication.
+//! APFS shares compiler objects and compresses private compiler outputs before publication.
 
 use std::{
     ffi::{CStr, CString, OsString},
@@ -224,15 +224,20 @@ fn install(path: &Path, stat: &fs::Metadata, temporary: &Path, file: &File) -> O
         .set_created(stat.created().ok()?);
     file.set_times(times).ok()?;
     let current = fs::symlink_metadata(path).ok()?;
-    if current.ino() != stat.ino()
-        || current.nlink() != 1
-        || current.ctime() != stat.ctime()
-        || current.ctime_nsec() != stat.ctime_nsec()
-    {
+    if !unchanged(stat, &current) {
         return None;
     }
     fs::rename(temporary, path).ok()?;
     Some(())
+}
+
+/// The open inode still has its original name, private link, and change time.
+fn unchanged(original: &fs::Metadata, current: &fs::Metadata) -> bool {
+    current.dev() == original.dev()
+        && current.ino() == original.ino()
+        && current.nlink() == 1
+        && current.ctime() == original.ctime()
+        && current.ctime_nsec() == original.ctime_nsec()
 }
 
 /// Copies differing 4 KiB pages to a private clone. A change to more than one eighth keeps the fresh file.
@@ -326,3 +331,50 @@ fn attributes(file: &File) -> Option<(u64, [u8; 128], u64, u64)> {
     }
     Some((result.group, bytes, result.data, result.private))
 }
+
+/// Compresses a private Rust library, its metadata, or a build-script executable before its first reader.
+/// A shared extent or an extra hard link keeps the compiler's original file.
+pub(crate) fn compact(operation: &Operation, path: &Path, metadata: &fs::Metadata) -> Option<fs::Metadata> {
+    let selected = matches!(path.extension().and_then(|name| name.to_str()), Some("rlib" | "rmeta"))
+        || path.file_name().is_some_and(|name| name == "build_script_build");
+    if !selected
+        || metadata.nlink() != 1
+        || metadata.st_flags() != 0
+        || !(MIN_OBJECT..=READ_BYTES).contains(&metadata.len())
+    {
+        return None;
+    }
+    let (mut source, original) = plain(path)?;
+    let (_, extra, allocated, private) = attributes(&source)?;
+    if !unchanged(metadata, &original) || original.len() != metadata.len() || allocated == 0 || private != allocated {
+        return None;
+    }
+    let temporary = operation.file("compressed");
+    let installed = (|| {
+        archive::write(&mut source, &temporary, &original)?;
+        let (copy, stat) = plain(&temporary)?;
+        if stat.st_flags() != libc::UF_COMPRESSED
+            || stat.blocks() >= original.blocks()
+            || stat.len() != original.len()
+            || (stat.uid(), stat.gid()) != (original.uid(), original.gid())
+            || attributes(&copy)?.1 != extra
+        {
+            return None;
+        }
+        source.rewind().ok()?;
+        if !crate::sys::fs::equal_bytes(&source, &copy, original.len()).ok()? {
+            return None;
+        }
+        copy.set_permissions(original.permissions()).ok()?;
+        let installed = copy.metadata().ok()?;
+        install(path, &original, &temporary, &copy)?;
+        Some(installed)
+    })();
+    if installed.is_none() {
+        // The operation removes a temporary file that this unlink cannot remove.
+        drop(fs::remove_file(&temporary));
+    }
+    installed
+}
+
+mod archive;

@@ -1721,7 +1721,15 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                                 self.preparing_metadata.entry(index)
                         {
                             pending.insert(None);
-                            let work = digest(self.runtime, index, path.clone(), dir, node.publisher.clone());
+                            let work = digest(
+                                self.runtime,
+                                index,
+                                path.clone(),
+                                dir,
+                                node.publisher.clone(),
+                                #[cfg(target_os = "macos")]
+                                Arc::clone(&self.exec.shared),
+                            );
                             self.beside.push(Some(index), work);
                         }
                         emitted.artifacts.push(path);
@@ -2704,13 +2712,17 @@ fn digest(
     path: PathBuf,
     dir: String,
     publisher: Weak<store::claim::Publisher>,
+    #[cfg(target_os = "macos")] shared: Arc<super::Shared>,
 ) -> Beside<'_> {
     Box::pin(async move {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let file = name.clone();
         let digest = runtime
             .blocking(usize::MAX, move || {
-                crate::sys::fs::protect(&path, &std::fs::metadata(&path)?, false)?;
+                let metadata = std::fs::metadata(&path)?;
+                #[cfg(target_os = "macos")]
+                let metadata = store::compact(shared.operation()?.as_ref(), &path, &metadata).unwrap_or(metadata);
+                crate::sys::fs::protect(&path, &metadata, false)?;
                 let digest = crate::sys::fs::digest(&path)?;
                 if let Some(publisher) = publisher.upgrade() {
                     publisher.publish(&crate::format::claim::Metadata {
@@ -3004,7 +3016,18 @@ mod tests {
         fs::hard_link(&path, &slot).unwrap();
         let (index, name, digest) = rt::Runtime::new().unwrap().run(async |runtime| {
             runtime.start_trace(&trace).unwrap();
-            let finished = super::digest(runtime, 7, path.clone(), "out/1".into(), Weak::new()).await;
+            let finished = super::digest(
+                runtime,
+                7,
+                path.clone(),
+                "out/1".into(),
+                Weak::new(),
+                #[cfg(target_os = "macos")]
+                std::sync::Arc::new(crate::exec::Shared::new(crate::store::Store::new(
+                    scratch.join("store"),
+                ))),
+            )
+            .await;
             assert!(runtime.end_trace().is_none());
             let super::Finished::Metadata(index, name, digest) = finished else {
                 panic!("metadata hashing returns its digest");

@@ -415,8 +415,7 @@ fn windows_outputs_are_durable_before_they_are_published() {
 
 /// Sealing a linked compiler object preserves metadata that a consumer already opened.
 /// Replacing the whole directory gives a later consumer a different metadata inode.
-/// The open file descriptor supplies the original inode. The sealed path must retain it and publish the literal
-/// object bytes.
+/// The open descriptor supplies the metadata inode. The private library can compress while both files retain their bytes.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_seal_preserves_the_inode_of_released_metadata() {
@@ -429,12 +428,16 @@ fn a_seal_preserves_the_inode_of_released_metadata() {
     let dir = store.create_out(&B3::of(b"compile")).unwrap();
     let out = store.path(&dir);
     let metadata = out.join("liba.rmeta");
-    fs::write(&metadata, b"metadata").unwrap();
+    let bytes = vec![0x35; 128 * 1024];
+    fs::write(&metadata, &bytes).unwrap();
     let reader = fs::File::open(&metadata).unwrap();
+    let library = out.join("liba.rlib");
+    fs::write(&library, &bytes).unwrap();
+    let uncompressed = fs::metadata(&library).unwrap().blocks();
     let slot = scratch.join("writable.o");
     fs::write(&slot, b"object").unwrap();
     fs::hard_link(&slot, out.join("a.o")).unwrap();
-    let known = ("liba.rmeta".to_owned(), B3::of(b"metadata"));
+    let known = ("liba.rmeta".to_owned(), B3::of(&bytes));
     Runtime::new().unwrap().run(async |context| {
         let admission = (context.tokens(), context.buffers());
         operation
@@ -442,6 +445,8 @@ fn a_seal_preserves_the_inode_of_released_metadata() {
             .unwrap();
     });
     assert_eq!(fs::metadata(&metadata).unwrap().ino(), reader.metadata().unwrap().ino());
+    assert!(fs::metadata(&library).unwrap().blocks() < uncompressed);
+    assert_eq!(fs::read(&library).unwrap(), bytes);
     fs::write(&slot, b"new").unwrap();
     assert_eq!(fs::read(out.join("a.o")).unwrap(), b"object");
 }

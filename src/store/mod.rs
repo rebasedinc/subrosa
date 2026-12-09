@@ -1360,7 +1360,7 @@ impl Operation {
             }
             walk(
                 (store.root(), &path),
-                Some((tokens, run)),
+                Some((self, tokens, run)),
                 (&mut written, &mut bytes),
                 Some(top),
                 (known, named),
@@ -1804,7 +1804,7 @@ struct Top<'t> {
 /// each large file and each object file takes its [`named`] digest. Adds each file that needs a flush to `written`.
 fn walk(
     (root, dir): (&Path, &Path),
-    seal: Option<(&Tokens, bool)>,
+    seal: Option<(&Operation, &Tokens, bool)>,
     (written, bytes): (&mut Vec<PathBuf>, &mut u64),
     mut top: Option<Top<'_>>,
     (known, key): (Option<&(String, B3)>, Option<&B3>),
@@ -1833,8 +1833,15 @@ fn walk(
             nodes.push((encoded, Node::Symlink(B3::of(&native::bytes(target.as_os_str())))));
         } else {
             let released = known.filter(|(file, _)| name == file.as_str());
+            #[cfg(target_os = "macos")]
+            let metadata = match seal {
+                Some((operation, _, false)) if top.is_some() && released.is_none() => {
+                    objects::compact(operation, &path, &metadata).unwrap_or(metadata)
+                }
+                _ => metadata,
+            };
             let flushed = match seal {
-                Some((_, run)) => {
+                Some((_, _, run)) => {
                     let flushed = if released.is_some() {
                         // Consumers read a released file by its name, so its file stays (`sys::fs::protect`). The
                         // release protected and flushed it, and a Windows consumer can now deny write sharing. A
@@ -1863,7 +1870,7 @@ fn walk(
                 (_, Some(key)) if metadata.len() > digest::LEAF || crate::sys::fs::object(&path) => {
                     named(key, name, metadata.len())
                 }
-                _ => content(&path, metadata.len(), seal.map(|(tokens, _)| tokens)).at(&path)?,
+                _ => content(&path, metadata.len(), seal.map(|(_, tokens, _)| tokens)).at(&path)?,
             };
             nodes.push((encoded, Node::File(executable(&metadata), metadata.len(), content)));
             if let Some(top) = top.as_mut() {
@@ -1953,6 +1960,8 @@ pub(crate) use slot::Slot;
 
 #[cfg(target_os = "macos")]
 mod objects;
+#[cfg(target_os = "macos")]
+pub(crate) use objects::compact;
 
 mod gc;
 pub(crate) use gc::{

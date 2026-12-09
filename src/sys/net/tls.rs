@@ -20,6 +20,17 @@ use rustls::{
 };
 
 #[cfg(target_os = "macos")]
+use apple::Verifier as NativeVerifier;
+#[cfg(any(target_os = "macos", windows))]
+use rustls::{
+    client::danger::{HandshakeSignatureValid, ServerIdentity, SignatureVerificationInput},
+    crypto::{Identity, SignatureScheme, VerifiedIdentity},
+    error::CertificateError,
+};
+#[cfg(windows)]
+use windows::Verifier as NativeVerifier;
+
+#[cfg(target_os = "macos")]
 mod apple;
 #[cfg(windows)]
 mod windows;
@@ -282,15 +293,55 @@ fn verifier(trust: Trust<'_>, provider: &CryptoProvider) -> Result<Arc<dyn Serve
         Trust::Bundle(path) => bundle(path)?,
         #[cfg(target_os = "linux")]
         Trust::Host => linux()?,
-        #[cfg(target_os = "macos")]
-        Trust::Host => return Ok(Arc::new(apple::Verifier::new(provider)?)),
-        #[cfg(windows)]
-        Trust::Host => return Ok(Arc::new(windows::Verifier::new(provider)?)),
+        #[cfg(any(target_os = "macos", windows))]
+        Trust::Host => return Ok(Arc::new(NativeVerifier::new(provider)?)),
     };
     let verifier = WebPkiServerVerifier::builder(Arc::new(roots), provider)
         .build()
         .map_err(|error| Error::Verifier(error.to_string()))?;
     Ok(Arc::new(verifier))
+}
+
+#[cfg(any(target_os = "macos", windows))]
+impl ServerVerifier for NativeVerifier {
+    fn verify_identity<'a>(&self, identity: &ServerIdentity<'a, '_>) -> Result<VerifiedIdentity<'a>, rustls::Error> {
+        let Identity::X509(certificates) = identity.identity else {
+            return Err(rustls::Error::InvalidCertificate(CertificateError::BadEncoding));
+        };
+        let name = match identity.server_name {
+            ServerName::DnsName(name) => std::borrow::Cow::Borrowed(name.as_ref()),
+            ServerName::IpAddress(address) => std::borrow::Cow::Owned(std::net::IpAddr::from(*address).to_string()),
+            _ => return Err(rustls::Error::InvalidCertificate(CertificateError::NotValidForName)),
+        };
+        self.evaluate(certificates, &name, identity.now.as_secs(), identity.ocsp_response)?;
+        Ok(VerifiedIdentity::assertion(identity.identity.clone()))
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        input: &SignatureVerificationInput<'_>,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(input, &self.algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        input: &SignatureVerificationInput<'_>,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(input, &self.algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.algorithms.supported_schemes()
+    }
+
+    fn request_ocsp_response(&self) -> bool {
+        Self::REQUEST_OCSP
+    }
+
+    fn hash_config(&self, hasher: &mut dyn std::hash::Hasher) {
+        hasher.write(Self::ENGINE);
+    }
 }
 
 /// The roots of a PEM bundle.

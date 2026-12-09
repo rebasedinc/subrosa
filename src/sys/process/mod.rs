@@ -57,6 +57,20 @@ use windows::{Tree, spool};
 
 use crate::sys::rt::{Budget, Charge, Context, Mutex, Reservation, Token};
 
+impl Tree {
+    /// Waits up to one second for the process tree to have no live members.
+    async fn wait_empty(&mut self) -> bool {
+        for _ in 0..100 {
+            if self.empty() {
+                return true;
+            }
+            self.kill();
+            sleep(Duration::from_millis(10)).await;
+        }
+        false
+    }
+}
+
 #[cfg(unix)]
 pub(crate) use unix::end_by;
 #[cfg(unix)]

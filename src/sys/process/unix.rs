@@ -330,17 +330,6 @@ impl Tree {
         }
     }
 
-    /// Waits up to one second for the group to have no live member, then releases it from the guardian.
-    pub(super) async fn wait_empty(&mut self) -> bool {
-        for _ in 0..100 {
-            if self.empty() {
-                return true;
-            }
-            self.kill();
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        false
-    }
     /// Confirms an empty group and removes its guardian record once.
     pub(super) fn empty(&mut self) -> bool {
         if self.gone {

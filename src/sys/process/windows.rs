@@ -625,18 +625,6 @@ impl Tree {
             .collect()
     }
 
-    /// Waits up to one second for the job to have no active member.
-    pub(super) async fn wait_empty(&mut self) -> bool {
-        for _ in 0..100 {
-            if self.empty() {
-                return true;
-            }
-            self.kill();
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        false
-    }
-
     /// Confirms an empty job once. A completed job is never signaled again.
     pub(super) fn empty(&mut self) -> bool {
         if self.gone

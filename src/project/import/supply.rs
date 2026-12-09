@@ -214,7 +214,7 @@ fn denied_package(
         write!(row, ", version = {}", quote(&version)).unwrap_or_default();
     }
     if let Some(wrappers) = wrappers {
-        write!(row, ", via = {}", array(&strings(doc, wrappers)?)).unwrap_or_default();
+        write!(row, ", via = {}", toml::string_array(strings(doc, wrappers)?)).unwrap_or_default();
     }
     row.push_str(" }");
     Some(row)
@@ -232,7 +232,7 @@ fn feature_rule(doc: &Document<'_>, entry: &Node<'_>, file: &str, at: &str, repo
     let mut row = format!("{{ package = {}", quote(name));
     for key in ["allow", "deny"] {
         if let Some(features) = doc.get(table, key) {
-            write!(row, ", {key} = {}", array(&strings(doc, features)?)).unwrap_or_default();
+            write!(row, ", {key} = {}", toml::string_array(strings(doc, features)?)).unwrap_or_default();
         }
     }
     if let Some(exact) = doc.get(table, "exact") {
@@ -255,12 +255,8 @@ fn strings<'a>(doc: &'a Document<'_>, node: &'a Node<'_>) -> Option<Vec<&'a str>
         .collect()
 }
 
-fn array(list: &[&str]) -> String {
-    format!("[{}]", list.iter().map(|s| quote(s)).collect::<Vec<_>>().join(", "))
-}
-
 fn item(out: &mut String, key: &str, list: &[&str]) {
-    writeln!(out, "{key} = {}", array(list)).unwrap_or_default();
+    writeln!(out, "{key} = {}", toml::string_array(list)).unwrap_or_default();
 }
 
 /// cargo-deny uses `@` for an exact requirement and `:` for a semver range.

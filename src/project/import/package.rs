@@ -490,11 +490,9 @@ impl Manifest<'_, '_, '_> {
                         report.push(line("SR3004", file, format!("`{dep}/…` in feature `{name}`"), &why));
                     }
                 }
-                let items: Vec<String> = (native_entries(feature, member.package, names).into_iter())
-                    .map(quote)
-                    .collect();
+                let items = string_array(native_entries(feature, member.package, names));
                 text.item(&["features", name]);
-                writeln!(text, "{} = [{}]", key(name), items.join(", ")).unwrap_or_default();
+                writeln!(text, "{} = {items}", key(name)).unwrap_or_default();
             }
         }
     }

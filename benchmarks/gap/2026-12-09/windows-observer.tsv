@@ -1,0 +1,3 @@
+workload	product	status	passed	failed	ignored
+rustls clean suite	baseline debug	SR5032	532	0	8
+rustls clean suite	candidate release	exit 0	532	0	8

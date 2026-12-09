@@ -2,7 +2,7 @@
 
 Each tool ran once on each host (owner, 2026-12-08). Each pair gives the other tool first and Subrosa second, in
 milliseconds of wall time. A **loss** marks a row where Subrosa took more time. Each directory below holds the raw
-records, the logs, and the host description of one session.
+records, the logs, and the host description of one session. See the [December 9 follow-up](2026-12-09/README.md).
 
 Subrosa ran from the commits `b716535`, `b7a6256`, `ac3c23a`, and `bd2567e` of `task/perf-measure`, which the tag
 `measured/perf-gap-20261208` keeps. These commits change only
@@ -108,14 +108,15 @@ Linux x64, session `20261209T001932Z`, at `bd2567e`: the 100 crates of the compa
 in the least time. Each tool built 12 fresh worktrees of each crate at once, cold, offline after its own fetch.
 Subrosa ran as a trial. The raw record gives each crate, each miss, and each sample.
 
-| Tool | Wall (s) | CPU (s) | Compiler starts | Device writes (GiB) | Largest peak (MiB) | Crates slower than Subrosa |
+| Tool | Wall (s) | CPU (s) | Reported build units | Device writes (GiB) | Largest peak (MiB) | Crates slower than Subrosa |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Cargo | 72.0 | 408.4 | 1,812 | 0.11 | 1,253 | 100 |
 | Mitts | 20.5 | 55.0 | 250 | 0.12 | 211 | 30 |
 | Subrosa | 20.0 | 43.3 | 356 | 1.08 | 214 | - |
 
 No crate failed. Subrosa used less wall time than Cargo on each crate. Mitts used less wall time than Subrosa on 70
-crates, though the sums are equal. Subrosa wrote nine times the bytes of Mitts and started more compilers.
+crates. The device counter includes delayed writes. The Subrosa counter also included build-script executions.
+The [phase measurements](2026-12-09/README.md#twelve-worktrees) distinguish these costs.
 
 The first two sessions stopped early on two harness defects. Commit `ac3c23a` fetches the sources of a trial in an
 imported worktree that the study does not measure. Commit `6ddf599` gives each crate its own Cargo home and counts

@@ -1,0 +1,7 @@
+workload	client	wall_s	selected_versions	transferred_bytes	connections
+live registry	Cargo	0.509	NA	NA	NA
+live registry	Subrosa	2.470	NA	NA	NA
+local HTTP/2	Cargo	0.2615	49	NA	NA
+local HTTP/2	Subrosa	0.1304	61	NA	NA
+2a04:4e42:400::649	curl	0.448	NA	3556928	1
+2a04:4e42::649	curl	1.854	NA	3556928	1

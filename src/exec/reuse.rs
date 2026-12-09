@@ -122,10 +122,17 @@ pub(super) struct Inputs<'i> {
 
 impl Inputs<'_> {
     /// The value of the variable `name`, or `None` when it is unset. The whole environment ([`ENVIRONMENT`]) has the
-    /// hex digest of each variable with its value.
+    /// hex digest of each variable with its value, but those that no trace keys (`trace::keyed`): subrosa sets each
+    /// of them for each process, so the value that its own parent gave it is no input. The endpoint of the PDB server
+    /// of Windows has another value in each command of a subrosa that starts this one. `PATH` stays, because an
+    /// image that reads its whole environment sees it.
     fn value(&self, name: &str) -> Option<Cow<'_, OsStr>> {
         if name == ENVIRONMENT {
-            return Some(Cow::Owned(super::environment_key(self.env).hex().digits(64).into()));
+            let seen = (self.env.iter()).filter(|(key, _)| {
+                key.to_str()
+                    .is_none_or(|key| trace::keyed(key) || same_variable(key, "PATH"))
+            });
+            return Some(Cow::Owned(super::environment_key(seen).hex().digits(64).into()));
         }
         (self.env.iter())
             .find(|(key, _)| key.to_str().is_some_and(|key| same_variable(key, name)))

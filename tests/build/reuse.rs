@@ -752,6 +752,25 @@ fn reuses(scratch: &Scratch, env: &[(&str, &str)]) -> Vec<Vec<(String, bool)>> {
         .collect()
 }
 
+/// Contract: the whole environment of a case keys no variable that subrosa sets for each process. On Windows, the
+/// supervisor of a subrosa gives each command that it starts another endpoint of the PDB server
+/// (`_MSPDBSRV_ENDPOINT_`), and a case of that command never sees the value. Catches the key that held it: under a
+/// parent subrosa, such as the lab, no run reused the pass of a case that reads its whole environment (`semver warm
+/// test` on Windows, 1.111 s against 0.674 s for Cargo, 2026-12-08). Oracle: the contract of reuse. The case reads
+/// each variable, and the second pair of runs has another endpoint, so each of its runs reuses the pass.
+#[cfg(windows)]
+#[test]
+fn a_case_keys_no_endpoint_that_its_parent_gave_subrosa() {
+    let case = "#[test]\nfn reads_each_variable() {\n    assert!(std::env::vars_os().count() > 0);\n}\n";
+    let scratch = reuse_cases("test-endpoint", case);
+    age(&scratch.0);
+    let run = |reused: bool| vec![("reads_each_variable".to_owned(), reused)];
+    let first = reuses(&scratch, &[("_MSPDBSRV_ENDPOINT_", "one")]);
+    assert_eq!(first, [run(false), run(true)]);
+    let second = reuses(&scratch, &[("_MSPDBSRV_ENDPOINT_", "two")]);
+    assert_eq!(second, [run(true), run(true)]);
+}
+
 /// Contract: a socket that stays inside the tree of a case keeps its pass reusable. A TCP connection whose
 /// two ends are in the trace, a pair of connected UDP sockets, and a Unix stream socket whose peer is the process of the
 /// case each stay inside. Catches a socket of loopback taken as one that reaches past the tree, which runs each such

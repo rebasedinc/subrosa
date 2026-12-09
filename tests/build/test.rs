@@ -2475,10 +2475,9 @@ fn sr_test_starts_failures_first_then_the_longest() {
 /// in the history of its run unit. A case with no time starts after them, in the order of the list. Of the runs that
 /// are ready at once, the run that holds the longest case starts first. Catches cases that start in the order of the
 /// list, a case with no time that starts before a case with one, and runs that start by the time of the whole run.
-/// Oracle: the `case` records of the runs before give the last time of each case, and the list orders the cases by
-/// name. With one token, each case writes its crate and its name to `order` as it starts, so the file gives the order
-/// of the starts. The first run selects three cases, so the others have no time in the second run. By its sleeps, `x`
-/// holds the longest case (`z_long`, 800 ms), and `y` holds the longer run (1200 ms).
+/// The previous case records give the expected order. The start events identify the first ready binary.
+/// Each case appends its name when it starts. With one job, the file gives the order within each binary.
+/// The scheduler can admit cases from both binaries before either binary finishes.
 #[test]
 fn the_longest_case_starts_first_and_its_run_first() {
     let scratch = Scratch::new("test-longest");
@@ -2512,51 +2511,43 @@ fn the_longest_case_starts_first_and_its_run_first() {
     }
     scratch.write("util/subrosa.toml", &manifest);
     let order = scratch.0.join("order");
-    // The starts of a run, and the microseconds of each case that ran, by its crate and its name.
+    // Capture the run starts separately from the case starts that the fixture writes.
     let starts = |words: &[&str]| {
         let output = scratch.sr(&[&["--format", "json", "test", "--set", "jobs=1"], words].concat());
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         assert_eq!(output.status.code(), Some(0), "{words:?}: {stderr}");
         let started = fs::read_to_string(&order).unwrap();
         fs::remove_file(&order).unwrap();
+        let mut runs = Vec::new();
         let mut times = std::collections::BTreeMap::new();
-        // A filtered case did not run, so its record has no time.
-        for record in (String::from_utf8(output.stdout).unwrap().lines().map(Json::parse))
-            .filter(|record| record.get("type").text() == "case" && record.get("outcome").text() != "filtered")
-        {
-            let Json::Number(micros) = record.get("duration") else {
-                panic!("{record:?}");
-            };
-            times.insert(
-                format!("{} {}", record.get("crate").text(), record.get("name").text()),
-                *micros,
-            );
+        for record in String::from_utf8(output.stdout).unwrap().lines().map(Json::parse) {
+            let krate = record.get("crate").text();
+            if record.get("event").text() == "start" {
+                runs.push(krate.to_owned());
+            } else if record.get("type").text() == "case" && record.get("outcome").text() != "filtered" {
+                let Json::Number(micros) = record.get("duration") else {
+                    panic!("{record:?}");
+                };
+                times.insert(format!("{krate} {}", record.get("name").text()), *micros);
+            }
         }
-        (started, times)
+        (started, runs, times)
     };
-    // The starts that the times give: the run with the longest case first. In each run, the cases with a time go
-    // longest first, then the others in the order of the list.
-    let expected = |times: &std::collections::BTreeMap<String, u64>| {
-        let mut runs: Vec<Vec<(Option<u64>, String)>> = (fixture.iter())
-            .map(|(krate, cases)| {
-                let mut cases: Vec<(Option<u64>, String)> = (cases.iter())
-                    .map(|(name, _)| {
-                        let case = format!("{krate} {name}");
-                        (times.get(&case).copied(), case + "\n")
-                    })
-                    .collect();
-                // `None` sorts below each time, and the sort is stable, so the cases with no time keep the list order.
-                cases.sort_by_key(|&(micros, _)| std::cmp::Reverse(micros));
-                cases
-            })
-            .collect();
-        runs.sort_by_key(|cases| std::cmp::Reverse(cases.iter().filter_map(|&(micros, _)| micros).max()));
-        runs.concat().into_iter().map(|(_, line)| line).collect::<String>()
-    };
-    let mut times = starts(&["test:z_long", "test:b", "test:d"]).1;
+    let mut times = starts(&["test:z_long", "test:b", "test:d"]).2;
     for _ in 0..2 {
-        let (started, ran) = starts(&[]);
-        assert_eq!(started, expected(&times));
+        let (started, runs, ran) = starts(&[]);
+        let mut ranked = fixture.map(|(krate, cases)| {
+            let mut expected: Vec<_> = cases.iter().map(|&(name, _)| format!("{krate} {name}")).collect();
+            expected.sort_by_key(|name| std::cmp::Reverse(times.get(name)));
+            let observed: Vec<_> = started
+                .lines()
+                .filter(|line| line.split_once(' ').unwrap().0 == krate)
+                .collect();
+            assert_eq!(observed, expected);
+            (times.get(&expected[0]), krate)
+        });
+        ranked.sort_by_key(|&(longest, _)| std::cmp::Reverse(longest));
+        assert_eq!(runs, ranked.map(|(_, krate)| krate));
         times.extend(ran);
     }
 }

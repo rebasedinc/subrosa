@@ -45,6 +45,9 @@ pub(crate) struct Slot {
     published: AtomicBool,
     /// The link beside the slot that names the output directory of the compile, when the compile writes through it.
     pub(crate) out: Option<PathBuf>,
+    /// The last output of this slot supplies blocks for the next executable on APFS.
+    #[cfg(target_os = "macos")]
+    pub(super) previous: Option<PathBuf>,
     /// The directory beside the slot with a hard link of each library that the compile links, when it reads them there.
     pub(crate) libraries: Option<PathBuf>,
     /// The directory of the store that keeps each split debug file of the compiles of its unit ([`SPLITS`]), when the
@@ -247,6 +250,8 @@ impl Operation {
                 published: AtomicBool::new(false),
                 lock,
                 out: None,
+                #[cfg(target_os = "macos")]
+                previous: None,
                 libraries: None,
                 split: None,
                 seeded,
@@ -271,6 +276,12 @@ impl Operation {
             }
             slot.out = out.filter(|_| !splits || slot.split.is_some()).and_then(|out| {
                 let link = slot.dir.with_extension("out");
+                #[cfg(target_os = "macos")]
+                if mode == "build" {
+                    slot.previous = fs::read_link(&link)
+                        .ok()
+                        .filter(|path| path.parent() == Some(slot.store.root().join("out").as_path()));
+                }
                 relink(&slot.store.path(out), &link, false).ok().map(|()| link)
             });
             slot.libraries = match libraries {

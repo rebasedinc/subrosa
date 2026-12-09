@@ -2131,3 +2131,73 @@ fn successive_seals_share_only_identical_object_data() {
     assert_eq!(freed(&annotated, 2), allocated);
     assert_eq!(freed(&racing, 2), allocated);
 }
+
+/// A small edit to an executable must share unchanged APFS blocks across different invocation keys.
+/// Both published files keep their exact bytes and execute permissions.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_linked_executable_shares_unchanged_pages_after_an_edit() {
+    use std::{
+        fs,
+        os::unix::fs::{MetadataExt as _, PermissionsExt as _},
+        path::Path,
+    };
+
+    use super::{Budgets, Store};
+    use crate::{digest::B3, sys::rt::Runtime};
+
+    let scratch = crate::scratch::Scratch::new("linked-pages").unwrap();
+    let store = Store::new(scratch.join("store"));
+    let op = store.begin(&crate::sys::fs::operation_id()).unwrap();
+    let mut bytes = vec![1; 1024 * 1024 + 7];
+    let publish = |key: &[u8], bytes: &[u8]| {
+        let dir = store.create_out(&B3::of(key)).unwrap();
+        let slot = op
+            .slot(
+                store.clone(),
+                (Path::new("workspace/unit"), "build", false),
+                (Some(&dir), false),
+                &[],
+                Budgets { size: None, free: None },
+                None,
+            )
+            .unwrap();
+        let file = store.path(&dir).join("app");
+        fs::write(&file, bytes).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        Runtime::new().unwrap().run(async |cx| {
+            op.seal(
+                &store,
+                &dir,
+                (cx.tokens(), cx.buffers()),
+                (None, None),
+                (false, Some(&slot)),
+            )
+            .unwrap();
+        });
+        file
+    };
+    let first = publish(b"first", &bytes);
+    bytes[4095..4098].fill(2);
+    *bytes.last_mut().unwrap() = 3;
+    let second = publish(b"second", &bytes);
+    assert_eq!(fs::read(&second).unwrap(), bytes);
+    assert_eq!(fs::read(&first).unwrap(), vec![1; bytes.len()]);
+    let stat = fs::metadata(&second).unwrap();
+    assert_eq!(stat.mode() & 0o777, 0o555);
+    let alias = scratch.join("placed");
+    fs::hard_link(&first, &alias).unwrap();
+    let size = super::footprint(&[&first, &second, &alias]).unwrap();
+    let first_blocks = fs::metadata(&first).unwrap().blocks() * 512;
+    let supported = crate::sys::fs::cloned(&first, &scratch.join("control")).unwrap();
+    let mut freed = 0;
+    crate::sys::fs::reclaim::remove(&second, &mut freed).unwrap();
+    assert_eq!(size.logical, 2 * stat.len());
+    assert_eq!(size.allocated, first_blocks + stat.blocks() * 512);
+    assert_eq!(size.physical, first_blocks + freed);
+    if supported {
+        assert!(freed < stat.blocks() * 512 / 2, "{freed} private bytes");
+    } else {
+        assert_eq!(freed, stat.blocks() * 512);
+    }
+}

@@ -1353,7 +1353,14 @@ impl Operation {
         #[cfg(target_os = "macos")]
         if !run
             && known.is_none()
-            && let Some(shared) = objects::share(self, store, &path, &listed, budget)
+            && let Some(shared) = objects::share(
+                self,
+                store,
+                &path,
+                &listed,
+                slot.and_then(|s| s.previous.as_deref()),
+                budget,
+            )
         {
             bytes = bytes.saturating_sub(shared);
         }
@@ -1929,7 +1936,7 @@ mod gc;
 pub(crate) use gc::{
     Budgets, Class, Evicted, IDLE, Idle, Roots, active, activity, began, clean, keep_growth, target_activity,
 };
-pub use gc::{Cleaned, Counted, Stats, Swept};
+pub use gc::{Cleaned, Counted, Footprint, Stats, Swept, footprint};
 mod verify;
 pub use verify::{Mismatch, Verified};
 #[cfg(test)]

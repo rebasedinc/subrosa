@@ -1,13 +1,13 @@
-//! APFS can share the blocks of identical compiler objects before publication.
+//! APFS shares identical compiler objects and unchanged blocks of successive executables before publication.
 
 use std::{
     ffi::{CStr, CString, OsString},
     fs::{self, File},
-    io::Seek as _,
+    io::{Read as _, Seek as _},
     os::{
         fd::AsRawFd,
         macos::fs::{FileTimesExt as _, MetadataExt as _},
-        unix::fs::{MetadataExt as _, OpenOptionsExt as _},
+        unix::fs::{FileExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _},
     },
     path::Path,
 };
@@ -26,55 +26,80 @@ pub(super) fn share(
     store: &Store,
     dir: &Path,
     files: &[(OsString, fs::FileType)],
+    previous: Option<&Path>,
     budget: &Budget,
 ) -> Option<u64> {
-    let (base, ordinal) = dir.file_name()?.to_str()?.rsplit_once('-')?;
-    let previous = match ordinal.parse::<u32>().ok()?.checked_sub(1)? {
-        0 => dir.with_file_name(base),
-        n => dir.with_file_name(format!("{base}-{n}")),
+    let ordinal = || {
+        let (base, suffix) = dir.file_name()?.to_str()?.rsplit_once('-')?;
+        Some(match suffix.parse::<u32>().ok()?.checked_sub(1)? {
+            0 => dir.with_file_name(base),
+            n => dir.with_file_name(format!("{base}-{n}")),
+        })
     };
-    let mut objects_here = files
-        .iter()
-        .take(ENTRIES)
-        .filter(|(name, kind)| kind.is_file() && object(Path::new(name)))
-        .peekable();
-    objects_here.peek()?;
+    let adjacent = ordinal();
+    let previous = adjacent.as_deref().or(previous)?;
+    let files = &files[..files.len().min(ENTRIES)];
+    let is_object = |(name, kind): &(OsString, fs::FileType)| kind.is_file() && object(Path::new(name));
+    let has_objects = files.iter().any(is_object);
+    if !has_objects && !files.iter().any(|(name, kind)| kind.is_file() && Path::new(name).extension().is_none()) {
+        return None;
+    }
     // A collector cannot remove the predecessor while this output takes its blocks.
     let _guard = store.snapshot_guard().ok()?;
-    let stat = fs::symlink_metadata(&previous).ok()?;
+    let stat = fs::symlink_metadata(previous).ok()?;
     if !stat.is_dir() || stat.modified().ok()? != crate::sys::fs::settled_time() {
         return None;
     }
     let mut objects = budget.empty();
     let mut names = budget.reserve(0).ok()?;
-    for (index, item) in fs::read_dir(&previous).ok()?.enumerate() {
-        if index == ENTRIES {
-            return None;
+    if has_objects {
+        for (index, item) in fs::read_dir(previous).ok()?.enumerate() {
+            if index == ENTRIES {
+                return None;
+            }
+            let Ok(item) = item else { continue };
+            let name = item.file_name();
+            if object(Path::new(&name))
+                && let Ok(stat) = item.metadata()
+                && stat.is_file()
+                && stat.len() >= MIN_OBJECT
+            {
+                names.grow(name.capacity()).ok()?;
+                objects.try_reserve(1).ok()?;
+                objects.push((stat.len(), name));
+            }
         }
-        let Ok(item) = item else { continue };
-        let name = item.file_name();
-        if object(Path::new(&name))
-            && let Ok(stat) = item.metadata()
-            && stat.is_file()
-            && stat.len() >= MIN_OBJECT
-        {
-            names.grow(name.capacity()).ok()?;
-            objects.try_reserve(1).ok()?;
-            objects.push((stat.len(), name));
-        }
-    }
-    if objects.is_empty() {
-        return Some(0);
     }
     objects.sort_unstable();
     let mut remaining = READ_BYTES;
     let mut saved = 0u64;
-    for (name, _) in objects_here {
+    for (name, kind) in files {
+        if !kind.is_file() {
+            continue;
+        }
+        let filename = Path::new(name);
+        let linked = filename.extension().is_none();
+        if !linked && (!object(filename) || objects.is_empty()) {
+            continue;
+        }
         let path = dir.join(name);
         let Some((mut fresh, stat)) = plain(&path) else {
             continue;
         };
         if stat.nlink() != 1 || stat.st_flags() != 0 || stat.len() < MIN_OBJECT || stat.len() > remaining / 2 {
+            continue;
+        }
+        if linked {
+            if stat.mode() & 0o111 != 0
+                && let Some(bytes) = replace(
+                    operation,
+                    (&path, &mut fresh, &stat),
+                    &previous.join(name),
+                    &mut remaining,
+                )
+            {
+                saved = saved.saturating_add(bytes);
+            }
             continue;
         }
         let first = objects.partition_point(|(length, _)| *length < stat.len());
@@ -121,9 +146,9 @@ fn replace(
     if before.st_flags() != 0 || before.len() != stat.len() || before.dev() != stat.dev() {
         return None;
     }
-    let (group, extra, _) = attributes(fresh)?;
+    let (group, extra, _, _) = attributes(fresh)?;
     // Bound the metadata that Darwin can copy with the data fork.
-    let (source_group, source_extra, _) = attributes(&older)?;
+    let (source_group, source_extra, _, _) = attributes(&older)?;
     if source_group == group || source_extra != extra {
         return None;
     }
@@ -136,7 +161,7 @@ fn replace(
     }
     let placed = (|| {
         let (clone, copied) = plain(&temporary)?;
-        let (other, cloned_extra, data) = attributes(&clone)?;
+        let (other, cloned_extra, data, _) = attributes(&clone)?;
         if other != source_group
             || cloned_extra != extra
             || copied.len() != stat.len()
@@ -149,9 +174,28 @@ fn replace(
         }
         *remaining = remaining.checked_sub(2 * (stat.len() + 1))?;
         fresh.rewind().ok()?;
-        if !crate::sys::fs::equal_bytes(fresh, &clone, stat.len()).ok()? {
-            return None;
-        }
+        let private = if object(path) {
+            if !crate::sys::fs::equal_bytes(fresh, &clone, stat.len()).ok()? {
+                return None;
+            }
+            0
+        } else {
+            clone
+                .set_permissions(fs::Permissions::from_mode(copied.mode() | 0o200))
+                .ok()?;
+            let writer = File::options()
+                .write(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&temporary)
+                .ok()?;
+            patch(fresh, &clone, &writer, stat.len())?;
+            writer.set_permissions(copied.permissions()).ok()?;
+            let (_, patched_extra, _, private) = attributes(&clone)?;
+            if patched_extra != extra || private >= data {
+                return None;
+            }
+            private
+        };
         let times = fs::FileTimes::new()
             .set_accessed(stat.accessed().ok()?)
             .set_modified(stat.modified().ok()?)
@@ -168,7 +212,11 @@ fn replace(
         fs::rename(&temporary, path).ok()?;
         // The predecessor supplies the data fork. Charge any allocation outside that fork to the new output.
         let extra = copied.blocks().saturating_mul(512).saturating_sub(data);
-        Some(stat.blocks().saturating_mul(512).saturating_sub(extra))
+        Some(
+            stat.blocks()
+                .saturating_mul(512)
+                .saturating_sub(extra.saturating_add(private)),
+        )
     })();
     if placed.is_none() {
         // The operation also removes its temporary directory if this unlink fails.
@@ -177,12 +225,36 @@ fn replace(
     placed
 }
 
+/// Copies differing 4 KiB pages to a private clone. A change to more than one eighth keeps the fresh file.
+fn patch(mut fresh: &File, mut clone: &File, writer: &File, length: u64) -> Option<()> {
+    const PAGE: usize = 4096;
+    let (mut new, mut old) = ([0; 4 * PAGE], [0; 4 * PAGE]);
+    let mut changed = 0;
+    let mut offset = 0;
+    while offset < length {
+        let count = usize::try_from((length - offset).min(new.len() as u64)).ok()?;
+        fresh.read_exact(&mut new[..count]).ok()?;
+        clone.read_exact(&mut old[..count]).ok()?;
+        for (index, (new, old)) in new[..count].chunks(PAGE).zip(old[..count].chunks(PAGE)).enumerate() {
+            if new != old {
+                changed += new.len() as u64;
+                if changed > length / 8 {
+                    return None;
+                }
+                writer.write_all_at(new, offset + (index * PAGE) as u64).ok()?;
+            }
+        }
+        offset += count as u64;
+    }
+    Some(())
+}
+
 /// Read the clone group and one small extended attribute. Skip files with an ACL or more metadata.
 #[expect(
     unsafe_code,
     reason = "Darwin reads file attributes into the bounded buffers supplied"
 )]
-fn attributes(file: &File) -> Option<(u64, [u8; 128], u64)> {
+fn attributes(file: &File) -> Option<(u64, [u8; 128], u64, u64)> {
     let mut request = libc::attrlist {
         bitmapcount: libc::ATTR_BIT_MAP_COUNT,
         reserved: 0,
@@ -190,7 +262,7 @@ fn attributes(file: &File) -> Option<(u64, [u8; 128], u64)> {
         volattr: 0,
         dirattr: 0,
         fileattr: libc::ATTR_FILE_DATAALLOCSIZE,
-        forkattr: libc::ATTR_CMNEXT_CLONEID,
+        forkattr: libc::ATTR_CMNEXT_PRIVATESIZE | libc::ATTR_CMNEXT_CLONEID,
     };
     #[repr(C)]
     #[derive(Default)]
@@ -199,6 +271,7 @@ fn attributes(file: &File) -> Option<(u64, [u8; 128], u64)> {
         returned: [u32; 5],
         security: [u32; 2],
         data: u64,
+        private: u64,
         group: u64,
     }
     let mut result = Native::default();
@@ -217,7 +290,7 @@ fn attributes(file: &File) -> Option<(u64, [u8; 128], u64)> {
         || result.length as usize != size_of::<Native>()
         || result.returned[0] & libc::ATTR_CMN_EXTENDED_SECURITY != 0
         || result.returned[3] & libc::ATTR_FILE_DATAALLOCSIZE == 0
-        || result.returned[4] & libc::ATTR_CMNEXT_CLONEID == 0
+        || result.returned[4] & request.forkattr != request.forkattr
         || result.group == 0
     {
         return None;
@@ -241,5 +314,5 @@ fn attributes(file: &File) -> Option<(u64, [u8; 128], u64)> {
         }
         *stored_length = length;
     }
-    Some((result.group, bytes, result.data))
+    Some((result.group, bytes, result.data, result.private))
 }

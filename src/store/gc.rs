@@ -818,6 +818,43 @@ pub struct Swept {
     pub left: Vec<String>,
 }
 
+/// The sizes of a set of files. Each inode contributes its length and allocation only once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Footprint {
+    /// The total length of the files.
+    pub logical: u64,
+    /// The allocated bytes that each file reports. Cloned files can report the same blocks.
+    pub allocated: u64,
+    /// The allocated bytes after the APFS scan counts each shared extent once.
+    pub physical: u64,
+}
+
+/// Measures files and trees without following links. Uses the store collector's block accounting.
+pub fn footprint(paths: &[&Path]) -> io::Result<Footprint> {
+    let mut size = Footprint::default();
+    let mut seen = FastSet::default();
+    #[cfg(target_os = "macos")]
+    let mut blocks = blocks::Blocks::default();
+    for path in paths {
+        visit_files(path, &mut |path, metadata| {
+            let (bytes, id, _) = crate::sys::fs::physical(path, &metadata);
+            if id.is_none_or(|id| seen.insert(id)) {
+                #[cfg(target_os = "macos")]
+                let unique = blocks.measure(blocks::PERMANENT, path, &metadata, bytes, true)?.0;
+                #[cfg(not(target_os = "macos"))]
+                let unique = bytes;
+                size.logical = size.logical.saturating_add(metadata.len());
+                size.allocated = size.allocated.saturating_add(bytes);
+                size.physical = size.physical.saturating_add(unique);
+            }
+            Ok(())
+        })?;
+    }
+    #[cfg(target_os = "macos")]
+    { size.physical = size.physical.saturating_add(blocks.held([blocks::PERMANENT].into_iter())); }
+    Ok(size)
+}
+
 /// The bytes of one class of the store.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Counted {

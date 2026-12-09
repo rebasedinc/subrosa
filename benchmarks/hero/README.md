@@ -8,7 +8,7 @@ each host (owner, 2026-12-08). The card compares subrosa with the fastest valid 
 | [Worktrees](#worktrees) | ripgrep 15.2.0, `e89fff89ac9af12e8d4ce9d5fd07beb408ca730f` | subrosa, Cargo, Cargo + sccache, Cargo + Kache |
 | [Parallel](#parallel) | Tokio 1.53.1, `75fef53d0a8590c2d1dbb63672aa7b7d1ef51155` | subrosa, Cargo with separate targets, Cargo with one shared target, Mitts |
 | [Tests](#tests) | rustls 0.23.48, `caa8b108a545eebbb9e7425a501660f464389a82` | subrosa, `cargo test`, Nextest, Cargo + Kache + Nextest |
-| [CI](#ci) | ripgrep 15.2.0, `e89fff89ac9af12e8d4ce9d5fd07beb408ca730f` | subrosa shards, Cargo matrix, Cargo matrix + Rust Cache, Nextest archive |
+| [CI](#ci) | Bevy 0.19.1, `b56fc29d3016e641754765244b5ba3f9cc504671` | subrosa shards, Cargo matrix, Cargo matrix + Rust Cache, Nextest archive |
 
 ## Run the local views
 
@@ -81,16 +81,19 @@ The record gives the executed tests, the reused passes, and the compiler starts 
 ## CI
 
 The CI view runs on GitHub-hosted runners of the public repository `rebasedinc/subrosa-bench`. Each platform runs four
-setups with two shards each. The required checks are `check` and `test` of the workspace. The headline is the sum of
+setups with two shards each. Each setup checks and tests the 89 packages of the pinned Bevy workspace.
+Cargo metadata lists 539 targets. The setups use Rust 1.100.1 and the same dependency lock.
+The benchmark disables debug information and incremental compilation in both the development and test profiles.
+The timed jobs include checkout, setup, cache restore, artifact transfer, and verification. Report cache seed jobs separately. The headline is the sum of
 the runner minutes of the jobs of a setup, in milliseconds. Its workflow and its results are in that repository.
 
 ## Assemble the release asset
 
 1. Collect `benchmarks/raw/<host>/hero.jsonl` of each host and the CI records.
-2. Keep the last record of each view and platform, and remove `raw`:
+2. Keep the last record of each view and platform, and retain the comparison checks and samples:
 
    ```sh
-   jq -cs 'group_by(.workflow + .platform) | map(last | del(.raw))' benchmarks/raw/*/hero.jsonl ci.jsonl > hero.json
+   jq -cs 'group_by(.workflow + .platform) | map(last | select(.verified) | .invalid = .raw.invalid | .raw |= ({invalid, samples, unix_seconds, checks} | with_entries(select(.value != null))))' benchmarks/raw/*/hero.jsonl ci.jsonl > hero.json
    ```
 
 3. Upload the file to the release: `gh release upload <tag> hero.json`.

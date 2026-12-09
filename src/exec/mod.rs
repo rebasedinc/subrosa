@@ -890,6 +890,7 @@ async fn scope<'p>(
         lowering,
         names: Arc::clone(cx.names()),
         store: Store::new(store.to_path_buf()),
+        result_index: Arc::default(),
         target: target_dir(&root.out_of(&real), request.target.as_deref(), &profile),
         root: real,
         project: root.clone(),

@@ -783,7 +783,9 @@ fn an_edit_rebuilds_and_the_edit_back_reuses_the_earlier_result() {
         }
     }
     assert_eq!(stat(), written);
+    fs::remove_file(record).unwrap();
     fs::write(&lib, UTIL).unwrap();
+    scratch.plan(&one);
     let (back, processes) = scratch.build(&one);
     assert_eq!((processes.len(), &*back), (0, &*first));
 }
@@ -932,9 +934,9 @@ fn a_package_links_one_test_binary_and_the_layout_of_cargo_one_for_each_file() {
 /// and macOS that is by design: the binary names its objects or `.dwo` files there for the debugger, so
 /// it is no finding. The unmanaged MSVC link of this test names its paths in the PDB, so on Windows it is a finding.
 /// Catches lost findings, findings for equal trees, second records that fail the build or replace the first, outcomes
-/// that keep losing directories, and a false finding after an invocation record went (a kill, a newer path set).
-/// Oracle: without its invocation records, each action runs again, into a directory with a suffix. The profile is
-/// based on `release`, so no compile is incremental, and each one writes into its directory.
+/// that keep losing directories, and needless compiles after an interruption removes the invocation index.
+/// Each surviving result holds its observed input paths. An index with a different path set forces another run.
+/// The release profile gives each new compile its own directory.
 #[test]
 fn a_second_tree_for_one_key_is_a_finding() {
     let mut scratch = Scratch::new();
@@ -947,6 +949,26 @@ fn a_second_tree_for_one_key_is_a_finding() {
     scratch.plan(&one);
     let (first, _) = scratch.build(&one);
     fs::remove_dir_all(scratch.dir.join("store/invocations-v4")).unwrap();
+    scratch.plan(&one);
+    let (restored, processes) = scratch.run(&one, Mode::Build);
+    assert_eq!((processes, restored.report.findings), (Vec::new(), Vec::new()));
+    assert_eq!(*restored.outcome.unwrap(), *first);
+    let store = scratch.store();
+    let operation = store.begin("different-input-set").unwrap();
+    for done in first.actions.iter().flatten() {
+        let (lines, sets) = store.invocation(&done.invocation).unwrap();
+        assert_eq!(sets, [record(&store, done).observed.path_set()]);
+        fs::remove_file(store.invocation_path(&done.invocation)).unwrap();
+        operation
+            .observe(
+                &store,
+                &done.invocation,
+                (Vec::new(), store::PathSet::default()),
+                &lines,
+            )
+            .unwrap();
+    }
+    drop(operation);
     scratch.plan(&one);
     let (again, processes) = scratch.run(&one, Mode::Build);
     assert_eq!(processes.len(), 3);

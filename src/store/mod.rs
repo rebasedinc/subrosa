@@ -118,6 +118,9 @@ const SETS: usize = 8;
 /// The hex digits of a name: the first 16 bytes of a digest.
 const NAME: usize = 32;
 
+/// Result names by invocation, read once when an invocation index is missing but its first output survives.
+pub(crate) type ResultIndex = std::sync::OnceLock<Vec<(B3, OsString)>>;
+
 #[derive(Clone, Debug)]
 pub(crate) struct Store {
     root: PathBuf,
@@ -885,6 +888,48 @@ impl Store {
         self.invocation(invocation).map(|(_, sets)| sets).unwrap_or_default()
     }
 
+    /// Recover lookup hints from complete result records. The caller checks every observed input before reuse.
+    /// A cold compile has no first output, so it reads no result headers. A command inspects at most 65,536 headers.
+    pub(crate) fn recover_sets(&self, invocation: &B3, first: &B3, index: &ResultIndex) -> Vec<PathSet> {
+        if index.get().is_none() && !self.root.join("out").join(first.hex().digits(NAME)).is_dir() {
+            return Vec::new();
+        }
+        let area = self.area("results", RESULT);
+        let records = index.get_or_init(|| {
+            // A missing or unreadable header supplies no hint. The normal lookup can still compile.
+            let mut records: Vec<_> = fs::read_dir(&area)
+                .into_iter()
+                .flatten()
+                .take(65_536)
+                .flatten()
+                .filter_map(|entry| Some((head(&entry.path())?.1, entry.file_name())))
+                .collect();
+            records.sort_unstable();
+            records
+        });
+        let mut sets = Vec::new();
+        let first = records.partition_point(|(owner, _)| owner < invocation);
+        // Read at most 64 matching records to recover the eight path sets of an index.
+        for (_, name) in records[first..]
+            .iter()
+            .take_while(|(owner, _)| owner == invocation)
+            .take(64)
+        {
+            let Some((_, owner, result)) = fs::read(area.join(name)).ok().and_then(|bytes| decode_result(&bytes))
+            else {
+                continue;
+            };
+            let set = result.observed.into_path_set();
+            if owner == *invocation && !sets.contains(&set) {
+                sets.push(set);
+                if sets.len() == SETS {
+                    break;
+                }
+            }
+        }
+        sets
+    }
+
     /// The invocation as text, and its path sets, newest first. Holds the record against a sweep.
     pub(crate) fn invocation(&self, invocation: &B3) -> Option<(Vec<String>, Vec<PathSet>)> {
         let path = self.invocation_path(invocation);
@@ -1557,12 +1602,15 @@ impl Operation {
         (mut sets, set): (Vec<PathSet>, PathSet),
         lines: &[String],
     ) -> io::Result<Option<PathBuf>> {
-        if sets.contains(&set) {
-            return Ok(None);
+        let path = store.invocation_path(invocation);
+        if let Some(at) = sets.iter().position(|known| *known == set) {
+            if path.is_file() {
+                return Ok(None);
+            }
+            sets.remove(at);
         }
         sets.insert(0, set);
         sets.truncate(SETS);
-        let path = store.invocation_path(invocation);
         let bytes = invocation_record(lines, &sets);
         // On Linux, a new record needs no temporary name (`O_TMPFILE`). A record that exists goes through a rename.
         if cfg!(target_os = "linux") && self.create(&path, &bytes)? {
@@ -1574,6 +1622,19 @@ impl Operation {
             fs::rename(&temporary, &path).at(&path)
         })?;
         Ok(Some(path))
+    }
+
+    /// Restore a missing index after a checked hit. A concurrent publisher keeps its own index.
+    pub(crate) fn restore_set(
+        &self,
+        store: &Store,
+        invocation: &B3,
+        lines: &[String],
+        set: &PathSet,
+    ) -> io::Result<Option<PathBuf>> {
+        let path = store.invocation_path(invocation);
+        let bytes = invocation_record(lines, std::slice::from_ref(set));
+        Ok(self.create(&path, &bytes)?.then_some(path))
     }
 
     /// Creates `path` whole from `bytes`, or gives `false` when it exists. The file never changes, so it takes the

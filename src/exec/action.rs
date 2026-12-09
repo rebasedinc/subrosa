@@ -56,6 +56,7 @@ pub(super) struct Exec<'p> {
     pub(super) lowering: &'p Lowering,
     pub(super) names: Arc<Names>,
     pub(super) store: Store,
+    pub(super) result_index: Arc<store::ResultIndex>,
     /// The real path of the project root: the working directory of each action.
     pub(super) root: PathBuf,
     /// The root of the project, which keys its facts.
@@ -506,6 +507,8 @@ impl Publication {
             .collect();
         let set = observed.path_set();
         let mut written = sealed.written;
+        // A kill after result publication must leave the index that locates that result.
+        written.extend(operation.observe(store, &miss.invocation, (miss.sets, set), &miss.lines)?);
         // The run of a build script takes the one directory of its tree, and its own directory goes. A run that names
         // its own directory keeps it.
         let first = match &found {
@@ -547,7 +550,6 @@ impl Publication {
             }
             None => recorded,
         };
-        written.extend(operation.observe(store, &miss.invocation, (miss.sets, set), &miss.lines)?);
         // rustc validates its own state. A result that the store keeps, also for one workspace, keeps the slot.
         if verified
             && winner.dir == dir
@@ -713,7 +715,20 @@ impl Exec<'_> {
             cx.get::<Digest>(&self.store.invocation_path(&invocation)).await?;
         }
         let store = self.store.clone();
-        let sets = cx.runtime().blocking(0, move || store.sets(&invocation)).await;
+        let index_hint = Arc::clone(&self.result_index);
+        // A documentation group records the recipes of all its steps through its own publisher.
+        let recover = access == Access::Build && index < self.lowering.len();
+        let first = self.bound_key(index, invocation);
+        let (mut sets, recovered) = cx
+            .runtime()
+            .blocking(0, move || {
+                let sets = store.sets(&invocation);
+                if sets.is_empty() && recover {
+                    return (store.recover_sets(&invocation, &first, &index_hint), true);
+                }
+                (sets, false)
+            })
+            .await;
         let mut prediction = invocation;
         let mut checked = Vec::with_capacity(sets.len());
         for (newest, set) in sets.iter().enumerate() {
@@ -744,6 +759,16 @@ impl Exec<'_> {
                 } else {
                     now
                 };
+                if recovered {
+                    let operation = self.begun(cx).await?;
+                    let (store, lines, set) = (self.store.clone(), self.text(index), set.clone());
+                    let path = cx
+                        .runtime()
+                        .blocking(0, move || operation.restore_set(&store, &invocation, &lines, &set))
+                        .await
+                        .map_err(|error| vec![store_error(&error)])?;
+                    self.written.extend(path);
+                }
                 if let Some(recall) = recall {
                     let result = (&reused.done, reused.key, reused.tree);
                     self.remember(cx, recall, result, (&set.env, now.env), since).await?;
@@ -751,6 +776,12 @@ impl Exec<'_> {
                 return Ok(Ok(reused));
             }
             checked.push(now);
+        }
+        // Only a validated result can restore its declarations. A miss starts with the inputs of a new invocation.
+        if recovered {
+            sets.clear();
+            checked.clear();
+            prediction = invocation;
         }
         Ok(Err(Keyed {
             invocation,

@@ -593,7 +593,7 @@ pub async fn inventory(
         Ok(started) => started,
         Err(errors) => return Answer::failed(errors),
     };
-    let found = project::find(runtime, &mut session.engine, &start).await;
+    let found = session.find(runtime, &start).await;
     let (result, resolved) = match &found {
         Ok(root) => match session.inventories(runtime, root, (request.locked, only)).await {
             Ok((inventories, resolved)) => (Ok(inventories), resolved),
@@ -837,7 +837,7 @@ pub async fn last_build(runtime: &rt::Context, request: &Request<'_>) -> Answer<
         Ok(started) => started,
         Err(errors) => return Answer::failed(errors),
     };
-    let found = project::find(runtime, &mut session.engine, &start).await;
+    let found = session.find(runtime, &start).await;
     let result = match (&found, &session.storage.dir) {
         (Err(errors), _) => Err(errors.clone()),
         (Ok(_), None) => Err(vec![Diagnostic::error(
@@ -899,7 +899,7 @@ pub async fn config(runtime: &rt::Context, request: &Request<'_>) -> Answer<Vec<
             }
             Ok(settings)
         });
-    let root = project::find(runtime, &mut session.engine, &start).await.ok();
+    let root = session.find(runtime, &start).await.ok();
     (session.answer(runtime, root.as_deref(), request.explain, (result, Vec::new()))).await
 }
 

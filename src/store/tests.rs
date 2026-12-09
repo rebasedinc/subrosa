@@ -1844,6 +1844,39 @@ fn cleaning_a_worktree_releases_its_snapshot_reservation() {
     assert_eq!(store.growth().unwrap().written, 0);
 }
 
+/// A first build can save its root after collection lists workspaces or after it measures their files.
+/// The active mark must keep its name in both orders.
+#[test]
+fn a_workspace_published_after_the_root_scan_keeps_its_build_mark() {
+    use std::fs;
+    let root = crate::scratch::Scratch::new("late-workspace").unwrap();
+    let store = super::Store::new(root.join("store"));
+    let roots = super::Roots::default();
+    fs::write(root.join(crate::MANIFEST), "[package]\nname = \"late\"\n").unwrap();
+    let state = store.root().join("state").join(super::workspace(&root));
+    let events = state.join("events");
+    fs::create_dir_all(&events).unwrap();
+    let publish = || fs::write(state.join("root"), root.to_str().unwrap()).unwrap();
+    let mark = events.join("build.lock");
+    let held = crate::sys::fs::lock_file(&mark).unwrap();
+    publish();
+    store.sweep(&roots, |_, _| u64::MAX, false, None).unwrap();
+    assert!(crate::sys::fs::names(&mark, &held));
+    fs::remove_file(state.join("root")).unwrap();
+    store
+        .sweep(
+            &roots,
+            |_, _| {
+                publish();
+                0
+            },
+            false,
+            None,
+        )
+        .unwrap();
+    assert!(crate::sys::fs::names(&mark, &held));
+}
+
 /// Removing a corrupt snapshot counted by the last sweep preserves the charge for another worktree's newer snapshot.
 /// The second worktree publishes three bytes. Removing the older corrupt slot cannot refund those bytes.
 #[test]

@@ -80,7 +80,7 @@ pub async fn contexts(
     if checks && let Err(errors) = session.store("check") {
         return Err(Box::new(Answer::failed(errors)));
     }
-    let found = project::find(runtime, &mut session.engine, &start).await;
+    let found = session.find(runtime, &start).await;
     let derived = match &found {
         Ok(root) => match project::load_in(runtime, &mut session.engine, root).await {
             Ok((project, _)) => selected_contexts(&project, wanted, derive, session.here(root)),

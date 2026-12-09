@@ -467,7 +467,7 @@ pub async fn yank(runtime: &rt::Context, request: &Request<'_>, wanted: &Yank) -
         Err(errors) => return Answer::failed(errors),
     };
     // A yank needs no project: outside one, only crates.io has an index. A trial is outside a project too.
-    let found = (project::find(runtime, &mut session.engine, &start).await.ok()).filter(|root| root.trial.is_none());
+    let found = (session.find(runtime, &start).await.ok()).filter(|root| root.trial.is_none());
     let yanked = yanked(&mut session, runtime, found.as_deref(), wanted).await;
     (session.answer(runtime, found.as_deref(), request.explain, (yanked, Vec::new()))).await
 }

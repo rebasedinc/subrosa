@@ -62,7 +62,7 @@ pub(in crate::ops) struct Session {
     /// The absolute directory that the command starts in. A plain build takes the member that holds it.
     start: PathBuf,
     /// Shared locks keep each workspace state in this store until the command closes (disk spec D7).
-    active: Vec<crate::sys::fs::Lock>,
+    active: Vec<(Arc<Path>, crate::sys::fs::Lock)>,
     /// Target locks survive all builds of a held session, including test bundles.
     targets: Vec<(PathBuf, crate::sys::fs::Lock)>,
     /// The import report of the lowering of a trial, by class ([`crate::project::import::ordered`]).
@@ -90,10 +90,10 @@ impl Session {
                 let machine = machine(&env, &set, &buffers)?;
                 let start = std::path::absolute(&start).unwrap_or(start);
                 let (storage, loaded) = Storage::open(machine.store.clone(), &start);
-                // A workspace with no state directory is no root, so no sweep demotes it.
+                // Protect existing states before headroom collection. A new state waits for the actual project root.
                 let active = (storage.seen.iter())
-                    .filter_map(|(path, ..)| path.parent().filter(|dir| dir.is_dir()))
-                    .map(crate::store::activity)
+                    .filter_map(|(path, root, _)| Some((path.parent().filter(|dir| dir.is_dir())?, root)))
+                    .map(|(dir, root)| crate::store::activity(dir).map(|lock| (Arc::from(root.as_path()), lock)))
                     .collect::<io::Result<Vec<_>>>()
                     .map_err(|error| vec![crate::ops::store::failed(&error)])?;
                 Ok((storage, loaded, start, env, set, machine, active))
@@ -191,6 +191,28 @@ impl Session {
         Ok((session, start))
     }
 
+    /// Finds the project and protects its state before the first command publishes any file there.
+    pub(in crate::ops) async fn find(
+        &mut self,
+        runtime: &rt::Context,
+        start: &Path,
+    ) -> Result<crate::engine::Value<Root>, Vec<Diagnostic>> {
+        let root = project::find(runtime, &mut self.engine, start).await?;
+        if let Some(dir) = &self.storage.dir
+            && !self.active.iter().any(|(held, _)| *held == root.dir)
+        {
+            let (dir, project) = (dir.clone(), Arc::clone(&root.dir));
+            let held = runtime
+                .blocking(0, move || {
+                    crate::store::activity(&dir.join(crate::store::workspace(&project)))
+                })
+                .await
+                .map_err(|error| vec![crate::ops::store::failed(&error)])?;
+            self.active.push((Arc::clone(&root.dir), held));
+        }
+        Ok(root)
+    }
+
     /// Finds the workspace before planning. A build can then use the same relative output path on its first compile.
     pub(super) async fn build_root(
         &mut self,
@@ -198,7 +220,7 @@ impl Session {
         start: &Path,
         (mode, locked): (crate::toolchain::Mode, bool),
     ) -> Result<crate::engine::Value<Root>, Vec<Diagnostic>> {
-        let root = project::find(runtime, &mut self.engine, start).await?;
+        let root = self.find(runtime, start).await?;
         let root = self.lower(runtime, (start, locked), root).await?;
         // A held CI session uses one input capture across commands.
         if mode == crate::toolchain::Mode::Build && self.held.is_none() {
@@ -206,7 +228,7 @@ impl Session {
             // An existing entry or a refusal leaves output placement to its owner. A read-only library can use the store.
             if runtime.blocking(0, move || std::fs::create_dir(out).is_ok()).await {
                 self.engine.next_revision();
-                if *project::find(runtime, &mut self.engine, start).await? != *root {
+                if *self.find(runtime, start).await? != *root {
                     return Err(vec![stale(&root.anchor(), Some(&root.dir))]);
                 }
             }
@@ -232,7 +254,7 @@ impl Session {
             return Ok(root);
         }
         self.engine.next_revision();
-        project::find(runtime, &mut self.engine, start).await
+        self.find(runtime, start).await
     }
 
     /// Runs the actions of `plan` in `mode` for the project at `root`, through `store`.
@@ -275,7 +297,7 @@ impl Session {
     ) -> Result<bool, Vec<Diagnostic>> {
         self.engine.next_revision();
         let start = self.start.clone();
-        let found = project::find(runtime, &mut self.engine, &start).await?;
+        let found = self.find(runtime, &start).await?;
         Ok(found.trial.is_some() && *self.lower(runtime, (&start, locked), found).await? == *root)
     }
 
@@ -328,7 +350,8 @@ impl Session {
         request: &Request<'_>,
         run: impl AsyncFnOnce(&mut Self, &Value<Root>) -> Result<T, Vec<Diagnostic>>,
     ) -> Answer<T> {
-        let found = project::find(runtime, &mut self.engine, &self.start).await;
+        let start = self.start.clone();
+        let found = self.find(runtime, &start).await;
         let result = match &found {
             Ok(root) => run(&mut self, root).await,
             Err(errors) => Err(errors.clone()),

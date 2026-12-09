@@ -315,7 +315,7 @@ async fn verify(
         origins.staged = staged;
         session.engine.lend(origins);
     }
-    let found = project::find(runtime, &mut session.engine, &start).await;
+    let found = session.find(runtime, &start).await;
     let result = match &found {
         Ok(scratch_root) => {
             session.lend_resolves(false);

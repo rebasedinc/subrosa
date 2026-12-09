@@ -1134,7 +1134,7 @@ const DEMOTION: Duration = Duration::from_secs(60);
 /// # Errors
 /// A file error, or `TimedOut` when a demotion holds the lock past the bound.
 pub(crate) fn activity(dir: &Path) -> io::Result<crate::sys::fs::Lock> {
-    shared_activity(dir, ACTIVITY, false)
+    shared_activity(dir, ACTIVITY, true)
 }
 
 /// Shares the target lock across stores. A build can create its target on its first run.
@@ -1344,6 +1344,7 @@ fn temporary(name: &str) -> bool {
 struct Scanning<'s> {
     store: &'s Store,
     roots: &'s Roots,
+    workspaces: std::borrow::Cow<'s, FastSet<String>>,
     now: i64,
     ci: bool,
     /// When the first live operation began.
@@ -1470,7 +1471,7 @@ impl Scanning<'_> {
         // The `.last` file of a workspace that is gone goes with it.
         let state = self.store.root.join("state");
         let gone: FastSet<String> = (states.iter())
-            .filter(|id| !self.roots.workspaces.contains(*id) && state.join(id).join("root").is_file())
+            .filter(|id| !self.workspaces.contains(*id) && state.join(id).join("root").is_file())
             .map(|id| super::last_view(id))
             .collect();
         let receipts = self.store.area("receipts", super::RECEIPT);
@@ -1544,7 +1545,7 @@ impl Scanning<'_> {
         let paths = receipts.join("path");
         for entry in self.scan.entries(&paths) {
             let workspace = entry.split('-').next().unwrap_or_default();
-            let live = self.roots.workspaces.contains(workspace);
+            let live = self.workspaces.contains(workspace);
             let name = format!("{}/path/{entry}", area_name(&receipts));
             self.scan
                 .add(&paths.join(&entry), name, Class::Sources, (false, live, !live));
@@ -1575,7 +1576,7 @@ impl Scanning<'_> {
             let dir = slots.join(&workspace);
             let name = format!("{}/{workspace}", super::slot::AREA);
             // The slots of a workspace that is gone go as one item, with their locks, once no lock is held.
-            if !self.roots.workspaces.contains(&workspace) {
+            if !self.workspaces.contains(&workspace) {
                 // The libraries of a slot are links, so they count no bytes.
                 let (mut logical, mut bytes) = (0, 0);
                 for entry in self
@@ -1686,7 +1687,7 @@ impl Scanning<'_> {
         let state = self.store.root.join("state");
         for workspace in states {
             let dir = state.join(workspace);
-            if self.roots.workspaces.contains(workspace) {
+            if self.workspaces.contains(workspace) {
                 for entry in self.scan.entries(&dir) {
                     let (path, name) = (dir.join(&entry), format!("state/{workspace}/{entry}"));
                     // The state of another build of subrosa roots nothing.
@@ -2156,20 +2157,32 @@ impl Store {
         let dead = (entries(&self.root.join("tmp"))?.into_iter())
             .filter(|id| !super::this_boot(id) && !held.contains(id))
             .collect();
+        let mut scan = Scan {
+            credits: credits.then(Vec::new),
+            ..Scan::default()
+        };
+        let state = self.root.join("state");
+        let states = scan.entries(&state);
+        let mut workspaces = std::borrow::Cow::Borrowed(&roots.workspaces);
+        // A first build can publish its workspace after the root scan.
+        for id in &states {
+            if !workspaces.contains(id) {
+                let dir = state.join(id);
+                if active(&dir) || super::workspace_paths(&dir, id).is_some() {
+                    workspaces.to_mut().insert(id.clone());
+                }
+            }
+        }
         let mut scanning = Scanning {
             store: self,
             roots,
+            workspaces,
             now,
             ci,
             begun: held.iter().filter_map(|id| began(id)).min(),
             dead,
-            scan: Scan {
-                credits: credits.then(Vec::new),
-                ..Scan::default()
-            },
+            scan,
         };
-        // One listing of each area serves each step that reads it.
-        let states = scanning.scan.entries(&scanning.store.root.join("state"));
         scanning.outputs();
         scanning.trees(&states);
         scanning.notes();
@@ -2354,6 +2367,23 @@ impl Store {
         let path = self.root.join(name);
         let slot = name.starts_with(super::slot::AREA);
         let parts = name.split('/').count();
+        if let Some(id) = name.strip_prefix("state/").filter(|_| parts == 2) {
+            let guard = match crate::sys::fs::lock_file(&path.join(ACTIVITY)) {
+                Ok(guard) => guard,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+                Err(error) if !clean && error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+                Err(error) => return Err(error),
+            };
+            // A build can publish the root and close between the scan and this lock.
+            if !clean && super::workspace_paths(&path, id).is_some() {
+                return Ok(false);
+            }
+            return match remove_locked_dir(&path, ACTIVITY, Some(guard), removed) {
+                // A new command owns the directory after the old lock goes.
+                Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(true),
+                result => result.map(|()| true),
+            };
+        }
         if slot && parts == 2 {
             let locks = entries(&path)?.into_iter().filter(|entry| entry.ends_with(".lock"));
             if locks

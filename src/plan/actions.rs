@@ -146,6 +146,8 @@ impl Query for Lowered {
             unused_externs,
             msvc_entry: cfg!(windows) && *cx.get::<crate::exec::LinkerEntry>(&0).await?,
             toolchain: platform.toolchain.identity.digest(),
+            builtin_llvm: platform.toolchain.identity.field("LLVM version").is_some(),
+            backends: toolchain::selected_backends(cx, &platform.toolchain, &units, &root.dir).await?,
             release,
             once: request.once,
             tests: request.tests,
@@ -292,6 +294,8 @@ const END: u8 = 2;
 const LOADED: u8 = 3;
 const CANDIDATE: u8 = 4;
 const EXTERNAL_PACKAGE: u8 = 6;
+const BACKEND: u8 = 7;
+const BACKEND_HOST: u8 = 8;
 
 impl Lowering {
     /// The twin of each host library: the library of the target role of the same crate, with the
@@ -587,7 +591,7 @@ impl Lowering {
         run || (!self.checks(unit) && linked(&units.units[unit]))
             || self.expands[unit]
             || self.asks_cargo(unit)
-            || self.explicit_backend(units, names, unit)
+            || self.backend(units, names, unit).is_some()
     }
 
     /// Whether action `index` links a final file that no compile or sr run reads. Includes
@@ -644,6 +648,26 @@ impl Key<'_> {
         self.e.bytes(&native::bytes(saved.as_os_str()));
         self.e
             .option(document.as_ref(), |e, path| e.bytes(&native::bytes(path.as_os_str())));
+    }
+
+    /// An operating-system update can replace libraries in the shared image cache.
+    pub(crate) fn backend_host(
+        &mut self,
+        boot: &str,
+        env: &[(std::ffi::OsString, std::ffi::OsString)],
+        library: &Path,
+    ) {
+        self.e.tag(BACKEND_HOST);
+        self.e.str(boot);
+        self.e.bytes(&native::bytes(library.as_os_str()));
+        for (name, value) in env {
+            if name.to_str().is_some_and(|name| {
+                matches!(name, "HOME" | "GLIBC_TUNABLES") || name.starts_with("LD_") || name.starts_with("DYLD_")
+            }) {
+                self.e.bytes(&native::bytes(name));
+                self.e.bytes(&native::bytes(value));
+            }
+        }
     }
 
     /// Binds the absolute package path that rustc can embed through `file!()`.
@@ -745,6 +769,12 @@ impl Key<'_> {
 }
 
 impl Sink for Key<'_> {
+    fn backend(&mut self, identity: &B3, file: &B3) {
+        self.e.tag(BACKEND);
+        self.e.digest(identity);
+        self.e.digest(file);
+    }
+
     fn program(&mut self, program: Arg<'_>) {
         self.value(program);
     }

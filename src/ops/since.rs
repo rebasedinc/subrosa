@@ -663,7 +663,9 @@ impl Changed {
             (Look::Kind | Look::Metadata(_), Some(rel)) if rel.is_empty() || self.listings.is_empty() => {
                 self.above(rel)
             }
-            (Look::Content | Look::Kind | Look::Rights | Look::Metadata(_) | Look::Tree, Some(rel)) => self.file(rel),
+            (Look::Content | Look::Loader | Look::Kind | Look::Rights | Look::Metadata(_) | Look::Tree, Some(rel)) => {
+                self.file(rel)
+            }
             (Look::Entries, Some(rel)) => self.listing(rel),
             (Look::Search, _) => self.program(name),
             _ => None,
@@ -742,7 +744,7 @@ impl Changed {
                 Some(&stale[at].0)
             };
             let moved = match look {
-                Look::Content => exact(path.as_path(), Digest::NAME),
+                Look::Content | Look::Loader => exact(path.as_path(), Digest::NAME),
                 Look::Kind => exact(path.as_path(), PathKind::NAME),
                 Look::Rights => exact(path.as_path(), Rights::NAME),
                 // A directory query watches its directory.

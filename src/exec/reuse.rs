@@ -472,7 +472,9 @@ impl Reader {
             Err(error) => return Err(error),
         };
         Ok(match (look, found) {
-            (Look::Content, Some(metadata)) if metadata.kind == EntryKind::File => State::File(path, metadata.tuple),
+            (Look::Content | Look::Loader, Some(metadata)) if metadata.kind == EntryKind::File => {
+                State::File(path, metadata.tuple)
+            }
             (Look::Entries, Some(metadata)) if metadata.kind == EntryKind::Dir => State::Digest(Some(entries(&path)?)),
             (Look::Kind, Some(metadata)) => State::Digest(Some(kind(&metadata))),
             (Look::Rights, Some(metadata)) => State::Digest(Some(rights(Some(&metadata)))),

@@ -197,7 +197,7 @@ fn a_nested_build_of_a_builder_crate_gives_its_recipe() {
 
 /// Contract: a read-only evidence query validates each unit's current inputs and retains independent results.
 /// It returns positive diagnostics with partial lint coverage. Missing facts never become clean verified evidence.
-/// Explicit backends remain unverified until their tool-byte contract qualifies, also when the frontend stays rustc.
+/// Explicit LLVM retains the facts and identity of the compiler component.
 /// Catches hidden compilation, stale source or macro facts, context mixing, and lost facts after an unrelated failure.
 /// Oracle: this three-crate workspace has one dead function in util. App reads util. Other reads neither crate.
 /// The profile and mode are part of each context. Restoring the source restores its earlier valid result without compilation.
@@ -379,58 +379,23 @@ fn evidence_reads_current_unit_results_and_names_missing_work() {
         let built = scratch.sr(&["build", "--release"]);
         assert_eq!(built.status.code(), Some(0));
         let explicit = read();
-        assert_eq!(
-            summary(&explicit),
-            [
-                (
-                    "app".to_owned(),
-                    false,
-                    vec![
-                        "dead-code:missing".to_owned(),
-                        "items:missing".to_owned(),
-                        "env-reads:missing".to_owned()
-                    ],
-                    vec![]
-                ),
-                (
-                    "other".to_owned(),
-                    false,
-                    vec![
-                        "dead-code:missing".to_owned(),
-                        "items:missing".to_owned(),
-                        "env-reads:missing".to_owned()
-                    ],
-                    vec![]
-                ),
-                (
-                    "util".to_owned(),
-                    false,
-                    vec![
-                        "dead-code:missing".to_owned(),
-                        "items:missing".to_owned(),
-                        "env-reads:missing".to_owned()
-                    ],
-                    vec![]
-                ),
-            ]
-        );
-        assert_eq!(
-            explicit
-                .iter()
-                .map(|record| record.get("missing").get("reason").text())
-                .collect::<Vec<_>>(),
-            ["backend", "backend", "backend"]
-        );
+        assert_eq!(summary(&explicit), summary(&known));
+        for (record, default) in explicit.iter().zip(&known) {
+            let producer = record.get("producer");
+            assert_eq!(producer.get("backend").text(), "llvm");
+            assert_eq!(
+                producer.get("backend-identity"),
+                default.get("producer").get("backend-identity")
+            );
+        }
     }
     scratch.write("subrosa.toml", &root);
     assert_eq!(read(), known);
 }
 
-/// Contract: an explicit backend with unverified loader inputs gives no reusable verdict.
-/// Catches a warm check that reads an old answer without running the selected compiler.
-/// Oracle: the literal library passes, and the second check starts one rustc process for it.
+/// Explicit LLVM uses the compiler component. A warm check starts no compiler.
 #[test]
-fn a_check_with_an_explicit_backend_runs_again() {
+fn a_check_reuses_the_builtin_llvm_backend() {
     let scratch = Scratch::new("explicit-backend");
     scratch.root(&["util", "app"], "");
     scratch.write("util/src/lib.rs", "pub fn value() -> u8 { 7 }\n");
@@ -447,7 +412,7 @@ fn a_check_with_an_explicit_backend_runs_again() {
     assert_eq!(second.status.code(), Some(0));
     let events = fs::read_to_string(&trace).unwrap();
     let name = format!("\"name\":\"rustc{}\",\"cat\":\"process\"", std::env::consts::EXE_SUFFIX);
-    assert_eq!(events.matches(&name).count(), 1);
+    assert_eq!(events.matches(&name).count(), 0);
 }
 
 /// Contract: `sr check --all-contexts --plan` plans each policy context of the selected package. Each

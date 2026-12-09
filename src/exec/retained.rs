@@ -65,7 +65,7 @@ impl Query for Retained {
         })?;
         for index in order {
             let (unit, run) = lowering.unit(index);
-            if !run && lowering.explicit_backend(&units, &exec.names.read(), unit) {
+            if exec.opaque_backend(index) {
                 records[unit].missing = Some("backend".to_owned());
                 continue;
             }
@@ -99,12 +99,18 @@ impl Query for Retained {
                         components.bytes(library.archives.gzip.hash.as_bytes());
                     }
                     let collector = lowering.clippy.as_ref().filter(|_| lowering.runs_clippy(unit));
+                    let names = exec.names.read();
                     records[unit].producer = Some(Producer {
                         toolchain: components.finish(),
                         compiler: "rustc".to_owned(),
                         compiler_identity: lowering.toolchain,
-                        backend: "toolchain-default".to_owned(),
-                        backend_identity: lowering.toolchain,
+                        backend: lowering
+                            .backend(&units, &names, unit)
+                            .unwrap_or("toolchain-default")
+                            .to_owned(),
+                        backend_identity: lowering
+                            .backend_library(&units, &names, unit)
+                            .map_or(lowering.toolchain, |backend| backend.identity),
                         collector: collector.map(|clippy| clippy.driver),
                         action: reused.key,
                         inputs: reused.done.observed,

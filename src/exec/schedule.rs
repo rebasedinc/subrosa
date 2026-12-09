@@ -2804,7 +2804,9 @@ impl<'p> Exec<'p> {
                     },
                     false => {
                         let failed = result.status != Status::Exited(0);
-                        (self.observe(cx, index, &miss, (&artifacts, failed)).await)
+                        (self
+                            .observe(cx, index, &miss, (&artifacts, failed), Some(&result))
+                            .await)
                             .map(|observed| (observed, rendered, None))
                     }
                 };
@@ -2831,8 +2833,9 @@ impl<'p> Exec<'p> {
                         let released = (self.released[index].as_ref())
                             .filter(|released| released.dir == miss.dir)
                             .map(|released| (released.name.clone(), released.digest));
-                        let named = (self.lowering.final_link(self.units, index) && !self.opaque_backend(index))
-                            .then(|| store::key(&invocation, &digest));
+                        let named = (self.lowering.final_link(self.units, index)
+                            && !matches!(observed.1, store::Purity::Impure(_)))
+                        .then(|| store::key(&invocation, &digest));
                         let publication = Publication::new(
                             *miss,
                             observed,

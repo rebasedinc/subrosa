@@ -526,6 +526,8 @@ fn native(path: &Path, lines: &mut Vec<String>) {
 /// purity.
 #[derive(Debug)]
 pub(super) struct Trace {
+    /// Process ID from the root trace header.
+    pub(super) process: Option<u32>,
     /// Each path, relative to the root with `/` or absolute, and how a process observed it, sorted.
     pub(super) paths: Vec<(OsString, Look)>,
     /// Each path outside the store and the sysroot that a process wrote, created, renamed, or removed, relative to the
@@ -704,7 +706,7 @@ pub(super) enum Scope<'a> {
     /// reply that code which the compiler loaded received ([`trace::LATER`]) keys as for an action. A reply of the root
     /// or of a directory above it keeps only the kind: its fields tell where the worktree is, which no input of the
     /// macro holds, so a second worktree shares the result.
-    Compile,
+    Compile(Option<&'a Path>),
     Test,
     /// A draft: its view, its write rule (the directories that it writes, and those that the kernel keeps), the
     /// refusal that the read finds, and whether the action is a compile ([`Scope::Compile`]).
@@ -720,7 +722,7 @@ pub(super) enum Scope<'a> {
 impl Scope<'_> {
     /// Whether the action is a compile, whose tools key only the kind of a path from a metadata reply.
     fn compiles(&self) -> bool {
-        matches!(self, Self::Compile | Self::Candidate(_, _, _, true, ..))
+        matches!(self, Self::Compile(_) | Self::Candidate(_, _, _, true, ..))
     }
 }
 
@@ -783,11 +785,17 @@ pub(super) fn read(
             continue;
         };
         // A reason names a program by its file name, and a path as an observed set names it.
+        if token == b"0" {
+            seen.process = Some(record.process.0);
+        }
         let program = (native::name(record.program).as_deref().map(Path::new))
             .and_then(|program| Some(program.file_name()?.to_string_lossy().into_owned()))
             .unwrap_or_default();
         // A record that can hold a reply of a proc macro with no mark keys each reply as for an action.
-        let compile = scope.compiles() && !record.unattributed;
+        let compile = scope.compiles() && !record.unattributed && !record.events.iter().any(|event| {
+            let Event::MetadataLibrary(path) = event else { return false };
+            !matches!(scope, Scope::Compile(Some(known)) if token == b"0" && native::name(path).as_deref().map(Path::new) == Some(known))
+        });
         if record.unverified && !compile {
             seen.impure.get_or_insert_with(|| {
                 let Some((query, raw)) = record.refusal else {
@@ -1035,7 +1043,7 @@ pub(super) fn read(
                 // `O`, in the record of the process of that subrosa.
                 Event::Foreign(prefix) => opened.push((program.clone(), prefix.to_vec())),
                 Event::Observed(prefix) => closed.push(prefix.to_vec()),
-                Event::Failed(_) | Event::End => {}
+                Event::Failed(_) | Event::MetadataLibrary(_) | Event::End => {}
             }
         }
         for (dir, open) in listings {
@@ -1197,6 +1205,7 @@ type Viewed = (B3, bool);
 /// The events of each record of a run, merged.
 #[derive(Debug, Default)]
 struct Seen {
+    process: Option<u32>,
     /// Each event of a path, by its tag and its bytes. The processes of a run observe the same paths many times: each
     /// compile of a C build script looks for each header in each directory. A repeat costs one lookup.
     events: FastSet<Vec<u8>>,
@@ -1804,6 +1813,7 @@ impl Seen {
             .map(|path| name(place, path))
             .collect();
         let trace = Trace {
+            process: self.process,
             paths: paths.into_iter().collect(),
             written,
             linked,

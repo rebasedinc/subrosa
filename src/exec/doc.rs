@@ -1660,7 +1660,7 @@ impl Exec<'_> {
             });
             return Err(Vec::new());
         }
-        let (observed, purity, (traced, opens)) = self.observe(cx, index, miss, (&[], false)).await?;
+        let (observed, purity, (traced, opens)) = self.observe(cx, index, miss, (&[], false), None).await?;
         let drifted = match traced {
             Some(path) => Some((path, true)),
             None => self.drifted(cx, miss, &observed, &opens).await?,

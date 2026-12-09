@@ -29,6 +29,11 @@ Mac time except probe P0. The stale corpus measures correctness, so its Mac resu
 | Forge | v0.1.8 (`971009de`) |
 | Flint | nightly (`e68e3673`, 2026-12-08) |
 
+Forge and Flint each pass `-Zcodegen-backend=<library>` to rustc. Their wrappers also select which crates use that backend.
+A direct library selection uses the native backend contract. A workflow that needs wrapper routing uses an external driver.
+[Forge wrapper](https://github.com/0xtlt/forge/blob/971009de17c8291a6086274a6cd971573eedddd0/crates/forge-tool/src/wrapper.rs#L3745)
+and [Flint wrapper](https://github.com/Ataraxy-Labs/flint/blob/e68e3673b69486d32b3b265d0ca20d8edafbaf18/crates/flint-tool/src/wrapper.rs#L3507).
+
 ## 1. Mitts on each native host
 
 The Mac cold-check loss of the earlier record (5.815 s against 4.212 s) has no cause in Mitts. The Subrosa cold check

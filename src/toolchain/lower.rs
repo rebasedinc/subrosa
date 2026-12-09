@@ -170,6 +170,8 @@ pub trait Sink {
     fn arg(&mut self, arg: Arg<'_>);
     /// The next variable.
     fn var(&mut self, name: &str, value: Arg<'_>);
+    /// Binds the selected compiler backend to a key. Process arguments already select the library.
+    fn backend(&mut self, _identity: &B3, _file: &B3) {}
     /// The request-selected variable `name`, or `None` when unset. No invocation holds it.
     /// Compiler dep-info identifies named reads. The run of a build script keys each variable that it gets.
     fn unkeyed(&mut self, name: &str, value: Option<&str>) {
@@ -455,6 +457,10 @@ pub struct Lowering {
     pub(crate) msvc_entry: bool,
     /// The digest of the identity of the toolchain.
     pub(crate) toolchain: B3,
+    /// Whether this compiler reports its built-in LLVM version.
+    pub(crate) builtin_llvm: bool,
+    /// The selected libraries, sorted by codegen profile.
+    pub(crate) backends: Vec<(u32, super::Backend)>,
     /// Whether the built-in profile of the request is `release`, `bench`, `dist`, `profiling`, or `fuzz`.
     pub(crate) release: bool,
     /// Whether the request builds once (`Request::once`), so no unit is incremental.
@@ -547,6 +553,8 @@ impl Lowering {
             unused_externs: Vec::new(),
             msvc_entry: false,
             toolchain,
+            builtin_llvm: false,
+            backends: Vec::new(),
             release: false,
             once: false,
             tests: false,
@@ -630,6 +638,9 @@ impl Lowering {
         let u = &units.units[self.twin(unit)];
         let abi = &self.abi[self.package[unit] as usize];
         let codegen = &units.codegen[u.codegen.index()];
+        if let Some(backend) = self.backend_library(units, names, unit) {
+            out.sink.backend(&backend.identity, &backend.file);
+        }
         // A case of a `ui` crate takes the crate name that trybuild gives it.
         let krate = match u.set {
             Some(_) => Cow::Borrowed(crate::exec::CASE_CRATE),
@@ -1384,10 +1395,30 @@ impl Lowering {
         }
     }
 
-    /// Whether `unit` selects a backend explicitly. Its complete loader inputs have no reuse contract.
-    pub(crate) fn explicit_backend(&self, units: &Units, names: &Interner, unit: usize) -> bool {
+    /// The backend selected by the flags of the compile that produces `unit`.
+    pub(crate) fn backend<'a>(&self, units: &Units, names: &'a Interner, unit: usize) -> Option<&'a str> {
         let codegen = &units.codegen[units.units[self.twin(unit)].codegen.index()];
-        crate::project::selects_backend(codegen.flags(names))
+        crate::project::backend(codegen.flags(names))
+    }
+
+    /// The selected library of this unit, if the compiler searches the directory used by the plan.
+    pub(crate) fn backend_library(&self, units: &Units, names: &Interner, unit: usize) -> Option<&super::Backend> {
+        let u = &units.units[self.twin(unit)];
+        let index = self
+            .backends
+            .binary_search_by_key(&u.codegen.raw(), |entry| entry.0)
+            .ok()?;
+        let name = self.backend(units, names, unit)?;
+        if name.contains('.') && Path::new(name).is_relative() && package_dir(names, u, None).0 != Symbol::Root {
+            return None;
+        }
+        Some(&self.backends[index].1)
+    }
+
+    /// Whether the selected backend can load a library outside the compiler identity.
+    pub(crate) fn opaque_backend(&self, units: &Units, names: &Interner, unit: usize) -> bool {
+        self.backend(units, names, unit)
+            .is_some_and(|backend| backend != "llvm" || !self.builtin_llvm)
     }
 
     /// Whether action `index`'s compile gets search directories from run results in `found`, or directories or
@@ -1655,7 +1686,7 @@ impl Lowering {
     }
 
     /// Whether the compile of `unit` is incremental: a first-party unit in a profile based on `dev` or
-    /// `test`, or a host library whose twin is one. An explicit backend lacks verified loader inputs.
+    /// `test`, or a host library whose twin is one. A backend with unverified loader inputs gets no slot.
     /// A compile-fail case has no slot, as trybuild sets
     /// `CARGO_INCREMENTAL=0`. An incremental compile gives each span the item that holds it, so rustc can
     /// give a label of a case as a note of its own. No unit of a request that builds once is incremental
@@ -1667,7 +1698,9 @@ impl Lowering {
             && u.member()
             && u.role == Role::Target
             && u.kind != CrateKind::Ui
-            && !self.explicit_backend(units, names, unit)
+            && (!self.opaque_backend(units, names, unit)
+                || cfg!(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))
+                    && self.backend_library(units, names, unit).is_some())
     }
 
     /// Whether the link of `u` only proves that it links: an example that `sr test` builds, as `cargo test` builds it.
@@ -2517,6 +2550,8 @@ impl Persist for Lowering {
         self.unused_externs.encode(e);
         self.msvc_entry.encode(e);
         self.toolchain.encode(e);
+        self.builtin_llvm.encode(e);
+        self.backends.encode(e);
         self.release.encode(e);
         self.once.encode(e);
         self.tests.encode(e);
@@ -2559,6 +2594,8 @@ impl Persist for Lowering {
             unused_externs: Persist::decode(d)?,
             msvc_entry: Persist::decode(d)?,
             toolchain: Persist::decode(d)?,
+            builtin_llvm: Persist::decode(d)?,
+            backends: Persist::decode(d)?,
             release: Persist::decode(d)?,
             once: Persist::decode(d)?,
             tests: Persist::decode(d)?,

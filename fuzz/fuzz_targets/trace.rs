@@ -8,6 +8,9 @@ use std::net::SocketAddr;
 use subrosa::format::trace::{self, Event, Joined, Record, parse};
 
 fn run(data: &[u8]) {
+    let backend = std::path::Path::new("/backend");
+    let _ = trace::loader::dyld(data, backend, 1);
+    let _ = trace::loader::glibc(data, backend, 1);
     let Some(record) = parse(data) else {
         return;
     };
@@ -103,6 +106,7 @@ fn write(record: &Record<'_>) -> Vec<u8> {
             Event::Took(name) => text(b'C', &[name]),
             Event::Foreign(prefix) => text(b'G', &[prefix]),
             Event::Observed(prefix) => text(b'O', &[prefix]),
+            Event::MetadataLibrary(path) => text(b'j', &[path]),
             Event::End => text(b'Z', &[]),
         });
     }

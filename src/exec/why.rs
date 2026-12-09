@@ -115,7 +115,9 @@ fn changed_input(was: &Observed, now: &Observed) -> Option<Why> {
             (Look::Metadata(crate::format::trace::Call::Listing), path) => {
                 Why::File(format!("{}/", path.rsplit_once('/').map_or(".", |(dir, _)| dir)))
             }
-            (Look::Content | Look::Kind | Look::Rights | Look::Metadata(_) | Look::Served, path) => Why::File(path),
+            (Look::Content | Look::Loader | Look::Kind | Look::Rights | Look::Metadata(_) | Look::Served, path) => {
+                Why::File(path)
+            }
             (Look::Tree | Look::Entries, path) => Why::File(format!("{path}/")),
             (Look::Search, _) => Why::Variable("PATH".to_owned()),
             (Look::Answer, path) => Why::Answer(path),

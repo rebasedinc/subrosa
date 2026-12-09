@@ -73,6 +73,8 @@
 //! Its fields are an 8-byte little-endian volume ID, a 16-byte opaque file ID, and an 8-byte signed little-endian change time.
 //! The change time counts 100-nanosecond intervals since 1601. A NUL terminates the private UTF-8 path of 1 to 4095 bytes.
 
+pub mod loader;
+
 use crate::model::hash::FastSet;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
 
@@ -89,7 +91,7 @@ pub use metadata::{Call, FileApi, FileQuery, LATER, Validation};
 /// that reads records into observed sets. It enters the invocation of each action, so a result that an older version
 /// recorded never answers a newer one. Raise it with each change that can add an input to an observed set. A test pins
 /// the digest of those sources to it (`exec::tests::the_observation_version_pins_its_sources`).
-pub const OBSERVATION: u32 = 384;
+pub const OBSERVATION: u32 = 385;
 
 /// Private CPU-delegation capability. It is never an observed project input.
 pub(crate) const JOBSERVER_VARIABLE: &str = "SUBROSA_JOBSERVER";
@@ -229,6 +231,8 @@ pub enum Event<'a> {
     Foreign(&'a [u8]),
     /// `O`: that subrosa gave the observations of the child under the trace of this prefix, which come before it.
     Observed(&'a [u8]),
+    /// `j`: this library can call a library of the compiler that returns native file metadata.
+    MetadataLibrary(&'a [u8]),
     /// `Z`: the image ended.
     End,
 }
@@ -551,6 +555,7 @@ impl<'a> Fields<'a> {
             b'C' => Event::Took(self.next()?),
             b'G' => Event::Foreign(self.next()?),
             b'O' => Event::Observed(self.next()?),
+            b'j' => Event::MetadataLibrary(self.next()?),
             b'Z' => Event::End,
             _ => return None,
         })

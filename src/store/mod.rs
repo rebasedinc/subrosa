@@ -185,6 +185,8 @@ pub(crate) struct PathSet {
 pub(crate) enum Look {
     /// The bytes of a file.
     Content,
+    /// A candidate of the native loader. Its contents or absence also key the incremental slot.
+    Loader,
     /// A directory of sources, with each file under it.
     Tree,
     /// The entries of a directory that a process listed.
@@ -208,6 +210,8 @@ pub(crate) enum Look {
 
 /// The tag of [`Look::Sdk`]. The tags from 8 name a metadata call, and none of them is this one.
 const SDK: u8 = 64;
+const LOADER: u8 = 65;
+const _: () = assert!(crate::format::trace::Call::of(LOADER).is_none());
 const _: () = assert!(crate::format::trace::Call::of(SDK).is_none());
 
 impl Look {
@@ -222,6 +226,7 @@ impl Look {
             Self::Served => 6,
             Self::Rights => 7,
             Self::Sdk => SDK,
+            Self::Loader => LOADER,
             Self::Metadata(call) => call as u8,
         }
     }
@@ -237,6 +242,7 @@ impl Look {
             6 => Some(Self::Served),
             7 => Some(Self::Rights),
             SDK => Some(Self::Sdk),
+            LOADER => Some(Self::Loader),
             tag => match crate::format::trace::Call::of(tag) {
                 Some(call) => Some(Self::Metadata(call)),
                 None => None,

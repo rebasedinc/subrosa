@@ -225,6 +225,8 @@ unsafe extern "C" {
     fn _dyld_image_count() -> u32;
     #[cfg(target_os = "macos")]
     fn _dyld_get_image_header(index: u32) -> *const c_void;
+    #[cfg(target_os = "macos")]
+    fn _dyld_get_image_name(index: u32) -> *const c_char;
     fn fcntl(fd: c_int, command: c_int, ...) -> c_int;
     fn fileno(stream: *mut c_void) -> c_int;
     fn getsockname(fd: c_int, address: *mut c_void, len: *mut u32) -> c_int;
@@ -2120,7 +2122,7 @@ mod elf {
     #[repr(C)]
     struct Object {
         base: usize,
-        _name: *const c_char,
+        name: *const c_char,
         headers: usize,
         count: u16,
     }
@@ -2214,7 +2216,13 @@ mod elf {
         };
         let start = object.base.wrapping_add(size(dynamic, 16));
         // SAFETY: the dynamic section and the tables that it names are in the memory of the object.
-        walk.2 |= unsafe { environment(object.base, start..start.wrapping_add(size(dynamic, 40))) };
+        let mut flags = unsafe { environment(object.base, start..start.wrapping_add(size(dynamic, 40))) };
+        if flags & UNATTRIBUTED != 0 && !object.name.is_null() {
+            // SAFETY: dl_iterate_phdr keeps the NUL-terminated object name alive during this callback.
+            super::push([b"j", unsafe { CStr::from_ptr(object.name) }.to_bytes_with_nul()]);
+            flags &= !UNATTRIBUTED;
+        }
+        walk.2 |= flags;
         c_int::from(walk.2 == LOADED | UNATTRIBUTED)
     }
 
@@ -3817,8 +3825,15 @@ fn scan() {
             })
         };
         if outside != Some(false) {
-            record::mark(record::LOADED | record::UNATTRIBUTED);
-            return;
+            // SAFETY: the loader gives the NUL-terminated path of this image while it is loaded.
+            let name = unsafe { _dyld_get_image_name(index) };
+            if name.is_null() {
+                record::mark(record::UNATTRIBUTED);
+            } else {
+                // SAFETY: the loader gave the name of this image.
+                push([b"j", unsafe { CStr::from_ptr(name) }.to_bytes_with_nul()]);
+            }
+            record::mark(record::LOADED);
         }
     }
 }

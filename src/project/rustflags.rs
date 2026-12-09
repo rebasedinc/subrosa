@@ -149,12 +149,13 @@ pub(crate) fn searches<'a>(args: impl Iterator<Item = &'a str>) -> bool {
     options(args).any(|flag| flag.dashes == "-" && matches!(flag.name, "L" | "l"))
 }
 
-/// Whether the invocation selects a codegen backend with `-Z`.
-pub(crate) fn selects_backend<'a>(args: impl Iterator<Item = &'a str>) -> bool {
+/// The last codegen backend that `-Z` selects, in rustc option order.
+pub(crate) fn backend<'a>(args: impl Iterator<Item = &'a str>) -> Option<&'a str> {
     options(args)
         .filter(|flag| (flag.dashes, flag.name) == ("-", "Z"))
         .filter_map(|flag| flag.value?.0.split_once('='))
-        .any(|(name, _)| matches!(name, "codegen-backend" | "codegen_backend"))
+        .filter_map(|(name, value)| matches!(name, "codegen-backend" | "codegen_backend").then_some(value))
+        .last()
 }
 
 /// The codegen options that rustc reads from `args`, in command-line order.

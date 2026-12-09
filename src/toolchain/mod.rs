@@ -1,6 +1,7 @@
 //! Toolchains: discovery, identity, and capabilities. Each fact is an engine query over inputs with
 //! stamps, so a cold plan runs `rustc -vV` once and a warm plan runs nothing.
 
+mod backend;
 mod capability;
 mod channel;
 mod discover;
@@ -13,6 +14,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(crate) use backend::{Backend, selected as selected_backends};
 pub use capability::Capabilities;
 pub use channel::{Archive, Archives, Component, component, manifest};
 pub(crate) use channel::{current, published};

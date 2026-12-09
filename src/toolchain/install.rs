@@ -485,6 +485,43 @@ pub(crate) async fn install(
     Ok(record)
 }
 
+/// Checks a local backend against the file digest from its verified distribution archive.
+pub(super) async fn matches_component(
+    cx: &mut Cx<'_>,
+    component: &Component,
+    path: &str,
+    file: B3,
+) -> Result<bool, Failure> {
+    let Some(store) = cx.store().map(|root| Store::new(root.to_owned())) else {
+        return Ok(false);
+    };
+    let id = component.id();
+    let owned = store.clone();
+    let cached = cx
+        .runtime()
+        .blocking(0, move || verified_record(&owned, &id))
+        .await
+        .map_err(|error| vec![stored(&error)])?;
+    let record = if let Some(record) = cached {
+        record
+    } else {
+        let Some(dist) = crate::resolve::dist(cx).await? else {
+            return Ok(false);
+        };
+        let Some(net) = cx.lent::<Origins>().map(|origins| Arc::clone(&origins.net)) else {
+            return Ok(false);
+        };
+        // An unavailable distribution keeps full native metadata observations for the installed backend.
+        let Ok(record) = install(cx.runtime(), (&net, &store, &dist), (component, 1)).await else {
+            return Ok(false);
+        };
+        record
+    };
+    Ok(record
+        .binary_search_by(|(name, _)| name.as_str().cmp(path))
+        .is_ok_and(|at| matches!(record[at].1, Item::File(_, digest) if digest == file)))
+}
+
 /// Where the archive at `url` of a channel manifest is in the dist `dist`, and how a diagnostic names it. The URL of the
 /// Rust dist names the path of the archive in each mirror, as rustup reads a mirror.
 fn located(dist: &Location, url: &str) -> (Source, String) {

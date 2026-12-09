@@ -187,7 +187,7 @@ pub(super) async fn observed_digest(
 ) -> Result<Option<B3>, Failure> {
     let path = trace::path(root, name);
     Ok(match look {
-        Look::Content => *cx.get::<Digest>(&path).await?,
+        Look::Content | Look::Loader => *cx.get::<Digest>(&path).await?,
         Look::Tree => *cx.get::<Tree>(&(path, true)).await?,
         Look::Entries => (*cx.get::<DirEntries>(&path).await?).as_ref().map(|entries| {
             super::reuse::listing(entries.into_iter().map(|entry| (native::bytes(entry.name), entry.kind)))
@@ -625,7 +625,31 @@ impl Exec<'_> {
     /// Whether the compiler's backend can read loader inputs that the action cannot certify.
     pub(super) fn opaque_backend(&self, index: usize) -> bool {
         let (unit, run) = self.lowering.unit(index);
-        !run && index < self.lowering.len() && self.lowering.explicit_backend(self.units, &self.names.read(), unit)
+        let names = self.names.read();
+        !run && index < self.lowering.len()
+            && self.lowering.opaque_backend(self.units, &names, unit)
+            && self.observed_backend(&names, index).is_none()
+    }
+
+    /// The selected image on a host whose dynamic loader reports both candidate paths and mapped images.
+    fn observed_backend(&self, names: &Interner, index: usize) -> Option<&crate::toolchain::Backend> {
+        if !cfg!(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))
+            || self.lowering.backends.is_empty()
+        {
+            return None;
+        }
+        let (unit, run) = self.lowering.unit(index);
+        if run || index >= self.lowering.len() || crate::sys::fs::boot().is_none() {
+            return None;
+        }
+        // Project loader settings can redirect diagnostics or select another loader namespace.
+        if self.host.iter().chain(&self.entries).any(|(name, _)| {
+            name.to_str()
+                .is_some_and(|name| name.starts_with("LD_") || name.starts_with("DYLD_"))
+        }) {
+            return None;
+        }
+        self.lowering.backend_library(self.units, names, unit)
     }
 
     /// Checks each observed set of the invocation digest `invocation` of action `index` against its inputs, and gives
@@ -927,20 +951,57 @@ impl Exec<'_> {
         {
             self.bases.insert(index, sources);
         }
-        let captured = (checked.into_iter())
-            .flat_map(|now| now.paths.into_iter().map(|(path, _, _)| path))
-            .collect();
         let operation = self.begun(cx).await?;
         if self.asks(index) {
             self.link_facts(cx, &operation).await?;
         }
-        // The slot of a unit is in its workspace: `incr-v1/<workspace-id>/<unit>-<mode>`. The action takes it with its token.
-        let place = (self.lowering.slot(self.units, &self.names.read(), index)).map(|plan| {
-            (
-                Path::new(self.workspace.as_ref()).join(plan.unit.hex().digits(64)),
-                plan,
-            )
-        });
+        let place = {
+            let names = self.names.read();
+            self.lowering.slot(self.units, &names, index).map(|mut plan| {
+                if self
+                    .lowering
+                    .backend_library(self.units, &names, self.lowering.unit(index).0)
+                    .is_some()
+                {
+                    let mut key = Encoder::new(Domain::Fingerprint);
+                    key.str("backend slot");
+                    key.digest(&plan.unit);
+                    key.digest(&invocation);
+                    let previous = self.observed_backend(&names, index).and_then(|backend| {
+                        checked
+                            .first()
+                            .filter(|set| set.paths.iter().any(|(_, what, _)| *what == Look::Loader))
+                            .map(|set| (backend, set))
+                    });
+                    if let Some((backend, set)) = previous {
+                        if backend.distribution {
+                            for (path, what, value) in &set.paths {
+                                if *what == Look::Loader {
+                                    Observed::encode_path(&mut key, path, *what, value.as_ref());
+                                }
+                            }
+                        } else {
+                            // An external plugin can select another library from the project inputs.
+                            key.digest(&set.digest());
+                        }
+                    } else {
+                        // The first search has no proof. Its slot must start empty, including after interrupted compiles.
+                        key.str(operation.id());
+                        key.bytes(&native::bytes(operation.file("backend").as_os_str()));
+                        plan.seed = false;
+                    }
+                    plan.unit = key.finish();
+                }
+                (
+                    Path::new(self.workspace.as_ref()).join(plan.unit.hex().digits(64)),
+                    plan,
+                )
+            })
+        };
+        let captured = checked
+            .into_iter()
+            .flat_map(|now| now.paths.into_iter().map(|(path, _, _)| path))
+            .collect();
         let store = self.store.clone();
         let dir = cx
             .runtime()
@@ -1087,6 +1148,11 @@ impl Exec<'_> {
         let (place, [_, dir]) = crate::toolchain::lower::package_dir(&names, &self.units.units[unit], None);
         if place == Symbol::ExternalRoot {
             key.external_package(&crate::sys::fs::normal(&self.root.join(dir)));
+        }
+        if let Some(backend) = self.observed_backend(&names, index) {
+            let mut env = self.started(true);
+            self.loader(self.loaded(index), &mut env);
+            key.backend_host(crate::sys::fs::boot().unwrap_or_default(), &env, &backend.library);
         }
         self.lowering.lower(self.units, &names, index, &mut key);
         super::doc::arguments(self.lowering, index, self.doc_parts, &mut key);
@@ -1874,6 +1940,7 @@ impl Exec<'_> {
         let ((unit, run), traced, asks) = (self.lowering.unit(index), self.traced(index), self.asks(index));
         // `xcode_vars`, `traced`, and `asks` read the names themselves, so they run before this guard.
         let tools = self.xcode_vars(index).into_iter();
+        let observe_loader = self.observed_backend(&self.names.read(), index).is_some();
         let names = self.names.read();
         let relative_out = miss.relative_out.as_deref();
         // Rustc hashes its working-directory flag. Preserve it even when the workspace has no output link.
@@ -1934,6 +2001,16 @@ impl Exec<'_> {
             env.extend(miss.declared.iter().map(|(name, value)| (name.into(), value.clone())));
         }
         self.loader(self.loaded(index), &mut env);
+        if observe_loader {
+            if cfg!(target_os = "macos") {
+                env.extend([
+                    ("DYLD_PRINT_SEARCHING".into(), "1".into()),
+                    ("DYLD_PRINT_LIBRARIES".into(), "1".into()),
+                ]);
+            } else {
+                env.push(("LD_DEBUG".into(), "libs,files".into()));
+            }
+        }
         // The private copy of the package of a run, whose each write the trace holds.
         let source = miss
             .copy
@@ -2121,7 +2198,10 @@ impl Exec<'_> {
                     &token,
                     stop.wait(),
                     |line| {
-                        if !run && let Some(message) = message(line) {
+                        if !run
+                            && !(observe_loader && crate::format::trace::loader::diagnostic(line))
+                            && let Some(message) = message(line)
+                        {
                             heard.borrow_mut().push((index, message));
                         }
                     },
@@ -2287,6 +2367,7 @@ impl Exec<'_> {
         index: usize,
         miss: &Miss,
         (artifacts, failed): (&[PathBuf], bool),
+        result: Option<&ProcessResult>,
     ) -> Result<(Observed, Purity, (Option<PathBuf>, trace::Opens)), Failure> {
         let info = match (artifacts.iter()).find(|path| path.extension() == Some(OsStr::new("d"))) {
             Some(file) => {
@@ -2404,7 +2485,43 @@ impl Exec<'_> {
             }
         }
         paths.extend(self.answers(cx, index, miss).await?);
-        let purity = if self.opaque_backend(index) {
+        let mut verified = !self.opaque_backend(index);
+        let backend = self.observed_backend(&self.names.read(), index);
+        if let Some(backend) = backend {
+            let inputs = result
+                .filter(|result| result.stderr.complete() && !failed && trace.is_some())
+                .and_then(|result| {
+                    crate::format::trace::loader::paths(
+                        result.stderr.reader().ok()?,
+                        &backend.library,
+                        trace.as_ref()?.process?,
+                    )
+                });
+            verified = inputs.is_some();
+            if let Some(inputs) = inputs {
+                let known: FastMap<_, _> = paths
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (_, how, _))| *how == Look::Content)
+                    .map(|(index, (name, _, _))| (name.clone(), index))
+                    .collect();
+                for input in inputs {
+                    let name = input.into_os_string();
+                    let digest = if let Some(&at) = known.get(&name) {
+                        paths[at].1 = Look::Loader;
+                        paths[at].2
+                    } else {
+                        let value = self.digest(cx, &name, Look::Loader).await?;
+                        paths.push((name.clone(), Look::Loader, value));
+                        value
+                    };
+                    if name == backend.library && digest != Some(backend.file) {
+                        verified = false;
+                    }
+                }
+            }
+        }
+        let purity = if !verified {
             Purity::Impure("the selected backend has unverified loader inputs".to_owned())
         } else {
             purity
@@ -2473,12 +2590,16 @@ impl Exec<'_> {
             .skipped(index)
             .or_else(|| miss.relative_out.as_ref().map(|path| self.root.join(path)));
         let run = self.lowering.unit(index).1;
+        let component = self
+            .observed_backend(&self.names.read(), index)
+            .filter(|backend| backend.distribution)
+            .map(|backend| backend.library.clone());
         let trace = (cx.runtime())
             .blocking(0, move || {
                 let place = (root.as_path(), top.as_deref());
                 let scope = match run {
                     true => trace::Scope::Action,
-                    false => trace::Scope::Compile,
+                    false => trace::Scope::Compile(component.as_deref()),
                 };
                 trace::read(
                     &tracer,
@@ -2574,7 +2695,7 @@ impl Exec<'_> {
             let known = miss.captured.contains(name);
             let path = trace::path(&self.root, name);
             match look {
-                Look::Content => files.push((path, known, opens.get(name).copied())),
+                Look::Content | Look::Loader => files.push((path, known, opens.get(name).copied())),
                 Look::Tree => dirs.push(((path, true), known)),
                 Look::Entries => listed.push((path, known)),
                 Look::Kind => kinds.push((path, known)),

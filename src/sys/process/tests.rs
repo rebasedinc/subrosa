@@ -74,6 +74,75 @@ fn output(result: &ProcessResult) -> (Vec<u8>, Vec<u8>) {
     (out, err)
 }
 
+/// A first name lookup must not interrupt child startup on macOS. A cold fork can lose libnotify's initialization lock.
+/// The fork observer detects that ordering even when the lookup and the fork miss each other.
+#[cfg(target_os = "macos")]
+#[test]
+fn children_start_during_the_first_name_lookup() {
+    use std::{
+        net::ToSocketAddrs,
+        sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+
+    if !crate::alone::alone("sys::process::tests::children_start_during_the_first_name_lookup") {
+        return;
+    }
+    static UNREADY_FORK: AtomicBool = AtomicBool::new(false);
+    extern "C" fn before_fork() {
+        // SAFETY: libSystem exports the aligned table. Apple's alloc_once_private.h assigns its first slot to libnotify.
+        #[expect(unsafe_code, reason = "observe libnotify's initialization at a real fork")]
+        unsafe {
+            unsafe extern "C" {
+                #[link_name = "_os_alloc_once_table"]
+                static NOTIFY_ONCE: AtomicUsize;
+            }
+            // libplatform's OS_ONCE_DONE and OS_ONCE_IS_GEN both mean that the initializer returned.
+            let state = NOTIFY_ONCE.load(Ordering::Acquire);
+            if state != usize::MAX && state & 3 != 1 {
+                UNREADY_FORK.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+    // SAFETY: the callback uses only atomics. It lives until this isolated test process exits.
+    #[expect(unsafe_code, reason = "observe the parent immediately before fork")]
+    let registered = unsafe { libc::pthread_atfork(Some(before_fork), None, None) };
+    assert_eq!(registered, 0);
+
+    let runtime = Runtime::new().unwrap();
+    let child = spec("/bin/echo", &["ready"]);
+    std::thread::scope(|threads| {
+        let lookups = [(); 2].map(|()| {
+            let (start, ready) = std::sync::mpsc::sync_channel(1);
+            threads.spawn(move || {
+                ready.recv_timeout(Duration::from_secs(10)).unwrap();
+                let mut addresses = ("localhost", 0).to_socket_addrs().unwrap();
+                assert!(addresses.any(|address| address.ip().is_loopback()));
+            });
+            start
+        });
+        runtime.run(async |context| {
+            let token = context.tokens().acquire().await.unwrap();
+            for index in 0..9 {
+                // The first fork checks the cold parent. The remaining starts share the process with both lookups.
+                if index == 1 {
+                    for start in &lookups {
+                        start.send(()).unwrap();
+                    }
+                }
+                let result = run(context, &child, &token, std::future::pending(), |_| {})
+                    .await
+                    .unwrap();
+                assert_eq!(result.status, Status::Exited(0));
+                assert_eq!(output(&result), (b"ready\n".to_vec(), Vec::new()));
+            }
+        });
+    });
+    assert!(
+        !UNREADY_FORK.load(Ordering::Relaxed),
+        "fork saw uninitialized libnotify state"
+    );
+}
+
 /// Contract: a tree observation includes a quiet descendant and names its native byte meaning.
 /// Catches root-only sampling and reporting an estimate as an observation. On macOS, also catches a sample of resident
 /// bytes, which memory pressure lowers. The leaf retains 64 MiB of touched random data. Oracle: native root use (the

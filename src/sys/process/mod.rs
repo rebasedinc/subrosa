@@ -14,6 +14,8 @@ pub mod supervise;
 pub(in crate::sys) use linux::limits;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+pub(super) use macos::prepare_fork;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
@@ -207,6 +209,9 @@ pub(crate) fn bootstrap(args: &[&std::ffi::OsStr]) -> io::Result<()> {
         ffi::CString,
         os::{fd::AsRawFd, unix::ffi::OsStrExt},
     };
+    // A private service bootstrap forks before it creates a runtime.
+    #[cfg(target_os = "macos")]
+    prepare_fork();
     let exe = std::env::current_exe()?;
     let exe = CString::new(exe.as_os_str().as_bytes()).map_err(io::Error::other)?;
     let arguments = args

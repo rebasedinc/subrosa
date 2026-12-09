@@ -1,10 +1,23 @@
-//! macOS footprint samples of a tree and the kernel's process-memory exit detail.
+//! macOS process startup, memory samples, and the kernel's memory information at exit.
 
 use super::{Memory, Status};
 use std::{
     io,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
 };
+
+/// Initializes libnotify in the parent. A fork during the first name lookup can otherwise copy its held initialization lock.
+pub(in crate::sys) fn prepare_fork() {
+    static READY: std::sync::Once = std::sync::Once::new();
+    READY.call_once(|| {
+        // The public query in notify.h initializes the same state as libSystem's fork handler.
+        #[expect(unsafe_code, reason = "initialize libnotify through its public token query")]
+        unsafe extern "C" {
+            safe fn notify_is_valid_token(token: libc::c_int) -> bool;
+        }
+        let _ = notify_is_valid_token(0);
+    });
+}
 
 pub(super) struct Observed {
     queue: Option<OwnedFd>,

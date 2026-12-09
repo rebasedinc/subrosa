@@ -155,6 +155,8 @@ impl Runtime {
     }
     /// Creates a root runtime without starting worker threads.
     pub fn new() -> io::Result<Self> {
+        #[cfg(target_os = "macos")]
+        crate::sys::process::prepare_fork();
         #[cfg(target_os = "linux")]
         reserve_descriptors();
         let inline = Arc::new(AtomicU64::new(0));

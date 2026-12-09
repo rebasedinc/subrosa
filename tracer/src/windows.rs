@@ -1972,8 +1972,12 @@ unsafe fn listed(
     };
     let mut path = Text::new();
     let mut named = handle_path(file, &mut path);
-    // SAFETY: the caller forwards the counted name of the intercepted call, or null.
-    let pattern = if first { unsafe { unicode(name) } } else { None };
+    let pattern = if first {
+        // SAFETY: the caller forwards the counted name of the intercepted call, or null.
+        unsafe { unicode(name) }
+    } else {
+        None
+    };
     let exact = pattern.filter(|units| {
         !units.is_empty()
             && !units

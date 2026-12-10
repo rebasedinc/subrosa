@@ -35,11 +35,14 @@ pub(super) fn selected(args: &[OsString]) -> Option<&[OsString]> {
         .take_while(|arg| *arg != "--")
         .filter_map(|arg| arg.to_str())
         .any(|arg| arg == "--message-format" || arg.starts_with("--message-format="))
-        && args.iter().position(|arg| arg == "build").is_some_and(|index| {
-            index == 0
-                || args::parse(&SURFACE, &args[..=index])
-                    .is_ok_and(|parsed| parsed.commands.first().is_some_and(|command| command.name == "build"))
-        });
+        && args
+            .iter()
+            .position(|arg| arg == "build" || arg == "rustc")
+            .is_some_and(|index| {
+                index == 0
+                    || args::parse(&SURFACE, &args[..=index])
+                        .is_ok_and(|parsed| parsed.commands.first().is_some_and(|command| command.name == "build"))
+            });
     if build_json {
         return Some(args);
     }
@@ -47,6 +50,7 @@ pub(super) fn selected(args: &[OsString]) -> Option<&[OsString]> {
     if !matches!(
         first,
         "build"
+            | "rustc"
             | "metadata"
             | "locate-project"
             | "version"
@@ -73,12 +77,13 @@ fn usage(message: impl Into<String>) -> Vec<Diagnostic> {
 
 pub(super) async fn run(runtime: &rt::Context, args: &[OsString]) -> ExitCode {
     let mut stdout = io::BufWriter::new(io::stdout());
-    let build = args.iter().filter_map(|arg| arg.to_str()).find(|arg| {
+    let verb = args.iter().filter_map(|arg| arg.to_str()).find(|arg| {
         matches!(
             *arg,
-            "build" | "metadata" | "locate-project" | "version" | "--version" | "-V"
+            "build" | "rustc" | "metadata" | "locate-project" | "version" | "--version" | "-V"
         )
-    }) == Some("build");
+    });
+    let build = matches!(verb, Some("build" | "rustc"));
     let json = build
         && args
             .iter()
@@ -186,6 +191,12 @@ async fn build_messages(
     let mut crates = Vec::new();
     let mut words = words.iter().copied();
     while let Some(word) = words.next() {
+        if word == "--" {
+            if words.len() > 0 {
+                return Err(usage("this Cargo interface does not accept trailing rustc arguments"));
+            }
+            break;
+        }
         let (key, inline) = word
             .split_once('=')
             .map_or((word, None), |(key, value)| (key, Some(value)));
@@ -195,7 +206,7 @@ async fn build_messages(
                 .ok_or_else(|| usage(format!("{key} requires a value")))
         };
         match key {
-            "build" | "-q" | "--quiet" | "-v" | "--verbose" => {}
+            "build" | "rustc" | "-q" | "--quiet" | "-v" | "--verbose" => {}
             "--message-format" => {
                 let value = value()?;
                 if !value.split(',').all(|word| {

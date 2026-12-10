@@ -6,13 +6,17 @@ use std::{fs, path::Path, process::Output};
 use crate::support::{pinned, scratch, unwaited};
 
 /// External Cargo clients locate a runnable binary, identify a cache hit, and receive rustc errors as JSON.
-/// The native fixture declares the program `app`. The invalid source has a literal type mismatch, E0308.
+/// Maturin requests the cached binary with `cargo rustc`. The invalid source has a literal type mismatch, E0308.
 #[test]
 fn cargo_build_messages_name_the_artifact_and_report_compiler_failure() {
     let fixture = Scratch::new("cargo-build-messages");
     let args = ["build", "--message-format=json", "--package", "app", "--bin", "app"];
     for fresh in [false, true] {
-        let built = fixture.sr(&args);
+        let mut command = args;
+        if fresh {
+            command[0] = "rustc";
+        }
+        let built = fixture.sr(&command);
         assert_eq!(
             built.status.code(),
             Some(0),
@@ -344,6 +348,16 @@ fn plans_print_for_people_and_explain_each_feature() {
         "util/util lib target <host> has `fast`\n  because feature `fast` of `app` writes `util/…`\n  because the \
          request enables it\n"
     );
+    let forwarded = scratch.stdout(&[
+        "build",
+        "--plan",
+        "-p",
+        "app",
+        "--no-default-features",
+        "--features",
+        "util/small",
+    ]);
+    assert!(forwarded.contains("util/util lib target <host> [small]"), "{forwarded}");
     let missing = scratch.sr(&["why", "feature", "util/slow"]);
     assert_eq!(missing.status.code(), Some(1));
     assert!(

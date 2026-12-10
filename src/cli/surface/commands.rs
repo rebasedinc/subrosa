@@ -1731,6 +1731,25 @@ pub(super) const COMMANDS: &[Command] = &[
         subcommands: &[],
     },
     Command {
+        name: "report",
+        summary: "Print a report of a problem and the link to file it",
+        detail: "The report holds the release of `sr`, the OS, its version, the CPUs, the memory, and the code that you \
+                 give. It holds no path, argument, name, or value of your project or environment. Nothing leaves the \
+                 machine until you open the link, which fills in the problem form of subrosa on GitHub.",
+        group: Group::Help,
+        hidden: false,
+        options: &[],
+        args: &[Arg {
+            name: "code",
+            summary: "The diagnostic code of the problem, such as SR9001",
+            required: false,
+            values: &[],
+            rest: false,
+            many: false,
+        }],
+        subcommands: &[],
+    },
+    Command {
         name: "completions",
         summary: "Print a shell completion script",
         detail: "",

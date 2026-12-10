@@ -904,12 +904,12 @@ The tree of a git source breaks a rule of the store: an entry with a name that i
 
 ## SR9001: internal error
 
-subrosa reached a state its own checks rule out. This is a bug in subrosa, not a problem with your input or project. Please report it with the command you ran and the output of `sr --version`.
+subrosa reached a state its own checks rule out. This is a bug in subrosa, not a problem with your input or project. Run `sr report SR9001` and open its link to report it.
 
 ## SR9002: query cycle
 
-An engine query reads itself, directly or through others, so it can never be computed. This is a bug in subrosa. Please report it with the command you ran and the output of `sr --version`.
+An engine query reads itself, directly or through others, so it can never be computed. This is a bug in subrosa. Run `sr report SR9002` and open its link to report it.
 
 ## SR9003: an edit does not read back
 
-subrosa edits a manifest in place and reads the result again. The result must parse, and hold each entry of the manifest but the edited one, as it was. This is a bug in subrosa, and the command writes nothing. Please report it with the manifest and the command you ran.
+subrosa edits a manifest in place and reads the result again. The result must parse, and hold each entry of the manifest but the edited one, as it was. This is a bug in subrosa, and the command writes nothing. Run `sr report SR9003` and open its link to report it.

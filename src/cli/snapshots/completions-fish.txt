@@ -14,7 +14,7 @@ function __sr_path
             case '-*'
             case '*'
                 switch "$path $word"
-                    case 'sr init' 'sr new' 'sr import' 'sr export' 'sr build' 'sr check' 'sr run' 'sr test' 'sr bench' 'sr fuzz' 'sr doc' 'sr fmt' 'sr fix' 'sr ci' 'sr ci verify' 'sr preinstantiate' 'sr self' 'sr self update' 'sr self rollback' 'sr query' 'sr query evidence' 'sr query invariants' 'sr query config' 'sr query toolchain' 'sr query inventory' 'sr query timings' 'sr why' 'sr why feature' 'sr why lock' 'sr why package' 'sr why rebuild' 'sr editor' 'sr editor project' 'sr editor check' 'sr lock' 'sr update' 'sr add' 'sr remove' 'sr fetch' 'sr vendor' 'sr package' 'sr publish' 'sr yank' 'sr help' 'sr explain' 'sr completions' 'sr clean' 'sr store' 'sr store gc' 'sr store stats' 'sr store publish' 'sr store verify'
+                    case 'sr init' 'sr new' 'sr import' 'sr export' 'sr build' 'sr check' 'sr run' 'sr test' 'sr bench' 'sr fuzz' 'sr doc' 'sr fmt' 'sr fix' 'sr ci' 'sr ci verify' 'sr preinstantiate' 'sr self' 'sr self update' 'sr self rollback' 'sr query' 'sr query evidence' 'sr query invariants' 'sr query config' 'sr query toolchain' 'sr query inventory' 'sr query timings' 'sr why' 'sr why feature' 'sr why lock' 'sr why package' 'sr why rebuild' 'sr editor' 'sr editor project' 'sr editor check' 'sr lock' 'sr update' 'sr add' 'sr remove' 'sr fetch' 'sr vendor' 'sr package' 'sr publish' 'sr yank' 'sr help' 'sr explain' 'sr report' 'sr completions' 'sr clean' 'sr store' 'sr store gc' 'sr store stats' 'sr store publish' 'sr store verify'
                         set path "$path $word"
                 end
         end
@@ -102,6 +102,7 @@ complete -c sr -n 'test (__sr_path) = \'sr\'' -a 'publish' -d 'Publish each pack
 complete -c sr -n 'test (__sr_path) = \'sr\'' -a 'yank' -d 'Yank a version of a package'
 complete -c sr -n 'test (__sr_path) = \'sr\'' -a 'help' -d 'Show help for subrosa or a command'
 complete -c sr -n 'test (__sr_path) = \'sr\'' -a 'explain' -d 'Explain a diagnostic code'
+complete -c sr -n 'test (__sr_path) = \'sr\'' -a 'report' -d 'Print a report of a problem and the link to file it'
 complete -c sr -n 'test (__sr_path) = \'sr\'' -a 'completions' -d 'Print a shell completion script'
 complete -c sr -n 'test (__sr_path) = \'sr\'' -a 'clean' -d 'Remove the build state of this workspace'
 complete -c sr -n 'test (__sr_path) = \'sr\'' -a 'store' -d 'Manage the store of this machine'
@@ -711,6 +712,14 @@ complete -c sr -n 'test (__sr_path) = \'sr explain\'' -l set -d 'Override a conf
 complete -c sr -n 'test (__sr_path) = \'sr explain\'' -l offline -d 'Use no network, and name what the store lacks'
 complete -c sr -n 'test (__sr_path) = \'sr explain\'' -l jobs -d 'Run at most this many actions and tool threads at once (the machine key `jobs`)'
 complete -c sr -n 'test (__sr_path) = \'sr explain\'' -l trace -d 'Write a Chrome trace of the command to this file'
+complete -c sr -n 'test (__sr_path) = \'sr report\'' -l help -d 'Show help'
+complete -c sr -n 'test (__sr_path) = \'sr report\'' -l version -d 'Show version'
+complete -c sr -n 'test (__sr_path) = \'sr report\'' -l format -d 'human or json'
+complete -c sr -n 'test (__sr_path) = \'sr report\'' -l color -d 'auto, always, or never'
+complete -c sr -n 'test (__sr_path) = \'sr report\'' -l set -d 'Override a configuration key for this run'
+complete -c sr -n 'test (__sr_path) = \'sr report\'' -l offline -d 'Use no network, and name what the store lacks'
+complete -c sr -n 'test (__sr_path) = \'sr report\'' -l jobs -d 'Run at most this many actions and tool threads at once (the machine key `jobs`)'
+complete -c sr -n 'test (__sr_path) = \'sr report\'' -l trace -d 'Write a Chrome trace of the command to this file'
 complete -c sr -n 'test (__sr_path) = \'sr completions\'' -a 'bash' -d 'The shell to complete for'
 complete -c sr -n 'test (__sr_path) = \'sr completions\'' -a 'zsh' -d 'The shell to complete for'
 complete -c sr -n 'test (__sr_path) = \'sr completions\'' -a 'fish' -d 'The shell to complete for'

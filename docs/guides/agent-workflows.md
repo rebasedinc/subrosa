@@ -39,6 +39,17 @@ names each pass that differed, and its notes name the files of both outputs.
 Run `sr why rebuild <crate>` to see which input caused an action to run.
 Run `sr explain <code>` for a diagnostic such as `SR5018`.
 
+## Report a bug in subrosa
+
+1. Run `sr --format json report <code>`, with the code of the failure. Read the `report` record.
+2. Draft one issue for `rebasedinc/subrosa`: the command, what you expected, what happened, `rustc -V`, and the record
+   in a `json` code block.
+3. Remove each private path and name from the draft. Show the draft to the developer.
+4. After approval, run `gh issue create --repo rebasedinc/subrosa --title <title> --body-file <draft>`.
+
+Put this line in the agent instructions of a project: "For a bug in subrosa, follow `Report a bug in subrosa` in the
+subrosa agent guide."
+
 ## Run a program
 
 1. Run `sr --format json run` from the workspace. The build records come first. A failed build starts no program.

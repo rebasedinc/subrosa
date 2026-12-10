@@ -508,8 +508,7 @@ pub(super) async fn run(
     };
     let what = (Mode::Build, self::request(parsed, Mode::Build)?, After::Program(&named));
     let Some(program) = build(runtime, (parsed, None), what, format, environment, (stdout, stderr)).await? else {
-        let error =
-            Diagnostic::error("SR9001", "internal error: `sr run` built no program").help("report this bug in subrosa");
+        let error = Diagnostic::error("SR9001", "internal error: `sr run` built no program");
         return Err((vec![error], EXIT_FAILED));
     };
     // The first argument of the program is its path below the working directory, as `cargo run` gives it. The path of

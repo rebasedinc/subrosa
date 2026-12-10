@@ -6,12 +6,17 @@ body:
   - type: markdown
     attributes:
       value: |
+        Run `sr report` and open the link that it prints. The link fills in the report below.
         For a suspected vulnerability, use the [private reporting instructions](https://github.com/rebasedinc/subrosa/blob/main/SECURITY.md).
-        Maintainers may send the issue title and body to OpenAI for triage. Use synthetic examples for private projects.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What did you run, and what happened?
+      description: Give the command, what you expected, and what happened. Add the output of `rustc -V`. Read each pasted line for private paths and names first.
+    validations:
+      required: true
   - type: textarea
     id: report
     attributes:
-      label: Problem report
-      description: Describe what you expected and what happened. Paste your reviewed snapshot if you have one.
-    validations:
-      required: true
+      label: Report
+      description: The output of `sr report`.

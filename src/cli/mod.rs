@@ -27,6 +27,8 @@ mod query;
 mod records;
 mod release;
 pub mod render;
+mod report;
+pub use report::report_panics;
 mod store;
 pub(crate) mod surface;
 pub mod term;
@@ -451,7 +453,10 @@ async fn respond(
     }
     let command = parsed.commands.iter().map(|command| command.name).collect::<Vec<_>>();
     let named = parsed.command_path();
-    let surface_only = matches!(command.as_slice(), ["help"] | ["explain"] | ["completions"]);
+    let surface_only = matches!(
+        command.as_slice(),
+        ["help"] | ["explain"] | ["report"] | ["completions"]
+    );
     if RUN_ONLY && !surface_only && command != ["ci", "verify"] && !(command == ["test"] && parsed.flag("run-bundle")) {
         let error = Diagnostic::error("SR0019", format!("this release of subrosa does not run `{named}`"))
             .note("the release for riscv64gc, powerpc64le, and s390x Linux runs only `sr test --run-bundle` and `sr ci verify`")
@@ -483,6 +488,10 @@ async fn respond(
         // `explain` and `completions` require their argument, so `missing_argument`
         // guarantees the `parsed.args[0]` reads below.
         ["explain"] => return explain(surface, &parsed.args[0], format, style, environment.width),
+        ["report"] => {
+            let code = parsed.args.first().map(|code| known(surface, code)).transpose()?;
+            return Ok(report::run(code.map(|entry| entry.code), format, stderr));
+        }
         // The parser accepted the shell from the surface table, and a test
         // checks that every shell there has a script.
         ["completions"] => {
@@ -495,8 +504,7 @@ async fn respond(
                     let diagnostic = Diagnostic::error(
                         "SR9001",
                         format!("internal error: no completion script for `{}`", parsed.args[0]),
-                    )
-                    .help("report this bug in subrosa");
+                    );
                     fail(diagnostic, EXIT_FAILED)
                 });
         }
@@ -588,7 +596,7 @@ async fn respond(
 async fn boundary(runtime: &rt::Context, command: &[&str], parsed: &Parsed) -> Result<(), Failed> {
     match command {
         ["check" | "build" | "test" | "run" | "doc" | "clean"]
-        | ["init" | "import" | "new" | "help" | "explain" | "completions" | "yank" | "why" | "editor"]
+        | ["init" | "import" | "new" | "help" | "explain" | "report" | "completions" | "yank" | "why" | "editor"]
         | ["self" | "store" | "debug", ..]
         | ["query", "config"]
         | ["ci", "verify"]
@@ -660,12 +668,17 @@ fn help_for(
     Ok(help(&commands))
 }
 
-fn explain(surface: &Surface, code: &str, format: Format, style: Style, width: usize) -> Result<String, Failed> {
-    let Some(entry) = surface.code(code) else {
+/// The entry of the diagnostic code `code`, or SR0007.
+fn known(surface: &Surface, code: &str) -> Result<&'static surface::Code, Failed> {
+    surface.code(code).ok_or_else(|| {
         let diagnostic = Diagnostic::error("SR0007", format!("`{code}` is not a subrosa diagnostic code"))
             .help("codes look like `SR0002` and appear in brackets after `error`");
-        return Err(fail(diagnostic, EXIT_USAGE));
-    };
+        fail(diagnostic, EXIT_USAGE)
+    })
+}
+
+fn explain(surface: &Surface, code: &str, format: Format, style: Style, width: usize) -> Result<String, Failed> {
+    let entry = known(surface, code)?;
     Ok(match format {
         Format::Human => {
             let mut out = String::new();

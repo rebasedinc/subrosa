@@ -823,7 +823,7 @@ async fn child(
             "" => crashed,
             head => crashed.note(format!("its standard error begins:\n{head}")),
         };
-        diagnostics.push(crashed.help("report this bug in subrosa"));
+        diagnostics.push(crashed);
     }
     if let Some(failed) = diagnostics.iter_mut().find(|line| line.code == "SR5003") {
         failed.notes.extend(compiler);

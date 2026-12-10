@@ -1288,9 +1288,7 @@ fn unbound(lock: &Lock, request: &ResolveRequest, names: &Interner) -> Result<Lo
                 "internal error: a requirement of `{}` decides a record that it does not bind",
                 member.name
             );
-            return Err(vec![
-                Diagnostic::error("SR9001", message).help("report this bug in subrosa"),
-            ]);
+            return Err(vec![Diagnostic::error("SR9001", message)]);
         }
         member.deps.retain(|identity| !decided.contains(identity.as_str()));
     }

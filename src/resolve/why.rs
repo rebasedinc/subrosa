@@ -72,7 +72,7 @@ impl Query for Explained {
         let (outcome, ..) = solve(cx, &mut metadata, &default, Arc::new(pinned), now).await?;
         let solution = outcome.map_err(|_| {
             let message = format!("internal error: `{file}` does not solve with its own versions");
-            vec![Diagnostic::error("SR9001", message).help("report this bug in subrosa")]
+            vec![Diagnostic::error("SR9001", message)]
         })?;
         let mut whys = Vec::new();
         for (record, selected) in solution.records().iter().enumerate() {

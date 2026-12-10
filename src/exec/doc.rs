@@ -1502,7 +1502,7 @@ pub(super) fn waits_at_the_end() -> Failed {
 
 /// SR9001: a doc node ran in a state that its needs rule out (`what`).
 fn out_of_order(what: &str) -> Failed {
-    vec![Diagnostic::error("SR9001", format!("{what} ran")).help("report this bug in subrosa")]
+    vec![Diagnostic::error("SR9001", format!("{what} ran"))]
 }
 
 /// SR5013: a write into the doc directory `dir` failed.

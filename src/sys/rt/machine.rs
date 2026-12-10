@@ -314,6 +314,12 @@ pub(crate) fn memory() -> io::Result<(u64, bool)> {
     Ok((ceiling - reserve(ceiling), memory.pressed()))
 }
 
+/// The physical memory of the host, and the smallest enforced memory limit of this process, in bytes.
+pub(crate) fn installed() -> io::Result<(u64, Option<u64>)> {
+    let memory = host::memory()?;
+    Ok((memory.total, memory.limit.map(|(limit, _)| limit)))
+}
+
 /// The hard limit of all action trees. The host ceiling already leaves a quarter of physical memory outside them.
 /// A smaller controller must also leave room for the build processes that share it.
 #[cfg(target_os = "linux")]

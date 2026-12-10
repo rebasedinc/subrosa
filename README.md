@@ -113,7 +113,7 @@ Bun's own build produced both executables. Each passed 116 runtime cases and ski
 Import reported all 1,022 dependency requirements that export changed across 131 packages.
 [Bun comparison](benchmarks/bun/README.md) · [Migration](docs/guides/migrate.md) · [Export limits](docs/guides/export.md)
 
-If you try a workspace, share the project revision, OS, command, and result. For a failure, include the `SR` diagnostic.
+To report a problem, run `sr report` and open the link that it prints. After a failure, give its code: `sr report SR5076`.
 [Report a problem](https://github.com/rebasedinc/subrosa/issues) · [Beta support and limits](docs/guides/reference/support.md)
 
 ## Measured build performance

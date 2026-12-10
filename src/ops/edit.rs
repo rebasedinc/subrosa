@@ -2929,8 +2929,7 @@ impl Document {
                     "internal error: the edit of `{key}` in `{}` does not read back",
                     self.file
                 ),
-            )
-            .help("report this bug in subrosa"),
+            ),
             edit::Refused::Shape(at) => self.shape(&at),
             edit::Refused::Invalid => unedited(&self.file, "it does not parse"),
             edit::Refused::Absent => unedited(&self.file, &format!("it has no `{key}`")),

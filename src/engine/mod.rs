@@ -2124,10 +2124,10 @@ impl Engine {
             };
         }
         if record.busy {
-            return Err(vec![
-                Diagnostic::error("SR9002", format!("`{}` depends on itself", self.describe(id)))
-                    .help("report this bug in subrosa"),
-            ]);
+            return Err(vec![Diagnostic::error(
+                "SR9002",
+                format!("`{}` depends on itself", self.describe(id)),
+            )]);
         }
         let kind = self.kinds[usize::from(record.kind)];
         let green = match &record.value {
@@ -2505,7 +2505,7 @@ fn spellings(path: &Path, roots: &[(PathBuf, PathBuf)]) -> (PathBuf, Option<Path
 }
 
 fn internal(message: String) -> Failure {
-    vec![Diagnostic::error("SR9001", format!("internal error: {message}")).help("report this bug in subrosa")]
+    vec![Diagnostic::error("SR9001", format!("internal error: {message}"))]
 }
 
 #[cfg(test)]

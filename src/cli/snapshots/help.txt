@@ -42,6 +42,7 @@ Publish
 Help
   help            Show help for subrosa or a command
   explain         Explain a diagnostic code
+  report          Print a report of a problem and the link to file it
 
 Setup
   self            Manage the installed sr executable

@@ -113,7 +113,12 @@ impl Diagnostic {
         Self::new(Severity::Warning, code, message)
     }
 
+    /// A new diagnostic. A code of the class SR9 marks a bug in subrosa, so its help names the command that reports it.
     fn new(severity: Severity, code: &'static str, message: impl Into<String>) -> Self {
+        let help = match code.starts_with("SR9") {
+            true => vec![format!("run `sr report {code}` and open its link to report this bug")],
+            false => Vec::new(),
+        };
         Self(Box::new(Report {
             severity,
             code,
@@ -121,7 +126,7 @@ impl Diagnostic {
             source: None,
             labels: Vec::new(),
             notes: Vec::new(),
-            help: Vec::new(),
+            help,
         }))
     }
 

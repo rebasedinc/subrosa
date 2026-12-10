@@ -10,7 +10,7 @@ _sr() {
             -*) ;;
             *)
                 case "$path $word" in
-                    "sr init"|"sr new"|"sr import"|"sr export"|"sr build"|"sr check"|"sr run"|"sr test"|"sr bench"|"sr fuzz"|"sr doc"|"sr fmt"|"sr fix"|"sr ci"|"sr ci verify"|"sr preinstantiate"|"sr self"|"sr self update"|"sr self rollback"|"sr query"|"sr query evidence"|"sr query invariants"|"sr query config"|"sr query toolchain"|"sr query inventory"|"sr query timings"|"sr why"|"sr why feature"|"sr why lock"|"sr why package"|"sr why rebuild"|"sr editor"|"sr editor project"|"sr editor check"|"sr lock"|"sr update"|"sr add"|"sr remove"|"sr fetch"|"sr vendor"|"sr package"|"sr publish"|"sr yank"|"sr help"|"sr explain"|"sr completions"|"sr clean"|"sr store"|"sr store gc"|"sr store stats"|"sr store publish"|"sr store verify") path="$path $word" ;;
+                    "sr init"|"sr new"|"sr import"|"sr export"|"sr build"|"sr check"|"sr run"|"sr test"|"sr bench"|"sr fuzz"|"sr doc"|"sr fmt"|"sr fix"|"sr ci"|"sr ci verify"|"sr preinstantiate"|"sr self"|"sr self update"|"sr self rollback"|"sr query"|"sr query evidence"|"sr query invariants"|"sr query config"|"sr query toolchain"|"sr query inventory"|"sr query timings"|"sr why"|"sr why feature"|"sr why lock"|"sr why package"|"sr why rebuild"|"sr editor"|"sr editor project"|"sr editor check"|"sr lock"|"sr update"|"sr add"|"sr remove"|"sr fetch"|"sr vendor"|"sr package"|"sr publish"|"sr yank"|"sr help"|"sr explain"|"sr report"|"sr completions"|"sr clean"|"sr store"|"sr store gc"|"sr store stats"|"sr store publish"|"sr store verify") path="$path $word" ;;
                 esac ;;
         esac
     done
@@ -68,7 +68,7 @@ _sr() {
     esac
     local words=
     case "$path" in
-        "sr") words="init new import export build check run test bench fuzz doc fmt fix ci preinstantiate self query why editor lock update add remove fetch vendor package publish yank help explain completions clean store --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr") words="init new import export build check run test bench fuzz doc fmt fix ci preinstantiate self query why editor lock update add remove fetch vendor package publish yank help explain report completions clean store --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr init") words="--lib --name --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr new") words="--lib --name --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr import") words="--check --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
@@ -114,6 +114,7 @@ _sr() {
         "sr yank") words="--undo --registry --token --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr help") words="--help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr explain") words="--help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr report") words="--help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr completions") words="bash zsh fish powershell --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr clean") words="--help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr store") words="gc stats publish verify --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;

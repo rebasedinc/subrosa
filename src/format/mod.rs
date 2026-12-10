@@ -55,6 +55,21 @@ pub(crate) fn percent_decoded(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// `text` with each byte but an unreserved one as `%` and two uppercase hex digits (RFC 3986, Sections 2.1 and 2.3).
+pub(crate) fn percent_encoded(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => out.push(char::from(byte)),
+            byte => {
+                let hex = |digit: u8| char::from(b"0123456789ABCDEF"[usize::from(digit)]);
+                out.extend(['%', hex(byte >> 4), hex(byte & 15)]);
+            }
+        }
+    }
+    out
+}
+
 /// The number that `text` writes in decimal digits, with no sign and no leading zero. `None` for another text, and for
 /// a number that `u64` does not hold.
 pub(crate) fn decimal(text: &str) -> Option<u64> {

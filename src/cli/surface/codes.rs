@@ -1923,21 +1923,19 @@ pub(super) const CODES: &[Code] = &[
         code: "SR9001",
         summary: "internal error",
         explanation: "subrosa reached a state its own checks rule out. This is a bug in subrosa, not a problem with \
-                      your input or project. Please report it with the command you ran and the output of \
-                      `sr --version`.",
+                      your input or project. Run `sr report SR9001` and open its link to report it.",
     },
     Code {
         code: "SR9002",
         summary: "query cycle",
         explanation: "An engine query reads itself, directly or through others, so it can never be computed. \
-                      This is a bug in subrosa. Please report it with the command you ran and the output of \
-                      `sr --version`.",
+                      This is a bug in subrosa. Run `sr report SR9002` and open its link to report it.",
     },
     Code {
         code: "SR9003",
         summary: "an edit does not read back",
         explanation: "subrosa edits a manifest in place and reads the result again. The result must parse, and hold \
                       each entry of the manifest but the edited one, as it was. This is a bug in subrosa, and the \
-                      command writes nothing. Please report it with the manifest and the command you ran.",
+                      command writes nothing. Run `sr report SR9003` and open its link to report it.",
     },
 ];

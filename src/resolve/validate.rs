@@ -195,7 +195,7 @@ pub(super) struct Validator<'a, I> {
 /// SR9001: the answer of the solver breaks the rule that `detail` names.
 fn broken(detail: &str) -> Stop {
     let message = format!("internal error: the answer of the solver breaks a rule: {detail}");
-    Stop::Failed(Diagnostic::error("SR9001", message).help("report this bug in subrosa"))
+    Stop::Failed(Diagnostic::error("SR9001", message))
 }
 
 /// The member of a set for value `index`.

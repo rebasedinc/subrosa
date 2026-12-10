@@ -9,7 +9,7 @@ const HEADER: &[u8] = b"sr-admit\x01";
 
 /// The namespace version of the admission messages, native ledger, and shared files.
 /// Processes with different versions use separate services.
-pub const WIRE: u32 = 19;
+pub const WIRE: u32 = 20;
 
 /// The most additional case identities in one offer for a waiting local place.
 pub const CASES: usize = 64;

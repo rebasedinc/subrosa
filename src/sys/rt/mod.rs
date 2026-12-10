@@ -15,7 +15,9 @@ pub(crate) use machine::private_root;
 pub(crate) use machine::process_namespace;
 #[cfg(target_os = "macos")]
 pub use machine::short_temporary;
-pub(crate) use machine::{Holder, ROOT as ADMISSION_ROOT, capacity, flush, holders, memory, record, waiting};
+pub(crate) use machine::{
+    Holder, ROOT as ADMISSION_ROOT, capacity, flush, holders, installed, memory, record, waiting,
+};
 mod tokens;
 mod trace;
 

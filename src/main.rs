@@ -38,6 +38,7 @@ fn main() -> ExitCode {
     if let Some(code) = subrosa::view::cargo::serve(&args) {
         return ExitCode::from(code);
     }
+    cli::report_panics();
     let runtime = match Runtime::for_machine() {
         Ok(runtime) => runtime,
         Err(error) => {

@@ -49,6 +49,7 @@ Publish
 Help
   help            Show help for subrosa or a command
   explain         Explain a diagnostic code
+  report          Print a report of a problem and the link to file it
 
 Setup
   self            Manage the installed sr executable
@@ -1504,6 +1505,35 @@ Usage: sr explain [options] <code>
 
 Arguments
   <code>  A diagnostic code, such as SR0002
+
+Options
+  -h, --help             Show help
+  -V, --version          Show version
+      --format <format>  human or json
+      --color <when>     auto, always, or never
+      --set <key=value>  Override a configuration key for this run
+      --offline          Use no network, and name what the store lacks
+  -j, --jobs <n>         Run at most this many actions and tool threads at once
+                         (the machine key `jobs`)
+      --trace <file>     Write a Chrome trace of the command to this file
+
+Everything is experimental in 0.x.
+```
+
+## `sr report`
+
+```text
+sr report — Print a report of a problem and the link to file it
+
+The report holds the release of `sr`, the OS, its version, the CPUs, the memory,
+and the code that you give. It holds no path, argument, name, or value of your
+project or environment. Nothing leaves the machine until you open the link,
+which fills in the problem form of subrosa on GitHub.
+
+Usage: sr report [options] [code]
+
+Arguments
+  <code>  The diagnostic code of the problem, such as SR9001
 
 Options
   -h, --help             Show help

@@ -146,7 +146,7 @@ impl<T: Clone> Listed<T> {
         let items = list.and_then(|list| list.items.as_deref());
         items.map(<[T]>::to_vec).ok_or_else(|| {
             let message = format!("internal error: the state holds no {what} of a request");
-            vec![Diagnostic::error("SR9001", message).help("report this bug in subrosa")]
+            vec![Diagnostic::error("SR9001", message)]
         })
     }
 }

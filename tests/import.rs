@@ -4903,6 +4903,7 @@ fn each_project_command_of_a_cargo_checkout_stops_before_any_effect() {
         ("yank", Class::Free(&["yank", "app@0.1.0"])),
         ("help", Class::Free(&["help"])),
         ("explain", Class::Free(&["explain", "SR1010"])),
+        ("report", Class::Free(&["report", "SR1010"])),
         ("completions", Class::Free(&["completions", "bash"])),
         ("clean", Class::Trial),
         ("store", Class::Free(&["store"])),

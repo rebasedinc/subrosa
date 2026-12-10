@@ -5,6 +5,7 @@ mod lock;
 mod plan;
 mod query;
 mod release;
+mod report;
 mod support;
 
 /// Starts a child that the test interrupts, including when the shell ignores SIGINT for background jobs.

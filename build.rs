@@ -119,6 +119,11 @@ fn build() -> Result<(), String> {
     if target.is_empty() {
         return fs::write(&library, b"").map_err(|error| format!("cannot write `{}`: {error}", library.display()));
     }
+    tracer(&target, &arch, &out, &library)
+}
+
+/// Compiles the tracer for one target with the pinned toolchain.
+fn tracer(target: &str, arch: &str, out: &Path, library: &Path) -> Result<(), String> {
     let rustc = variable("RUSTC")?;
     let source = Path::new(&variable("CARGO_MANIFEST_DIR")?).join("tracer/src");
     // The library names no directory of the checkout, so each checkout gives the same bytes.
@@ -129,10 +134,10 @@ fn build() -> Result<(), String> {
     compile
         .env("SUBROSA_OBSERVATION", observation()?)
         .args(FLAGS)
-        .args(["--target", &target])
+        .args(["--target", target])
         .arg(remap)
         .arg("-o")
-        .arg(&library);
+        .arg(library);
     if target.ends_with("-apple-darwin") {
         // Use the target linker or the compiler path that the build runner resolved for this target.
         // A nested rustc otherwise runs the system cc, which can require arm64e on an Arm64 host.

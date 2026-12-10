@@ -251,6 +251,7 @@ def run_host(args):
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser()
     parser.add_argument("--source", default=".")
     parser.add_argument("--sha", required=True)

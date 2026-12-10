@@ -155,8 +155,11 @@ fn tracer(target: &str, arch: &str, out: &Path, library: &Path, musl: bool) -> R
             let aarch64 = arch == "aarch64";
             if musl {
                 compile.args(["--cfg", "subrosa_musl"]);
-                let mut symbols: Vec<_> = LIBC.iter().flat_map(|(_, names)| names.iter().copied())
-                    .filter(|&name| name != "__register_atfork").collect();
+                let mut symbols: Vec<_> = LIBC
+                    .iter()
+                    .flat_map(|(_, names)| names.iter().copied())
+                    .filter(|&name| name != "__register_atfork")
+                    .collect();
                 symbols.extend(["pthread_atfork", "dlclose"]);
                 stub(&lld, &stubs, ("libc.so", "libc"), &[("", &symbols)], aarch64)?;
             } else {

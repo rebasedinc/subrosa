@@ -1,6 +1,11 @@
 //! `sr import`: writes native manifests and a lock for a Cargo workspace and prints the report.
 
-use std::{fmt::Write as _, io::{self, IsTerminal, Read, Write}, path::Path, time::{Duration, Instant}};
+use std::{
+    fmt::Write as _,
+    io::{self, IsTerminal, Read, Write},
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use super::{
     EXIT_FAILED, Environment, Failed, Format,
@@ -45,8 +50,11 @@ pub(super) async fn run(
         false => {
             let choose: Option<fn(&[String]) -> bool> = if apply {
                 Some(|_| true)
-            } else if format == Format::Human && io::stdin().is_terminal() && io::stderr().is_terminal()
-                && std::env::var_os("CI").is_none() {
+            } else if format == Format::Human
+                && io::stdin().is_terminal()
+                && io::stderr().is_terminal()
+                && std::env::var_os("CI").is_none()
+            {
                 Some(confirm)
             } else {
                 None
@@ -57,7 +65,13 @@ pub(super) async fn run(
     };
     let mut line = Writer::new();
     // A check writes no file, so it names none.
-    for file in imported.written.iter().chain(&imported.locks).chain(&imported.fixed).filter(|_| !check) {
+    for file in imported
+        .written
+        .iter()
+        .chain(&imported.locks)
+        .chain(&imported.fixed)
+        .filter(|_| !check)
+    {
         // A closed output ends the results. It is not a failure.
         let written = match format {
             Format::Human => writeln!(stdout, "wrote {file}"),
@@ -198,9 +212,16 @@ pub(super) async fn run(
 fn confirm(files: &[String]) -> bool {
     let mut out = io::stderr().lock();
     for file in files {
-        if writeln!(out, "Replace Cargo commands in {file}").is_err() { return false; }
+        if writeln!(out, "Replace Cargo commands in {file}").is_err() {
+            return false;
+        }
     }
-    if write!(out, "Apply these fixes? [y/N] ").and_then(|()| out.flush()).is_err() { return false; }
+    if write!(out, "Apply these fixes? [y/N] ")
+        .and_then(|()| out.flush())
+        .is_err()
+    {
+        return false;
+    }
     drop(out);
     let (send, reply) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -208,7 +229,7 @@ fn confirm(files: &[String]) -> bool {
         let accepted = io::BufRead::read_line(&mut io::stdin().lock().take(16), &mut answer).is_ok()
             && matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes");
         // The prompt can expire while the terminal waits for input.
-        let _ = send.send(accepted);
+        send.send(accepted).unwrap_or(());
     });
     reply.recv_timeout(Duration::from_secs(120)).unwrap_or(false)
 }

@@ -21,8 +21,8 @@ pub(in crate::ops) use crate::engine::inputs::stale;
 pub(in crate::ops) use accept::recover;
 pub(crate) use accept::{Refused, accept, state};
 pub(in crate::ops) use build::built;
-pub use build::{Build, evidence, execute, test, unbundled};
 pub(crate) use build::cargo_build;
+pub use build::{Build, evidence, execute, test, unbundled};
 pub use contexts::{Contexts, contexts};
 use machine::machine;
 pub(in crate::ops) use machine::machine_of;
@@ -355,7 +355,8 @@ pub(crate) async fn cargo_facts(runtime: &rt::Context, request: &Request<'_>, fu
         } else {
             session.engine.get::<crate::view::Facts>(runtime, root).await
         }
-    }).await
+    })
+    .await
 }
 
 /// The units and actions of a plan, with the names that they hold.

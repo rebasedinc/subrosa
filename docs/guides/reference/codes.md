@@ -476,7 +476,7 @@ After a build, subrosa copies the selected public products from the store into `
 
 ## SR5014: the tracer does not serve the host of the toolchain
 
-subrosa runs each action under its tracer, a library that `sr` carries for the processes of its own host. That host is x86_64 or AArch64 Linux with glibc, arm64 macOS, or x64 Windows. The toolchain of the project runs on another host, so the tracer cannot enter its processes, and each traced action fails. The note names both hosts. Examples are an x86_64 toolchain under Rosetta, a musl toolchain on a host with musl alone, and an i686 toolchain on Windows. Select a toolchain of the host of `sr`.
+The toolchain runs on a host that this tracer cannot observe. Linux x86_64 and AArch64 releases carry tracers for GNU and musl toolchains of the same architecture. macOS supports arm64. Windows supports x86_64. Select a toolchain for a supported host.
 
 ## SR5015: a file of `tests/` that no compile reads
 

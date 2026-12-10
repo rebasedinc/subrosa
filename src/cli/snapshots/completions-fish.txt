@@ -9,7 +9,7 @@ function __sr_path
             continue
         end
         switch $word
-            case --format --color --set --jobs -j --trace --site --verifier --registry --token --package -p --when --features -F --path --git --rev --tag --branch --advisory --precise --kind --target --profile --crate --field --view --out --lock --mode --fact --output --shards --weights --partition --plan-file --record --since --base --stdin --sanitize --runs --seconds --seed --input --junit --edits --coverage --bundle --run-bundle --bin --example --name
+            case --format --color --set --jobs -j --trace --site --verifier --registry --token --package -p --when --features -F --path --git --rev --tag --branch --advisory --precise --kind --target --profile --crate --field --view --out --lock --mode --fact --output --shards --weights --partition --plan-file --record --since --base --stdin --sanitize --runs --seconds --seed --input --junit --edits --coverage --bundle --run-bundle --bin --example --message-format --name
                 set skip 1
             case '-*'
             case '*'
@@ -72,6 +72,7 @@ complete -c sr -l bundle -x -a ''
 complete -c sr -l run-bundle -x -a ''
 complete -c sr -l bin -x -a ''
 complete -c sr -l example -x -a ''
+complete -c sr -l message-format -x -a 'json'
 complete -c sr -l name -x -a ''
 complete -c sr -n 'test (__sr_path) = \'sr\'' -a 'init' -d 'Create a package in an existing directory'
 complete -c sr -n 'test (__sr_path) = \'sr\'' -a 'new' -d 'Create a package in a new directory'
@@ -134,7 +135,9 @@ complete -c sr -n 'test (__sr_path) = \'sr new\'' -l set -d 'Override a configur
 complete -c sr -n 'test (__sr_path) = \'sr new\'' -l offline -d 'Use no network, and name what the store lacks'
 complete -c sr -n 'test (__sr_path) = \'sr new\'' -l jobs -d 'Run at most this many actions and tool threads at once (the machine key `jobs`)'
 complete -c sr -n 'test (__sr_path) = \'sr new\'' -l trace -d 'Write a Chrome trace of the command to this file'
-complete -c sr -n 'test (__sr_path) = \'sr import\'' -l check -d 'Write nothing: import into a private copy, build it, and report'
+complete -c sr -n 'test (__sr_path) = \'sr import\'' -l check -d 'Build once in a private copy with the machine store'
+complete -c sr -n 'test (__sr_path) = \'sr import\'' -l trial -d 'Measure fetch, builds, reuse, and a leaf edit in a private copy with an empty store'
+complete -c sr -n 'test (__sr_path) = \'sr import\'' -l apply-fixes -d 'Replace supported Cargo commands in task files without a terminal prompt'
 complete -c sr -n 'test (__sr_path) = \'sr import\'' -l help -d 'Show help'
 complete -c sr -n 'test (__sr_path) = \'sr import\'' -l version -d 'Show version'
 complete -c sr -n 'test (__sr_path) = \'sr import\'' -l format -d 'human or json'
@@ -170,6 +173,7 @@ complete -c sr -n 'test (__sr_path) = \'sr build\'' -l locked -d 'Fail when a lo
 complete -c sr -n 'test (__sr_path) = \'sr build\'' -l since -d 'Run only the work that the changes since this revision can affect (`<revision>...` for the merge base)'
 complete -c sr -n 'test (__sr_path) = \'sr build\'' -l sanitize -d 'Build each unit of the target with this sanitizer, on the nightly toolchain'
 complete -c sr -n 'test (__sr_path) = \'sr build\'' -l deps -d 'Build only the third-party units, from the manifests and the lock'
+complete -c sr -n 'test (__sr_path) = \'sr build\'' -l message-format -d 'Emit Cargo compiler messages for external tools'
 complete -c sr -n 'test (__sr_path) = \'sr build\'' -l help -d 'Show help'
 complete -c sr -n 'test (__sr_path) = \'sr build\'' -l version -d 'Show version'
 complete -c sr -n 'test (__sr_path) = \'sr build\'' -l format -d 'human or json'

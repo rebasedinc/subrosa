@@ -85,7 +85,13 @@ impl Query for Sysroot {
 
     async fn compute(cx: &mut Cx<'_>, (manifest, components): &Self::Key) -> Result<PathBuf, Failure> {
         let (store, net, dist) = installer(cx).await?;
-        let (view, paths) = view(cx.runtime(), (&net, &store, &dist), (*manifest, components), cx.counts()).await?;
+        let (view, paths) = view(
+            cx.runtime(),
+            (&net, &store, &dist),
+            (*manifest, components),
+            cx.counts(),
+        )
+        .await?;
         for path in paths {
             cx.get::<Written>(&path).await?;
         }
@@ -372,9 +378,12 @@ pub(crate) fn host() -> Option<String> {
                         "aarch64" => "/lib/ld-linux-aarch64.so.1",
                         _ => return true,
                     };
-                    Path::new(&loader).is_file() && (Path::new("/etc/alpine-release").is_file() || !Path::new(gnu).is_file())
+                    Path::new(&loader).is_file()
+                        && (Path::new("/etc/alpine-release").is_file() || !Path::new(gnu).is_file())
                 });
-                if *musl { return Some(format!("{arch}-unknown-linux-musl")); }
+                if *musl {
+                    return Some(format!("{arch}-unknown-linux-musl"));
+                }
             }
             Some(format!("{arch}-unknown-linux-gnu"))
         }

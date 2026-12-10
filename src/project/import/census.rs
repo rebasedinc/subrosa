@@ -44,12 +44,12 @@ enum Found {
 }
 
 /// What subrosa does for a tool that builds through Cargo.
-const BUILDS: &str = "it builds through Cargo, and subrosa gives it the workspace view and the `artifact` record";
+const BUILDS: &str = "tools that use `$CARGO` can read native metadata and Cargo JSON build messages";
 /// What subrosa does for a tool of WebAssembly that runs `wasm-bindgen`.
 const WASM: &str = "subrosa does not run `wasm-bindgen` after a build";
 /// What subrosa does for a tool that makes bindings.
 const BINDINGS: &str =
-    "subrosa answers `cargo metadata` in a build script, and the command line tool reads Cargo files";
+    "subrosa answers `cargo metadata` for build scripts and external tools that use `$CARGO`";
 /// What subrosa does for a supply-chain gate.
 const POLICY: &str = "it reads Cargo files for the third-party audits that its own policy requires";
 const DEPENDABOT: &[&str] = &["Dependabot alerts can use the submitted native locks"];

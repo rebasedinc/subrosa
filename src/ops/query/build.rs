@@ -85,12 +85,23 @@ pub(crate) async fn cargo_build(
         session.lend_resolves(request.locked);
         let store = session.store("build")?;
         let (selected, _) = session.affected(runtime, root, (plan, mode), (None, false)).await?;
-        let build = session.build(runtime, request, root, (&selected, mode, store.clone()), (false, None, None)).await?;
+        let build = session
+            .build(
+                runtime,
+                request,
+                root,
+                (&selected, mode, store.clone()),
+                (false, None, None),
+            )
+            .await?;
         let planned = session.planned(runtime, request, root, (plan, mode), None).await?;
         Ok((build, planned, root.dir.to_path_buf(), store))
-    }.await;
+    }
+    .await;
     let locks = session.resolved().resolved;
-    session.answer(runtime, found.ok().as_deref(), false, (result, locks)).await
+    session
+        .answer(runtime, found.ok().as_deref(), false, (result, locks))
+        .await
 }
 
 /// `sr test`: builds `plan`, then runs each run unit of its roots with the arguments and the environment

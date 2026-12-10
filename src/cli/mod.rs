@@ -6,6 +6,7 @@
 //! `records` holds the record types.
 
 pub(crate) mod args;
+mod cargo;
 mod ci;
 mod complete;
 mod edit;
@@ -21,7 +22,6 @@ mod live;
 mod lock;
 mod package;
 mod plan;
-mod cargo;
 mod program;
 mod publish;
 mod query;

@@ -6,7 +6,7 @@ _sr() {
         word="${COMP_WORDS[i]}"
         if ((skip)); then skip=0; continue; fi
         case "$word" in
-            --format|--color|--set|--jobs|-j|--trace|--site|--verifier|--registry|--token|--package|-p|--when|--features|-F|--path|--git|--rev|--tag|--branch|--advisory|--precise|--kind|--target|--profile|--crate|--field|--view|--out|--lock|--mode|--fact|--output|--shards|--weights|--partition|--plan-file|--record|--since|--base|--stdin|--sanitize|--runs|--seconds|--seed|--input|--junit|--edits|--coverage|--bundle|--run-bundle|--bin|--example|--name) skip=1 ;;
+            --format|--color|--set|--jobs|-j|--trace|--site|--verifier|--registry|--token|--package|-p|--when|--features|-F|--path|--git|--rev|--tag|--branch|--advisory|--precise|--kind|--target|--profile|--crate|--field|--view|--out|--lock|--mode|--fact|--output|--shards|--weights|--partition|--plan-file|--record|--since|--base|--stdin|--sanitize|--runs|--seconds|--seed|--input|--junit|--edits|--coverage|--bundle|--run-bundle|--bin|--example|--message-format|--name) skip=1 ;;
             -*) ;;
             *)
                 case "$path $word" in
@@ -65,6 +65,7 @@ _sr() {
         --run-bundle) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
         --bin) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
         --example) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
+        --message-format) COMPREPLY=($(compgen -W "json" -- "$cur")); return ;;
         --name) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
     esac
     local words=
@@ -72,9 +73,9 @@ _sr() {
         "sr") words="init new import export build check run test bench fuzz doc fmt fix ci preinstantiate self query why editor lock update add remove fetch vendor package publish yank help explain completions clean store --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr init") words="--lib --name --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr new") words="--lib --name --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
-        "sr import") words="--check --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr import") words="--check --trial --apply-fixes --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr export") words="--check --locked --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
-        "sr build") words="--package -p --workspace --kind --target --profile --release -r --features -F --all-features --no-default-features --isolated --plan --explain --fail-fast --locked --since --sanitize --deps --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr build") words="--package -p --workspace --kind --target --profile --release -r --features -F --all-features --no-default-features --isolated --plan --explain --fail-fast --locked --since --sanitize --deps --message-format --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr check") words="--package -p --workspace --kind --target --profile --release -r --features -F --all-features --no-default-features --isolated --plan --explain --fail-fast --locked --since --sanitize --all-contexts --msrv --edits --accept --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr run") words="--package -p --target --profile --release -r --features -F --all-features --no-default-features --isolated --fail-fast --locked --bin --example --sanitize --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr test") words="--package -p --workspace --target --profile --release -r --features -F --all-features --no-default-features --isolated --fail-fast --locked --no-capture --no-run --since --junit --failed --seed --verify-reuse --edits --accept --bless --plan --shards --weights --partition --plan-file --record --coverage --sanitize --bundle --run-bundle --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;

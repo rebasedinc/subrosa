@@ -119,7 +119,11 @@ impl Live {
                         let total = counts.installing.load(Ordering::Relaxed);
                         if (ready, total) != toolchain {
                             let erase = if drawn { ERASE_LINE } else { "" };
-                            super::emit(&mut io::stderr(), format!("{erase}Installing Rust toolchain · {ready}/{total} components installed\n").as_bytes());
+                            super::emit(
+                                &mut io::stderr(),
+                                format!("{erase}Installing Rust toolchain · {ready}/{total} components installed\n")
+                                    .as_bytes(),
+                            );
                             drawn = false;
                             toolchain = (ready, total);
                         }

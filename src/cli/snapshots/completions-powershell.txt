@@ -58,6 +58,7 @@ Register-ArgumentCompleter -Native -CommandName sr -ScriptBlock {
         '--run-bundle' = @()
         '--bin' = @()
         '--example' = @()
+        '--message-format' = @('json')
         '--name' = @()
     }
     $path = 'sr'
@@ -74,9 +75,9 @@ Register-ArgumentCompleter -Native -CommandName sr -ScriptBlock {
             'sr' { @('init', 'new', 'import', 'export', 'build', 'check', 'run', 'test', 'bench', 'fuzz', 'doc', 'fmt', 'fix', 'ci', 'preinstantiate', 'self', 'query', 'why', 'editor', 'lock', 'update', 'add', 'remove', 'fetch', 'vendor', 'package', 'publish', 'yank', 'help', 'explain', 'completions', 'clean', 'store', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
             'sr init' { @('--lib', '--name', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
             'sr new' { @('--lib', '--name', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
-            'sr import' { @('--check', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
+            'sr import' { @('--check', '--trial', '--apply-fixes', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
             'sr export' { @('--check', '--locked', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
-            'sr build' { @('--package', '-p', '--workspace', '--kind', '--target', '--profile', '--release', '-r', '--features', '-F', '--all-features', '--no-default-features', '--isolated', '--plan', '--explain', '--fail-fast', '--locked', '--since', '--sanitize', '--deps', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
+            'sr build' { @('--package', '-p', '--workspace', '--kind', '--target', '--profile', '--release', '-r', '--features', '-F', '--all-features', '--no-default-features', '--isolated', '--plan', '--explain', '--fail-fast', '--locked', '--since', '--sanitize', '--deps', '--message-format', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
             'sr check' { @('--package', '-p', '--workspace', '--kind', '--target', '--profile', '--release', '-r', '--features', '-F', '--all-features', '--no-default-features', '--isolated', '--plan', '--explain', '--fail-fast', '--locked', '--since', '--sanitize', '--all-contexts', '--msrv', '--edits', '--accept', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
             'sr run' { @('--package', '-p', '--target', '--profile', '--release', '-r', '--features', '-F', '--all-features', '--no-default-features', '--isolated', '--fail-fast', '--locked', '--bin', '--example', '--sanitize', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
             'sr test' { @('--package', '-p', '--workspace', '--target', '--profile', '--release', '-r', '--features', '-F', '--all-features', '--no-default-features', '--isolated', '--fail-fast', '--locked', '--no-capture', '--no-run', '--since', '--junit', '--failed', '--seed', '--verify-reuse', '--edits', '--accept', '--bless', '--plan', '--shards', '--weights', '--partition', '--plan-file', '--record', '--coverage', '--sanitize', '--bundle', '--run-bundle', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }

@@ -112,9 +112,15 @@ async fn sourced(cx: &mut Cx<'_>, root: &Root, toolchain: bool) -> Result<String
     Ok(records.view(cx, &trees, if sourced { SOURCED } else { UNSOURCED }))
 }
 
-/// Completes the view for Cargo metadata after a script requests a missing locked tree.
+/// Publishes a complete view after a build script requests a missing source.
 pub(crate) async fn complete(cx: &mut Cx<'_>, root: &Root, store: &Path) -> Result<Value<String>, Failure> {
     let records = Records::read(cx, root, true).await?;
+    acquire(cx, root, &records, store).await?;
+    cx.get::<Facts>(root).await
+}
+
+/// Fetch the missing locked trees before reading Cargo metadata.
+async fn acquire(cx: &mut Cx<'_>, root: &Root, records: &Records, store: &Path) -> Result<(), Failure> {
     let dirs = records.tree_dirs();
     store::Store::new(store.to_path_buf()).hold_each(dirs.iter().map(Path::new));
     let mut missing = Vec::new();
@@ -135,10 +141,10 @@ pub(crate) async fn complete(cx: &mut Cx<'_>, root: &Root, store: &Path) -> Resu
             cx.renew::<FileDigest>(&path).await?;
         }
     }
-    cx.get::<Facts>(root).await
+    Ok(())
 }
 
-/// Metadata for an external caller that requests the dependency graph. Missing locked sources come from the store or its origins.
+/// The full dependency graph for an external Cargo client.
 pub(crate) struct CargoMetadata;
 
 impl Query for CargoMetadata {
@@ -147,11 +153,12 @@ impl Query for CargoMetadata {
     type Value = String;
 
     async fn compute(cx: &mut Cx<'_>, root: &Root) -> Result<String, Failure> {
-        let facts = match cx.store().map(Path::to_path_buf) {
-            Some(store) => complete(cx, root, &store).await?,
-            None => cx.get::<Facts>(root).await?,
-        };
-        Ok((*facts).clone())
+        let records = Records::read(cx, root, true).await?;
+        if let Some(store) = cx.store().map(Path::to_path_buf) {
+            acquire(cx, root, &records, &store).await?;
+        }
+        let (trees, sourced) = records.trees(cx).await?;
+        Ok(records.view(cx, &trees, if sourced { SOURCED } else { UNSOURCED }))
     }
 }
 

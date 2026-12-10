@@ -5351,9 +5351,7 @@ fn a_toolchain_of_another_host_fails_each_traced_action_once() {
     let errors: Vec<(&str, Vec<String>)> = (build.outcome.unwrap_err().iter())
         .map(|error| (error.code, error.notes.clone()))
         .collect();
-    let note = format!(
-        "the toolchain runs on `riscv64gc-unknown-linux-gnu`. This release supports {served}"
-    );
+    let note = format!("the toolchain runs on `riscv64gc-unknown-linux-gnu`. This release supports {served}");
     assert_eq!(errors, [("SR5014", vec![note])]);
 }
 
@@ -7308,7 +7306,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (396, "8930d0dc92737824a8896b838f4c4f39dc5165c659ef51922c8ddc599258534a");
+    const PINNED: (u32, &str) = (396, "b0e35dfd71b82139452c3b868095e57261c3cdb30b139a5431c8b18b84715a2b");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),

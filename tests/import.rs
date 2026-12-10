@@ -25,16 +25,40 @@ fn an_import_applies_only_literal_commands_with_consent() {
     let make = "[tasks.test]\ncommand = 'cargo' # keep\nargs = ['test', '--locked']\n[tasks.example]\ncommand = 'echo'\nargs = ['cargo']\n[tasks.other]\ncommand = 'cargo'\nargs = ['+nightly', 'build']\n";
     for apply in [false, true] {
         let root = dir.join(if apply { "apply" } else { "default" });
-        write_files(&root, &[("Cargo.toml", cargo), ("src/lib.rs", ""), ("justfile", just), ("Makefile.toml", make)]);
+        write_files(
+            &root,
+            &[
+                ("Cargo.toml", cargo),
+                ("src/lib.rs", ""),
+                ("justfile", just),
+                ("Makefile.toml", make),
+            ],
+        );
         let mut command = support::sr(&root);
         command.args(["--set", "dist=", "import", "--format", "json"]);
-        if apply { command.arg("--apply-fixes"); }
+        if apply {
+            command.arg("--apply-fixes");
+        }
         let result = command.output().unwrap();
-        assert_eq!(result.status.code(), Some(0), "{}", String::from_utf8_lossy(&result.stdout));
+        assert_eq!(
+            result.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&result.stdout)
+        );
         assert_eq!(result.stderr, b"");
-        let expected = if apply { just.replacen("cargo build", "sr build", 1).replace("cargo check", "sr check") } else { just.to_owned() };
+        let expected = if apply {
+            just.replacen("cargo build", "sr build", 1)
+                .replace("cargo check", "sr check")
+        } else {
+            just.to_owned()
+        };
         assert_eq!(fs::read(root.join("justfile")).unwrap(), expected.as_bytes());
-        let expected = if apply { make.replacen("'cargo' #", "'sr' #", 1) } else { make.to_owned() };
+        let expected = if apply {
+            make.replacen("'cargo' #", "'sr' #", 1)
+        } else {
+            make.to_owned()
+        };
         assert_eq!(fs::read(root.join("Makefile.toml")).unwrap(), expected.as_bytes());
         let stdout = String::from_utf8(result.stdout).unwrap();
         for file in ["justfile", "Makefile.toml"] {
@@ -505,7 +529,10 @@ fn an_import_check_writes_nothing_and_builds_a_private_copy() {
     assert_eq!(tree(&root), before);
     let (code, repeated, stderr) = check(&root, &store, ["--check", "json"], &[]);
     assert_eq!(code, Some(0), "{stderr}");
-    assert_eq!(trial_records(&repeated), [r#"{"type":"trial","phase":"build","compiled":0,"reused":3}"#]);
+    assert_eq!(
+        trial_records(&repeated),
+        [r#"{"type":"trial","phase":"build","compiled":0,"reused":3}"#]
+    );
     assert_eq!(fs::read_dir(store.join("tmp")).unwrap().count(), 0);
 }
 
@@ -887,7 +914,9 @@ fn an_import_check_copies_each_path_package_outside_the_workspace() {
         // The second worktree is a moved copy. This contract does not give its counts for a package outside the root.
         assert_eq!(
             trial_records(&stdout),
-            [format!(r#"{{"type":"trial","phase":"build","compiled":{crates},"reused":0}}"#)],
+            [format!(
+                r#"{{"type":"trial","phase":"build","compiled":{crates},"reused":0}}"#
+            )],
             "{case}: {stdout}"
         );
         assert_eq!(tree(&saved), before, "{case}");
@@ -1200,9 +1229,7 @@ fn check(root: &Path, store: &Path, [mode, format]: [&str; 2], keys: &[&str]) ->
     for (key, value) in pinned::keys(pinned::channel(), pinned::sysroot()) {
         command.args(["--set", &format!("{key}={value}")]);
     }
-    command
-        .args(["import", mode, "--format", format])
-        .current_dir(root);
+    command.args(["import", mode, "--format", format]).current_dir(root);
     host(&mut command);
     let output = command.output().unwrap();
     let text = |bytes| String::from_utf8(bytes).unwrap();

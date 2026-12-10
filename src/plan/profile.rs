@@ -25,7 +25,7 @@ pub struct Codegen {
     pub lto: &'static str,
     /// Codegen units. Zero lets rustc merge small units with its automatic count.
     pub codegen_units: u32,
-    /// `unwind` or `abort`.
+    /// The target default before planning, then `unwind` or `abort`.
     pub panic: &'static str,
     /// Strip symbols.
     pub strip: bool,
@@ -92,7 +92,7 @@ fn builtin(base: &str) -> (Codegen, ProfileSettings) {
         split_debuginfo: None,
         lto: "off",
         codegen_units: 0,
-        panic: "unwind",
+        panic: "target",
         strip: false,
         overflow_checks: true,
         debug_assertions: true,
@@ -287,6 +287,9 @@ pub(super) fn targets(
                 .map(|flag| cx.intern(flag))
                 .collect::<Result<_, _>>()?;
             let mut classes = classes.clone().map(|mut codegen| {
+                if codegen.panic == "target" {
+                    codegen.panic = if facts.has("panic", Some("abort")) { "abort" } else { "unwind" };
+                }
                 codegen.split_debuginfo = facts.split_debuginfo(codegen.split_debuginfo);
                 codegen.linker = linker;
                 codegen.rustflags.extend_from_slice(&flags);

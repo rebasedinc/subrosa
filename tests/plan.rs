@@ -5,6 +5,58 @@ use std::{fs, path::Path, process::Output};
 
 use crate::support::{pinned, scratch, unwaited};
 
+/// External Cargo clients locate a runnable binary, identify a cache hit, and receive rustc errors as JSON.
+/// The native fixture declares the program `app`. The invalid source has a literal type mismatch, E0308.
+#[test]
+fn cargo_build_messages_name_the_artifact_and_report_compiler_failure() {
+    let fixture = Scratch::new("cargo-build-messages");
+    let args = ["build", "--message-format=json", "--package", "app", "--bin", "app"];
+    for fresh in [false, true] {
+        let built = fixture.sr(&args);
+        assert_eq!(
+            built.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let messages = String::from_utf8(built.stdout).unwrap();
+        let app = messages
+            .lines()
+            .find(|line| line.contains(r#""name":"app","kind":["bin"]"#))
+            .unwrap();
+        assert!(app.contains(r#""reason":"compiler-artifact""#), "{app}");
+        assert!(app.ends_with(&format!(r#""fresh":{fresh}}}"#)), "{app}");
+        let binary = fixture
+            .0
+            .join("target/debug")
+            .join(format!("app{}", std::env::consts::EXE_SUFFIX));
+        let mut record = subrosa::format::json::Reader::new(app.as_bytes()).unwrap();
+        while let Some(event) = record.next_event().unwrap() {
+            if matches!(event, subrosa::format::json::Event::Key(key) if key.raw() == "executable") { break; }
+        }
+        let path = record.next_string::<String>().unwrap();
+        assert_eq!(fs::canonicalize(path).unwrap(), fs::canonicalize(binary).unwrap());
+        assert_eq!(
+            messages.lines().last(),
+            Some(r#"{"reason":"build-finished","success":true}"#)
+        );
+    }
+    fixture.write("app/src/main.rs", "fn main() { let _: u32 = false; }");
+    let failed = fixture.sr(&args);
+    assert_eq!(failed.status.code(), Some(101));
+    let messages = String::from_utf8(failed.stdout).unwrap();
+    assert!(
+        messages
+            .lines()
+            .any(|line| line.contains(r#""reason":"compiler-message""#) && line.contains(r#""name":"app","kind":["bin"]"#) && line.contains(r#""code":"E0308""#)),
+        "{messages}"
+    );
+    assert_eq!(
+        messages.lines().last(),
+        Some(r#"{"reason":"build-finished","success":false}"#)
+    );
+}
+
 /// A copy of the fixture whose root names the pinned toolchain, and its state, removed on drop.
 struct Scratch(scratch::Scratch);
 

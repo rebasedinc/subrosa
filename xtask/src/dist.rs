@@ -68,16 +68,27 @@ fn build(target: &str, out: &Path) -> Result<(), String> {
     if target.ends_with("-linux-musl") {
         let elf = crate::run::output(Command::new("readelf").args(["-lW", "-dW"]).arg(&built))?;
         if elf.contains("INTERP") || elf.contains("(NEEDED)") {
-            return Err(format!("the {target} release requires a dynamic loader or a shared library"));
+            return Err(format!(
+                "the {target} release requires a dynamic loader or a shared library"
+            ));
         }
     }
     if target.ends_with("-linux-gnu") {
         let versions = crate::run::output(Command::new("readelf").arg("--version-info").arg(&built))?;
-        let required: Vec<_> = versions.lines().filter_map(|line| line.split_once("Name: GLIBC_")?.1.split_whitespace().next()).collect();
-        if required.is_empty() || required.iter().any(|v| {
-            let mut fields = v.split('.');
-            fields.next() != Some("2") || fields.next().and_then(|v| v.parse::<u32>().ok()).is_none_or(|minor| minor > 17)
-        }) {
+        let required: Vec<_> = versions
+            .lines()
+            .filter_map(|line| line.split_once("Name: GLIBC_")?.1.split_whitespace().next())
+            .collect();
+        if required.is_empty()
+            || required.iter().any(|v| {
+                let mut fields = v.split('.');
+                fields.next() != Some("2")
+                    || fields
+                        .next()
+                        .and_then(|v| v.parse::<u32>().ok())
+                        .is_none_or(|minor| minor > 17)
+            })
+        {
             return Err(format!("the GNU release requires glibc 2.17: found {required:?}"));
         }
     }

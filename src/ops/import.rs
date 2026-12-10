@@ -627,8 +627,8 @@ async fn trial(
     let leaf = match timed {
         false => None,
         true => match leaf(runtime, copy, env).await {
-        Ok(leaf) => leaf,
-        Err(errors) => return (Vec::new(), errors.into_iter().map(Line::from).collect()),
+            Ok(leaf) => leaf,
+            Err(errors) => return (Vec::new(), errors.into_iter().map(Line::from).collect()),
         },
     };
     let program = match std::env::current_exe() {
@@ -643,11 +643,11 @@ async fn trial(
     let (mut phases, mut lines) = (Vec::new(), Vec::new());
     let steps: &[(&str, &Path)] = if timed {
         &[
-        ("fetch", copy),
-        ("cold build", copy),
-        ("warm no-op", copy),
-        ("second worktree", &worktree),
-        ("leaf edit", &worktree),
+            ("fetch", copy),
+            ("cold build", copy),
+            ("warm no-op", copy),
+            ("second worktree", &worktree),
+            ("leaf edit", &worktree),
         ]
     } else {
         &[("build", copy)]
@@ -1201,7 +1201,11 @@ async fn export(
         let failed = |path: &Path, error: &dyn std::fmt::Display| {
             unwritten(format!("cannot write the export over `{}`: {error}", path.display()))
         };
-        let recipes: Vec<_> = report.iter().filter(|line| import::recipe(&line.file)).map(|line| line.file.as_str()).collect();
+        let recipes: Vec<_> = report
+            .iter()
+            .filter(|line| import::recipe(&line.file))
+            .map(|line| line.file.as_str())
+            .collect();
         let write = async |session: &mut query::Session, export: Export| -> Result<Written, Vec<Diagnostic>> {
             let (mut edits, mut backs, mut paths) = over(export.files, (cargo, olds), dest);
             if let Some(choose) = choose {
@@ -1211,7 +1215,11 @@ async fn export(
                     if let Some(old) = session.engine.read(runtime, &path).await?
                         && let Some(new) = import::fix_recipe(file, &old)
                     {
-                        let edit = Edit { path, base: Some(B3::of(&old)), bytes: Some(new.into_bytes()) };
+                        let edit = Edit {
+                            path,
+                            base: Some(B3::of(&old)),
+                            bytes: Some(new.into_bytes()),
+                        };
                         fixes.push((file.to_owned(), edit.back(Some(old.to_vec())), edit));
                     }
                 }
@@ -1226,8 +1234,12 @@ async fn export(
             }
             // The export holds `rust-toolchain.toml` only when the root names a channel, so its check comes now, after
             // the native set.
-            let checked = paths.iter().filter(|path| *path == "rust-toolchain.toml" || import::recipe(path))
-                .cloned().chain(removed.then(|| LEGACY.to_owned())).collect();
+            let checked = paths
+                .iter()
+                .filter(|path| *path == "rust-toolchain.toml" || import::recipe(path))
+                .cloned()
+                .chain(removed.then(|| LEGACY.to_owned()))
+                .collect();
             let way = "replace the link with the file that it names, then run `sr export`";
             let stopped = |mut error: Diagnostic| {
                 error.help = vec![way.to_owned()];
@@ -1294,6 +1306,12 @@ async fn export(
         // Each key that the export holds no form of leaves the project with the file that the export writes over. The
         // help of a failed write names `sr export`, so the line says it then too.
         for line in report.iter_mut() {
+            if line.diagnostic.code == "SR3011" && fixed.contains(&line.file) {
+                line.diagnostic.help.clear();
+                line.diagnostic
+                    .notes
+                    .push("the import replaced each supported literal Cargo command in this file".into());
+            }
             let file = match line.file.as_str() {
                 LEGACY if removed => "rust-toolchain.toml",
                 file => file,
@@ -1501,7 +1519,15 @@ async fn write(
         }
     }
     let removed = cargo.iter().any(|file| file == LEGACY);
-    let (exported, fixed) = export(runtime, &request, (dest, &cargo, &olds), (removed, state), &mut report, choose).await;
+    let (exported, fixed) = export(
+        runtime,
+        &request,
+        (dest, &cargo, &olds),
+        (removed, state),
+        &mut report,
+        choose,
+    )
+    .await;
     let imported = Imported {
         root,
         written,

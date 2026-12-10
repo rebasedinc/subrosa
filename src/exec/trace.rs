@@ -274,7 +274,12 @@ async fn library(runtime: &rt::Context, shared: &Arc<Shared>, toolchain_host: &s
     let bytes = match toolchain_host {
         SERVED => LIBRARY,
         #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
-        host if host.strip_suffix("-musl").is_some_and(|arch| Some(arch) == SERVED.strip_suffix("-gnu")) => MUSL,
+        host if host
+            .strip_suffix("-musl")
+            .is_some_and(|arch| Some(arch) == SERVED.strip_suffix("-gnu")) =>
+        {
+            MUSL
+        }
         _ => return Err(vec![unserved(toolchain_host)]),
     };
     let (store, library) = (&shared.store, file());
@@ -394,7 +399,10 @@ fn file() -> String {
 
 /// SR5014: the library does not serve the host `toolchain_host` of the toolchain.
 fn unserved(toolchain_host: &str) -> Diagnostic {
-    let hosts = SERVED.strip_suffix("-gnu").map_or_else(|| format!("`{SERVED}`"), |linux| format!("`{SERVED}` or `{linux}-musl`"));
+    let hosts = SERVED.strip_suffix("-gnu").map_or_else(
+        || format!("`{SERVED}`"),
+        |linux| format!("`{SERVED}` or `{linux}-musl`"),
+    );
     let note = format!("the toolchain runs on `{toolchain_host}`. This release supports {hosts}");
     Diagnostic::error(
         "SR5014",

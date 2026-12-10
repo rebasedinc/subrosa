@@ -1,56 +1,140 @@
 //! The Cargo command line for external tools. Build scripts use their immutable action facts.
 
-use std::{ffi::OsString, io::{self, Write}, path::{Path, PathBuf}, process::ExitCode};
+use std::{
+    ffi::OsString,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
 use super::{SURFACE, args, records};
-use crate::{diagnostic::Diagnostic, exec::Named, format::{events::{End, Kind}, json::Writer}, model::hash::FastMap,
-    ops::query, project::CrateKind, sys::rt, toolchain::Mode, view::cargo::{self, Ask}};
+use crate::{
+    diagnostic::Diagnostic,
+    exec::Named,
+    format::{
+        events::{End, Kind},
+        json::Writer,
+    },
+    model::hash::FastMap,
+    ops::query,
+    project::CrateKind,
+    sys::rt,
+    toolchain::Mode,
+    view::cargo::{self, Ask},
+};
 
 /// The explicit interface, or an external process whose CARGO names this executable.
 pub(super) fn selected(args: &[OsString]) -> Option<&[OsString]> {
-    if let Some((first, rest)) = args.split_first() && first == "cargo" { return Some(rest); }
-    let build_json = args.iter().take_while(|arg| *arg != "--").filter_map(|arg| arg.to_str())
+    if let Some((first, rest)) = args.split_first()
+        && first == "cargo"
+    {
+        return Some(rest);
+    }
+    let build_json = args
+        .iter()
+        .take_while(|arg| *arg != "--")
+        .filter_map(|arg| arg.to_str())
         .any(|arg| arg == "--message-format" || arg.starts_with("--message-format="))
-        && (args.first().is_some_and(|arg| arg == "build") || args::parse(&SURFACE, args).is_ok_and(|parsed| parsed.commands.first().is_some_and(|command| command.name == "build")));
-    if build_json { return Some(args); }
+        && args.iter().position(|arg| arg == "build").is_some_and(|index| {
+            index == 0
+                || args::parse(&SURFACE, &args[..=index])
+                    .is_ok_and(|parsed| parsed.commands.first().is_some_and(|command| command.name == "build"))
+        });
+    if build_json {
+        return Some(args);
+    }
     let first = args.first()?.to_str()?;
-    if !matches!(first, "build" | "metadata" | "locate-project" | "version" | "--version" | "-V" | "--offline" | "--locked" | "--frozen") { return None; }
+    if !matches!(
+        first,
+        "build"
+            | "metadata"
+            | "locate-project"
+            | "version"
+            | "--version"
+            | "-V"
+            | "--offline"
+            | "--locked"
+            | "--frozen"
+    ) {
+        return None;
+    }
     let path = PathBuf::from(std::env::var_os("CARGO")?);
-    let path = if path.components().count() == 1 { crate::sys::process::found(path)? } else { path };
+    let path = if path.components().count() == 1 {
+        crate::sys::process::found(path)?
+    } else {
+        path
+    };
     (path.canonicalize().ok()? == std::env::current_exe().ok()?.canonicalize().ok()?).then_some(args)
 }
 
-fn usage(message: impl Into<String>) -> Vec<Diagnostic> { vec![Diagnostic::error("SR0004", message.into())] }
+fn usage(message: impl Into<String>) -> Vec<Diagnostic> {
+    vec![Diagnostic::error("SR0004", message.into())]
+}
 
 pub(super) async fn run(runtime: &rt::Context, args: &[OsString]) -> ExitCode {
     let mut stdout = io::BufWriter::new(io::stdout());
-    let build = args.iter().filter_map(|arg| arg.to_str()).find(|arg| matches!(*arg, "build" | "metadata" | "locate-project" | "version" | "--version" | "-V")) == Some("build");
-    let json = build && args.iter().any(|arg| arg.to_str().is_some_and(|arg| arg.starts_with("--message-format")));
+    let build = args.iter().filter_map(|arg| arg.to_str()).find(|arg| {
+        matches!(
+            *arg,
+            "build" | "metadata" | "locate-project" | "version" | "--version" | "-V"
+        )
+    }) == Some("build");
+    let json = build
+        && args
+            .iter()
+            .any(|arg| arg.to_str().is_some_and(|arg| arg.starts_with("--message-format")));
     let answer = async {
-        runtime.admit(false, "sr cargo").await.map_err(|error| vec![Diagnostic::error("SR5023", format!("cannot start machine admission: {error}"))])?;
-        let words: Vec<_> = args.iter().map(|arg| arg.to_str().ok_or_else(|| usage("a Cargo argument is not UTF-8"))).collect::<Result<_,_>>()?;
+        runtime.admit(false, "sr cargo").await.map_err(|error| {
+            vec![Diagnostic::error(
+                "SR5023",
+                format!("cannot start machine admission: {error}"),
+            )]
+        })?;
+        let words: Vec<_> = args
+            .iter()
+            .map(|arg| arg.to_str().ok_or_else(|| usage("a Cargo argument is not UTF-8")))
+            .collect::<Result<_, _>>()?;
         let cwd = std::env::current_dir().map_err(|error| usage(error.to_string()))?;
-        if build { return build_messages(runtime, &words, &cwd, json, &mut stdout).await; }
+        if build {
+            return build_messages(runtime, &words, &cwd, json, &mut stdout).await;
+        }
         let (ask, manifest) = Ask::arguments(&words).map_err(usage)?;
         let start = start(&cwd, manifest)?;
         let env = crate::engine::inputs::Variables::of_process();
         let offline = words.iter().any(|arg| matches!(*arg, "--offline" | "--frozen"));
-        let keys = if offline { vec![("offline".to_owned(), "true".to_owned())] } else { Vec::new() };
-        let request = query::Request { start: &start, env: &env, set: &keys, counts: &Default::default(),
-            explain: false, locked: words.iter().any(|arg| matches!(*arg, "--locked" | "--frozen")), held: None };
-        let facts = query::cargo_facts(runtime, &request, matches!(ask, Ask::Metadata {deps:true, ..})).await;
+        let keys = if offline {
+            vec![("offline".to_owned(), "true".to_owned())]
+        } else {
+            Vec::new()
+        };
+        let request = query::Request {
+            start: &start,
+            env: &env,
+            set: &keys,
+            counts: &Default::default(),
+            explain: false,
+            locked: words.iter().any(|arg| matches!(*arg, "--locked" | "--frozen")),
+            held: None,
+        };
+        let facts = query::cargo_facts(runtime, &request, matches!(ask, Ask::Metadata { deps: true, .. })).await;
         diagnostics(&facts.warnings);
         let facts = facts.result?;
         let view = crate::view::read::read(&facts).ok_or_else(crate::view::read::unread)?;
         let ask = ask.at(manifest, &cwd, &view).map_err(usage)?;
         let answer = cargo::answer(&view, &ask, &view.root).map_err(usage)?;
-        stdout.write_all(answer.as_bytes()).map_err(|error| usage(error.to_string()))
-    }.await;
+        stdout
+            .write_all(answer.as_bytes())
+            .map_err(|error| usage(error.to_string()))
+    }
+    .await;
     if json {
-        let line = if answer.is_ok() { b"{\"reason\":\"build-finished\",\"success\":true}\n".as_slice() }
-            else { b"{\"reason\":\"build-finished\",\"success\":false}\n".as_slice() };
+        let line = if answer.is_ok() {
+            b"{\"reason\":\"build-finished\",\"success\":true}\n".as_slice()
+        } else {
+            b"{\"reason\":\"build-finished\",\"success\":false}\n".as_slice()
+        };
         // A client that closes its pipe stops reading the build.
-        let _ = stdout.write_all(line);
+        drop(stdout.write_all(line));
     }
     if let Err(errors) = answer {
         diagnostics(&errors);
@@ -60,11 +144,18 @@ pub(super) async fn run(runtime: &rt::Context, args: &[OsString]) -> ExitCode {
 }
 
 fn diagnostics(lines: &[Diagnostic]) {
-    if lines.is_empty() { return; }
+    if lines.is_empty() {
+        return;
+    }
     let mut text = String::new();
-    super::reports(lines, super::Format::Human, super::environment(&[]), (&mut io::sink(), &mut text));
+    super::reports(
+        lines,
+        super::Format::Human,
+        super::environment(&[]),
+        (&mut io::sink(), &mut text),
+    );
     // A closed error stream ends the diagnostic output.
-    let _ = io::stderr().write_all(text.as_bytes());
+    drop(io::stderr().write_all(text.as_bytes()));
 }
 
 fn start(cwd: &Path, manifest: Option<&str>) -> Result<PathBuf, Vec<Diagnostic>> {
@@ -72,31 +163,55 @@ fn start(cwd: &Path, manifest: Option<&str>) -> Result<PathBuf, Vec<Diagnostic>>
         None => Ok(cwd.to_owned()),
         Some(manifest) => {
             let path = cwd.join(manifest);
-            if path.file_name().is_some_and(|name| name == "Cargo.toml") && let Some(dir) = path.parent() { return Ok(dir.to_owned()); }
+            if path.file_name().is_some_and(|name| name == "Cargo.toml")
+                && let Some(dir) = path.parent()
+            {
+                return Ok(dir.to_owned());
+            }
             Err(usage(format!("`--manifest-path` needs a Cargo.toml path: {manifest}")))
         }
     }
 }
 
 /// Maps Cargo's target selectors to the native plan. It keeps the workspace directory of --manifest-path.
-async fn build_messages(runtime: &rt::Context, words: &[&str], cwd: &Path, json: bool, stdout: &mut impl Write) -> Result<(), Vec<Diagnostic>> {
+async fn build_messages(
+    runtime: &rt::Context,
+    words: &[&str],
+    cwd: &Path,
+    json: bool,
+    stdout: &mut impl Write,
+) -> Result<(), Vec<Diagnostic>> {
     let mut native = vec![OsString::from("build")];
     let mut manifest = None;
     let mut crates = Vec::new();
     let mut words = words.iter().copied();
     while let Some(word) = words.next() {
-        let (key, inline) = word.split_once('=').map_or((word, None), |(key, value)| (key, Some(value)));
-        let mut value = || inline.or_else(|| words.next()).ok_or_else(|| usage(format!("{key} requires a value")));
+        let (key, inline) = word
+            .split_once('=')
+            .map_or((word, None), |(key, value)| (key, Some(value)));
+        let mut value = || {
+            inline
+                .or_else(|| words.next())
+                .ok_or_else(|| usage(format!("{key} requires a value")))
+        };
         match key {
             "build" | "-q" | "--quiet" | "-v" | "--verbose" => {}
             "--message-format" => {
                 let value = value()?;
-                if !value.split(',').all(|word| matches!(word, "json" | "json-render-diagnostics" | "json-diagnostic-rendered-ansi" | "json-diagnostic-short")) {
+                if !value.split(',').all(|word| {
+                    matches!(
+                        word,
+                        "json" | "json-render-diagnostics" | "json-diagnostic-rendered-ansi" | "json-diagnostic-short"
+                    )
+                }) {
                     return Err(usage(format!("unsupported Cargo message format `{value}`")));
                 }
             }
             "--manifest-path" => manifest = Some(value()?),
-            "--lib" | "--bins" | "--examples" => native.extend(["--kind".into(), key.trim_start_matches('-').trim_end_matches('s').into()]),
+            "--lib" | "--bins" | "--examples" => native.extend([
+                "--kind".into(),
+                key.trim_start_matches('-').trim_end_matches('s').into(),
+            ]),
             "--bin" | "--example" => {
                 native.extend(["--kind".into(), key.trim_start_matches('-').into()]);
                 crates.push(value()?.to_owned());
@@ -108,83 +223,201 @@ async fn build_messages(runtime: &rt::Context, words: &[&str], cwd: &Path, json:
     let parsed = args::parse(&SURFACE, &native).map_err(|error| vec![error])?;
     let inputs = super::query::inputs(&parsed).map_err(|(errors, _)| errors)?;
     let at = start(cwd, manifest)?;
-    let request = query::Request { start: &at, locked: parsed.flag("locked"), ..inputs.request() };
+    let request = query::Request {
+        start: &at,
+        locked: parsed.flag("locked"),
+        ..inputs.request()
+    };
     let mut plan = super::plan::request(&parsed, Mode::Build).map_err(|(errors, _)| errors)?;
+    if plan.target.is_none() {
+        plan.target = std::env::var("CARGO_BUILD_TARGET").ok();
+    }
     plan.crates = crates;
     let answer = query::cargo_build(runtime, &request, &plan).await;
     diagnostics(&answer.warnings);
     let (build, planned, root, store) = answer.result?;
     diagnostics(&build.warnings);
-    if json { messages(stdout, &build, &planned, (&root, &store)).map_err(|error| usage(error.to_string()))?; }
-    if build.passed() { Ok(()) } else {
-        Err(build.outcome.err().unwrap_or_default().into_iter().chain(build.stale).chain(super::plan::failed_crates(&build.report)).collect())
+    if json {
+        messages(stdout, &build, &planned, (&root, &store)).map_err(|error| usage(error.to_string()))?;
+    }
+    if build.passed() {
+        Ok(())
+    } else {
+        Err(build
+            .outcome
+            .err()
+            .unwrap_or_default()
+            .into_iter()
+            .chain(build.stale)
+            .chain(super::plan::failed_crates(&build.report))
+            .collect())
     }
 }
 
-fn messages(out: &mut impl Write, build: &query::Build, plan: &query::Planned, (root, store): (&Path, &Path)) -> io::Result<()> {
+fn messages(
+    out: &mut impl Write,
+    build: &query::Build,
+    plan: &query::Planned,
+    (root, store): (&Path, &Path),
+) -> io::Result<()> {
     let mut w = Writer::new();
+    let names = plan.names.read();
+    let identity = |unit| Named::of(&plan.units.units[unit], &names, plan.actions.version(unit));
     for given in &build.report.rendered {
+        let (unit, _) = plan.actions.unit(given.action as usize);
         records::line(out, &mut w, |w| {
-            w.key("reason"); w.string("compiler-message");
-            if let Some(named) = &given.named { cargo::unit(w, named, (root, store)); }
-            w.key("message"); w.raw(given.reported.json());
+            w.key("reason");
+            w.string("compiler-message");
+            cargo::unit(w, &identity(unit), (root, store));
+            w.key("message");
+            w.raw(given.reported.json());
         })?;
     }
     let Ok(outcome) = &build.outcome else { return Ok(()) };
-    let placed: FastMap<_,_> = build.placed.iter().flat_map(|crates| crates.iter()).map(|p| ((p.package.as_str(),p.krate.as_str(),p.kind,p.triple.as_str()), &p.files)).collect();
+    let placed: FastMap<_, _> = build
+        .placed
+        .iter()
+        .flat_map(|crates| crates.iter())
+        .map(|p| {
+            (
+                (p.package.as_str(), p.krate.as_str(), p.kind, p.triple.as_str()),
+                &p.files,
+            )
+        })
+        .collect();
     let mut ran = vec![false; outcome.actions.len()];
     for event in &build.report.log.events {
-        if matches!(event.kind, Kind::End(End::Ran, _)) && let Some(slot) = ran.get_mut(event.action as usize) { *slot = true; }
+        if matches!(event.kind, Kind::End(End::Ran, _))
+            && let Some(slot) = ran.get_mut(event.action as usize)
+        {
+            *slot = true;
+        }
     }
-    let names = plan.names.read();
-    for (index, done) in outcome.actions.iter().enumerate().filter_map(|(i, done)| Some((i, done.as_ref()?))) {
+    for (index, done) in outcome
+        .actions
+        .iter()
+        .enumerate()
+        .filter_map(|(i, done)| Some((i, done.as_ref()?)))
+    {
         let (unit, script) = plan.actions.unit(index);
         let u = &plan.units.units[unit];
-        let named = Named::of(u, &names, plan.actions.version(unit));
+        let named = identity(unit);
         let directory = store.join(&done.dir);
         if script {
             if let Some(found) = &done.found {
                 let mut out_dir = directory.as_os_str().to_owned();
-                plan.actions.out_dir(&plan.units, &names, index as u32, |parts| out_dir.push(parts.concat()));
+                let run = u32::try_from(index).map_err(io::Error::other)?;
+                plan.actions.out_dir(&plan.units, &names, run, |parts| {
+                    for part in parts {
+                        out_dir.push(part);
+                    }
+                });
                 let dir = PathBuf::from(out_dir);
                 records::line(out, &mut w, |w| {
-                    w.key("reason"); w.string("build-script-executed");
+                    w.key("reason");
+                    w.string("build-script-executed");
                     cargo::unit(w, &named, (root, store));
-                    let expanded = |part: &crate::toolchain::lower::Part| {
-                        let mut text = part.text.clone();
-                        if let Some((at, symbol)) = part.at {
-                            let path = match symbol { crate::toolchain::Symbol::Root => root, crate::toolchain::Symbol::Store => store, _ => &directory };
-                            text.insert_str(at as usize, &path.to_string_lossy());
+                    let part_value = |w: &mut Writer, part: &crate::toolchain::lower::Part| {
+                        if let Some((at, symbol)) = part.at
+                            && let Some((before, after)) = part.text.split_at_checked(at as usize)
+                        {
+                            let path = match symbol {
+                                crate::toolchain::Symbol::Root => root,
+                                crate::toolchain::Symbol::Store => store,
+                                _ => &directory,
+                            };
+                            w.display(format_args!("{before}{}{after}", path.display()));
+                        } else {
+                            w.string(&part.text);
                         }
-                        text
                     };
-                    for (key, parts) in [("linked_libs",&found.libs),("linked_paths",&found.search),("cfgs",&found.cfgs)] {
-                        w.key(key); w.array_start(); for part in parts { w.string(&expanded(part)); } w.array_end();
+                    for (key, parts) in [
+                        ("linked_libs", &found.libs),
+                        ("linked_paths", &found.search),
+                        ("cfgs", &found.cfgs),
+                    ] {
+                        w.key(key);
+                        w.array_start();
+                        for part in parts {
+                            part_value(w, part);
+                        }
+                        w.array_end();
                     }
-                    w.key("env"); w.array_start();
-                    for (name,part) in &found.env { w.array_start(); w.string(name); w.string(&expanded(part)); w.array_end(); }
-                    w.array_end(); w.key("out_dir"); w.display(dir.display());
+                    w.key("env");
+                    w.array_start();
+                    for (name, part) in &found.env {
+                        w.array_start();
+                        w.string(name);
+                        part_value(w, part);
+                        w.array_end();
+                    }
+                    w.array_end();
+                    w.key("out_dir");
+                    w.display(dir.display());
                 })?;
             }
             continue;
         }
-        let selected = placed.get(&(named.package.as_str(), named.krate.as_str(), named.kind, names.text(u.triple)));
+        let selected = placed.get(&(
+            named.package.as_str(),
+            named.krate.as_str(),
+            named.kind,
+            names.text(u.triple),
+        ));
         let paths: Vec<PathBuf> = selected.map_or_else(
-            || done.artifacts.iter().map(|(name,_)| directory.join(name)).collect(),
-            |files| files.iter().filter(|file| !file.path.extension().is_some_and(|ext| ext == "dSYM")).map(|file| file.path.clone()).collect(),
+            || done.artifacts.iter().map(|(name, _)| directory.join(name)).collect(),
+            |files| {
+                files
+                    .iter()
+                    .filter(|file| !file.path.extension().is_some_and(|ext| ext == "dSYM"))
+                    .map(|file| file.path.clone())
+                    .collect()
+            },
         );
         let code = &plan.units.codegen[u.codegen.index()];
-        records::line(out,&mut w, |w| {
-            w.key("reason"); w.string("compiler-artifact"); cargo::unit(w, &named, (root, store));
-            w.key("profile"); w.object_start(); w.key("opt_level"); w.string(code.opt_level);
-            w.key("debuginfo"); w.u64(match code.debug { "full" => 2, "limited" => 1, _ => 0 });
-            w.key("debug_assertions"); w.bool(code.debug_assertions); w.key("overflow_checks"); w.bool(code.overflow_checks);
-            w.key("test"); w.bool(u.harness); w.object_end();
-            w.key("features"); w.array_start(); for &(feature,_) in &u.features { w.string(names.text(feature)); } w.array_end();
-            w.key("filenames"); w.array_start(); for path in &paths { w.display(path.display()); } w.array_end();
+        records::line(out, &mut w, |w| {
+            w.key("reason");
+            w.string("compiler-artifact");
+            cargo::unit(w, &named, (root, store));
+            w.key("profile");
+            w.object_start();
+            w.key("opt_level");
+            w.string(code.opt_level);
+            w.key("debuginfo");
+            w.u64(match code.debug {
+                "full" => 2,
+                "limited" => 1,
+                _ => 0,
+            });
+            w.key("debug_assertions");
+            w.bool(code.debug_assertions);
+            w.key("overflow_checks");
+            w.bool(code.overflow_checks);
+            w.key("test");
+            w.bool(u.harness);
+            w.object_end();
+            w.key("features");
+            w.array_start();
+            for &(feature, _) in &u.features {
+                w.string(names.text(feature));
+            }
+            w.array_end();
+            w.key("filenames");
+            w.array_start();
+            for path in &paths {
+                w.display(path.display());
+            }
+            w.array_end();
             w.key("executable");
-            if matches!(u.kind, CrateKind::Bin | CrateKind::Example) && let Some(path) = paths.first() { w.display(path.display()); } else { w.null(); }
-            w.key("fresh"); w.bool(!ran[index]);
+            if matches!(u.kind, CrateKind::Bin | CrateKind::Example)
+                && let Some(path) = paths.first()
+            {
+                w.display(path.display());
+            } else {
+                w.null();
+            }
+            w.key("fresh");
+            w.bool(!ran[index]);
         })?;
     }
     Ok(())

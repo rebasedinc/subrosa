@@ -966,7 +966,10 @@ fn sr_installs_the_toolchain_that_its_lock_records() {
     let stderr = unwaited(&String::from_utf8_lossy(&built.stderr));
     let (progress, error) = stderr.split_once("error[SR5003]").expect(&stderr);
     // The fixture compiler selects x86_64-unknown-test. Its standard library joins the host compiler and library.
-    assert_eq!(progress.lines().last(), Some("Installing Rust toolchain · 3/3 components installed"));
+    assert_eq!(
+        progress.lines().last(),
+        Some("Installing Rust toolchain · 3/3 components installed")
+    );
     assert_eq!(
         (built.status.code(), error),
         (

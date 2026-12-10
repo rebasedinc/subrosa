@@ -77,19 +77,22 @@ def run_host(args):
             raise RuntimeError("The Mac returned no storage device counter")
         return sum(counts)
 
-    def run(label, command, cwd, *, measured=False, extra=None):
+    def run(label, command, cwd, *, measured=False):
         remaining = int(deadline - time.monotonic())
         if remaining < 60:
             raise RuntimeError("The host measurement deadline expired")
         command = list(map(str, command))
-        settings = {**env, **(extra or {})}
+        settings = env.copy()
         if measured:
             settings["SUBROSA_BENCH_BASELINES"] = str(out / "raw" / label)
         if measured and (label.startswith("cargo-") or label in ("worktree-disk","micro","runtime-micro","engine")):
             capture = out / (label + ".resources.json")
             command = ["cargo", "xtask", "lab", "capture", str(capture), str(cwd), "--", *command]
         if measured and linux:
-            command = [str(cwd / ".github/run-with-memory"), "taskset", "-c", "2-7", *command]
+            # sudo-rs clears these paths when it starts the memory scope.
+            paths = ("SUBROSA_BENCH_SR", "SUBROSA_BENCH_BASELINES", "TMPDIR")
+            command = [str(cwd / ".github/run-with-memory"), "taskset", "-c", "2-7", "env",
+                       *(f"{key}={settings[key]}" for key in paths), *command]
         print(f"{label}: {shlex.join(command)}", flush=True)
         writes_before = written(cwd) if measured else None
         mark = time.monotonic()

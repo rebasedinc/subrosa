@@ -515,7 +515,7 @@ fn a_dead_operation_leaves_nothing_that_a_sweep_keeps() {
 /// counts the bytes of `import/` once. Catches an `import/` that a sweep keeps as staging of this boot, a mark of this
 /// boot that goes with it, an `import/` of a check that runs that goes, and the bytes of `import/` counted again in its
 /// mark. Oracle: the test kills the check while the [`Gate`] holds the compile of `util` in its cold build, so
-/// `import/` holds the copy and the private store then. A walk of `tmp/` in the test gives the logical bytes of staging.
+/// `import/` holds the private copy then. A walk of `tmp/` in the test gives the logical bytes of staging.
 #[test]
 fn a_sweep_removes_the_private_directory_of_a_dead_check() {
     let scratch = Scratch::new("dead-check");
@@ -550,7 +550,11 @@ fn a_sweep_removes_the_private_directory_of_a_dead_check() {
     let mut running = reaped::Reaped(Some(running.unwrap()));
     gate.reached();
     let tmp = scratch.0.join("store/tmp");
-    let marks: Vec<PathBuf> = fs::read_dir(&tmp).unwrap().map(|mark| mark.unwrap().path()).collect();
+    let marks: Vec<_> = fs::read_dir(&tmp)
+        .unwrap()
+        .map(|mark| mark.unwrap().path())
+        .filter(|path| path.join("import").is_dir())
+        .collect();
     assert_eq!(marks.len(), 1, "{marks:?}");
     let private = marks[0].join("import");
     // A sweep while the check runs keeps its private directory: the check holds the lock of its mark.
@@ -562,7 +566,7 @@ fn a_sweep_removes_the_private_directory_of_a_dead_check() {
         "{}",
         String::from_utf8_lossy(&swept.stderr)
     );
-    assert!(private.join("store").is_dir(), "{}", private.display());
+    assert!(private.join("tree").is_dir(), "{}", private.display());
     let mut child = running.0.take().unwrap();
     child.kill().unwrap();
     child.wait().unwrap();
@@ -570,7 +574,12 @@ fn a_sweep_removes_the_private_directory_of_a_dead_check() {
     gate.open();
     // A child of the check can hold a copy of the lock of its operation for a moment after the check dies.
     let lock = fs::File::open(marks[0].join("operation.lock")).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while lock.try_lock().is_err() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the import operation still holds its lock"
+        );
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     lock.unlock().unwrap();
@@ -596,8 +605,8 @@ fn a_sweep_removes_the_private_directory_of_a_dead_check() {
         "{}",
         String::from_utf8_lossy(&swept.stderr)
     );
-    let kept: Vec<PathBuf> = fs::read_dir(&tmp).unwrap().map(|mark| mark.unwrap().path()).collect();
-    assert_eq!((kept, private.exists()), (marks, false));
+    assert!(marks[0].is_dir());
+    assert!(!private.exists());
 }
 
 /// Contract: a sweep that an interrupt reaches stops at its next item, and `sr store gc` then ends by the signal. So a

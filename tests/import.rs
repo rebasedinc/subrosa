@@ -2467,30 +2467,29 @@ fn an_export_gives_cargo_the_workspace_and_its_lock() {
              autolib = false\nautobins = false\nautoexamples = false\nautotests = false\nautobenches = false\n"
         )
     };
-    let class = |opt: &str, debug: &str, checks: bool, panic: bool| {
-        let panic = if panic { "panic = \"unwind\"\n" } else { "" };
+    let class = |opt: &str, debug: &str, checks: bool| {
         format!(
-            "opt-level = {opt}\ndebug = {debug}\nlto = false\n{panic}strip = false\noverflow-checks = {checks}\n\
+            "opt-level = {opt}\ndebug = {debug}\nlto = false\nstrip = false\noverflow-checks = {checks}\n\
              debug-assertions = {checks}\n"
         )
     };
     let profiles = [
-        format!("\n[profile.dev]\n{}", class("0", "true", true, true)),
+        format!("\n[profile.dev]\n{}", class("0", "true", true)),
         "\n[profile.dev.package.\"*\"]\nopt-level = 2\ndebug = \"line-tables-only\"\noverflow-checks = false\n".to_owned(),
-        format!("\n[profile.release]\n{}", class("3", "false", false, true)),
+        format!("\n[profile.release]\n{}", class("3", "false", false)),
         concat!(
             "\n[profile.dist]\ninherits = \"release\"\nopt-level = 3\ndebug = false\nlto = \"fat\"\ncodegen-units = 1\n",
-            "panic = \"unwind\"\nstrip = true\noverflow-checks = false\ndebug-assertions = false\n",
+            "strip = true\noverflow-checks = false\ndebug-assertions = false\n",
             "\n[profile.dist.build-override]\nstrip = false\n"
         )
         .to_owned(),
-        format!("\n[profile.test]\n{}", class("0", "true", true, false)),
+        format!("\n[profile.test]\n{}", class("0", "true", true)),
         // Cargo merges the tables of `dev` into `test`, so `test` writes each key that they write.
         "\n[profile.test.package.\"*\"]\nopt-level = 1\ndebug = \"line-tables-only\"\noverflow-checks = true\n".to_owned(),
-        format!("\n[profile.bench]\n{}", class("3", "false", false, false)),
+        format!("\n[profile.bench]\n{}", class("3", "false", false)),
         format!(
             "\n[profile.profiling]\ninherits = \"release\"\n{}",
-            class("3", "\"line-tables-only\"", false, true)
+            class("3", "\"line-tables-only\"", false)
         ),
     ];
     let expected = [

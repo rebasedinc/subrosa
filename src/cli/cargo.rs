@@ -30,20 +30,14 @@ pub(super) fn selected(args: &[OsString]) -> Option<&[OsString]> {
     {
         return Some(rest);
     }
-    let build_json = args
-        .iter()
-        .take_while(|arg| *arg != "--")
-        .filter_map(|arg| arg.to_str())
-        .any(|arg| arg == "--message-format" || arg.starts_with("--message-format="))
+    if json_messages(args)
         && args
             .iter()
             .position(|arg| arg == "build" || arg == "rustc")
             .is_some_and(|index| {
-                index == 0
-                    || args::parse(&SURFACE, &args[..=index])
-                        .is_ok_and(|parsed| parsed.commands.first().is_some_and(|command| command.name == "build"))
-            });
-    if build_json {
+                index == 0 || args::parse(&SURFACE, &args[..index]).is_ok_and(|parsed| parsed.commands.is_empty())
+            })
+    {
         return Some(args);
     }
     let first = args.first()?.to_str()?;
@@ -71,6 +65,25 @@ pub(super) fn selected(args: &[OsString]) -> Option<&[OsString]> {
     (path.canonicalize().ok()? == std::env::current_exe().ok()?.canonicalize().ok()?).then_some(args)
 }
 
+/// Whether Cargo requested JSON output before the arguments for rustc.
+fn json_messages(args: &[OsString]) -> bool {
+    let mut words = args
+        .iter()
+        .take_while(|word| *word != "--")
+        .filter_map(|word| word.to_str());
+    while let Some(word) = words.next() {
+        let format = if word == "--message-format" {
+            words.next()
+        } else {
+            word.strip_prefix("--message-format=")
+        };
+        if format.is_some_and(|value| value.split(',').any(|format| format.starts_with("json"))) {
+            return true;
+        }
+    }
+    false
+}
+
 fn usage(message: impl Into<String>) -> Vec<Diagnostic> {
     vec![Diagnostic::error("SR0004", message.into())]
 }
@@ -84,10 +97,7 @@ pub(super) async fn run(runtime: &rt::Context, args: &[OsString]) -> ExitCode {
         )
     });
     let build = matches!(verb, Some("build" | "rustc"));
-    let json = build
-        && args
-            .iter()
-            .any(|arg| arg.to_str().is_some_and(|arg| arg.starts_with("--message-format")));
+    let json = build && json_messages(args);
     let answer = async {
         runtime.admit(false, "sr cargo").await.map_err(|error| {
             vec![Diagnostic::error(

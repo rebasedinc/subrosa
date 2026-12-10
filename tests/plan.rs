@@ -497,6 +497,10 @@ fn sr_takes_the_spelling_of_cargo_where_the_meaning_is_equal() {
         usage(&["build", "--release", "--profile", "dev"]),
         "error[SR0005]: `--release` and `--profile` name two profiles\n  = help: give one of them\n"
     );
+    assert_eq!(
+        usage(&["build", "--message-format"]),
+        "error[SR0003]: `--message-format` needs a value\n  = help: write `--message-format <format>`\n"
+    );
     let forms = [
         ("--all", "--workspace"),
         (
@@ -524,7 +528,6 @@ fn sr_takes_the_spelling_of_cargo_where_the_meaning_is_equal() {
             "a failure stops only the actions that need its output, and `--fail-fast` stops each action",
         ),
         ("--manifest-path", "run subrosa in the directory of the manifest"),
-        ("--message-format", "`--format json` writes JSON records"),
         ("--quiet", terminal),
         (
             "--target-dir",

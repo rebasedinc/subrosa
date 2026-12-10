@@ -267,6 +267,104 @@ pub(crate) async fn run(
     .await
 }
 
+/// Applies the policy to a package at its source, version, and place in the dependency graph.
+struct Check<'a> {
+    policy: &'a Supply,
+    name: &'a str,
+    version: Option<&'a crate::format::semver::Version>,
+    parents: &'a BTreeSet<&'a str>,
+    now: i64,
+    context: String,
+    findings: &'a mut Findings,
+    used: &'a std::cell::RefCell<BTreeSet<usize>>,
+}
+
+impl Check<'_> {
+    fn via(&self, allowed: &[String]) -> bool {
+        !self.parents.is_empty() && self.parents.iter().all(|p| allowed.iter().any(|a| a == p))
+    }
+
+    fn except(&self, rule: &str) -> bool {
+        let matched = self.policy.exceptions.iter().position(|e| {
+            (e.package == self.name
+                || (e.package == "*" && (e.rule.starts_with("RUSTSEC-") || e.rule.starts_with("CVE-"))))
+                && e.rule == rule
+                && self.now < e.expires
+                && (e.via.is_empty() || self.via(&e.via))
+        });
+        if let Some(index) = matched {
+            self.used.borrow_mut().insert(index);
+        }
+        matched.is_some()
+    }
+
+    fn record(&mut self, rule: &str, fix: String) {
+        if !self.except(rule) {
+            self.findings
+                .entry((
+                    self.name.to_owned(),
+                    self.version.map(ToString::to_string).unwrap_or_default(),
+                    rule.to_owned(),
+                    fix,
+                ))
+                .or_default()
+                .insert(self.context.clone());
+        }
+    }
+
+    fn package(
+        &mut self,
+        advisories: &[advisory::Advisory],
+        (os, arch): (Option<&str>, Option<&str>),
+        license: Option<&str>,
+        source: &str,
+        allowed_source: bool,
+    ) {
+        let (name, version, policy) = (self.name, self.version, self.policy);
+        let start = advisories.partition_point(|a| a.package.as_str() < name);
+        for advisory in advisories[start..]
+            .iter()
+            .take_while(|a| a.package == name)
+            .filter(|a| !a.toolchain)
+        {
+            if version.is_none_or(|v| advisory.affects(v, os, arch)) {
+                self.record(&advisory.id, advisory.fix());
+            }
+        }
+        let allowed = |id: &str| {
+            policy.licenses.as_ref().map_or_else(
+                || matches!(id, "MIT" | "Apache-2.0"),
+                |allowed| allowed.iter().any(|item| item == id),
+            ) || self.except(&format!("license:{id}"))
+        };
+        if !license.is_some_and(|s| licensed(s, allowed)) {
+            self.record(
+                "license",
+                format!(
+                    "review the license expression `{}` and allow an approved license",
+                    license.unwrap_or("unknown")
+                ),
+            );
+        }
+        if !allowed_source {
+            self.record(
+                "source",
+                format!("verify the source `{source}` and allow its exact origin"),
+            );
+        }
+        for ban in policy.denied.iter().filter(|r| {
+            r.package == name
+                && r.version
+                    .as_ref()
+                    .is_none_or(|req| version.is_none_or(|v| req.matches(v)))
+        }) {
+            if !self.via(&ban.via) {
+                self.record("denied-package", format!("remove or replace `{name}`. {}", ban.reason));
+            }
+        }
+    }
+}
+
 fn inspect(
     (plan, manifests): (&Planned, &Manifests),
     policy: &Supply,
@@ -309,37 +407,23 @@ fn inspect(
             Place::Git { cargo, .. } => names.text(cargo),
         };
         packages.insert((name.to_owned(), release.clone(), source.to_owned()));
-        let via =
-            |allowed: &[String]| !parents[at].is_empty() && parents[at].iter().all(|p| allowed.iter().any(|a| a == p));
-        let except = |rule: &str| {
-            if let Some(i) = policy.exceptions.iter().position(|e| {
-                (e.package == name
-                    || (e.package == "*" && (e.rule.starts_with("RUSTSEC-") || e.rule.starts_with("CVE-"))))
-                    && e.rule == rule
-                    && now < e.expires
-                    && (e.via.is_empty() || via(&e.via))
-            }) {
-                used.borrow_mut().insert(i);
-                true
-            } else {
-                false
-            }
-        };
-        let mut record = |rule: &str, fix: String| {
-            if !except(rule) {
-                findings
-                    .entry((name.to_owned(), release.clone(), rule.to_owned(), fix))
-                    .or_default()
-                    .insert(format!(
-                        "{context} ({} {})",
-                        if u.role == crate::plan::Role::Host {
-                            "host"
-                        } else {
-                            "target"
-                        },
-                        names.text(u.triple)
-                    ));
-            }
+        let mut check = Check {
+            policy,
+            name,
+            version,
+            parents: &parents[at],
+            now,
+            findings,
+            used,
+            context: format!(
+                "{context} ({} {})",
+                if u.role == crate::plan::Role::Host {
+                    "host"
+                } else {
+                    "target"
+                },
+                names.text(u.triple)
+            ),
         };
         if matches!(u.place, Place::Store { .. })
             && source == crate::source::CRATES_IO
@@ -348,7 +432,7 @@ fn inspect(
             && minor <= msrv
             && policy.std_replacements.as_deref().is_some_and(|level| level != "allow")
         {
-            record(
+            check.record(
                 "std-replacements",
                 format!("consider `{api}` from Rust 1.{minor} for the API it replaces"),
             );
@@ -368,35 +452,7 @@ fn inspect(
                     .and_then(|(_, v)| v.as_deref())
             })
         };
-        let start = advisories.partition_point(|a| a.package.as_str() < name);
-        for advisory in advisories[start..]
-            .iter()
-            .take_while(|a| a.package == name)
-            .filter(|a| !a.toolchain)
-        {
-            if version.is_none_or(|v| advisory.affects(v, cfg("target_os"), cfg("target_arch"))) {
-                record(&advisory.id, advisory.fix());
-            }
-        }
-        let license = reviewed
-            .get(&at)
-            .map_or_else(|| manifests[&at].license.as_deref(), Option::as_deref);
-        let allowed = |id: &str| {
-            policy.licenses.as_ref().map_or_else(
-                || matches!(id, "MIT" | "Apache-2.0"),
-                |allowed| allowed.iter().any(|item| item == id),
-            ) || except(&format!("license:{id}"))
-        };
-        if !license.is_some_and(|s| licensed(s, allowed)) {
-            record(
-                "license",
-                format!(
-                    "review the license expression `{}` and allow an approved license",
-                    license.unwrap_or("unknown")
-                ),
-            );
-        }
-        let allowed = match u.place {
+        let allowed_source = match u.place {
             Place::Member => true,
             Place::Path => std::path::Path::new(source)
                 .components()
@@ -412,27 +468,21 @@ fn inspect(
                 .and_then(|s| s.split(['?', '#']).next())
                 .is_some_and(|url| policy.git.iter().any(|allowed| allowed == url)),
         };
-        if !allowed {
-            record(
-                "source",
-                format!("verify the source `{source}` and allow its exact origin"),
-            );
-        }
-        for ban in policy.denied.iter().filter(|r| {
-            r.package == name
-                && r.version
-                    .as_ref()
-                    .is_none_or(|req| version.is_none_or(|v| req.matches(v)))
-        }) {
-            if !via(&ban.via) {
-                record("denied-package", format!("remove or replace `{name}`. {}", ban.reason));
-            }
-        }
+        let license = reviewed
+            .get(&at)
+            .map_or_else(|| manifests[&at].license.as_deref(), Option::as_deref);
+        check.package(
+            advisories,
+            (cfg("target_os"), cfg("target_arch")),
+            license,
+            source,
+            allowed_source,
+        );
         for rule in policy.features.iter().filter(|r| r.package == name) {
             let enabled: BTreeSet<_> = u.features.iter().map(|(id, _)| names.text(*id)).collect();
             let allow: BTreeSet<_> = rule.allow.iter().map(String::as_str).collect();
             if enabled.iter().any(|f| rule.excludes(f)) || (rule.exact && enabled != allow) {
-                record(
+                check.record(
                     "features",
                     format!(
                         "adjust the dependency features. Enabled features are {}",

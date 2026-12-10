@@ -149,6 +149,7 @@ The plan-only comparison has these limits:
   own, and it builds `library/` as a workspace of its own. The comparison takes neither.
 - The plan comparison uses the committed tree of the project.
   The build workflows also check out each pinned Git submodule before they measure either tool.
+  Wasmtime builds require the `wasm32-wasip2`, `wasm32-wasip1`, and `wasm32-unknown-unknown` standard libraries. The native benchmark workflow prepares these targets.
 
 The generated workspaces have fan-out 4 and 3 features. Checkouts are in `~/.cache/subrosa-bench/`
 (`SUBROSA_BENCH_DIR` overrides it). This location is outside this repository, so Cargo never reads its workspace,

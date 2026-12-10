@@ -54,7 +54,7 @@ pub struct Imported {
     pub cargo: Vec<String>,
     /// Each file of the export that the import wrote at the path of a Cargo file that it read, in path order.
     pub exported: Vec<String>,
-    /// Each task file that the import updated with the consent of the caller.
+    /// Each file that the import updated with the consent of the caller.
     pub fixed: Vec<String>,
 }
 
@@ -82,7 +82,7 @@ pub async fn import(
     with_fixes(runtime, start, env, set, None).await
 }
 
-/// Imports the workspace and offers the caller each task file with a mechanical fix.
+/// Imports the workspace and offers the caller each file with a mechanical fix.
 pub(crate) async fn with_fixes(
     runtime: &rt::Context,
     start: &Path,
@@ -1201,26 +1201,43 @@ async fn export(
         let failed = |path: &Path, error: &dyn std::fmt::Display| {
             unwritten(format!("cannot write the export over `{}`: {error}", path.display()))
         };
-        let recipes: Vec<_> = report
+        let fixable = |file: &str| import::recipe(file) || import::dependabot(file) || file == import::UPDATE_JOB;
+        let files: Vec<_> = report
             .iter()
-            .filter(|line| import::recipe(&line.file))
+            .filter(|line| fixable(&line.file))
             .map(|line| line.file.as_str())
             .collect();
         let write = async |session: &mut query::Session, export: Export| -> Result<Written, Vec<Diagnostic>> {
             let (mut edits, mut backs, mut paths) = over(export.files, (cargo, olds), dest);
             if let Some(choose) = choose {
                 let mut fixes = Vec::new();
-                for &file in &recipes {
-                    let path = dest.join(file);
-                    if let Some(old) = session.engine.read(runtime, &path).await?
-                        && let Some(new) = import::fix_recipe(file, &old)
-                    {
-                        let edit = Edit {
-                            path,
-                            base: Some(B3::of(&old)),
-                            bytes: Some(new.into_bytes()),
-                        };
-                        fixes.push((file.to_owned(), edit.back(Some(old.to_vec())), edit));
+                let mut fix = |file: &str, old: Option<&[u8]>, next: Option<String>| {
+                    let edit = Edit {
+                        path: dest.join(file),
+                        base: old.map(B3::of),
+                        bytes: next.map(String::into_bytes),
+                    };
+                    fixes.push((file.to_owned(), edit.back(old.map(<[u8]>::to_vec)), edit));
+                };
+                for &file in &files {
+                    let Some(old) = session.engine.read(runtime, &dest.join(file)).await? else {
+                        continue;
+                    };
+                    if import::dependabot(file) {
+                        if let Some((job, remaining)) =
+                            crate::REVISION.and_then(|revision| import::schedule(&old, revision))
+                            && session
+                                .engine
+                                .read(runtime, &dest.join(import::UPDATE_JOB))
+                                .await?
+                                .is_none()
+                            && files.iter().filter(|file| import::dependabot(file)).count() == 1
+                        {
+                            fix(import::UPDATE_JOB, None, Some(job));
+                            fix(file, Some(&old), remaining);
+                        }
+                    } else if let Some(next) = import::fix_recipe(file, &old) {
+                        fix(file, Some(&old), Some(next));
                     }
                 }
                 let names: Vec<_> = fixes.iter().map(|(file, ..)| file.clone()).collect();
@@ -1236,7 +1253,7 @@ async fn export(
             // the native set.
             let checked = paths
                 .iter()
-                .filter(|path| *path == "rust-toolchain.toml" || import::recipe(path))
+                .filter(|path| *path == "rust-toolchain.toml" || fixable(path))
                 .cloned()
                 .chain(removed.then(|| LEGACY.to_owned()))
                 .collect();
@@ -1296,7 +1313,7 @@ async fn export(
                     .collect();
                 report.extend(lines);
                 if refused.is_none() {
-                    (fixed, exported) = paths.iter().cloned().partition(|path| import::recipe(path));
+                    (fixed, exported) = paths.iter().cloned().partition(|path| fixable(path));
                 }
                 report.extend(refused.map(Line::from));
                 targets = paths;
@@ -1308,9 +1325,12 @@ async fn export(
         for line in report.iter_mut() {
             if line.diagnostic.code == "SR3011" && fixed.contains(&line.file) {
                 line.diagnostic.help.clear();
-                line.diagnostic
-                    .notes
-                    .push("the import replaced each supported literal Cargo command in this file".into());
+                let applied = if import::dependabot(&line.file) {
+                    "the import moved the Cargo schedule to the pinned subrosa workflow"
+                } else {
+                    "the import replaced each supported literal Cargo command in this file"
+                };
+                line.diagnostic.notes.push(applied.into());
             }
             let file = match line.file.as_str() {
                 LEGACY if removed => "rust-toolchain.toml",

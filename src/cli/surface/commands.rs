@@ -1001,7 +1001,7 @@ pub(super) const COMMANDS: &[Command] = &[
                 value: None,
                 values: &[],
                 repeatable: false,
-                summary: "Replace supported Cargo commands in task files without a terminal prompt",
+                summary: "Apply supported task commands and dependency schedules without a terminal prompt",
             },
         ],
         args: &[],

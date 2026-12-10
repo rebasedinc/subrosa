@@ -137,8 +137,8 @@ Options
       --check            Build once in a private copy with the machine store
       --trial            Measure fetch, builds, reuse, and a leaf edit in a
                          private copy with an empty store
-      --apply-fixes      Replace supported Cargo commands in task files without
-                         a terminal prompt
+      --apply-fixes      Apply supported task commands and dependency schedules
+                         without a terminal prompt
   -h, --help             Show help
   -V, --version          Show version
       --format <format>  human or json

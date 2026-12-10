@@ -52,8 +52,7 @@ const BINDINGS: &str = "subrosa answers `cargo metadata` for build scripts and e
 /// What subrosa does for a supply-chain gate.
 const POLICY: &str = "it reads Cargo files for the third-party audits that its own policy requires";
 const DEPENDABOT: &[&str] = &["Dependabot alerts can use the submitted native locks"];
-const REPLACE_CARGO: &str =
-    "replace each Cargo entry with the scheduled subrosa job in the CI guide. Keep entries for other ecosystems";
+const REPLACE_CARGO: &str = "use `sr import --apply-fixes` with a release for a plain root Cargo schedule. For other Cargo entries, follow the CI guide";
 /// A scheduled update writes the native locks.
 const UPDATES: &str = "the scheduled subrosa job updates the native locks";
 const SCHEDULE: &str = "use the dependency-updates.yml workflow in the subrosa CI guide";
@@ -214,6 +213,93 @@ fn updates_cargo(text: &str) -> bool {
             .trim_start_matches("- ");
         (line.strip_prefix("package-ecosystem:")).is_some_and(|value| value.trim().trim_matches(['"', '\'']) == "cargo")
     })
+}
+
+/// The caller workflow installed by a release with a known source revision.
+pub(crate) const UPDATE_JOB: &str = ".github/workflows/subrosa-dependency-updates.yml";
+
+pub(crate) fn dependabot(file: &str) -> bool {
+    matches!(file, ".github/dependabot.yml" | ".github/dependabot.yaml")
+}
+
+/// Replaces one plain root Cargo schedule. Other ecosystems keep their original bytes.
+/// An unknown policy or a second Cargo schedule needs a decision from the repository owner.
+pub(crate) fn schedule(bytes: &[u8], revision: &str) -> Option<(String, Option<String>)> {
+    crate::vcs::Revision::of_hex(revision)?;
+    let text = std::str::from_utf8(bytes).ok()?;
+    let mut starts = text.match_indices("\n  - ").map(|(at, _)| at + 1).peekable();
+    let first = *starts.peek()?;
+    let (header, entries) = text.split_at_checked(first)?;
+    if !header
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .eq(["version: 2", "updates:"])
+        || entries.lines().any(|line| !line.is_empty() && !line.starts_with("  "))
+    {
+        return None;
+    }
+    let mut selected = None;
+    let mut others = false;
+    while let Some(start) = starts.next() {
+        let end = starts.peek().copied().unwrap_or(text.len());
+        let block = text.get(start..end)?;
+        let mut lines = block.lines().filter(|line| !line.is_empty());
+        let ecosystem = scalar(lines.next()?, "  - package-ecosystem:")?;
+        if ecosystem != "cargo" {
+            if ecosystem.is_empty() || !ecosystem.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+                return None;
+            }
+            others = true;
+            continue;
+        }
+        if selected.is_some()
+            || scalar(lines.next()?, "    directory:") != Some("/")
+            || lines.next()? != "    schedule:"
+        {
+            return None;
+        }
+        let cron = match scalar(lines.next()?, "      interval:")? {
+            "daily" => "17 5 * * 1-5",
+            "weekly" => "17 5 * * 1",
+            "monthly" => "17 5 1 * *",
+            "quarterly" => "17 5 1 1,4,7,10 *",
+            "semiannually" => "17 5 1 1,7 *",
+            "yearly" => "17 5 1 1 *",
+            _ => return None,
+        };
+        if lines.next().is_some() {
+            return None;
+        }
+        selected = Some((text.get(..start)?, text.get(end..)?, cron));
+    }
+    let (before, after, cron) = selected?;
+    let remaining = others.then(|| format!("{before}{after}"));
+    let job = format!(
+        "name: Update Rust dependencies
+on:
+  schedule:
+    - cron: '{cron}'
+  workflow_dispatch:
+jobs:
+  updates:
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: write
+    uses: rebasedinc/subrosa/.github/workflows/dependency-updates.yml@{revision}
+"
+    );
+    Some((job, remaining))
+}
+
+/// A plain or quoted value after an exact YAML key. The caller accepts only known literal values.
+fn scalar<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let value = line.strip_prefix(key)?.strip_prefix(' ')?.trim();
+    match value.as_bytes().first()? {
+        b'\'' => value.strip_prefix('\'')?.strip_suffix('\''),
+        b'"' => value.strip_prefix('"')?.strip_suffix('"'),
+        _ => Some(value),
+    }
 }
 
 /// What subrosa does for the table `table` of the configuration of Cargo-Rail, and what the team does.

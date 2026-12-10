@@ -65,16 +65,17 @@ pub(super) async fn run(
     };
     let mut line = Writer::new();
     // A check writes no file, so it names none.
-    for file in imported
+    for (verb, file) in imported
         .written
         .iter()
         .chain(&imported.locks)
-        .chain(&imported.fixed)
+        .map(|file| ("wrote", file))
+        .chain(imported.fixed.iter().map(|file| ("applied fix to", file)))
         .filter(|_| !check)
     {
         // A closed output ends the results. It is not a failure.
         let written = match format {
-            Format::Human => writeln!(stdout, "wrote {file}"),
+            Format::Human => writeln!(stdout, "{verb} {file}"),
             Format::Json => records::line(stdout, &mut line, |w| {
                 w.key("type");
                 w.string("import");

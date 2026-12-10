@@ -15,6 +15,7 @@ mod workspace;
 pub(crate) use super::cargo::guard_export;
 use cargo_config::{env_text, policy_text, registries_text, sparse, toolchain_text};
 use census::{TRYBUILD, census, comments_of, fact_line};
+pub(crate) use census::{UPDATE_JOB, dependabot, schedule};
 pub(crate) use compare::compare;
 use compare::{entry_dep, native_entries, never_built, reached, test_only};
 pub(crate) use members::FUZZ;

@@ -1307,7 +1307,7 @@ fn the_import_report_gives_each_line_its_class() {
             (
                 &text("Dependabot alerts can use the submitted native locks")[..],
                 &text(
-                    "replace each Cargo entry with the scheduled subrosa job in the CI guide. Keep entries for other ecosystems"
+                    "use `sr import --apply-fixes` with a release for a plain root Cargo schedule. For other Cargo entries, follow the CI guide"
                 )[..]
             ),
             (

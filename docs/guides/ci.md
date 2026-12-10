@@ -431,6 +431,9 @@ It reads the native locks and the same verified advisory snapshot as CI.
 It runs `sr ci --locked --since` against the scheduled commit before it opens a pull request.
 CI applies the required project policy. A failed group leaves other groups free to finish.
 
+A release can migrate a plain root Cargo entry with `sr import --apply-fixes`. The generated workflow pins the release revision.
+For a custom schedule or group policy, follow these steps.
+
 1. Allow GitHub Actions to create pull requests in the repository's Actions settings.
 2. Add this workflow to the default branch. Pin the reusable workflow to the full commit of a release.
 3. Remove the Cargo entries from `.github/dependabot.yml`. Keep the entries for other ecosystems.

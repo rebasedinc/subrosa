@@ -57,6 +57,10 @@ A Cargo patch scoped to a source URL stops migration with SR3003. The Cargo file
 ## Apply the import
 
 Run `sr import --apply-fixes` to update literal Cargo commands in `justfile` and `Makefile.toml`.
+A release binary can also move a plain Dependabot schedule for the root Cargo package to a pinned GitHub workflow.
+The workflow uses the same calendar interval at 05:17 UTC. Other ecosystems keep their entries.
+Review custom schedules, groups, and registries in the CI guide. [Scheduled dependency updates](ci.md#scheduled-dependency-updates)
+
 In a terminal, `sr import` lists the affected files and asks before it edits them.
 CI and agents must pass the flag to apply the edits. Review any remaining commands in the import report.
 

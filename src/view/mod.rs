@@ -90,13 +90,6 @@ async fn sourced(cx: &mut Cx<'_>, root: &Root, toolchain: bool) -> Result<String
     Ok(records.view(cx, &trees, if sourced { SOURCED } else { UNSOURCED }))
 }
 
-/// Publishes a complete view after a build script requests a missing source.
-pub(crate) async fn complete(cx: &mut Cx<'_>, root: &Root, store: &Path) -> Result<Value<String>, Failure> {
-    let records = Records::read(cx, root, true).await?;
-    acquire(cx, root, &records, store).await?;
-    cx.get::<Facts>(root).await
-}
-
 /// Fetch the missing locked trees before reading Cargo metadata.
 async fn acquire(cx: &mut Cx<'_>, root: &Root, records: &Records, store: &Path) -> Result<(), Failure> {
     let dirs = records.tree_dirs();
@@ -110,7 +103,11 @@ async fn acquire(cx: &mut Cx<'_>, root: &Root, records: &Records, store: &Path) 
     }
     if !missing.is_empty() {
         let mut errors = Vec::new();
-        crate::plan::sources(cx, root, &records.outline, &mut errors).await?;
+        let mut locked = crate::plan::Locked::default();
+        for lock in &records.locks {
+            locked.extend(lock)?;
+        }
+        crate::plan::acquire(cx, root, locked, &mut errors).await?;
         if !errors.is_empty() {
             return Err(errors);
         }
@@ -131,11 +128,14 @@ impl Query for CargoMetadata {
     type Value = String;
 
     async fn compute(cx: &mut Cx<'_>, root: &Root) -> Result<String, Failure> {
-        let records = Records::read(cx, root, true).await?;
-        if let Some(store) = cx.store().map(Path::to_path_buf) {
-            acquire(cx, root, &records, &store).await?;
+        let mut records = Records::read(cx, root, true).await?;
+        let (mut trees, mut sourced) = records.trees(cx).await?;
+        if records.cargo_locks(cx, root, &trees, sourced).await? || !sourced {
+            if let Some(store) = cx.store().map(Path::to_path_buf) {
+                acquire(cx, root, &records, &store).await?;
+            }
+            (trees, sourced) = records.trees(cx).await?;
         }
-        let (trees, sourced) = records.trees(cx).await?;
         Ok(records.view(cx, &trees, if sourced { SOURCED } else { UNSOURCED }))
     }
 }
@@ -471,7 +471,18 @@ impl Query for Answer {
         };
         let answer = match look {
             Look::Served => cargo::file(&view, name),
-            _ => cargo::Ask::of(name, &view).and_then(|ask| cargo::answer(&view, &ask, Path::new("/")).ok()),
+            _ => {
+                let Some(ask) = cargo::Ask::of(name, &view) else {
+                    return Ok(None);
+                };
+                match cargo::answer(&view, &ask, Path::new("/")) {
+                    Err(error) if error.ends_with(cargo::NEEDS_SOURCES) => {
+                        let facts = cx.get::<CargoMetadata>(root).await?;
+                        read::shared(&facts).and_then(|view| cargo::answer(&view, &ask, Path::new("/")).ok())
+                    }
+                    answer => answer.ok(),
+                }
+            }
         };
         Ok(answer.map(|text| B3::of(text.as_bytes())))
     }

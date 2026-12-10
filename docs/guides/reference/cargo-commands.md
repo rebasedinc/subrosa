@@ -25,7 +25,7 @@ This page gives the `sr` command for each Cargo command.
 | Show why a package is in the lock | `cargo tree -i <package>` | [`sr why package`](commands.md#sr-why-package) | |
 | Show why a unit has a feature | `cargo tree -e features -i <package>` | [`sr why feature`](commands.md#sr-why-feature) | |
 | Show the packages of each lock | `cargo tree` | [`sr query --view resolved`](commands.md#sr-query) | It gives a list for each lock, not a tree. |
-| Show the facts of the project | `cargo metadata` | [`sr query`](commands.md#sr-query) | |
+| Show the facts of the project | `cargo metadata` | [`sr query`](commands.md#sr-query) | Use `sr cargo metadata --format-version 1` for Cargo-compatible package records. [External tools](tools.md) |
 | Show the configuration | `cargo config get` | [`sr query config`](commands.md#sr-query-config) | |
 | Check the manifests | `cargo verify-project` | [`sr query`](commands.md#sr-query) | Each command checks each manifest first. |
 | Fetch the sources | `cargo fetch` | [`sr fetch`](commands.md#sr-fetch) | |
@@ -38,7 +38,7 @@ This page gives the `sr` command for each Cargo command.
 | Show the version | `cargo version` | [`sr --version`](commands.md#sr) | |
 | Compile one crate with more flags | `cargo rustc` | Not in v0.1 | Set the flags in `rustflags` of a profile or of a `[target]` entry. |
 | Document one crate with more flags | `cargo rustdoc` | Not in v0.1 | `sr doc` takes `--no-deps`, `--document-private-items`, and `--open`. |
-| Find the manifest | `cargo locate-project` | Not in v0.1 | `sr query --field dir` gives the directory of each package. A build script still gets the answer of `$CARGO locate-project`. |
+| Find the manifest | `cargo locate-project` | `sr cargo locate-project` | Add `--message-format plain` to print the path. [External tools](tools.md) |
 | Show the ID of a package | `cargo pkgid` | Not in v0.1 | `sr query --field version` gives the version of each package. |
 | Show a future incompatibility report | `cargo report` | Not in v0.1 | |
 | Install a tool | `cargo install` | Not in v0.1 | subrosa installs no binary. Keep `cargo install` for each tool. |

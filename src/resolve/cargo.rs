@@ -1,5 +1,5 @@
 //! Cargo locks the optional dependency of a weak feature reference before it narrows the build features.
-//! Project this rule into the existing solver only for Cargo export.
+//! Cargo export and full metadata share this rule.
 
 use std::sync::Arc;
 

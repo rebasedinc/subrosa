@@ -16,7 +16,7 @@ pub use contexts::{
     Context, Features, Promise, borrowed, contexts, feature_requests, features, minimums, promises, unused_feature,
 };
 pub(crate) use docs::collisions;
-pub(crate) use fetch::{Fetched, Locked, acquire, locked, sources};
+pub(crate) use fetch::{Fetched, Locked, acquire, locked};
 pub use profile::Codegen;
 pub(crate) use units::link_name;
 pub use units::{Cause, Docs, Input, Kept, Listed, Place, ReplacedTest, Request, Role, Unit, Units};

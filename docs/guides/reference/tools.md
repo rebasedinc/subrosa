@@ -4,6 +4,8 @@ Use the Cargo export for tools that read manifests. Use the inventory for depend
 
 For a tool that runs `$CARGO`, set `CARGO` to the absolute path of `sr`.
 It answers `metadata`, `locate-project`, and `--version` from the native project.
+Full metadata includes optional packages that Cargo resolves for feature references such as `plugin?/active`.
+Use `metadata --no-deps` to read the workspace declarations alone.
 The build command accepts `--message-format=json`. Its artifact records name each output file and report whether the build reused it.
 
 ```sh

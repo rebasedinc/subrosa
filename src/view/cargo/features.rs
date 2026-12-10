@@ -136,7 +136,7 @@ pub(super) fn graph<'v>(view: &'v View, lookup: &Lookup<'v>, selection: &'v Sele
                     Some((_, target)) => *target,
                     None => bound(view, lookup, package, dep).ok_or_else(|| {
                         let cause = format!("the view holds no package for `{}` of `{}`", dep.name, package.name);
-                        if super::record(view, lookup, package, dep).is_some() {
+                        if dep.optional || super::record(view, lookup, package, dep).is_some() {
                             format!("{cause}. {}", super::NEEDS_SOURCES)
                         } else {
                             cause

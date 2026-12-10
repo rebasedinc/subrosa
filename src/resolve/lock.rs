@@ -1565,7 +1565,7 @@ pub(super) async fn solve<'e>(
     solve_for(cx, metadata, request, prefer, now, None).await
 }
 
-/// Shares the metadata service, solver, and validator with Cargo export.
+/// Shares the metadata service, solver, and validator with Cargo lock projection.
 async fn solve_for<'e>(
     cx: &mut Cx<'e>,
     metadata: &mut Metadata<'e>,

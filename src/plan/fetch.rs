@@ -24,7 +24,8 @@ impl Query for Fetched {
     async fn compute(cx: &mut Cx<'_>, root: &Root) -> Result<(usize, usize), Failure> {
         let outline = cx.get::<Load>(root).await?;
         let mut errors = Vec::new();
-        let sources = sources(cx, root, &outline, &mut errors).await?;
+        let locked = locked(cx, root, &outline).await?;
+        let sources = acquire(cx, root, locked, &mut errors).await?;
         let components = match components(cx, root, &outline).await {
             Ok(components) => components,
             Err(mut failed) => {
@@ -37,17 +38,6 @@ impl Query for Fetched {
             false => Err(errors),
         }
     }
-}
-
-/// Acquires each locked source. Independent failures accumulate in `errors`.
-pub(crate) async fn sources(
-    cx: &mut Cx<'_>,
-    root: &Root,
-    outline: &project::Outline,
-    errors: &mut Vec<Diagnostic>,
-) -> Result<usize, Failure> {
-    let locked = locked(cx, root, outline).await?;
-    acquire(cx, root, locked, errors).await
 }
 
 /// Acquires one set of immutable registry and Git sources.

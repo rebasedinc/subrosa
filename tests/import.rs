@@ -4298,7 +4298,7 @@ fn the_table_of_each_third_party_package_reaches_its_host_units_as_in_cargo() {
 }
 
 /// A fresh checkout exports the updated Cargo-only optional edge without changing the native build graph.
-/// The two parent releases forward the same weak feature to different packages. Stock Cargo supplies the expected lock.
+/// Full metadata includes the optional package that the native build omits. Stock Cargo supplies the expected lock and graph.
 #[test]
 fn an_export_resolves_the_new_versions_cargo_only_edge() {
     let dir = scratch::Scratch::new("cargo-return").unwrap();
@@ -4387,7 +4387,51 @@ fn an_export_resolves_the_new_versions_cargo_only_edge() {
     let fresh = clean.join("fresh");
     native(&clean, "fresh", &["export"]);
     assert_eq!(fs::read(fresh.join("Cargo.lock")).unwrap(), expected);
-    cargo(&fresh, &["metadata", "--format-version", "1", "--locked"]);
+    let args = ["metadata", "--format-version", "1", "--locked"];
+    let stock = cargo(&fresh, &args);
+    let home = clean.join("home");
+    let config = if cfg!(target_os = "macos") {
+        home.join("Library/Application Support")
+    } else {
+        home.clone()
+    };
+    let config = config.join("subrosa");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        format!("[toolchains]\n{} = '{}'\n", pinned::channel(), pinned::sysroot()),
+    )
+    .unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_sr"));
+    host(&mut command);
+    let output = command
+        .current_dir(&fresh)
+        .env("HOME", &home)
+        .env("APPDATA", &home)
+        .env("XDG_CONFIG_HOME", &home)
+        .env("SUBROSA_STORE", clean.join("store"))
+        .env("SUBROSA_INDEX", clean.join("registry"))
+        .arg("cargo")
+        .args(args)
+        .arg("--offline")
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let features = |text: &str| {
+        let metadata = json::Json::parse(text);
+        let nodes = metadata.get("resolve").get("nodes").items();
+        let newer = nodes
+            .iter()
+            .find(|node| node.get("id").text().ends_with("#newer@1.0.0"))
+            .unwrap();
+        newer.get("features").texts().join(",")
+    };
+    assert_eq!(features(&String::from_utf8(output.stdout).unwrap()), features(&stock));
     native(&clean, "fresh", &["fetch", "--locked"]);
     native(&clean, "fresh", &["export"]);
     assert_eq!(fs::read(fresh.join("Cargo.lock")).unwrap(), expected);

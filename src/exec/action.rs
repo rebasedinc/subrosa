@@ -1340,7 +1340,7 @@ impl Exec<'_> {
 
     /// Publishes a complete view under a new report directory. Concurrent scripts keep their original view.
     pub(super) async fn complete_metadata(&mut self, cx: &mut Cx<'_>, miss: &mut Miss) -> Result<(), Failed> {
-        let facts = view::complete(cx, &self.project, self.store.root()).await?;
+        let facts = cx.get::<view::CargoMetadata>(&self.project).await?;
         let reports = miss.operation.report("metadata");
         let directory = reports.clone();
         cx.runtime()

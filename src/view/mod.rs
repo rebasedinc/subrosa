@@ -85,29 +85,7 @@ async fn sourced(cx: &mut Cx<'_>, root: &Root, toolchain: bool) -> Result<String
     let mut records = Records::read(cx, root, toolchain).await?;
     let (trees, sourced) = records.trees(cx).await?;
     if !toolchain {
-        // The resolve of the export also binds each edge of a record to a member, which no native lock holds: a root
-        // `[patch]` gives a member in place of a registry package, or a path package names a member. So the export takes
-        // that resolve whatever the store holds, and two stores give one export.
-        let dirs: Vec<&std::path::Path> = records.packages.iter().map(|package| package.dir.as_path()).collect();
-        let patched = (records.outline.settings.patches.iter()).any(
-            |patch| matches!(&patch.source, project::Source::Path(dir) if dirs.contains(&std::path::Path::new(dir))),
-        );
-        let named = (records.paths.iter())
-            .any(|(_, package)| (package.deps.iter()).any(|dep| matches!(dep.target, project::Target::Member(_))));
-        let needs = {
-            let names = cx.names().read();
-            !sourced
-                || patched
-                || named
-                || (trees.iter().chain(&records.paths).map(|(_, package)| package))
-                    .chain(&records.packages)
-                    .any(|package| crate::resolve::cargo::needs(&package.deps, &package.features, &names))
-        };
-        if needs {
-            for (domain, lock) in records.locks.iter_mut().enumerate() {
-                *lock = cx.get::<crate::resolve::CargoLock>(&(root.clone(), domain)).await?;
-            }
-        }
+        records.cargo_locks(cx, root, &trees, sourced).await?;
     }
     Ok(records.view(cx, &trees, if sourced { SOURCED } else { UNSOURCED }))
 }
@@ -274,6 +252,40 @@ impl Records {
             requests,
             paths,
         })
+    }
+
+    /// Project native locks into Cargo locks when Cargo can see additional dependency edges.
+    async fn cargo_locks(
+        &mut self,
+        cx: &mut Cx<'_>,
+        root: &Root,
+        trees: &[(String, Value<Package>)],
+        sourced: bool,
+    ) -> Result<bool, Failure> {
+        // The resolve of the export also binds each edge of a record to a member, which no native lock holds: a root
+        // `[patch]` gives a member in place of a registry package, or a path package names a member. So the export takes
+        // that resolve whatever the store holds, and two stores give one export.
+        let dirs: Vec<&std::path::Path> = self.packages.iter().map(|package| package.dir.as_path()).collect();
+        let patched = (self.outline.settings.patches.iter()).any(
+            |patch| matches!(&patch.source, project::Source::Path(dir) if dirs.contains(&std::path::Path::new(dir))),
+        );
+        let named = (self.paths.iter())
+            .any(|(_, package)| (package.deps.iter()).any(|dep| matches!(dep.target, project::Target::Member(_))));
+        let needs = {
+            let names = cx.names().read();
+            !sourced
+                || patched
+                || named
+                || (trees.iter().chain(&self.paths).map(|(_, package)| package))
+                    .chain(&self.packages)
+                    .any(|package| crate::resolve::cargo::needs(&package.deps, &package.features, &names))
+        };
+        if needs {
+            for (domain, lock) in self.locks.iter_mut().enumerate() {
+                *lock = cx.get::<crate::resolve::CargoLock>(&(root.clone(), domain)).await?;
+            }
+        }
+        Ok(needs)
     }
 
     /// Store directories for every locked registry or Git package, in order, without duplicates.

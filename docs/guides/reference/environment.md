@@ -42,6 +42,16 @@ subrosa writes this page from its surface table (`sr debug reference environment
 | `CARGO_REGISTRIES_<NAME>_TOKEN` | The token of the registry `<name>`, in upper case with each `-` as `_`, as Cargo reads it. It comes before the credential provider of the registry. No child of a build or a test sees it. |
 | `RUST_BUILD_FACTS` | Set for build-time code: a JSON file with the facts of its action, which its key holds: the package, the unit, each direct dependency, and the closure. |
 | `RUSTC_WRAPPER` | Set to an empty value for each test process, so a Cargo that the test starts runs no wrapper of rustc. The server of a wrapper would keep the temporary directory of the test, which subrosa removes. |
+| `SUBROSA_REMOTE_BLOBS` | The endpoint that holds the blobs of the team store, when `remote` names a store of records only. |
+| `SUBROSA_REMOTE_SIGNING_KEY` | The signing seed of `sr store publish`: 64 hexadecimal digits. |
+| `SUBROSA_OCI_TOKEN` | The bearer token for a team store in an OCI registry. |
+| `SUBROSA_AZURE_TOKEN` | The access token for a team store in Azure Blob Storage. |
+| `SUBROSA_GCS_TOKEN` | The access token for a team store in Google Cloud Storage. |
+| `AWS_ACCESS_KEY_ID` | With `AWS_SECRET_ACCESS_KEY`, signs each request to a team store in Amazon S3. A read needs neither. |
+| `AWS_SECRET_ACCESS_KEY` | The secret key of `AWS_ACCESS_KEY_ID`. |
+| `AWS_SESSION_TOKEN` | The session token of temporary AWS credentials for a team store in Amazon S3. |
+| `AWS_REGION` | The region of a team store in Amazon S3. Without it, `AWS_DEFAULT_REGION` gives the region, then `us-east-1`. |
+| `AWS_DEFAULT_REGION` | The region of a team store in Amazon S3 when `AWS_REGION` is not set. |
 | `SUBROSA_STORE` | Sets the configuration key [`store`](configuration.md). |
 | `SUBROSA_REMOTE` | Sets the configuration key [`remote`](configuration.md). |
 | `SUBROSA_REMOTE_REQUIRED` | Sets the configuration key [`remote-required`](configuration.md). |

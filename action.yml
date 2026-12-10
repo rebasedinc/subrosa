@@ -47,7 +47,7 @@ runs:
       run: sh "$GITHUB_ACTION_PATH/installer/action.sh" install
 
     - name: Restore the store
-      if: ${{ (!inputs.update-mode || inputs.update-mode == 'prepare') && !inputs.remote && !vars.SUBROSA_REMOTE && inputs.run != 'store publish' }}
+      if: ${{ (!inputs.update-mode || inputs.update-mode == 'prepare') && (runner.os != 'macOS' || (!inputs.remote && !vars.SUBROSA_REMOTE)) && inputs.run != 'store publish' }}
       uses: "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" # v6.1.0
       with:
         path: ${{ runner.temp }}/subrosa-store
@@ -111,7 +111,7 @@ runs:
     - name: Collect the store
       id: gc
       if: >-
-        !cancelled() && !inputs.remote && !vars.SUBROSA_REMOTE && inputs.run != 'store publish' &&
+        !cancelled() && (runner.os != 'macOS' || (!inputs.remote && !vars.SUBROSA_REMOTE)) && inputs.run != 'store publish' &&
         steps.install.outcome == 'success' && github.event_name == 'push' &&
         github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
       shell: bash

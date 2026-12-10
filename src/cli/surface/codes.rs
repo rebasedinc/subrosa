@@ -44,7 +44,7 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR0007",
         summary: "unknown diagnostic code",
-        explanation: "`sr explain` takes a code such as `SR0002`, as printed in brackets after `error`.",
+        explanation: "`sr explain` takes a code such as `SR0002`, as printed in brackets after `error` or `warning`.",
     },
     Code {
         code: "SR0008",
@@ -116,13 +116,13 @@ pub(super) const CODES: &[Code] = &[
     },
     Code {
         code: "SR0019",
-        summary: "command that this release does not run",
-        explanation: "The release of subrosa for `riscv64gc-unknown-linux-gnu`, `powerpc64le-unknown-linux-gnu`, \
-                      and `s390x-unknown-linux-gnu` builds nothing. It runs the tests \
-                      of a bundle with `sr test --run-bundle`, and checks the shard records with `sr ci verify`. \
-                      It also gives help, explanations, and completion scripts. It refuses each other command. \
-                      Write the bundle with `sr test --bundle --target <triple>` on a host of a full release, and \
-                      run it on a host of the target.",
+        summary: "command that this build does not run",
+        explanation: "A run-only build of subrosa for `riscv64gc-unknown-linux-gnu`, \
+                      `powerpc64le-unknown-linux-gnu`, or `s390x-unknown-linux-gnu` builds nothing. It runs the \
+                      tests of a bundle with `sr test --run-bundle`, and checks the shard records with \
+                      `sr ci verify`. It also gives help, explanations, and completion scripts. It refuses each other \
+                      command. No release includes a run-only build, because no release qualifies these targets yet. \
+                      Run the command on a host of a full release.",
     },
     Code {
         code: "SR0020",
@@ -425,7 +425,8 @@ pub(super) const CODES: &[Code] = &[
                       `subrosa.lock` pins, its gzip, xz, or tar is broken, or an entry leaves its directory. subrosa \
                       refuses a channel manifest too when its SHA-256 differs from `subrosa.lock` or from its \
                       `.sha256` file. A checksum that differs means that the dist or a mirror serves other bytes than \
-                      the manifest names. subrosa writes no record of the component.",
+                      the manifest names. subrosa writes no record of the component. Check the `dist` key or the mirror, and run the \
+                      command again.",
     },
     Code {
         code: "SR2005",
@@ -513,7 +514,7 @@ pub(super) const CODES: &[Code] = &[
         summary: "import differs from Cargo",
         explanation: "After `sr import` writes the native manifests, it loads them and lowers each `Cargo.toml` as a \
                       dependency package. A package whose two lowerings differ, or a path dependency that does not \
-                      lower, is a bug in the import. Please report it with the manifests.",
+                      lower, is a bug in the import. Run `sr report SR3005`, and attach the manifests to the report.",
     },
     Code {
         code: "SR3006",
@@ -1074,9 +1075,9 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR5022",
         summary: "cleanup left a file",
-        explanation: "A sweep of the store, or the end of `sr import --check`, could not remove a file or a \
-                      directory, for example because a program that runs on Windows holds \
-                      it. The warning names its path in the store. The next sweep tries it again.",
+        explanation: "A sweep of the store, `sr clean`, or the end of `sr import --check` could not remove a file or \
+                      a directory. For example, a build or a test holds `target/`, or a program on Windows holds \
+                      the file. The warning names the path. The next sweep or the next `sr clean` tries it again.",
     },
     Code {
         code: "SR5023",
@@ -1139,7 +1140,8 @@ pub(super) const CODES: &[Code] = &[
                       request at its scheduling decision. Notes identify up to three commands that hold CPU slots. Each note \
                       gives the process ID, CPU slots, reserved bytes, command, and directory. A holder can be this \
                       command. Work continues when capacity returns. Without a terminal, each reason must last five \
-                      continuous seconds. The command warns once per reason. A terminal shows the wait on its live line.",
+                      continuous seconds. The command warns once per reason. A terminal shows the wait on its live line. \
+                      Wait, or stop a holder that a note names.",
     },
     Code {
         code: "SR5030",
@@ -1505,7 +1507,7 @@ pub(super) const CODES: &[Code] = &[
         summary: "sr cannot be updated in place",
         explanation: "A busy directory or a file error can stop installation. \
                       An ambiguous legacy installation lists each candidate and its digest or read error. \
-                      Run a trusted copy with `self update VERSION` to select a signed release. \
+                      Run a trusted copy of `sr` with `self update <version>` to select a signed release. \
                       On Windows, close programs that still use the previous executable. Check write access \
                       before you retry.",
     },
@@ -1527,7 +1529,7 @@ pub(super) const CODES: &[Code] = &[
                       A record of a pass keeps no output. So the output of both fresh runs stays in `verify-reuse/` \
                       in the profile directory of `target/`, and the message names each file. The record grants no \
                       later reuse, and the fresh outcome is the result of the test. Make a flaky test give one \
-                      outcome for one set of inputs. Report another difference to subrosa with both outputs.",
+                      outcome for one set of inputs. For another difference, run `sr report SR5076` and attach both outputs.",
     },
     Code {
         code: "SR5077",
@@ -1553,10 +1555,11 @@ pub(super) const CODES: &[Code] = &[
     },
     Code {
         code: "SR5080",
-        summary: "team build store or input policy",
-        explanation: "subrosa reports the reason a unit stays local or a team exchange fails. A consumer verifies the \
+        summary: "a team build stays local or fails",
+        explanation: "subrosa reports the reason a unit stays local or a team exchange fails. Team builds run on macOS \
+                      Arm64 only, so each unit stays local on Linux and Windows. A consumer verifies the \
                       producer, the namespace, the action key, and every output. A rejected signature or digest fails the build. \
-                      An unavailable store falls back to local compilation unless remote-required is true.",
+                      An unavailable store falls back to local compilation unless `remote-required` is true. Check the endpoint and the verifier in `remote`, and run the command again.",
     },
     Code {
         code: "SR6001",
@@ -1570,7 +1573,7 @@ pub(super) const CODES: &[Code] = &[
         code: "SR6002",
         summary: "a locked version is yanked",
         explanation: "The registry yanked a version that the lock holds. The version stays, so the build does not \
-                      change. A resolve with no lock never selects it.",
+                      change. A resolve with no lock never selects it. Run `sr update <package>` to select another version.",
     },
     Code {
         code: "SR6003",
@@ -1683,7 +1686,7 @@ pub(super) const CODES: &[Code] = &[
         summary: "a resolve needs versions that subrosa cannot read",
         explanation: "The proof that no solution exists rests on versions that hold what subrosa cannot state, such \
                       as an artifact dependency. This is a limit of subrosa, not of the requirements. \
-                      Each note names a version and what it holds. Require another version, or report it.",
+                      Each note names a version and what it holds. Require another version, or run `sr report SR6015`.",
     },
     Code {
         code: "SR6016",
@@ -1751,7 +1754,7 @@ pub(super) const CODES: &[Code] = &[
         explanation: "A request of the network failed: subrosa found no address of the host, could not connect, the \
                       origin broke a rule of HTTP or sent less than 10 bytes each second for 30 s, or it answered \
                       with a status that subrosa does not take. A resolve that needs the response stops, and reports no \
-                      conflict of versions.",
+                      conflict of versions. Check the network and the proxy settings, and run the command again.",
     },
     Code {
         code: "SR7005",
@@ -1769,9 +1772,9 @@ pub(super) const CODES: &[Code] = &[
         summary: "checksum log check failed",
         explanation: "`registries.<name>.log` selects the checksum log and its verification key. \
                       Each package entering a lock needs a signed tree that proves its name, version, and checksum. \
-                      Subrosa rejects an invalid signature, an invalid inclusion proof, or an entry for another package. \
+                      subrosa rejects an invalid signature, an invalid inclusion proof, or an entry for another package. \
                       Two checkpoints for one registry key must share an append-only history, including during concurrent verification. \
-                      The command preserves the lockfile when verification fails.",
+                      The command preserves the lock when verification fails.",
     },
     Code {
         code: "SR7007",

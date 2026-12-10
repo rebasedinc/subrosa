@@ -185,8 +185,9 @@ Everything is experimental in 0.x.
 sr build — Build the project
 
 In a Cargo checkout with no `subrosa.toml`, the command is a trial. It reads the
-Cargo files as `sr import` does. It writes only below its own output directory.
-With `--locked`, `Cargo.lock` must exist and must not change, as with Cargo.
+Cargo files as `sr import` does. It writes its outputs below its own output
+directory. Build scripts and tests can write other files. With `--locked`,
+`Cargo.lock` must exist and must not change, as with Cargo.
 
 Usage: sr build [options]
 
@@ -241,8 +242,9 @@ Everything is experimental in 0.x.
 sr check — Check the project
 
 In a Cargo checkout with no `subrosa.toml`, the command is a trial. It reads the
-Cargo files as `sr import` does. It writes only below its own output directory.
-With `--locked`, `Cargo.lock` must exist and must not change, as with Cargo.
+Cargo files as `sr import` does. It writes its outputs below its own output
+directory. Build scripts and tests can write other files. With `--locked`,
+`Cargo.lock` must exist and must not change, as with Cargo.
 
 Usage: sr check [options]
 
@@ -298,8 +300,9 @@ Everything is experimental in 0.x.
 sr run — Build a binary and run it
 
 In a Cargo checkout with no `subrosa.toml`, the command is a trial. It reads the
-Cargo files as `sr import` does. It writes only below its own output directory.
-With `--locked`, `Cargo.lock` must exist and must not change, as with Cargo.
+Cargo files as `sr import` does. It writes its outputs below its own output
+directory. Build scripts and tests can write other files. With `--locked`,
+`Cargo.lock` must exist and must not change, as with Cargo.
 
 Usage: sr run [options] [-- <args>...]
 
@@ -343,8 +346,9 @@ Everything is experimental in 0.x.
 sr test — Build the tests and run them
 
 In a Cargo checkout with no `subrosa.toml`, the command is a trial. It reads the
-Cargo files as `sr import` does. It writes only below its own output directory.
-With `--locked`, `Cargo.lock` must exist and must not change, as with Cargo.
+Cargo files as `sr import` does. It writes its outputs below its own output
+directory. Build scripts and tests can write other files. With `--locked`,
+`Cargo.lock` must exist and must not change, as with Cargo.
 
 Usage: sr test [options] [selector]... [-- <args>...]
 
@@ -519,8 +523,9 @@ Everything is experimental in 0.x.
 sr doc — Document the project with rustdoc
 
 In a Cargo checkout with no `subrosa.toml`, the command is a trial. It reads the
-Cargo files as `sr import` does. It writes only below its own output directory.
-With `--locked`, `Cargo.lock` must exist and must not change, as with Cargo.
+Cargo files as `sr import` does. It writes its outputs below its own output
+directory. Build scripts and tests can write other files. With `--locked`,
+`Cargo.lock` must exist and must not change, as with Cargo.
 
 Usage: sr doc [options]
 
@@ -624,10 +629,10 @@ Everything is experimental in 0.x.
 ```text
 sr ci — Run each required check
 
-In a Cargo workspace, run check and test for every member. Native projects take
-the checks from `[policy] required`.
+In a Cargo workspace, `sr ci` runs check and test for every member. Native
+projects take the checks from `[policy] required`.
 
-Usage: sr ci <command> [options]
+Usage: sr ci [command] [options]
 
 Commands
   verify  Check that shard records cover a plan
@@ -800,7 +805,7 @@ Everything is experimental in 0.x.
 ```text
 sr query — Show the facts of the project
 
-Usage: sr query <command> [options]
+Usage: sr query [command] [options]
 
 Commands
   evidence    Show known compiler facts and missing work
@@ -1539,10 +1544,12 @@ Everything is experimental in 0.x.
 ```text
 sr report — Print a report of a problem and the link to file it
 
-The report holds the release of `sr`, the OS, its version, the CPUs, the memory,
-and the code that you give. It holds no path, argument, name, or value of your
-project or environment. Nothing leaves the machine until you open the link,
-which fills in the problem form of subrosa on GitHub.
+The report holds the version and the revision of `sr`, the target, the OS and
+its version, the CPUs, the memory and its limit, the glibc version, the state of
+the write rule, the code that you give, and the source location of a panic of
+`sr`. It holds no path, argument, name, or value of your project or environment.
+Nothing leaves the machine until you open the link, which fills in the problem
+form of subrosa on GitHub.
 
 Usage: sr report [options] [code]
 

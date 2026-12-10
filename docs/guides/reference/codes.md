@@ -28,7 +28,7 @@ The command requires an argument that was not given. Run `sr <command> --help` f
 
 ## SR0007: unknown diagnostic code
 
-`sr explain` takes a code such as `SR0002`, as printed in brackets after `error`.
+`sr explain` takes a code such as `SR0002`, as printed in brackets after `error` or `warning`.
 
 ## SR0008: unknown unstable gate
 
@@ -70,9 +70,9 @@ The edit set of `--edits` is JSON Lines. Each line is an object with exactly the
 
 `sr test --bundle` writes each file that the tests need, and the host of the target runs them with no toolchain and no store. Some tests need what that host does not have: a path in the store, a tool of the toolchain, subrosa itself, or a Rust dynamic library of the toolchain. Then subrosa writes no bundle, and names each such test and what it needs. Run those tests with `sr test` on a host that builds them, and bundle the other packages with `-p`.
 
-## SR0019: command that this release does not run
+## SR0019: command that this build does not run
 
-The release of subrosa for `riscv64gc-unknown-linux-gnu`, `powerpc64le-unknown-linux-gnu`, and `s390x-unknown-linux-gnu` builds nothing. It runs the tests of a bundle with `sr test --run-bundle`, and checks the shard records with `sr ci verify`. It also gives help, explanations, and completion scripts. It refuses each other command. Write the bundle with `sr test --bundle --target <triple>` on a host of a full release, and run it on a host of the target.
+A run-only build of subrosa for `riscv64gc-unknown-linux-gnu`, `powerpc64le-unknown-linux-gnu`, or `s390x-unknown-linux-gnu` builds nothing. It runs the tests of a bundle with `sr test --run-bundle`, and checks the shard records with `sr ci verify`. It also gives help, explanations, and completion scripts. It refuses each other command. No release includes a run-only build, because no release qualifies these targets yet. Run the command on a host of a full release.
 
 ## SR0020: file cannot be written
 
@@ -224,7 +224,7 @@ An artifact dependency selects a target that lacks its standard library, or the 
 
 ## SR2004: toolchain archive refused
 
-subrosa installs each component of a toolchain from its archive in the dist. The archive does not verify or does not unpack: its SHA-256 differs from the channel manifest that `subrosa.lock` pins, its gzip, xz, or tar is broken, or an entry leaves its directory. subrosa refuses a channel manifest too when its SHA-256 differs from `subrosa.lock` or from its `.sha256` file. A checksum that differs means that the dist or a mirror serves other bytes than the manifest names. subrosa writes no record of the component.
+subrosa installs each component of a toolchain from its archive in the dist. The archive does not verify or does not unpack: its SHA-256 differs from the channel manifest that `subrosa.lock` pins, its gzip, xz, or tar is broken, or an entry leaves its directory. subrosa refuses a channel manifest too when its SHA-256 differs from `subrosa.lock` or from its `.sha256` file. A checksum that differs means that the dist or a mirror serves other bytes than the manifest names. subrosa writes no record of the component. Check the `dist` key or the mirror, and run the command again.
 
 ## SR2005: a toolchain without a tool
 
@@ -264,7 +264,7 @@ A key is imported, but its meaning changes. Native feature unification replaces 
 
 ## SR3005: import differs from Cargo
 
-After `sr import` writes the native manifests, it loads them and lowers each `Cargo.toml` as a dependency package. A package whose two lowerings differ, or a path dependency that does not lower, is a bug in the import. Please report it with the manifests.
+After `sr import` writes the native manifests, it loads them and lowers each `Cargo.toml` as a dependency package. A package whose two lowerings differ, or a path dependency that does not lower, is a bug in the import. Run `sr report SR3005`, and attach the manifests to the report.
 
 ## SR3006: machine policy not written
 
@@ -508,7 +508,7 @@ A filesystem that a command writes has fewer free bytes than its floor, a quarte
 
 ## SR5022: cleanup left a file
 
-A sweep of the store, or the end of `sr import --check`, could not remove a file or a directory, for example because a program that runs on Windows holds it. The warning names its path in the store. The next sweep tries it again.
+A sweep of the store, `sr clean`, or the end of `sr import --check` could not remove a file or a directory. For example, a build or a test holds `target/`, or a program on Windows holds the file. The warning names the path. The next sweep or the next `sr clean` tries it again.
 
 ## SR5023: machine admission failed
 
@@ -536,7 +536,7 @@ A case of a run of `sr test` failed, then passed when its `retries` ran it again
 
 ## SR5029: work waits for machine admission
 
-The machine admission service holds work back. The reason is `cpu` for CPU slots, `memory` for a memory reservation, `pressure` for low available memory, or `exclusive` for work that needs an idle machine. A memory wait gives the requested and available bytes for one waiting request at its scheduling decision. Notes identify up to three commands that hold CPU slots. Each note gives the process ID, CPU slots, reserved bytes, command, and directory. A holder can be this command. Work continues when capacity returns. Without a terminal, each reason must last five continuous seconds. The command warns once per reason. A terminal shows the wait on its live line.
+The machine admission service holds work back. The reason is `cpu` for CPU slots, `memory` for a memory reservation, `pressure` for low available memory, or `exclusive` for work that needs an idle machine. A memory wait gives the requested and available bytes for one waiting request at its scheduling decision. Notes identify up to three commands that hold CPU slots. Each note gives the process ID, CPU slots, reserved bytes, command, and directory. A holder can be this command. Work continues when capacity returns. Without a terminal, each reason must last five continuous seconds. The command warns once per reason. A terminal shows the wait on its live line. Wait, or stop a holder that a note names.
 
 ## SR5030: a required check did not pass
 
@@ -700,7 +700,7 @@ When the volume cannot clone, a final file in `target/` is a hard link to its fi
 
 ## SR5074: sr cannot be updated in place
 
-A busy directory or a file error can stop installation. An ambiguous legacy installation lists each candidate and its digest or read error. Run a trusted copy with `self update VERSION` to select a signed release. On Windows, close programs that still use the previous executable. Check write access before you retry.
+A busy directory or a file error can stop installation. An ambiguous legacy installation lists each candidate and its digest or read error. Run a trusted copy of `sr` with `self update <version>` to select a signed release. On Windows, close programs that still use the previous executable. Check write access before you retry.
 
 ## SR5075: no previous version of sr
 
@@ -708,7 +708,7 @@ A busy directory or a file error can stop installation. An ambiguous legacy inst
 
 ## SR5076: a reused pass that a fresh run did not repeat
 
-`sr test --verify-reuse` runs each test whose recorded pass would stand for its run. The fresh run takes the seed of that pass and no result from the store. Here the fresh run failed, so the test ran once more. When that run passed, the test is flaky. Otherwise the test reads an input that subrosa does not observe, and its pass was reused in error. The message names the record, the outcome of each run, and each input that both traces observed with another value. A record of a pass keeps no output. So the output of both fresh runs stays in `verify-reuse/` in the profile directory of `target/`, and the message names each file. The record grants no later reuse, and the fresh outcome is the result of the test. Make a flaky test give one outcome for one set of inputs. Report another difference to subrosa with both outputs.
+`sr test --verify-reuse` runs each test whose recorded pass would stand for its run. The fresh run takes the seed of that pass and no result from the store. Here the fresh run failed, so the test ran once more. When that run passed, the test is flaky. Otherwise the test reads an input that subrosa does not observe, and its pass was reused in error. The message names the record, the outcome of each run, and each input that both traces observed with another value. A record of a pass keeps no output. So the output of both fresh runs stays in `verify-reuse/` in the profile directory of `target/`, and the message names each file. The record grants no later reuse, and the fresh outcome is the result of the test. Make a flaky test give one outcome for one set of inputs. For another difference, run `sr report SR5076` and attach both outputs.
 
 ## SR5077: a test failed
 
@@ -718,9 +718,9 @@ A case of a run of `sr test` or `sr bench` failed, or a run failed with no faile
 
 A build script of a dependency and a compile that loads a proc macro run the code of others. On a host that can, the kernel lets that code write only below its own directories. On Linux, the rule needs Landlock of ABI 2 or later: a kernel from 5.19, with Landlock among its security modules, and a sandbox that permits the system calls of Landlock. This host has none, so that code can write each path that the user can. The build is correct. The warning comes one time in a command that runs such code.
 
-## SR5080: team build store or input policy
+## SR5080: a team build stays local or fails
 
-subrosa reports the reason a unit stays local or a team exchange fails. A consumer verifies the producer, the namespace, the action key, and every output. A rejected signature or digest fails the build. An unavailable store falls back to local compilation unless remote-required is true.
+subrosa reports the reason a unit stays local or a team exchange fails. Team builds run on macOS Arm64 only, so each unit stays local on Linux and Windows. A consumer verifies the producer, the namespace, the action key, and every output. A rejected signature or digest fails the build. An unavailable store falls back to local compilation unless `remote-required` is true. Check the endpoint and the verifier in `remote`, and run the command again.
 
 ## SR6001: a registry serves no publish time
 
@@ -728,7 +728,7 @@ subrosa reports the reason a unit stays local or a team exchange fails. A consum
 
 ## SR6002: a locked version is yanked
 
-The registry yanked a version that the lock holds. The version stays, so the build does not change. A resolve with no lock never selects it.
+The registry yanked a version that the lock holds. The version stays, so the build does not change. A resolve with no lock never selects it. Run `sr update <package>` to select another version.
 
 ## SR6003: an allowlist entry expired
 
@@ -780,7 +780,7 @@ The named solution `msrv` of a lock proves that the users of each member build i
 
 ## SR6015: a resolve needs versions that subrosa cannot read
 
-The proof that no solution exists rests on versions that hold what subrosa cannot state, such as an artifact dependency. This is a limit of subrosa, not of the requirements. Each note names a version and what it holds. Require another version, or report it.
+The proof that no solution exists rests on versions that hold what subrosa cannot state, such as an artifact dependency. This is a limit of subrosa, not of the requirements. Each note names a version and what it holds. Require another version, or run `sr report SR6015`.
 
 ## SR6016: a lock whose records do not solve together
 
@@ -816,7 +816,7 @@ The verifier of the host refused the certificate of the origin: it expired, it n
 
 ## SR7004: request failed
 
-A request of the network failed: subrosa found no address of the host, could not connect, the origin broke a rule of HTTP or sent less than 10 bytes each second for 30 s, or it answered with a status that subrosa does not take. A resolve that needs the response stops, and reports no conflict of versions.
+A request of the network failed: subrosa found no address of the host, could not connect, the origin broke a rule of HTTP or sent less than 10 bytes each second for 30 s, or it answered with a status that subrosa does not take. A resolve that needs the response stops, and reports no conflict of versions. Check the network and the proxy settings, and run the command again.
 
 ## SR7005: credential not available
 
@@ -824,7 +824,7 @@ A registry asks for a credential: its `config.json` holds `auth-required`, or it
 
 ## SR7006: checksum log check failed
 
-`registries.<name>.log` selects the checksum log and its verification key. Each package entering a lock needs a signed tree that proves its name, version, and checksum. Subrosa rejects an invalid signature, an invalid inclusion proof, or an entry for another package. Two checkpoints for one registry key must share an append-only history, including during concurrent verification. The command preserves the lockfile when verification fails.
+`registries.<name>.log` selects the checksum log and its verification key. Each package entering a lock needs a signed tree that proves its name, version, and checksum. subrosa rejects an invalid signature, an invalid inclusion proof, or an entry for another package. Two checkpoints for one registry key must share an append-only history, including during concurrent verification. The command preserves the lock when verification fails.
 
 ## SR7007: not in the store, and offline
 

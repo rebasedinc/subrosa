@@ -99,8 +99,8 @@ pub(crate) const EXIT_OK: u8 = 0;
 pub(crate) const EXIT_FAILED: u8 = 1;
 /// Exit code for usage and configuration errors, where nothing ran.
 pub(crate) const EXIT_USAGE: u8 = 2;
-/// Whether this `sr` is the release of the run-only tier (`deny.toml` targets). It runs the tests of a bundle and
-/// checks shard records, and SR0019 refuses each other command that does work.
+/// Whether this `sr` is a run-only build (`deny.toml` targets). No release includes one yet. It runs the tests of a
+/// bundle and checks shard records, and SR0019 refuses each other command that does work.
 const RUN_ONLY: bool = cfg!(any(
     target_arch = "riscv64",
     target_arch = "powerpc64",
@@ -465,8 +465,8 @@ async fn respond(
         ["help"] | ["explain"] | ["report"] | ["completions"]
     );
     if RUN_ONLY && !surface_only && command != ["ci", "verify"] && !(command == ["test"] && parsed.flag("run-bundle")) {
-        let error = Diagnostic::error("SR0019", format!("this release of subrosa does not run `{named}`"))
-            .note("the release for riscv64gc, powerpc64le, and s390x Linux runs only `sr test --run-bundle` and `sr ci verify`")
+        let error = Diagnostic::error("SR0019", format!("this build of subrosa does not run `{named}`"))
+            .note("the run-only build for riscv64gc, powerpc64le, and s390x Linux runs only `sr test --run-bundle` and `sr ci verify`")
             .help("bundle the tests with `sr test --bundle --target <triple>` on a host of a full release");
         return Err(fail(error, EXIT_USAGE));
     }

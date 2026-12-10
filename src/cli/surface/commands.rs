@@ -94,7 +94,7 @@ pub(crate) const TRACE: Opt = Opt {
 
 /// The detail of each command that runs as a trial (overview §3.3, "Trial").
 const TRIAL: &str = "In a Cargo checkout with no `subrosa.toml`, the command is a trial. It reads the Cargo files as \
-                     `sr import` does. It writes only below its own output directory. With `--locked`, `Cargo.lock` \
+                     `sr import` does. It writes its outputs below its own output directory. Build scripts and tests can write other files. With `--locked`, `Cargo.lock` \
                      must exist and must not change, as with Cargo.";
 
 /// `--explain`.
@@ -1183,7 +1183,7 @@ pub(super) const COMMANDS: &[Command] = &[
     Command {
         name: "ci",
         summary: "Run each required check",
-        detail: "In a Cargo workspace, run check and test for every member. Native projects take the checks from `[policy] required`.",
+        detail: "In a Cargo workspace, `sr ci` runs check and test for every member. Native projects take the checks from `[policy] required`.",
         group: Group::Build,
         hidden: false,
         options: &CI,
@@ -1778,8 +1778,9 @@ pub(super) const COMMANDS: &[Command] = &[
     Command {
         name: "report",
         summary: "Print a report of a problem and the link to file it",
-        detail: "The report holds the release of `sr`, the OS, its version, the CPUs, the memory, and the code that you \
-                 give. It holds no path, argument, name, or value of your project or environment. Nothing leaves the \
+        detail: "The report holds the version and the revision of `sr`, the target, the OS and its version, the CPUs, \
+                 the memory and its limit, the glibc version, the state of the write rule, the code that you give, \
+                 and the source location of a panic of `sr`. It holds no path, argument, name, or value of your project or environment. Nothing leaves the \
                  machine until you open the link, which fills in the problem form of subrosa on GitHub.",
         group: Group::Help,
         hidden: false,

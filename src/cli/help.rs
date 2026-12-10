@@ -81,7 +81,12 @@ pub(super) fn render(surface: &Surface, commands: &[&Command], version: &str, st
     write!(out, " {path}").unwrap_or_default();
     let subcommands = command.map_or(surface.commands, |command| command.subcommands);
     if !subcommands.is_empty() {
-        out.push_str(" <command>");
+        // `sr ci` and `sr query` also run with no subcommand.
+        out.push_str(if matches!(&*path, "sr ci" | "sr query") {
+            " [command]"
+        } else {
+            " <command>"
+        });
     }
     out.push_str(" [options]");
     for arg in command.map_or(&[][..], |command| command.args) {

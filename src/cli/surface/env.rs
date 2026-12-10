@@ -166,4 +166,45 @@ pub(super) const ENV: &[EnvVar] = &[
         summary: "Set to an empty value for each test process, so a Cargo that the test starts runs no wrapper of \
                   rustc. The server of a wrapper would keep the temporary directory of the test, which subrosa removes",
     },
+    EnvVar {
+        name: "SUBROSA_REMOTE_BLOBS",
+        summary: "The endpoint that holds the blobs of the team store, when `remote` names a store of records only",
+    },
+    EnvVar {
+        name: "SUBROSA_REMOTE_SIGNING_KEY",
+        summary: "The signing seed of `sr store publish`: 64 hexadecimal digits",
+    },
+    EnvVar {
+        name: "SUBROSA_OCI_TOKEN",
+        summary: "The bearer token for a team store in an OCI registry",
+    },
+    EnvVar {
+        name: "SUBROSA_AZURE_TOKEN",
+        summary: "The access token for a team store in Azure Blob Storage",
+    },
+    EnvVar {
+        name: "SUBROSA_GCS_TOKEN",
+        summary: "The access token for a team store in Google Cloud Storage",
+    },
+    EnvVar {
+        name: "AWS_ACCESS_KEY_ID",
+        summary: "With `AWS_SECRET_ACCESS_KEY`, signs each request to a team store in Amazon S3. A read needs neither",
+    },
+    EnvVar {
+        name: "AWS_SECRET_ACCESS_KEY",
+        summary: "The secret key of `AWS_ACCESS_KEY_ID`",
+    },
+    EnvVar {
+        name: "AWS_SESSION_TOKEN",
+        summary: "The session token of temporary AWS credentials for a team store in Amazon S3",
+    },
+    EnvVar {
+        name: "AWS_REGION",
+        summary: "The region of a team store in Amazon S3. Without it, `AWS_DEFAULT_REGION` gives the region, then \
+                  `us-east-1`",
+    },
+    EnvVar {
+        name: "AWS_DEFAULT_REGION",
+        summary: "The region of a team store in Amazon S3 when `AWS_REGION` is not set",
+    },
 ];

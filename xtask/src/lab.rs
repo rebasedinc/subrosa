@@ -725,7 +725,7 @@ fn counters() -> Option<Counters> {
 }
 
 /// Runs `command` as a child of `sys::process`, which gives the CPU time of its tree on each host, and measures it. A
-/// run that passes `deadline` ends its tree. A failure is an error with its cause and the end of its standard error.
+/// run that passes `deadline` ends its tree. A failure includes the command and its standard error.
 pub(crate) fn timed(command: &Command, deadline: Duration) -> Result<Cost, String> {
     ran(command, deadline, false).map(|(cost, ..)| cost)
 }
@@ -739,16 +739,20 @@ fn ran(command: &Command, deadline: Duration, stdout: bool) -> Result<(Cost, Str
     };
     let (cost, status, out, stderr) = completed(&spec)?;
     if status != Status::Exited(0) {
-        return Err(format!(
-            "{} {:?} in {}: {}\n{}",
-            spec.program.display(),
-            spec.args,
-            spec.dir.display(),
-            status.ended(spec.deadline),
-            crate::run::tail(&stderr)
-        ));
+        return Err(command_error(&spec, status, &stderr));
     }
     Ok((cost, out, stderr))
+}
+
+/// Keeps each compiler and linker diagnostic for a failed measurement.
+fn command_error(spec: &ProcessSpec, status: Status, stderr: &str) -> String {
+    format!(
+        "{} {:?} in {}: {}\n{stderr}",
+        spec.program.display(),
+        spec.args,
+        spec.dir.display(),
+        status.ended(spec.deadline)
+    )
 }
 
 /// Captures both streams and the cost even when the measured command fails.
@@ -3436,14 +3440,7 @@ fn together(commands: &[Command], collect: bool) -> Result<Cost, String> {
                 .reader()
                 .and_then(|mut reader| reader.read_to_end(&mut errors))
                 .map_err(named(&spec.program))?;
-            return Err(format!(
-                "{} {:?} in {}: {}\n{}",
-                spec.program.display(),
-                spec.args,
-                spec.dir.display(),
-                ran.status.ended(spec.deadline),
-                run::tail(&String::from_utf8_lossy(&errors))
-            ));
+            return Err(command_error(spec, ran.status, &String::from_utf8_lossy(&errors)));
         }
     }
     Ok(cost)

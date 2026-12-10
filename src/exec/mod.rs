@@ -1279,19 +1279,26 @@ impl Exec<'_> {
         let named = known.entry(index).or_insert_with(|| {
             let unit = self.lowering.unit(index).0;
             let (u, names) = (&self.units.units[unit], self.names.read());
-            Arc::new(Named {
-                package: names.text(u.package).to_owned(),
-                version: self.lowering.version(unit),
-                source: crate::toolchain::lower::source(&names, u).map(Into::into),
-                dir: names.text(u.dir).to_owned(),
-                krate: names.text(u.krate).to_owned(),
-                kind: u.kind,
-                crate_types: u.crate_types.clone(),
-                path: names.text(u.path).to_owned(),
-                edition: u.edition,
-            })
+            Arc::new(Named::of(u, &names, self.lowering.version(unit)))
         });
         Arc::clone(named)
+    }
+}
+
+impl Named {
+    /// The Cargo identity of a planned unit.
+    pub(crate) fn of(u: &crate::plan::Unit, names: &crate::model::Interner, version: String) -> Self {
+        Self {
+            package: names.text(u.package).to_owned(),
+            version,
+            source: crate::toolchain::lower::source(names, u).map(Into::into),
+            dir: names.text(u.dir).to_owned(),
+            krate: names.text(u.krate).to_owned(),
+            kind: u.kind,
+            crate_types: u.crate_types.clone(),
+            path: names.text(u.path).to_owned(),
+            edition: u.edition,
+        }
     }
 }
 

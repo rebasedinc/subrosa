@@ -310,7 +310,7 @@ fn a_light_case_finishes_before_a_blocked_case_of_the_same_command() {
         }}
         #[test] fn c_light() {{
             let _place = place();
-            std::fs::write({next:?}, b"finished").unwrap();
+            std::fs::write({next:?}, []).unwrap();
         }}"#
         ),
     );
@@ -355,7 +355,6 @@ fn a_light_case_finishes_before_a_blocked_case_of_the_same_command() {
     assert!(!next.exists(), "two light bodies must not share one local place");
     fs::write(light_open, []).unwrap();
     started(both.0.as_mut().unwrap(), &next);
-    assert_eq!(fs::read(&next).unwrap(), b"finished");
     assert!(!heavy.exists());
     fs::write(release, []).unwrap();
     for process in [&mut other, &mut both] {
@@ -399,11 +398,7 @@ fn a_light_case_in_a_second_binary_finishes_during_the_first_binarys_memory_wait
     );
     cases.write(
         "peer/src/lib.rs",
-        &format!(
-            r#"#[test] fn light() {{
-        std::fs::write({light:?}, b"light").unwrap();
-    }}"#
-        ),
+        &format!("#[test] fn light() {{ std::fs::write({light:?}, []).unwrap(); }}"),
     );
     holder.write("util/subrosa.toml", &manifest("util"));
     holder.write(
@@ -424,7 +419,6 @@ fn a_light_case_in_a_second_binary_finishes_during_the_first_binarys_memory_wait
     let args = ["--format", "json", "test", "-j", "1"];
     let warm = bounded(&mut run(&cases, &args));
     assert!(!warm.status.success());
-    assert_eq!(fs::read(&light).unwrap(), b"light");
     fs::remove_file(&light).unwrap();
     seed_case_peaks(&cases, &root, &["heavy"]);
     let mut other = reaped::Reaped(Some(run(&holder, &args).args(["-p", "util"]).spawn().unwrap()));
@@ -439,7 +433,6 @@ fn a_light_case_in_a_second_binary_finishes_during_the_first_binarys_memory_wait
         assert_eq!(both.0.as_mut().unwrap().try_wait().unwrap(), None);
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    assert_eq!(fs::read(&light).unwrap(), b"light");
     assert!(!heavy.exists());
     assert_eq!(other.0.as_mut().unwrap().try_wait().unwrap(), None);
     fs::write(release, []).unwrap();

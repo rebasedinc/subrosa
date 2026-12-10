@@ -147,7 +147,8 @@ The plan-only comparison has these limits:
   `split-debuginfo`.
 - rust is its root workspace as Cargo plans it. Bootstrap (`x.py`) gives the compiler flags, features, and cfgs of its
   own, and it builds `library/` as a workspace of its own. The comparison takes neither.
-- Each copy is the committed tree of the project, with no Git submodule.
+- The plan comparison uses the committed tree of the project.
+  The build workflows also check out each pinned Git submodule before they measure either tool.
 
 The generated workspaces have fan-out 4 and 3 features. Checkouts are in `~/.cache/subrosa-bench/`
 (`SUBROSA_BENCH_DIR` overrides it). This location is outside this repository, so Cargo never reads its workspace,

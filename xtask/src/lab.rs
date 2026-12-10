@@ -1853,6 +1853,11 @@ fn workflow(
         let [base_tree, sr_tree] = trees else {
             return Err("two worktrees".to_owned());
         };
+        if dir.join(".gitmodules").try_exists().map_err(named(&dir))? {
+            for tree in trees {
+                bench::git(tree, &["submodule", "update", "--init", "--recursive", "--depth", "1"])?;
+            }
+        }
         let toolchain = toolchain_of(base)?;
         let cargo = cargo_binary(&toolchain)?;
         summary.version("cargo", &cargo)?;

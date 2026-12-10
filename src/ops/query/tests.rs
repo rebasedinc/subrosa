@@ -1273,7 +1273,7 @@ fn plan(scratch: &Scratch, plan: &crate::plan::Request) -> Vec<(String, B3, Stri
                 } else {
                     c.codegen_units.to_string()
                 },
-                c.panic,
+                c.panic.unwrap(),
                 set(c.strip, "strip"),
                 set(c.overflow_checks, "overflow"),
                 set(c.debug_assertions, "assert"),

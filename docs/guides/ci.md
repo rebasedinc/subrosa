@@ -149,7 +149,7 @@ states that commit. A tag or a branch names no commit, so the step fails unless 
 | `submit-dependencies` | `false` | When `true`, a push to the default branch submits the dependencies to GitHub. See [Dependency submission](#dependency-submission). |
 
 The action runs `sr` in the root of the checkout, so the root of the project is the root of the repository. It runs
-on the hosts of the release: Linux x86_64 and AArch64 with glibc 2.39 or later, such as `ubuntu-24.04`, macOS on Apple
+on the hosts of the release: Linux x86_64 and AArch64 with glibc 2.17 or later, such as `ubuntu-24.04`, macOS on Apple
 silicon, and Windows x86_64.
 
 With the default repository cache, the action runs these steps.

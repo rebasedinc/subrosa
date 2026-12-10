@@ -15,8 +15,8 @@ export CARGO="$(command -v sr)"
 | Tool | Input | Qualification |
 | --- | --- | --- |
 | `cargo_metadata` 0.23.1 | `$CARGO` | Parsed the native package ID and build messages. Found the executable on the first build and the cached build. |
-| wasm-pack 0.15.1 | Cargo export and `$CARGO` build patch | Built a web package. Its generated JavaScript called the expected WebAssembly export. |
-| Trunk 0.22.2 | Cargo export and `$CARGO` build patch | Built an offline, locked app with JavaScript and WebAssembly assets. |
+| wasm-pack 0.15.1 | Cargo export and `$CARGO` | Built a web package. Its generated JavaScript called the WebAssembly export. [Build patch](https://github.com/wasm-bindgen/wasm-pack/pull/1629) |
+| Trunk 0.22.2 | Cargo export and `$CARGO` | Built an offline, locked app with JavaScript and WebAssembly assets. [Build patch](https://github.com/trunk-rs/trunk/pull/1163) |
 | Zed | Cargo export | Zed opened an exported Rust project. Its rust-analyzer returned E0308 for a type mismatch. |
 | Miri | Cargo export | The pinned nightly passed all 72 library tests on rscrypto. Cargo used the lock from the preceding semver check. |
 | cargo-semver-checks | Cargo export and the original checkout | Version 0.52.0 passed 208 checks on rscrypto and skipped 71. |

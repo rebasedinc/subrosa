@@ -2274,7 +2274,9 @@ fn codegen_flags(
         out.arg(&["-C"]);
         out.arg_fmt(format_args!("codegen-units={}", codegen.codegen_units));
     }
-    out.option("-C", &["panic=", codegen.panic]);
+    if let Some(panic) = codegen.panic {
+        out.option("-C", &["panic=", panic]);
+    }
     out.option("-C", &["debug-assertions=", on(codegen.debug_assertions)]);
     out.option("-C", &["overflow-checks=", on(codegen.overflow_checks)]);
     if codegen.frame_pointers {

@@ -188,7 +188,7 @@ impl Persist for Codegen {
         e.option(self.split_debuginfo.as_ref(), |e, layout| e.str(layout));
         e.str(self.lto);
         self.codegen_units.encode(e);
-        e.str(self.panic);
+        e.str(self.panic.expect("planned units have a target panic strategy"));
         self.strip.encode(e);
         self.overflow_checks.encode(e);
         self.debug_assertions.encode(e);
@@ -205,7 +205,7 @@ impl Persist for Codegen {
             split_debuginfo: d.option(|d| d.word(crate::project::SPLIT_DEBUGINFO))?,
             lto: d.word(LTO)?,
             codegen_units: Persist::decode(d)?,
-            panic: d.word(PANIC)?,
+            panic: Some(d.word(PANIC)?),
             strip: Persist::decode(d)?,
             overflow_checks: Persist::decode(d)?,
             debug_assertions: Persist::decode(d)?,

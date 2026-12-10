@@ -751,8 +751,10 @@ fn keys(names: &Interner, codegen: &Codegen) -> Vec<(&'static str, String)> {
     if codegen.codegen_units != 0 {
         keys.push(("codegen-units", codegen.codegen_units.to_string()));
     }
+    if let Some(panic) = codegen.panic {
+        keys.push(("panic", toml::quote(panic)));
+    }
     keys.extend([
-        ("panic", toml::quote(codegen.panic)),
         ("strip", codegen.strip.to_string()),
         ("overflow-checks", codegen.overflow_checks.to_string()),
         ("debug-assertions", codegen.debug_assertions.to_string()),

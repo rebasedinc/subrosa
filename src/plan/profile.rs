@@ -26,7 +26,7 @@ pub struct Codegen {
     /// Codegen units. Zero lets rustc merge small units with its automatic count.
     pub codegen_units: u32,
     /// The target default before planning, then `unwind` or `abort`.
-    pub panic: &'static str,
+    pub panic: Option<&'static str>,
     /// Strip symbols.
     pub strip: bool,
     /// Integer overflow checks.
@@ -61,7 +61,7 @@ impl Codegen {
         self.split_debuginfo = layer.split_debuginfo.or(self.split_debuginfo);
         self.lto = layer.lto.unwrap_or(self.lto);
         self.codegen_units = layer.codegen_units.unwrap_or(self.codegen_units);
-        self.panic = layer.panic.unwrap_or(self.panic);
+        self.panic = layer.panic.or(self.panic);
         self.strip = layer.strip.unwrap_or(self.strip);
         self.overflow_checks = layer.overflow_checks.unwrap_or(self.overflow_checks);
         self.debug_assertions = layer.debug_assertions.unwrap_or(self.debug_assertions);
@@ -92,7 +92,7 @@ fn builtin(base: &str) -> (Codegen, ProfileSettings) {
         split_debuginfo: None,
         lto: "off",
         codegen_units: 0,
-        panic: "target",
+        panic: None,
         strip: false,
         overflow_checks: true,
         debug_assertions: true,
@@ -286,10 +286,13 @@ pub(super) fn targets(
                 .chain(deep)
                 .map(|flag| cx.intern(flag))
                 .collect::<Result<_, _>>()?;
+            let panic = if facts.has("panic", Some("abort")) {
+                "abort"
+            } else {
+                "unwind"
+            };
             let mut classes = classes.clone().map(|mut codegen| {
-                if codegen.panic == "target" {
-                    codegen.panic = if facts.has("panic", Some("abort")) { "abort" } else { "unwind" };
-                }
+                codegen.panic.get_or_insert(panic);
                 codegen.split_debuginfo = facts.split_debuginfo(codegen.split_debuginfo);
                 codegen.linker = linker;
                 codegen.rustflags.extend_from_slice(&flags);

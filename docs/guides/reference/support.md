@@ -22,16 +22,19 @@ which states the version and the revision.
 | Host | Target | Archive |
 | --- | --- | --- |
 | Apple Silicon macOS | `aarch64-apple-darwin` | `subrosa-aarch64-apple-darwin.tar.gz` |
-| Linux on x86_64 with glibc 2.39 or later | `x86_64-unknown-linux-gnu` | `subrosa-x86_64-unknown-linux-gnu.tar.gz` |
-| Linux on AArch64 with glibc 2.39 or later | `aarch64-unknown-linux-gnu` | `subrosa-aarch64-unknown-linux-gnu.tar.gz` |
+| Linux on x86_64 with glibc 2.17 or later | `x86_64-unknown-linux-gnu` | `subrosa-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux on AArch64 with glibc 2.17 or later | `aarch64-unknown-linux-gnu` | `subrosa-aarch64-unknown-linux-gnu.tar.gz` |
+| Linux on x86_64 with musl | `x86_64-unknown-linux-musl` | `subrosa-x86_64-unknown-linux-musl.tar.gz` |
+| Linux on AArch64 with musl | `aarch64-unknown-linux-musl` | `subrosa-aarch64-unknown-linux-musl.tar.gz` |
 | Windows on x86_64 | `x86_64-pc-windows-msvc` | `subrosa-x86_64-pc-windows-msvc.zip` |
 
-Run `getconf GNU_LIBC_VERSION` to see the glibc of a Linux host. On another host, build `sr` from its source.
+The installer selects the GNU archive on supported glibc systems. It selects the static musl archive on Alpine.
+Both static archives run without a system C library.
 
-Each action runs under the tracer of `sr`. The tracer serves only the host of `sr`: x86_64 and AArch64 Linux with
-glibc, arm64 macOS, and x64 Windows. A toolchain of another host fails each traced action with SR5014. Examples are an x86_64
-toolchain under Rosetta, a musl toolchain on a host with musl alone, and an i686 toolchain on Windows. AArch64 Linux
-with an old glibc is not proved at run time.
+Both GNU archives run with the glibc 2.17 loader. The newest required symbol is `GLIBC_2.16` on x86_64 and `GLIBC_2.17` on AArch64.
+
+On Linux, `sr` selects the tracer for the toolchain host. It supports dynamic glibc and musl processes of the release architecture.
+An outer build cannot trace a static executable. A toolchain for an unsupported host reports SR5014.
 
 The kernel keeps the writes of the code of a dependency below its own directories. That code is a build script of a
 dependency, or a proc macro in a compile. macOS keeps the rule. Windows keeps the rule for the store. Linux keeps it

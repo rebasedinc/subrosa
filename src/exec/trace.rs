@@ -41,9 +41,6 @@ mod case;
 /// does not support.
 pub(super) const LIBRARY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/tracer"));
 
-#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
-const MUSL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/tracer-musl"));
-
 /// The host whose processes [`LIBRARY`] enters: the target of its compile (`build.rs`).
 pub(super) const SERVED: &str = env!("SUBROSA_TRACER_HOST");
 
@@ -263,6 +260,29 @@ pub(super) fn tracer<'r>(
     }
 }
 
+/// Selects a Linux tracer by architecture and ABI. Distributions can supply their own vendor name.
+fn tracer_bytes(host: &str) -> Option<&'static [u8]> {
+    if host == SERVED {
+        return Some(LIBRARY);
+    }
+    #[cfg(all(
+        target_os = "linux",
+        any(target_env = "gnu", target_env = "musl"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    if let Some((arch, rest)) = host.split_once('-')
+        && arch == std::env::consts::ARCH
+        && let Some((_, abi)) = rest.split_once('-')
+    {
+        return match abi {
+            "linux-gnu" => Some(LIBRARY),
+            "linux-musl" => Some(include_bytes!(concat!(env!("OUT_DIR"), "/tracer-musl"))),
+            _ => None,
+        };
+    }
+    None
+}
+
 /// The tracer library in the store of `shared`, for a toolchain of the host `toolchain_host`. The store gives the
 /// library that an earlier operation wrote. Else the operation of the command writes [`LIBRARY`] now, as an action
 /// whose key is the digest of its bytes. So each toolchain and each operation of a store share one library.
@@ -271,17 +291,7 @@ pub(super) fn tracer<'r>(
 ///
 /// SR5014 when the library does not serve `toolchain_host`, and SR5002 when the store fails.
 async fn library(runtime: &rt::Context, shared: &Arc<Shared>, toolchain_host: &str) -> Result<PathBuf, Failed> {
-    let bytes = match toolchain_host {
-        SERVED => LIBRARY,
-        #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
-        host if host
-            .strip_suffix("-musl")
-            .is_some_and(|arch| Some(arch) == SERVED.strip_suffix("-gnu")) =>
-        {
-            MUSL
-        }
-        _ => return Err(vec![unserved(toolchain_host)]),
-    };
+    let bytes = tracer_bytes(toolchain_host).ok_or_else(|| vec![unserved(toolchain_host)])?;
     let (store, library) = (&shared.store, file());
     let mut e = Encoder::new(Domain::Invocation);
     e.str("tracer");

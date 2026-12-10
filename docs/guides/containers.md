@@ -21,7 +21,7 @@ skeleton then holds the native files of the trial at that place.
 
 - A Cargo checkout with its `Cargo.lock`, or an imported project with each `subrosa.toml` and each lock.
 - Docker with BuildKit.
-- A base image with glibc 2.39 or later, a C linker, and the Rust release of the project. That release is the one
+- A base image with glibc 2.17 or later, a C linker, and the Rust release of the project. That release is the one
   that `subrosa.lock` records, or for a Cargo checkout the one that rustup selects in it. The `rust` images of
   Debian 13 (`trixie`) have all three. `sr` then takes the toolchain of the image and downloads none.
 - The archive of `sr` for the platform of the image, and its SHA-256 digest from the signed checksum.

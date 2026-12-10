@@ -2808,7 +2808,7 @@ impl Walk {
         let settings: Vec<Id<Codegen>> = (targets.into_iter())
             .flat_map(|classes| {
                 let unwound = classes.clone().map(|codegen| Codegen {
-                    panic: "unwind",
+                    panic: Some("unwind"),
                     ..codegen
                 });
                 classes.into_iter().chain(unwound)

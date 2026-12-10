@@ -32,7 +32,9 @@ fn cargo_build_messages_name_the_artifact_and_report_compiler_failure() {
             .join(format!("app{}", std::env::consts::EXE_SUFFIX));
         let mut record = subrosa::format::json::Reader::new(app.as_bytes()).unwrap();
         while let Some(event) = record.next_event().unwrap() {
-            if matches!(event, subrosa::format::json::Event::Key(key) if key.raw() == "executable") { break; }
+            if matches!(event, subrosa::format::json::Event::Key(key) if key.raw() == "executable") {
+                break;
+            }
         }
         let path = record.next_string::<String>().unwrap();
         assert_eq!(fs::canonicalize(path).unwrap(), fs::canonicalize(binary).unwrap());
@@ -48,7 +50,9 @@ fn cargo_build_messages_name_the_artifact_and_report_compiler_failure() {
     assert!(
         messages
             .lines()
-            .any(|line| line.contains(r#""reason":"compiler-message""#) && line.contains(r#""name":"app","kind":["bin"]"#) && line.contains(r#""code":"E0308""#)),
+            .any(|line| line.contains(r#""reason":"compiler-message""#)
+                && line.contains(r#""name":"app","kind":["bin"]"#)
+                && line.contains(r#""code":"E0308""#)),
         "{messages}"
     );
     assert_eq!(

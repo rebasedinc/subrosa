@@ -209,11 +209,11 @@ pub(super) async fn run(
     Ok(())
 }
 
-/// A terminal user has two minutes to accept all listed task edits. EOF or a closed terminal declines them.
+/// A terminal user has two minutes to accept the listed edits. EOF or a closed terminal declines them.
 fn confirm(files: &[String]) -> bool {
     let mut out = io::stderr().lock();
     for file in files {
-        if writeln!(out, "Replace Cargo commands in {file}").is_err() {
+        if writeln!(out, "  {file}").is_err() {
             return false;
         }
     }

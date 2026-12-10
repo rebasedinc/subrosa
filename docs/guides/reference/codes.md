@@ -260,7 +260,7 @@ subrosa does not import the key of Cargo yet, so `sr import` names it and writes
 
 ## SR3004: the meaning changes between Cargo and subrosa
 
-A key is imported, but its meaning changes. Native feature unification replaces the resolver of Cargo. Export can change version requirements on member paths. Native lints cover each crate. A git source with no reference takes its default branch, and a short `rev` takes its full revision. `sr export` gives the code too, for a native item that Cargo reads with another meaning: Cargo unifies the features of a dependency over the packages that one command selects, and gives each dependency of a package to each crate. The report names each change.
+A key is imported, but its meaning changes. Native feature unification replaces the resolver of Cargo. Native lints cover each crate. A git source with no reference takes its default branch, and a short `rev` takes its full revision. `sr export` gives the code too, for a native item that Cargo reads with another meaning: Cargo unifies the features of a dependency over the packages that one command selects, and gives each dependency of a package to each crate. The report names each change.
 
 ## SR3005: import differs from Cargo
 

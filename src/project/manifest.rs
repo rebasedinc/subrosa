@@ -1661,7 +1661,9 @@ impl<'d, 'a> Cx<'d, 'a> {
             Value::Table(table) => {
                 let sourced = (self.read.document.entries(table)).any(|(field, _)| has(REQUIREMENT, &field.name));
                 if let Some(member) = self.read.document.get(table, "member") {
-                    if sourced || self.read.document.get(table, "package").is_some() {
+                    if self.read.document.entries(table).any(|(field, _)| {
+                        (has(REQUIREMENT, &field.name) && &*field.name != "version") || &*field.name == "package"
+                    }) {
                         let message = format!("dependency `{}` names a member and another source or package", dep.name);
                         self.read
                             .push(self.read.error("SR1003", member.span, message, "conflicting sources"));
@@ -1673,6 +1675,11 @@ impl<'d, 'a> Cx<'d, 'a> {
                     }
                     dep.lookup = name.to_owned();
                     dep.sourced = true;
+                    if let Some(version) = self.read.document.get(table, "version") {
+                        let text = self.read.string(version, "version")?;
+                        self.read.requirement_text(text, version.span)?;
+                        dep.spec.member_version = Some(text.into());
+                    }
                 } else if sourced {
                     let requirement = self.requirement(&dep.name, node, DEP)?;
                     dep.lookup = self.names.text(requirement.name).to_owned();
@@ -1680,7 +1687,8 @@ impl<'d, 'a> Cx<'d, 'a> {
                     dep.sourced = (self.read.document.entries(table))
                         .any(|(field, _)| matches!(&*field.name, "registry" | "git" | "path"));
                 }
-                self.spec(table, &mut dep, !sourced);
+                let check_keys = !sourced || dep.spec.member_version.is_some();
+                self.spec(table, &mut dep, check_keys);
             }
             _ => {
                 let message = format!("`{}` must be a version, `true`, a feature list, or a table", dep.name);

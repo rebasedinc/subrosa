@@ -9,7 +9,7 @@ pub(super) const AUDIT: &str = ".cargo/audit.toml";
 
 /// The converted policy and each source key that still needs a decision.
 pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>) {
-    let mut text = String::from("\n[policy.supply-chain]\n");
+    let mut text = String::from("\n[policy.supply-chain]\nregistry-advisories-only = true\n");
     let mut report = Vec::new();
     let mut exceptions = Vec::new();
     let mut skipped = Vec::new();
@@ -24,6 +24,7 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
             continue;
         };
         if file != AUDIT {
+            text.push_str("skip-forwarded-duplicates = true\n");
             let supplied = |section, key| {
                 doc.table(doc.root(), section)
                     .ok()
@@ -146,7 +147,23 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                             report.push(unconverted(file, &path));
                             continue;
                         };
-                        more(&doc, t, &["allow-build-scripts"], file, &path, &mut report);
+                        more(
+                            &doc,
+                            t,
+                            &["allow-build-scripts", "include-workspace"],
+                            file,
+                            &path,
+                            &mut report,
+                        );
+                        let workspace = match doc.get(t, "include-workspace").map(|n| &n.value) {
+                            Some(Value::Boolean(b)) => *b,
+                            None => false,
+                            _ => {
+                                report.push(unconverted(file, &format!("{path}.include-workspace")));
+                                false
+                            }
+                        };
+                        writeln!(text, "build-scripts-workspace = {workspace}").unwrap_or_default();
                         doc.get(t, "allow-build-scripts")
                             .and_then(|list| strings(&doc, list))
                             .map(|list| item(&mut text, "build-scripts", &list))

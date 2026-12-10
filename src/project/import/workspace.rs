@@ -19,7 +19,7 @@ use std::{fmt::Write as _, path::Path};
 pub(super) fn workspace_text(
     workspace: &CargoWorkspace,
     (members, revisions): (&[cargo::Member], &Revisions),
-    (fuzz, defaults): (Option<&str>, Option<&[String]>),
+    (fuzz, defaults, shared_license): (Option<&str>, Option<&[String]>, bool),
     text: &mut Text,
     report: &mut Vec<Line>,
 ) {
@@ -62,6 +62,9 @@ pub(super) fn workspace_text(
     writeln!(text, "members = [{}]", listed.join(", ")).unwrap_or_default();
     default_text(defaults, text);
     for (field, value) in &workspace.fields {
+        if *field == "license" && !shared_license {
+            continue;
+        }
         text.item(&["workspace", "package", field]);
         writeln!(text, "{field} = {}", quote(value)).unwrap_or_default();
     }
@@ -377,7 +380,7 @@ pub(super) fn merge(group: &[CargoDep]) -> Option<CargoDep> {
 pub(super) fn dep_text(
     (dep, edition): (&CargoDep, Edition),
     shared: Option<&CargoDep>,
-    member: Option<(&str, bool)>,
+    member: Option<(&str, bool, Option<&crate::format::semver::Version>)>,
     (file, revisions): (&str, &Revisions),
     report: &mut Vec<Line>,
 ) -> String {
@@ -466,11 +469,19 @@ pub(super) fn dep_text(
     // requirement has the name of its package.
     let named = member.is_some() || shared.is_some();
     match member {
-        Some((name, true)) => extra.insert(0, format!("member = {}", quote(name))),
-        _ => {
-            let package = member
-                .map(|(name, _)| name)
-                .or_else(|| shared.and_then(|shared| shared.package.as_deref()));
+        Some((name, explicit, version)) => {
+            let requirement = version.and_then(|v| dep.member_version(shared, v));
+            if let Some(req) = requirement {
+                extra.insert(0, format!("version = {}", quote(req)));
+            }
+            if explicit || requirement.is_some() {
+                extra.insert(0, format!("member = {}", quote(name)));
+            } else if name != dep.name {
+                extra.insert(0, format!("package = {}", quote(name)));
+            }
+        }
+        None => {
+            let package = shared.and_then(|shared| shared.package.as_deref());
             if let Some(name) = package
                 && name != dep.name
             {

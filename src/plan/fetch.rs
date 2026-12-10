@@ -117,7 +117,8 @@ pub(crate) async fn acquire(
     // Drain the downloads before borrowing a file worker to refresh the negative manifest reads.
     if let Some(store) = store {
         for dir in manifests.into_values().flatten() {
-            cx.renew::<crate::engine::inputs::FileDigest>(&store.join(dir).join("Cargo.toml")).await?;
+            cx.renew::<crate::engine::inputs::FileDigest>(&store.join(dir).join("Cargo.toml"))
+                .await?;
         }
     }
     Ok(sources)

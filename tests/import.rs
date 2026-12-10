@@ -476,7 +476,7 @@ fn an_import_check_writes_nothing_and_builds_a_private_copy() {
     let resolver = "warning[SR3004]: Cargo.toml: `workspace.resolver` is not imported as written";
     assert_eq!(
         own,
-        [Some(resolver), Some("warning[SR3004]: app/Cargo.toml: the requirement `*` on member paths in `[dependencies]` is not imported as written"), home()].into_iter().flatten().collect::<Vec<_>>(),
+        [Some(resolver), home()].into_iter().flatten().collect::<Vec<_>>(),
         "{stderr}"
     );
     // Each line of the trial: the phase in 16 columns, its time in the next 7, and what it counted.
@@ -500,7 +500,7 @@ fn an_import_check_writes_nothing_and_builds_a_private_copy() {
     // The summary counts the one native facility of the fixture, that of `CARGO_HOME`, and each line of a file of the
     // host.
     let mut counts = classes(&stderr, &root);
-    counts[2] += 2 + usize::from(home().is_some());
+    counts[2] += 1 + usize::from(home().is_some());
     let (cargo, end) = ended(counts, "4 `Cargo.toml` and `rust-toolchain.toml`");
     let wanted = format!(" · 4 manifests and 1 lock, not written{end}");
     let (head, finished) = stderr.split_once("Finished import check in ").unwrap_or_default();
@@ -598,7 +598,7 @@ fn an_import_check_names_each_question_of_build_time_code() {
         (code, own),
         (
             Some(0),
-            [Some(resolver), Some("warning[SR3004]: app/Cargo.toml: the requirement `*` on member paths in `[dependencies]` is not imported as written"), home(), Some("warning[SR3004]: tool/Cargo.toml: the requirement `*` on member paths in `[build-dependencies]` is not imported as written"), Some(asked)].into_iter().flatten().collect()
+            [Some(resolver), home(), Some(asked)].into_iter().flatten().collect()
         ),
         "{stderr}"
     );
@@ -1389,10 +1389,9 @@ fn an_exported_member_names_the_version_of_each_member_that_it_needs() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 }
 
-/// Import names each changed requirement of a member path. Bun inherits an unversioned path from its workspace.
-/// The Cargo export gives that path the member version. A dev-dependency loses its explicit requirement.
+/// Import preserves wildcard and bounded member paths through Cargo export. A changed bound changes dependency policy findings.
 #[test]
-fn an_import_reports_changed_requirements_of_member_paths() {
+fn an_import_preserves_the_requirements_of_member_paths() {
     let dir = scratch::Scratch::new("member-requirements").unwrap();
     let ws = dir.join("ws");
     write_files(
@@ -1416,19 +1415,13 @@ fn an_import_reports_changed_requirements_of_member_paths() {
     );
     let (code, _, stderr) = native(&dir, &["import"]);
     assert_eq!(code, Some(0), "{stderr}");
-    for (table, old, new) in [("dependencies", "*", "^0.2.0"), ("dev-dependencies", "=0.2.0", "*")] {
-        let note = format!(
-            "the requirement `{old}` on member paths in `[{table}]` is not imported as written\n  = note: export changes `{old}` to `{new}` for `util`"
-        );
-        assert!(stderr.contains(&note), "{stderr}");
-    }
     let exported = fs::read_to_string(ws.join("app/Cargo.toml")).unwrap();
     assert!(
-        exported.contains("[dependencies]\nutil = { version = \"0.2.0\", path = \"../util\" }"),
+        exported.contains("[dependencies]\nutil = { path = \"../util\" }"),
         "{exported}"
     );
     assert!(
-        exported.contains("[dev-dependencies]\nutil = { path = \"../util\" }"),
+        exported.contains("[dev-dependencies]\nutil = { version = \"=0.2.0\", path = \"../util\" }"),
         "{exported}"
     );
 }
@@ -2010,11 +2003,11 @@ fn sr_answers_the_queries_of_cargo_as_cargo_does() {
             "\n[[bench]]\nname = \"bench\"\npath = \"benches/bench.rs\"\nharness = false\n",
             "\n[features]\ndefault = [\"x\"]\nx = []\nextra = [\"dep:dep\"]\nquick = [\"dep?/fast\"]\n",
             "\n[dependencies]\ndep = { path = \"../../vendor/dep\", default-features = false, optional = true }\n",
-            "mac = { version = \"0.0.1\", path = \"mac\" }\n",
-            "utils = { version = \"0.2.0\", path = \"../util\", package = \"app-util\", features = [\"fast\"] }\n",
+            "mac = { path = \"mac\" }\n",
+            "utils = { path = \"../util\", package = \"app-util\", features = [\"fast\"] }\n",
             "\n[dev-dependencies]\nutils = { path = \"../util\", package = \"app-util\" }\n",
             "\n[target.\"cfg(unix)\".build-dependencies]\n",
-            "utils = { version = \"0.2.0\", path = \"../util\", package = \"app-util\" }\n",
+            "utils = { path = \"../util\", package = \"app-util\" }\n",
         )
     );
     for args in [
@@ -3389,7 +3382,7 @@ fn an_import_leaves_a_green_ci_and_keeps_each_comment() {
     let cli = "[package]\nname = \"cli\"\n# Cargo.toml: package.authors\n# Cargo has no use of it.\n\n\
                # The summary.\ndescription = \"The command line of the fixture.\\n\"\npublish = true\n\n\
                [deps]\n# The library on Unix.\n# The library on Windows.\n\
-               app = { when = \"cfg(any(unix, windows))\" }\n\n# The binary of the fixture.\n[crates.cli]\n\
+               app = { member = \"app\", version = \"*\", when = \"cfg(any(unix, windows))\" }\n\n# The binary of the fixture.\n[crates.cli]\n\
                kind = \"bin\"\n# Cargo runs no test of it.\ntest = false\n";
     let toolchain = format!(
         "# sr export writes this file from subrosa.toml. Edit subrosa.toml, then run sr export.\n[toolchain]\n\
@@ -5739,7 +5732,7 @@ fn a_trial_writes_a_skeleton_that_builds_its_dependencies_alone() {
     );
 }
 
-/// The root deny policy retains its wrapper restrictions and feature rules. Audit settings that need review name each leaf.
+/// Import preserves each package license, wrapper restriction, and feature rule. Unsupported settings name each leaf.
 #[test]
 fn importing_supply_policy_preserves_requirements_and_reports_each_leaf() {
     let scratch = scratch::Scratch::new("import-supply-policy").unwrap();
@@ -5752,8 +5745,13 @@ fn importing_supply_policy_preserves_requirements_and_reports_each_leaf() {
         &[
             (
                 "Cargo.toml",
-                "[package]\nname='native'\nversion='1.0.0'\nedition='2024'\nlicense='MIT'\n",
+                "[package]\nname='native'\nversion='1.0.0'\nedition='2024'\nlicense.workspace=true\n[workspace]\nmembers=['example']\n[workspace.package]\nlicense='MIT'\n",
             ),
+            (
+                "example/Cargo.toml",
+                "[package]\nname='example'\nversion='1.0.0'\nedition='2024'\n",
+            ),
+            ("example/src/lib.rs", ""),
             ("src/lib.rs", "pub const VALUE:u8=1;\n"),
             (".cargo/deny.toml", &deny),
             (
@@ -5770,6 +5768,9 @@ fn importing_supply_policy_preserves_requirements_and_reports_each_leaf() {
     assert_eq!(output.status.code(), Some(0), "{report}");
     let native = fs::read_to_string(root.join("subrosa.toml")).unwrap();
     assert!(!native.contains("file:///local/policy-fixture"));
+    let example = fs::read_to_string(root.join("example/Cargo.toml")).unwrap();
+    assert!(!example.lines().any(|line| line.starts_with("license")), "{example}");
+    assert!(native.contains("license = \"MIT\""));
     for expected in [
         "required = [\"check\", \"test\", \"supply-chain\"]",
         "version = \"=1.2.3\"",

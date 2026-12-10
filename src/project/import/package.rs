@@ -24,7 +24,7 @@ use std::{collections::BTreeMap, fmt::Write as _, path::Path};
 /// member when Cargo gives it the same lints.
 pub(super) fn package_text(
     member: &Member<'_>,
-    (workspace, repeated): (Option<&CargoWorkspace>, &[&CargoDep]),
+    (workspace, repeated, shared_license): (Option<&CargoWorkspace>, &[&CargoDep], bool),
     context: &Context<'_>,
     names: &Interner,
     (file, revisions, flags): (&str, &Revisions, Given<'_>),
@@ -48,7 +48,7 @@ pub(super) fn package_text(
         report,
         explained,
     };
-    manifest.package(cargo);
+    manifest.package(cargo, shared_license);
     manifest.facts();
     manifest.deps(repeated);
     manifest.features();
@@ -74,7 +74,7 @@ struct Manifest<'a, 'm, 'c> {
 
 impl Manifest<'_, '_, '_> {
     /// Writes the `[package]` table of `cargo`, the package of Cargo of the member.
-    fn package(&mut self, cargo: &CargoPackage) {
+    fn package(&mut self, cargo: &CargoPackage, shared_license: bool) {
         let Self {
             member,
             workspace,
@@ -96,7 +96,7 @@ impl Manifest<'_, '_, '_> {
                     text.item(&["package", field]);
                     writeln!(text, "{field} = {}", quote(value)).unwrap_or_default();
                 }
-                Some(Field::Inherited) if !own => {}
+                Some(Field::Inherited) if !own && (field != "license" || shared_license) => {}
                 Some(Field::Inherited) => {
                     if let Ok(Some(value)) = cargo.inherited(field, context.workspace) {
                         text.item(&["package", field]);
@@ -107,7 +107,7 @@ impl Manifest<'_, '_, '_> {
                 // So a missing version or edition is written as the default of Cargo.
                 None if field == "version" => text.push_str("version = \"0.0.0\"\n"),
                 None if field == "edition" => text.push_str("edition = \"2015\"\n"),
-                None if defaulted(field) => report.push(line(
+                None if defaulted(field) && (field != "license" || shared_license) => report.push(line(
                     "SR3004",
                     file,
                     format!("the missing `{field}` of `{}`", cargo.name),
@@ -332,9 +332,6 @@ impl Manifest<'_, '_, '_> {
                 }
                 _ => true,
             });
-            if !own {
-                member_requirements(&deps, member.dir, context, (file, cargo_table), report);
-            }
             // Keep declaration order. Only a repeated name needs storage for the other platform entries.
             let mut groups = crate::model::hash::FastMap::default();
             for &dep in &deps {
@@ -390,8 +387,8 @@ impl Manifest<'_, '_, '_> {
                     })
                 };
                 let member_name = target.map(|target| match target.dir == member.dir {
-                    true => (dep.name.as_str(), false),
-                    false => (target.name.as_str(), local_crate(&target.name)),
+                    true => (dep.name.as_str(), false, None),
+                    false => (target.name.as_str(), local_crate(&target.name), Some(&target.version)),
                 });
                 // A Cargo dependency can share the name of a workspace member or a library of this package.
                 // An explicit source keeps the external dependency in the native manifest.
@@ -560,46 +557,6 @@ impl Manifest<'_, '_, '_> {
             // Cargo gives the member other lints, so it takes none of the root, and holds its own with those of the flags.
             (false, _) => lints_text(&flagged(lints, flag_lints), (file, true), text, report),
         }
-    }
-}
-
-/// Reports changes to the Cargo requirements of member paths. Groups equal changes in one table.
-fn member_requirements(
-    deps: &[&CargoDep],
-    dir: &str,
-    context: &Context<'_>,
-    (file, table): (&str, &str),
-    report: &mut Vec<Line>,
-) {
-    use crate::format::semver::VersionReq;
-
-    let mut changes = BTreeMap::<_, Vec<&str>>::new();
-    for &dep in deps {
-        let shared = cargo::shared(dep, context.workspace);
-        let Some(member) = cargo::member_of(dep, shared, Path::new(dir), context) else {
-            continue;
-        };
-        let before = shared.unwrap_or(dep).version.as_deref().unwrap_or("*");
-        let after = if member.dir == dir || dep.class == Some(crate::project::DepClass::Test) {
-            "*".to_owned()
-        } else {
-            member.version.to_string()
-        };
-        if let (Ok(old), Ok(new)) = (VersionReq::parse(before), VersionReq::parse(&after))
-            && old != new
-        {
-            changes
-                .entry((old.to_string(), new.to_string()))
-                .or_default()
-                .push(&dep.name);
-        }
-    }
-    for ((old, new), mut names) in changes {
-        names.sort_unstable();
-        names.dedup();
-        let what = format!("the requirement `{old}` on member paths in `[{table}]`");
-        let why = format!("export changes `{old}` to `{new}` for `{}`", names.join("`, `"));
-        report.push(line("SR3004", file, what, &why));
     }
 }
 

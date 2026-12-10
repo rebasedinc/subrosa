@@ -986,6 +986,10 @@ fn dep_value(w: &mut Writer, n: &Interner, package: &Package, dep: &Dep) {
     w.string(n.text(dep.name));
     w.key("class");
     w.string(class(dep.class));
+    if let Some(req) = &dep.spec().member_version {
+        w.key("member-version");
+        w.string(req);
+    }
     w.key("crate");
     optional(
         w,

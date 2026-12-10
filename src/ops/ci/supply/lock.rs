@@ -18,10 +18,20 @@ pub(super) struct Entry {
     pub(super) source: Source,
     pub(super) dir: String,
     pub(super) parents: Vec<String>,
+    pub(super) wildcards: Vec<String>,
     pub(super) member: bool,
     pub(super) skip_duplicates: bool,
 }
-persist!(Entry { name, version, source, dir, parents, member, skip_duplicates });
+persist!(Entry {
+    name,
+    version,
+    source,
+    dir,
+    parents,
+    wildcards,
+    member,
+    skip_duplicates
+});
 
 pub(super) struct Coverage;
 
@@ -66,8 +76,19 @@ impl Graph {
                 let (name, version, source, revision) = slot.key().clone();
                 slot.insert(id);
                 self.items.push(Item {
-                    entry: Entry { name, version, source, dir, parents: Vec::new(), member: false, skip_duplicates: false },
-                    checksum, revision, children: Vec::new(),
+                    entry: Entry {
+                        name,
+                        version,
+                        source,
+                        dir,
+                        parents: Vec::new(),
+                        wildcards: Vec::new(),
+                        member: false,
+                        skip_duplicates: false,
+                    },
+                    checksum,
+                    revision,
+                    children: Vec::new(),
                 });
                 Ok(id)
             }
@@ -89,16 +110,22 @@ impl Graph {
                 locals.insert((name.clone(), r.version.clone()), path.clone());
                 path.clone()
             } else {
-                store::locked_source(r).ok_or_else(|| invalid(format!("no immutable source for {}", r.identity)))?.1
+                store::locked_source(r)
+                    .ok_or_else(|| invalid(format!("no immutable source for {}", r.identity)))?
+                    .1
             };
             let id = self.insert(name, r.version.clone(), source, r.revision.clone(), r.checksum, dir)?;
             by_id.insert(r.identity.as_str(), id);
         }
         let deps = records.iter().map(|r| (by_id[&*r.identity], &r.deps)).chain(
-            members.iter().filter_map(|m| member_ids.get(&m.name).map(|&id| (id, &m.deps))),
+            members
+                .iter()
+                .filter_map(|m| member_ids.get(&m.name).map(|&id| (id, &m.deps))),
         );
         for (id, deps) in deps {
-            self.items[id].children.extend(deps.iter().filter_map(|dep| by_id.get(dep.as_str()).copied()));
+            self.items[id]
+                .children
+                .extend(deps.iter().filter_map(|dep| by_id.get(dep.as_str()).copied()));
         }
         Ok(())
     }
@@ -113,19 +140,37 @@ impl Graph {
         for r in cargo {
             let (source, revision) = if let Some(s) = resolve::cargo_source(r) {
                 s
-            } else if let Some(index) = r.source.as_deref().and_then(|s| s.strip_prefix("registry+").or_else(|| s.strip_prefix("sparse+"))) {
-                let registry = registries.iter().find(|(_, url)| {
-                    url.trim_start_matches("sparse+").trim_end_matches('/') == index.trim_end_matches('/')
-                }).map_or(index, |(name, _)| name);
+            } else if let Some(index) = r
+                .source
+                .as_deref()
+                .and_then(|s| s.strip_prefix("registry+").or_else(|| s.strip_prefix("sparse+")))
+            {
+                let registry = registries
+                    .iter()
+                    .find(|(_, url)| {
+                        url.trim_start_matches("sparse+").trim_end_matches('/') == index.trim_end_matches('/')
+                    })
+                    .map_or(index, |(name, _)| name);
                 (Source::Registry(registry.into()), None)
             } else if r.source.is_none() {
-                let dir = locals.get(&(r.name.clone(), r.version.clone()))
-                    .ok_or_else(|| invalid(format!("Cargo.lock does not locate the manifest for {} {}", r.name, r.version)))?;
+                let dir = locals.get(&(r.name.clone(), r.version.clone())).ok_or_else(|| {
+                    invalid(format!(
+                        "Cargo.lock does not locate the manifest for {} {}",
+                        r.name, r.version
+                    ))
+                })?;
                 (Source::Path(dir.clone()), None)
             } else {
                 return Err(invalid(format!("unknown source for {} {}", r.name, r.version)));
             };
-            ids.push(self.insert(r.name.clone(), r.version.clone(), source, revision, r.checksum, String::new())?);
+            ids.push(self.insert(
+                r.name.clone(),
+                r.version.clone(),
+                source,
+                revision,
+                r.checksum,
+                String::new(),
+            )?);
         }
         for (id, children) in ids.iter().zip(resolve::cargo_edges(cargo)) {
             self.items[*id].children.extend(children.into_iter().map(|i| ids[i]));
@@ -140,15 +185,29 @@ impl Graph {
             let e = &mut item.entry;
             match &e.source {
                 Source::Registry(registry) => {
-                    let checksum = item.checksum.ok_or_else(|| invalid(format!("missing archive checksum for {} {}", e.name, e.version)))?;
+                    let checksum = item
+                        .checksum
+                        .ok_or_else(|| invalid(format!("missing archive checksum for {} {}", e.name, e.version)))?;
                     e.dir = store::source_dir(&e.name, &e.version, &checksum);
-                    wanted.trees.push(source::Tree { dir: e.dir.clone(), name: e.name.clone(), version: e.version.clone(), registry: registry.to_string(), checksum });
+                    wanted.trees.push(source::Tree {
+                        dir: e.dir.clone(),
+                        name: e.name.clone(),
+                        version: e.version.clone(),
+                        registry: registry.to_string(),
+                        checksum,
+                    });
                 }
                 Source::Git { url, .. } => {
-                    let rev = item.revision.as_deref().and_then(Revision::parse).ok_or_else(|| invalid(format!("missing Git revision for {}", e.name)))?;
+                    let rev = item
+                        .revision
+                        .as_deref()
+                        .and_then(Revision::parse)
+                        .ok_or_else(|| invalid(format!("missing Git revision for {}", e.name)))?;
                     let tree = store::git_dir(&rev.to_string());
                     if git.insert(tree.clone()) {
-                        wanted.revisions.push((if e.dir.is_empty() { tree } else { e.dir.clone() }, url.clone(), rev));
+                        wanted
+                            .revisions
+                            .push((if e.dir.is_empty() { tree } else { e.dir.clone() }, url.clone(), rev));
                     }
                 }
                 Source::Path(dir) => e.dir.clone_from(dir),
@@ -156,14 +215,23 @@ impl Graph {
         }
         let mut errors = Vec::new();
         plan::acquire(cx, root, wanted, &mut errors).await?;
-        if !errors.is_empty() { return Err(errors); }
+        if !errors.is_empty() {
+            return Err(errors);
+        }
         for item in &mut self.items {
             let e = &mut item.entry;
-            if e.dir.is_empty() && let Some(rev) = &item.revision {
+            if e.dir.is_empty()
+                && let Some(rev) = &item.revision
+            {
                 let tree = store::git_dir(rev);
-                let receipt = cx.store().and_then(|p| store::Store::new(p.to_path_buf()).read_git_receipt(&tree))
+                let receipt = cx
+                    .store()
+                    .and_then(|p| store::Store::new(p.to_path_buf()).read_git_receipt(&tree))
                     .ok_or_else(|| invalid(format!("missing Git tree for {}", e.name)))?;
-                let (_, dir, _) = receipt.packages.iter().find(|(name, _, _)| name == &e.name)
+                let (_, dir, _) = receipt
+                    .packages
+                    .iter()
+                    .find(|(name, _, _)| name == &e.name)
                     .ok_or_else(|| invalid(format!("missing Git package {}", e.name)))?;
                 e.dir = if dir.is_empty() { tree } else { format!("{tree}/{dir}") };
             }
@@ -171,49 +239,107 @@ impl Graph {
         Ok(())
     }
 
-    async fn finish(mut self, cx: &mut Cx<'_>, root: &Root, policy: &project::supply::Supply) -> Result<Vec<Entry>, Failure> {
+    async fn finish(
+        mut self,
+        cx: &mut Cx<'_>,
+        root: &Root,
+        policy: &project::supply::Supply,
+    ) -> Result<Vec<Entry>, Failure> {
         let mut parents = vec![BTreeSet::new(); self.items.len()];
         for item in &mut self.items {
             item.children.sort_unstable();
             item.children.dedup();
-            for &child in &item.children { parents[child].insert(item.entry.name.clone()); }
+            for &child in &item.children {
+                parents[child].insert(item.entry.name.clone());
+            }
         }
         // A Cargo lock includes dependencies for every target. Only declared target edges can extend a subtree waiver.
-        if !policy.targets.is_empty() && policy.skip_duplicates.iter().any(|rule| rule.depth.is_some_and(|d| d > 1)) {
-            let selection = cx.get::<project::Selected>(root).await?;
+        let trees = policy
+            .skip_duplicates
+            .iter()
+            .any(|rule| rule.depth.is_some_and(|d| d > 1));
+        let wildcards = policy.wildcards.as_deref().is_some_and(|level| level != "allow");
+        if wildcards || (trees && !policy.targets.is_empty()) {
             let mut targets = Vec::new();
-            for target in &policy.targets {
-                targets.push(cx.get::<toolchain::Target>(&((*selection).clone(), target.clone(), None)).await?);
+            if !policy.targets.is_empty() {
+                let selection = cx.get::<project::Selected>(root).await?;
+                let selection = super::compiler(&selection);
+                for target in &policy.targets {
+                    targets.push(
+                        cx.get::<toolchain::Target>(&(selection.clone(), target.clone(), None))
+                            .await?,
+                    );
+                }
             }
             for i in 0..self.items.len() {
                 let item = &self.items[i];
-                if item.children.is_empty() { continue; }
+                if item.children.is_empty() {
+                    continue;
+                }
                 let e = &item.entry;
                 let package = match &e.source {
-                    Source::Path(_) if e.member => cx.get::<project::Resolve>(&(root.clone(), e.dir.clone().into())).await?,
-                    Source::Path(_) => cx.get::<project::Dependency>(&(root.dir.clone(), e.dir.clone().into())).await?,
+                    Source::Path(_) if e.member => {
+                        cx.get::<project::Resolve>(&(root.clone(), e.dir.clone().into()))
+                            .await?
+                    }
+                    Source::Path(_) => {
+                        cx.get::<project::Dependency>(&(root.dir.clone(), e.dir.clone().into()))
+                            .await?
+                    }
                     _ => cx.get::<source::Acquired>(&e.dir).await?,
                 };
+                let inspect_wildcards = wildcards && !matches!(e.source, Source::Git { .. });
                 let children = std::mem::take(&mut self.items[i].children);
                 let names = cx.names().read();
-                self.items[i].children = children.into_iter().filter(|&child| {
-                    let e = &self.items[child].entry;
-                    package.deps.iter().any(|dep| {
-                        let matches = match &dep.target {
-                            project::Target::Member(name) => names.text(*name) == e.name,
-                            project::Target::External(req) => names.text(req.name) == e.name &&
-                                req.version.as_ref().is_none_or(|r| r.matches(&e.version)),
-                            project::Target::Crate(_) => false,
-                        };
-                        matches && dep.spec().when.as_ref().is_none_or(|when| targets.iter().any(|t| t.admits(when) == Some(true)))
-                    })
-                }).collect();
+                let mut admitted = BTreeSet::new();
+                for dep in &package.deps {
+                    if !targets.is_empty()
+                        && dep
+                            .spec()
+                            .when
+                            .as_ref()
+                            .is_some_and(|when| !targets.iter().any(|t| t.admits(when) == Some(true)))
+                    {
+                        continue;
+                    }
+                    let (name, req) = match &dep.target {
+                        project::Target::Member(id) => (names.text(*id), None),
+                        project::Target::External(req) => (names.text(req.name), req.version.as_ref()),
+                        project::Target::Crate(_) => continue,
+                    };
+                    let mut linked = false;
+                    for &child in &children {
+                        let e = &self.items[child].entry;
+                        if e.name == name && req.is_none_or(|r| r.matches(&e.version)) {
+                            admitted.insert(child);
+                            linked = true;
+                        }
+                    }
+                    if inspect_wildcards && linked && super::wildcard_target(dep, &package, policy).is_some() {
+                        self.items[i].entry.wildcards.push(names.text(dep.name).to_owned());
+                    }
+                }
+                self.items[i].children = admitted.into_iter().collect();
             }
         }
-        let skipped = super::exempt(&policy.skip_duplicates, self.items.iter().map(|i| (i.entry.name.as_str(), Some(&i.entry.version))), |i| self.items[i].children.iter().copied());
-        Ok(self.items.into_iter().zip(parents).enumerate().map(|(i, (item, parents))| {
-            Entry { parents: parents.into_iter().collect(), skip_duplicates: skipped.contains(&i), ..item.entry }
-        }).collect())
+        let skipped = super::exempt(
+            &policy.skip_duplicates,
+            self.items
+                .iter()
+                .map(|i| (i.entry.name.as_str(), Some(&i.entry.version))),
+            |i| self.items[i].children.iter().copied(),
+        );
+        Ok(self
+            .items
+            .into_iter()
+            .zip(parents)
+            .enumerate()
+            .map(|(i, (item, parents))| Entry {
+                parents: parents.into_iter().collect(),
+                skip_duplicates: skipped.contains(&i),
+                ..item.entry
+            })
+            .collect())
     }
 }
 
@@ -240,9 +366,15 @@ impl Query for Coverage {
         let mut locked = false;
         for (index, domain) in outline.domains.iter().enumerate() {
             let file = resolve::file(index, &domain.name);
-            let Some(bytes) = cx.read(&root.native().join(&file)).await? else { continue; };
-            let lock::Read::One(lock) = lock::read(&bytes).map_err(|e| invalid(format!("cannot check {file}: {}", e.message)))? else {
-                return Err(invalid(format!("resolve the merge conflict in {file} before the full-lock check")));
+            let Some(bytes) = cx.read(&root.native().join(&file)).await? else {
+                continue;
+            };
+            let lock::Read::One(lock) =
+                lock::read(&bytes).map_err(|e| invalid(format!("cannot check {file}: {}", e.message)))?
+            else {
+                return Err(invalid(format!(
+                    "resolve the merge conflict in {file} before the full-lock check"
+                )));
             };
             locked = true;
             for records in std::iter::once(&lock.packages).chain(lock.solutions.iter().map(|(_, records)| records)) {
@@ -250,13 +382,18 @@ impl Query for Coverage {
             }
         }
         if let Some(bytes) = cx.read(&root.dir.join("Cargo.lock")).await? {
-            let cargo = lock::cargo::read(&bytes).map_err(|e| invalid(format!("cannot check Cargo.lock: {}", e.message)))?;
+            let cargo =
+                lock::cargo::read(&bytes).map_err(|e| invalid(format!("cannot check Cargo.lock: {}", e.message)))?;
             graph.cargo(&cargo, &locals, &outline.settings.registries)?;
         } else if !locked {
-            return Err(invalid("the full-lock check needs a Cargo.lock or subrosa.lock file".into()));
+            return Err(invalid(
+                "the full-lock check needs a Cargo.lock or subrosa.lock file".into(),
+            ));
         }
         graph.acquire(cx, root).await?;
         let default = project::supply::Supply::default();
-        graph.finish(cx, root, outline.settings.supply.as_deref().unwrap_or(&default)).await
+        graph
+            .finish(cx, root, outline.settings.supply.as_deref().unwrap_or(&default))
+            .await
     }
 }

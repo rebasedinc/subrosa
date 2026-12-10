@@ -1660,7 +1660,7 @@ impl Query for CargoLock {
             let bucket = held.version.compat_bucket();
             Some((identity(&source, &held.name, bucket), source, bucket))
         };
-        for held in &previous {
+        for (held, children) in previous.iter().zip(cargo_edges(&previous)) {
             let Some((from, source, bucket)) = package(held) else {
                 continue;
             };
@@ -1668,12 +1668,12 @@ impl Query for CargoLock {
                 continue;
             }
             let from = (source, cx.intern(&held.name)?, bucket);
-            for dependency in &held.dependencies {
-                let Some((_, source, bucket)) = cargo_dependency(&previous, dependency).and_then(package) else {
+            for child in children {
+                let dependency = &previous[child];
+                let Some((_, source, bucket)) = package(dependency) else {
                     continue;
                 };
-                let name = dependency.split(' ').next().unwrap_or_default();
-                prefer.bind(Some(from.clone()), (source, cx.intern(name)?, bucket), None);
+                prefer.bind(Some(from.clone()), (source, cx.intern(&dependency.name)?, bucket), None);
             }
         }
         let prefer = Arc::new(prefer);
@@ -2155,22 +2155,6 @@ pub(crate) fn duplicates(lock: &Lock) -> Vec<(String, Vec<Bucket>)> {
         .collect()
 }
 
-/// The package of `held`, a `Cargo.lock`, that `dependency` names: as much of `name version (source)` as names one.
-fn cargo_dependency<'h>(held: &'h [lock::cargo::Locked], dependency: &str) -> Option<&'h lock::cargo::Locked> {
-    let mut parts = dependency.splitn(3, ' ');
-    let (name, version, source) = (parts.next()?, parts.next(), parts.next());
-    let source = source.map(|source| source.trim_start_matches('(').trim_end_matches(')'));
-    let mut found = (held.iter()).filter(|package| {
-        package.name == name
-            && version.is_none_or(|version| package.version.to_string() == version)
-            && source.is_none_or(|source| package.source.as_deref() == Some(source))
-    });
-    match (found.next(), found.next()) {
-        (Some(package), None) => Some(package),
-        _ => None,
-    }
-}
-
 /// The native source and pinned Git revision of a Cargo lock record.
 pub(crate) fn cargo_source(package: &lock::cargo::Locked) -> Option<(Source, Option<String>)> {
     let crates_io = |source: &str| {
@@ -2210,16 +2194,23 @@ pub(crate) fn cargo_edges(locked: &[lock::cargo::Locked]) -> Vec<Vec<usize>> {
                 .iter()
                 .filter_map(|dependency| {
                     let mut parts = dependency.splitn(3, ' ');
-                    let (name, version, source) = (parts.next()?, parts.next(), parts.next());
+                    let name = parts.next()?;
+                    let version = parts.next().map(Version::parse).transpose().ok()?;
+                    let source = parts.next();
                     let source = source.map(|s| s.trim_start_matches('(').trim_end_matches(')'));
-                    let mut found = named.get(name)?.iter().copied().filter(|&at| {
-                        version.is_none_or(|v| locked[at].version.to_string() == v)
+                    let candidates = named.get(name)?.iter().copied().filter(|&at| {
+                        version.as_ref().is_none_or(|v| &locked[at].version == v)
                             && source.is_none_or(|s| locked[at].source.as_deref() == Some(s))
                     });
-                    match (found.next(), found.next()) {
-                        (Some(at), None) => Some(at),
-                        _ => None,
+                    let mut found = candidates.clone();
+                    let first = found.next()?;
+                    if found.next().is_none() {
+                        return Some(first);
                     }
+                    // Cargo omits the source of a path package even when a registry has the same name and version.
+                    let mut paths = candidates.filter(|&at| locked[at].source.is_none());
+                    let local = paths.next()?;
+                    paths.next().is_none().then_some(local)
                 })
                 .collect()
         })

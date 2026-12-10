@@ -775,7 +775,9 @@ fn dependency(w: &mut Writer, view: &View, (package, dir): (&Package, &Path), de
             let member = view.member(name);
             let version = member.and_then(|member| member_version(dep, member));
             let path = member.map(|member| normal(&root.join(&member.dir)));
-            let version = version.map(|version| Cow::Owned(format!("^{version}")));
+            let version = version
+                .and_then(|text| crate::format::semver::VersionReq::parse(text).ok())
+                .map(|req| Cow::Owned(req.to_string()));
             (name.as_str(), version, None, path)
         }
         Target::External(name, version, source) => {
@@ -1896,12 +1898,14 @@ fn locked_record<'v>(
     packages.len() - 1
 }
 
-/// The version that the edge `dep` names of the member `member`, on an edge of a normal or a build table: the version of
-/// the member, or `0.0.0`, which Cargo gives a package with none. `cargo package` refuses such an edge with no version,
-/// and the registry takes the version in place of the path.
-/// A test edge names none, so Cargo leaves it out of a package.
-fn member_version<'p>(dep: &Dep, member: &'p Package) -> Option<&'p str> {
-    (dep.class != "test").then(|| member.version.as_deref().unwrap_or("0.0.0"))
+/// The Cargo requirement on a member path. An explicit wildcard exports a path without a version.
+/// Otherwise, an imported edge keeps its requirement. A native edge defaults to the member version outside test tables.
+fn member_version<'p>(dep: &'p Dep, member: &'p Package) -> Option<&'p str> {
+    match dep.member_version.as_deref() {
+        Some("*") => None,
+        Some(req) => Some(req),
+        None => (dep.class != "test").then(|| member.version.as_deref().unwrap_or("0.0.0")),
+    }
 }
 
 /// The `Cargo.toml` inline table for `package`'s `dep`. Holds source with package-relative paths, rename, features,

@@ -623,7 +623,7 @@ fn config_text(
 /// root of its own workspace, and `flagged` what the flags of rustc give each member, with the root lints.
 fn members_text<'m>(
     (root_dir, root, inherited): (&Path, &CargoManifest, &Inherited<'_>),
-    (members, cargo_members, fuzz): (&[Member<'m>], &[cargo::Member], Option<&Member<'m>>),
+    (members, cargo_members, fuzz, shared_license): (&[Member<'m>], &[cargo::Member], Option<&Member<'m>>, bool),
     (names, revisions, flagged): (&Interner, &Revisions, Given<'_>),
     root_text: &mut Text,
     report: &mut Vec<Line>,
@@ -687,7 +687,7 @@ fn members_text<'m>(
         let mut explained = Vec::new();
         package_text(
             member,
-            (workspace, &shared_aliases),
+            (workspace, &shared_aliases, shared_license),
             context_of(member),
             names,
             (&file, revisions, flagged),
@@ -755,11 +755,13 @@ fn translate(
         None => workspace.map_or(&[][..], |workspace| &workspace.lints[..]),
     };
     let fuzz_dir = fuzz.map(|member| member.dir);
+    // Cargo grants a workspace license only to members that request it.
+    let shared_license = members.iter().all(|member| member.package.license.is_some());
     if let Some(workspace) = workspace {
         workspace_text(
             workspace,
             (cargo_members, revisions),
-            (fuzz_dir, defaults),
+            (fuzz_dir, defaults, shared_license),
             &mut root_text,
             &mut report,
         );
@@ -853,7 +855,7 @@ fn translate(
     let flagged = (&flags.lints[..], &flags.checks[..], rooted);
     let Manifests { mut files, repeated } = members_text(
         (root_dir, root, &inherited),
-        (members, cargo_members, fuzz),
+        (members, cargo_members, fuzz, shared_license),
         (names, revisions, flagged),
         &mut root_text,
         &mut report,

@@ -14,6 +14,7 @@ use crate::{
 pub struct Supply {
     pub(crate) snapshot: Option<(String, Sha256)>,
     pub(crate) full_lock: bool,
+    pub(crate) registry_advisories_only: bool,
     pub(crate) unknown_registries: Option<String>,
     pub(crate) unknown_git: Option<String>,
     pub(crate) orgs: Vec<String>,
@@ -22,8 +23,10 @@ pub struct Supply {
     pub(crate) all_features: bool,
     pub(crate) no_default_features: bool,
     pub(crate) private_licenses: Option<Vec<String>>,
+    pub(crate) build_scripts_workspace: bool,
     pub(crate) build_scripts: Option<Vec<String>>,
     pub(crate) skip_duplicates: Vec<Skip>,
+    pub(crate) skip_forwarded_duplicates: bool,
     pub(crate) licenses: Option<Vec<String>>,
     pub(crate) registries: Option<Vec<String>>,
     pub(crate) git: Vec<String>,
@@ -110,6 +113,7 @@ pub(crate) struct Exception {
 persist!(Supply {
     snapshot,
     full_lock,
+    registry_advisories_only,
     unknown_registries,
     unknown_git,
     orgs,
@@ -118,8 +122,10 @@ persist!(Supply {
     all_features,
     no_default_features,
     private_licenses,
+    build_scripts_workspace,
     build_scripts,
     skip_duplicates,
+    skip_forwarded_duplicates,
     licenses,
     registries,
     git,
@@ -223,6 +229,7 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
         &[
             "snapshot",
             "scope",
+            "registry-advisories-only",
             "unknown-registries",
             "unknown-git",
             "git-organizations",
@@ -232,7 +239,9 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
             "no-default-features",
             "private-licenses",
             "build-scripts",
+            "build-scripts-workspace",
             "skip-duplicates",
+            "skip-forwarded-duplicates",
             "licenses",
             "registries",
             "git",
@@ -284,6 +293,10 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
         no_default_features: flag(table, "no-default-features")?,
         private_licenses: list(table, "private-licenses")?,
         build_scripts: list(table, "build-scripts")?,
+        build_scripts_workspace: doc.get(table, "build-scripts-workspace").is_none()
+            || flag(table, "build-scripts-workspace")?,
+        registry_advisories_only: flag(table, "registry-advisories-only")?,
+        skip_forwarded_duplicates: flag(table, "skip-forwarded-duplicates")?,
         license_confidence: match doc.get(table, "license-confidence").map(|node| &node.value) {
             None => None,
             Some(Value::Float(v)) if (0.0..=1.0).contains(v) => Some(v.to_bits()),
@@ -471,9 +484,10 @@ pub(crate) fn replacement(name: &str) -> Option<(u64, &'static str)> {
 /// Identifies a license file by the Dice score of its adjacent word pairs.
 /// SPDX license-list-data supplies the reference texts. An unknown file needs a digest-pinned clarification.
 pub(crate) fn identify(text: &str, threshold: f64) -> Option<&'static str> {
-    const TEXTS: [(&str, &str); 5] = [
+    const TEXTS: [(&str, &str); 6] = [
         ("Apache-2.0", include_str!("licenses/Apache-2.0")),
         ("BSD-3-Clause", include_str!("licenses/BSD-3-Clause")),
+        ("GPL-3.0-only", include_str!("licenses/GPL-3.0-only")),
         ("ISC", include_str!("licenses/ISC")),
         ("MIT", include_str!("licenses/MIT")),
         ("NCSA", include_str!("licenses/NCSA")),
@@ -491,6 +505,10 @@ pub(crate) fn identify(text: &str, threshold: f64) -> Option<&'static str> {
         pairs.sort_unstable();
         pairs
     }
+    static CANONICAL: std::sync::LazyLock<[String; TEXTS.len()]> =
+        std::sync::LazyLock::new(|| TEXTS.map(|(_, text)| text.to_lowercase()));
+    static REFERENCES: std::sync::LazyLock<[Vec<(&str, &str)>; TEXTS.len()]> =
+        std::sync::LazyLock::new(|| CANONICAL.each_ref().map(|text| pairs(text)));
     let text = text.to_lowercase();
     let sample = pairs(&text);
     if sample.is_empty() {
@@ -498,9 +516,7 @@ pub(crate) fn identify(text: &str, threshold: f64) -> Option<&'static str> {
     }
     let mut best = None;
     let mut highest = 0.0;
-    for (id, original) in TEXTS {
-        let canonical = original.to_lowercase();
-        let reference = pairs(&canonical);
+    for ((id, _), reference) in TEXTS.into_iter().zip(REFERENCES.iter()) {
         let (mut left, mut right, mut same) = (0, 0, 0u32);
         while left < sample.len() && right < reference.len() {
             match sample[left].cmp(&reference[right]) {
@@ -523,6 +539,50 @@ pub(crate) fn identify(text: &str, threshold: f64) -> Option<&'static str> {
         }
     }
     best.filter(|_| highest >= threshold)
+}
+
+/// The first deprecated identifier in an expression, from the SPDX License List 3.29.0.
+pub(crate) fn deprecated(expression: &str) -> Option<&str> {
+    expression
+        .split(|c: char| c.is_ascii_whitespace() || matches!(c, '(' | ')' | '/'))
+        .find(|id| {
+            matches!(
+                *id,
+                "AGPL-1.0"
+                    | "AGPL-3.0"
+                    | "BSD-2-Clause-FreeBSD"
+                    | "BSD-2-Clause-NetBSD"
+                    | "GFDL-1.1"
+                    | "GFDL-1.2"
+                    | "GFDL-1.3"
+                    | "GPL-1.0"
+                    | "GPL-1.0+"
+                    | "GPL-2.0"
+                    | "GPL-2.0+"
+                    | "GPL-2.0-with-GCC-exception"
+                    | "GPL-2.0-with-autoconf-exception"
+                    | "GPL-2.0-with-bison-exception"
+                    | "GPL-2.0-with-classpath-exception"
+                    | "GPL-2.0-with-font-exception"
+                    | "GPL-3.0"
+                    | "GPL-3.0+"
+                    | "GPL-3.0-with-GCC-exception"
+                    | "GPL-3.0-with-autoconf-exception"
+                    | "LGPL-2.0"
+                    | "LGPL-2.0+"
+                    | "LGPL-2.1"
+                    | "LGPL-2.1+"
+                    | "LGPL-3.0"
+                    | "LGPL-3.0+"
+                    | "Net-SNMP"
+                    | "Nokia-Qt-exception-1.1"
+                    | "Nunit"
+                    | "StandardML-NJ"
+                    | "bzip2-1.0.5"
+                    | "eCos-2.0"
+                    | "wxWindows"
+            )
+        })
 }
 
 /// Evaluates an SPDX expression against the allowed license identifiers and exact WITH exceptions.

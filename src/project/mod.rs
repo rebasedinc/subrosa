@@ -565,6 +565,7 @@ impl Dep {
 
 /// The use of a dependency that writes nothing but its name.
 static DEFAULT_SPEC: DepSpec = DepSpec {
+    member_version: None,
     features: Vec::new(),
     default_features: true,
     optional: false,
@@ -620,6 +621,8 @@ pub enum Target {
 /// How a dependency is used.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DepSpec {
+    /// The Cargo version requirement of a member path, when it differs from the native default.
+    pub member_version: Option<String>,
     /// Features requested.
     pub features: Vec<Sym>,
     /// Whether the dependency's `default` feature is requested.

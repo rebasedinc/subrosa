@@ -18,7 +18,7 @@ cargo-fuzz = true
 cargo-platform = "=0.3.3"
 libfuzzer-sys = "=0.4.13"
 semver = "=1.0.28"
-subrosa = true
+subrosa = { member = "subrosa", version = "*" }
 
 [crates.cfg]
 kind = "fuzz"

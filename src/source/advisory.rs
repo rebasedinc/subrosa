@@ -34,6 +34,7 @@ const ENTRIES: usize = 65_536;
 pub struct Advisory {
     pub(crate) toolchain: bool,
     pub(crate) informational: Option<String>,
+    pub(crate) registry: Option<String>,
     pub(crate) package: String,
     pub(crate) id: String,
     pub(crate) patched: Vec<VersionReq>,
@@ -46,6 +47,7 @@ pub struct Advisory {
 persist!(Advisory {
     toolchain,
     informational,
+    registry,
     package,
     id,
     patched,
@@ -56,8 +58,32 @@ persist!(Advisory {
 });
 
 impl Advisory {
+    pub(crate) fn matches_registry(&self, registry: &str) -> bool {
+        fn origin(s: &str) -> &str {
+            s.strip_prefix("registry+")
+                .or_else(|| s.strip_prefix("sparse+"))
+                .unwrap_or(s)
+                .trim_end_matches('/')
+        }
+        match self.registry.as_deref() {
+            None => registry == crate::source::CRATES_IO,
+            Some(expected) => {
+                let expected = origin(expected);
+                if registry == crate::source::CRATES_IO {
+                    matches!(
+                        expected,
+                        "https://github.com/rust-lang/crates.io-index" | crate::source::CRATES_IO_SPARSE
+                    )
+                } else {
+                    expected == origin(registry)
+                }
+            }
+        }
+    }
+
     pub(crate) fn matches_record(&self, record: &crate::format::lock::Package) -> bool {
-        crate::format::lock::name_of(&record.identity) == self.package
+        self.matches_registry(crate::source::CRATES_IO)
+            && crate::format::lock::name_of(&record.identity) == self.package
             && crate::resolve::identity_of(&record.identity).is_some_and(|(_, _, source)| source.is_crates_io())
             && self.affects(&record.version, None, None)
     }
@@ -172,6 +198,10 @@ pub fn parse(bytes: &[u8]) -> Result<Option<Advisory>, &'static str> {
     let platforms = |name| affected.map_or_else(|| Ok(Vec::new()), |table| strings(table, name, false));
     Ok(Some(Advisory {
         toolchain: false,
+        registry: doc
+            .string(table, "source")
+            .map_err(|_| "has an invalid advisory registry")?
+            .map(str::to_owned),
         informational: doc
             .string(table, "informational")
             .map_err(|_| "has an invalid advisory type")?

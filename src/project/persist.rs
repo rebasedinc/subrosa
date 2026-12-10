@@ -371,6 +371,7 @@ impl Persist for Target {
 
 impl Persist for DepSpec {
     fn encode(&self, e: &mut Writer<'_, impl Sink>) {
+        self.member_version.encode(e);
         self.features.encode(e);
         e.bool(self.default_features);
         e.bool(self.optional);
@@ -382,6 +383,7 @@ impl Persist for DepSpec {
 
     fn decode(d: &mut Decoder<'_>) -> Option<Self> {
         Some(Self {
+            member_version: Persist::decode(d)?,
             features: Persist::decode(d)?,
             default_features: d.bool()?,
             optional: d.bool()?,

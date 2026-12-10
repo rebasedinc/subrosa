@@ -144,6 +144,7 @@ pub(crate) struct Crate {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Dep {
+    pub(crate) member_version: Option<String>,
     /// Its name in the manifest: the name of the package, or its rename.
     pub(crate) name: String,
     /// `normal`, `test`, or `build`.
@@ -511,6 +512,7 @@ fn krate(reader: &mut Reader<'_>) -> Option<Crate> {
 /// The rest of a dependency, after its `{`.
 fn dep(reader: &mut Reader<'_>) -> Option<Dep> {
     let mut dep = Dep {
+        member_version: None,
         name: String::new(),
         class: String::new(),
         target: Target::Crate,
@@ -527,6 +529,7 @@ fn dep(reader: &mut Reader<'_>) -> Option<Dep> {
         match key {
             "name" => dep.name = reader.next_string()?,
             "class" => dep.class = reader.next_string()?,
+            "member-version" => dep.member_version = Some(reader.next_string()?),
             "target" => dep.target = target(reader)?,
             "artifact" => {
                 dep.artifact = true;

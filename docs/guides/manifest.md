@@ -65,6 +65,7 @@ format, because subrosa reads the files of git and starts no `git`.
 and `[build-deps]` those of its build script. An entry is a version, a table, or `true`. `true` takes a member of the
 workspace, or the shared requirement of `[workspace.deps]`, by its name. If a local crate has the same name,
 use `parser = { member = "parser" }` to select the workspace member.
+Add `version = "=1.2.3"` to preserve a Cargo version requirement on that member path.
 
 ```toml
 [deps]

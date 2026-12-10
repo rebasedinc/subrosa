@@ -502,7 +502,7 @@ pub(super) const CODES: &[Code] = &[
         code: "SR3004",
         summary: "the meaning changes between Cargo and subrosa",
         explanation: "A key is imported, but its meaning changes. Native feature unification replaces the resolver \
-                      of Cargo. Export can change version requirements on member paths. Native lints cover each crate. A git source with no reference takes its \
+                      of Cargo. Native lints cover each crate. A git source with no reference takes its \
                       default branch, and a short `rev` takes its full revision. `sr export` gives the code too, \
                       for a native item that Cargo reads with another meaning: Cargo unifies the features of a \
                       dependency over the packages that one command selects, and gives each dependency of a \

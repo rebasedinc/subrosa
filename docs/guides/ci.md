@@ -60,7 +60,7 @@ required = ["check", "test", "fmt"]
 | `features` | `sr check --all-contexts`: each feature context that `[policy] features` of a package names. |
 | `msrv` | `sr check --msrv`: each package that states `rust-version`, with that exact rustc. |
 | `fmt` | `sr fmt --check`, which changes no file. |
-| `supply-chain` | Check the packages of each required feature and target context against the root policy and a checksum-pinned RustSec snapshot. |
+| `supply-chain` | Check the selected plans or the full lock against the root policy and a checksum-pinned RustSec snapshot. |
 
 `sr ci` runs the checks in the order of this table. When git tracks a native project's exported Cargo file, `sr ci` also
 checks that the file equals its export.
@@ -107,19 +107,28 @@ Set `scope = "full-lock"` in `[policy.supply-chain]` to check packages outside t
 The check reads each domain lock and the original `Cargo.lock`. It includes optional packages and packages for other targets.
 The default `scope = "plans"` checks the packages in the selected build plans. Feature rules use the features of each selected plan.
 
-The comparison against cargo-deny 0.22.3 still has differences. Keep the existing CI checks until your policy produces the expected findings.
-The importer reports each setting it cannot preserve. These settings need an external check.
+The full-lock check covered all 39 pinned projects in the comparison with cargo-deny 0.22.3.
+It found each package warning and error that cargo-deny reported. A full lock can expose additional findings in optional and target-specific dependencies.
+An allowance that cargo-deny calls unused can apply to one of those packages.
+For Agave, cargo-deny needed Cargo metadata with one additional forwarded feature. The package versions and dependency edges were identical.
+
+1. Import the policy. Review each reported input and set an expiry for each waiver.
+2. Run both checks against the same lock and advisory snapshot. Inspect the additional full-lock findings.
+3. Remove the corresponding cargo-deny or cargo-audit job once the native check covers your policy.
+
+Keep an external check for these settings when your policy uses them.
 
 | Policy | Settings that need cargo-deny |
 | --- | --- |
 | Graph | Package exclusions, named features, per-target feature lists, `exclude-dev`, and `exclude-unpublished` |
 | Advisories | Additional databases, freshness limits, Git options, patch policy, scoped or time-limited advisory ignores, and individual yanked-version ignores |
 | Bans | Nonempty package allowlists, workspace dependency rules, dev-only duplicate settings, and default-feature levels other than `allow` |
-| Build scripts | Executable or interpreted-file detection, file globs, checksum bypasses, and build scan scope |
-| Licenses | Build or dev filters, private source exclusions, unused allowed licenses, versioned exceptions, and clarifications with multiple files |
+| Build scripts | Executable or interpreted-file detection, file globs, checksum bypasses, and scans of build dependencies |
+| Licenses | Build or dev filters, private source exclusions, versioned exceptions, and clarifications with multiple files |
 | Sources | Private sources, required Git reference types, unused allowed sources, and unused organization levels other than `allow` |
 
-Set an expiry on each imported waiver before you enable it. CI treats a newly imported waiver as expired.
+For `.cargo/audit.toml`, import converts `advisories.ignore`. Review other cargo-audit settings when the importer reports them.
+CI treats a newly imported waiver as expired until you set its expiry.
 
 ## Incremental state
 

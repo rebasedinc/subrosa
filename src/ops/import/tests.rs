@@ -219,18 +219,9 @@ fn a_cargo_workspace_imports_with_a_complete_report() {
             conversion("SR3004", "Cargo.toml: `workspace.resolver`"),
             conversion("SR3004", "crates/app/Cargo.toml: `default-features = false` of `serde`"),
             conversion("SR3004", "crates/app/Cargo.toml: `dep:phantom` in feature `shadow`"),
-            conversion("SR3004", "crates/app/Cargo.toml: the missing `license` of `app`"),
             conversion(
                 "SR3004",
                 "crates/app/Cargo.toml: the platform `cfg(any())` of `phantom`"
-            ),
-            conversion(
-                "SR3004",
-                "crates/app/Cargo.toml: the requirement `^0.1` on member paths in `[dependencies]`"
-            ),
-            conversion(
-                "SR3004",
-                "crates/app/Cargo.toml: the requirement `^0.1` on member paths in `[dev-dependencies]`"
             ),
             conversion("SR3004", "crates/core/Cargo.toml: `core_use_libc` in `[cfg]`"),
             conversion("SR3004", "crates/core/Cargo.toml: `miri` in the platform of `memchr`"),
@@ -244,7 +235,7 @@ fn a_cargo_workspace_imports_with_a_complete_report() {
     );
     assert_eq!(
         read("subrosa.toml"),
-        "[workspace]\nmembers = [\"crates/app\", \"crates/core\"]\nedition = \"2021\"\nlicense = \"MIT\"\n\
+        "[workspace]\nmembers = [\"crates/app\", \"crates/core\"]\nedition = \"2021\"\n\
          version = \"0.9.0\"\npublish = []\n\n[workspace.deps]\noutside = { path = \"../outside\" }\n\
          serde = { version = \"1.0\", features = [\"derive\", \"rc\"] }\nserde_json = \"1\"\n\n\
          [workspace.metadata.docs]\nall = true\n\n\
@@ -264,16 +255,16 @@ fn a_cargo_workspace_imports_with_a_complete_report() {
     );
     assert_eq!(
         read("crates/app/subrosa.toml"),
-        "[package]\nname = \"app\"\nversion = \"0.0.0\"\nedition = \"2015\"\ndefault-run = \"app\"\n\n[deps]\ncore = true\n\
+        "[package]\nname = \"app\"\nversion = \"0.0.0\"\nedition = \"2015\"\ndefault-run = \"app\"\n\n[deps]\ncore = { member = \"core\", version = \"0.1\" }\n\
          log = [{ version = \"0.4\" }, { version = \"0.4\", features = [\"std\"], optional = true, when = \"cfg(unix)\" }]\n\
          serde = [{}, { when = \"cfg(unix)\" }]\n\n\
-         [test-deps]\ncore = true\nphantom = \"1\"\n\n[build-deps]\ncore = { git = \"https://example.com/core/\", tag = \"v1\", artifact = \"cdylib\", target = \"target\", lib = true }\n\n[features]\nshadow = []\nlog = [\"dep:log\"]\n\n\
+         [test-deps]\ncore = { member = \"core\", version = \"0.1\" }\nphantom = \"1\"\n\n[build-deps]\ncore = { git = \"https://example.com/core/\", tag = \"v1\", artifact = \"cdylib\", target = \"target\", lib = true }\n\n[features]\nshadow = []\nlog = [\"dep:log\"]\n\n\
          [crates.flow]\nkind = \"test\"\npath = \"tests/flow/main.rs\"\n\n\
          [crates.app]\nkind = \"lib\"\nedition = \"2021\"\n\n[lints]\nworkspace = false\n"
     );
     assert_eq!(
         read("crates/core/subrosa.toml"),
-        "[package]\nname = \"core\"\nversion = \"0.1.0\"\npublish = true\n\
+        "[package]\nname = \"core\"\nversion = \"0.1.0\"\nlicense = \"MIT\"\npublish = true\n\
          discover = [\"lib\", \"bin\", \"bench\", \"example\", \"build\"]\n\n[deps]\n\
          serde = { optional = true }\njson = { package = \"serde_json\" }\n\
          json2 = { version = \"1.0.100\", registry = \"crates-io\", package = \"serde_json\" }\n\
@@ -397,21 +388,13 @@ fn cargo_workspace_members_inherit_their_root_settings() {
             conversion("SR3004", "Cargo.toml: the default `resolver = \"1\"`"),
             conversion(
                 "SR3004",
-                "Cargo.toml: the requirement `*` on member paths in `[dependencies]`"
-            ),
-            conversion(
-                "SR3004",
-                "vendor/keep/Cargo.toml: the requirement `*` on member paths in `[dependencies]`"
-            ),
-            conversion(
-                "SR3004",
                 "vendored/Cargo.toml: the features `a` of the tests of `vendored`"
             ),
             ("SR3005", "dependency package `vendor/gone` does not lower".to_owned())
         ]
     );
     assert_eq!(
-        report(&imported, &root)[5].notes,
+        report(&imported, &root)[3].notes,
         [
             "Cargo builds each member in one build, so the tests of `vendored` get the features that `p` enable. subrosa \
              builds them with the features that the request names (`--features`)"
@@ -428,7 +411,7 @@ fn cargo_workspace_members_inherit_their_root_settings() {
              [profile.test]\nopt-level = 1\n\n[profile.test.deps]\nopt-level = 1\ndebug = \"full\"\n\n[policy]\nunify-exempt = [\"*\"]\n\n[package]\nname = \"p\"\n\
              version = \"0.0.0\"\nedition = \"2015\"\nlicense = \"MIT\"\ndescription = \"p\"\nkeywords = [\"x\"]\n\
              publish = []\ndiscover = [\"bin\", \"test\", \"bench\", \"example\", \"build\"]\n\n\
-             [deps]\ngone = { path = \"vendor/gone\" }\nvendored = [\"a\"]\n\n\
+             [deps]\ngone = { path = \"vendor/gone\" }\nvendored = { member = \"vendored\", version = \"*\", features = [\"a\"] }\n\n\
              [crates.other]\nkind = \"lib\"\npath = \"src/lib.rs\"\n"
                 .to_owned(),
             "[package]\nname = \"vendored\"\nversion = \"0.0.0\"\nedition = \"2015\"\npublish = []\n\
@@ -441,7 +424,7 @@ fn cargo_workspace_members_inherit_their_root_settings() {
              copy = { path = \"../../vendor/copy\", package = \"vendored\" }\n\
              old = { version = \"0.1\", registry = \"crates-io\", package = \"vendored\", features = [\"a\", \"b\"], \
              default-features = false }\nfork = { git = \"https://example.com/v\", tag = \"v1\", package = \"vendored\" }\n\
-             vendored = true\nlean = { features = [\"y\"], default-features = true }\n\n\
+             vendored = { member = \"vendored\", version = \"*\" }\nlean = { features = [\"y\"], default-features = true }\n\n\
              [lints]\nworkspace = false\nunused_imports = \"warn\"\nunsafe_code = \"forbid\"\nmissing_docs = \"warn\"\n"
                 .to_owned()
         )
@@ -2080,17 +2063,10 @@ fn a_patch_of_the_configuration_names_the_package_that_cargo_builds() {
     fs::remove_dir_all(&root).unwrap_or_default();
     assert_eq!(
         lines,
-        [
-            (
-                "SR3004",
-                "Cargo.toml: `workspace.resolver` is not imported as written".to_owned()
-            ),
-            (
-                "SR3004",
-                "a/Cargo.toml: the requirement `^3` on member paths in `[dependencies]` is not imported as written"
-                    .to_owned()
-            ),
-        ]
+        [(
+            "SR3004",
+            "Cargo.toml: `workspace.resolver` is not imported as written".to_owned()
+        ),]
     );
     assert_eq!(
         written,
@@ -2099,7 +2075,7 @@ fn a_patch_of_the_configuration_names_the_package_that_cargo_builds() {
                 "[workspace]\nmembers = [\"a\", \"alpha\", \"b\", \"c\"]\nversion = \"3.0.0\"\n{DEPS}\n[patch]\n\
                  alpha = {{ path = \"alpha\" }}\nb = {{ path = \"b\" }}\nc = {{ path = \"vendor/c\" }}\n{POLICY}"
             ),
-            "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = true\n\n[deps]\nalpha = { version = \"2\", registry = \"crates-io\" }\nb = true\n\
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = true\n\n[deps]\nalpha = { version = \"2\", registry = \"crates-io\" }\nb = { member = \"b\", version = \"3\" }\n\
              c = { version = \"0.1\", registry = \"crates-io\" }\n"
                 .to_owned(),
         ]
@@ -2304,7 +2280,7 @@ fn named_registry_patches_report_their_changed_scope() {
         assert!(
             fs::read_to_string(root.join("a/subrosa.toml"))
                 .unwrap()
-                .contains("core = true")
+                .contains("core = { member = \"core\", version = \"0.1\" }")
         );
     }
 }
@@ -2380,7 +2356,7 @@ fn legacy_replacements_keep_their_selected_package() {
     let member = fs::read_to_string(root.join("a/subrosa.toml")).unwrap();
     assert_eq!(
         member.split("[deps]\n").nth(1).unwrap(),
-        "b = true\nc = true\nd = true\ne = { version = \"2\", registry = \"crates-io\" }\nf = { version = \"1\", git = \"https://example.com/f\", tag = \"v1\" }\ng = { version = \"1\", registry = \"corp\" }\n"
+        "b = { member = \"b\", version = \"1\" }\nc = { member = \"c\", version = \"2\" }\nd = { member = \"d\", version = \"3\" }\ne = { version = \"2\", registry = \"crates-io\" }\nf = { version = \"1\", git = \"https://example.com/f\", tag = \"v1\" }\ng = { version = \"1\", registry = \"corp\" }\n"
     );
 }
 
@@ -3489,7 +3465,7 @@ fn cargo_fuzz_init_imports_as_fuzz_crates() {
         )
     };
     let member = "[package]\nname = \"parser-fuzz\"\nversion = \"0.0.0\"\nedition = \"2024\"\npublish = []\n\n\
-                  [package.metadata]\ncargo-fuzz = true\n\n[deps]\nlibfuzzer-sys = \"0.4\"\nparser = true\n\n\
+                  [package.metadata]\ncargo-fuzz = true\n\n[deps]\nlibfuzzer-sys = \"0.4\"\nparser = { member = \"parser\", version = \"*\" }\n\n\
                   [crates.fuzz_target_1]\nkind = \"fuzz\"\npath = \"fuzz_targets/fuzz_target_1.rs\"\n\n\
                   [crates.second]\nkind = \"fuzz\"\npath = \"fuzz_targets/second.rs\"\n";
     let domain =
@@ -3629,8 +3605,7 @@ fn cargo_fuzz_init_imports_as_fuzz_crates() {
     let listed = format!("{parser}\n[workspace]\nmembers = [\"fuzz\"]\n{release}");
     let (found, [root, written, locked, _], _) =
         import("fuzz-member", [&listed, &fuzz.replace("<workspace>", ""), &lock]);
-    let lines = vec![named("fuzz_target_1"), named("second"),
-        "SR3004 fuzz/Cargo.toml: the requirement `*` on member paths in `[dependencies]` is not imported as written export changes `*` to `^0.1.0` for `parser`".to_owned()];
+    let lines = vec![named("fuzz_target_1"), named("second")];
     assert_eq!((found, written, locked), (lines, member.to_owned(), String::new()));
     assert!(!root.contains("[domains"), "{root}");
     assert!(

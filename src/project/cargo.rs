@@ -212,6 +212,17 @@ pub(super) struct CargoDep {
 }
 
 impl CargoDep {
+    /// Keeps the written member requirement when the native Cargo export would change it.
+    pub(super) fn member_version<'a>(&'a self, shared: Option<&'a Self>, version: &Version) -> Option<&'a str> {
+        let written = shared.unwrap_or(self).version.as_deref().unwrap_or("*");
+        let default = if self.class == Some(DepClass::Test) {
+            "*".to_owned()
+        } else {
+            version.to_string()
+        };
+        (VersionReq::parse(written).ok() != VersionReq::parse(&default).ok()).then_some(written)
+    }
+
     /// The features that the dependency enables, each once: those of its shared entry, then its own.
     pub(super) fn enabled_features<'d>(&'d self, shared: Option<&'d Self>) -> Vec<&'d str> {
         let mut features: Vec<&str> = Vec::new();
@@ -1748,6 +1759,10 @@ fn deps(
             None => None,
         };
         let spec = DepSpec {
+            member_version: member
+                .filter(|m| Path::new(&m.dir) != relative)
+                .and_then(|m| dep.member_version(shared, &m.version))
+                .map(Into::into),
             features: features
                 .into_iter()
                 .map(|feature| cx.intern(feature))

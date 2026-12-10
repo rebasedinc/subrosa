@@ -100,6 +100,7 @@ allow = [
   "siphash",
   "std",
   "x25519",
+  "xxh32",
 ]
 exact = true
 

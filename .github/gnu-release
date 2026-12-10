@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Build the Linux release with its native GNU compiler and glibc 2.17 startup files.
+set -euo pipefail
+case "$1" in
+  x86_64-unknown-linux-gnu) image=quay.io/pypa/manylinux2014_x86_64@sha256:cc6823d5b35a317f75c55431a036eb74dbf8b1e2d1bcdc46da5a6d3033e61e9c ;;
+  aarch64-unknown-linux-gnu) image=quay.io/pypa/manylinux2014_aarch64@sha256:0cc97fd7dd03b7cc3165d195da5740db842514d4759238b9c33bafefd27529f5 ;;
+  *) exit 2 ;;
+esac
+
+checkout=$(git rev-parse --show-toplevel)
+gitdir=$(git rev-parse --path-format=absolute --git-common-dir)
+cargo_home=${CARGO_HOME:-"$HOME/.cargo"}
+rustup_home=${RUSTUP_HOME:-"$HOME/.rustup"}
+# A host binary already in target/ can require a newer libc. Give the baseline build its own target/.
+build="$checkout/target/dist/gnu-build"
+release="$checkout/target/dist/release"
+mkdir -p "$build/dist/release" "$release"
+docker run --rm --init --user "$(id -u):$(id -g)" --workdir "$checkout" \
+  --volume "$checkout:$checkout:ro" --volume "$gitdir:$gitdir:ro" \
+  --volume "$build:$checkout/target" --volume "$release:$checkout/target/dist/release" \
+  --volume "$cargo_home:/cargo" --volume "$rustup_home:/rustup:ro" \
+  --env HOME=/tmp --env CARGO_HOME=/cargo --env RUSTUP_HOME=/rustup \
+  "$image" bash -ec 'export PATH="/cargo/bin:$PATH"; test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.17"; exec cargo xtask dist build'

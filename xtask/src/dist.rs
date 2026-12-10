@@ -33,6 +33,11 @@ fn build(target: &str, out: &Path) -> Result<(), String> {
     if !git(&["status", "--porcelain", "--untracked-files=normal"])?.is_empty() {
         return Err("a release requires a clean checkout".into());
     }
+    if target.ends_with("-linux-gnu")
+        && crate::run::output(Command::new("getconf").arg("GNU_LIBC_VERSION"))? != "glibc 2.17"
+    {
+        return step("dist: build with glibc 2.17", Command::new("bash").arg(root().join(".github/gnu-release")).arg(target));
+    }
     let dir = root().join("target/dist");
     let sr = Sr::build("dist: cargo builds subrosa", &dir.join("stage0"), &dir.join("store"))?;
     let words = [

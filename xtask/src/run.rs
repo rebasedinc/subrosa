@@ -266,6 +266,8 @@ pub(crate) struct Toolchain {
     pub(crate) channel: String,
     /// The components it requires on every host.
     pub(crate) components: Vec<String>,
+    /// The extra target libraries that rustup installs for this project.
+    pub(crate) targets: Vec<String>,
 }
 
 /// The toolchain `dir/rust-toolchain.toml` pins, or `None` when there is no
@@ -285,6 +287,7 @@ pub(crate) fn toolchain_in(dir: &Path) -> Result<Option<Toolchain>, String> {
         Ok(Some(Toolchain {
             channel: channel.to_owned(),
             components,
+            targets: manifest::strings(document, table, "targets")?.unwrap_or_default(),
         }))
     })
 }

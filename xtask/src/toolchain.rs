@@ -101,7 +101,9 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
 
 pub(crate) fn check() -> Result<(), String> {
     eprintln!("── toolchain");
-    let Toolchain { channel, components } = pinned_toolchain()?;
+    let Toolchain {
+        channel, components, ..
+    } = pinned_toolchain()?;
 
     // What rust-toolchain.toml alone selects here: every other probe and
     // command runs with RUSTUP_TOOLCHAIN set to the same pin.

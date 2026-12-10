@@ -44,6 +44,20 @@ pub(super) fn project(name: &str, runs: usize, binaries: [&Path; 2], summary: &m
     let dir = bench::checkout(name)?;
     let channel = bench::project_toolchain(&dir)?;
     let cargo = cargo_binary(&channel)?;
+    // A native check runs Clippy when the workspace enables its lints. The project can also require target libraries.
+    let (mut components, targets) = crate::run::toolchain_in(&dir)?
+        .map(|pin| (pin.components, pin.targets))
+        .unwrap_or_default();
+    if !components.iter().any(|name| name == "clippy") {
+        components.push("clippy".to_owned());
+    }
+    for (kind, names) in [("component", components), ("target", targets)] {
+        if !names.is_empty() {
+            let mut command = std::process::Command::new("rustup");
+            command.args([kind, "add", "--toolchain", &channel]).args(names);
+            crate::run::step(&format!("{name}: prepare {kind} for {channel}"), &mut command)?;
+        }
+    }
     let compiler = sr_toolchain(&cargo, &channel);
     let rev = bench::CORPUS
         .iter()

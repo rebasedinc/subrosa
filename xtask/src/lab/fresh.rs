@@ -144,7 +144,7 @@ impl Arm<'_> {
                 cmd.args(["-j", "1"]);
             }
             if mode != Mode::Seed {
-                cmd.env("SUBROSA_OFFLINE", "true");
+                cmd.arg("--offline");
             }
             if verb == "test" {
                 cmd.args(filter);

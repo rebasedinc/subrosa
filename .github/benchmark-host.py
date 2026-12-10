@@ -176,10 +176,13 @@ def run_host(args):
         run("compiler", ["rustc", "-vV"], candidate)
         if windows:
             run("hardware", ["powershell", "-NoProfile", "-Command",
-                "Get-CimInstance Win32_Processor | Select-Object Name,NumberOfLogicalProcessors; "
-                "Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,FreePhysicalMemory; "
+                "$ErrorActionPreference = 'Stop'; "
+                "Get-CimInstance Win32_Processor | Format-List Name,NumberOfLogicalProcessors; "
+                "Get-CimInstance Win32_OperatingSystem | Format-List Caption,Version,TotalVisibleMemorySize,FreePhysicalMemory; "
                 "Get-Volume -DriveLetter C | Format-List FileSystem,Size,SizeRemaining; "
-                "Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled"], candidate)
+                "if (Get-CimInstance Win32_Service -Filter \"Name='WinDefend'\") { "
+                "Get-MpComputerStatus | Format-List RealTimeProtectionEnabled "
+                "} else { 'Microsoft Defender service: not installed' }"], candidate)
         elif linux:
             run("hardware", ["lscpu"], candidate)
             run("storage", ["lsblk", "-o", "NAME,TYPE,SIZE,FSTYPE,MOUNTPOINTS"], candidate)

@@ -68,6 +68,31 @@ pub async fn execute(
     build_selected(runtime, request, (plan, since, mode), (fail_fast, feed, None)).await
 }
 
+/// Builds an external Cargo request and keeps the same plan for its compiler messages.
+pub(crate) async fn cargo_build(
+    runtime: &rt::Context,
+    request: &Request<'_>,
+    plan: &crate::plan::Request,
+) -> Answer<(Build, super::Planned, PathBuf, PathBuf)> {
+    let mode = crate::toolchain::Mode::Build;
+    let (mut session, start) = match Session::start(runtime, request).await {
+        Ok(started) => started,
+        Err(errors) => return Answer::failed(errors),
+    };
+    let found = session.build_root(runtime, &start, (mode, request.locked)).await;
+    let result = async {
+        let root = found.as_ref().map_err(Clone::clone)?;
+        session.lend_resolves(request.locked);
+        let store = session.store("build")?;
+        let (selected, _) = session.affected(runtime, root, (plan, mode), (None, false)).await?;
+        let build = session.build(runtime, request, root, (&selected, mode, store.clone()), (false, None, None)).await?;
+        let planned = session.planned(runtime, request, root, (plan, mode), None).await?;
+        Ok((build, planned, root.dir.to_path_buf(), store))
+    }.await;
+    let locks = session.resolved().resolved;
+    session.answer(runtime, found.ok().as_deref(), false, (result, locks)).await
+}
+
 /// `sr test`: builds `plan`, then runs each run unit of its roots with the arguments and the environment
 /// of `tests`. What each run gave is in the `tests` of the report. With `since`, the plan keeps only the units that the
 /// changes since that base can affect. Its errors are those of [`execute`].

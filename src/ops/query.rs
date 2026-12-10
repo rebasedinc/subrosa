@@ -22,6 +22,7 @@ pub(in crate::ops) use accept::recover;
 pub(crate) use accept::{Refused, accept, state};
 pub(in crate::ops) use build::built;
 pub use build::{Build, evidence, execute, test, unbundled};
+pub(crate) use build::cargo_build;
 pub use contexts::{Contexts, contexts};
 use machine::machine;
 pub(in crate::ops) use machine::machine_of;
@@ -343,6 +344,18 @@ pub async fn resolved(runtime: &rt::Context, request: &Request<'_>) -> Answer<(D
         })
     })
     .await
+}
+
+/// The Cargo view for an external tool. Only full metadata needs to acquire dependency sources.
+pub(crate) async fn cargo_facts(runtime: &rt::Context, request: &Request<'_>, full: bool) -> Answer<Value<String>> {
+    Session::found(runtime, request, async |session, root| {
+        session.lend_resolves(request.locked);
+        if full {
+            session.engine.get::<crate::view::CargoMetadata>(runtime, root).await
+        } else {
+            session.engine.get::<crate::view::Facts>(runtime, root).await
+        }
+    }).await
 }
 
 /// The units and actions of a plan, with the names that they hold.

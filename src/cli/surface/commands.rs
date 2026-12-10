@@ -496,7 +496,7 @@ const PLAN: [Opt; 16] = [
 ];
 
 /// The options of `sr build`: those of a plan request, and `--deps`.
-const BUILD: [Opt; 17] = [
+const BUILD: [Opt; 18] = [
     PLAN[0],
     PLAN[1],
     PLAN[2],
@@ -520,6 +520,10 @@ const BUILD: [Opt; 17] = [
         values: &[],
         repeatable: false,
         summary: "Build only the third-party units, from the manifests and the lock",
+    },
+    Opt {
+        long: "message-format", short: None, value: Some("format"), values: &["json"], repeatable: false,
+        summary: "Emit Cargo compiler messages for external tools",
     },
 ];
 

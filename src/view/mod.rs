@@ -138,6 +138,23 @@ pub(crate) async fn complete(cx: &mut Cx<'_>, root: &Root, store: &Path) -> Resu
     cx.get::<Facts>(root).await
 }
 
+/// Metadata for an external caller that requests the dependency graph. Missing locked sources come from the store or its origins.
+pub(crate) struct CargoMetadata;
+
+impl Query for CargoMetadata {
+    const NAME: &'static str = "CargoMetadata";
+    type Key = Root;
+    type Value = String;
+
+    async fn compute(cx: &mut Cx<'_>, root: &Root) -> Result<String, Failure> {
+        let facts = match cx.store().map(Path::to_path_buf) {
+            Some(store) => complete(cx, root, &store).await?,
+            None => cx.get::<Facts>(root).await?,
+        };
+        Ok((*facts).clone())
+    }
+}
+
 /// The path and content digest of each exported file, in path order.
 /// Export uses registry metadata when the store lacks a source tree. It needs no compiler.
 /// SR3014 means that the project has no Cargo form.

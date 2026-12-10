@@ -2,8 +2,19 @@
 
 Use the Cargo export for tools that read manifests. Use the inventory for dependency scanners.
 
+For a tool that runs `$CARGO`, set `CARGO` to the absolute path of `sr`.
+It answers `metadata`, `locate-project`, and `--version` from the native project.
+The build command accepts `--message-format=json`. Its artifact records name each output file and report whether the build reused it.
+
+```sh
+export CARGO="$(command -v sr)"
+"$CARGO" metadata --format-version 1
+"$CARGO" build --message-format=json
+```
+
 | Tool | Input | Qualification |
 | --- | --- | --- |
+| `cargo_metadata` 0.23.1 | `$CARGO` | Parsed the native package ID and build messages. Found the executable on the first build and the cached build. |
 | Zed | Cargo export | Zed opened an exported Rust project. Its rust-analyzer returned E0308 for a type mismatch. |
 | Miri | Cargo export | The pinned nightly passed all 72 library tests on rscrypto. Cargo used the lock from the preceding semver check. |
 | cargo-semver-checks | Cargo export and the original checkout | Version 0.52.0 passed 208 checks on rscrypto and skipped 71. |

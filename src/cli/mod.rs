@@ -21,6 +21,7 @@ mod live;
 mod lock;
 mod package;
 mod plan;
+mod cargo;
 mod program;
 mod publish;
 mod query;
@@ -107,6 +108,12 @@ const RUN_ONLY: bool = cfg!(any(
 /// Runs `sr` with `args` (without the program name) and writes the result, or gives the extension that `args` names.
 /// An interrupt stops the command and discards its unwritten output. The trace ends either way.
 pub async fn main(runtime: &rt::Context, args: &[OsString]) -> Exit {
+    if let Some(args) = cargo::selected(args) {
+        return match runtime.interruptible(cargo::run(runtime, args)).await {
+            Some(exit) => Exit::Code(exit),
+            None => Exit::Interrupted,
+        };
+    }
     if let Some(program) = args::extension(&SURFACE, args).and_then(args::program) {
         return extension(runtime, program, &args[1..]).await;
     }

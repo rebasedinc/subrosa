@@ -179,6 +179,7 @@ pub fn parse(bytes: &[u8]) -> Result<Option<Advisory>, &'static str> {
 
 /// The time spent waiting for the archive and decoding it. A cache hit reports its retained bytes.
 pub(crate) struct Snapshot {
+    pub(crate) hash: Sha256,
     pub(crate) records: Vec<Advisory>,
     pub(crate) waited: Duration,
     pub(crate) parsed: Duration,
@@ -255,8 +256,26 @@ impl Index {
     }
 }
 
-/// Gets the index by checksum. Only a complete verified archive can publish a new index.
+/// Loads the project's verified archive, or the snapshot pinned by this release.
 pub(crate) async fn snapshot(
+    runtime: &rt::Context,
+    net: &Net,
+    store: &Store,
+    pin: Option<&(String, Sha256)>,
+    root: &Path,
+) -> Result<Snapshot, Diagnostic> {
+    let (url, hash) = pin.cloned().unwrap_or_else(|| (
+        format!("https://codeload.github.com/RustSec/advisory-db/tar.gz/{REVISION}"), SHA256
+    ));
+    load(runtime, net, store, &url, hash, root).await.map_err(|why| {
+        Diagnostic::error("SR6019", format!("the supply-chain check needs RustSec snapshot {hash}"))
+            .note(why.message.as_str())
+            .help(format!("restore access to `{url}` or supply a verified snapshot in `[policy.supply-chain]`"))
+    })
+}
+
+/// Gets the index by checksum. Only a complete verified archive can publish a new index.
+async fn load(
     runtime: &rt::Context,
     net: &Net,
     store: &Store,
@@ -282,6 +301,7 @@ pub(crate) async fn snapshot(
         .await
     {
         return Ok(Snapshot {
+        hash,
             records,
             stored,
             waited: Duration::ZERO,
@@ -332,6 +352,7 @@ pub(crate) async fn snapshot(
         .await
         .map_err(|error| Diagnostic::error("SR5002", format!("cannot store the RustSec index: {error}")))?;
     Ok(Snapshot {
+        hash,
         records,
         stored,
         waited: opened + flow.waited,

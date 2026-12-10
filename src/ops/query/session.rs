@@ -542,13 +542,13 @@ impl Session {
         store: &Path,
     ) -> (impl Future<Output = ()> + 's, Arc<crate::exec::Shared>) {
         let held = crate::store::Store::new(store.to_path_buf());
-        let install = self.install(runtime, root, &held).await;
+        let install = self.install(runtime, root, &held).await.map(|install| (install, Arc::clone(&self.engine.work().counts)));
         let (client, shared) = (Arc::clone(&self.client), self.operation(&held));
         let installed = async move {
-            if let Some((dist, (manifest, components), ended)) = install {
+            if let Some(((dist, (manifest, components), ended), counts)) = install {
                 // `Find` waits for the end of the install, and it reports each error of the toolchain.
                 let components = (manifest, components.as_slice());
-                drop(crate::toolchain::prepare(runtime, (&client, &held, &dist), components).await);
+                drop(crate::toolchain::prepare(runtime, (&client, &held, &dist), components, &counts).await);
                 drop(ended);
             }
         };

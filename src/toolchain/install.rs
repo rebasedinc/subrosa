@@ -21,7 +21,7 @@ use std::{
     fs, io,
     io::Read,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, atomic::Ordering},
 };
 
 use super::{
@@ -32,7 +32,7 @@ use crate::model::hash::FastSet;
 use crate::{
     diagnostic::Diagnostic,
     digest::{B3, Sha256},
-    engine::{Cx, Failure, Query, inputs::Written},
+    engine::{Counts, Cx, Failure, Query, inputs::Written},
     format::{
         lock,
         tar::{self, Event},
@@ -85,7 +85,7 @@ impl Query for Sysroot {
 
     async fn compute(cx: &mut Cx<'_>, (manifest, components): &Self::Key) -> Result<PathBuf, Failure> {
         let (store, net, dist) = installer(cx).await?;
-        let (view, paths) = view(cx.runtime(), (&net, &store, &dist), (*manifest, components)).await?;
+        let (view, paths) = view(cx.runtime(), (&net, &store, &dist), (*manifest, components), cx.counts()).await?;
         for path in paths {
             cx.get::<Written>(&path).await?;
         }
@@ -104,6 +104,7 @@ pub(crate) async fn view(
     runtime: &rt::Context,
     (net, store, dist): (&Net, &Store, &Location),
     (manifest, components): (Sha256, &[Component]),
+    counts: &Counts,
 ) -> Result<(PathBuf, Vec<PathBuf>), Failure> {
     let view = held(store, manifest, components);
     let sysroots = store.toolchains("sysroots");
@@ -127,7 +128,7 @@ pub(crate) async fn view(
     let downloads = ids.iter().filter(|id| !parent.join(id).is_file()).count();
     let installs = components
         .iter()
-        .map(|component| install(runtime, (net, store, dist), (component, downloads)));
+        .map(|component| install(runtime, (net, store, dist), (component, downloads), counts));
     let mut records = Vec::with_capacity(components.len());
     for (component, record) in components.iter().zip(rt::all(installs.collect()).await) {
         records.push((component.clone(), record.map_err(|error| vec![error])?));
@@ -408,6 +409,7 @@ pub(crate) async fn install(
     runtime: &rt::Context,
     (net, store, dist): (&Net, &Store, &Location),
     (component, downloads): (&Component, usize),
+    counts: &Counts,
 ) -> Result<Record, Diagnostic> {
     let id = component.id();
     let parent = store.toolchains("components");
@@ -430,6 +432,7 @@ pub(crate) async fn install(
     if let Some(record) = verified().await.map_err(|error| stored(&error))? {
         return Ok(record);
     }
+    counts.installing.fetch_add(1, Ordering::Relaxed);
     let (rates, origin) = (store.toolchains("rates"), origin(dist));
     let xz = (component.archives.xz.as_ref()).filter(|_| prefers_xz(&rates, &origin, downloads));
     let archive = xz.unwrap_or(&component.archives.gzip);
@@ -466,6 +469,7 @@ pub(crate) async fn install(
         Ok(record)
     });
     let record = commit.await.map_err(|error| stored(&error))?;
+    counts.installed.fetch_add(1, Ordering::Release);
     drop(lock);
     let archive::Flow {
         received,
@@ -512,7 +516,7 @@ pub(super) async fn matches_component(
             return Ok(false);
         };
         // An unavailable distribution keeps full native metadata observations for the installed backend.
-        let Ok(record) = install(cx.runtime(), (&net, &store, &dist), (component, 1)).await else {
+        let Ok(record) = install(cx.runtime(), (&net, &store, &dist), (component, 1), cx.counts()).await else {
             return Ok(false);
         };
         record

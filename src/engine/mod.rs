@@ -426,6 +426,10 @@ pub struct Counts {
     read: AtomicU64,
     parsed: AtomicU64,
     git: AtomicU64,
+    /// Components this command started installing after it obtained their locks.
+    pub(crate) installing: AtomicU64,
+    /// Components this command verified and published.
+    pub(crate) installed: AtomicU64,
 }
 
 impl Counts {
@@ -603,6 +607,11 @@ pub struct Cx<'e> {
 pub(crate) struct Mark(usize);
 
 impl<'e> Cx<'e> {
+    /// The operation counters shared with the progress reader.
+    pub(crate) fn counts(&self) -> &Counts {
+        &self.engine.work.counts
+    }
+
     pub(crate) const fn runtime(&self) -> &'e rt::Context {
         self.runtime
     }

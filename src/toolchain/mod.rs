@@ -451,8 +451,9 @@ pub(crate) async fn prepare(
     runtime: &rt::Context,
     (net, store, dist): (&Net, &Store, &Location),
     components: (Sha256, &[Component]),
+    counts: &crate::engine::Counts,
 ) -> Result<(), Failure> {
-    let (view, _) = install::view(runtime, (net, store, dist), components).await?;
+    let (view, _) = install::view(runtime, (net, store, dist), components, counts).await?;
     let rustc = view.join("bin").join(discover::RUSTC);
     let noted = crate::sys::fs::metadata(&rustc)
         .ok()

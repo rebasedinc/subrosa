@@ -5,11 +5,11 @@
 //!
 //! Each view rotates the order of its tools by the minute of its start, and checks the output of each tool. The output
 //! of each command goes to the log directory of the view. Each view appends one record to
-//! `benchmarks/raw/<host>/hero.jsonl` in the format of the `hero.json` release asset of the website. Its member `raw`
+//! `benchmarks/raw/<host>/hero.jsonl` for the benchmark records of the website. Its member `raw`
 //! holds each sample in run order, the tool order, the versions, the settings, each check, and the log directory. A
 //! failed check of subrosa clears `verified`. A failed check of a base tool names that tool in `raw.invalid`. The
 //! correctness view measures no time: its record counts the wrong results and the stopped builds of each setup.
-//! `benchmarks/hero/README.md` gives the commands and the assembly of the asset.
+//! `benchmarks/hero/README.md` gives the commands and the steps to publish benchmark records.
 
 use std::{
     collections::BTreeMap,

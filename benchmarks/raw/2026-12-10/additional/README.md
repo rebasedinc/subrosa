@@ -59,9 +59,10 @@ The mixed workload ran two builds, two checks, and one test verification across 
 | Windows x64 | tokio | 17 | Verify | 233.8 / 260.6 | 203.1 / 171.9 | 8.1 / 8.4 | 1.3 / 1.6 |
 | Windows x64 | tokio | 17 | Five worktrees | 347.1 / 361.1 | 687.5 / 1093.8 | 273.2 / 269.8 | 16.3 / 24.3 |
 
-## Cold development builds
+## Historical cold development builds
 
-Each pair lists Cargo first and Subrosa second. Both built the same workspace with `nightly-2026-12-05`. The receipts identify the upstream commit.
+Each pair lists Cargo first and Subrosa second. Both used `nightly-2026-12-05`. The Linux x64 Zed run also omitted its project flags.
+The release comparison excludes that run. [Qualified cold-build pairs](follow-up.md#cold-builds-against-cargo)
 
 | Host | Project | Wall (ms) | CPU (ms) | Peak memory (MiB) | Device writes (MiB) |
 | --- | --- | --- | --- | --- | --- |

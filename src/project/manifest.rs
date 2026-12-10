@@ -262,7 +262,7 @@ pub(crate) struct ManifestKey {
 }
 
 /// The key `name`, which sets what `summary` tells.
-const fn key(name: &'static str, summary: &'static str) -> ManifestKey {
+pub(super) const fn key(name: &'static str, summary: &'static str) -> ManifestKey {
     ManifestKey {
         name,
         summary,
@@ -271,7 +271,7 @@ const fn key(name: &'static str, summary: &'static str) -> ManifestKey {
 }
 
 /// Whether `keys` holds a key with the name `name`.
-fn has(keys: &[ManifestKey], name: &str) -> bool {
+pub(super) fn has(keys: &[ManifestKey], name: &str) -> bool {
     keys.iter().any(|key| key.name == name)
 }
 
@@ -940,6 +940,13 @@ pub(crate) const TABLES: &[(&str, &[ManifestKey])] = &[
     ("`[vendor]`", VENDOR),
     ("An entry of `[env]`", ENV),
     ("`[policy]`", POLICY),
+    ("`[policy.supply-chain]`", super::supply::KEYS),
+    ("`[policy.supply-chain.snapshot]`", super::supply::SNAPSHOT),
+    ("`[[policy.supply-chain.deny]]`", super::supply::DENY),
+    ("`[[policy.supply-chain.features]]`", super::supply::FEATURES),
+    ("`[[policy.supply-chain.exceptions]]`", super::supply::EXCEPTIONS),
+    ("`[[policy.supply-chain.clarify]]`", super::supply::CLARIFY),
+    ("`[[policy.supply-chain.skip-duplicates]]`", super::supply::SKIP),
     ("`[policy.allow]`", RULES),
     ("`[[policy.allow.duplicates]]`", ALLOW_KEYS[0]),
     ("`[[policy.allow.publish-age]]`", ALLOW_KEYS[1]),

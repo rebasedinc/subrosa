@@ -860,7 +860,7 @@ fn a_help_request_after_sr_cargo_goes_to_subrosa() {
     let words = |words: &[&str]| words.iter().map(std::ffi::OsString::from).collect::<Vec<_>>();
     assert_eq!(super::cargo::selected(&words(&["cargo", "metadata", "--help"])), None);
     assert_eq!(
-        super::cargo::selected(&words(&["cargo", "metadata", "--no-deps"])),
+        super::cargo::selected(&words(&["cargo", "metadata", "--no-deps"])).as_deref(),
         Some(&words(&["metadata", "--no-deps"])[..])
     );
 }

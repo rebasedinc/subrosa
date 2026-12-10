@@ -1,6 +1,7 @@
 //! The Cargo command line for external tools. Build scripts use their immutable action facts.
 
 use std::{
+    borrow::Cow,
     ffi::OsString,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -24,13 +25,22 @@ use crate::{
 };
 
 /// The explicit interface, or an external process whose CARGO names this executable.
-pub(super) fn selected(args: &[OsString]) -> Option<&[OsString]> {
-    if let Some((first, rest)) = args.split_first()
-        && first == "cargo"
+pub(super) fn selected(args: &[OsString]) -> Option<Cow<'_, [OsString]>> {
+    if let Some(index) = args.iter().position(|word| word == "cargo")
+        && args[..index]
+            .iter()
+            .all(|word| matches!(word.to_str(), Some("--offline" | "--locked" | "--frozen")))
     {
-        // A help request is for subrosa, whose surface holds the help of each Cargo command that it answers.
-        let help = rest.iter().any(|word| word == "--help" || word == "-h");
-        return (!help).then_some(rest);
+        let rest = &args[index + 1..];
+        // The native surface owns help for each Cargo command.
+        if rest.iter().any(|word| word == "--help" || word == "-h") {
+            return None;
+        }
+        return Some(if index == 0 {
+            Cow::Borrowed(rest)
+        } else {
+            Cow::Owned([&args[..index], rest].concat())
+        });
     }
     if json_messages(args)
         && args
@@ -40,7 +50,7 @@ pub(super) fn selected(args: &[OsString]) -> Option<&[OsString]> {
                 index == 0 || args::parse(&SURFACE, &args[..index]).is_ok_and(|parsed| parsed.commands.is_empty())
             })
     {
-        return Some(args);
+        return Some(Cow::Borrowed(args));
     }
     let first = args.first()?.to_str()?;
     if !matches!(
@@ -64,7 +74,7 @@ pub(super) fn selected(args: &[OsString]) -> Option<&[OsString]> {
     } else {
         path
     };
-    (path.canonicalize().ok()? == std::env::current_exe().ok()?.canonicalize().ok()?).then_some(args)
+    (path.canonicalize().ok()? == std::env::current_exe().ok()?.canonicalize().ok()?).then_some(Cow::Borrowed(args))
 }
 
 /// Whether Cargo requested JSON output before the arguments for rustc.

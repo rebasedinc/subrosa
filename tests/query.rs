@@ -900,6 +900,8 @@ fn manifest(xz: bool) -> String {
 /// `--locked` takes, that the lock does not record, or that a replay reads again, and a refusal that does not say how
 /// to record it. Oracle: the log of each origin, the fields of the fixture `rustc -vV`, the identity of the other
 /// format, and the identity rule of an installed toolchain over the SHA-256 of `rustc.tar.gz`, which keys the library.
+/// An offline Cargo version query prints the fixture version with the flag on either side of `cargo`.
+/// This catches a leading flag that returns command help instead.
 #[cfg(unix)]
 #[test]
 fn sr_installs_the_toolchain_that_its_lock_records() {
@@ -990,6 +992,16 @@ fn sr_installs_the_toolchain_that_its_lock_records() {
         (true, &["core".to_owned(), "std".to_owned(), "c".to_owned()][..]),
         "{project}"
     );
+    // A leading offline flag must reach the Cargo interface. A help page here conceals the toolchain version.
+    for args in [["--offline", "cargo", "version"], ["cargo", "version", "--offline"]] {
+        let version = crate::support::sr(scratch.0.join("built"))
+            .args(args)
+            .env("SUBROSA_STORE", scratch.0.join("built"))
+            .env("SUBROSA_DIST", format!("{url}/dist"))
+            .output()
+            .unwrap();
+        assert_eq!(text(&version), "cargo 1.99.1\n");
+    }
     // Offline, an install sends no request: a store with no manifest names it, and one with no archive names that.
     let offline = |project: &str, store: &str| {
         origin::taken(&log);

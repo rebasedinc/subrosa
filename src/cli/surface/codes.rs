@@ -19,7 +19,7 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR0003",
         summary: "missing option value",
-        explanation: "The option takes a value, given either as `--option value` or `--option=value`.",
+        explanation: "Supply the value as `--option value` or `--option=value`.",
     },
     Code {
         code: "SR0004",
@@ -27,13 +27,13 @@ pub(super) const CODES: &[Code] = &[
         explanation: "The option or argument accepts only the listed values, or values of the stated form. The \
                       argument of `sr editor` is a path, or the object of rust-analyzer: `{\"path\": \"<file>\"}` \
                       or `{\"buildfile\": \"<file>\"}`. Each word of `sr test` before `--` is a term that selects \
-                      tests.",
+                      tests. \
+                      Choose a listed value or follow the argument syntax in `sr <command> --help`.",
     },
     Code {
         code: "SR0005",
         summary: "unexpected argument",
-        explanation: "The command received more positional arguments than it takes, or an option that takes \
-                      no value was given one.",
+        explanation: "Remove the extra positional argument or the value supplied to a flag that takes none. Run `sr <command> --help` for the accepted arguments.",
     },
     Code {
         code: "SR0006",
@@ -44,13 +44,14 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR0007",
         summary: "unknown diagnostic code",
-        explanation: "`sr explain` takes a code such as `SR0002`, as printed in brackets after `error` or `warning`.",
+        explanation: "Copy the code in brackets from the diagnostic. For example, run `sr explain SR0002`.",
     },
     Code {
         code: "SR0008",
         summary: "unknown unstable gate",
         explanation: "subrosa has no unstable feature, so a `-Z` names no gate of subrosa. subrosa takes no unstable \
-                      flag of Cargo either. When Cargo has a `-Z` of that name, the help gives the way of subrosa.",
+                      flag of Cargo either. When Cargo has a `-Z` of that name, the help gives the way of subrosa. \
+                      Remove the `-Z` flag. Use the replacement in the diagnostic when it gives one.",
     },
     Code {
         code: "SR0009",
@@ -60,18 +61,18 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR0010",
         summary: "argument is not valid UTF-8",
-        explanation: "Command names, options, and their values must be UTF-8.",
+        explanation: "Encode each command name, option, and value as UTF-8 before you run the command.",
     },
     Code {
         code: "SR0012",
         summary: "file cannot be read",
         explanation: "A file subrosa needs, or one named on the command line, exists but cannot be read. Or \
-                      standard input cannot be read. The message names it and gives the reason.",
+                      standard input cannot be read. Check read access to the named file. If the input comes from a pipe, check the command that supplies it.",
     },
     Code {
         code: "SR0013",
         summary: "graph capacity exceeded",
-        explanation: "Required query data exceeds the runtime graph budget, or a query key exceeds its size limit. The message gives the limit.",
+        explanation: "Required query data exceeds the runtime graph budget, or a query key exceeds its size limit. Reduce the request to fewer inputs for a graph budget error. Shorten the named input for a key size error.",
     },
     Code {
         code: "SR0014",
@@ -85,7 +86,8 @@ pub(super) const CODES: &[Code] = &[
         summary: "trace stopped",
         explanation: "subrosa could not write the whole `--trace` file. The result of the command is still correct. \
                       The message gives the reason: the file cannot be written, the file reached its 256 MiB limit, \
-                      or the root account has no memory for the 1 MiB trace buffer.",
+                      or the root account has no memory for the 1 MiB trace buffer. \
+                      Choose a writable trace path. For a size or memory limit, trace a smaller command.",
     },
     Code {
         code: "SR0016",
@@ -103,7 +105,7 @@ pub(super) const CODES: &[Code] = &[
                       `base` is `sha256:` and the 64 lowercase hex digits of the bytes that the edit replaces, or \
                       `null` for a new file. `content` is the new text of the file, or `null` to remove it. An edit \
                       set is UTF-8 text, so it cannot edit a file of other bytes. A set holds at least one edit, and \
-                      it edits each file once. The message gives the line or the file.",
+                      it edits each file once. Correct the entry on the reported line. Keep one entry for each file.",
     },
     Code {
         code: "SR0018",
@@ -139,7 +141,8 @@ pub(super) const CODES: &[Code] = &[
         explanation: "A manifest or a configuration file is missing, unreadable, or not valid TOML: a `subrosa.toml`, a \
                       `Cargo.toml`, the machine config, or a file of Cargo or rustup that `sr import` reads. The \
                       message names the file. For bytes that are not UTF-8, it gives the offset of the first bad \
-                      byte. For a syntax error, it points at the text.",
+                      byte. For a syntax error, it points at the text. \
+                      Restore the missing file, grant read access, or correct the text at the reported position.",
     },
     Code {
         code: "SR1002",
@@ -149,17 +152,18 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR1003",
         summary: "invalid manifest value",
-        explanation: "A manifest value has the wrong type or is not one of the allowed values. The message names what the key accepts.",
+        explanation: "A manifest value has the wrong type or is not one of the allowed values. Change the named key to the type or value shown in the diagnostic.",
     },
     Code {
         code: "SR1004",
         summary: "required manifest key missing",
-        explanation: "A manifest does not have something it needs. Each package needs `[package]` with a `name`. A declared crate needs `kind` and `path`, and a crate of kind `ui` needs `fail` or `pass`. A group `[test.groups.<name>]` needs `tests` and at least one setting. Before packaging or publication, supply a version, a description, and a license or license file.",
+        explanation: "Add the missing key to the table named in the diagnostic. Each package needs `[package]` with a `name`. A declared crate needs `kind` and `path`, and a crate of kind `ui` needs `fail` or `pass`. A group `[test.groups.<name>]` needs `tests` and at least one setting. Before packaging or publication, supply a version, a description, and a license or license file.",
     },
     Code {
         code: "SR1005",
         summary: "invalid or reserved name",
-        explanation: "Package, crate, dependency, and registry names use ASCII letters, digits, `-`, and `_`, start with a letter, and are at most 64 bytes. A crate name can also start with `_`, as rustc and Cargo accept. `/` is reserved for registry namespaces.",
+        explanation: "Package, crate, dependency, and registry names use ASCII letters, digits, `-`, and `_`, start with a letter, and are at most 64 bytes. A crate name can also start with `_`, as rustc and Cargo accept. `/` is reserved for registry namespaces. \
+                      Rename the item to fit these rules and update references to its name.",
     },
     Code {
         code: "SR1006",
@@ -204,7 +208,8 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR1013",
         summary: "feature entry names nothing it can",
-        explanation: "A feature entry names a feature of this package (`f`) or an optional dependency to enable (`dep:x`). It can also name a feature of a package dependency that is not test-only (`x/f`, which never enables `x`). Some `dep:` enables each optional dependency. A feature can reach itself, because a feature that is on stays on. A `[policy] features` list takes declared features and entries such as `mode:default`. A member has each feature requested of it.",
+        explanation: "A feature entry names a feature of this package (`f`) or an optional dependency to enable (`dep:x`). It can also name a feature of a package dependency that is not test-only (`x/f`, which never enables `x`). Some `dep:` enables each optional dependency. A feature can reach itself, because a feature that is on stays on. A `[policy] features` list takes declared features and entries such as `mode:default`. A member has each feature requested of it. \
+                      Correct the feature reference or declare the missing feature on the package that supplies it.",
     },
     Code {
         code: "SR1014",
@@ -215,7 +220,8 @@ pub(super) const CODES: &[Code] = &[
                       condition names platform facts of rustc (`target_*`, `unix`, `windows`) and the declared cfgs \
                       of its package. A build name such as `debug_assertions` or `test` is not a platform fact: use a \
                       feature instead. The condition of a `[target]` entry names platform facts alone, because the \
-                      entry holds for each unit of a target.",
+                      entry holds for each unit of a target. \
+                      Declare custom cfg names on the package that reads them. Use only platform conditions in `[target]`.",
     },
     Code {
         code: "SR1015",
@@ -237,7 +243,8 @@ pub(super) const CODES: &[Code] = &[
                       as Cargo does: the `[workspace]` of the package, else the nearest `Cargo.toml` above it with a \
                       `[workspace]` that does not exclude it. A package of a git tree finds no workspace above the \
                       top of its tree. A dependency package from a registry is normalized, so it never inherits a \
-                      field.",
+                      field. \
+                      Add the package to the intended workspace, or replace each inherited field with its value.",
     },
     Code {
         code: "SR1018",
@@ -255,7 +262,7 @@ pub(super) const CODES: &[Code] = &[
         explanation: "`cargo fmt` reads a `rustfmt.toml` or `.rustfmt.toml` above the root of the project, and \
                       `sr fmt` does not. `cargo clippy` reads a `clippy.toml` or `.clippy.toml` there, \
                       and `sr check` does not. A project thus formats and lints the same on each \
-                      machine. The warning names the file.",
+                      machine. Copy the settings your project needs into the corresponding configuration file under its root.",
     },
     Code {
         code: "SR1021",
@@ -490,14 +497,14 @@ pub(super) const CODES: &[Code] = &[
                       does not read gives SR3002 too. So does a setting that a Cargo build inherits and subrosa does \
                       not support, such as `RUSTFLAGS`, or a configuration file of a member or outside the root. The \
                       note gives the reason and the way of subrosa. Of two forms of one configuration file, the \
-                      import reads the one that Cargo or rustup reads. The report names each key, so nothing is \
-                      dropped silently.",
+                      import reads the one that Cargo or rustup reads. Review each omitted setting before adopting the native manifest. Apply the replacement in its note when available.",
     },
     Code {
         code: "SR3003",
         summary: "key imported later",
         explanation: "subrosa does not import the key of Cargo yet, so `sr import` names it and writes nothing for it. \
-                      A URL-scoped patch stops import and export before either writes a Cargo file.",
+                      A URL-scoped patch stops import and export before either writes a Cargo file. \
+                      Keep the Cargo configuration for builds that depend on this setting. For a blocked import, review the named patch.",
     },
     Code {
         code: "SR3004",
@@ -507,7 +514,7 @@ pub(super) const CODES: &[Code] = &[
                       default branch, and a short `rev` takes its full revision. `sr export` gives the code too, \
                       for a native item that Cargo reads with another meaning: Cargo unifies the features of a \
                       dependency over the packages that one command selects, and gives each dependency of a \
-                      package to each crate. The report names each change.",
+                      package to each crate. Compare the reported changes with the feature, dependency, and lint behavior your project requires.",
     },
     Code {
         code: "SR3005",
@@ -524,7 +531,7 @@ pub(super) const CODES: &[Code] = &[
                       or `CARGO_NET_OFFLINE`, which the machine key `offline` holds. The `path` of a local toolchain \
                       in `rust-toolchain.toml` is the machine key `toolchains.<name>`. A source replacement is the \
                       machine key `index` or `registries.<name>.mirror`, and a vendored source becomes the root \
-                      `[vendor] dir` (SR3004). The report gives the exact line to add to the machine config file.",
+                      `[vendor] dir` (SR3004). Add the line from the import report to the machine configuration.",
     },
     Code {
         code: "SR3007",
@@ -544,15 +551,14 @@ pub(super) const CODES: &[Code] = &[
                       (`build.rustc-wrapper`, `RUSTC_WRAPPER`). It keeps each output in its store, so it takes no \
                       target directory (`build.target-dir`, `CARGO_TARGET_DIR`). The trial of `sr import --check` \
                       also names each question that build-time code asks Cargo: a query such as `cargo metadata`, \
-                      or a Cargo file that the tracer serves. subrosa answers it from the facts of the build. The note \
-                      names the way of subrosa.",
+                      or a Cargo file that the tracer serves. subrosa answers it from the facts of the build. Use the native facility named in the note. Verify that it supplies the result your tool needs.",
     },
     Code {
         code: "SR3009",
         summary: "a flag of each run replaces the item",
         explanation: "A setting of Cargo has its home in a flag that each run of subrosa takes, so `sr import` writes \
                       nothing for it: `build.profile` is `--profile <name>` \
-                      and `term.color` is `--color <when>`. The note names the flag.",
+                      and `term.color` is `--color <when>`. Add the flag from the note to each command that needs this setting.",
     },
     Code {
         code: "SR3010",
@@ -560,8 +566,7 @@ pub(super) const CODES: &[Code] = &[
         explanation: "subrosa takes a form of Cargo for 12 months as a legacy form, and `sr import` \
                       writes it: the test layout of Cargo (`test-layout = \"cargo\"`), and a `--cfg` of the flags \
                       of rustc of `.cargo/config.toml`, which stays in its `[target]` entry. Each build then warns \
-                      with the code of the form. The note names the way of subrosa and its gain, and the release that \
-                      removes the form.",
+                      with the code of the form. Migrate the reported setting before the removal release named in its note.",
     },
     Code {
         code: "SR3011",
@@ -582,7 +587,7 @@ pub(super) const CODES: &[Code] = &[
                       of the native files that has no Cargo form stays out of them, and the line names it with \
                       what Cargo does: a policy that Cargo does not check, a table that Cargo reads from \
                       `.cargo/config.toml`, the `public` and the `cfg` of a dependency, or a `ui` crate. subrosa \
-                      still reads each one. Nothing goes out with no line.",
+                      still reads each one. Review each omitted item. Run the corresponding native checks when Cargo cannot enforce the policy.",
     },
     Code {
         code: "SR3013",
@@ -599,16 +604,14 @@ pub(super) const CODES: &[Code] = &[
         summary: "the project has no Cargo form",
         explanation: "`sr export` writes nothing when an item of the native files has no Cargo form at all: a \
                       package with two library crates, two domains that bind two versions of one compatibility \
-                      line of a package, or two entries of one dependency of a package that differ. The message \
-                      names the item, and the help names the change that gives the project a Cargo form.",
+                      line of a package, or two entries of one dependency of a package that differ. Apply the change in the diagnostic to the named item. Run `sr export` again.",
     },
     Code {
         code: "SR3015",
         summary: "Cargo needs a package that the lock lacks",
         explanation: "Cargo locks optional dependencies named by weak feature references such as `dep?/feature`. \
                       `sr export` resolves them at the native package versions. A restricted target list can omit \
-                      packages that Cargo requires on other platforms. The diagnostic names the missing package \
-                      and the change that lets Cargo accept the lock.",
+                      packages that Cargo requires on other platforms. Apply the target or dependency change named in the diagnostic. Run `sr export` to write the Cargo lock.",
     },
     Code {
         code: "SR3016",
@@ -645,7 +648,8 @@ pub(super) const CODES: &[Code] = &[
                       a profile that does not exist. Or a dependency entry requests a feature that the package does not declare, or links a \
                       package that has no library. Or no package holds the path of `sr editor`, or no crate root \
                       holds the path of `sr fmt --stdin`. Or `sr fuzz` names \
-                      a crate that is no fuzz crate of a root package, or no root package has a fuzz crate.",
+                      a crate that is no fuzz crate of a root package, or no root package has a fuzz crate. \
+                      Check the named package, feature, profile, crate, or path against the manifest of the selected workspace.",
     },
     Code {
         code: "SR4004",
@@ -672,7 +676,8 @@ pub(super) const CODES: &[Code] = &[
                       one binary of the root packages. The root packages have no such crate, or more than one, or \
                       its package does not enable each feature that its `requires` names. The note lists the \
                       crates that can run. `sr fuzz` gives it for a fuzz crate that the plan leaves out, because \
-                      its package does not enable each feature that its `requires` names.",
+                      its package does not enable each feature that its `requires` names. \
+                      Select a listed binary with `--bin` or example with `--example`. Enable its required features.",
     },
     Code {
         code: "SR4007",
@@ -699,7 +704,7 @@ pub(super) const CODES: &[Code] = &[
         explanation: "`sr vendor` writes the sources of each lock into the directory that the root `[vendor] dir` \
                       names, `vendor` by default. It replaces a vendor directory of subrosa or of Cargo, and an empty \
                       directory. A directory that holds other files stays as it is, so name another directory or \
-                      remove the files. A write that fails names its path and its cause.",
+                      remove the files. For a write error, check space and write access at the named path. Run `sr vendor` again.",
     },
     Code {
         code: "SR4010",
@@ -707,7 +712,8 @@ pub(super) const CODES: &[Code] = &[
         explanation: "`sr package` archives a package for the registry that its `publish` names. A package with no \
                       `publish` is private, so no registry takes it. A `publish` that names two registries leaves \
                       the registry open, so `--registry` names one of them. A registry that its `publish` does not \
-                      name takes no archive of it.",
+                      name takes no archive of it. \
+                      For a publishable package, choose a registry listed in `publish` and pass its name with `--registry`.",
     },
     Code {
         code: "SR4011",
@@ -743,7 +749,8 @@ pub(super) const CODES: &[Code] = &[
                       package through its normal or build dependencies. Neither could publish before the other, so \
                       the published form leaves out the test edge, and the tests of the published package do not \
                       build where they need that member. Each other test edge to a member that publishes stays, \
-                      and that member publishes first.",
+                      and that member publishes first. \
+                      Move shared test helpers into a package that both packages can use without a dependency cycle.",
     },
     Code {
         code: "SR4015",
@@ -869,7 +876,8 @@ pub(super) const CODES: &[Code] = &[
                       custom profile that inherits it. Another profile, also `--release`, instruments no unit, so the \
                       report would be empty. `sr fuzz` builds in the built-in profile `fuzz`, which gives each unit \
                       of the target the coverage of libFuzzer. Its `--profile` must name `fuzz` or a custom profile \
-                      that inherits it, because libFuzzer finds no new input with no coverage.",
+                      that inherits it, because libFuzzer finds no new input with no coverage. \
+                      Remove the profile override to use the default coverage or fuzz profile.",
     },
     Code {
         code: "SR4027",
@@ -889,7 +897,8 @@ pub(super) const CODES: &[Code] = &[
         explanation: "`sr doc --open` opens the page of the first root crate of the request. The root crates \
                       are the library and the binaries of each package that the request names. A crate with \
                       `doc = false` is no root crate. When the request documents no root crate, there is no page to \
-                      open. The docs that the request built stay, so the exit code stays 0.",
+                      open. The docs that the request built stay, so the exit code stays 0. \
+                      Select a package with a documented library or binary, then run `sr doc --open` again.",
     },
     Code {
         code: "SR4029",
@@ -915,7 +924,8 @@ pub(super) const CODES: &[Code] = &[
         explanation: "A file effect in the store failed: an output directory, a record, a dep-info file, the \
                       final flush, or a change of the private copy of `sr import --check`. The message names the \
                       path that failed, then the error of the host. Results that the build published before the \
-                      error stay valid.",
+                      error stay valid. \
+                      Check free space and permissions at the reported store path. Correct the filesystem error before you repeat the command.",
     },
     Code {
         code: "SR5003",
@@ -927,7 +937,8 @@ pub(super) const CODES: &[Code] = &[
                       shell variable the failed process read that the build environment omitted. Each action that does not need the crate still ran. \
                       The next build reuses its result. A compile \
                       that failed only for a denied warning keeps its result too. In `sr ci`, the help gives the \
-                      command that compiles the crates of the check again.",
+                      command that compiles the crates of the check again. \
+                      Fix the first compiler error or denied lint. In CI, rerun the compile command shown in the diagnostic.",
     },
     Code {
         code: "SR5004",
@@ -935,14 +946,15 @@ pub(super) const CODES: &[Code] = &[
         explanation: "A program cannot start. It is the program of an action, such as `rustc`, the program \
                       of `sr run`, or an extension. It can also be the `sr` of a phase of `sr import --check`. The \
                       message names the program and the error of the host. The browser of `sr doc --open` that \
-                      cannot start or open the page gives a warning, and the exit code stays 0: the docs exist.",
+                      cannot start or open the page gives a warning, and the exit code stays 0: the docs exist. \
+                      Check the named program path and execute permission. For a browser failure, open the generated page directly.",
     },
     Code {
         code: "SR5005",
         summary: "another tree for one key",
         explanation: "An action built a tree that differs from the tree in the record of its key. The first \
                       record stays. It is not an error, but a key misses an input, or a tool is not \
-                      deterministic. The note names both tree digests.",
+                      deterministic. Compare the outputs for the two tree digests. Check the action for undeclared inputs or nondeterministic output.",
     },
     Code {
         code: "SR5006",
@@ -950,7 +962,8 @@ pub(super) const CODES: &[Code] = &[
         explanation: "A build ran, but subrosa could not write its event log into the state directory of the \
                       workspace in the store, or the mark that names the build there until it writes its log. The \
                       build and its results are correct, and the next build that runs writes a new log. With no \
-                      mark, a kill of the build goes unseen by `sr query timings` and `sr why rebuild`.",
+                      mark, a kill of the build goes unseen by `sr query timings` and `sr why rebuild`. \
+                      Restore write access and free space in the workspace state directory. Run the build again to record its events.",
     },
     Code {
         code: "SR5007",
@@ -978,7 +991,8 @@ pub(super) const CODES: &[Code] = &[
                       script. When the kernel refused a write of the script, a note names each path and what the \
                       script can write. A note names each shell variable the failed script read that the build environment \
                       omitted. Each action that does not need the package still ran. When rustc found no standard library of a target (E0463), \
-                      as in a nested `cargo build --target`, a note names the target. The help then gives the line of `[toolchain] std` that adds it.",
+                      as in a nested `cargo build --target`, a note names the target. The help then gives the line of `[toolchain] std` that adds it. \
+                      Fix the first error from the build script. For a denied write, direct the output to the permitted directory.",
     },
     Code {
         code: "SR5011",
@@ -997,8 +1011,7 @@ pub(super) const CODES: &[Code] = &[
                       did not. subrosa keeps no result of that run, so the next build runs the action again. The build \
                       goes on with the outputs of that run. When the file shows a change from another writer than \
                       the build, the build then fails with SR5032. Times that only cannot show that the file \
-                      stayed, such as times in whole seconds just before the run, fail nothing. The message names \
-                      the file and the crate.",
+                      stayed, such as times in whole seconds just before the run, fail nothing. Let writes to the named input finish, then rebuild the affected crate.",
     },
     Code {
         code: "SR5013",
@@ -1009,7 +1022,8 @@ pub(super) const CODES: &[Code] = &[
                       file of the tests of its bundle into `target/`. `sr test --verify-reuse` writes the output of \
                       each pass that differed below `verify-reuse/` in the profile directory of `target/`. The \
                       message names the file and the error of the host. The store keeps each result. The next build \
-                      writes a final file again, and the next verification that differs writes its output again.",
+                      writes a final file again, and the next verification that differs writes its output again. \
+                      Close programs that hold the destination open. Check its write access and free space, then repeat the command.",
     },
     Code {
         code: "SR5014",
@@ -1030,14 +1044,14 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR5016",
         summary: "a native compiler or linker cannot start or prepare its inputs",
-        explanation: "A Mac build script needs the selected C or C++ compiler and SDK. A Mac link resolves immutable object paths before clang runs. A managed MSVC link uses stable temporary paths before LLD runs. Its arguments cannot be prepared, or the linker cannot start. The compiler reports the failed link. On each target, subrosa also gives stable object names to the archive of each incremental library after its compile, so that each store builds the same archive. When it cannot read that archive, the message names the package. subrosa publishes no result of that action. The note gives the error of the host.",
+        explanation: "A Mac build script needs the selected C or C++ compiler and SDK. A Mac link resolves immutable object paths before clang runs. A managed MSVC link uses stable temporary paths before LLD runs. Its arguments cannot be prepared, or the linker cannot start. The compiler reports the failed link. On each target, subrosa also gives stable object names to the archive of each incremental library after its compile, so that each store builds the same archive. When it cannot read that archive, the message names the package. subrosa publishes no result of that action. Check the compiler, linker, SDK, or input path named in the host error. Restore the missing tool or file.",
     },
     Code {
         code: "SR5017",
         summary: "a test or a bench failed",
         explanation: "A run of `sr test`, `sr bench`, or `sr fuzz` failed: a case failed, or the binary of the run \
                       did not exit with 0. subrosa prints the output of each failed run first, then SR5077 for each \
-                      failed case, or SR5062 for a failed campaign of `sr fuzz`. SR5017 counts the cases.",
+                      failed case, or SR5062 for a failed campaign of `sr fuzz`. Follow the preceding case or fuzz diagnostic to reproduce the failure. Fix it, then repeat the original command.",
     },
     Code {
         code: "SR5018",
@@ -1050,7 +1064,7 @@ pub(super) const CODES: &[Code] = &[
         code: "SR5019",
         summary: "rustfmt failed",
         explanation: "rustfmt could not check or rewrite a crate root, or format the text of `sr fmt --stdin`, \
-                      for example because a file does not parse. The note gives what rustfmt printed.",
+                      for example because a file does not parse. Correct the syntax or file error in the rustfmt output, then run `sr fmt` again.",
     },
     Code {
         code: "SR5020",
@@ -1077,7 +1091,7 @@ pub(super) const CODES: &[Code] = &[
         summary: "cleanup left a file",
         explanation: "A sweep of the store, `sr clean`, or the end of `sr import --check` could not remove a file or \
                       a directory. For example, a build or a test holds `target/`, or a program on Windows holds \
-                      the file. The warning names the path. The next sweep or the next `sr clean` tries it again.",
+                      the file. The warning names the path. Close the process that holds the path. Repeat the cleanup operation.",
     },
     Code {
         code: "SR5023",
@@ -1086,7 +1100,8 @@ pub(super) const CODES: &[Code] = &[
                       failed resource. When the service ends, each client starts the next service and goes on: its \
                       processes keep their CPU slots, and each wait goes to the next service. A client that cannot \
                       start the next service stops its process trees before their CPU slots return. A memory request \
-                      that cannot fit reports its required capacity.",
+                      that cannot fit reports its required capacity. \
+                      Restore access to the named resource. For a request above capacity, reduce its memory requirement or use a larger host.",
     },
     Code {
         code: "SR5024",
@@ -1128,8 +1143,7 @@ pub(super) const CODES: &[Code] = &[
         summary: "a test run has no recorded outcome",
         explanation: "`sr test --failed` runs only the cases whose last recorded outcome failed. \
                       subrosa records the outcome of each case of each run. This run unit has no record: it \
-                      never ran in this workspace, or GC removed its record. So each of its cases runs, and the \
-                      run records them.",
+                      never ran in this workspace, or GC removed its record. Let this run finish to record the outcomes. A later `sr test --failed` can use them.",
     },
     Code {
         code: "SR5029",
@@ -1180,8 +1194,7 @@ pub(super) const CODES: &[Code] = &[
         summary: "a plan of `sr ci` has no source",
         explanation: "A plan of `sr ci` binds the commit of `HEAD` and each change of the worktree, so that each \
                       shard can check that it runs the same source. A host can check no other source \
-                      without git. The message gives why git cannot compare the worktree with `HEAD`. Plan and run \
-                      each shard in a git worktree of the commit to check.",
+                      without git. The message gives why git cannot compare the worktree with `HEAD`. Create the plan and run each shard in a Git worktree of the commit to check.",
     },
     Code {
         code: "SR5035",
@@ -1198,9 +1211,7 @@ pub(super) const CODES: &[Code] = &[
         explanation: "A plan, its shards, and `sr ci verify` must run one release of subrosa. Before it runs, `sr ci \
                       --partition` also checks the commit of `HEAD`, each change of the worktree, the build \
                       toolchain, and the policy against its plan. One of them differs, so the shard runs nothing, \
-                      because its results would not count. The message names the first input that differs. Plan \
-                      again, or run each shard with the release, the commit, the toolchain, and the policy of its \
-                      plan.",
+                      because its results would not count. The message names the first input that differs. Generate a new plan, or use the release, commit, toolchain, and policy that produced the existing plan.",
     },
     Code {
         code: "SR5037",
@@ -1308,7 +1319,8 @@ pub(super) const CODES: &[Code] = &[
         explanation: "Another process holds the workspace lock while it validates and publishes an edit. \
                       The notice identifies the holder when its record is available. \
                       subrosa waits up to 30 seconds. \
-                      An interrupt or timeout ends the wait and leaves the holder in control.",
+                      An interrupt or timeout ends the wait and leaves the holder in control. \
+                      Wait for the process that holds the lock. Repeat the command if the wait expires.",
     },
     Code {
         code: "SR5049",
@@ -1343,8 +1355,7 @@ pub(super) const CODES: &[Code] = &[
         explanation: "A case of a crate of kind `ui` must fail to compile, and its normalized diagnostics must equal \
                       its expected file `<case>.stderr`. The message gives the reason: the diagnostics \
                       differ from the file, the file is missing or does not read, or the case compiled. The output of \
-                      the case shows the diff or the diagnostics. When the diagnostics are right, `sr test --bless` \
-                      writes the file. A case that compiled needs a change of its source.",
+                      the case shows the diff or the diagnostics. Review the diff. Run `sr test --bless` only if the new diagnostics are correct. Fix the source if the case unexpectedly compiled.",
     },
     Code {
         code: "SR5053",
@@ -1384,14 +1395,16 @@ pub(super) const CODES: &[Code] = &[
         explanation: "After the runs of a coverage run, `llvm-profdata` merges the counter files of each process, and \
                       `llvm-cov` writes each report. The tool named in the message did not start or \
                       failed, and the notes give its standard error. The runs keep their outcomes. The tools come \
-                      from the component `llvm-tools` of the toolchain of the build.",
+                      from the component `llvm-tools` of the toolchain of the build. \
+                      Check the named tool and its input files. Restore the matching `llvm-tools` component if the tool is missing.",
     },
     Code {
         code: "SR5061",
         summary: "a coverage run with no counters",
         explanation: "No process of an instrumented binary ended in the coverage run, so no counter file holds a \
                       count, and subrosa writes no report. The words of `sr test` can select only \
-                      doctests, which a coverage run does not build, or a selection can leave each test out.",
+                      doctests, which a coverage run does not build, or a selection can leave each test out. \
+                      Select a test that runs an instrumented binary, then repeat the coverage command.",
     },
     Code {
         code: "SR5062",
@@ -1410,8 +1423,7 @@ pub(super) const CODES: &[Code] = &[
         summary: "a fuzz crate with no input",
         explanation: "`sr test kind:fuzz` replays each input of `corpus/<crate>/` of each fuzz crate. The corpus of \
                       the fuzz crate that the message names holds no file, so its replay starts no process. `cargo \
-                      fuzz init` makes git ignore `corpus/`, so a corpus can be local only. Commit an input to the \
-                      corpus, or leave the crate out with `!crate:<name>`.",
+                      fuzz init` makes git ignore `corpus/`, so a corpus can be local only. Add a representative input to the corpus and commit it. To exclude this crate, pass `!crate:<name>`.",
     },
     Code {
         code: "SR5064",
@@ -1428,7 +1440,8 @@ pub(super) const CODES: &[Code] = &[
         explanation: "One `sr doc` at a time writes the doc directory of a worktree, `target/doc`. \
                       Another `sr doc` of the worktree holds it, so this run waits before it builds. Then it reads \
                       the state that the other run wrote, and builds what that state needs. The wait holds no CPU \
-                      slot. An interrupt stops the wait, and the run writes nothing.",
+                      slot. An interrupt stops the wait, and the run writes nothing. \
+                      Wait for the current documentation build to finish, or stop the waiting command.",
     },
     Code {
         code: "SR5066",
@@ -1437,7 +1450,8 @@ pub(super) const CODES: &[Code] = &[
                       Another `sr doc`, also of another worktree, documents the same dependencies and holds the \
                       claim of the group. So this run waits until that run records those docs, or gives them up \
                       when a step of the group fails or the run ends. Then this run takes those docs, or documents \
-                      the dependencies when that run left none. The wait holds no CPU slot.",
+                      the dependencies when that run left none. The wait holds no CPU slot. \
+                      Let the other documentation build finish. The waiting command then continues on its own.",
     },
     Code {
         code: "SR5067",
@@ -1471,7 +1485,7 @@ pub(super) const CODES: &[Code] = &[
         summary: "a seed that fixes no entropy",
         explanation: "`sr test --seed` serves the entropy of each test from its seed through the tracer. The \
                       tracer does not run on this host, so each test gets the entropy of the host, and the seed \
-                      fixes none of it. The tests run as they do with no seed.",
+                      fixes none of it. Run the seeded test on a host with tracer support when you need repeatable entropy.",
     },
     Code {
         code: "SR5071",
@@ -1480,7 +1494,8 @@ pub(super) const CODES: &[Code] = &[
                       with no terminal, joins its memory group, records its process group with the guardian, gives \
                       the kernel the write rule of a build script of a dependency or of a compile, and executes the \
                       program. The message names the step that failed and its cause. The child exits with 127, and \
-                      no program runs outside its session, its group, its rule, or the guardian.",
+                      no program runs outside its session, its group, its rule, or the guardian. \
+                      Check access to the executable and the resource named for the failed step. Correct the host error before starting the child again.",
     },
     Code {
         code: "SR5072",
@@ -1541,7 +1556,7 @@ pub(super) const CODES: &[Code] = &[
                       that runs its own binary again shows the last panic of its name. Each can be the panic of a \
                       process that the test started. The help gives the command that runs the \
                       case again: its package, the options that build its binary, its whole name, its seed when it ran \
-                      with one, and the words after `--`. SR5017 then counts the cases.",
+                      with one, and the words after `--`. Run the command in the help line to reproduce that case with the same arguments and seed.",
     },
     Code {
         code: "SR5078",
@@ -1551,7 +1566,8 @@ pub(super) const CODES: &[Code] = &[
                       the rule needs Landlock of ABI 2 or later: a kernel from 5.19, with Landlock among its \
                       security modules, and a sandbox that permits the system calls of Landlock. This host has none, \
                       so that code can write each path that the user can. The build is correct. The warning comes \
-                      one time in a command that runs such code.",
+                      one time in a command that runs such code. \
+                      Use a host with the required write protection for builds that need it.",
     },
     Code {
         code: "SR5080",
@@ -1645,7 +1661,8 @@ pub(super) const CODES: &[Code] = &[
                       The validator checked the proof, and each note states one step of it. \
                       Each help line is a fix that a solve proved: one edit of a requirement or of the policy. \
                       Or `sr update --precise` names a version that no requirement takes, or a revision that no \
-                      git source of the package takes: a `rev` of a full revision keeps its revision.",
+                      git source of the package takes: a `rev` of a full revision keeps its revision. \
+                      Apply a suggested requirement change that meets your policy, or select a revision that the source accepts.",
     },
     Code {
         code: "SR6011",
@@ -1679,7 +1696,8 @@ pub(super) const CODES: &[Code] = &[
                       development builds, stays usable. The notes give the proof, and each help line is a fix \
                       that a solve proved. `sr check --msrv` fails a context with this error when \
                       the lock holds no such solution, and when the lock binds no requirement of a \
-                      member that the context reaches. `sr update` solves each bound again.",
+                      member that the context reaches. `sr update` solves each bound again. \
+                      Select dependency versions compatible with the promised compiler. Run `sr update` and `sr check --msrv` to verify the result.",
     },
     Code {
         code: "SR6015",
@@ -1722,7 +1740,7 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR6020",
         summary: "a package violates supply-chain policy",
-        explanation: "A required context includes a package that the project policy rejects. The finding names the rule and the correction. Each exception needs a reason and an expiry date.",
+        explanation: "A required context includes a package that the project policy rejects. Apply the correction for the named rule, then run `sr ci --locked` again. Each exception needs a reason and an expiry date.",
     },
     Code {
         code: "SR7001",
@@ -1746,7 +1764,8 @@ pub(super) const CODES: &[Code] = &[
         explanation: "The verifier of the host refused the certificate of the origin: it expired, it names \
                       another host, its signature is broken, or no root that the host trusts signs it. A proxy \
                       that inspects TLS needs its root in the store of the host, or in a PEM bundle that the key \
-                      `tls-roots` names.",
+                      `tls-roots` names. \
+                      Verify the origin hostname and certificate chain. Ask the origin operator to renew an expired certificate.",
     },
     Code {
         code: "SR7004",
@@ -1765,7 +1784,8 @@ pub(super) const CODES: &[Code] = &[
                       `registries.<name>.credential-provider` names, through the protocol of Cargo (version 1). None \
                       gave a token, or the registry refused it. `cargo:token` reads only the variable. subrosa reads \
                       no token in plain text, such as `credentials.toml`: a keychain provider of Cargo reads the \
-                      token that `cargo login` keeps.",
+                      token that `cargo login` keeps. \
+                      Supply a valid token through the named registry variable or sign in with the configured credential provider.",
     },
     Code {
         code: "SR7006",
@@ -1774,7 +1794,8 @@ pub(super) const CODES: &[Code] = &[
                       Each package entering a lock needs a signed tree that proves its name, version, and checksum. \
                       subrosa rejects an invalid signature, an invalid inclusion proof, or an entry for another package. \
                       Two checkpoints for one registry key must share an append-only history, including during concurrent verification. \
-                      The command preserves the lock when verification fails.",
+                      The command preserves the lock when verification fails. \
+                      Verify the configured registry and log key with their operator. Report a conflicting checkpoint before accepting a new lock.",
     },
     Code {
         code: "SR7007",
@@ -1826,7 +1847,7 @@ pub(super) const CODES: &[Code] = &[
         code: "SR7013",
         summary: "warning of a registry",
         explanation: "A warning: the registry took the archive and warned about it, for example about a \
-                      category or a badge that it does not know. The message gives the warning of the registry.",
+                      category or a badge that it does not know. Review the registry warning. Correct the named metadata for the next release.",
     },
     Code {
         code: "SR7014",
@@ -1840,7 +1861,8 @@ pub(super) const CODES: &[Code] = &[
         summary: "token of trusted publishing not revoked",
         explanation: "A warning: `sr publish` took a token of trusted publishing from the registry, and the \
                       revoke of it at the end of the command failed. The token holds until it ends, in at most 30 \
-                      minutes, and it can publish only the packages of its trusted publisher.",
+                      minutes, and it can publish only the packages of its trusted publisher. \
+                      Ask the registry operator to revoke the token if it is still active. Check publication activity during its lifetime.",
     },
     Code {
         code: "SR7016",
@@ -1877,7 +1899,8 @@ pub(super) const CODES: &[Code] = &[
                       wrote. A plain `http` or `git` URL sends the source with no protection, so subrosa names its \
                       `https` form. A URL with a credential would put it in the lock and in each source ID, so \
                       give the credential to a credential helper of git. A manifest writes ssh as `ssh://`, not in \
-                      the form `user@host:path`.",
+                      the form `user@host:path`. \
+                      Use the reported HTTPS URL or an SSH URL without an embedded secret.",
     },
     Code {
         code: "SR8004",
@@ -1886,7 +1909,8 @@ pub(super) const CODES: &[Code] = &[
                       repository: `ext::`, `fd::`, each other `<transport>::` form, a scheme other than `https`, \
                       `ssh`, and `file`, a host or a user that starts with `-`, and a `file` URL or a path that a \
                       repository writes in its `.gitmodules`. subrosa checks each URL before git runs, and each git \
-                      process allows only the protocols of its origin, also after a rewrite of `insteadOf`.",
+                      process allows only the protocols of its origin, also after a rewrite of `insteadOf`. \
+                      Replace the refused origin, submodule URL, or Git URL rewrite with an allowed HTTPS or SSH URL.",
     },
     Code {
         code: "SR8005",
@@ -1910,15 +1934,15 @@ pub(super) const CODES: &[Code] = &[
         summary: "package not in the git repository",
         explanation: "The tree of the revision of a git source holds no package of the name that a dependency \
                       names. subrosa reads each `Cargo.toml` of the tree as Cargo walks it: no directory whose name \
-                      starts with `.`, no `target` beside a manifest, and no submodule. The note names each \
-                      package of the tree.",
+                      starts with `.`, no `target` beside a manifest, and no submodule. Select a package listed in the note, or pin a revision that contains the required package.",
     },
     Code {
         code: "SR8008",
         summary: "git tree refused",
         explanation: "The tree of a git source breaks a rule of the store: an entry with a name that is not one \
                       name on each host, a component that names `.git` on some host, a link outside the tree, or a \
-                      `.gitmodules` that does not read as git reads it. subrosa publishes no tree of it.",
+                      `.gitmodules` that does not read as git reads it. subrosa publishes no tree of it. \
+                      Fix the named entry in the source repository. Pin a revision with a portable path and links inside the tree.",
     },
     Code {
         code: "SR9001",

@@ -12,15 +12,15 @@ The option is not one this command accepts. Options are spelled in full, with no
 
 ## SR0003: missing option value
 
-The option takes a value, given either as `--option value` or `--option=value`.
+Supply the value as `--option value` or `--option=value`.
 
 ## SR0004: invalid value
 
-The option or argument accepts only the listed values, or values of the stated form. The argument of `sr editor` is a path, or the object of rust-analyzer: `{"path": "<file>"}` or `{"buildfile": "<file>"}`. Each word of `sr test` before `--` is a term that selects tests.
+The option or argument accepts only the listed values, or values of the stated form. The argument of `sr editor` is a path, or the object of rust-analyzer: `{"path": "<file>"}` or `{"buildfile": "<file>"}`. Each word of `sr test` before `--` is a term that selects tests. Choose a listed value or follow the argument syntax in `sr <command> --help`.
 
 ## SR0005: unexpected argument
 
-The command received more positional arguments than it takes, or an option that takes no value was given one.
+Remove the extra positional argument or the value supplied to a flag that takes none. Run `sr <command> --help` for the accepted arguments.
 
 ## SR0006: missing argument
 
@@ -28,11 +28,11 @@ The command requires an argument that was not given. Run `sr <command> --help` f
 
 ## SR0007: unknown diagnostic code
 
-`sr explain` takes a code such as `SR0002`, as printed in brackets after `error` or `warning`.
+Copy the code in brackets from the diagnostic. For example, run `sr explain SR0002`.
 
 ## SR0008: unknown unstable gate
 
-subrosa has no unstable feature, so a `-Z` names no gate of subrosa. subrosa takes no unstable flag of Cargo either. When Cargo has a `-Z` of that name, the help gives the way of subrosa.
+subrosa has no unstable feature, so a `-Z` names no gate of subrosa. subrosa takes no unstable flag of Cargo either. When Cargo has a `-Z` of that name, the help gives the way of subrosa. Remove the `-Z` flag. Use the replacement in the diagnostic when it gives one.
 
 ## SR0009: option given more than once
 
@@ -40,15 +40,15 @@ Each option may appear once. Remove the repetition.
 
 ## SR0010: argument is not valid UTF-8
 
-Command names, options, and their values must be UTF-8.
+Encode each command name, option, and value as UTF-8 before you run the command.
 
 ## SR0012: file cannot be read
 
-A file subrosa needs, or one named on the command line, exists but cannot be read. Or standard input cannot be read. The message names it and gives the reason.
+A file subrosa needs, or one named on the command line, exists but cannot be read. Or standard input cannot be read. Check read access to the named file. If the input comes from a pipe, check the command that supplies it.
 
 ## SR0013: graph capacity exceeded
 
-Required query data exceeds the runtime graph budget, or a query key exceeds its size limit. The message gives the limit.
+Required query data exceeds the runtime graph budget, or a query key exceeds its size limit. Reduce the request to fewer inputs for a graph budget error. Shorten the named input for a key size error.
 
 ## SR0014: state not saved
 
@@ -56,7 +56,7 @@ subrosa could not write the engine state file. The answer is still correct, but 
 
 ## SR0015: trace stopped
 
-subrosa could not write the whole `--trace` file. The result of the command is still correct. The message gives the reason: the file cannot be written, the file reached its 256 MiB limit, or the root account has no memory for the 1 MiB trace buffer.
+subrosa could not write the whole `--trace` file. The result of the command is still correct. The message gives the reason: the file cannot be written, the file reached its 256 MiB limit, or the root account has no memory for the 1 MiB trace buffer. Choose a writable trace path. For a size or memory limit, trace a smaller command.
 
 ## SR0016: variable is not valid UTF-8
 
@@ -64,7 +64,7 @@ subrosa reads a variable whose value is not valid UTF-8. The message names the v
 
 ## SR0017: invalid edit set
 
-The edit set of `--edits` is JSON Lines. Each line is an object with exactly the members `path`, `base`, and `content`. `path` names a file, relative to the root or absolute below it. `base` is `sha256:` and the 64 lowercase hex digits of the bytes that the edit replaces, or `null` for a new file. `content` is the new text of the file, or `null` to remove it. An edit set is UTF-8 text, so it cannot edit a file of other bytes. A set holds at least one edit, and it edits each file once. The message gives the line or the file.
+The edit set of `--edits` is JSON Lines. Each line is an object with exactly the members `path`, `base`, and `content`. `path` names a file, relative to the root or absolute below it. `base` is `sha256:` and the 64 lowercase hex digits of the bytes that the edit replaces, or `null` for a new file. `content` is the new text of the file, or `null` to remove it. An edit set is UTF-8 text, so it cannot edit a file of other bytes. A set holds at least one edit, and it edits each file once. Correct the entry on the reported line. Keep one entry for each file.
 
 ## SR0018: test that a bundle cannot hold
 
@@ -80,7 +80,7 @@ A command cannot write a file below the directory that its command line names, s
 
 ## SR1001: manifest cannot be read
 
-A manifest or a configuration file is missing, unreadable, or not valid TOML: a `subrosa.toml`, a `Cargo.toml`, the machine config, or a file of Cargo or rustup that `sr import` reads. The message names the file. For bytes that are not UTF-8, it gives the offset of the first bad byte. For a syntax error, it points at the text.
+A manifest or a configuration file is missing, unreadable, or not valid TOML: a `subrosa.toml`, a `Cargo.toml`, the machine config, or a file of Cargo or rustup that `sr import` reads. The message names the file. For bytes that are not UTF-8, it gives the offset of the first bad byte. For a syntax error, it points at the text. Restore the missing file, grant read access, or correct the text at the reported position.
 
 ## SR1002: key not allowed here
 
@@ -88,15 +88,15 @@ The native grammar does not define this key at this place. Or a member has a tab
 
 ## SR1003: invalid manifest value
 
-A manifest value has the wrong type or is not one of the allowed values. The message names what the key accepts.
+A manifest value has the wrong type or is not one of the allowed values. Change the named key to the type or value shown in the diagnostic.
 
 ## SR1004: required manifest key missing
 
-A manifest does not have something it needs. Each package needs `[package]` with a `name`. A declared crate needs `kind` and `path`, and a crate of kind `ui` needs `fail` or `pass`. A group `[test.groups.<name>]` needs `tests` and at least one setting. Before packaging or publication, supply a version, a description, and a license or license file.
+Add the missing key to the table named in the diagnostic. Each package needs `[package]` with a `name`. A declared crate needs `kind` and `path`, and a crate of kind `ui` needs `fail` or `pass`. A group `[test.groups.<name>]` needs `tests` and at least one setting. Before packaging or publication, supply a version, a description, and a license or license file.
 
 ## SR1005: invalid or reserved name
 
-Package, crate, dependency, and registry names use ASCII letters, digits, `-`, and `_`, start with a letter, and are at most 64 bytes. A crate name can also start with `_`, as rustc and Cargo accept. `/` is reserved for registry namespaces.
+Package, crate, dependency, and registry names use ASCII letters, digits, `-`, and `_`, start with a letter, and are at most 64 bytes. A crate name can also start with `_`, as rustc and Cargo accept. `/` is reserved for registry namespaces. Rename the item to fit these rules and update references to its name.
 
 ## SR1006: dependency name does not resolve
 
@@ -128,11 +128,11 @@ A package published to a registry has at most one library crate. Publish each li
 
 ## SR1013: feature entry names nothing it can
 
-A feature entry names a feature of this package (`f`) or an optional dependency to enable (`dep:x`). It can also name a feature of a package dependency that is not test-only (`x/f`, which never enables `x`). Some `dep:` enables each optional dependency. A feature can reach itself, because a feature that is on stays on. A `[policy] features` list takes declared features and entries such as `mode:default`. A member has each feature requested of it.
+A feature entry names a feature of this package (`f`) or an optional dependency to enable (`dep:x`). It can also name a feature of a package dependency that is not test-only (`x/f`, which never enables `x`). Some `dep:` enables each optional dependency. A feature can reach itself, because a feature that is on stays on. A `[policy] features` list takes declared features and entries such as `mode:default`. A member has each feature requested of it. Correct the feature reference or declare the missing feature on the package that supplies it.
 
 ## SR1014: undeclared or reserved cfg name
 
-The `cfg` list of a dependency passes bare cfg names, which the package of the target must declare in its `[cfg]` (`name = []`). `[cfg]` cannot hold `feature`, because subrosa declares `cfg(feature)` from `[features]`. For another cfg of rustc, it can add values. A `when` condition names platform facts of rustc (`target_*`, `unix`, `windows`) and the declared cfgs of its package. A build name such as `debug_assertions` or `test` is not a platform fact: use a feature instead. The condition of a `[target]` entry names platform facts alone, because the entry holds for each unit of a target.
+The `cfg` list of a dependency passes bare cfg names, which the package of the target must declare in its `[cfg]` (`name = []`). `[cfg]` cannot hold `feature`, because subrosa declares `cfg(feature)` from `[features]`. For another cfg of rustc, it can add values. A `when` condition names platform facts of rustc (`target_*`, `unix`, `windows`) and the declared cfgs of its package. A build name such as `debug_assertions` or `test` is not a platform fact: use a feature instead. The condition of a `[target]` entry names platform facts alone, because the entry holds for each unit of a target. Declare custom cfg names on the package that reads them. Use only platform conditions in `[target]`.
 
 ## SR1015: rustflags option with another home
 
@@ -144,7 +144,7 @@ The machine config file or `--set` names a key that is not a configuration key, 
 
 ## SR1017: inherited field outside a workspace
 
-A `Cargo.toml` writes `x.workspace = true`, but no workspace holds it. subrosa finds the workspace as Cargo does: the `[workspace]` of the package, else the nearest `Cargo.toml` above it with a `[workspace]` that does not exclude it. A package of a git tree finds no workspace above the top of its tree. A dependency package from a registry is normalized, so it never inherits a field.
+A `Cargo.toml` writes `x.workspace = true`, but no workspace holds it. subrosa finds the workspace as Cargo does: the `[workspace]` of the package, else the nearest `Cargo.toml` above it with a `[workspace]` that does not exclude it. A package of a git tree finds no workspace above the top of its tree. A dependency package from a registry is normalized, so it never inherits a field. Add the package to the intended workspace, or replace each inherited field with its value.
 
 ## SR1018: the test layout of Cargo
 
@@ -152,7 +152,7 @@ The package keeps the test layout of Cargo with `test-layout = "cargo"`, a legac
 
 ## SR1020: a tool configuration above the root
 
-`cargo fmt` reads a `rustfmt.toml` or `.rustfmt.toml` above the root of the project, and `sr fmt` does not. `cargo clippy` reads a `clippy.toml` or `.clippy.toml` there, and `sr check` does not. A project thus formats and lints the same on each machine. The warning names the file.
+`cargo fmt` reads a `rustfmt.toml` or `.rustfmt.toml` above the root of the project, and `sr fmt` does not. `cargo clippy` reads a `clippy.toml` or `.clippy.toml` there, and `sr check` does not. A project thus formats and lints the same on each machine. Copy the settings your project needs into the corresponding configuration file under its root.
 
 ## SR1021: an msrv in clippy.toml
 
@@ -252,15 +252,15 @@ A coverage run instruments each unit of a member with `-C instrument-coverage`, 
 
 ## SR3002: key not imported
 
-A key of a Cargo manifest has no native home, so `sr import` does not write it: for example `badges`, `package.metadata`, or a profile value that native profiles lack. A key that Cargo does not read gives SR3002 too. So does a setting that a Cargo build inherits and subrosa does not support, such as `RUSTFLAGS`, or a configuration file of a member or outside the root. The note gives the reason and the way of subrosa. Of two forms of one configuration file, the import reads the one that Cargo or rustup reads. The report names each key, so nothing is dropped silently.
+A key of a Cargo manifest has no native home, so `sr import` does not write it: for example `badges`, `package.metadata`, or a profile value that native profiles lack. A key that Cargo does not read gives SR3002 too. So does a setting that a Cargo build inherits and subrosa does not support, such as `RUSTFLAGS`, or a configuration file of a member or outside the root. The note gives the reason and the way of subrosa. Of two forms of one configuration file, the import reads the one that Cargo or rustup reads. Review each omitted setting before adopting the native manifest. Apply the replacement in its note when available.
 
 ## SR3003: key imported later
 
-subrosa does not import the key of Cargo yet, so `sr import` names it and writes nothing for it. A URL-scoped patch stops import and export before either writes a Cargo file.
+subrosa does not import the key of Cargo yet, so `sr import` names it and writes nothing for it. A URL-scoped patch stops import and export before either writes a Cargo file. Keep the Cargo configuration for builds that depend on this setting. For a blocked import, review the named patch.
 
 ## SR3004: the meaning changes between Cargo and subrosa
 
-A key is imported, but its meaning changes. Native feature unification replaces the resolver of Cargo. Native lints cover each crate. A git source with no reference takes its default branch, and a short `rev` takes its full revision. `sr export` gives the code too, for a native item that Cargo reads with another meaning: Cargo unifies the features of a dependency over the packages that one command selects, and gives each dependency of a package to each crate. The report names each change.
+A key is imported, but its meaning changes. Native feature unification replaces the resolver of Cargo. Native lints cover each crate. A git source with no reference takes its default branch, and a short `rev` takes its full revision. `sr export` gives the code too, for a native item that Cargo reads with another meaning: Cargo unifies the features of a dependency over the packages that one command selects, and gives each dependency of a package to each crate. Compare the reported changes with the feature, dependency, and lint behavior your project requires.
 
 ## SR3005: import differs from Cargo
 
@@ -268,7 +268,7 @@ After `sr import` writes the native manifests, it loads them and lowers each `Ca
 
 ## SR3006: machine policy not written
 
-A key of the Cargo configuration is machine policy in subrosa, so `sr import` does not write it into the project. Examples are a source replacement, a credential provider, and `net.offline` or `CARGO_NET_OFFLINE`, which the machine key `offline` holds. The `path` of a local toolchain in `rust-toolchain.toml` is the machine key `toolchains.<name>`. A source replacement is the machine key `index` or `registries.<name>.mirror`, and a vendored source becomes the root `[vendor] dir` (SR3004). The report gives the exact line to add to the machine config file.
+A key of the Cargo configuration is machine policy in subrosa, so `sr import` does not write it into the project. Examples are a source replacement, a credential provider, and `net.offline` or `CARGO_NET_OFFLINE`, which the machine key `offline` holds. The `path` of a local toolchain in `rust-toolchain.toml` is the machine key `toolchains.<name>`. A source replacement is the machine key `index` or `registries.<name>.mirror`, and a vendored source becomes the root `[vendor] dir` (SR3004). Add the line from the import report to the machine configuration.
 
 ## SR3007: import files not written
 
@@ -276,15 +276,15 @@ A key of the Cargo configuration is machine policy in subrosa, so `sr import` do
 
 ## SR3008: a native facility replaces the item
 
-subrosa does what a setting of Cargo asks for in its own way, with no key, so `sr import` writes nothing for it. subrosa keys and reuses each compile itself, so it runs no wrapper of rustc (`build.rustc-wrapper`, `RUSTC_WRAPPER`). It keeps each output in its store, so it takes no target directory (`build.target-dir`, `CARGO_TARGET_DIR`). The trial of `sr import --check` also names each question that build-time code asks Cargo: a query such as `cargo metadata`, or a Cargo file that the tracer serves. subrosa answers it from the facts of the build. The note names the way of subrosa.
+subrosa does what a setting of Cargo asks for in its own way, with no key, so `sr import` writes nothing for it. subrosa keys and reuses each compile itself, so it runs no wrapper of rustc (`build.rustc-wrapper`, `RUSTC_WRAPPER`). It keeps each output in its store, so it takes no target directory (`build.target-dir`, `CARGO_TARGET_DIR`). The trial of `sr import --check` also names each question that build-time code asks Cargo: a query such as `cargo metadata`, or a Cargo file that the tracer serves. subrosa answers it from the facts of the build. Use the native facility named in the note. Verify that it supplies the result your tool needs.
 
 ## SR3009: a flag of each run replaces the item
 
-A setting of Cargo has its home in a flag that each run of subrosa takes, so `sr import` writes nothing for it: `build.profile` is `--profile <name>` and `term.color` is `--color <when>`. The note names the flag.
+A setting of Cargo has its home in a flag that each run of subrosa takes, so `sr import` writes nothing for it: `build.profile` is `--profile <name>` and `term.color` is `--color <when>`. Add the flag from the note to each command that needs this setting.
 
 ## SR3010: the import writes a legacy form
 
-subrosa takes a form of Cargo for 12 months as a legacy form, and `sr import` writes it: the test layout of Cargo (`test-layout = "cargo"`), and a `--cfg` of the flags of rustc of `.cargo/config.toml`, which stays in its `[target]` entry. Each build then warns with the code of the form. The note names the way of subrosa and its gain, and the release that removes the form.
+subrosa takes a form of Cargo for 12 months as a legacy form, and `sr import` writes it: the test layout of Cargo (`test-layout = "cargo"`), and a `--cfg` of the flags of rustc of `.cargo/config.toml`, which stays in its `[target]` entry. Each build then warns with the code of the form. Migrate the reported setting before the removal release named in its note.
 
 ## SR3011: a tool of the project builds through Cargo or reads its files
 
@@ -292,7 +292,7 @@ A file or a `metadata` table of the project configures a tool that builds throug
 
 ## SR3012: the export leaves out a native item
 
-`sr export` writes the Cargo files of a project from its native files. An item of the native files that has no Cargo form stays out of them, and the line names it with what Cargo does: a policy that Cargo does not check, a table that Cargo reads from `.cargo/config.toml`, the `public` and the `cfg` of a dependency, or a `ui` crate. subrosa still reads each one. Nothing goes out with no line.
+`sr export` writes the Cargo files of a project from its native files. An item of the native files that has no Cargo form stays out of them, and the line names it with what Cargo does: a policy that Cargo does not check, a table that Cargo reads from `.cargo/config.toml`, the `public` and the `cfg` of a dependency, or a `ui` crate. subrosa still reads each one. Review each omitted item. Run the corresponding native checks when Cargo cannot enforce the policy.
 
 ## SR3013: the Cargo files that git tracks differ from the export
 
@@ -300,11 +300,11 @@ A file or a `metadata` table of the project configures a tool that builds throug
 
 ## SR3014: the project has no Cargo form
 
-`sr export` writes nothing when an item of the native files has no Cargo form at all: a package with two library crates, two domains that bind two versions of one compatibility line of a package, or two entries of one dependency of a package that differ. The message names the item, and the help names the change that gives the project a Cargo form.
+`sr export` writes nothing when an item of the native files has no Cargo form at all: a package with two library crates, two domains that bind two versions of one compatibility line of a package, or two entries of one dependency of a package that differ. Apply the change in the diagnostic to the named item. Run `sr export` again.
 
 ## SR3015: Cargo needs a package that the lock lacks
 
-Cargo locks optional dependencies named by weak feature references such as `dep?/feature`. `sr export` resolves them at the native package versions. A restricted target list can omit packages that Cargo requires on other platforms. The diagnostic names the missing package and the change that lets Cargo accept the lock.
+Cargo locks optional dependencies named by weak feature references such as `dep?/feature`. `sr export` resolves them at the native package versions. A restricted target list can omit packages that Cargo requires on other platforms. Apply the target or dependency change named in the diagnostic. Run `sr export` to write the Cargo lock.
 
 ## SR3016: the private copy cannot hold the directories of the build
 
@@ -320,7 +320,7 @@ The inputs of the units of a plan form a cycle, so no unit can build first. The 
 
 ## SR4003: unknown package, feature, or profile
 
-A request names a package that is not a member, a feature that no root package declares, or a profile that does not exist. Or a dependency entry requests a feature that the package does not declare, or links a package that has no library. Or no package holds the path of `sr editor`, or no crate root holds the path of `sr fmt --stdin`. Or `sr fuzz` names a crate that is no fuzz crate of a root package, or no root package has a fuzz crate.
+A request names a package that is not a member, a feature that no root package declares, or a profile that does not exist. Or a dependency entry requests a feature that the package does not declare, or links a package that has no library. Or no package holds the path of `sr editor`, or no crate root holds the path of `sr fmt --stdin`. Or `sr fuzz` names a crate that is no fuzz crate of a root package, or no root package has a fuzz crate. Check the named package, feature, profile, crate, or path against the manifest of the selected workspace.
 
 ## SR4004: RUSTFLAGS is ignored
 
@@ -332,7 +332,7 @@ A native project does not read the `RUSTFLAGS` environment variable, because a f
 
 ## SR4006: no single crate to run
 
-`sr run` runs one binary or example of the root packages: the one that `--bin` or `--example` names, or else the `default-run` of the root package that sets it, or else the one binary of the root packages. The root packages have no such crate, or more than one, or its package does not enable each feature that its `requires` names. The note lists the crates that can run. `sr fuzz` gives it for a fuzz crate that the plan leaves out, because its package does not enable each feature that its `requires` names.
+`sr run` runs one binary or example of the root packages: the one that `--bin` or `--example` names, or else the `default-run` of the root package that sets it, or else the one binary of the root packages. The root packages have no such crate, or more than one, or its package does not enable each feature that its `requires` names. The note lists the crates that can run. `sr fuzz` gives it for a fuzz crate that the plan leaves out, because its package does not enable each feature that its `requires` names. Select a listed binary with `--bin` or example with `--example`. Enable its required features.
 
 ## SR4007: manifest disagrees with the index
 
@@ -344,11 +344,11 @@ subrosa verifies the archive's SHA-256 against the lock and checks its gzip and 
 
 ## SR4009: vendor directory not written
 
-`sr vendor` writes the sources of each lock into the directory that the root `[vendor] dir` names, `vendor` by default. It replaces a vendor directory of subrosa or of Cargo, and an empty directory. A directory that holds other files stays as it is, so name another directory or remove the files. A write that fails names its path and its cause.
+`sr vendor` writes the sources of each lock into the directory that the root `[vendor] dir` names, `vendor` by default. It replaces a vendor directory of subrosa or of Cargo, and an empty directory. A directory that holds other files stays as it is, so name another directory or remove the files. For a write error, check space and write access at the named path. Run `sr vendor` again.
 
 ## SR4010: package without its registry
 
-`sr package` archives a package for the registry that its `publish` names. A package with no `publish` is private, so no registry takes it. A `publish` that names two registries leaves the registry open, so `--registry` names one of them. A registry that its `publish` does not name takes no archive of it.
+`sr package` archives a package for the registry that its `publish` names. A package with no `publish` is private, so no registry takes it. A `publish` that names two registries leaves the registry open, so `--registry` names one of them. A registry that its `publish` does not name takes no archive of it. For a publishable package, choose a registry listed in `publish` and pass its name with `--registry`.
 
 ## SR4011: edge that a registry cannot hold
 
@@ -364,7 +364,7 @@ The archive holds the files below the directory of its package. A build that rea
 
 ## SR4014: test edge left out of a cycle
 
-A warning: the package tests with a member that publishes, and that member needs the package through its normal or build dependencies. Neither could publish before the other, so the published form leaves out the test edge, and the tests of the published package do not build where they need that member. Each other test edge to a member that publishes stays, and that member publishes first.
+A warning: the package tests with a member that publishes, and that member needs the package through its normal or build dependencies. Neither could publish before the other, so the published form leaves out the test edge, and the tests of the published package do not build where they need that member. Each other test edge to a member that publishes stays, and that member publishes first. Move shared test helpers into a package that both packages can use without a dependency cycle.
 
 ## SR4015: mutually exclusive features
 
@@ -412,7 +412,7 @@ An entry of `[policy.allow] unused-dependencies` in the root manifest allows eac
 
 ## SR4026: a profile that instruments nothing
 
-`sr test --coverage <format>` runs the tests in the built-in profile `coverage`, which instruments each unit of a member. With `--coverage`, `--profile` must name `coverage` or a custom profile that inherits it. Another profile, also `--release`, instruments no unit, so the report would be empty. `sr fuzz` builds in the built-in profile `fuzz`, which gives each unit of the target the coverage of libFuzzer. Its `--profile` must name `fuzz` or a custom profile that inherits it, because libFuzzer finds no new input with no coverage.
+`sr test --coverage <format>` runs the tests in the built-in profile `coverage`, which instruments each unit of a member. With `--coverage`, `--profile` must name `coverage` or a custom profile that inherits it. Another profile, also `--release`, instruments no unit, so the report would be empty. `sr fuzz` builds in the built-in profile `fuzz`, which gives each unit of the target the coverage of libFuzzer. Its `--profile` must name `fuzz` or a custom profile that inherits it, because libFuzzer finds no new input with no coverage. Remove the profile override to use the default coverage or fuzz profile.
 
 ## SR4027: two documented crates with one crate name
 
@@ -420,7 +420,7 @@ rustdoc writes the docs of a crate into the directory of its crate name, so the 
 
 ## SR4028: no page to open
 
-`sr doc --open` opens the page of the first root crate of the request. The root crates are the library and the binaries of each package that the request names. A crate with `doc = false` is no root crate. When the request documents no root crate, there is no page to open. The docs that the request built stay, so the exit code stays 0.
+`sr doc --open` opens the page of the first root crate of the request. The root crates are the library and the binaries of each package that the request names. A crate with `doc = false` is no root crate. When the request documents no root crate, there is no page to open. The docs that the request built stay, so the exit code stays 0. Select a package with a documented library or binary, then run `sr doc --open` again.
 
 ## SR4029: two packages under one dependency name
 
@@ -432,23 +432,23 @@ A build writes each output into the store, which the `store` configuration key n
 
 ## SR5002: the store failed
 
-A file effect in the store failed: an output directory, a record, a dep-info file, the final flush, or a change of the private copy of `sr import --check`. The message names the path that failed, then the error of the host. Results that the build published before the error stay valid.
+A file effect in the store failed: an output directory, a record, a dep-info file, the final flush, or a change of the private copy of `sr import --check`. The message names the path that failed, then the error of the host. Results that the build published before the error stay valid. Check free space and permissions at the reported store path. Correct the filesystem error before you repeat the command.
 
 ## SR5003: build failed
 
-A compile failed, or the `[lints]` of the project deny a warning that it reported. The diagnostics are above. A note gives what rustc wrote outside its diagnostics, such as a panic or an internal compiler error, and names a compile that failed with no error. When the kernel refused a write of a proc macro, a note names each path and what the compile can write. A note names each shell variable the failed process read that the build environment omitted. Each action that does not need the crate still ran. The next build reuses its result. A compile that failed only for a denied warning keeps its result too. In `sr ci`, the help gives the command that compiles the crates of the check again.
+A compile failed, or the `[lints]` of the project deny a warning that it reported. The diagnostics are above. A note gives what rustc wrote outside its diagnostics, such as a panic or an internal compiler error, and names a compile that failed with no error. When the kernel refused a write of a proc macro, a note names each path and what the compile can write. A note names each shell variable the failed process read that the build environment omitted. Each action that does not need the crate still ran. The next build reuses its result. A compile that failed only for a denied warning keeps its result too. In `sr ci`, the help gives the command that compiles the crates of the check again. Fix the first compiler error or denied lint. In CI, rerun the compile command shown in the diagnostic.
 
 ## SR5004: a tool cannot start
 
-A program cannot start. It is the program of an action, such as `rustc`, the program of `sr run`, or an extension. It can also be the `sr` of a phase of `sr import --check`. The message names the program and the error of the host. The browser of `sr doc --open` that cannot start or open the page gives a warning, and the exit code stays 0: the docs exist.
+A program cannot start. It is the program of an action, such as `rustc`, the program of `sr run`, or an extension. It can also be the `sr` of a phase of `sr import --check`. The message names the program and the error of the host. The browser of `sr doc --open` that cannot start or open the page gives a warning, and the exit code stays 0: the docs exist. Check the named program path and execute permission. For a browser failure, open the generated page directly.
 
 ## SR5005: another tree for one key
 
-An action built a tree that differs from the tree in the record of its key. The first record stays. It is not an error, but a key misses an input, or a tool is not deterministic. The note names both tree digests.
+An action built a tree that differs from the tree in the record of its key. The first record stays. It is not an error, but a key misses an input, or a tool is not deterministic. Compare the outputs for the two tree digests. Check the action for undeclared inputs or nondeterministic output.
 
 ## SR5006: event log not written
 
-A build ran, but subrosa could not write its event log into the state directory of the workspace in the store, or the mark that names the build there until it writes its log. The build and its results are correct, and the next build that runs writes a new log. With no mark, a kill of the build goes unseen by `sr query timings` and `sr why rebuild`.
+A build ran, but subrosa could not write its event log into the state directory of the workspace in the store, or the mark that names the build there until it writes its log. The build and its results are correct, and the next build that runs writes a new log. With no mark, a kill of the build goes unseen by `sr query timings` and `sr why rebuild`. Restore write access and free space in the workspace state directory. Run the build again to record its events.
 
 ## SR5007: no event log
 
@@ -460,7 +460,7 @@ A build ran, but subrosa could not write its event log into the state directory 
 
 ## SR5009: a build script failed
 
-The build script of a package exited with a code other than 0, wrote `cargo::error`, or wrote a line that Cargo refuses. A kernel memory kill reports the observed peak. The diagnostic holds each message and the head of the output of the script. When the kernel refused a write of the script, a note names each path and what the script can write. A note names each shell variable the failed script read that the build environment omitted. Each action that does not need the package still ran. When rustc found no standard library of a target (E0463), as in a nested `cargo build --target`, a note names the target. The help then gives the line of `[toolchain] std` that adds it.
+The build script of a package exited with a code other than 0, wrote `cargo::error`, or wrote a line that Cargo refuses. A kernel memory kill reports the observed peak. The diagnostic holds each message and the head of the output of the script. When the kernel refused a write of the script, a note names each path and what the script can write. A note names each shell variable the failed script read that the build environment omitted. Each action that does not need the package still ran. When rustc found no standard library of a target (E0463), as in a nested `cargo build --target`, a note names the target. The help then gives the line of `[toolchain] std` that adds it. Fix the first error from the build script. For a denied write, direct the output to the permitted directory.
 
 ## SR5011: a build script ran a command of Cargo
 
@@ -468,11 +468,11 @@ The build script of a package ran a command of `$CARGO` that subrosa does not an
 
 ## SR5012: an input changed while its action ran
 
-A file that an action read changed while the action ran, or its times cannot show that it did not. subrosa keeps no result of that run, so the next build runs the action again. The build goes on with the outputs of that run. When the file shows a change from another writer than the build, the build then fails with SR5032. Times that only cannot show that the file stayed, such as times in whole seconds just before the run, fail nothing. The message names the file and the crate.
+A file that an action read changed while the action ran, or its times cannot show that it did not. subrosa keeps no result of that run, so the next build runs the action again. The build goes on with the outputs of that run. When the file shows a change from another writer than the build, the build then fails with SR5032. Times that only cannot show that the file stayed, such as times in whole seconds just before the run, fail nothing. Let writes to the named input finish, then rebuild the affected crate.
 
 ## SR5013: a final artifact cannot be written
 
-After a build, subrosa copies the selected public products from the store into `target/`. A copy, or its rename onto the file in `target/`, failed. `sr doc` also writes its doc directory, `target/doc`: the copy of the docs of the dependencies, or its state. `sr test --run-bundle` writes each file of the tests of its bundle into `target/`. `sr test --verify-reuse` writes the output of each pass that differed below `verify-reuse/` in the profile directory of `target/`. The message names the file and the error of the host. The store keeps each result. The next build writes a final file again, and the next verification that differs writes its output again.
+After a build, subrosa copies the selected public products from the store into `target/`. A copy, or its rename onto the file in `target/`, failed. `sr doc` also writes its doc directory, `target/doc`: the copy of the docs of the dependencies, or its state. `sr test --run-bundle` writes each file of the tests of its bundle into `target/`. `sr test --verify-reuse` writes the output of each pass that differed below `verify-reuse/` in the profile directory of `target/`. The message names the file and the error of the host. The store keeps each result. The next build writes a final file again, and the next verification that differs writes its output again. Close programs that hold the destination open. Check its write access and free space, then repeat the command.
 
 ## SR5014: the tracer does not serve the host of the toolchain
 
@@ -484,11 +484,11 @@ A package has one test crate, `tests/main.rs`, and each other file of `tests/` i
 
 ## SR5016: a native compiler or linker cannot start or prepare its inputs
 
-A Mac build script needs the selected C or C++ compiler and SDK. A Mac link resolves immutable object paths before clang runs. A managed MSVC link uses stable temporary paths before LLD runs. Its arguments cannot be prepared, or the linker cannot start. The compiler reports the failed link. On each target, subrosa also gives stable object names to the archive of each incremental library after its compile, so that each store builds the same archive. When it cannot read that archive, the message names the package. subrosa publishes no result of that action. The note gives the error of the host.
+A Mac build script needs the selected C or C++ compiler and SDK. A Mac link resolves immutable object paths before clang runs. A managed MSVC link uses stable temporary paths before LLD runs. Its arguments cannot be prepared, or the linker cannot start. The compiler reports the failed link. On each target, subrosa also gives stable object names to the archive of each incremental library after its compile, so that each store builds the same archive. When it cannot read that archive, the message names the package. subrosa publishes no result of that action. Check the compiler, linker, SDK, or input path named in the host error. Restore the missing tool or file.
 
 ## SR5017: a test or a bench failed
 
-A run of `sr test`, `sr bench`, or `sr fuzz` failed: a case failed, or the binary of the run did not exit with 0. subrosa prints the output of each failed run first, then SR5077 for each failed case, or SR5062 for a failed campaign of `sr fuzz`. SR5017 counts the cases.
+A run of `sr test`, `sr bench`, or `sr fuzz` failed: a case failed, or the binary of the run did not exit with 0. subrosa prints the output of each failed run first, then SR5077 for each failed case, or SR5062 for a failed campaign of `sr fuzz`. Follow the preceding case or fuzz diagnostic to reproduce the failure. Fix it, then repeat the original command.
 
 ## SR5018: format drift
 
@@ -496,7 +496,7 @@ A run of `sr test`, `sr bench`, or `sr fuzz` failed: a case failed, or the binar
 
 ## SR5019: rustfmt failed
 
-rustfmt could not check or rewrite a crate root, or format the text of `sr fmt --stdin`, for example because a file does not parse. The note gives what rustfmt printed.
+rustfmt could not check or rewrite a crate root, or format the text of `sr fmt --stdin`, for example because a file does not parse. Correct the syntax or file error in the rustfmt output, then run `sr fmt` again.
 
 ## SR5020: a filesystem has no headroom
 
@@ -508,11 +508,11 @@ A filesystem that a command writes has fewer free bytes than its floor, a quarte
 
 ## SR5022: cleanup left a file
 
-A sweep of the store, `sr clean`, or the end of `sr import --check` could not remove a file or a directory. For example, a build or a test holds `target/`, or a program on Windows holds the file. The warning names the path. The next sweep or the next `sr clean` tries it again.
+A sweep of the store, `sr clean`, or the end of `sr import --check` could not remove a file or a directory. For example, a build or a test holds `target/`, or a program on Windows holds the file. The warning names the path. Close the process that holds the path. Repeat the cleanup operation.
 
 ## SR5023: machine admission failed
 
-subrosa cannot start or use this user's machine admission service. The diagnostic names the failed resource. When the service ends, each client starts the next service and goes on: its processes keep their CPU slots, and each wait goes to the next service. A client that cannot start the next service stops its process trees before their CPU slots return. A memory request that cannot fit reports its required capacity.
+subrosa cannot start or use this user's machine admission service. The diagnostic names the failed resource. When the service ends, each client starts the next service and goes on: its processes keep their CPU slots, and each wait goes to the next service. A client that cannot start the next service stops its process trees before their CPU slots return. A memory request that cannot fit reports its required capacity. Restore access to the named resource. For a request above capacity, reduce its memory requirement or use a larger host.
 
 ## SR5024: a test ran longer than its timeout
 
@@ -532,7 +532,7 @@ A case of a run of `sr test` failed, then passed when its `retries` ran it again
 
 ## SR5028: a test run has no recorded outcome
 
-`sr test --failed` runs only the cases whose last recorded outcome failed. subrosa records the outcome of each case of each run. This run unit has no record: it never ran in this workspace, or GC removed its record. So each of its cases runs, and the run records them.
+`sr test --failed` runs only the cases whose last recorded outcome failed. subrosa records the outcome of each case of each run. This run unit has no record: it never ran in this workspace, or GC removed its record. Let this run finish to record the outcomes. A later `sr test --failed` can use them.
 
 ## SR5029: work waits for machine admission
 
@@ -556,7 +556,7 @@ A crate of a root package of `sr test`, `sr bench`, or `sr fuzz` names features 
 
 ## SR5034: a plan of `sr ci` has no source
 
-A plan of `sr ci` binds the commit of `HEAD` and each change of the worktree, so that each shard can check that it runs the same source. A host can check no other source without git. The message gives why git cannot compare the worktree with `HEAD`. Plan and run each shard in a git worktree of the commit to check.
+A plan of `sr ci` binds the commit of `HEAD` and each change of the worktree, so that each shard can check that it runs the same source. A host can check no other source without git. The message gives why git cannot compare the worktree with `HEAD`. Create the plan and run each shard in a Git worktree of the commit to check.
 
 ## SR5035: a plan file is not intact
 
@@ -564,7 +564,7 @@ A plan of `sr ci` binds the commit of `HEAD` and each change of the worktree, so
 
 ## SR5036: a plan is of another source or release
 
-A plan, its shards, and `sr ci verify` must run one release of subrosa. Before it runs, `sr ci --partition` also checks the commit of `HEAD`, each change of the worktree, the build toolchain, and the policy against its plan. One of them differs, so the shard runs nothing, because its results would not count. The message names the first input that differs. Plan again, or run each shard with the release, the commit, the toolchain, and the policy of its plan.
+A plan, its shards, and `sr ci verify` must run one release of subrosa. Before it runs, `sr ci --partition` also checks the commit of `HEAD`, each change of the worktree, the build toolchain, and the policy against its plan. One of them differs, so the shard runs nothing, because its results would not count. The message names the first input that differs. Generate a new plan, or use the release, commit, toolchain, and policy that produced the existing plan.
 
 ## SR5037: edit set failed in the workspace
 
@@ -612,7 +612,7 @@ The words of `sr test` before `--` select its tests: `package:<pattern>`, `crate
 
 ## SR5048: work waits for the lock of the workspace
 
-Another process holds the workspace lock while it validates and publishes an edit. The notice identifies the holder when its record is available. subrosa waits up to 30 seconds. An interrupt or timeout ends the wait and leaves the holder in control.
+Another process holds the workspace lock while it validates and publishes an edit. The notice identifies the holder when its record is available. subrosa waits up to 30 seconds. An interrupt or timeout ends the wait and leaves the holder in control. Wait for the process that holds the lock. Repeat the command if the wait expires.
 
 ## SR5049: a command wrote more than the store budget
 
@@ -628,7 +628,7 @@ On Unix, the store root that the `store` key names belongs to another user, who 
 
 ## SR5052: a compile-fail case does not give its expected diagnostics
 
-A case of a crate of kind `ui` must fail to compile, and its normalized diagnostics must equal its expected file `<case>.stderr`. The message gives the reason: the diagnostics differ from the file, the file is missing or does not read, or the case compiled. The output of the case shows the diff or the diagnostics. When the diagnostics are right, `sr test --bless` writes the file. A case that compiled needs a change of its source.
+A case of a crate of kind `ui` must fail to compile, and its normalized diagnostics must equal its expected file `<case>.stderr`. The message gives the reason: the diagnostics differ from the file, the file is missing or does not read, or the case compiled. The output of the case shows the diff or the diagnostics. Review the diff. Run `sr test --bless` only if the new diagnostics are correct. Fix the source if the case unexpectedly compiled.
 
 ## SR5053: two crates give one final file
 
@@ -644,11 +644,11 @@ A bundle holds no test that compiles when it runs: rustdoc compiles each doctest
 
 ## SR5060: a coverage tool failed
 
-After the runs of a coverage run, `llvm-profdata` merges the counter files of each process, and `llvm-cov` writes each report. The tool named in the message did not start or failed, and the notes give its standard error. The runs keep their outcomes. The tools come from the component `llvm-tools` of the toolchain of the build.
+After the runs of a coverage run, `llvm-profdata` merges the counter files of each process, and `llvm-cov` writes each report. The tool named in the message did not start or failed, and the notes give its standard error. The runs keep their outcomes. The tools come from the component `llvm-tools` of the toolchain of the build. Check the named tool and its input files. Restore the matching `llvm-tools` component if the tool is missing.
 
 ## SR5061: a coverage run with no counters
 
-No process of an instrumented binary ended in the coverage run, so no counter file holds a count, and subrosa writes no report. The words of `sr test` can select only doctests, which a coverage run does not build, or a selection can leave each test out.
+No process of an instrumented binary ended in the coverage run, so no counter file holds a count, and subrosa writes no report. The words of `sr test` can select only doctests, which a coverage run does not build, or a selection can leave each test out. Select a test that runs an instrumented binary, then repeat the coverage command.
 
 ## SR5062: a fuzz process failed
 
@@ -656,7 +656,7 @@ A campaign of `sr fuzz`, its run of one input with `--input`, or its merge with 
 
 ## SR5063: a fuzz crate with no input
 
-`sr test kind:fuzz` replays each input of `corpus/<crate>/` of each fuzz crate. The corpus of the fuzz crate that the message names holds no file, so its replay starts no process. `cargo fuzz init` makes git ignore `corpus/`, so a corpus can be local only. Commit an input to the corpus, or leave the crate out with `!crate:<name>`.
+`sr test kind:fuzz` replays each input of `corpus/<crate>/` of each fuzz crate. The corpus of the fuzz crate that the message names holds no file, so its replay starts no process. `cargo fuzz init` makes git ignore `corpus/`, so a corpus can be local only. Add a representative input to the corpus and commit it. To exclude this crate, pass `!crate:<name>`.
 
 ## SR5064: a corpus input whose name is no UTF-8
 
@@ -664,11 +664,11 @@ Each input of the corpus `corpus/<crate>/` of a fuzz crate is a case of `sr test
 
 ## SR5065: work waits for the doc directory
 
-One `sr doc` at a time writes the doc directory of a worktree, `target/doc`. Another `sr doc` of the worktree holds it, so this run waits before it builds. Then it reads the state that the other run wrote, and builds what that state needs. The wait holds no CPU slot. An interrupt stops the wait, and the run writes nothing.
+One `sr doc` at a time writes the doc directory of a worktree, `target/doc`. Another `sr doc` of the worktree holds it, so this run waits before it builds. Then it reads the state that the other run wrote, and builds what that state needs. The wait holds no CPU slot. An interrupt stops the wait, and the run writes nothing. Wait for the current documentation build to finish, or stop the waiting command.
 
 ## SR5066: work waits for the docs of the dependencies
 
-The dependencies of a doc request are one result of the store, the group. Another `sr doc`, also of another worktree, documents the same dependencies and holds the claim of the group. So this run waits until that run records those docs, or gives them up when a step of the group fails or the run ends. Then this run takes those docs, or documents the dependencies when that run left none. The wait holds no CPU slot.
+The dependencies of a doc request are one result of the store, the group. Another `sr doc`, also of another worktree, documents the same dependencies and holds the claim of the group. So this run waits until that run records those docs, or gives them up when a step of the group fails or the run ends. Then this run takes those docs, or documents the dependencies when that run left none. The wait holds no CPU slot. Let the other documentation build finish. The waiting command then continues on its own.
 
 ## SR5067: a path that is not UTF-8
 
@@ -684,11 +684,11 @@ The kernel killed the process tree of a case of `sr test` for memory with no mor
 
 ## SR5070: a seed that fixes no entropy
 
-`sr test --seed` serves the entropy of each test from its seed through the tracer. The tracer does not run on this host, so each test gets the entropy of the host, and the seed fixes none of it. The tests run as they do with no seed.
+`sr test --seed` serves the entropy of each test from its seed through the tracer. The tracer does not run on this host, so each test gets the entropy of the host, and the seed fixes none of it. Run the seeded test on a host with tracer support when you need repeatable entropy.
 
 ## SR5071: a child cannot start
 
-subrosa starts each child through a start helper. The helper leads the session of a child with no terminal, joins its memory group, records its process group with the guardian, gives the kernel the write rule of a build script of a dependency or of a compile, and executes the program. The message names the step that failed and its cause. The child exits with 127, and no program runs outside its session, its group, its rule, or the guardian.
+subrosa starts each child through a start helper. The helper leads the session of a child with no terminal, joins its memory group, records its process group with the guardian, gives the kernel the write rule of a build script of a dependency or of a compile, and executes the program. The message names the step that failed and its cause. The child exits with 127, and no program runs outside its session, its group, its rule, or the guardian. Check access to the executable and the resource named for the failed step. Correct the host error before starting the child again.
 
 ## SR5072: a test that passes only in one process with the other tests of its binary
 
@@ -712,11 +712,11 @@ A busy directory or a file error can stop installation. An ambiguous legacy inst
 
 ## SR5077: a test failed
 
-A case of a run of `sr test` or `sr bench` failed, or a run failed with no failed case. The output of the run is above. When the output names where the thread of the case panicked last, in a file below the root, the diagnostic shows that line. The output names the thread of a panic and no process. So a crate with `harness = false` shows the last panic of its run, and a test that runs its own binary again shows the last panic of its name. Each can be the panic of a process that the test started. The help gives the command that runs the case again: its package, the options that build its binary, its whole name, its seed when it ran with one, and the words after `--`. SR5017 then counts the cases.
+A case of a run of `sr test` or `sr bench` failed, or a run failed with no failed case. The output of the run is above. When the output names where the thread of the case panicked last, in a file below the root, the diagnostic shows that line. The output names the thread of a panic and no process. So a crate with `harness = false` shows the last panic of its run, and a test that runs its own binary again shows the last panic of its name. Each can be the panic of a process that the test started. The help gives the command that runs the case again: its package, the options that build its binary, its whole name, its seed when it ran with one, and the words after `--`. Run the command in the help line to reproduce that case with the same arguments and seed.
 
 ## SR5078: no write rule on this host
 
-A build script of a dependency and a compile that loads a proc macro run the code of others. On a host that can, the kernel lets that code write only below its own directories. On Linux, the rule needs Landlock of ABI 2 or later: a kernel from 5.19, with Landlock among its security modules, and a sandbox that permits the system calls of Landlock. This host has none, so that code can write each path that the user can. The build is correct. The warning comes one time in a command that runs such code.
+A build script of a dependency and a compile that loads a proc macro run the code of others. On a host that can, the kernel lets that code write only below its own directories. On Linux, the rule needs Landlock of ABI 2 or later: a kernel from 5.19, with Landlock among its security modules, and a sandbox that permits the system calls of Landlock. This host has none, so that code can write each path that the user can. The build is correct. The warning comes one time in a command that runs such code. Use a host with the required write protection for builds that need it.
 
 ## SR5080: a team build stays local or fails
 
@@ -760,7 +760,7 @@ subrosa resolved a domain but could not write its lock: the directory cannot be 
 
 ## SR6010: no solution
 
-No set of versions meets each requirement of the domain together with its policy. The validator checked the proof, and each note states one step of it. Each help line is a fix that a solve proved: one edit of a requirement or of the policy. Or `sr update --precise` names a version that no requirement takes, or a revision that no git source of the package takes: a `rev` of a full revision keeps its revision.
+No set of versions meets each requirement of the domain together with its policy. The validator checked the proof, and each note states one step of it. Each help line is a fix that a solve proved: one edit of a requirement or of the policy. Or `sr update --precise` names a version that no requirement takes, or a revision that no git source of the package takes: a `rev` of a full revision keeps its revision. Apply a suggested requirement change that meets your policy, or select a revision that the source accepts.
 
 ## SR6011: a checksum of a lock differs
 
@@ -776,7 +776,7 @@ A root `[patch]` entry replaces a package, and no package of the resolved graph 
 
 ## SR6014: the `rust-version` promise does not hold
 
-The named solution `msrv` of a lock proves that the users of each member build it with its `rust-version`: it resolves the requirements outside the test tables with each version within that rustc. No such versions exist. The `default` solution, which development builds, stays usable. The notes give the proof, and each help line is a fix that a solve proved. `sr check --msrv` fails a context with this error when the lock holds no such solution, and when the lock binds no requirement of a member that the context reaches. `sr update` solves each bound again.
+The named solution `msrv` of a lock proves that the users of each member build it with its `rust-version`: it resolves the requirements outside the test tables with each version within that rustc. No such versions exist. The `default` solution, which development builds, stays usable. The notes give the proof, and each help line is a fix that a solve proved. `sr check --msrv` fails a context with this error when the lock holds no such solution, and when the lock binds no requirement of a member that the context reaches. `sr update` solves each bound again. Select dependency versions compatible with the promised compiler. Run `sr update` and `sr check --msrv` to verify the result.
 
 ## SR6015: a resolve needs versions that subrosa cannot read
 
@@ -800,7 +800,7 @@ The supply-chain check needs a RustSec archive with the configured SHA-256. Rest
 
 ## SR6020: a package violates supply-chain policy
 
-A required context includes a package that the project policy rejects. The finding names the rule and the correction. Each exception needs a reason and an expiry date.
+A required context includes a package that the project policy rejects. Apply the correction for the named rule, then run `sr ci --locked` again. Each exception needs a reason and an expiry date.
 
 ## SR7001: no trusted roots
 
@@ -812,7 +812,7 @@ subrosa connects only with TLS 1.3, and the origin offers TLS 1.2 or older. Each
 
 ## SR7003: certificate refused
 
-The verifier of the host refused the certificate of the origin: it expired, it names another host, its signature is broken, or no root that the host trusts signs it. A proxy that inspects TLS needs its root in the store of the host, or in a PEM bundle that the key `tls-roots` names.
+The verifier of the host refused the certificate of the origin: it expired, it names another host, its signature is broken, or no root that the host trusts signs it. A proxy that inspects TLS needs its root in the store of the host, or in a PEM bundle that the key `tls-roots` names. Verify the origin hostname and certificate chain. Ask the origin operator to renew an expired certificate.
 
 ## SR7004: request failed
 
@@ -820,11 +820,11 @@ A request of the network failed: subrosa found no address of the host, could not
 
 ## SR7005: credential not available
 
-A registry asks for a credential: its `config.json` holds `auth-required`, or it answers 401. subrosa takes the token from the variable of the registry (`CARGO_REGISTRY_TOKEN` for `crates-io`, else `CARGO_REGISTRIES_<NAME>_TOKEN`). Else it asks the credential provider that `registries.<name>.credential-provider` names, through the protocol of Cargo (version 1). None gave a token, or the registry refused it. `cargo:token` reads only the variable. subrosa reads no token in plain text, such as `credentials.toml`: a keychain provider of Cargo reads the token that `cargo login` keeps.
+A registry asks for a credential: its `config.json` holds `auth-required`, or it answers 401. subrosa takes the token from the variable of the registry (`CARGO_REGISTRY_TOKEN` for `crates-io`, else `CARGO_REGISTRIES_<NAME>_TOKEN`). Else it asks the credential provider that `registries.<name>.credential-provider` names, through the protocol of Cargo (version 1). None gave a token, or the registry refused it. `cargo:token` reads only the variable. subrosa reads no token in plain text, such as `credentials.toml`: a keychain provider of Cargo reads the token that `cargo login` keeps. Supply a valid token through the named registry variable or sign in with the configured credential provider.
 
 ## SR7006: checksum log check failed
 
-`registries.<name>.log` selects the checksum log and its verification key. Each package entering a lock needs a signed tree that proves its name, version, and checksum. subrosa rejects an invalid signature, an invalid inclusion proof, or an entry for another package. Two checkpoints for one registry key must share an append-only history, including during concurrent verification. The command preserves the lock when verification fails.
+`registries.<name>.log` selects the checksum log and its verification key. Each package entering a lock needs a signed tree that proves its name, version, and checksum. subrosa rejects an invalid signature, an invalid inclusion proof, or an entry for another package. Two checkpoints for one registry key must share an append-only history, including during concurrent verification. The command preserves the lock when verification fails. Verify the configured registry and log key with their operator. Report a conflicting checkpoint before accepting a new lock.
 
 ## SR7007: not in the store, and offline
 
@@ -852,7 +852,7 @@ A warning: the registry made the change, a publish or a yank, and its index did 
 
 ## SR7013: warning of a registry
 
-A warning: the registry took the archive and warned about it, for example about a category or a badge that it does not know. The message gives the warning of the registry.
+A warning: the registry took the archive and warned about it, for example about a category or a badge that it does not know. Review the registry warning. Correct the named metadata for the next release.
 
 ## SR7014: no such version to yank
 
@@ -860,7 +860,7 @@ A warning: the registry took the archive and warned about it, for example about 
 
 ## SR7015: token of trusted publishing not revoked
 
-A warning: `sr publish` took a token of trusted publishing from the registry, and the revoke of it at the end of the command failed. The token holds until it ends, in at most 30 minutes, and it can publish only the packages of its trusted publisher.
+A warning: `sr publish` took a token of trusted publishing from the registry, and the revoke of it at the end of the command failed. The token holds until it ends, in at most 30 minutes, and it can publish only the packages of its trusted publisher. Ask the registry operator to revoke the token if it is still active. Check publication activity during its lifetime.
 
 ## SR7016: release refused
 
@@ -880,11 +880,11 @@ subrosa fetches a git source with the git of the machine, which must be 2.30 or 
 
 ## SR8003: git URL not safe
 
-subrosa fetches a git source only through `https` and `ssh`, and `file` for a path that the user wrote. A plain `http` or `git` URL sends the source with no protection, so subrosa names its `https` form. A URL with a credential would put it in the lock and in each source ID, so give the credential to a credential helper of git. A manifest writes ssh as `ssh://`, not in the form `user@host:path`.
+subrosa fetches a git source only through `https` and `ssh`, and `file` for a path that the user wrote. A plain `http` or `git` URL sends the source with no protection, so subrosa names its `https` form. A URL with a credential would put it in the lock and in each source ID, so give the credential to a credential helper of git. A manifest writes ssh as `ssh://`, not in the form `user@host:path`. Use the reported HTTPS URL or an SSH URL without an embedded secret.
 
 ## SR8004: git transport refused
 
-subrosa never runs a transport of git that can run a program or read the machine for a repository: `ext::`, `fd::`, each other `<transport>::` form, a scheme other than `https`, `ssh`, and `file`, a host or a user that starts with `-`, and a `file` URL or a path that a repository writes in its `.gitmodules`. subrosa checks each URL before git runs, and each git process allows only the protocols of its origin, also after a rewrite of `insteadOf`.
+subrosa never runs a transport of git that can run a program or read the machine for a repository: `ext::`, `fd::`, each other `<transport>::` form, a scheme other than `https`, `ssh`, and `file`, a host or a user that starts with `-`, and a `file` URL or a path that a repository writes in its `.gitmodules`. subrosa checks each URL before git runs, and each git process allows only the protocols of its origin, also after a rewrite of `insteadOf`. Replace the refused origin, submodule URL, or Git URL rewrite with an allowed HTTPS or SSH URL.
 
 ## SR8005: git failed
 
@@ -896,11 +896,11 @@ The origin has no branch, tag, or reference of the name, or no revision of the h
 
 ## SR8007: package not in the git repository
 
-The tree of the revision of a git source holds no package of the name that a dependency names. subrosa reads each `Cargo.toml` of the tree as Cargo walks it: no directory whose name starts with `.`, no `target` beside a manifest, and no submodule. The note names each package of the tree.
+The tree of the revision of a git source holds no package of the name that a dependency names. subrosa reads each `Cargo.toml` of the tree as Cargo walks it: no directory whose name starts with `.`, no `target` beside a manifest, and no submodule. Select a package listed in the note, or pin a revision that contains the required package.
 
 ## SR8008: git tree refused
 
-The tree of a git source breaks a rule of the store: an entry with a name that is not one name on each host, a component that names `.git` on some host, a link outside the tree, or a `.gitmodules` that does not read as git reads it. subrosa publishes no tree of it.
+The tree of a git source breaks a rule of the store: an entry with a name that is not one name on each host, a component that names `.git` on some host, a link outside the tree, or a `.gitmodules` that does not read as git reads it. subrosa publishes no tree of it. Fix the named entry in the source repository. Pin a revision with a portable path and links inside the tree.
 
 ## SR9001: internal error
 

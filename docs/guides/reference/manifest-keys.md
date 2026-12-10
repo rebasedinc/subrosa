@@ -257,6 +257,97 @@ subrosa writes this page from the key tables of `subrosa.toml` (`sr debug refere
 | `supply-chain` | The snapshot, licenses, sources, package rules, and dated exceptions for the supply-chain check. |
 | `features` | The feature sets that `sr ci` checks for this package. Give a mode or list individual features and modes such as `mode:default`. Values: `none`, `default`, `each`, `all`. |
 
+## `[policy.supply-chain]`
+
+| Key | What it sets |
+| --- | --- |
+| `snapshot` | The RustSec archive and its SHA-256 digest. The default is the snapshot of this release. |
+| `scope` | Use `plans` (the default) for packages in the selected builds. Use `full-lock` to include every locked package. |
+| `registry-advisories-only` | Set to true to check advisories only for packages from their registry. |
+| `unknown-registries` | The level for an unlisted registry. Use `allow`, `warn`, or `deny` (the default). |
+| `unknown-git` | The level for an unlisted Git source. Use `allow`, `warn`, or `deny` (the default). |
+| `git-organizations` | Allowed Git organizations as a list of `host/owner` strings. |
+| `unmaintained` | Which dependencies to check for unmaintained advisories. Use `all`, `workspace`, `transitive`, or `none`. |
+| `unsound` | Which dependencies to check for unsound advisories. Use `all`, `workspace`, `transitive`, or `none`. |
+| `all-features` | Set to true to check plans with all features. |
+| `no-default-features` | Set to true to check plans without default features. |
+| `private-licenses` | Registry names for private packages exempt from license checks. An empty list exempts packages that cannot publish. |
+| `build-scripts` | Package names allowed to run build scripts. Omit this list to permit all build scripts. |
+| `build-scripts-workspace` | Whether the build script list also applies to workspace members. The default is true. |
+| `skip-duplicates` | Package entries exempt from duplicate checks. Each entry can include a version range and dependency depth. |
+| `skip-forwarded-duplicates` | Set to true to skip duplicates whose direct dependents all have the same name as the package. |
+| `licenses` | Allowed SPDX license identifiers. The default list contains `MIT` and `Apache-2.0`. |
+| `registries` | Allowed registry sources. The default list contains `crates-io`. |
+| `git` | Allowed Git source URLs. |
+| `targets` | Target triples for the build plans to check. |
+| `deny` | Package restrictions by name, version range, and direct dependent. |
+| `features` | Allowed or denied features for a package. |
+| `exceptions` | Exceptions by package and rule. Each entry needs a reason and an expiry date. |
+| `yanked` | The level for a yanked package. Use `allow`, `warn`, or `deny` (the default). |
+| `duplicates` | The level for duplicate packages. Use `allow` (the default), `warn`, or `deny`. |
+| `wildcards` | The level for wildcard dependency requirements. Use `allow` (the default), `warn`, or `deny`. |
+| `wildcard-paths` | Set to true to permit wildcard requirements on private path dependencies. |
+| `unused-advisories` | The level for unused advisory exceptions. Use `allow` (the default), `warn`, or `deny`. |
+| `unused-licenses` | The level for unused license exceptions. Use `allow` (the default), `warn`, or `deny`. |
+| `unused-allowed-licenses` | The level for unused entries in `licenses`. Use `allow` (the default), `warn`, or `deny`. |
+| `std-replacements` | The level for dependencies with a standard library replacement. Use `allow` (the default), `warn`, or `deny`. |
+| `license-confidence` | The minimum score for identifying a license from its file. Give a decimal number from 0.0 to 1.0. |
+| `clarify` | Reviewed license expressions for specific package files and checksums. |
+
+## `[policy.supply-chain.snapshot]`
+
+| Key | What it sets |
+| --- | --- |
+| `source` | The HTTPS URL or file path of the RustSec archive. |
+| `sha256` | The SHA-256 digest of the archive as 64 lowercase hexadecimal digits. |
+
+## `[[policy.supply-chain.deny]]`
+
+| Key | What it sets |
+| --- | --- |
+| `package` | The package name. |
+| `version` | The optional package version requirement. |
+| `via` | The direct dependents that restrict the scope of this entry. |
+| `reason` | Why the rule applies. |
+| `duplicates` | Set to true to apply this ban to duplicate versions of the package. |
+
+## `[[policy.supply-chain.features]]`
+
+| Key | What it sets |
+| --- | --- |
+| `package` | The package name. |
+| `allow` | Feature names that the policy permits. |
+| `deny` | Feature names that the policy prohibits. |
+| `exact` | Set to true to require the enabled features to match the allowed list. |
+
+## `[[policy.supply-chain.exceptions]]`
+
+| Key | What it sets |
+| --- | --- |
+| `package` | The package name. |
+| `via` | The direct dependents that restrict the scope of this entry. |
+| `reason` | Why the rule applies. |
+| `rule` | The rule or advisory identifier that the exception covers. |
+| `expires` | The date on which the exception ends, such as `2027-01-01`. |
+
+## `[[policy.supply-chain.clarify]]`
+
+| Key | What it sets |
+| --- | --- |
+| `package` | The package name. |
+| `file` | The license file path inside the package. |
+| `blake3` | The BLAKE3 digest as 64 lowercase hexadecimal digits. Supply exactly one checksum. |
+| `xxh32` | The unsigned 32-bit checksum used by cargo-deny. Supply exactly one checksum. |
+| `expression` | The reviewed SPDX license expression for those file contents. |
+
+## `[[policy.supply-chain.skip-duplicates]]`
+
+| Key | What it sets |
+| --- | --- |
+| `package` | The package name. |
+| `version` | The optional package version requirement. |
+| `depth` | The dependency depth to exempt, counting the named package as level one. Omit it to exempt only that package. |
+
 ## `[policy.allow]`
 
 | Key | What it sets |

@@ -1,5 +1,6 @@
 //! The native policy for packages in a CI plan.
 
+use super::manifest::{ManifestKey, has, key};
 use crate::{
     digest::{B3, Sha256},
     format::{
@@ -193,11 +194,192 @@ impl Supply {
     }
 }
 
+/// The parser and the manifest reference use the same key tables.
+pub(super) const KEYS: &[ManifestKey] = &[
+    key(
+        "snapshot",
+        "The RustSec archive and its SHA-256 digest. The default is the snapshot of this release.",
+    ),
+    key(
+        "scope",
+        "Use `plans` (the default) for packages in the selected builds. Use `full-lock` to include every locked package.",
+    ),
+    key(
+        "registry-advisories-only",
+        "Set to true to check advisories only for packages from their registry.",
+    ),
+    key(
+        "unknown-registries",
+        "The level for an unlisted registry. Use `allow`, `warn`, or `deny` (the default).",
+    ),
+    key(
+        "unknown-git",
+        "The level for an unlisted Git source. Use `allow`, `warn`, or `deny` (the default).",
+    ),
+    key(
+        "git-organizations",
+        "Allowed Git organizations as a list of `host/owner` strings.",
+    ),
+    key(
+        "unmaintained",
+        "Which dependencies to check for unmaintained advisories. Use `all`, `workspace`, `transitive`, or `none`.",
+    ),
+    key(
+        "unsound",
+        "Which dependencies to check for unsound advisories. Use `all`, `workspace`, `transitive`, or `none`.",
+    ),
+    key("all-features", "Set to true to check plans with all features."),
+    key(
+        "no-default-features",
+        "Set to true to check plans without default features.",
+    ),
+    key(
+        "private-licenses",
+        "Registry names for private packages exempt from license checks. An empty list exempts packages that cannot publish.",
+    ),
+    key(
+        "build-scripts",
+        "Package names allowed to run build scripts. Omit this list to permit all build scripts.",
+    ),
+    key(
+        "build-scripts-workspace",
+        "Whether the build script list also applies to workspace members. The default is true.",
+    ),
+    key(
+        "skip-duplicates",
+        "Package entries exempt from duplicate checks. Each entry can include a version range and dependency depth.",
+    ),
+    key(
+        "skip-forwarded-duplicates",
+        "Set to true to skip duplicates whose direct dependents all have the same name as the package.",
+    ),
+    key(
+        "licenses",
+        "Allowed SPDX license identifiers. The default list contains `MIT` and `Apache-2.0`.",
+    ),
+    key(
+        "registries",
+        "Allowed registry sources. The default list contains `crates-io`.",
+    ),
+    key("git", "Allowed Git source URLs."),
+    key("targets", "Target triples for the build plans to check."),
+    key(
+        "deny",
+        "Package restrictions by name, version range, and direct dependent.",
+    ),
+    key("features", "Allowed or denied features for a package."),
+    key(
+        "exceptions",
+        "Exceptions by package and rule. Each entry needs a reason and an expiry date.",
+    ),
+    key(
+        "yanked",
+        "The level for a yanked package. Use `allow`, `warn`, or `deny` (the default).",
+    ),
+    key(
+        "duplicates",
+        "The level for duplicate packages. Use `allow` (the default), `warn`, or `deny`.",
+    ),
+    key(
+        "wildcards",
+        "The level for wildcard dependency requirements. Use `allow` (the default), `warn`, or `deny`.",
+    ),
+    key(
+        "wildcard-paths",
+        "Set to true to permit wildcard requirements on private path dependencies.",
+    ),
+    key(
+        "unused-advisories",
+        "The level for unused advisory exceptions. Use `allow` (the default), `warn`, or `deny`.",
+    ),
+    key(
+        "unused-licenses",
+        "The level for unused license exceptions. Use `allow` (the default), `warn`, or `deny`.",
+    ),
+    key(
+        "unused-allowed-licenses",
+        "The level for unused entries in `licenses`. Use `allow` (the default), `warn`, or `deny`.",
+    ),
+    key(
+        "std-replacements",
+        "The level for dependencies with a standard library replacement. Use `allow` (the default), `warn`, or `deny`.",
+    ),
+    key(
+        "license-confidence",
+        "The minimum score for identifying a license from its file. Give a decimal number from 0.0 to 1.0.",
+    ),
+    key(
+        "clarify",
+        "Reviewed license expressions for specific package files and checksums.",
+    ),
+];
+pub(super) const SNAPSHOT: &[ManifestKey] = &[
+    key("source", "The HTTPS URL or file path of the RustSec archive."),
+    key(
+        "sha256",
+        "The SHA-256 digest of the archive as 64 lowercase hexadecimal digits.",
+    ),
+];
+const PACKAGE: ManifestKey = key("package", "The package name.");
+const VERSION: ManifestKey = key("version", "The optional package version requirement.");
+const VIA: ManifestKey = key("via", "The direct dependents that restrict the scope of this entry.");
+const REASON: ManifestKey = key("reason", "Why the rule applies.");
+pub(super) const DENY: &[ManifestKey] = &[
+    PACKAGE,
+    VERSION,
+    VIA,
+    REASON,
+    key(
+        "duplicates",
+        "Set to true to apply this ban to duplicate versions of the package.",
+    ),
+];
+pub(super) const FEATURES: &[ManifestKey] = &[
+    PACKAGE,
+    key("allow", "Feature names that the policy permits."),
+    key("deny", "Feature names that the policy prohibits."),
+    key(
+        "exact",
+        "Set to true to require the enabled features to match the allowed list.",
+    ),
+];
+pub(super) const EXCEPTIONS: &[ManifestKey] = &[
+    PACKAGE,
+    VIA,
+    REASON,
+    key("rule", "The rule or advisory identifier that the exception covers."),
+    key("expires", "The date on which the exception ends, such as `2027-01-01`."),
+];
+pub(super) const CLARIFY: &[ManifestKey] = &[
+    PACKAGE,
+    key("file", "The license file path inside the package."),
+    key(
+        "blake3",
+        "The BLAKE3 digest as 64 lowercase hexadecimal digits. Supply exactly one checksum.",
+    ),
+    key(
+        "xxh32",
+        "The unsigned 32-bit checksum used by cargo-deny. Supply exactly one checksum.",
+    ),
+    key(
+        "expression",
+        "The reviewed SPDX license expression for those file contents.",
+    ),
+];
+pub(super) const SKIP: &[ManifestKey] = &[
+    PACKAGE,
+    VERSION,
+    key(
+        "depth",
+        "The dependency depth to exempt, counting the named package as level one. Omit it to exempt only that package.",
+    ),
+];
+
 /// Reads each policy key once. An unknown key cannot silently turn off a check.
 pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, String> {
-    let keys = |table: &Table<'_>, allowed: &[&str]| {
+    let keys = |table: &Table<'_>, allowed: &[ManifestKey]| {
         doc.entries(table)
-            .find(|(key, _)| !allowed.contains(&key.name.as_ref()))
+            .find(|(key, _)| !has(allowed, &key.name))
             .map_or(Ok(()), |(key, _)| {
                 Err(format!("unknown supply-chain key `{}`", key.name))
             })
@@ -224,43 +406,7 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
             })
             .transpose()
     };
-    keys(
-        table,
-        &[
-            "snapshot",
-            "scope",
-            "registry-advisories-only",
-            "unknown-registries",
-            "unknown-git",
-            "git-organizations",
-            "unmaintained",
-            "unsound",
-            "all-features",
-            "no-default-features",
-            "private-licenses",
-            "build-scripts",
-            "build-scripts-workspace",
-            "skip-duplicates",
-            "skip-forwarded-duplicates",
-            "licenses",
-            "registries",
-            "git",
-            "targets",
-            "deny",
-            "features",
-            "exceptions",
-            "yanked",
-            "duplicates",
-            "wildcards",
-            "wildcard-paths",
-            "unused-advisories",
-            "unused-licenses",
-            "unused-allowed-licenses",
-            "std-replacements",
-            "license-confidence",
-            "clarify",
-        ],
-    )?;
+    keys(table, KEYS)?;
     let level = |name| -> Result<Option<String>, String> {
         match doc.string(table, name) {
             Ok(None) => Ok(None),
@@ -317,7 +463,7 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
         ..Supply::default()
     };
     if let Some(snapshot) = doc.table(table, "snapshot").map_err(|_| "`snapshot` needs a table")? {
-        keys(snapshot, &["source", "sha256"])?;
+        keys(snapshot, SNAPSHOT)?;
         let source = string(snapshot, "source")?;
         if source.contains("://") && !source.starts_with("https://") {
             return Err("a snapshot source needs HTTPS or a file path".to_owned());
@@ -348,7 +494,7 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
             };
             match key {
                 "skip-duplicates" => {
-                    keys(entry, &["package", "version", "depth"])?;
+                    keys(entry, SKIP)?;
                     let depth = match doc.get(entry, "depth").map(|v| &v.value) {
                         None => None,
                         Some(Value::Integer(n)) => Some(u32::try_from(*n).map_err(|_| "invalid dependency depth")?),
@@ -361,7 +507,7 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
                     });
                 }
                 "clarify" => {
-                    keys(entry, &["package", "file", "blake3", "xxh32", "expression"])?;
+                    keys(entry, CLARIFY)?;
                     let file = string(entry, "file")?;
                     if !std::path::Path::new(&file)
                         .components()
@@ -398,7 +544,7 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
                     });
                 }
                 "deny" => {
-                    keys(entry, &["package", "version", "via", "reason", "duplicates"])?;
+                    keys(entry, DENY)?;
                     policy.denied.push(Ban {
                         duplicates: flag(entry, "duplicates")?,
                         package,
@@ -408,7 +554,7 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
                     });
                 }
                 "features" => {
-                    keys(entry, &["package", "allow", "deny", "exact"])?;
+                    keys(entry, FEATURES)?;
                     let exact = match doc.get(entry, "exact").map(|node| &node.value) {
                         None => false,
                         Some(Value::Boolean(b)) => *b,
@@ -422,7 +568,7 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
                     });
                 }
                 _ => {
-                    keys(entry, &["package", "rule", "via", "reason", "expires"])?;
+                    keys(entry, EXCEPTIONS)?;
                     let date = match doc.get(entry, "expires").map(|node| &node.value) {
                         Some(Value::Datetime(d)) => Some(*d),
                         Some(Value::String(s)) => toml::Datetime::parse(s),

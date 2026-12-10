@@ -52,7 +52,7 @@ The earlier macOS check and build runs used mbx 1.31.0.
 
 An override in `SUBROSA_BENCH_SR` produces an unverified record. A verified record uses the release build of the measured checkout.
 The versions include the BLAKE3 digests of `sr` and mbx when the view uses them. Each view appends one record to
-`benchmarks/raw/<host>/hero.jsonl`. The record has the format of the `hero.json` asset of the website. Its member
+`benchmarks/raw/<host>/hero.jsonl`. The website uses the same record format. Its member
 `raw` holds each sample in run order, the tool order, the versions, the settings, each check, and the log directory.
 The log directory holds the output of each command. The record of the correctness view has counts in place of times.
 
@@ -136,16 +136,11 @@ The benchmark disables debug information and incremental compilation in both the
 The timed jobs include checkout, setup, cache restore, artifact transfer, and verification. Report cache seed jobs separately. The headline is the sum of
 the runner minutes of the jobs of a setup, in milliseconds. Its workflow and its results are in that repository.
 
-## Assemble the release asset
+## Publish benchmark evidence
 
-1. Collect `benchmarks/raw/<host>/hero.jsonl` of each host and the CI records.
-2. Keep the last record of each view and platform, and retain the comparison checks and samples:
+1. Collect the verified records for each measured workflow and platform.
+2. Commit the raw records in a dated directory under `benchmarks/hero/`. Keep the measured Subrosa revision in each record.
+3. Update `content/benchmark-campaign.json` in the website repository. Set `evidenceRevision` to the commit that contains the raw records.
+4. For each run, set `sourcePath` to its raw record file. Preserve the samples, revision, and comparison checks.
 
-   ```sh
-   jq -cs 'group_by(.workflow + .platform) | map(last | select(.verified) | .invalid = .raw.invalid | .raw |= ({invalid, samples, unix_seconds, checks} | with_entries(select(.value != null))))' benchmarks/raw/*/hero.jsonl ci.jsonl > hero.json
-   ```
-
-3. Upload the file to the release: `gh release upload <tag> hero.json`.
-
-The website reads the asset `hero.json` of the release. Each record names the measured commit. The website accepts a
-record only when that commit is the commit of the release.
+The website labels each result with its measured revision. The signed release contains the archives, checksums, signatures, and installers.

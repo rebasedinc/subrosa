@@ -59,9 +59,9 @@ These steps use `semver` 1.0.28. The examples show the final status line of each
 
    ```console
    $ sr build
-   build        passed    465ms  3 units compiled
-   Trial outputs in `target/.subrosa/semver-b85c52e4326f`. Run `sr import` to keep the project.
-   Import report: 2 unsupported above, 1 at a boundary, 5 native facilities. `sr import --check` gives each line.
+   build        passed    1.86s  3 units compiled
+   Trial outputs in `target/.subrosa/semver-7ee64a5c91aa`. Run `sr import` to keep the project.
+   Import report: 3 unsupported above, 1 at a boundary, 6 native facilities. `sr import --check` gives each line.
    ```
 
    subrosa writes its trial outputs under `target/.subrosa/`. The directory name includes a digest of the checkout path.
@@ -78,14 +78,14 @@ These steps use `semver` 1.0.28. The examples show the final status line of each
    $ sr import --check
    ```
 
-   After step 4, this preview took 0.93 seconds on the same Mac. It compiled one unit and reused two.
+   After step 4, this preview took 1.34 seconds on the same Mac. It compiled one unit.
    Use `sr import --trial` to time a cold build, reuse, and a source edit with an empty store.
 
 6. Review the warnings. Import the checkout.
 
    ```console
    $ sr import
-   Finished import in 1.42s · 2 manifests and 2 locks written · 4 unsupported, 8 at a boundary, 6 native facilities
+   Finished import in 943ms · 2 manifests and 2 locks written · 3 unsupported, 5 at a boundary, 6 native facilities
    ```
 
    The report names the files that change. [Migrate from Cargo](migrate.md) explains the warnings.
@@ -94,14 +94,14 @@ These steps use `semver` 1.0.28. The examples show the final status line of each
 
    ```console
    $ sr check
-   check        passed   14.67s  3 units compiled
+   check        passed   185ms  1 unit compiled · 2 units reused
    ```
 
-8. Build the library.
+8. Build the library. With unchanged inputs, this build reuses every unit from the trial.
 
    ```console
    $ sr build
-   build        passed    276ms  1 unit compiled · 2 units reused
+   build        passed     23ms  3 units reused
    ```
 
 9. Run the tests.

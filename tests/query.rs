@@ -406,16 +406,14 @@ fn interrupts_stop_the_query_and_a_second_one_exits_at_once() {
         let trace = scratch.0.join("trace.json");
         let fifo = unsaved_state(&scratch, &store);
         assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
-        let mut child = reaped::Reaped(Some(
+        let mut child = reaped::Reaped(Some(crate::spawn_interruptible(
             crate::support::sr(fixture())
                 .arg("--trace")
                 .arg(&trace)
                 .args(["query", "--set", &format!("store={}", store.display())])
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap(),
-        ));
+                .stderr(Stdio::null()),
+        )));
         let child = child.0.as_mut().unwrap();
         let pid = child.id().to_string();
         let interrupt = |signal: &str| assert!(Command::new("kill").args([signal, &pid]).status().unwrap().success());

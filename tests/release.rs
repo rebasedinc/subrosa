@@ -195,27 +195,116 @@ fn an_update_keeps_the_previous_version_and_a_rollback_restores_it() {
     succeeds(program, update);
     assert_eq!(fs::read(bin.join(program)).unwrap(), NEW);
     assert!(fs::read(bin.join(&previous)).unwrap() == running);
-    // An old installer used one name for a download or a displaced release. File times cannot identify its owner.
-    fs::remove_file(bin.join(&displaced)).unwrap();
-    fs::rename(bin.join(program), bin.join(&displaced)).unwrap();
-    fs::rename(bin.join(&previous), bin.join(program)).unwrap();
-    fs::write(bin.join(&previous), b"older backup").unwrap();
-    let ambiguous = sr(&bin, program, &fixture(), rollback);
-    assert_eq!(ambiguous.status.code(), Some(1));
-    let error = String::from_utf8(ambiguous.stderr).unwrap();
-    assert!(
-        error.starts_with("error[SR5074]") && error.contains(&displaced),
-        "{error}"
-    );
-    assert!(fs::read(bin.join(program)).unwrap() == running);
-    assert_eq!(fs::read(bin.join(&previous)).unwrap(), b"older backup");
-    assert_eq!(fs::read(bin.join(&displaced)).unwrap(), NEW);
     // An older fallback could leave the active name absent and the displaced executable callable.
     fs::remove_file(bin.join(&displaced)).unwrap();
-    fs::rename(bin.join(program), bin.join(&displaced)).unwrap();
+    fs::remove_file(bin.join(program)).unwrap();
+    fs::rename(bin.join(&previous), bin.join(&displaced)).unwrap();
     succeeds(&displaced, update);
     assert_eq!(fs::read(bin.join(program)).unwrap(), NEW);
     assert!(fs::read(bin.join(&previous)).unwrap() == running);
+}
+
+/// Legacy names and equal file times cannot identify the previous executable. A signed choice preserves each copy.
+/// The two interrupted states cover archival and activation. A confirmed retry must keep the original rollback.
+#[test]
+fn a_verified_release_recovers_an_ambiguous_installation_once() {
+    const EMPTY: &str = "b3:af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262";
+    let scratch = scratch::Scratch::new("legacy-release").unwrap();
+    for step in 0..3 {
+        let bin = scratch.join(step.to_string());
+        fs::create_dir(&bin).unwrap();
+        #[cfg(unix)]
+        let bin = fs::canonicalize(bin).unwrap();
+        let program = bin.join(RELEASE.1);
+        let previous = bin.join(RELEASE.1.replacen("sr", "sr-previous", 1));
+        let numbered = program.with_added_extension("4100.0");
+        let damaged = program.with_added_extension("4100.1");
+        let unreadable = program.with_added_extension("4100.2");
+        let helper = format!("installer{}", std::env::consts::EXE_SUFFIX);
+        fs::copy(env!("CARGO_BIN_EXE_sr"), bin.join(&helper)).unwrap();
+        let run = |args: &[&str]| sr(&bin, &helper, &fixture(), args);
+        let files: [(&Path, &[u8]); 4] = [
+            (&program, b"active"),
+            (&previous, b"older"),
+            (&numbered, NEW),
+            (&damaged, b""),
+        ];
+        for (path, bytes) in files {
+            fs::write(path, bytes).unwrap();
+            let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+        }
+        fs::create_dir(&unreadable).unwrap();
+        let update = &["self", "update", VERSION];
+        let rollback = &["self", "rollback"];
+        if step == 0 {
+            for request in [&rollback[..], &["self", "update"], &rollback[..]] {
+                let refused = run(request);
+                let error = String::from_utf8(refused.stderr).unwrap();
+                assert_eq!(refused.status.code(), Some(1), "{error}");
+                assert!(
+                    error.starts_with("error[SR5074]") && error.contains("self update VERSION"),
+                    "{error}"
+                );
+                for (path, bytes) in files {
+                    assert!(error.contains(&format!("`{}` b3:", path.display())), "{error}");
+                    assert_eq!(fs::read(path).unwrap(), bytes);
+                }
+                assert!(
+                    error.contains(EMPTY) && error.contains(&unreadable.display().to_string()),
+                    "{error}"
+                );
+                assert!(unreadable.is_dir());
+            }
+            let refused = run(&["self", "update", "0.2.0"]);
+            assert!(String::from_utf8(refused.stderr).unwrap().starts_with("error[SR7016]"));
+            for (path, bytes) in files {
+                assert_eq!(fs::read(path).unwrap(), bytes);
+            }
+        } else {
+            // The signed choice reached disk. Archival moved one file before the first interruption.
+            fs::write(bin.join(".sr-recovery"), NEW).unwrap();
+            fs::rename(&numbered, numbered.with_added_extension("legacy-0")).unwrap();
+            if step == 2 {
+                // A second interruption came after archival and backup, before activation.
+                for path in [&damaged, &unreadable, &previous] {
+                    fs::rename(path, path.with_added_extension("legacy-0")).unwrap();
+                }
+                fs::rename(bin.join(".sr-recovery"), bin.join(".sr-pending")).unwrap();
+                fs::rename(&program, &previous).unwrap();
+            }
+        }
+        for _ in 0..2 {
+            let result = run(update);
+            assert_eq!(
+                result.status.code(),
+                Some(0),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert_eq!(fs::read(&program).unwrap(), NEW);
+            assert_eq!(fs::read(&previous).unwrap(), b"active");
+            for (path, bytes) in &files[1..] {
+                assert_eq!(fs::read(path.with_added_extension("legacy-0")).unwrap(), *bytes);
+                assert!(!path.with_added_extension("legacy-1").exists());
+            }
+            assert!(unreadable.with_added_extension("legacy-0").is_dir());
+        }
+        let result = run(rollback);
+        assert_eq!(
+            result.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(fs::read(program).unwrap(), b"active");
+        assert_eq!(fs::read(previous).unwrap(), NEW);
+    }
 }
 
 /// Contract (`docs/specs/v0.1.md`, install): with the URL of the releases of a GitHub repository, `sr self update`

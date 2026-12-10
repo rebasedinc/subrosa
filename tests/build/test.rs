@@ -1454,6 +1454,49 @@ fn sr_test_no_run_builds_the_selected_tests_and_runs_none() {
     assert!(!scratch.0.join("report.xml").exists());
 }
 
+/// Incomplete output has no test outcome. An escaped pipe writer must not turn the previous pass into a failure.
+#[cfg(unix)]
+#[test]
+fn an_incomplete_capture_preserves_the_last_test_outcome() {
+    let scratch = Scratch::new("incomplete-case");
+    let args = ["test", "-p", "util", "--", "--exact", "pipe"];
+    let source = "util/tests/main.rs";
+    scratch.write(source, "#[test]\nfn pipe() {}\n");
+    let first = scratch.sr(&args);
+    let result = String::from_utf8_lossy(&first.stderr);
+    assert_eq!(first.status.code(), Some(0), "{result}");
+    assert!(result.contains("1 test passed"), "{result}");
+    scratch.write(
+        source,
+        r#"#[test]
+fn pipe() {
+    use std::{os::unix::process::CommandExt, process::{Command, Stdio}};
+    unsafe extern "C" { fn setsid() -> i32; }
+    let mut holder = Command::new("/bin/sleep");
+    holder.arg("3").stdout(Stdio::null());
+    // SAFETY: setsid takes no pointers and runs before exec.
+    unsafe { holder.pre_exec(|| if setsid() == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) }); }
+    let _child = holder.spawn().unwrap();
+}
+"#,
+    );
+    let incomplete = scratch.sr(&args);
+    let error = String::from_utf8_lossy(&incomplete.stderr);
+    assert_eq!(incomplete.status.code(), Some(1), "{error}");
+    assert!(error.contains("output"), "{error}");
+    scratch.write(
+        source,
+        "#[test]\nfn pipe() { panic!(\"a recorded pass must be filtered\"); }\n",
+    );
+    let filtered = scratch.sr(&["test", "-p", "util", "--failed", "--", "--exact", "pipe"]);
+    assert_eq!(
+        filtered.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&filtered.stderr)
+    );
+}
+
 /// Contract: each run of `sr test` records the last outcome of each case of each run
 /// unit, by its workspace, package, crate, kind, harness, target, profile, and features. So a rebuilt binary keeps its
 /// history, and another profile keeps its own. `sr test --failed` runs only the cases whose last recorded outcome
@@ -3044,7 +3087,7 @@ fn machine_lease_a_grant_gives_back_each_token_that_its_cases_do_not_use() {
 /// keeps one token, so the other binary runs, and the run ends before the test reaps the member at 30 s.
 #[cfg(target_os = "macos")]
 #[test]
-fn the_last_case_of_a_grant_leaves_only_the_token_of_a_cleanup() {
+fn machine_lease_the_last_case_of_a_grant_leaves_only_the_token_of_a_cleanup() {
     use std::os::unix::process::CommandExt;
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     assert!(

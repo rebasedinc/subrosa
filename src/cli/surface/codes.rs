@@ -972,7 +972,8 @@ pub(super) const CODES: &[Code] = &[
         code: "SR5009",
         summary: "a build script failed",
         explanation: "The build script of a package exited with a code other than 0, wrote `cargo::error`, or wrote a \
-                      line that Cargo refuses. The diagnostic holds each message, and the head of the output of the \
+                      line that Cargo refuses. A kernel memory kill reports the observed peak. \
+                      The diagnostic holds each message and the head of the output of the \
                       script. When the kernel refused a write of the script, a note names each path and what the \
                       script can write. A note names each shell variable the failed script read that the build environment \
                       omitted. Each action that does not need the package still ran. When rustc found no standard library of a target (E0463), \
@@ -1504,7 +1505,9 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR5074",
         summary: "sr cannot be updated in place",
-        explanation: "The installation directory is busy or a file change failed. The diagnostic names the file. \
+        explanation: "A busy directory or a file error can stop installation. \
+                      An ambiguous legacy installation lists each candidate and its digest or read error. \
+                      Run a trusted copy with `self update VERSION` to select a signed release. \
                       On Windows, close programs that still use the previous executable. Check write access \
                       before you retry.",
     },

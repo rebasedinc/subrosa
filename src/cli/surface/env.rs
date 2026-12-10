@@ -96,6 +96,10 @@ pub(super) const ENV: &[EnvVar] = &[
         summary: "On Windows, the directory of the default store",
     },
     EnvVar {
+        name: "PSModuleAnalysisCachePath",
+        summary: "On Windows, build tools receive the host path to the Windows PowerShell module cache",
+    },
+    EnvVar {
         name: "BROWSER",
         summary: "The program that `sr doc --open` starts with the path of the page, as Cargo does",
     },

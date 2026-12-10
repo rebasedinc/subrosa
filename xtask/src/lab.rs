@@ -1340,7 +1340,7 @@ impl Summary {
         let text = run::output(command.arg("--version"))?;
         let line = text.lines().next().unwrap_or_default().to_owned();
         println!("{role}: {line}");
-        if role == "sr" || (role == "against" && line.split_whitespace().next() == Some("subrosa")) {
+        if matches!(role, "sr" | "mbx" | "against") {
             let mut file = fs::File::open(program).map_err(named(program))?;
             self.binaries.insert(role, B3::read(&mut file).map_err(named(program))?);
         }

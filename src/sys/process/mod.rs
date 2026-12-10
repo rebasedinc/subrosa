@@ -470,6 +470,18 @@ pub(crate) fn protects_saved_files() -> bool {
     cfg!(target_os = "macos") && program().is_some()
 }
 
+/// A successful child left a pipe with incomplete output.
+#[derive(Debug)]
+pub(crate) struct IncompleteOutput;
+
+impl std::fmt::Display for IncompleteOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the process output is incomplete")
+    }
+}
+
+impl std::error::Error for IncompleteOutput {}
+
 /// How a child ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -1382,10 +1394,7 @@ impl<S: Future<Output = ()>, L: FnMut(&[u8])> Child<'_, S, L> {
             ));
         }
         if status == Status::Exited(0) && (!stdout.complete() || !stderr.complete()) {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "the process output is incomplete",
-            ));
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, IncompleteOutput));
         }
         if matches!(status, Status::Exited(0)) {
             token.observe(memory);

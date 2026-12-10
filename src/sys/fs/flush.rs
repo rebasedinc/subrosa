@@ -102,6 +102,15 @@ fn at_once<T: Send>(
     limit: usize,
     call: impl Fn(T) -> io::Result<()> + Sync,
 ) -> io::Result<()> {
+    // Each Linux worker opens one path. Leave half the free descriptors for clients and other filesystem work.
+    // Without a descriptor listing, one worker reports the actual open error if it cannot proceed.
+    #[cfg(target_os = "linux")]
+    let limit = {
+        let ceiling = super::descriptor_limit()?;
+        let open = fs::read_dir("/proc/self/fd").map_or(ceiling, |files| files.count() as u64);
+        let room = usize::try_from(ceiling.saturating_sub(open) / 2).unwrap_or(usize::MAX);
+        limit.min(room.max(1))
+    };
     let threads = items.size_hint().0.clamp(1, limit);
     let items = crate::sys::rt::Mutex::new(items);
     let work = || loop {

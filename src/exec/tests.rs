@@ -1603,10 +1603,9 @@ const WIDE: &[(&str, &str)] = &[
 /// Contract: independent actions run at once, each with a token. A failed
 /// compile stops only the actions that need it: each independent result still publishes, and the binary that needs
 /// the failed library never starts. Catches serial scheduling, failures that stop the whole build, and dependents
-/// that start after an input fails. Oracle: the fixture has four libraries with no input and one binary, and each
-/// host of a lane has two or more cores.
+/// that start after an input fails. The fixture has four independent libraries. Two can overlap when two CPU slots exist.
 #[test]
-fn independent_actions_run_at_once_and_a_failure_stops_only_its_dependents() {
+fn machine_lease_independent_actions_run_at_once_and_a_failure_stops_only_its_dependents() {
     let scratch = Scratch::new();
     let wide = scratch.write("wide", WIDE);
     scratch.plan(&wide);
@@ -1618,7 +1617,8 @@ fn independent_actions_run_at_once_and_a_failure_stops_only_its_dependents() {
     assert_eq!(spans.len(), 4);
     let published = fs::read_dir(scratch.dir.join("store/results-v13")).unwrap().count();
     assert_eq!(published, 3 + TRACER);
-    assert!(most_at_once(&spans) >= 2, "{spans:?}");
+    let parallel = std::thread::available_parallelism().unwrap().get() > 1;
+    assert_eq!(most_at_once(&spans) > 1, parallel, "{spans:?}");
 }
 
 /// Two leaves, and a chain `z1 ← z2 ← z3`. Plan order is by name, so the leaves come first in it.
@@ -3670,16 +3670,22 @@ fn an_msvc_link_observes_its_actual_inputs() {
 #[test]
 fn a_host_variable_that_a_crate_read_rebuilds_it() {
     let mut scratch = Scratch::new();
-    let util = "pub fn greet() -> &'static str {\n    \"hi\"\n}\n\npub fn path() -> Option<&'static str> {\n    \
-                option_env!(\"PATH\")\n}\n";
+    let name = if cfg!(windows) {
+        "PSModuleAnalysisCachePath"
+    } else {
+        "PATH"
+    };
+    let util = format!(
+        "pub fn greet() -> &'static str {{ \"hi\" }}\npub fn path() -> Option<&'static str> {{ option_env!({name:?}) }}\n"
+    );
     let files: Vec<(&str, &str)> = FILES
         .iter()
-        .map(|&(path, text)| (path, if path == "util/src/lib.rs" { util } else { text }))
+        .map(|&(path, text)| (path, if path == "util/src/lib.rs" { util.as_str() } else { text }))
         .collect();
     let root = scratch.write("variables", &files);
     scratch.plan(&root);
     let (first, _) = scratch.build(&root);
-    // An edit of `app` checks the observed set of `util` again, with `PATH` as it was.
+    // An edit of `app` checks the observed set of `util` with the same environment.
     fs::write(
         root.join("app/src/main.rs"),
         "fn main() {\n    println!(\"{}!\", mid::greet());\n}\n",
@@ -3687,14 +3693,14 @@ fn a_host_variable_that_a_crate_read_rebuilds_it() {
     .unwrap();
     let (edited, processes) = scratch.build(&root);
     assert_eq!((processes.len(), &edited.actions[..2]), (1, &first.actions[..2]));
-    let path = scratch.env.vars["PATH"].clone();
+    let path = scratch.env.vars.get(name).cloned().unwrap_or_default();
     let extra = scratch.dir.join("nothing-here");
     let paths = std::iter::once(extra).chain(std::env::split_paths(&path));
     let joined = std::env::join_paths(paths).unwrap().into_string().unwrap();
-    scratch.env.vars.insert("PATH".to_owned(), joined);
+    scratch.env.vars.insert(name.to_owned(), joined);
     let (second, processes) = scratch.run(&root, Mode::Build);
     assert_eq!(processes.len(), 3, "{processes:?}");
-    assert_eq!(reasons(&second)[0], ("util", events::Why::Variable("PATH".to_owned())));
+    assert_eq!(reasons(&second)[0], ("util", events::Why::Variable(name.to_owned())));
     assert_ne!(second.outcome.unwrap().actions[0], first.actions[0]);
 }
 
@@ -7302,7 +7308,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (394, "25d031311900fd7485d92c85359913b5b1f45e26263ede989d34e3630509f116");
+    const PINNED: (u32, &str) = (395, "c2c4d8b99c979087a3d4f8a9d8fb00e98006166518b0ea1f77227a29efbc4a3e");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),
@@ -7318,6 +7324,7 @@ fn the_observation_version_pins_its_sources() {
         include_str!("../../tracer/src/case.rs"),
         include_str!("../../tracer/src/wtf8.rs"),
         include_str!("../../tracer/src/elf.rs"),
+        include_str!("mod.rs"),
         include_str!("trace.rs"),
         include_str!("team.rs"),
         include_str!("action.rs"),

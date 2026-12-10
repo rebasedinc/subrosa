@@ -6,6 +6,8 @@ mod files;
 mod interrupt;
 mod machine;
 mod mutex;
+#[cfg(target_os = "linux")]
+pub(crate) use machine::action_limit;
 #[cfg(windows)]
 pub(crate) use machine::helper_program;
 #[cfg(unix)]

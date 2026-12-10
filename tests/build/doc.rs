@@ -790,7 +790,7 @@ fn a_step_whose_input_changes_while_it_runs_runs_again() {
 /// store before the run, and the fixture by hand: only the step of `c` has no record.
 #[cfg(unix)]
 #[test]
-fn an_interrupted_rebuild_makes_a_directory_only_for_a_step_with_no_record() {
+fn machine_lease_an_interrupted_rebuild_makes_a_directory_only_for_a_step_with_no_record() {
     let scratch = gate_fixture("doc-interrupt");
     scratch.write("store/gate/go", "");
     assert_eq!(scratch.sr(&["doc"]).status.code(), Some(0));

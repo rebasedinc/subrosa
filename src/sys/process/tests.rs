@@ -178,7 +178,7 @@ fn a_memory_observation_includes_a_quiet_descendant() {
                 word ^= word << 17;
                 *value = word;
             }
-            println!("ready");
+            println!("\nready");
             std::io::stdout().flush().unwrap();
             std::io::stdin().read_exact(&mut [0]).unwrap();
             std::hint::black_box(data);
@@ -200,7 +200,7 @@ fn a_memory_observation_includes_a_quiet_descendant() {
                     break;
                 }
             }
-            println!("root-bytes {}", root_memory());
+            println!("\nroot-bytes {}", root_memory());
             std::thread::sleep(Duration::from_millis(300));
             leaf.stdin.take().unwrap().write_all(b"x").unwrap();
             assert_eq!(leaf.wait().unwrap().code(), Some(0));
@@ -276,7 +276,7 @@ fn a_tree_sample_counts_no_page_of_a_mapped_file() {
             map();
             let mut data = vec![1u8; 64 * MIB];
             std::hint::black_box(&mut data);
-            println!("ready {}", root_memory());
+            println!("\nready {}", root_memory());
             std::io::stdout().flush().unwrap();
             std::io::stdin().read_exact(&mut [0]).unwrap();
             std::hint::black_box(data);
@@ -299,7 +299,7 @@ fn a_tree_sample_counts_no_page_of_a_mapped_file() {
                     break bytes.to_owned();
                 }
             };
-            println!("tree-bytes {} {leaf_bytes}", root_memory());
+            println!("\ntree-bytes {} {leaf_bytes}", root_memory());
             std::thread::sleep(Duration::from_millis(300));
             leaf.stdin.take().unwrap().write_all(b"x").unwrap();
             assert_eq!(leaf.wait().unwrap().code(), Some(0));
@@ -1401,7 +1401,8 @@ fn the_cpu_time_of_a_tree_holds_its_descendants() {
             "{}$p.WaitForExit(); $p.TotalProcessorTime.Ticks",
             descendant(
                 r"WindowsPowerShell\v1.0\powershell.exe",
-                "-NoProfile -Command $i=0; while($i -lt 3000000){$i++}"
+                "-NoProfile -NonInteractive -Command $me=[Diagnostics.Process]::GetCurrentProcess(); \
+                 $until=$me.TotalProcessorTime.TotalMilliseconds+150; while($me.TotalProcessorTime.TotalMilliseconds -lt $until){}"
             )
         )),
         spec(&system("PING.EXE"), &["-n", "2", "127.0.0.1"]),

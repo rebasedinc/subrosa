@@ -2025,17 +2025,12 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             Ok(result) => PendingFailure {
                 errors: Vec::new(),
                 process: true,
-                unsaid: match result.memory.oom {
-                    true => Some(format!(
-                        "the kernel killed it for memory at a peak of {} MiB, with no more room alone",
-                        result.memory.peak.div_ceil(1024 * 1024)
-                    )),
-                    false => emitted.unsaid(result.status),
-                }
-                .into_iter()
-                .chain(self.exec.refusal(index, &refused))
-                .chain(missing())
-                .collect(),
+                unsaid: super::exhausted(result.memory)
+                    .or_else(|| emitted.unsaid(result.status))
+                    .into_iter()
+                    .chain(self.exec.refusal(index, &refused))
+                    .chain(missing())
+                    .collect(),
             },
         };
         self.schedule.failure(index, failure, self.exec.speculative[index] != 0);

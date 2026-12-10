@@ -1769,3 +1769,38 @@ fn main() {
     );
     report_victims(&group, victims);
 }
+
+/// A build script that exhausts memory alone gets SR5009 with the observed peak. A signal alone cannot identify memory.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_oversized_build_script_reports_the_kernel_memory_verdict() {
+    let scratch = Scratch::new("terminal-memory");
+    scratch.write(
+        "util/build.rs",
+        r#"fn main() {
+        let mut bytes = vec![0u8; 1740 << 20];
+        for page in bytes.chunks_mut(4096) { page[0] = 1; }
+        std::hint::black_box(bytes);
+    }"#,
+    );
+    let group = memory_cgroup(&format!("sr-test-terminal-memory-{}", std::process::id()), 2 << 30);
+    let admission = scratch.0.parent().unwrap().join("m");
+    let output = bounded(&mut inside(
+        &scratch.command(&["build", "-p", "util"]),
+        &group,
+        &admission,
+    ));
+    let events = recovery_events(&group);
+    super::scratch::end_services(&admission).unwrap();
+    remove_cgroup(&group);
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    let (_, tail) = stderr
+        .split_once("error[SR5009]: the build script of `util` failed: the kernel killed it for memory at a peak of ")
+        .expect(&stderr);
+    let (peak, _) = tail.split_once(" MiB, with no more room alone").expect(&stderr);
+    assert!(peak.parse::<u64>().unwrap() > 0, "{stderr}");
+    let (_, victims) = events.unwrap();
+    assert!(victims > 0);
+    report_victims(&group, victims);
+}

@@ -1210,6 +1210,18 @@ pub(super) async fn run_tests(
 /// A process that cannot start reports cancellation or the diagnostic of its launch failure.
 type LaunchResult<T> = Result<T, Result<Status, Diagnostic>>;
 
+/// A child with incomplete output has no test outcome, even when the kernel reported a successful exit.
+fn process_error(program: &Path, error: &std::io::Error) -> Result<Status, Diagnostic> {
+    if error
+        .get_ref()
+        .is_some_and(|cause| cause.is::<process::IncompleteOutput>())
+    {
+        Ok(Status::CaptureFailed)
+    } else {
+        Err(unstarted(program, error))
+    }
+}
+
 /// Memory admission for the processes of one run unit. Each named case has its own peak history.
 #[derive(Clone, Copy)]
 pub(super) struct TestAdmission<'a> {
@@ -1385,15 +1397,21 @@ async fn executed(
     (runtime, stop, token): (&rt::Context, &Stop, &Token),
     spec: &ProcessSpec,
     (case, draft): (bool, Option<&Draft>),
-) -> std::io::Result<process::ProcessResult> {
-    let run = async |spec: &ProcessSpec| match case {
-        true => process::run_case(runtime, spec, token, stop.wait()).await,
-        false => process::run(runtime, spec, token, stop.wait(), |_| {}).await,
+) -> LaunchResult<process::ProcessResult> {
+    let run = async |spec: &ProcessSpec| {
+        match case {
+            true => process::run_case(runtime, spec, token, stop.wait()).await,
+            false => process::run(runtime, spec, token, stop.wait(), |_| {}).await,
+        }
+        .map_err(|error| process_error(&spec.program, &error))
     };
     let Some(draft) = draft else {
         return run(spec).await;
     };
-    let (spec, records) = draft.traced(runtime, spec).await?;
+    let (spec, records) = draft
+        .traced(runtime, spec)
+        .await
+        .map_err(|error| Err(unstarted(&spec.program, &error)))?;
     let result = run(&spec).await;
     draft.read(runtime, &spec, records).await;
     result

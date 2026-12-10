@@ -12,6 +12,29 @@ setup. The correctness view counts wrong results and measures no time.
 | [Correctness](#correctness) | Six generated projects of `lab stale` | subrosa, Cargo, Cargo + sccache, Cargo + Kache, Mitts, Cargo + mbx |
 | [CI](#ci) | Bevy 0.19.1, `b56fc29d3016e641754765244b5ba3f9cc504671` | subrosa shards, Cargo matrix, Cargo matrix + Rust Cache, Nextest archive |
 
+## December 10 qualification
+
+The runs used subrosa `bef88a072011b0f68437be352de137a26a55a973`, mbx 1.32.0, and Mitts 0.5.10.
+Each card record gives the individual samples, output checks, tool order, and executable digests.
+A failing output check excludes that setup from the comparison. [Card records](2026-12-10/hero.jsonl)
+
+The table gives whole milliseconds for subrosa and the fastest comparison setup that passed every output check. Each setup ran once.
+
+| Platform | Second worktree | Five concurrent builds |
+| --- | --- | --- |
+| macOS Arm64 | 125 / 530 (Mitts) | 7,964 / 11,372 (Mitts) |
+| Linux x64 | 41 / 52 (Mitts) | 8,993 / 15,289 (mbx) |
+| Linux Arm64 | 43 / 51 (Mitts) | 10,048 / 18,503 (Mitts) |
+| Windows x64 | 556 / 3,524 (Mitts) | 20,206 / 30,733 (Mitts) |
+
+The separate ripgrep controls pair one tool with subrosa on the same host.
+Compare the two timings within that pair. [Worktree controls](2026-12-10/worktree-controls.jsonl)
+
+The mbx release sources identify the exact dependency lock and license.
+[1.32.0 lock](https://github.com/jdx/mr-boxington/blob/97d83bf6bee6ea1b9d8d594c4c5c1acbe013ce27/Cargo.lock) · [1.32.0 license](https://github.com/jdx/mr-boxington/blob/97d83bf6bee6ea1b9d8d594c4c5c1acbe013ce27/LICENSE).
+The earlier macOS check and build runs used mbx 1.31.0.
+[1.31.0 lock](https://github.com/jdx/mr-boxington/blob/5248965f61bfb414a3faae30e547bcef45ea9d44/Cargo.lock) · [1.31.0 license](https://github.com/jdx/mr-boxington/blob/5248965f61bfb414a3faae30e547bcef45ea9d44/LICENSE).
+
 ## Run the local views
 
 1. Check out the subrosa commit that you measure.
@@ -24,7 +47,8 @@ setup. The correctness view counts wrong results and measures no time.
 
 4. To measure one view, name it: `cargo xtask lab hero worktrees`.
 
-Set `SUBROSA_BENCH_SR` to measure another `sr` executable. Each view appends one record to
+An override in `SUBROSA_BENCH_SR` produces an unverified record. A verified record uses the release build of the measured checkout.
+The versions include the BLAKE3 digests of `sr` and mbx when the view uses them. Each view appends one record to
 `benchmarks/raw/<host>/hero.jsonl`. The record has the format of the `hero.json` asset of the website. Its member
 `raw` holds each sample in run order, the tool order, the versions, the settings, each check, and the log directory.
 The log directory holds the output of each command. The record of the correctness view has counts in place of times.

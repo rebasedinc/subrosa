@@ -5,6 +5,7 @@
 These measurements predate the clean organizational Git history. Each report identifies the source that ran. The organizational snapshot has a new commit ID.
 
 Daily workflow revision `3530ef3a32b8cc5a63eb60fef1498a561a46b0d8` on December 7, 2026 UTC.
+Compare tools within one row. The [repeated trials](additional/README.md) and the [gap report](gap/README.md) use different subrosa revisions.
 
 The daily suite used observation version 380. The later macOS build and debug-tool corrections changed the observation version.
 The daily suite used the executable from each verified platform archive. [Standalone release sizes](release/README.md) · [Archive and executable checksums](raw/release-archives.json)

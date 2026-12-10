@@ -299,8 +299,7 @@ fn reserve(ceiling: u64) -> u64 {
     (ceiling / 4).min(2 * 1024 * 1024 * 1024)
 }
 
-/// The action capacity of this process, once for each process: the bytes that the memory groups of its actions and cases
-/// share.
+/// The budget for action reservations of this process.
 /// `None` for a host that gives no memory facts.
 pub(crate) fn capacity() -> Option<u64> {
     static CAPACITY: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
@@ -313,6 +312,16 @@ pub(crate) fn memory() -> io::Result<(u64, bool)> {
     let memory = host::memory()?;
     let ceiling = memory.ceiling();
     Ok((ceiling - reserve(ceiling), memory.pressed()))
+}
+
+/// The hard limit of all action trees. The host ceiling already leaves a quarter of physical memory outside them.
+/// A smaller controller must also leave room for the build processes that share it.
+#[cfg(target_os = "linux")]
+pub(crate) fn action_limit() -> io::Result<u64> {
+    let memory = host::memory()?;
+    Ok(memory
+        .host()
+        .min(memory.limit.map_or(u64::MAX, |(limit, _)| limit - reserve(limit))))
 }
 
 /// Handles the private admission roles before the command starts its runtime.

@@ -400,6 +400,9 @@ impl Exec<'_> {
         result: &ProcessResult,
         (refused_writes, missing): (&[PathBuf], Option<String>),
     ) -> Result<Diagnostic, Failure> {
+        if let Some(cause) = super::exhausted(result.memory) {
+            return Ok(self.script_failed(index, &cause));
+        }
         let commands = refused(miss, index);
         if !commands.is_empty() {
             let unit = &self.units.units[self.lowering.unit(index).0];

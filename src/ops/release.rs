@@ -16,7 +16,7 @@ use std::{
 use super::query::{Request, machine_of};
 use crate::{
     diagnostic::Diagnostic,
-    digest::Sha256,
+    digest::{B3, Sha256},
     format::{
         gzip,
         semver::Version,
@@ -190,40 +190,32 @@ pub async fn update(
         let message = format!("`{source}` holds version {stated}, not version {version}");
         return Err(replaced_nothing(message));
     }
-    let (version, revision) = (stated.to_owned(), revision.to_owned());
-    let (_lock, _) = installed.resume().map_err(|error| vec![placed(&installed, &error)])?;
-    let previous = (|| {
-        match matches(&installed.path, &new) {
-            Ok(true) => {
-                installed.recover_previous(&running)?;
-                return Ok(None);
+    let failed = |error| vec![placed(&installed, &error)];
+    let (_lock, _) = installed.resume().map_err(failed)?;
+    let legacy = installed.unknown(&running, Some(&new)).map_err(failed)?;
+    let recovery = !legacy.is_empty();
+    if recovery && version.is_none() {
+        return Err(vec![installed.ambiguous(&legacy)]);
+    }
+    let current = match matches(&installed.path, &new) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if !recovery && !installed.previous.try_exists().map_err(failed)? {
+                return Err(failed(error));
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                // An old fallback could move the active name before installing the verified candidate.
-                if matches(&running, &new)? {
-                    return Err(io::Error::other(
-                        "run the displaced executable to recover the missing installation",
-                    ));
-                }
-                installed.recover_previous(&running)?;
-                if !installed.previous.try_exists()? {
-                    return Err(error);
-                }
-            }
-            result => {
-                result.at(&installed.path)?;
-            }
+            false
         }
-        installed.place(&new)?;
-        Ok(Some(installed.previous.clone()))
-    })()
-    .map_err(|error| vec![placed(&installed, &error)])?;
+        result => result.map_err(failed)?,
+    };
+    if recovery || !current {
+        installed.place(&new, recovery).map_err(failed)?;
+    }
+    let previous = (!current).then_some(installed.previous);
     Ok(Updated {
         path: installed.path,
         source,
         digest,
-        version,
-        revision,
+        version: stated.to_owned(),
+        revision: revision.to_owned(),
         previous,
     })
 }
@@ -239,9 +231,12 @@ pub fn rollback() -> Result<Installed, Vec<Diagnostic>> {
     if rolled {
         return Ok(installed);
     }
-    installed
-        .recover_previous(&running)
+    let legacy = installed
+        .unknown(&running, None)
         .map_err(|error| vec![placed(&installed, &error)])?;
+    if !legacy.is_empty() {
+        return Err(vec![installed.ambiguous(&legacy)]);
+    }
     if !installed
         .previous
         .try_exists()
@@ -363,6 +358,10 @@ impl Installed {
     /// Finishes a verified pending installation under the same lock as a new update or rollback.
     fn resume(&self) -> io::Result<(crate::sys::fs::Lock, bool)> {
         let lock = crate::sys::fs::lock_file(&beside(&self.path, "install.lock"))?;
+        let recovery = beside(&self.path, "recovery");
+        if recovery.try_exists()? {
+            self.recover(&recovery)?;
+        }
         let pending = beside(&self.path, "pending");
         if pending.try_exists()? {
             self.activate(&pending)?;
@@ -376,38 +375,59 @@ impl Installed {
     }
 
     /// Old installers used the same numbered names for incomplete downloads and displaced executables.
-    fn recover_previous(&self, running: &Path) -> io::Result<()> {
+    fn numbered(&self) -> io::Result<Vec<PathBuf>> {
         let program = self.path.file_name().and_then(|name| name.to_str());
-        let numbered = |path: &Path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| crate::sys::fs::temporary(name) && name.rsplitn(3, '.').nth(2) == program)
-        };
-        if numbered(running) {
-            return self.backup(running);
-        }
-        if running == self.previous {
-            return Ok(());
-        }
+        let mut files = Vec::new();
         for entry in fs::read_dir(self.path.parent().unwrap_or(&self.path))? {
             let entry = entry?;
-            let path = entry.path();
-            if numbered(&path)
-                && entry.file_type()?.is_file()
-                && !crate::sys::fs::same(&path, &self.path)
-                && !crate::sys::fs::same(&path, &self.previous)
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| crate::sys::fs::temporary(name) && name.rsplitn(3, '.').nth(2) == program)
             {
-                return Err(io::Error::other(format!(
-                    "the old installer left `{}` without a transaction record. Run the known previous executable with `self rollback`",
-                    path.display()
-                )));
+                files.push(entry.path());
             }
         }
-        Ok(())
+        files.sort_unstable();
+        Ok(files)
+    }
+
+    /// A caller that runs the only displaced executable identifies it. Other unknown copies need an explicit choice.
+    fn unknown(&self, running: &Path, incoming: Option<&[u8]>) -> io::Result<Vec<PathBuf>> {
+        let files = self.numbered()?;
+        let mut unknown = files
+            .iter()
+            .filter(|path| !crate::sys::fs::same(path, &self.path) && !crate::sys::fs::same(path, &self.previous));
+        match (unknown.next(), unknown.next()) {
+            (None, _) => {}
+            (Some(only), None) if only == running => {
+                // The old installer also gave the incoming download a numbered name.
+                if let Some(bytes) = incoming
+                    && matches(only, bytes)?
+                {
+                    return Ok(files);
+                }
+                self.backup(only)?;
+            }
+            _ => return Ok(files),
+        }
+        Ok(Vec::new())
+    }
+
+    fn ambiguous(&self, files: &[PathBuf]) -> Diagnostic {
+        let mut message = Diagnostic::error(
+            "SR5074",
+            "the old installer did not record which executable it replaced",
+        );
+        for path in [&self.path, &self.previous].into_iter().chain(files) {
+            let identity = fingerprint(path).map_or_else(|error| error.to_string(), |digest| digest.to_string());
+            message = message.note(format!("`{}` {identity}", path.display()));
+        }
+        message.help("run a trusted sr in this directory with `self update VERSION` to install that signed release")
     }
 
     /// A complete, synced candidate acquires the pending name. Recovery ignores an incomplete staging file.
-    fn place(&self, bytes: &[u8]) -> io::Result<()> {
+    fn place(&self, bytes: &[u8], recovery: bool) -> io::Result<()> {
         let staged = beside(&self.path, "staging");
         match fs::remove_file(&staged) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -420,8 +440,41 @@ impl Installed {
         let mut file = options.open(&staged).at(&staged)?;
         file.write_all(bytes).and_then(|()| file.sync_all()).at(&staged)?;
         drop(file);
-        let pending = beside(&self.path, "pending");
+        let pending = beside(&self.path, if recovery { "recovery" } else { "pending" });
         crate::sys::fs::rename_unheld(&staged, &pending)?;
+        if recovery {
+            self.recover(&pending)
+        } else {
+            self.activate(&pending)
+        }
+    }
+
+    /// The verified recovery file commits the choice before any old name moves. A retry keeps each copy once.
+    fn recover(&self, selected: &Path) -> io::Result<()> {
+        self.order()?;
+        let active = match fingerprint(&self.path) {
+            Ok(digest) => Some(digest),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        let current = active == Some(fingerprint(selected)?);
+        for file in self.numbered()? {
+            preserve(&file)?;
+        }
+        if self.previous.try_exists()? {
+            if active.is_some() && !current {
+                preserve(&self.previous)?;
+            }
+        } else if active.is_none() || current {
+            self.backup(selected)?;
+        }
+        self.order()?;
+        if current {
+            fs::remove_file(selected)?;
+            return self.order();
+        }
+        let pending = beside(&self.path, "pending");
+        crate::sys::fs::rename_unheld(selected, &pending)?;
         self.activate(&pending)
     }
 
@@ -443,40 +496,66 @@ impl Installed {
 
     /// The pending name commits the operation. The backup reaches disk before activation.
     fn activate(&self, pending: &Path) -> io::Result<()> {
-        let dir = self
-            .path
-            .parent()
-            .expect("an installed executable has a parent")
-            .to_path_buf();
-        let ordered = || crate::sys::fs::order(&[], std::slice::from_ref(&dir), &dir);
-        ordered()?;
+        self.order()?;
         if self.path.try_exists()? {
             #[cfg(unix)]
             self.backup(&self.path)?;
             #[cfg(windows)]
             crate::sys::fs::rename_unheld(&self.path, &self.previous)?;
-            ordered()?;
+            self.order()?;
         }
         crate::sys::fs::rename_unheld(pending, &self.path)?;
-        ordered()
+        self.order()
+    }
+
+    fn order(&self) -> io::Result<()> {
+        let dir = self
+            .path
+            .parent()
+            .expect("an installed executable has a parent")
+            .to_owned();
+        crate::sys::fs::order(&[], std::slice::from_ref(&dir), &dir)
     }
 }
 
-/// Compares the file at this path with the verified release using one buffer.
-fn matches(path: &Path, candidate: &[u8]) -> io::Result<bool> {
-    let mut file = fs::File::open(path)?;
-    if file.metadata()?.len() != candidate.len() as u64 {
-        return Ok(false);
-    }
-    let mut buffer = [0; 8192];
-    for bytes in candidate.chunks(buffer.len()) {
-        let block = &mut buffer[..bytes.len()];
-        file.read_exact(block)?;
-        if block != bytes {
-            return Ok(false);
+/// Keeps the original name and bytes beside the installation without replacing an earlier recovery copy.
+fn preserve(path: &Path) -> io::Result<()> {
+    for index in 0..=u32::MAX {
+        let saved = path.with_added_extension(format!("legacy-{index}"));
+        match fs::symlink_metadata(&saved) {
+            Ok(_) => continue,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return crate::sys::fs::rename_unheld(path, &saved);
+            }
+            Err(error) => return Err(error),
         }
     }
-    Ok(file.read(&mut buffer[..1])? == 0)
+    Err(io::Error::other("no legacy backup name is available"))
+}
+
+/// Reads a bounded regular file without following a link or waiting for a pipe.
+fn fingerprint(path: &Path) -> io::Result<B3> {
+    let (file, metadata) = executable(path)?;
+    if metadata.len() <= ARCHIVE {
+        let mut input = file.take(ARCHIVE + 1);
+        let digest = B3::read(&mut input)?;
+        if input.limit() != 0 {
+            return Ok(digest);
+        }
+    }
+    Err(io::Error::other("the candidate exceeds the release size limit"))
+}
+
+/// Opens the executable through the same handle that supplies its type and length.
+fn executable(path: &Path) -> io::Result<(fs::File, fs::Metadata)> {
+    crate::sys::fs::open_regular(path)?.ok_or_else(|| io::Error::other("the candidate is not a regular file"))
+}
+
+/// A different length rules out a match before either executable needs a digest.
+fn matches(path: &Path, candidate: &[u8]) -> io::Result<bool> {
+    let (file, metadata) = executable(path)?;
+    let len = candidate.len() as u64;
+    Ok(metadata.len() == len && B3::read(&mut file.take(len + 1))? == B3::of(candidate))
 }
 
 /// A path beside `path` that the step `step` of an update or a rollback takes for a moment.

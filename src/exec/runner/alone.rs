@@ -605,8 +605,8 @@ async fn attempts_alone(
         ran.slowest = ran.slowest.max(elapsed);
         let result = match result {
             Ok(result) => result,
-            Err(error) => {
-                ran.status = Err(unstarted(&spec.program, &error));
+            Err(status) => {
+                ran.status = status;
                 return ran;
             }
         };
@@ -850,11 +850,8 @@ pub(super) async fn start(
     (spec, draft): (&ProcessSpec, Option<&Draft>),
     tree: Option<&mut Tree>,
 ) -> LaunchResult<process::ProcessResult> {
-    let failed = |error| Err(unstarted(&spec.program, &error));
     let Some(tree) = tree else {
-        return executed((runtime, stop, token), spec, (true, draft))
-            .await
-            .map_err(failed);
+        return executed((runtime, stop, token), spec, (true, draft)).await;
     };
     let temporary = match &tree.temporary {
         Some(temporary) => temporary,
@@ -870,9 +867,7 @@ pub(super) async fn start(
     with_temporary(&mut run, temporary);
     let (run, prefix, seed) = traced_spec(&tree.traced, run, temporary, (tree.given, &tree.unit));
     let started = crate::sys::fs::changes_from();
-    let result = executed((runtime, stop, token), &run, (true, draft))
-        .await
-        .map_err(failed);
+    let result = executed((runtime, stop, token), &run, (true, draft)).await;
     tree.last = Some((prefix, seed, started));
     result
 }

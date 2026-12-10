@@ -128,7 +128,7 @@ The Linux jobs compare the kernel's memory kill count with the counts from the t
 An unexplained kill fails the job.
 A static `sr` cannot supply the tracer that native tests need (owner, 2026-11-25). `deny.toml` checks the graph of
 each lane target, of the local macOS lane, and of the run-only tier. macOS AArch64 is qualified by `cargo xtask gate`
-on the local development machine, never in CI. A lane that has not run is not qualified.
+on the local development machine, never in CI. Only a passing run on the hosted image qualifies its hosted lane.
 
 Pushes compare with the last main commit that passed CI. Pull requests compare with their base commit.
 CI skips the native lanes and self-host when all changes affect only benchmark records in `benchmarks/`,

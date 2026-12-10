@@ -460,7 +460,7 @@ A build ran, but subrosa could not write its event log into the state directory 
 
 ## SR5009: a build script failed
 
-The build script of a package exited with a code other than 0, wrote `cargo::error`, or wrote a line that Cargo refuses. The diagnostic holds each message, and the head of the output of the script. When the kernel refused a write of the script, a note names each path and what the script can write. A note names each shell variable the failed script read that the build environment omitted. Each action that does not need the package still ran. When rustc found no standard library of a target (E0463), as in a nested `cargo build --target`, a note names the target. The help then gives the line of `[toolchain] std` that adds it.
+The build script of a package exited with a code other than 0, wrote `cargo::error`, or wrote a line that Cargo refuses. A kernel memory kill reports the observed peak. The diagnostic holds each message and the head of the output of the script. When the kernel refused a write of the script, a note names each path and what the script can write. A note names each shell variable the failed script read that the build environment omitted. Each action that does not need the package still ran. When rustc found no standard library of a target (E0463), as in a nested `cargo build --target`, a note names the target. The help then gives the line of `[toolchain] std` that adds it.
 
 ## SR5011: a build script ran a command of Cargo
 
@@ -700,7 +700,7 @@ When the volume cannot clone, a final file in `target/` is a hard link to its fi
 
 ## SR5074: sr cannot be updated in place
 
-The installation directory is busy or a file change failed. The diagnostic names the file. On Windows, close programs that still use the previous executable. Check write access before you retry.
+A busy directory or a file error can stop installation. An ambiguous legacy installation lists each candidate and its digest or read error. Run a trusted copy with `self update VERSION` to select a signed release. On Windows, close programs that still use the previous executable. Check write access before you retry.
 
 ## SR5075: no previous version of sr
 

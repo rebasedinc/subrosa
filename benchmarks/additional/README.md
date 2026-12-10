@@ -2,6 +2,10 @@
 
 The daily workflow tables report single paired observations. The tables below use the selected trial budget of each command.
 Each cell gives the median for the comparison tool first and subrosa second. The raw samples contain each trial. Device-write totals cover the host during each measurement window.
+The macOS mbx 1.31.0 timings cover check and build. The installation receipt identifies the official macOS Arm64 archive.
+Its executable has SHA-256 `1796105abdb49ebb1fb8e3eaa98892f99c4310f4dd793ad53a7303f48f68868d`. The original timing records omit that digest. [Upstream release archive](https://github.com/jdx/mr-boxington/releases/download/v1.31.0/mbx-aarch64-apple-darwin.tar.gz)
+The macOS repeats used Mitts 0.5.9. The [card protocol](../hero/README.md) uses Mitts 0.5.10 and mbx 1.32.0.
+The coverage runs used cargo-llvm-cov 0.9.2 on macOS and 0.9.1 on the other hosts.
 
 
 ## First edits on Arm64 and warm builds on Windows

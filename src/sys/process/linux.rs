@@ -210,7 +210,7 @@ fn actions() -> Option<&'static Path> {
         let mut parent = controller().ok()??;
         let (_, _, start) = admission::process(&stat(Path::new("/proc/self")).ok()?)?;
         let name = format!("sr-{}.{start}", std::process::id());
-        let limit = crate::sys::rt::capacity()?.to_string();
+        let limit = crate::sys::rt::action_limit().ok()?.to_string();
         loop {
             let shared = parent.join(SHARED);
             let controls = fs::read_to_string(parent.join("cgroup.subtree_control")).ok()?;

@@ -27,6 +27,7 @@ subrosa writes this page from its surface table (`sr debug reference environment
 | `XDG_CACHE_HOME` | On a Unix host other than macOS, the directory of the default store, in place of `~/.cache`. |
 | `APPDATA` | On Windows, the directory of the configuration file. |
 | `LOCALAPPDATA` | On Windows, the directory of the default store. |
+| `PSModuleAnalysisCachePath` | On Windows, build tools receive the host path to the Windows PowerShell module cache. |
 | `BROWSER` | The program that `sr doc --open` starts with the path of the page, as Cargo does. |
 | `DEVELOPER_DIR` | On macOS, the developer directory of Xcode or of the Command Line Tools, as `xcrun` reads it. |
 | `CARGO_HOME` | The Cargo home directory. Import reads its configuration. Fetch and build check its sparse crates.io archives. The default is `.cargo` under `HOME` on Unix or `USERPROFILE` on Windows. |

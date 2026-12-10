@@ -143,7 +143,7 @@ fn an_import_with_warnings_exits_0_and_ends_with_its_summary() {
     // Each import waits with SR5048, which names this process, and writes nothing. Its stderr stays open to its end.
     let waiting = || {
         use std::io::BufRead;
-        let mut import = stored().stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let mut import = crate::spawn_interruptible(stored().stderr(std::process::Stdio::piped()));
         let mut lines = std::io::BufReader::new(import.stderr.take().unwrap()).lines();
         let mut read = || lines.next().expect("the import ends before its wait").unwrap();
         while read() != "warning[SR5048]: work waits for the lock of the workspace" {}
@@ -5449,11 +5449,11 @@ fn an_interrupted_trial_changes_nothing_outside_its_directory() {
     for delay in [0, 10, 40, 150, 400] {
         drop(fs::remove_dir_all(ws.join("target")));
         drop(fs::remove_dir_all(scratch.join("store")));
-        let child = trial()
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
+        let child = crate::spawn_interruptible(
+            trial()
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null()),
+        );
         std::thread::sleep(std::time::Duration::from_millis(delay));
         Command::new("kill")
             .args(["-INT", &child.id().to_string()])

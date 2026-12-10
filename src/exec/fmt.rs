@@ -490,7 +490,7 @@ pub(crate) async fn text(
         let reader = capture.reader().map_err(|error| vec![store_error(&error)])?;
         (runtime.buffers().read(reader, capture.bytes())).map_err(|error| vec![store_error(&error)])
     };
-    if result.status != Status::Exited(0) || !result.stdout.complete() {
+    if result.status != Status::Exited(0) {
         let printed = read(&result.stderr)?;
         let message = format!("rustfmt cannot format standard input as a file of `{}`", format.path);
         let error = Diagnostic::error("SR5019", message);

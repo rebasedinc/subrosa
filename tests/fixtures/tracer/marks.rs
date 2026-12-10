@@ -145,7 +145,7 @@ fn each(first: bool) -> Vec<u8> {
 
 fn print(name: &str, bytes: &[u8]) {
     let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    println!("{name} {hex}");
+    println!("\n{name} {hex}");
 }
 
 /// Prints the bytes of each request of the host, then forks (Unix), and the child of the fork prints the bytes of the

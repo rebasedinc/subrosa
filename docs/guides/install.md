@@ -189,6 +189,11 @@ The attestation identifies the GitHub workflow that verified the archive digests
 The update makes the same checks as the installer, and it keeps the replaced executable as `sr-previous`.
 [SR7016](reference/codes.md#sr7016-release-refused) means that a check failed, and that `sr` replaced nothing.
 
+An older installer can leave several possible backups. SR5074 lists each path with its BLAKE3 digest or read error.
+Put a trusted copy of `sr` beside the installation. Run that copy with `self update VERSION` to select a signed release.
+Recovery keeps the numbered copies with a `.legacy-N` suffix. A rollback restores the executable that recovery replaced.
+Repeat the same command after an interruption.
+
 For an update with no network, put the archive of your host and its `.sha256.sig` file in one directory. Enter that
 directory, and name it in the machine key `releases` ([Configuration](reference/configuration.md)).
 

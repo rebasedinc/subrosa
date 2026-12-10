@@ -72,10 +72,11 @@ pub(super) fn run(views: &[&str], summary: &mut Summary) -> Result<(), String> {
     } else {
         views.to_vec()
     };
+    let source = revision()?;
     let sr = super::sr(summary)?;
     for name in views {
         if name == "correctness" {
-            correctness(summary)?;
+            correctness(summary, &source)?;
             continue;
         }
         let &(name, project) = (VIEWS.iter()).find(|&&(view, _)| view == name).ok_or_else(|| {
@@ -92,9 +93,14 @@ pub(super) fn run(views: &[&str], summary: &mut Summary) -> Result<(), String> {
             "parallel" => parallel(&view, &mut out, summary)?,
             _ => tests(&view, &mut out, summary)?,
         }
-        out.record(&view, summary)?;
+        out.record(&view, summary, &source)?;
     }
     Ok(())
+}
+
+/// An override can name any binary. A checkout that moved during the run cannot identify the measured binary.
+fn same_build(source: &str) -> Result<bool, String> {
+    Ok(std::env::var_os("SUBROSA_BENCH_SR").is_none() && source == revision()?)
 }
 
 /// One view on this host: its project, its compilers, its tool order, and its log directory.
@@ -291,10 +297,12 @@ impl Out {
     }
 
     /// Appends the record of `view` to `hero.jsonl` of this host.
-    fn record(&self, view: &View, summary: &Summary) -> Result<(), String> {
-        let revision = revision()?;
+    fn record(&self, view: &View, summary: &Summary, revision: &str) -> Result<(), String> {
         let failed = |tool: &str| (self.checks.iter()).any(|(name, _, passed)| *name == tool && !passed);
-        let verified = !revision.ends_with("-dirty") && !failed("subrosa") && self.medians.len() == view.order.len();
+        let verified = !revision.ends_with("-dirty")
+            && same_build(revision)?
+            && !failed("subrosa")
+            && self.medians.len() == view.order.len();
         let platform = platform()?;
         let rev = (bench::CORPUS.iter())
             .find(|project| project.name == view.project)
@@ -428,6 +436,10 @@ fn versions(w: &mut Writer, summary: &Summary) {
     for (role, line) in &summary.versions {
         w.key(role);
         w.string(line);
+    }
+    for (role, digest) in &summary.binaries {
+        w.key(&format!("{role} BLAKE3"));
+        w.string(&digest.to_string());
     }
     w.object_end();
 }
@@ -641,9 +653,9 @@ fn parallel(view: &View, out: &mut Out, summary: &mut Summary) -> Result<(), Str
 
 /// The correctness view: each setup builds each case of the stale-reuse corpus, an input that the build does not
 /// declare changes, and the setup builds again ([`stale::run`]). The record counts the wrong results of each setup.
-fn correctness(summary: &mut Summary) -> Result<(), String> {
+fn correctness(summary: &mut Summary, source: &str) -> Result<(), String> {
     let (cases, counts) = stale::run(summary)?;
-    let record = correctness_record((cases, &counts), (platform()?, &revision()?), |w| {
+    let record = correctness_record((cases, &counts), (platform()?, source, same_build(source)?), |w| {
         stamp(w)?;
         versions(w, summary);
         Ok(())
@@ -657,7 +669,7 @@ fn correctness(summary: &mut Summary) -> Result<(), String> {
 /// wrong result. `raw` writes the members of `raw`. A tool of `counts` that the card does not show has no member.
 fn correctness_record(
     (cases, counts): (usize, &[stale::Count]),
-    (platform, revision): (&str, &str),
+    (platform, revision, same_build): (&str, &str, bool),
     raw: impl FnOnce(&mut Writer) -> Result<(), String>,
 ) -> Result<String, String> {
     let shown = (CORRECTNESS.iter())
@@ -679,7 +691,7 @@ fn correctness_record(
     w.key("trials");
     w.u64(1);
     w.key("verified");
-    w.bool(!revision.ends_with("-dirty"));
+    w.bool(same_build && !revision.ends_with("-dirty"));
     w.key("reproduce");
     w.string("benchmarks/hero/README.md#correctness");
     w.key("cases");
@@ -902,8 +914,9 @@ mod tests {
             count("subrosa", 0, 2),
         ];
         let revision = "1".repeat(40);
-        let record =
-            |counts: &[Count], revision: &str| correctness_record((6, counts), ("linux-x64", revision), |_| Ok(()));
+        let record = |counts: &[Count], revision: &str| {
+            correctness_record((6, counts), ("linux-x64", revision, true), |_| Ok(()))
+        };
         let expected = format!(
             "{{\"workflow\":\"correctness\",\"platform\":\"linux-x64\",\"subrosaRevision\":\"{revision}\",\"trials\":1,\
              \"verified\":true,\"reproduce\":\"benchmarks/hero/README.md#correctness\",\"cases\":6,\

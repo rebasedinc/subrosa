@@ -857,8 +857,8 @@ impl<'r> Launch<'r> {
         let token = slot.held.as_ref().expect("the harness list has one process slot");
         executed((self.runtime, self.stop, token), spec, (false, self.draft.as_ref()))
             .await
-            .map_err(|error| {
-                self.tested.status = Err(unstarted(&self.spec.program, &error));
+            .map_err(|status| {
+                self.tested.status = status;
                 self.tested.duration = rt::elapsed(started);
                 Done
             })

@@ -2,7 +2,7 @@
 
 use super::{
     Alone, Blob, Campaign, Case, CaseMemory, Draft, Found, Fuzz, LaunchResult, Minimized, Tested, blobs, ended,
-    executed, observed, timed_out, unnamed, unstarted,
+    executed, observed, process_error, timed_out, unnamed,
 };
 use crate::{
     diagnostic::Diagnostic,
@@ -151,7 +151,7 @@ pub(super) async fn fuzzed(
     let result = match ran.await {
         Ok(result) => result,
         Err(error) => {
-            tested.status = Err(unstarted(&spec.program, &error));
+            tested.status = process_error(&spec.program, &error);
             return tested;
         }
     };
@@ -507,7 +507,7 @@ pub(super) async fn replayed(
             let begun = Instant::now();
             let result = match executed((runtime, stop, &lease.0), &run, (false, replay.draft)).await {
                 Ok(result) => result,
-                Err(error) => return (Err(Err(unstarted(&run.program, &error))), slowest),
+                Err(status) => return (Err(status), slowest),
             };
             drop(lease);
             slowest = slowest.max(begun.elapsed());

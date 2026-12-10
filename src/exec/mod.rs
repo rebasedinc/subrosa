@@ -1019,6 +1019,7 @@ pub(crate) const BUILD_FACTS: &str = "RUST_BUILD_FACTS";
 /// values. The home of the user is one: a tool such as a builder of a guest toolchain finds its files there.
 #[cfg(unix)]
 const HOST: &[&str] = &["HOME", "PATH", "TMPDIR"];
+
 #[cfg(windows)]
 const HOST: &[&str] = &[
     "PATH",
@@ -1030,6 +1031,7 @@ const HOST: &[&str] = &[
     "ProgramFiles",
     "ProgramFiles(x86)",
     "LOCALAPPDATA",
+    "PSModuleAnalysisCachePath",
     "USERPROFILE",
     // The C++ targets of MSBuild take the host architecture of their tools from it. With none, they take the 32-bit
     // tools.
@@ -1037,6 +1039,16 @@ const HOST: &[&str] = &[
     // The file tracker of MSBuild does not start a 32-bit tool without it (TRK0002).
     "windir",
 ];
+
+/// The kernel's reason for a terminal action failure after memory admission tried the action alone.
+fn exhausted(memory: crate::sys::process::Memory) -> Option<String> {
+    memory.oom.then(|| {
+        format!(
+            "the kernel killed it for memory at a peak of {} MiB, with no more room alone",
+            memory.peak.div_ceil(1024 * 1024)
+        )
+    })
+}
 
 /// MSBuild workers must exit with their action. The .NET Framework compiles each assembly from its managed bytes.
 /// NGen can replace the native images of MSBuild and its dependencies between two launches in the same action.

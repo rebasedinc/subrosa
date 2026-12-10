@@ -1273,7 +1273,7 @@ fn plan(scratch: &Scratch, plan: &crate::plan::Request) -> Vec<(String, B3, Stri
                 } else {
                     c.codegen_units.to_string()
                 },
-                c.panic,
+                c.panic.unwrap(),
                 set(c.strip, "strip"),
                 set(c.overflow_checks, "overflow"),
                 set(c.debug_assertions, "assert"),
@@ -3577,13 +3577,13 @@ mod build_abi {
         parts.join(" ")
     }
 
-    fn app_lib(diagnostics: &str, features: &str) -> String {
+    fn app_lib(diagnostics: &str, features: &str, split: &str) -> String {
         line(&[
             "--crate-name app --edition=2024 src/lib.rs",
             diagnostics,
             "--crate-type lib --emit=dep-info,metadata,link",
             DEBUG,
-            "-C split-debuginfo=unpacked",
+            &format!("-C split-debuginfo={split}"),
             features,
             "-C metadata=#app -C extra-filename=-#app --out-dir <out> -C incremental=<incremental>",
             "--target x86_64-unknown-test",
@@ -3615,7 +3615,7 @@ mod build_abi {
         assert_eq!(ignored, None);
         let (warm, _, computed) = lowered(&scratch, &all(), Mode::Build);
         assert_eq!((&warm, computed), (&built, 0));
-        let lib = app_lib(MEMBER, &format!("{FEATURES} {CHECKS}"));
+        let lib = app_lib(MEMBER, &format!("{FEATURES} {CHECKS}"), "unpacked");
         let env = app_env();
         assert_eq!(
             action(&built, "<app Lib>"),
@@ -3761,7 +3761,7 @@ mod build_abi {
         );
     }
 
-    /// Relocation preserves the compiler plan. Rust 1.78 omits the later lint and feature flags.
+    /// Relocation preserves the plan. Rust 1.78 omits later compiler flags and keeps Linux debug data inside objects.
     /// Catches absolute paths in a plan and flags the older compiler rejects.
     /// Oracle: the handwritten member command, with the diagnostic and cfg flags of Rust 1.78.
     #[test]
@@ -3773,7 +3773,12 @@ mod build_abi {
         copy.toolchain("opt/rust", "1.78.0", "");
         assert_eq!(
             action(&lowered(&copy, &all(), Mode::Build).0, "<app Lib>"),
-            ["<app Lib>: <rustc> in <root>", &app_lib(JSON, FEATURES), &app_env()].join("\n")
+            [
+                "<app Lib>: <rustc> in <root>",
+                &app_lib(JSON, FEATURES, "off"),
+                &app_env()
+            ]
+            .join("\n")
         );
     }
 

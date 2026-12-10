@@ -16,7 +16,7 @@ On Linux Arm64, building ripgrep in a second worktree took **59 ms with subrosa*
 
 Check the install page for signed binaries. The release installers verify the archive checksum and its signature. Binary installation requires neither Cargo nor a Rust toolchain. [Release status and downloads](https://subrosa.sh/install)
 
-The v0.1 hosts are Apple silicon macOS, Windows x64, and Linux x64 and Arm64 with glibc 2.39 or later. Builds use stock `rustc` and need a system linker. [Platform prerequisites](docs/guides/install.md)
+The v0.1 hosts are Apple silicon macOS, Windows x64, and Linux x64 and Arm64. Linux has GNU archives for glibc 2.17 and static musl archives. Builds use stock `rustc` and need a system linker. [Platform prerequisites](docs/guides/install.md)
 
 To build from source, run this command in a clean subrosa checkout with its pinned Rust toolchain. [Compiler and components](rust-toolchain.toml)
 

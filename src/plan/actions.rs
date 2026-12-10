@@ -125,6 +125,21 @@ impl Query for Lowered {
             true => Some(clippy(cx, (root, &outline.packages), (&selection, &platform.toolchain)).await?),
             false => None,
         };
+        // An explicit unpacked layout on older Linux compilers needs a separate output directory for each build.
+        let old_unpacked = !toolchain::unique_dwo(
+            &platform.toolchain.release,
+            platform.toolchain.identity.field("commit-date"),
+        ) && platform.target.has("target_os", Some("linux"))
+            && {
+                let names = cx.names().read();
+                units.units.iter().any(|unit| {
+                    let code = &units.codegen[unit.codegen.index()];
+                    unit.member()
+                        && unit.role == Role::Target
+                        && code.debug != "none"
+                        && project::split_debug(code.flags(&names)).0.or(code.split_debuginfo) == Some("unpacked")
+                })
+            };
         let mut lowering = Lowering {
             abi,
             package,
@@ -149,7 +164,7 @@ impl Query for Lowered {
             builtin_llvm: platform.toolchain.identity.field("LLVM version").is_some(),
             backends: toolchain::selected_backends(cx, &platform.toolchain, &units, &root.dir).await?,
             release,
-            once: request.once,
+            once: request.once || old_unpacked,
             tests: request.tests,
             nightly: platform.toolchain.nightly(),
             sanitizer: request.sanitizer,

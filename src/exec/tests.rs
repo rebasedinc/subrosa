@@ -5331,10 +5331,10 @@ fn a_toolchain_of_another_host_fails_each_traced_action_once() {
         ),
     ];
     let served = match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", _) => "aarch64-apple-darwin",
-        ("linux", "x86_64") => "x86_64-unknown-linux-gnu",
-        ("linux", _) => "aarch64-unknown-linux-gnu",
-        _ => "x86_64-pc-windows-msvc",
+        ("macos", _) => "`aarch64-apple-darwin`",
+        ("linux", "x86_64") => "`x86_64-unknown-linux-gnu` or `x86_64-unknown-linux-musl`",
+        ("linux", _) => "`aarch64-unknown-linux-gnu` or `aarch64-unknown-linux-musl`",
+        _ => "`x86_64-pc-windows-msvc`",
     };
     let mut scratch = Scratch::new();
     let root = scratch.write("untraceable", &files);
@@ -5351,9 +5351,7 @@ fn a_toolchain_of_another_host_fails_each_traced_action_once() {
     let errors: Vec<(&str, Vec<String>)> = (build.outcome.unwrap_err().iter())
         .map(|error| (error.code, error.notes.clone()))
         .collect();
-    let note = format!(
-        "the toolchain runs on `riscv64gc-unknown-linux-gnu`, and this `sr` traces only the processes of `{served}`"
-    );
+    let note = format!("the toolchain runs on `riscv64gc-unknown-linux-gnu`. This release supports {served}");
     assert_eq!(errors, [("SR5014", vec![note])]);
 }
 
@@ -7308,7 +7306,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (395, "c2c4d8b99c979087a3d4f8a9d8fb00e98006166518b0ea1f77227a29efbc4a3e");
+    const PINNED: (u32, &str) = (396, "42805671acdab9588eb5c20b0db2ec74d34deed2c044dde0b48124f9d0a73dee");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),

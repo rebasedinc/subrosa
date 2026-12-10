@@ -41,7 +41,7 @@ The version tag names an image index. A version with build metadata uses `_` for
    COPY --from=ghcr.io/rebasedinc/subrosa@sha256:<index-digest> /sr /usr/local/bin/sr
    ```
 
-A release rehearsal with static archives builds the image locally on its runner. Image publication starts when the maintainer publishes the GitHub release.
+A release rehearsal builds the image locally on its runner. Image publication starts when the maintainer publishes the GitHub release.
 
 ## Requirements
 

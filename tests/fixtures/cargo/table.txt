@@ -84,6 +84,7 @@ flag bench --bins SR0002
 flag bench --examples SR0002
 flag bench --lib SR0002
 flag bench --tests SR0002
+flag build --message-format same
 flag clippy -- SR0002
 flag doc --document-private-items same
 flag doc --no-deps same

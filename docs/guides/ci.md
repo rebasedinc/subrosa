@@ -149,7 +149,7 @@ states that commit. A tag or a branch names no commit, so the step fails unless 
 | `submit-dependencies` | `false` | When `true`, a push to the default branch submits the dependencies to GitHub. See [Dependency submission](#dependency-submission). |
 
 The action runs `sr` in the root of the checkout, so the root of the project is the root of the repository. It runs
-on the hosts of the release: Linux x86_64 and AArch64 with glibc 2.39 or later, such as `ubuntu-24.04`, macOS on Apple
+on the hosts of the release: Linux x86_64 and AArch64 with glibc 2.17 or later, such as `ubuntu-24.04`, macOS on Apple
 silicon, and Windows x86_64.
 
 With the default repository cache, the action runs these steps.
@@ -374,7 +374,7 @@ Each shard saves its own store on a push to the default branch, because the word
 
 ## Affected work
 
-`sr build`, `sr check`, and `sr test` take `--since <revision>`. Each one then selects only the work that the changes
+`sr build`, `sr check`, `sr test`, and unsharded `sr ci` take `--since <revision>`. Each one then selects only the work that the changes
 since that commit can affect. `<revision>...` takes the merge base of the revision and `HEAD`, as a pull request
 needs.
 
@@ -424,6 +424,46 @@ on:
     - cron: "17 4 * * 1"
 ```
 
+## Scheduled dependency updates
+
+The scheduled workflow opens one pull request per package group and one per RustSec advisory.
+It reads the native locks and the same verified advisory snapshot as CI.
+It runs `sr ci --locked --since` against the scheduled commit before it opens a pull request.
+CI applies the required project policy. A failed group leaves other groups free to finish.
+
+A release can migrate a plain root Cargo entry with `sr import --apply-fixes`. The generated workflow pins the release revision.
+For a custom schedule or group policy, follow these steps.
+
+1. Allow GitHub Actions to create pull requests in the repository's Actions settings.
+2. Add this workflow to the default branch. Pin the reusable workflow to the full commit of a release.
+3. Remove the Cargo entries from `.github/dependabot.yml`. Keep the entries for other ecosystems.
+
+```yaml
+name: Update Rust dependencies
+on:
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+jobs:
+  updates:
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: write
+    uses: rebasedinc/subrosa/.github/workflows/dependency-updates.yml@FULL_COMMIT_OF_A_RELEASE
+    with:
+      groups: '{"serde":["serde","serde_json"]}'
+```
+
+Omit `groups` to put ordinary updates in one pull request. Unlisted packages share the `other` group.
+An affected package leaves its ordinary group. Its advisory selects the smallest published fix that the project permits.
+A fix that violates a version requirement, publisher rule, or minimum publish age cannot open a pull request.
+The default minimum publish age is seven days. A run with no changes opens no pull request.
+
+Run `sr update --list` to see each locked package and its advisory IDs.
+Use `sr update --advisory <id>` to apply one fix locally. Use `sr update <package>...` to update a group.
+The check job has read permission. A separate job publishes the patch that the check job captured before it ran dependency code.
+
 ## Dependency submission
 
 GitHub takes the dependencies of a commit as a snapshot, through its
@@ -454,7 +494,13 @@ when a lock needs a change. In GitHub Actions, the snapshot names the commit, it
 of the run: `GITHUB_SHA`, `GITHUB_REF`, `GITHUB_RUN_ID`, `GITHUB_WORKFLOW`, and `GITHUB_JOB`. GitHub answers a snapshot
 that it takes with status 201. For an error status, the step prints the answer of GitHub and fails.
 
-Outside the action, write the snapshot with the same variables set, and send it to the same API.
+Enable the dependency graph and Dependabot alerts in repository settings.
+Open **Security → Dependabot alerts** and check the manifest path on the alert.
+On 2026-12-10, GitHub accepted snapshot `133622884` from a private fixture with only native manifests and locks.
+Dependabot opened alert #1 for `shlex` 1.1.0 and named `subrosa.lock` as its manifest.
+The update publisher opened one pull request for the fix in 1.3.0.
+After the merge, a snapshot of the fixed lock closed the alert.
+[GitHub advisory for shlex](https://github.com/advisories/GHSA-r7qv-8r2h-pg27)
 
 ## Next
 

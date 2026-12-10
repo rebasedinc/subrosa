@@ -61,7 +61,7 @@ impl Ask {
         ask.at(manifest, cwd, view)
     }
 
-    fn arguments<'a>(args: &[&'a str]) -> Result<(Self, Option<&'a str>), String> {
+    pub(crate) fn arguments<'a>(args: &[&'a str]) -> Result<(Self, Option<&'a str>), String> {
         let mut args = args.iter().copied();
         let (mut command, mut deps, mut workspace, mut plain, mut manifest) = (None, true, false, false, None);
         let mut selection = Selection::default();
@@ -124,7 +124,7 @@ impl Ask {
         Ok((ask, manifest))
     }
 
-    fn at(mut self, manifest: Option<&str>, cwd: &Path, view: &View) -> Result<Self, String> {
+    pub(crate) fn at(mut self, manifest: Option<&str>, cwd: &Path, view: &View) -> Result<Self, String> {
         if self == Self::Version {
             return Ok(self);
         }

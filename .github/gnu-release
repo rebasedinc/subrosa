@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Prepare the glibc 2.17 link environment for the native GNU compiler.
+set -euo pipefail
+case "$1" in
+  x86_64-unknown-linux-gnu)
+    arch=linux-64 sysroot=sysroot_linux-64-2.17-h4a8ded7_13 gcc=libgcc-ng-12.2.0-h65d4601_19
+    sys_sha=f09f2fea4b571dcd225f1e35bd3c851e809cd4c2f5f151438133969ab28478e5
+    gcc_sha=f3899c26824cee023f1e360bd0859b0e149e2b3e8b1668bc6dd04bfc70dcd659 ;;
+  aarch64-unknown-linux-gnu)
+    arch=linux-aarch64 sysroot=sysroot_linux-aarch64-2.17-h43d7e78_13 gcc=libgcc-ng-12.2.0-h607ecd0_19
+    sys_sha=932f7f8947c206ad4707a18c3bebbe217efdef67fd2cf9e0e94f5ccf0edeee38
+    gcc_sha=0dd30553f6f38b011c9c81471a50f85e98a79e4dd672fdc1fc97904b54b5419b ;;
+  *) exit 2 ;;
+esac
+base="$(git rev-parse --show-toplevel)/target/dist"
+mkdir -p "$base"
+sdk="$base/$sysroot-$gcc"
+exec 9>"$sdk.lock"
+flock --wait 120 9
+if [[ ! -x "$sdk/bin/cc" ]]; then
+  temp=$(mktemp -d "$base/gnu.XXXXXXXX")
+  trap 'rm -rf -- "$temp"' EXIT
+  fetch() {
+    curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+      --max-time 90 --max-filesize 40000000 "https://conda.anaconda.org/conda-forge/$1.tar.bz2" -o "$temp/archive"
+    printf '%s  %s\n' "$2" "$temp/archive" | sha256sum --check --status
+  }
+  fetch "noarch/$sysroot" "$sys_sha"
+  tar -xjf "$temp/archive" -C "$temp" "${1%%-*}-conda-linux-gnu/sysroot"
+  mkdir -p "$temp/sdk/bin"
+  mv "$temp/${1%%-*}-conda-linux-gnu/sysroot" "$temp/sdk/sysroot"
+  fetch "$arch/$gcc" "$gcc_sha"
+  tar -xjf "$temp/archive" --strip-components=1 -C "$temp/sdk/sysroot/usr/lib64" lib/libgcc_s.so lib/libgcc_s.so.1
+  cat >"$temp/sdk/bin/cc" <<'DRIVER'
+#!/bin/sh
+root=$(CDPATH= cd -- "$(dirname -- "$0")/../sysroot" && pwd)
+exec /usr/bin/cc --sysroot="$root" -B"$root/usr/lib64/" -L"$root/usr/lib64" -L"$root/lib64" -Wl,-rpath-link,"$root/lib64" "$@"
+DRIVER
+  chmod +x "$temp/sdk/bin/cc"
+  mv "$temp/sdk" "$sdk"
+fi
+printf '%s\n' "$sdk/bin"

@@ -16,6 +16,7 @@ use std::{
 
 pub(crate) use backend::{Backend, selected as selected_backends};
 pub use capability::Capabilities;
+pub(crate) use capability::unique_dwo;
 pub use channel::{Archive, Archives, Component, component, manifest};
 pub(crate) use channel::{current, published};
 pub use discover::named as locked_rustup_name;
@@ -451,8 +452,9 @@ pub(crate) async fn prepare(
     runtime: &rt::Context,
     (net, store, dist): (&Net, &Store, &Location),
     components: (Sha256, &[Component]),
+    counts: &crate::engine::Counts,
 ) -> Result<(), Failure> {
-    let (view, _) = install::view(runtime, (net, store, dist), components).await?;
+    let (view, _) = install::view(runtime, (net, store, dist), components, counts).await?;
     let rustc = view.join("bin").join(discover::RUSTC);
     let noted = crate::sys::fs::metadata(&rustc)
         .ok()

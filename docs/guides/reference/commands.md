@@ -135,8 +135,11 @@ sr import — Write native manifests for a Cargo workspace
 Usage: sr import [options]
 
 Options
-      --check            Write nothing: import into a private copy, build it,
-                         and report
+      --check            Build once in a private copy with the machine store
+      --trial            Measure fetch, builds, reuse, and a leaf edit in a
+                         private copy with an empty store
+      --apply-fixes      Apply supported task commands and dependency schedules
+                         without a terminal prompt
   -h, --help             Show help
   -V, --version          Show version
       --format <format>  human or json
@@ -188,41 +191,46 @@ With `--locked`, `Cargo.lock` must exist and must not change, as with Cargo.
 Usage: sr build [options]
 
 Options
-  -p, --package <name>       Select this package (when none: the member of this
-                             directory, else the default members)
-      --workspace            Select each member, and ignore `--package`
-      --kind <kind>          Select this kind of root crate (lib and bin when
-                             none). `sr build` builds lib in each of its kinds
-      --target <target>      The target (the host when none)
-      --profile <name>       The profile (dev when none)
-  -r, --release              Use the release profile, as `--profile release`
-  -F, --features <list>      Enable these features of the root packages,
-                             separated by commas
-      --all-features         Enable each feature of the root packages
-      --no-default-features  Disable the default features of the root packages
-      --isolated             Give third-party packages only the features that
-                             this request enables
-      --plan                 Print the plan and run nothing
-      --explain              With `--plan`, show the cause of each feature, and
-                             the needs, key, and environment of each action
-      --fail-fast            Start no action after the first failure
-      --locked               Fail when a lock needs a change
-      --since <revision>     Run only the work that the changes since this
-                             revision can affect (`<revision>...` for the merge
-                             base)
-      --sanitize <kind>      Build each unit of the target with this sanitizer,
-                             on the nightly toolchain
-      --deps                 Build only the third-party units, from the
-                             manifests and the lock
-  -h, --help                 Show help
-  -V, --version              Show version
-      --format <format>      human or json
-      --color <when>         auto, always, or never
-      --set <key=value>      Override a configuration key for this run
-      --offline              Use no network, and name what the store lacks
-  -j, --jobs <n>             Run at most this many actions and tool threads at
-                             once (the machine key `jobs`)
-      --trace <file>         Write a Chrome trace of the command to this file
+  -p, --package <name>           Select this package (when none: the member of
+                                 this directory, else the default members)
+      --workspace                Select each member, and ignore `--package`
+      --kind <kind>              Select this kind of root crate (lib and bin
+                                 when none). `sr build` builds lib in each of
+                                 its kinds
+      --target <target>          The target (the host when none)
+      --profile <name>           The profile (dev when none)
+  -r, --release                  Use the release profile, as `--profile release`
+  -F, --features <list>          Enable these features of the root packages,
+                                 separated by commas
+      --all-features             Enable each feature of the root packages
+      --no-default-features      Disable the default features of the root
+                                 packages
+      --isolated                 Give third-party packages only the features
+                                 that this request enables
+      --plan                     Print the plan and run nothing
+      --explain                  With `--plan`, show the cause of each feature,
+                                 and the needs, key, and environment of each
+                                 action
+      --fail-fast                Start no action after the first failure
+      --locked                   Fail when a lock needs a change
+      --since <revision>         Run only the work that the changes since this
+                                 revision can affect (`<revision>...` for the
+                                 merge base)
+      --sanitize <kind>          Build each unit of the target with this
+                                 sanitizer, on the nightly toolchain
+      --deps                     Build only the third-party units, from the
+                                 manifests and the lock
+      --message-format <format>  Emit Cargo compiler messages for external tools
+  -h, --help                     Show help
+  -V, --version                  Show version
+      --format <format>          human or json
+      --color <when>             auto, always, or never
+      --set <key=value>          Override a configuration key for this run
+      --offline                  Use no network, and name what the store lacks
+  -j, --jobs <n>                 Run at most this many actions and tool threads
+                                 at once (the machine key `jobs`)
+      --trace <file>             Write a Chrome trace of the command to this
+                                 file
 
 Everything is experimental in 0.x.
 ```
@@ -639,6 +647,8 @@ Options
                           file
       --verify-reuse      Run each test whose recorded pass would stand for its
                           run, and compare the two outcomes
+      --since <revision>  Run only the work that the changes since this revision
+                          can affect (`<revision>...` for the merge base)
   -h, --help              Show help
   -V, --version           Show version
       --format <format>   human or json
@@ -1232,14 +1242,18 @@ Everything is experimental in 0.x.
 ```text
 sr update — Take newer versions of locked packages
 
-The command resolves each lock again, for one package or for each package.
+Named packages update together. With no name, all packages update.
 
-Usage: sr update [options] [package]
+Usage: sr update [options] [package]...
 
 Arguments
-  <package>  The package whose versions move (each package when none)
+  <package>  The packages whose versions can move
 
 Options
+      --list                        List locked packages and their RustSec
+                                    advisories as JSON
+      --advisory <id>               Take the smallest permitted fix for this
+                                    RustSec advisory
       --precise <version|revision>  Take this version of the package, or this
                                     revision of its git source
   -h, --help                        Show help

@@ -283,7 +283,7 @@ pub(super) async fn ci(
 ) -> Result<(), Failed> {
     let started = Instant::now();
     let command = command(only);
-    if only.is_some() {
+    if only.is_some() || sharded(parsed) {
         fixed(parsed, &command)?;
     }
     let bundle = bundle(parsed)?;

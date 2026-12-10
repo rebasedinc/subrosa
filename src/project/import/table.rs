@@ -372,8 +372,9 @@ pub(crate) const CARGO: &[Row] = &[
     row(
         Flag("*", "--message-format"),
         Unsupported,
-        "`--format json` writes JSON records",
+        "`build --message-format=json` writes Cargo messages. `--format json` writes native records",
     ),
+    row(Flag("build", "--message-format"), Lowered, SAME),
     row(Flag("*", "--no-default-features"), Lowered, SAME),
     row(Flag("*", "--offline"), Lowered, SAME),
     row(Flag("*", "--package"), Lowered, SAME),

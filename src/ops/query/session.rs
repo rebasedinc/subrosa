@@ -542,13 +542,16 @@ impl Session {
         store: &Path,
     ) -> (impl Future<Output = ()> + 's, Arc<crate::exec::Shared>) {
         let held = crate::store::Store::new(store.to_path_buf());
-        let install = self.install(runtime, root, &held).await;
+        let install = self
+            .install(runtime, root, &held)
+            .await
+            .map(|install| (install, Arc::clone(&self.engine.work().counts)));
         let (client, shared) = (Arc::clone(&self.client), self.operation(&held));
         let installed = async move {
-            if let Some((dist, (manifest, components), ended)) = install {
+            if let Some(((dist, (manifest, components), ended), counts)) = install {
                 // `Find` waits for the end of the install, and it reports each error of the toolchain.
                 let components = (manifest, components.as_slice());
-                drop(crate::toolchain::prepare(runtime, (&client, &held, &dist), components).await);
+                drop(crate::toolchain::prepare(runtime, (&client, &held, &dist), components, &counts).await);
                 drop(ended);
             }
         };
@@ -1083,9 +1086,25 @@ impl Session {
         self.engine.reclaim::<crate::resolve::Report>().unwrap_or_default()
     }
 
-    /// The domain locks that query `Q` gives for the project at `root`. These are `Locked` (see
-    /// [`lock`](super::lock)) or `Replayed` as a plan reads them (see [`fetch`](super::fetch)). Then each one that
-    /// `update` touches (see [`update`](super::update)).
+    /// Opens the same verified advisory snapshot that CI checks.
+    pub(super) async fn advisories(
+        &mut self,
+        runtime: &rt::Context,
+        root: &Root,
+    ) -> Result<crate::source::advisory::Snapshot, Vec<Diagnostic>> {
+        let outline = self.engine.get::<project::Load>(runtime, root).await?;
+        let pin = outline
+            .settings
+            .supply
+            .as_ref()
+            .and_then(|policy| policy.snapshot.as_ref());
+        let store = crate::store::Store::new(self.store("dependency updates")?);
+        crate::source::advisory::snapshot(runtime, &self.client, &store, pin, &root.dir)
+            .await
+            .map_err(|error| vec![error])
+    }
+
+    /// Reads each domain lock. An update resolves each domain that holds a selected package.
     pub(super) async fn locks<Q: crate::engine::Query<Key = (Root, usize), Value = crate::format::lock::Lock>>(
         &mut self,
         runtime: &rt::Context,
@@ -1113,17 +1132,43 @@ impl Session {
         if let Some(update) = update
             && errors.is_empty()
         {
-            let held = |name: &String| locks.iter().any(|(_, lock)| crate::resolve::holds(lock, name));
+            let advisory = match &update.precise {
+                Some(crate::resolve::Precise::Advisory(issue)) => Some(issue),
+                _ => None,
+            };
+            let held =
+                |name: &String| advisory.is_some() || locks.iter().any(|(_, lock)| crate::resolve::holds(lock, name));
             for name in update.names.iter().filter(|name| !held(name)) {
                 let error = Diagnostic::error("SR6012", format!("no lock holds a record of `{name}`"));
                 errors.push(error.help("name a package of a lock, or run `sr update` with no name"));
             }
             let known = errors.is_empty();
+            if advisory.is_some()
+                && let Some(mut report) = self.engine.reclaim::<crate::resolve::Report>()
+            {
+                report.locked = false;
+                self.engine.lend(report);
+            }
+            if locks.len() > 1 {
+                self.engine.lend(crate::resolve::UpdateEdits::default());
+            }
             for (domain, (_, lock)) in locks.iter_mut().enumerate() {
-                let touched =
-                    update.names.is_empty() || update.names.iter().any(|name| crate::resolve::holds(lock, name));
+                let touched = match advisory {
+                    Some(issue) => lock.records().any(|p| issue.matches_record(p)),
+                    None => {
+                        update.names.is_empty() || update.names.iter().any(|name| crate::resolve::holds(lock, name))
+                    }
+                };
                 if !known || !touched {
                     continue;
+                }
+                if let Some(issue) = advisory
+                    && issue.patched.is_empty()
+                {
+                    errors.push(
+                        Diagnostic::error("SR6010", format!("{} has no published fix", issue.id)).help(issue.fix()),
+                    );
+                    break;
                 }
                 let key = (root.clone(), domain, update.clone());
                 match self.engine.get::<crate::resolve::Updated>(runtime, &key).await {
@@ -1131,6 +1176,11 @@ impl Session {
                     Err(mut failed) => errors.append(&mut failed),
                 }
             }
+        }
+        if let Some(edits) = self.engine.reclaim::<crate::resolve::UpdateEdits>()
+            && errors.is_empty()
+        {
+            self.publish(runtime, root, (edits.0, "domain lock"), None).await?;
         }
         let report = self.resolved();
         if !errors.is_empty() {

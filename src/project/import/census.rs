@@ -44,22 +44,18 @@ enum Found {
 }
 
 /// What subrosa does for a tool that builds through Cargo.
-const BUILDS: &str = "it builds through Cargo, and subrosa gives it the workspace view and the `artifact` record";
+const BUILDS: &str = "tools that use `$CARGO` can read native metadata and Cargo JSON build messages";
 /// What subrosa does for a tool of WebAssembly that runs `wasm-bindgen`.
 const WASM: &str = "subrosa does not run `wasm-bindgen` after a build";
 /// What subrosa does for a tool that makes bindings.
-const BINDINGS: &str =
-    "subrosa answers `cargo metadata` in a build script, and the command line tool reads Cargo files";
+const BINDINGS: &str = "subrosa answers `cargo metadata` for build scripts and external tools that use `$CARGO`";
 /// What subrosa does for a supply-chain gate.
 const POLICY: &str = "it reads Cargo files for the third-party audits that its own policy requires";
-/// What subrosa does for a tool that updates the dependencies: it reads the export.
-const UPDATES: [&str; 3] = [
-    "it reads `Cargo.toml` and `Cargo.lock`, not `subrosa.toml` and `subrosa.lock`",
-    "its version updates edit the export, so `sr ci` fails each such pull request",
-    "its alerts read the export",
-];
-/// What the team does with a version update of a tool that updates the dependencies.
-const APPLY: &str = "apply the update with `sr update <package>` or an edit of `subrosa.toml`, then run `sr export`";
+const DEPENDABOT: &[&str] = &["Dependabot alerts can use the submitted native locks"];
+const REPLACE_CARGO: &str = "use `sr import --apply-fixes` with a release for a plain root Cargo schedule. For other Cargo entries, follow the CI guide";
+/// A scheduled update writes the native locks.
+const UPDATES: &str = "the scheduled subrosa job updates the native locks";
+const SCHEDULE: &str = "use the dependency-updates.yml workflow in the subrosa CI guide";
 /// What the team does with a tool that reads Cargo files.
 const KEEP: &str = "keep the Cargo files that it reads while the project uses it";
 
@@ -91,14 +87,20 @@ const TOOLS: &[(Found, &str, &[&str], &str)] = &[
     (
         Found::Named(".github/dependabot.yml", updates_cargo),
         "Dependabot",
-        &UPDATES,
-        APPLY,
+        DEPENDABOT,
+        REPLACE_CARGO,
     ),
-    (Found::File("renovate.json"), "Renovate", &UPDATES, APPLY),
-    (Found::File("renovate.json5"), "Renovate", &UPDATES, APPLY),
-    (Found::File(".github/renovate.json"), "Renovate", &UPDATES, APPLY),
-    (Found::File(".renovaterc"), "Renovate", &UPDATES, APPLY),
-    (Found::File(".renovaterc.json"), "Renovate", &UPDATES, APPLY),
+    (
+        Found::Named(".github/dependabot.yaml", updates_cargo),
+        "Dependabot",
+        DEPENDABOT,
+        REPLACE_CARGO,
+    ),
+    (Found::File("renovate.json"), "Renovate", &[UPDATES], SCHEDULE),
+    (Found::File("renovate.json5"), "Renovate", &[UPDATES], SCHEDULE),
+    (Found::File(".github/renovate.json"), "Renovate", &[UPDATES], SCHEDULE),
+    (Found::File(".renovaterc"), "Renovate", &[UPDATES], SCHEDULE),
+    (Found::File(".renovaterc.json"), "Renovate", &[UPDATES], SCHEDULE),
     (Found::File("supply-chain/config.toml"), "cargo-vet", &[POLICY], KEEP),
     (
         Found::File(".config/nextest.toml"),
@@ -113,13 +115,13 @@ const TOOLS: &[(Found, &str, &[&str], &str)] = &[
         Found::File("Makefile.toml"),
         "cargo-make",
         &["its tasks run commands of Cargo"],
-        "change each `cargo` command of its tasks into the `sr` command",
+        "run `sr import --apply-fixes` to replace supported Cargo commands in its tasks",
     ),
     (
         Found::File("justfile"),
         "just",
         &["its recipes can run commands of Cargo"],
-        "change each `cargo` command of its recipes into the `sr` command",
+        "run `sr import --apply-fixes` to replace supported Cargo commands in its recipes",
     ),
     (
         Found::File("Cross.toml"),
@@ -203,9 +205,101 @@ fn maturin(text: &str) -> bool {
 /// `cargo`.
 fn updates_cargo(text: &str) -> bool {
     text.lines().any(|line| {
-        let line = line.trim_start().trim_start_matches("- ");
+        let line = line
+            .split('#')
+            .next()
+            .unwrap_or_default()
+            .trim_start()
+            .trim_start_matches("- ");
         (line.strip_prefix("package-ecosystem:")).is_some_and(|value| value.trim().trim_matches(['"', '\'']) == "cargo")
     })
+}
+
+/// The caller workflow installed by a release with a known source revision.
+pub(crate) const UPDATE_JOB: &str = ".github/workflows/subrosa-dependency-updates.yml";
+
+pub(crate) fn dependabot(file: &str) -> bool {
+    matches!(file, ".github/dependabot.yml" | ".github/dependabot.yaml")
+}
+
+/// Replaces one plain root Cargo schedule. Other ecosystems keep their original bytes.
+/// An unknown policy or a second Cargo schedule needs a decision from the repository owner.
+pub(crate) fn schedule(bytes: &[u8], revision: &str) -> Option<(String, Option<String>)> {
+    crate::vcs::Revision::of_hex(revision)?;
+    let text = std::str::from_utf8(bytes).ok()?;
+    let mut starts = text.match_indices("\n  - ").map(|(at, _)| at + 1).peekable();
+    let first = *starts.peek()?;
+    let (header, entries) = text.split_at_checked(first)?;
+    if !header
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .eq(["version: 2", "updates:"])
+        || entries.lines().any(|line| !line.is_empty() && !line.starts_with("  "))
+    {
+        return None;
+    }
+    let mut selected = None;
+    let mut others = false;
+    while let Some(start) = starts.next() {
+        let end = starts.peek().copied().unwrap_or(text.len());
+        let block = text.get(start..end)?;
+        let mut lines = block.lines().filter(|line| !line.is_empty());
+        let ecosystem = scalar(lines.next()?, "  - package-ecosystem:")?;
+        if ecosystem != "cargo" {
+            if ecosystem.is_empty() || !ecosystem.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+                return None;
+            }
+            others = true;
+            continue;
+        }
+        if selected.is_some()
+            || scalar(lines.next()?, "    directory:") != Some("/")
+            || lines.next()? != "    schedule:"
+        {
+            return None;
+        }
+        let cron = match scalar(lines.next()?, "      interval:")? {
+            "daily" => "17 5 * * 1-5",
+            "weekly" => "17 5 * * 1",
+            "monthly" => "17 5 1 * *",
+            "quarterly" => "17 5 1 1,4,7,10 *",
+            "semiannually" => "17 5 1 1,7 *",
+            "yearly" => "17 5 1 1 *",
+            _ => return None,
+        };
+        if lines.next().is_some() {
+            return None;
+        }
+        selected = Some((text.get(..start)?, text.get(end..)?, cron));
+    }
+    let (before, after, cron) = selected?;
+    let remaining = others.then(|| format!("{before}{after}"));
+    let job = format!(
+        "name: Update Rust dependencies
+on:
+  schedule:
+    - cron: '{cron}'
+  workflow_dispatch:
+jobs:
+  updates:
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: write
+    uses: rebasedinc/subrosa/.github/workflows/dependency-updates.yml@{revision}
+"
+    );
+    Some((job, remaining))
+}
+
+/// A plain or quoted value after an exact YAML key. The caller accepts only known literal values.
+fn scalar<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let value = line.strip_prefix(key)?.strip_prefix(' ')?.trim();
+    match value.as_bytes().first()? {
+        b'\'' => value.strip_prefix('\'')?.strip_suffix('\''),
+        b'"' => value.strip_prefix('"')?.strip_suffix('"'),
+        _ => Some(value),
+    }
 }
 
 /// What subrosa does for the table `table` of the configuration of Cargo-Rail, and what the team does.

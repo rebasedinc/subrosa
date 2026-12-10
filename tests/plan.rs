@@ -5,6 +5,66 @@ use std::{fs, path::Path, process::Output};
 
 use crate::support::{pinned, scratch, unwaited};
 
+/// External Cargo clients locate a runnable binary, identify a cache hit, and receive rustc errors as JSON.
+/// Maturin requests the cached binary with `cargo rustc`. The invalid source has a literal type mismatch, E0308.
+#[test]
+fn cargo_build_messages_name_the_artifact_and_report_compiler_failure() {
+    let fixture = Scratch::new("cargo-build-messages");
+    let args = ["build", "--message-format=json", "--package", "app", "--bin", "app"];
+    for fresh in [false, true] {
+        let mut command = args;
+        if fresh {
+            command[0] = "rustc";
+        }
+        let built = fixture.sr(&command);
+        assert_eq!(
+            built.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let messages = String::from_utf8(built.stdout).unwrap();
+        let app = messages
+            .lines()
+            .find(|line| line.contains(r#""name":"app","kind":["bin"]"#))
+            .unwrap();
+        assert!(app.contains(r#""reason":"compiler-artifact""#), "{app}");
+        assert!(app.ends_with(&format!(r#""fresh":{fresh}}}"#)), "{app}");
+        let binary = fixture
+            .0
+            .join("target/debug")
+            .join(format!("app{}", std::env::consts::EXE_SUFFIX));
+        let mut record = subrosa::format::json::Reader::new(app.as_bytes()).unwrap();
+        while let Some(event) = record.next_event().unwrap() {
+            if matches!(event, subrosa::format::json::Event::Key(key) if key.raw() == "executable") {
+                break;
+            }
+        }
+        let path = record.next_string::<String>().unwrap();
+        assert_eq!(fs::canonicalize(path).unwrap(), fs::canonicalize(binary).unwrap());
+        assert_eq!(
+            messages.lines().last(),
+            Some(r#"{"reason":"build-finished","success":true}"#)
+        );
+    }
+    fixture.write("app/src/main.rs", "fn main() { let _: u32 = false; }");
+    let failed = fixture.sr(&args);
+    assert_eq!(failed.status.code(), Some(101));
+    let messages = String::from_utf8(failed.stdout).unwrap();
+    assert!(
+        messages
+            .lines()
+            .any(|line| line.contains(r#""reason":"compiler-message""#)
+                && line.contains(r#""name":"app","kind":["bin"]"#)
+                && line.contains(r#""code":"E0308""#)),
+        "{messages}"
+    );
+    assert_eq!(
+        messages.lines().last(),
+        Some(r#"{"reason":"build-finished","success":false}"#)
+    );
+}
+
 /// A copy of the fixture whose root names the pinned toolchain, and its state, removed on drop.
 struct Scratch(scratch::Scratch);
 
@@ -288,6 +348,16 @@ fn plans_print_for_people_and_explain_each_feature() {
         "util/util lib target <host> has `fast`\n  because feature `fast` of `app` writes `util/…`\n  because the \
          request enables it\n"
     );
+    let forwarded = scratch.stdout(&[
+        "build",
+        "--plan",
+        "-p",
+        "app",
+        "--no-default-features",
+        "--features",
+        "util/small",
+    ]);
+    assert!(forwarded.contains("util/util lib target <host> [small]"), "{forwarded}");
     let missing = scratch.sr(&["why", "feature", "util/slow"]);
     assert_eq!(missing.status.code(), Some(1));
     assert!(
@@ -427,6 +497,10 @@ fn sr_takes_the_spelling_of_cargo_where_the_meaning_is_equal() {
         usage(&["build", "--release", "--profile", "dev"]),
         "error[SR0005]: `--release` and `--profile` name two profiles\n  = help: give one of them\n"
     );
+    assert_eq!(
+        usage(&["build", "--message-format"]),
+        "error[SR0003]: `--message-format` needs a value\n  = help: write `--message-format <format>`\n"
+    );
     let forms = [
         ("--all", "--workspace"),
         (
@@ -454,7 +528,6 @@ fn sr_takes_the_spelling_of_cargo_where_the_meaning_is_equal() {
             "a failure stops only the actions that need its output, and `--fail-fast` stops each action",
         ),
         ("--manifest-path", "run subrosa in the directory of the manifest"),
-        ("--message-format", "`--format json` writes JSON records"),
         ("--quiet", terminal),
         (
             "--target-dir",

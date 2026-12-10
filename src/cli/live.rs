@@ -92,6 +92,7 @@ impl Live {
                 let mut last_checkpoint = String::new();
                 let (mut rendered, mut ended) = (Vec::new(), Vec::new());
                 let mut noticed = [false; 4];
+                let mut toolchain = (0, 0);
                 loop {
                     // The stop comes after the last diagnostic. So when the stop is read first, the drain after it
                     // takes each diagnostic. With no feed, nothing remains to drain after the stop, and the unpark of
@@ -111,6 +112,20 @@ impl Live {
                         completed_tests = completed_tests.saturating_add(completed);
                         if !environment.cases {
                             ended.clear();
+                        }
+                    }
+                    if format == Format::Human {
+                        let ready = counts.installed.load(Ordering::Acquire);
+                        let total = counts.installing.load(Ordering::Relaxed);
+                        if (ready, total) != toolchain {
+                            let erase = if drawn { ERASE_LINE } else { "" };
+                            super::emit(
+                                &mut io::stderr(),
+                                format!("{erase}Installing Rust toolchain · {ready}/{total} components installed\n")
+                                    .as_bytes(),
+                            );
+                            drawn = false;
+                            toolchain = (ready, total);
                         }
                     }
                     if !rendered.is_empty() || !ended.is_empty() {

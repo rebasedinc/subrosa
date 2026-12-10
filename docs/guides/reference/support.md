@@ -22,16 +22,20 @@ which states the version and the revision.
 | Host | Target | Archive |
 | --- | --- | --- |
 | Apple Silicon macOS | `aarch64-apple-darwin` | `subrosa-aarch64-apple-darwin.tar.gz` |
-| Linux on x86_64 with glibc 2.39 or later | `x86_64-unknown-linux-gnu` | `subrosa-x86_64-unknown-linux-gnu.tar.gz` |
-| Linux on AArch64 with glibc 2.39 or later | `aarch64-unknown-linux-gnu` | `subrosa-aarch64-unknown-linux-gnu.tar.gz` |
+| Linux on x86_64 with glibc 2.17 or later | `x86_64-unknown-linux-gnu` | `subrosa-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux on AArch64 with glibc 2.17 or later | `aarch64-unknown-linux-gnu` | `subrosa-aarch64-unknown-linux-gnu.tar.gz` |
+| Linux on x86_64 with musl | `x86_64-unknown-linux-musl` | `subrosa-x86_64-unknown-linux-musl.tar.gz` |
+| Linux on AArch64 with musl | `aarch64-unknown-linux-musl` | `subrosa-aarch64-unknown-linux-musl.tar.gz` |
 | Windows on x86_64 | `x86_64-pc-windows-msvc` | `subrosa-x86_64-pc-windows-msvc.zip` |
 
-Run `getconf GNU_LIBC_VERSION` to see the glibc of a Linux host. On another host, build `sr` from its source.
+The installer selects the GNU archive on supported glibc systems. It selects the static musl archive on Alpine.
+Both static archives run without a system C library.
+In an x86_64 allocation test, four threads copied 52.7 MB of lockfile text in 53 ms with glibc and 1,396 ms with musl.
 
-Each action runs under the tracer of `sr`. The tracer serves only the host of `sr`: x86_64 and AArch64 Linux with
-glibc, arm64 macOS, and x64 Windows. A toolchain of another host fails each traced action with SR5014. Examples are an x86_64
-toolchain under Rosetta, a musl toolchain on a host with musl alone, and an i686 toolchain on Windows. AArch64 Linux
-with an old glibc is not proved at run time.
+Both GNU archives run with the glibc 2.17 loader. The newest required symbol is `GLIBC_2.16` on x86_64 and `GLIBC_2.17` on AArch64.
+
+On Linux, `sr` selects the tracer for the toolchain host. It supports dynamic glibc and musl processes of the release architecture.
+An outer build cannot trace a static executable. A toolchain for an unsupported host reports SR5014.
 
 The kernel keeps the writes of the code of a dependency below its own directories. That code is a build script of a
 dependency, or a proc macro in a compile. macOS keeps the rule. Windows keeps the rule for the store. Linux keeps it
@@ -145,7 +149,7 @@ path of the store. For each dependency that you step into, map its name to that 
 | Nightly rustdoc versions with per-crate index metadata produce repeatable parallel indexes. Stable Rust 1.100 also produces repeatable indexes. Other versions use their native index writer. After an upgrade, `sr doc --no-deps` preserves a previous dependency index. A full `sr doc` builds a new index. | | |
 | A toolchain of a host that the tracer does not serve fails each traced action. | SR5014 | [Hosts](#hosts) |
 | A Linux host with no Landlock of ABI 2 keeps no write rule. A build script of a dependency and a proc macro can then write each path that the user can. | SR5078 | [Hosts](#hosts) |
-| The version updates of Dependabot and Renovate edit the export, so `sr ci` fails them. The import report names this limit. | SR3011 | [Other tools](tools.md) |
+| Import identifies Cargo update entries that the scheduled native job can replace. | SR3011 | [Other tools](tools.md) |
 | The private copy of `sr import --check` holds at most 1048576 files and 4 GiB outside the workspace: the levels of its checkout above it, and the directories that path dependencies name. | SR3016 | [Migrate from Cargo](../migrate.md#preview-the-changes) |
 | A build script in the preview of `sr import --check` that writes by an absolute path outside its package still writes there. The copy holds each path package, but not such a path. | | [Migrate from Cargo](../migrate.md#preview-the-changes) |
 | In a linked worktree, the private copy of `sr import --check` shares the objects and the refs of the main repository. A git command of build-time code that writes an object or a ref writes that repository. | | [Migrate from Cargo](../migrate.md#preview-the-changes) |

@@ -260,6 +260,29 @@ pub(super) fn tracer<'r>(
     }
 }
 
+/// Selects a Linux tracer by architecture and ABI. Distributions can supply their own vendor name.
+fn tracer_bytes(host: &str) -> Option<&'static [u8]> {
+    if host == SERVED {
+        return Some(LIBRARY);
+    }
+    #[cfg(all(
+        target_os = "linux",
+        any(target_env = "gnu", target_env = "musl"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    if let Some((arch, rest)) = host.split_once('-')
+        && arch == std::env::consts::ARCH
+        && let Some((_, abi)) = rest.split_once('-')
+    {
+        return match abi {
+            "linux-gnu" => Some(LIBRARY),
+            "linux-musl" => Some(include_bytes!(concat!(env!("OUT_DIR"), "/tracer-musl"))),
+            _ => None,
+        };
+    }
+    None
+}
+
 /// The tracer library in the store of `shared`, for a toolchain of the host `toolchain_host`. The store gives the
 /// library that an earlier operation wrote. Else the operation of the command writes [`LIBRARY`] now, as an action
 /// whose key is the digest of its bytes. So each toolchain and each operation of a store share one library.
@@ -268,13 +291,11 @@ pub(super) fn tracer<'r>(
 ///
 /// SR5014 when the library does not serve `toolchain_host`, and SR5002 when the store fails.
 async fn library(runtime: &rt::Context, shared: &Arc<Shared>, toolchain_host: &str) -> Result<PathBuf, Failed> {
-    if toolchain_host != SERVED {
-        return Err(vec![unserved(toolchain_host)]);
-    }
+    let bytes = tracer_bytes(toolchain_host).ok_or_else(|| vec![unserved(toolchain_host)])?;
     let (store, library) = (&shared.store, file());
     let mut e = Encoder::new(Domain::Invocation);
     e.str("tracer");
-    e.digest(&B3::of(LIBRARY));
+    e.digest(&B3::of(bytes));
     let invocation = e.finish();
     let key = store::key(&invocation, &Observed::default().digest());
     let claims = rt::Claims::new(1);
@@ -303,7 +324,7 @@ async fn library(runtime: &rt::Context, shared: &Arc<Shared>, toolchain_host: &s
     let begun = runtime.blocking(0, move || begun.operation()).await;
     let operation = begun.map_err(|error| vec![store_error(&error)])?;
     let mut written = Vec::new();
-    let wrote = write(runtime, store, &operation, (invocation, key), &mut written).await;
+    let wrote = write(runtime, store, &operation, (invocation, key), &mut written, bytes).await;
     // The claim kept each peer of the invocation out until the record.
     drop(claim);
     // Its records are durable at the end of the operation, whose flush covers them.
@@ -388,14 +409,17 @@ fn file() -> String {
 
 /// SR5014: the library does not serve the host `toolchain_host` of the toolchain.
 fn unserved(toolchain_host: &str) -> Diagnostic {
-    let note =
-        format!("the toolchain runs on `{toolchain_host}`, and this `sr` traces only the processes of `{SERVED}`");
+    let hosts = SERVED.strip_suffix("-gnu").map_or_else(
+        || format!("`{SERVED}`"),
+        |linux| format!("`{SERVED}` or `{linux}-musl`"),
+    );
+    let note = format!("the toolchain runs on `{toolchain_host}`. This release supports {hosts}");
     Diagnostic::error(
         "SR5014",
         "the tracer of subrosa does not serve the host of the toolchain",
     )
     .note(note)
-    .help(format!("select a toolchain of `{SERVED}`"))
+    .help(format!("select a toolchain for {hosts}"))
 }
 
 /// Writes [`LIBRARY`] into the store `store` in `operation`, as the result of the key `key` of `invocation`. Gives the
@@ -406,6 +430,7 @@ async fn write(
     operation: &Arc<Operation>,
     (invocation, key): (B3, B3),
     written: &mut Vec<PathBuf>,
+    bytes: &'static [u8],
 ) -> Result<String, Failed> {
     let library = file();
     let started = Instant::now();
@@ -415,7 +440,7 @@ async fn write(
     let budget = runtime.buffers().clone();
     let publish = move || {
         let store = shared;
-        std::fs::write(&private, LIBRARY).at(&private)?;
+        std::fs::write(&private, bytes).at(&private)?;
         let dir = store.create_out(&key)?;
         let path = store.path(&dir).join(library);
         std::fs::rename(&private, &path).at(&path)?;
@@ -440,7 +465,7 @@ async fn write(
         written.push(record);
         Ok::<_, io::Error>((winner, written))
     };
-    let published = runtime.blocking(LIBRARY.len(), publish).await;
+    let published = runtime.blocking(bytes.len(), publish).await;
     let (winner, records) = published.map_err(|error| vec![store_error(&error)])?;
     written.extend(records);
     Ok(winner.dir)

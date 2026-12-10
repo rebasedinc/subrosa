@@ -34,19 +34,12 @@ A Cargo patch scoped to a source URL stops migration with SR3003. The Cargo file
 ## Preview the changes
 
 1. Open the root of your Cargo workspace.
-2. Run the preview. These five lines come from the `semver` example.
+2. Run `sr import --check`. It imports into a private copy and builds that copy once.
+   The build uses the machine store for dependencies, toolchains, and compiled outputs.
+   The checkout keeps its files. A copy that exceeds the size bound stops with `SR3016`.
 
-   ```console
-   $ sr import --check
-     fetch            54.48s   56 sources, 5 toolchain components
-     cold build        1.46s   3 compiled
-     warm no-op         35ms   0 compiled
-     second worktree   150ms   1 compiled, 2 reused
-     leaf edit         425ms   1 compiled · src/lib.rs
-   ```
-
-   The preview imports into a private copy with an empty store, so your checkout stays intact. Each timing is a phase
-   of the preview on your machine. A copy that passes its size bound stops the preview with `SR3016`.
+   To measure the five phases with an empty store, run `sr import --trial`.
+   It reports fetch, cold build, warm build, a second worktree, and a leaf edit.
 
 3. Read each diagnostic that names a project file or a setting. The report gives the reason and a correction when one exists.
 
@@ -62,6 +55,14 @@ A Cargo patch scoped to a source URL stops migration with SR3003. The Cargo file
    Run `sr explain <code>` for the full explanation of a code.
 
 ## Apply the import
+
+Run `sr import --apply-fixes` to update literal Cargo commands in `justfile` and `Makefile.toml`.
+A release binary can also move a plain Dependabot schedule for the root Cargo package to a pinned GitHub workflow.
+The workflow uses the same calendar interval at 05:17 UTC. Other ecosystems keep their entries.
+Review custom schedules, groups, and registries in the CI guide. [Scheduled dependency updates](ci.md#scheduled-dependency-updates)
+
+In a terminal, `sr import` lists the affected files and asks before it edits them.
+CI and agents must pass the flag to apply the edits. Review any remaining commands in the import report.
 
 1. Run the import in a clean worktree. The first four lines below name the native files of the example.
 

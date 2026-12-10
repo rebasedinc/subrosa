@@ -20,20 +20,34 @@ inputs:
   submit-dependencies:
     description: "When true, a push to the default branch submits the dependencies of the locks to GitHub. The job needs `contents: write`."
     default: 'false'
+  update-mode:
+    description: The phase of the scheduled dependency workflow (plan, prepare, or publish).
+    default: ''
+  update-input:
+    description: The package groups for plan, or the selected group from the plan.
+    default: '{}'
+outputs:
+  matrix:
+    description: The groups that have locked packages.
+    value: ${{ steps.updates.outputs.matrix }}
+  changed:
+    description: Whether the update changed a tracked lock.
+    value: ${{ steps.updates.outputs.changed }}
 runs:
   using: composite
   steps:
     - name: Install sr
       id: install
+      if: ${{ inputs.update-mode != 'publish' }}
       shell: bash
       env:
         VERSION: ${{ inputs.version }}
-        REVISION: ${{ github.action_ref }}
+        REVISION: ${{ inputs.update-mode && job.workflow_sha || github.action_ref }}
         RUN: ${{ inputs.run || 'ci' }}
       run: sh "$GITHUB_ACTION_PATH/installer/action.sh" install
 
     - name: Restore the store
-      if: ${{ !inputs.remote && !vars.SUBROSA_REMOTE && inputs.run != 'store publish' }}
+      if: ${{ (!inputs.update-mode || inputs.update-mode == 'prepare') && !inputs.remote && !vars.SUBROSA_REMOTE && inputs.run != 'store publish' }}
       uses: "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" # v6.1.0
       with:
         path: ${{ runner.temp }}/subrosa-store
@@ -49,7 +63,19 @@ runs:
         GH_TOKEN: ${{ github.token }}
       run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "sr-team-$GITHUB_RUN_ATTEMPT" --dir "$RUNNER_TEMP/subrosa-team"
 
+    - name: Update dependencies
+      id: updates
+      if: ${{ inputs.update-mode }}
+      shell: bash
+      env:
+        MODE: ${{ inputs.update-mode }}
+        UPDATE_INPUT: ${{ inputs.update-input }}
+        BASE_BRANCH: ${{ github.event.repository.default_branch }}
+        GH_TOKEN: ${{ inputs.update-mode == 'publish' && github.token || '' }}
+      run: python3 "$GITHUB_ACTION_PATH/installer/updates.py" "$MODE"
+
     - name: Run sr
+      if: ${{ !inputs.update-mode }}
       shell: bash
       env:
         RUN: ${{ inputs.run || 'ci' }}

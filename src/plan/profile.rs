@@ -25,8 +25,8 @@ pub struct Codegen {
     pub lto: &'static str,
     /// Codegen units. Zero lets rustc merge small units with its automatic count.
     pub codegen_units: u32,
-    /// `unwind` or `abort`.
-    pub panic: &'static str,
+    /// The target default before planning, then `unwind` or `abort`.
+    pub panic: Option<&'static str>,
     /// Strip symbols.
     pub strip: bool,
     /// Integer overflow checks.
@@ -61,7 +61,7 @@ impl Codegen {
         self.split_debuginfo = layer.split_debuginfo.or(self.split_debuginfo);
         self.lto = layer.lto.unwrap_or(self.lto);
         self.codegen_units = layer.codegen_units.unwrap_or(self.codegen_units);
-        self.panic = layer.panic.unwrap_or(self.panic);
+        self.panic = layer.panic.or(self.panic);
         self.strip = layer.strip.unwrap_or(self.strip);
         self.overflow_checks = layer.overflow_checks.unwrap_or(self.overflow_checks);
         self.debug_assertions = layer.debug_assertions.unwrap_or(self.debug_assertions);
@@ -92,7 +92,7 @@ fn builtin(base: &str) -> (Codegen, ProfileSettings) {
         split_debuginfo: None,
         lto: "off",
         codegen_units: 0,
-        panic: "unwind",
+        panic: None,
         strip: false,
         overflow_checks: true,
         debug_assertions: true,
@@ -268,7 +268,7 @@ const STACK_DEPTH: &str = "-Cllvm-args=-sanitizer-coverage-stack-depth";
 /// profile on a triple that holds `-linux-` then takes [`STACK_DEPTH`], as cargo-fuzz adds it.
 pub(super) fn targets(
     cx: &Cx<'_>,
-    (classes, fuzz): (&[Codegen; 3], bool),
+    (classes, fuzz, unique_dwo): (&[Codegen; 3], bool, bool),
     entries: &[TargetFlags],
     targets: &[Value<Facts>],
 ) -> Result<Vec<[Codegen; 3]>, Failure> {
@@ -286,8 +286,18 @@ pub(super) fn targets(
                 .chain(deep)
                 .map(|flag| cx.intern(flag))
                 .collect::<Result<_, _>>()?;
+            let panic = if facts.has("panic", Some("abort")) {
+                "abort"
+            } else {
+                "unwind"
+            };
+            // Older Linux compilers reuse split debug names across edits. Keep their default debug data in each object.
+            let embedded = (!unique_dwo && facts.has("target_os", Some("linux")))
+                .then(|| facts.split_debuginfo(Some("off")))
+                .flatten();
             let mut classes = classes.clone().map(|mut codegen| {
-                codegen.split_debuginfo = facts.split_debuginfo(codegen.split_debuginfo);
+                codegen.panic.get_or_insert(panic);
+                codegen.split_debuginfo = facts.split_debuginfo(codegen.split_debuginfo).or(embedded);
                 codegen.linker = linker;
                 codegen.rustflags.extend_from_slice(&flags);
                 codegen

@@ -21,6 +21,7 @@ pub(in crate::ops) use crate::engine::inputs::stale;
 pub(in crate::ops) use accept::recover;
 pub(crate) use accept::{Refused, accept, state};
 pub(in crate::ops) use build::built;
+pub(crate) use build::cargo_build;
 pub use build::{Build, evidence, execute, test, unbundled};
 pub use contexts::{Contexts, contexts};
 use machine::machine;
@@ -345,6 +346,19 @@ pub async fn resolved(runtime: &rt::Context, request: &Request<'_>) -> Answer<(D
     .await
 }
 
+/// The Cargo view for an external tool. Only full metadata needs to acquire dependency sources.
+pub(crate) async fn cargo_facts(runtime: &rt::Context, request: &Request<'_>, full: bool) -> Answer<Value<String>> {
+    Session::found(runtime, request, async |session, root| {
+        session.lend_resolves(request.locked);
+        if full {
+            session.engine.get::<crate::view::CargoMetadata>(runtime, root).await
+        } else {
+            session.engine.get::<crate::view::Facts>(runtime, root).await
+        }
+    })
+    .await
+}
+
 /// The units and actions of a plan, with the names that they hold.
 #[derive(Debug)]
 pub struct Planned {
@@ -502,6 +516,74 @@ pub async fn update(runtime: &rt::Context, request: &Request<'_>, update: &crate
     Session::found(runtime, request, async |session, root| {
         session
             .locks::<crate::resolve::Locked>(runtime, root, false, Some(update))
+            .await
+    })
+    .await
+}
+
+/// Lists each package that a scheduled update can move and the RustSec advisories of its locked versions.
+pub(crate) async fn update_list(runtime: &rt::Context, request: &Request<'_>) -> Answer<String> {
+    Session::found(runtime, request, async |session, root| {
+        let locks = session
+            .locks::<crate::resolve::Replayed>(runtime, root, true, None)
+            .await?;
+        let mut packages = std::collections::BTreeMap::<String, std::collections::BTreeSet<_>>::new();
+        for (_, lock) in &locks.locks {
+            for record in lock.records() {
+                if let Some((name, _, source)) = crate::resolve::identity_of(&record.identity)
+                    && !matches!(source, project::Source::Path(_))
+                {
+                    let versions = packages.entry(name).or_default();
+                    if source.is_crates_io() {
+                        versions.insert(&record.version);
+                    }
+                }
+            }
+        }
+        let issues = if packages.values().any(|v| !v.is_empty()) {
+            session.advisories(runtime, root).await?.records
+        } else {
+            Vec::new()
+        };
+        let mut out = crate::format::json::Writer::new();
+        out.object_start();
+        for (name, versions) in packages {
+            out.key(&name);
+            out.array_start();
+            let start = issues.partition_point(|a| a.package < name);
+            for issue in issues[start..].iter().take_while(|a| a.package == name) {
+                if !issue.toolchain && versions.iter().any(|version| issue.affects(version, None, None)) {
+                    out.string(&issue.id);
+                }
+            }
+            out.array_end();
+        }
+        out.object_end();
+        Ok(out.finish())
+    })
+    .await
+}
+
+/// Applies one advisory with the same resolver and policy as a named update.
+pub(crate) async fn repair(runtime: &rt::Context, request: &Request<'_>, id: &str) -> Answer<Locks> {
+    Session::found(runtime, request, async |session, root| {
+        let snapshot = session.advisories(runtime, root).await?;
+        let issue = snapshot
+            .records
+            .into_iter()
+            .find(|issue| !issue.toolchain && issue.id == id)
+            .ok_or_else(|| {
+                vec![Diagnostic::error(
+                    "SR0004",
+                    format!("the RustSec snapshot has no package advisory `{id}`"),
+                )]
+            })?;
+        let update = crate::resolve::Update {
+            names: vec![issue.package.clone()],
+            precise: Some(crate::resolve::Precise::Advisory(Arc::new(issue))),
+        };
+        session
+            .locks::<crate::resolve::Replayed>(runtime, root, true, Some(&update))
             .await
     })
     .await

@@ -50,31 +50,14 @@ pub(crate) async fn run(
         let (project, _) = project::load_in(runtime, &mut session.engine, root).await?;
         let default = Supply::default();
         let policy = project.settings.supply.as_deref().unwrap_or(&default);
-        let (url, hash) = match &policy.snapshot {
-            Some((url, hash)) => (url.clone(), *hash),
-            None => (
-                format!(
-                    "https://codeload.github.com/RustSec/advisory-db/tar.gz/{}",
-                    advisory::REVISION
-                ),
-                advisory::SHA256,
-            ),
-        };
         let store = Store::new(session.store("supply-chain")?);
         let acquired = Instant::now();
-        let snapshot = match advisory::snapshot(runtime, &session.client, &store, &url, hash, &root.dir).await {
-            Ok(snapshot) => snapshot,
-            Err(why) => {
-                return Ok(Err(Diagnostic::error(
-                    "SR6019",
-                    format!("the supply-chain check needs RustSec snapshot {hash}"),
-                )
-                .note(why.message.clone())
-                .help(format!(
-                    "restore access to `{url}` or supply a verified snapshot in `[policy.supply-chain]`"
-                ))));
-            }
-        };
+        let snapshot =
+            match advisory::snapshot(runtime, &session.client, &store, policy.snapshot.as_ref(), &root.dir).await {
+                Ok(snapshot) => snapshot,
+                Err(error) => return Ok(Err(error)),
+            };
+        let hash = snapshot.hash;
         let restored = if snapshot.parsed.is_zero() {
             acquired.elapsed()
         } else {

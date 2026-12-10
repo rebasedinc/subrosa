@@ -84,6 +84,33 @@ fn signer(scratch: &Scratch, remote: &str) -> Command {
     signer
 }
 
+/// Use the pinned distribution files for the signed action vector. Extra host components change its compiler inputs.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn compiler(scratch: &Scratch) -> String {
+    use std::{fs, path::Path};
+    let source = Path::new(super::pinned::sysroot());
+    let root = fs::canonicalize(&*scratch.0).unwrap().join("compiler");
+    let rustlib = Path::new("lib/rustlib");
+    // Each compiler needs its own file identity for dyld to find its libraries. APFS copies share the data blocks.
+    let copy = |file: &Path| {
+        let target = root.join(file);
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::copy(source.join(file), target).unwrap();
+    };
+    copy(&rustlib.join("multirust-channel-manifest.toml"));
+    let components = ["rustc", "rust-std", "llvm-tools-preview"].map(|name| format!("{name}-aarch64-apple-darwin"));
+    for name in &components {
+        let list = rustlib.join(format!("manifest-{name}"));
+        copy(&list);
+        let manifest = fs::read_to_string(source.join(list)).unwrap();
+        for file in manifest.lines().filter_map(|line| line.strip_prefix("file:")) {
+            copy(Path::new(file));
+        }
+    }
+    fs::write(root.join(rustlib).join("components"), components.join("\n")).unwrap();
+    format!("toolchains.{}={}", super::pinned::channel(), root.display())
+}
+
 /// Only a protected push publishes the signed closure. A duplicate checks the bytes that already occupy its address.
 /// The independent vector encodes a single six-byte file named libanswer.rlib. A corrupt first writer must fail.
 #[test]
@@ -171,14 +198,9 @@ fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
         s.write("util/src/lib.rs", "pub const DATA: &[u8] = include_bytes!(\"data\");\n");
         s
     }
-    fn build(s: &Scratch, setting: &str) -> Command {
-        let mut c = s.command(&["build", "--release", "--format", "json"]);
-        c.env("SUBROSA_REMOTE", setting);
-        c
-    }
-    fn staged(s: &Scratch, setting: &str) -> Vec<String> {
+    fn staged(s: &Scratch, mut command: Command) -> Vec<String> {
         let text = output(
-            protected(&mut build(s, setting)).env("SUBROSA_REMOTE_STAGE", s.0.join("handoff")),
+            protected(&mut command).env("SUBROSA_REMOTE_STAGE", s.0.join("handoff")),
             0,
         );
         assert!(text.contains("\"compiled\":1,\"reused\":0"), "{text}");
@@ -192,9 +214,15 @@ fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
     let first = project("team-first");
     let (url, objects, log) = bucket();
     let setting = format!("{url} {}", verifier(&first));
-    let a = staged(&first, &setting);
+    let compiler = compiler(&first);
+    let build = |s: &Scratch, remote: &str| {
+        let mut command = s.command(&["--set", &compiler, "build", "--release", "--format", "json"]);
+        command.env("SUBROSA_REMOTE", remote);
+        command
+    };
+    let a = staged(&first, build(&first, &setting));
     let second = project("team-second");
-    let b = staged(&second, &setting);
+    let b = staged(&second, build(&second, &setting));
     assert_eq!(&a[..2], &b[..2]);
     // The pinned compiler gives a portable tree. The action also includes the observation version and the producer OS.
     let (action, tree) = a[1].split_once(' ').unwrap();
@@ -206,7 +234,7 @@ fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
     if system.to_string() == "b3:0f11d45c417e61aeb5a0f34aa1e8d0eac4a02c7f2e341b797585fe3cf911f7d4" {
         assert_eq!(
             action,
-            "b3:dadba8a3e7be704b628e107abc1963568a64b82ce42cff9fa9f61cbca89f7b2b"
+            "b3:c259df257675940ae66387c3b68f57b39045d34e56569c577aec7ed220b6cb31"
         );
     } else {
         eprintln!("Team release fixture on {system}: {action} {tree}");
@@ -368,9 +396,19 @@ fn registry_paths_survive_a_fresh_team_restore() {
     };
     let first = checkout("team-registry-first");
     let setting = format!("{url} {}", verifier(&first));
+    let compiler = compiler(&first);
     let build = |s: &Scratch| {
         let index = format!("index={}", s.0.join("registry").display());
-        let mut cmd = s.command(&["--set", &index, "build", "--release", "--format", "json"]);
+        let mut cmd = s.command(&[
+            "--set",
+            &compiler,
+            "--set",
+            &index,
+            "build",
+            "--release",
+            "--format",
+            "json",
+        ]);
         cmd.env("SUBROSA_REMOTE", &setting);
         cmd
     };

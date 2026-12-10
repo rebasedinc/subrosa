@@ -29,14 +29,36 @@ pub(super) async fn run(
     (stdout, stderr): (&mut impl Write, &mut String),
 ) -> Result<(), Failed> {
     let inputs = inputs(parsed)?;
+    let advisory = parsed.value("advisory");
+    let list = parsed.flag("list");
+    if (list || advisory.is_some()) && (!parsed.args.is_empty() || parsed.value("precise").is_some())
+        || list && advisory.is_some()
+    {
+        return Err((
+            vec![Diagnostic::error(
+                "SR0006",
+                "use `--list` or `--advisory <id>` on its own",
+            )],
+            EXIT_USAGE,
+        ));
+    }
+    if list {
+        let request = inputs.request();
+        let operation = Operation::start("Listing", format, environment, &inputs.counts);
+        let (document, _) = operation.answer(query::update_list(runtime, &request).await, (stdout, stderr))?;
+        let line = match format {
+            Format::Human => document + "\n",
+            Format::Json => records::inventory("updates", crate::LOCK, &document),
+        };
+        // A reader can close the output after its last package.
+        stdout.write_all(line.as_bytes()).unwrap_or_default();
+        return Ok(());
+    }
     let precise = match parsed.value("precise") {
         None => None,
-        Some(_) if parsed.args.is_empty() => {
-            let error = Diagnostic::error(
-                "SR0006",
-                "`--precise` takes the package that it names, and none is named",
-            )
-            .help("run `sr update <package> --precise <version|revision>`");
+        Some(_) if parsed.args.len() != 1 => {
+            let error = Diagnostic::error("SR0006", "`--precise` requires exactly one package")
+                .help("run `sr update <package> --precise <version|revision>`");
             return Err((vec![error], EXIT_USAGE));
         }
         // A version has dots, and the revision of a git source is hex digits alone.
@@ -57,6 +79,7 @@ pub(super) async fn run(
     let verb = if update { "Updating" } else { "Locking" };
     let operation = Operation::start(verb, format, environment, &inputs.counts);
     let answer = match update {
+        true if let Some(id) = advisory => query::repair(runtime, &request, id).await,
         true => {
             let update = Update {
                 names: parsed.args.clone(),

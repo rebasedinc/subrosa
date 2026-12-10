@@ -970,7 +970,8 @@ impl Query for Plan {
             }
             let errors = match walk.finish() {
                 Ok(()) => {
-                    let classes = (&classes, base == "fuzz");
+                    let unique_dwo = toolchain::unique_dwo(&walk.release, walk.date.as_deref());
+                    let classes = (&classes, base == "fuzz", unique_dwo);
                     let targets = profile::targets(cx, classes, &outline.settings.targets, &walk.facts)?;
                     let deferred = profile::deferred(&outline.settings.profiles, &request.profile);
                     let units = walk.units(cx, (&request.profile, &packages, deferred), targets, &roots)?;
@@ -1231,8 +1232,8 @@ struct Node {
     expanded: usize,
     /// The optional dependencies that an enabled `dep:` names.
     optional: Vec<Sym>,
-    /// The `x/f` entries of enabled features: the dependency, the feature, and the feature that wrote the entry.
-    weak: Vec<(Sym, Sym, Sym)>,
+    /// The dependency, its feature, and the declaring feature. A command-line request has no declaring feature.
+    weak: Vec<(Sym, Sym, Option<Sym>)>,
     /// The `x?` entries of enabled features: the dependency, and the feature that wrote the entry.
     implied: Vec<(Sym, Sym)>,
     cfg: Vec<Sym>,
@@ -1458,6 +1459,13 @@ impl Walk {
             packages.extend(0..self.pkgs.len());
         }
         let (mut roots, mut doctested) = (Vec::new(), Vec::new());
+        let feature_names: Vec<_> = named
+            .iter()
+            .map(|text| {
+                let (owner, feature) = text.split_once('/').unwrap_or(("", text));
+                Ok((owner, cx.intern(feature)?))
+            })
+            .collect::<Result<_, Failure>>()?;
         let mut found = vec![false; named.len()];
         let mut taken = vec![false; request.crates.len()];
         for &package in &packages {
@@ -1477,13 +1485,18 @@ impl Walk {
                 features.extend(pkg.features.iter().map(|&(name, _)| (name, Cause::Request)));
             }
             let names = cx.names().read();
-            for (feature, found) in named.iter().zip(&mut found) {
-                let (owner, feature) = feature.split_once('/').unwrap_or(("", feature));
-                let declared = pkg.features.iter().find(|&&(name, _)| names.text(name) == feature);
-                if let Some(&(name, _)) = declared
-                    && (owner.is_empty() || names.text(pkg.package.name) == owner)
-                {
-                    features.push((name, Cause::Request));
+            let mut forwarded = Vec::new();
+            for (&(owner, feature), found) in feature_names.iter().zip(&mut found) {
+                if owner.is_empty() || names.text(pkg.package.name) == owner {
+                    if pkg.features.iter().any(|&(name, _)| name == feature) {
+                        features.push((feature, Cause::Request));
+                        *found = true;
+                    }
+                } else if let Some(dep) = pkg.package.deps.iter().find(|dep| names.text(dep.name) == owner) {
+                    forwarded.push((dep.name, feature, None));
+                    if dep.spec().optional && pkg.features.iter().any(|&(name, _)| name == dep.name) {
+                        features.push((dep.name, Cause::Request));
+                    }
                     *found = true;
                 }
             }
@@ -1501,6 +1514,7 @@ impl Walk {
             crates.retain(|&(index, harness)| !(harness && whole.contains(&index)));
             let library = doctests(&pkg.package);
             drop(names);
+            let first = roots.len();
             roots.extend(self.start(package, &crates, &features));
             // The doctests of a library link it as a test crate does: in the dev scope. They link the inputs of its test
             // harness too, so the walk follows them, also when `test = false` keeps the harness out of the roots.
@@ -1509,6 +1523,17 @@ impl Walk {
                 self.activate(node, (lib, true));
                 roots.push((node, krate));
                 doctested.push((node, lib));
+            }
+            if !forwarded.is_empty() {
+                for &(node, _) in &roots[first..] {
+                    let node = &mut self.nodes[node];
+                    for &entry in &forwarded {
+                        if !node.weak.contains(&entry) {
+                            node.optional.push(entry.0);
+                            node.weak.push(entry);
+                        }
+                    }
+                }
             }
         }
         for (feature, found) in named.iter().zip(found) {
@@ -2052,7 +2077,7 @@ impl Walk {
                 // Each feature applies its entries once.
                 match entry {
                     Entry::Dep(dep) => self.nodes[node].optional.push(dep),
-                    Entry::Weak(dep, name) => self.nodes[node].weak.push((dep, name, feature)),
+                    Entry::Weak(dep, name) => self.nodes[node].weak.push((dep, name, Some(feature))),
                     Entry::Implied(dep) => self.nodes[node].implied.push((dep, feature)),
                     Entry::Feature(name) => self.enable(node, name, Cause::Feature(feature)),
                 }
@@ -2269,18 +2294,19 @@ impl Walk {
             if spec.default_features {
                 self.enable(to, self.default, cause(None));
             }
-            let weak: Vec<(Sym, Sym)> = self.nodes[node]
+            let weak: Vec<_> = self.nodes[node]
                 .weak
                 .iter()
                 .filter(|&&(name, _, by)| {
                     name == dep.name
-                        && (mirrored.as_ref())
-                            .is_none_or(|(mirror, requested)| *mirror != to || requested.contains(&by))
+                        && (mirrored.as_ref()).is_none_or(|(mirror, requested)| {
+                            *mirror != to || by.is_none_or(|feature| requested.contains(&feature))
+                        })
                 })
                 .map(|&(_, feature, by)| (feature, by))
                 .collect();
             for (feature, by) in weak {
-                self.enable(to, feature, cause(Some(by)));
+                self.enable(to, feature, by.map_or(Cause::Request, |by| cause(Some(by))));
             }
             let implied: Vec<Sym> = self.nodes[node]
                 .implied
@@ -2808,7 +2834,7 @@ impl Walk {
         let settings: Vec<Id<Codegen>> = (targets.into_iter())
             .flat_map(|classes| {
                 let unwound = classes.clone().map(|codegen| Codegen {
-                    panic: "unwind",
+                    panic: Some("unwind"),
                     ..codegen
                 });
                 classes.into_iter().chain(unwound)

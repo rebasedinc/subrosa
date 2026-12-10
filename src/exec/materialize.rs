@@ -43,7 +43,7 @@ pub struct Placed {
     pub kind: CrateKind,
     /// The triple of its role.
     pub triple: String,
-    package: String,
+    pub(crate) package: String,
     /// Its files.
     pub files: Vec<Final>,
     /// Each final file that another crate placed in the place of a file of this crate: its path, and the index of that

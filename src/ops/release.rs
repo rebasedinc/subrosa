@@ -32,11 +32,13 @@ use crate::{
 };
 
 /// The target of each release.
-pub const TARGETS: [&str; 4] = [
+pub const TARGETS: [&str; 6] = [
     "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-gnu",
     "aarch64-apple-darwin",
     "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
 ];
 
 /// The target of the release that this host runs. `None` on a host that has no release.
@@ -48,6 +50,10 @@ pub const HOST: Option<&str> = if cfg!(all(target_os = "linux", target_env = "gn
     Some(TARGETS[2])
 } else if cfg!(all(windows, target_env = "msvc", target_arch = "x86_64")) {
     Some(TARGETS[3])
+} else if cfg!(all(target_os = "linux", target_env = "musl", target_arch = "x86_64")) {
+    Some(TARGETS[4])
+} else if cfg!(all(target_os = "linux", target_env = "musl", target_arch = "aarch64")) {
+    Some(TARGETS[5])
 } else {
     None
 };

@@ -12,8 +12,14 @@ set -eu
     command -v ssh-keygen >/dev/null 2>&1 || fail 'install OpenSSH to verify the release signature'
     case "$(uname -s) $(uname -m)" in
         'Darwin arm64') target=aarch64-apple-darwin ;;
-        'Linux x86_64') target=x86_64-unknown-linux-gnu ;;
-        'Linux aarch64') target=aarch64-unknown-linux-gnu ;;
+        'Linux x86_64'|'Linux aarch64')
+            abi=musl
+            libc=$(getconf GNU_LIBC_VERSION 2>/dev/null) || libc=
+            case $libc in
+                'glibc 2.'*) minor=${libc#glibc 2.}; [ "${minor%%.*}" -lt 17 ] || abi=gnu ;;
+                'glibc '[3-9].*) abi=gnu ;;
+            esac
+            target="$(uname -m)-unknown-linux-$abi" ;;
         *) fail 'this host has no release of sr' ;;
     esac
     name=subrosa-$target.tar.gz

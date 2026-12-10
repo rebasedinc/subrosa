@@ -5,6 +5,7 @@ use crate::{
 };
 use std::io;
 
+mod http;
 mod s3;
 
 use super::{Backend, Store};
@@ -25,7 +26,7 @@ use std::{
 };
 
 pub(crate) struct Team {
-    s3: s3::S3,
+    http: http::Http,
     verifier: Key,
     pub(crate) required: bool,
     /// A private directory of the protected build job. The signing job receives its sealed files.
@@ -51,13 +52,13 @@ impl Team {
         if !crate::format::team::namespace_name(name) {
             return Err(invalid());
         }
-        let s3 = s3::S3::new(url, net)?;
+        let http = http::Http::new(url, net)?;
         let stage = stage.filter(|_| protected_branch());
         if let Some(dir) = &stage {
             fs::create_dir_all(dir)?;
         }
         Ok(Self {
-            s3,
+            http,
             verifier,
             required,
             stage,
@@ -72,7 +73,7 @@ impl Team {
         self.verifier.name()
     }
     pub(crate) fn endpoint(&self) -> &str {
-        &self.s3.base
+        &self.http.base
     }
     fn object(&self, kind: &str, key: &B3) -> String {
         format!("team-v1/{}/{kind}/{}", self.namespace(), key.hex().digits(64))
@@ -88,7 +89,7 @@ impl Team {
 
     pub(crate) async fn restore(&self, runtime: &rt::Context, key: &B3, out: &Path) -> io::Result<Lookup> {
         let started = Instant::now();
-        let Some(note) = self.s3.note(&self.object("results", key)).await? else {
+        let Some(note) = self.http.note(&self.object("results", key)).await? else {
             return Ok(Lookup::Miss);
         };
         let verify = Instant::now();
@@ -99,10 +100,10 @@ impl Team {
         let transfer = Instant::now();
         let signature = verify;
         fs::create_dir(out)?;
-        let complete = s3::bounded(s3::TRANSFER, async {
+        let complete = http::bounded(http::TRANSFER, async {
             for file in &manifest.files {
                 let Some(time) = self
-                    .s3
+                    .http
                     .download(
                         runtime,
                         &self.object("blobs", &file.digest),
@@ -206,8 +207,8 @@ impl Team {
             }
             let note = format!("{body}\n{}", public.line(&key.sign(body.as_bytes()).to_bytes()));
             let object = self.object("results", &action);
-            if !self.s3.put_note(&object, note).await? {
-                let old = self.s3.note(&object).await?.ok_or_else(invalid)?;
+            if !self.http.put_note(&object, note).await? {
+                let old = self.http.note(&object).await?.ok_or_else(invalid)?;
                 let old = self.verifier.open(&old).map_err(|_| invalid())?;
                 if !same_result(&Manifest::parse(old, self.namespace(), &action)?, &manifest) {
                     return Err(io::Error::other(
@@ -255,10 +256,13 @@ impl Backend for Team {
     type Address = ();
     async fn put_blob(&self, runtime: &rt::Context, file: PathBuf, digest: B3, length: u64) -> io::Result<()> {
         let object = self.object("blobs", &digest);
-        if !self.s3.put(runtime, &object, file, length, digest).await?
-            && s3::bounded(s3::TRANSFER, self.s3.download(runtime, &object, None, (digest, length)))
-                .await?
-                .is_none()
+        if !self.http.put(runtime, &object, file, length, digest).await?
+            && http::bounded(
+                http::TRANSFER,
+                self.http.download(runtime, &object, None, (digest, length)),
+            )
+            .await?
+            .is_none()
         {
             return Err(invalid());
         }

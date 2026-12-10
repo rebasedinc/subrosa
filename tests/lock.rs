@@ -4015,7 +4015,8 @@ fn a_conflict_reports_its_proof_at_its_key() {
                   5 | beta = \"=0.3.9\"\n  |        ^^^^^^^^ required here\n  |\n\
                   \x20 = note: Because no version of `beta` matches `=0.3.9` (the newest near it is `0.3.1`), the \
                   requirements have no solution.\n\
-                  \x20 = help: require `beta =0.3.1` at `deps.beta` in `subrosa.toml`\n";
+                  \x20 = help: require `beta =0.3.1` at `deps.beta` in `subrosa.toml`\n\
+                  Run `sr explain SR6010` for the explanation.\n";
     assert_eq!(
         (failed.status.code(), text(&failed.stderr)),
         (Some(1), report.to_owned())
@@ -4789,7 +4790,8 @@ fn a_lock_that_does_not_read_keeps_its_versions() {
     let report = "error[SR6007]: `subrosa.lock` is not a valid lock: expected a string, found a float\n  --> subrosa.lock:14:11\n   \
                   |\n14 | version = 1.1\n   |           ^^^ here\n   |\n   = note: a resolve with no `subrosa.lock` chooses \
                   each version again, so versions can move\n   = help: fix the marked text, or restore `subrosa.lock` from \
-                  version control\n";
+                  version control\n\
+                  Run `sr explain SR6007` for the explanation.\n";
     assert_eq!((lock.status.code(), text(&lock.stderr)), (Some(1), report.to_owned()));
     assert_eq!(scratch.read("project/subrosa.lock"), broken);
     for file in ["subrosa.toml", "subrosa.lock"] {
@@ -4805,7 +4807,8 @@ fn a_lock_that_does_not_read_keeps_its_versions() {
     let import = scratch.sr("registry", &["import"]);
     let report = "error[SR6007]: `Cargo.lock` is not a valid lock: `Cargo.lock` format 9 is newer than the format 4 \
                   that subrosa reads\n --> Cargo.lock:1:11\n  |\n1 | version = 9\n  |           ^ here\n  |\n  = help: fix \
-                  the marked text, or restore `Cargo.lock` from version control\n";
+                  the marked text, or restore `Cargo.lock` from version control\n\
+                  Run `sr explain SR6007` for the explanation.\n";
     assert_eq!(
         (import.status.code(), text(&import.stderr)),
         (Some(1), report.to_owned())

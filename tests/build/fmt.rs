@@ -57,7 +57,7 @@ fn sr_fmt_checks_each_crate_root_once_for_its_files() {
         "{stdout}"
     );
     let drift = "error[SR5018]: format drift · 1 of 2 crate roots drift\n  = note: `util/src/lib.rs` drifts\n  \
-                 = help: run `sr fmt` to rewrite them\n";
+                 = help: run `sr fmt` to rewrite them\nRun `sr explain SR5018` for the explanation.\n";
     assert!(stderr.ends_with(drift), "{stderr}");
     let (warm, ran) = runs(&scratch.0, &["fmt", "--check"]);
     assert_eq!((warm.status.code(), ran), (Some(1), 0));
@@ -341,7 +341,7 @@ fn sr_check_runs_clippy_where_the_lints_name_it() {
     fs::remove_dir_all(&other).unwrap();
     // A denied lint also runs `clippy-driver -W help` once, for the groups of severity.
     let denied = "error[SR5003]: build failed · 1 crate had errors (util)\n  = note: the `[lints]` of the project deny 1 \
-                  warning above\n";
+                  warning above\nRun `sr explain SR5003` for the explanation.\n";
     lints("needless_return = \"deny\"\n");
     let (code, ran, stderr) = runs(&["check"]);
     assert_eq!((code, ran, stderr.ends_with(denied)), (Some(1), 3, true), "{stderr}");

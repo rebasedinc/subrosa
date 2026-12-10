@@ -600,7 +600,9 @@ fn a_build_counts_its_work_and_a_compile_error_leaves_no_result() {
         "{stderr}"
     );
     assert!(
-        stderr.ends_with("error[SR5003]: build failed · 1 crate had errors (app)\n"),
+        stderr.ends_with(
+            "error[SR5003]: build failed · 1 crate had errors (app)\nRun `sr explain SR5003` for the explanation.\n"
+        ),
         "{stderr}"
     );
     assert_eq!(scratch.outputs(), published);
@@ -626,7 +628,7 @@ fn a_build_counts_its_work_and_a_compile_error_leaves_no_result() {
     let path = "  = note: `leaf` is a dependency: app → util → leaf\n";
     assert!(
         stderr.ends_with(&format!(
-            "error[SR5003]: build failed · 1 crate had errors (leaf)\n{path}"
+            "error[SR5003]: build failed · 1 crate had errors (leaf)\n{path}Run `sr explain SR5003` for the explanation.\n"
         )),
         "{stderr}"
     );

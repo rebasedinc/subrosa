@@ -1681,7 +1681,7 @@ fn sr_test_compares_each_compile_fail_case_with_its_expected_file() {
          = help: run `sr test --bless` to write the file, when the diagnostics are right\n\
          error[SR5077]: `tests/ui/unknown.rs` of the ui crate `ui` of `util` failed\n  \
          = help: run it again with `sr test -p util --features full crate:ui`\n\
-         "
+         Run `sr explain SR5077` for the explanation.\n"
     );
     assert_eq!(
         (code, stderr.ends_with(&missing), stderr.contains("E0308")),
@@ -3308,7 +3308,7 @@ fn a_failed_custom_harness_shows_the_line_of_its_panic() {
     let stderr = String::from_utf8_lossy(&tested.stderr);
     let failed = "error[SR5077]: `custom` of the test `custom` of `app` failed: exit 101\n --> app/tests/custom.rs:3:5\n  |\n\
                   3 |     panic!(\"the harness fails\");\n  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the test panicked here\n  |\n  \
-                  = help: run it again with `sr test -p app crate:custom`\n";
+                  = help: run it again with `sr test -p app crate:custom`\nRun `sr explain SR5077` for the explanation.\n";
     assert_eq!(
         (tested.status.code(), stderr.ends_with(failed)),
         (Some(1), true),
@@ -3492,7 +3492,7 @@ fn the_test_table_times_out_warns_and_retries_each_test_binary() {
                  = note: subrosa counts a flaky test as passed\n";
     let failed = "error[SR5077]: `fails` of the test `app` of `app` failed: exit 101\n  --> app/tests/main.rs:19:5\n   |\n\
                   19 |     panic!(\"each run fails\");\n   |     ^^^^^^^^^^^^^^^^^^^^^^^^^ the test panicked here\n   |\n   \
-                  = help: run it again with `sr test -p app test:fails --seed 0000000000000001 -- flaky fails`\n";
+                  = help: run it again with `sr test -p app test:fails --seed 0000000000000001 -- flaky fails`\nRun `sr explain SR5077` for the explanation.\n";
     assert_eq!(
         (code, stderr.contains(flaky), stderr.ends_with(failed)),
         (Some(1), true, true),

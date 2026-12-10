@@ -3439,7 +3439,8 @@ fn an_import_leaves_a_green_ci_and_keeps_each_comment() {
             Some(1),
             "error[SR3001]: the workspace has a native manifest already, so nothing is written\n  \
              = note: the Cargo files are the export of `subrosa.toml`\n  = note: found `Cargo.toml`, `app/Cargo.toml`, \
-             `cli/Cargo.toml`, `rust-toolchain.toml`\n  = help: edit `subrosa.toml`, then run `sr export`\n"
+             `cli/Cargo.toml`, `rust-toolchain.toml`\n  = help: edit `subrosa.toml`, then run `sr export`\n\
+             Run `sr explain SR3001` for the explanation.\n"
         )
     );
 }

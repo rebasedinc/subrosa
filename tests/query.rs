@@ -819,7 +819,8 @@ fn a_variable_that_is_not_utf8_fails_only_when_sr_reads_it() {
     // no such value.
     let report = |name: &str| {
         format!(
-            "error[SR0016]: the value of `{name}` is not valid UTF-8\n  = help: set `{name}` to UTF-8 text, or unset it\n"
+            "error[SR0016]: the value of `{name}` is not valid UTF-8\n  = help: set `{name}` to UTF-8 text, or unset it\n\
+             Run `sr explain SR0016` for the explanation.\n"
         )
     };
     let failed = |output: Output| {
@@ -975,7 +976,7 @@ fn sr_installs_the_toolchain_that_its_lock_records() {
         (
             Some(1),
             ": build failed · 1 crate had errors (c)\n  = note: `c` failed with no error diagnostic: \
-             it exited with code 1\n"
+             it exited with code 1\nRun `sr explain SR5003` for the explanation.\n"
         )
     );
     // The project file of an editor holds `rust-src`, which subrosa installs on demand: the crates of its
@@ -1091,7 +1092,8 @@ fn sr_installs_the_toolchain_that_its_lock_records() {
     // A channel with no `rustfmt` is SR2005 for `sr fmt`.
     let unformatted = sr("fetch", "fetched", &url, &["fmt", "--check"]).output().unwrap();
     let stderr = String::from_utf8_lossy(&unformatted.stderr);
-    let lacks = "error[SR2005]: the toolchain `1.99.1` has no `rustfmt`\n  = help: install its `rustfmt` component\n";
+    let lacks = "error[SR2005]: the toolchain `1.99.1` has no `rustfmt`\n  = help: install its `rustfmt` component\n\
+                 Run `sr explain SR2005` for the explanation.\n";
     assert_eq!((unformatted.status.code(), &*stderr), (Some(1), lacks));
     // A channel with no standard library for the host is SR2003 too, not a lacked `rustc`.
     let channel = manifest(true);
@@ -1805,8 +1807,13 @@ fn a_build_downloads_its_trees_while_its_toolchain_installs() {
     let stderr = String::from_utf8_lossy(&alone.stderr);
     let failed = "error[SR5003]: build failed · 1 crate had errors (app)";
     let note = "  = note: `app` failed with no error diagnostic: it exited with code 1";
-    let last: Vec<&str> = stderr.lines().rev().take(2).collect();
-    assert_eq!((alone.status.code(), last), (Some(1), vec![note, failed]), "{stderr}");
+    let explain = "Run `sr explain SR5003` for the explanation.";
+    let last: Vec<&str> = stderr.lines().rev().take(3).collect();
+    assert_eq!(
+        (alone.status.code(), last),
+        (Some(1), vec![explain, note, failed]),
+        "{stderr}"
+    );
 }
 
 /// An extension that prints each of its arguments, then `SUBROSA` and `SUBROSA_ROOT`, one on each line, and exits with 7.

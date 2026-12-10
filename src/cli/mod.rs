@@ -38,6 +38,7 @@ mod width_table;
 
 use std::{
     ffi::OsString,
+    fmt::Write as _,
     io::{self, IsTerminal, Read, Write},
     path::{Path, PathBuf},
     pin::Pin,
@@ -45,7 +46,7 @@ use std::{
 };
 
 use crate::{
-    diagnostic::Diagnostic,
+    diagnostic::{Diagnostic, Severity},
     engine::{
         Engine,
         inputs::{Variables, unreadable},
@@ -387,6 +388,17 @@ pub(crate) async fn run(
         Ok(()) => output.summary = output.stderr.lines().last().unwrap_or_default().to_owned(),
         Err((diagnostics, code)) => {
             reports(&diagnostics, format, environment, (stdout, &mut output.stderr));
+            // A terminal names the explanation of the failure one time, as rustc does. GitHub output stays short,
+            // and a usage error names its help.
+            if format == Format::Human
+                && code != EXIT_USAGE
+                && environment.github.is_none()
+                && let Some(error) = diagnostics
+                    .iter()
+                    .rfind(|diagnostic| matches!(diagnostic.severity, Severity::Error))
+            {
+                writeln!(output.stderr, "Run `sr explain {}` for the explanation.", error.code).unwrap_or_default();
+            }
             output.code = code;
             output.summary = diagnostics.last().map_or_else(
                 || output.stderr.lines().last().unwrap_or_default().to_owned(),

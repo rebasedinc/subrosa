@@ -1084,7 +1084,7 @@ fn fail_fast_starts_no_action_after_the_first_failure() {
         ),
     ] {
         let stderr = String::from_utf8(scratch.sr(args).stderr).unwrap();
-        let summary = format!("error[SR5003]: build failed · {failed}\n");
+        let summary = format!("error[SR5003]: build failed · {failed}\nRun `sr explain SR5003` for the explanation.\n");
         assert!(stderr.ends_with(&summary), "{stderr}");
     }
 }

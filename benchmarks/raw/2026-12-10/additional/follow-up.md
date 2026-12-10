@@ -66,12 +66,17 @@ Both Mac builds of `wasmtime-cli` completed. A separate gate ran during the comp
 
 ## Runtime wake latency
 
-The target is 20,000 ns at the 99th percentile. The earlier Linux x64 result was 20,626 ns. The follow-up used a different Linux host.
+The wake limit is 50,000 ns at the 99th percentile. The median round-trip limit is 20,000 ns.
+The first Linux x64 run exceeded the round-trip limit. The follow-up used a different Linux host.
 
-| Host | Wake p99 (ns) | Limit (ns) |
-| --- | --- | --- |
-| Linux x64 | 7,982 | 20,000 |
-| Windows x64 | 10,500 | 20,000 |
+| Host and run | Wake p99 (ns) | Median round trip (ns) |
+| --- | ---: | ---: |
+| Linux x64, first run | 26,295 | 20,626 |
+| Linux Arm64, first run | 5,792 | 9,770 |
+| Linux x64, follow-up | 7,982 | 5,666 |
+| Windows x64, follow-up | 10,500 | 1,900 |
+
+[Original samples](native-commands.jsonl) · [Follow-up samples](follow-up.jsonl) · [Runtime limits](../../../../xtask/src/bench.rs)
 
 ## Build scope
 

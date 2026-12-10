@@ -27,6 +27,9 @@ The table gives whole milliseconds for subrosa and the fastest comparison setup 
 | Linux Arm64 | 43 / 51 (Mitts) | 10,048 / 18,503 (Mitts) |
 | Windows x64 | 556 / 3,524 (Mitts) | 20,206 / 30,733 (Mitts) |
 
+The Windows ripgrep worktree passed its output checks. Its driver suppressed the Cargo project flags.
+The time for that worktree cannot establish a speedup with matching compiler settings. [Comparison scope](../comparisons.md#competitor-comparisons)
+
 The separate ripgrep controls pair one tool with subrosa on the same host.
 Compare the two timings within that pair. [Worktree controls](2026-12-10/worktree-controls.jsonl)
 

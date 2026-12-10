@@ -129,10 +129,10 @@ Peak memory covers the process tree. Device writes cover the host device during 
 | Linux Arm64 | 55.8 / 7.6   | 57.9 / 7.0   | 8.2 / 1.7         | 2.0 / 0.6           |
 | Windows x64 | 121.4 / 66.8 | 109.4 / 93.8 | 13.0 / 7.1        | 0.6 / 1.2           |
 
-The report includes cold builds, edits, tests, allocated disk space, and the limits of each counter.
+The Windows driver suppressed ripgrep's Cargo project flags. That timing cannot establish a Windows speedup with matching flags.
 In twelve earlier Windows trials at `3530ef3a`, the median was 125.8 ms for Cargo and 47.5 ms for subrosa.
 On Arm64, changing the compiler's path map for build-script output reduced incremental object reuse during the first edit in another worktree.
-[All daily measurements](benchmarks/README.md) · [Repeated measurements and compiler controls](benchmarks/additional/README.md#first-edits-on-arm64-and-warm-builds-on-windows) · [Reproduce the benchmarks](benches/README.md#quick-daily-benchmarks)
+[Wins, ties, losses, and missing results](benchmarks/comparisons.md) · [All daily measurements](benchmarks/README.md) · [Repeated measurements and compiler controls](benchmarks/additional/README.md#first-edits-on-arm64-and-warm-builds-on-windows) · [Reproduce the benchmarks](benches/README.md#quick-daily-benchmarks)
 
 On December 10, the unchanged ripgrep build missed the 10× target on Linux and Windows. Worktree allocation missed the 2× target on all four hosts.
 [December 10 results by target](benchmarks/raw/2026-12-10/report.md) · [Test scheduling, cold builds, and command coverage](benchmarks/raw/2026-12-10/additional/README.md) · [December 9 investigations](benchmarks/gap/2026-12-09/README.md)
@@ -140,7 +140,7 @@ On December 10, the unchanged ripgrep build missed the 10× target on Linux and 
 Across 9 qualified Linux x64 cold builds, subrosa finished faster on 6. 2 builds took over 10% less time than Cargo. 7 fell within 10% of Cargo.
 The corpus contains ten projects. The measured results fall short of the 95% cold-build win target. [Cold-build results and coverage](benchmarks/raw/2026-12-10/additional/follow-up.md#cold-builds-against-cargo)
 
-Runtime wake latency at the 99th percentile was 7.982 µs on Linux x64 and 10.5 µs on Windows. The target is 20 µs. [Wake latency measurements](benchmarks/raw/2026-12-10/additional/follow-up.md#runtime-wake-latency)
+Runtime wake latency at the 99th percentile was 7.982 µs on Linux x64 and 10.5 µs on Windows. The limit is 50 µs. [Runtime measurements](benchmarks/raw/2026-12-10/additional/follow-up.md#runtime-wake-latency)
 
 ## Crates.io compatibility
 

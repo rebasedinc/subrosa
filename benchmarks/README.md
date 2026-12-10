@@ -4,7 +4,7 @@ Daily workflow revision `888d0934acfcb45a108f1c474d3f870c1d3d8aa7` on December 1
 The twelve workflows ran once on each of four hosts with observation version 396. The subsequent Cargo metadata correction uses observation version 397.
 The Mac built the release profile from a clean source checkout. The other hosts used their verified native archives.
 
-[Daily workflows](#macos-arm64) · [Repeated trials](additional/README.md) · [Registry resolution](resolution/README.md) · [Top 1,000 builds](compatibility/README.md) · [Bun migration](bun/README.md)
+[Wins, ties, losses, and missing results](comparisons.md) · [Daily workflows](#macos-arm64) · [Repeated trials](additional/README.md) · [Registry resolution](resolution/README.md) · [Top 1,000 builds](compatibility/README.md) · [Bun migration](bun/README.md)
 
 Each pair gives the comparison tool first and subrosa second. Wall time and CPU time use seconds. Memory and device writes use MiB.
 Peak memory covers the process tree. Device writes include other activity on the host and can continue after a command exits.
@@ -205,6 +205,9 @@ The target is a 10× reduction in elapsed time against Cargo. Each cell divides 
 [Commands](raw/2026-12-10/linux-arm64/commands.jsonl) · [Paired samples](raw/2026-12-10/linux-arm64/lab.jsonl) · [Device counters](raw/2026-12-10/linux-arm64/host-io.jsonl) · [Host record](raw/2026-12-10/linux-arm64/host.json)
 
 ## Windows x64
+
+The driver suppressed ripgrep's Cargo project flags on Windows. The Windows ripgrep rows record the observed commands.
+The comparisons with matching compiler settings have a separate [results table](comparisons.md#daily-workflows-against-cargo).
 
 | Workflow | Measurement | Comparison tool | Pairs | Wall (s) | CPU (s) | Peak memory (MiB) | Device writes (MiB) |
 | --- | --- | --- | --- | --- | --- | --- | --- |

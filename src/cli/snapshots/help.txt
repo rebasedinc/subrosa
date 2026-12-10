@@ -25,6 +25,7 @@ Inspect
   query           Show the facts of the project
   why             Explain a plan or a build
   editor          Give an editor what a file needs
+  cargo           Answer a Cargo command for a tool that runs Cargo
 
 Dependencies
   lock            Resolve each domain and write its lock

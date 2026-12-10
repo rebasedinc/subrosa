@@ -77,6 +77,12 @@ pub(crate) struct Command {
     pub(crate) subcommands: &'static [Command],
 }
 
+/// Whether the global option `opt` applies below the top-level command `root`. The words after `sr cargo` are a Cargo
+/// command line, and Cargo has only these three of the global options.
+pub(crate) fn applies(root: &str, opt: &Opt) -> bool {
+    root != "cargo" || matches!(opt.long, "help" | "color" | "offline")
+}
+
 /// An option such as `--format <format>`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Opt {

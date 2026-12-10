@@ -615,7 +615,10 @@ async fn respond(
 async fn boundary(runtime: &rt::Context, command: &[&str], parsed: &Parsed) -> Result<(), Failed> {
     match command {
         ["check" | "build" | "test" | "run" | "doc" | "clean"]
-        | ["init" | "import" | "new" | "help" | "explain" | "report" | "completions" | "yank" | "why" | "editor"]
+        | [
+            "init" | "import" | "new" | "help" | "explain" | "report" | "completions" | "yank" | "why" | "editor"
+            | "cargo",
+        ]
         | ["self" | "store" | "debug", ..]
         | ["query", "config"]
         | ["ci", "verify"]

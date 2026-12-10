@@ -916,6 +916,160 @@ const RUN: [Opt; 13] = [
     SANITIZE,
 ];
 
+/// An option of a Cargo command line that `sr cargo` answers.
+const fn cargo_opt(long: &'static str, short: Option<char>, value: Option<&'static str>, summary: &'static str) -> Opt {
+    Opt {
+        long,
+        short,
+        value,
+        values: &[],
+        repeatable: false,
+        summary,
+    }
+}
+
+const CARGO_MANIFEST: Opt = cargo_opt(
+    "manifest-path",
+    None,
+    Some("path"),
+    "The `Cargo.toml` of the project to answer for",
+);
+const CARGO_LOCKED: Opt = cargo_opt("locked", None, None, "Fail when a lock needs a change");
+const CARGO_FROZEN: Opt = cargo_opt("frozen", None, None, "`--locked` and `--offline`");
+const CARGO_QUIET: Opt = cargo_opt("quiet", Some('q'), None, "Accepted, with no effect");
+const CARGO_VERBOSE: Opt = cargo_opt("verbose", Some('v'), None, "Accepted, with no effect");
+
+/// The options of `sr cargo build` and `sr cargo rustc` that Cargo has and `sr build` does not.
+const CARGO_BUILD: [Opt; 10] = [
+    Opt {
+        values: &[
+            "json",
+            "json-render-diagnostics",
+            "json-diagnostic-rendered-ansi",
+            "json-diagnostic-short",
+        ],
+        ..cargo_opt(
+            "message-format",
+            None,
+            Some("format"),
+            "Print the build messages of Cargo in a JSON form",
+        )
+    },
+    CARGO_MANIFEST,
+    cargo_opt("lib", None, None, "Build the library"),
+    cargo_opt("bins", None, None, "Build each binary"),
+    cargo_opt("examples", None, None, "Build each example"),
+    Opt {
+        repeatable: true,
+        ..cargo_opt("bin", None, Some("name"), "Build this binary")
+    },
+    Opt {
+        repeatable: true,
+        ..cargo_opt("example", None, Some("name"), "Build this example")
+    },
+    CARGO_FROZEN,
+    CARGO_QUIET,
+    CARGO_VERBOSE,
+];
+
+/// `sr cargo`: the Cargo command lines that subrosa answers (`cli/cargo.rs` and `view/cargo.rs`).
+const CARGO: Command = Command {
+    name: "cargo",
+    summary: "Answer a Cargo command for a tool that runs Cargo",
+    detail: "The words after `cargo` are a Cargo command line. A tool that runs `$CARGO` gets the same answers when \
+             `CARGO` names `sr`. subrosa refuses each command and each option of Cargo that it does not answer.",
+    group: Group::Inspect,
+    hidden: false,
+    options: &[],
+    args: &[],
+    subcommands: &[
+        Command {
+            name: "metadata",
+            summary: "Print the project as Cargo metadata of format version 1",
+            detail: "",
+            group: Group::Inspect,
+            hidden: false,
+            options: &[
+                Opt {
+                    values: &["1"],
+                    ..cargo_opt("format-version", None, Some("version"), "The format of the output: 1")
+                },
+                cargo_opt("no-deps", None, None, "Leave out the dependencies"),
+                Opt {
+                    repeatable: true,
+                    ..cargo_opt("features", Some('F'), Some("features"), "Select these features")
+                },
+                cargo_opt("all-features", None, None, "Select each feature"),
+                cargo_opt("no-default-features", None, None, "Leave out the default features"),
+                CARGO_MANIFEST,
+                CARGO_LOCKED,
+                CARGO_FROZEN,
+                CARGO_QUIET,
+                CARGO_VERBOSE,
+            ],
+            args: &[],
+            subcommands: &[],
+        },
+        Command {
+            name: "locate-project",
+            summary: "Print the path of the `Cargo.toml` of the project",
+            detail: "",
+            group: Group::Inspect,
+            hidden: false,
+            options: &[
+                cargo_opt("workspace", None, None, "Name the manifest of the workspace root"),
+                Opt {
+                    values: &["json", "plain"],
+                    ..cargo_opt(
+                        "message-format",
+                        None,
+                        Some("format"),
+                        "The form of the output: json or plain",
+                    )
+                },
+                CARGO_MANIFEST,
+                CARGO_LOCKED,
+                CARGO_FROZEN,
+                CARGO_QUIET,
+                CARGO_VERBOSE,
+            ],
+            args: &[],
+            subcommands: &[],
+        },
+        Command {
+            name: "version",
+            summary: "Print the Cargo version of the selected toolchain",
+            detail: "`sr cargo --version` and `sr cargo -V` print the same line.",
+            group: Group::Inspect,
+            hidden: false,
+            options: &[],
+            args: &[],
+            subcommands: &[],
+        },
+        Command {
+            name: "build",
+            summary: "Build as `sr build`, with the JSON messages of Cargo",
+            detail: "With a JSON message format, the command prints the messages of `cargo build`. Each other option is \
+                     an option of `sr build`.",
+            group: Group::Inspect,
+            hidden: false,
+            options: &CARGO_BUILD,
+            args: &[],
+            subcommands: &[],
+        },
+        Command {
+            name: "rustc",
+            summary: "Build as `sr cargo build`, for tools that run `cargo rustc`",
+            detail: "The command takes no argument for rustc after `--`.",
+            group: Group::Inspect,
+            hidden: false,
+            options: &CARGO_BUILD,
+            args: &[],
+            subcommands: &[],
+        },
+    ],
+};
+
 /// The most bytes of the summary of a command. A command list then fits 80 columns, beside the longest name.
 pub(super) const SUMMARY: usize = 60;
 
@@ -1962,4 +2116,6 @@ pub(super) const COMMANDS: &[Command] = &[
             },
         ],
     },
+    // Last, so that an option name that an earlier command has keeps its values in a completion script.
+    CARGO,
 ];

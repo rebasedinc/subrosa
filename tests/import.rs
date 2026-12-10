@@ -4992,6 +4992,17 @@ fn each_project_command_of_a_cargo_checkout_stops_before_any_effect() {
         ("debug reference", Class::Free(&["debug", "reference", "codes"])),
         ("debug schema", Class::Free(&["debug", "schema"])),
         ("debug surface", Class::Free(&["debug", "surface"])),
+        // The words after `sr cargo` are a Cargo command line. Its queries need native manifests, and its builds run
+        // as a trial.
+        ("cargo", Class::Free(&["cargo"])),
+        (
+            "cargo metadata",
+            Class::Refused(&["cargo", "metadata", "--format-version", "1"]),
+        ),
+        ("cargo locate-project", Class::Refused(&["cargo", "locate-project"])),
+        ("cargo version", Class::Refused(&["cargo", "version"])),
+        ("cargo build", Class::Trial),
+        ("cargo rustc", Class::Trial),
     ];
     let (_, surface) = sr(&outside, &free, &["debug", "surface"]);
     let mut listed = Vec::new();

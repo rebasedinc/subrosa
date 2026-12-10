@@ -145,7 +145,11 @@ pub(super) fn render(surface: &Surface, commands: &[&Command], version: &str, st
     }
 
     let rows = (command.map_or(&[][..], |command| command.options).iter())
-        .chain(surface.global_options)
+        .chain((surface.global_options.iter()).filter(|opt| {
+            commands
+                .first()
+                .is_none_or(|root| super::surface::applies(root.name, opt))
+        }))
         .map(|opt| (option_label(opt), opt.summary))
         .collect::<Vec<_>>();
     section(&mut out, "Options", &rows, 0, style, width);

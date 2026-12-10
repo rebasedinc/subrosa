@@ -1,0 +1,20 @@
+sr cargo metadata — Print the project as Cargo metadata of format version 1
+
+Usage: sr cargo metadata [options]
+
+Options
+      --format-version <version>  The format of the output: 1
+      --no-deps                   Leave out the dependencies
+  -F, --features <features>       Select these features
+      --all-features              Select each feature
+      --no-default-features       Leave out the default features
+      --manifest-path <path>      The `Cargo.toml` of the project to answer for
+      --locked                    Fail when a lock needs a change
+      --frozen                    `--locked` and `--offline`
+  -q, --quiet                     Accepted, with no effect
+  -v, --verbose                   Accepted, with no effect
+  -h, --help                      Show help
+      --color <when>              auto, always, or never
+      --offline                   Use no network, and name what the store lacks
+
+Everything is experimental in 0.x.

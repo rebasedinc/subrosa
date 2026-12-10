@@ -66,6 +66,16 @@ fn collect(
         words,
     });
     for command in subcommands.iter().filter(|command| !command.hidden) {
+        // A top-level command decides which global options apply below it.
+        let applied: Vec<Opt>;
+        let global = if path == PROGRAM {
+            applied = (global.iter().copied())
+                .filter(|opt| super::surface::applies(command.name, opt))
+                .collect();
+            &applied[..]
+        } else {
+            global
+        };
         collect(
             out,
             &format!("{path} {}", command.name),
@@ -80,10 +90,11 @@ fn collect(
 /// Every option that takes a value, with its spellings and allowed values.
 fn value_options(surface: &Surface) -> Vec<(Vec<String>, Vec<&'static str>)> {
     let mut all: Vec<&Opt> = surface.global_options.iter().collect();
-    let mut stack: Vec<&Command> = surface.commands.iter().collect();
-    while let Some(command) = stack.pop() {
+    // The commands in the order of the table, so the first command that has a spelling keeps its values.
+    let mut queue: std::collections::VecDeque<&Command> = surface.commands.iter().collect();
+    while let Some(command) = queue.pop_front() {
         all.extend(command.options);
-        stack.extend(command.subcommands);
+        queue.extend(command.subcommands);
     }
     let mut out: Vec<(Vec<String>, Vec<&'static str>)> = Vec::new();
     for opt in all.into_iter().filter(|opt| opt.value.is_some()) {

@@ -7,11 +7,11 @@ _sr() {
         word=${words[i]}
         if ((skip)); then skip=0; continue; fi
         case $word in
-            --format|--color|--set|--jobs|-j|--trace|--site|--verifier|--registry|--token|--package|-p|--when|--features|-F|--path|--git|--rev|--tag|--branch|--advisory|--precise|--kind|--target|--profile|--crate|--field|--view|--out|--lock|--mode|--fact|--output|--shards|--weights|--partition|--plan-file|--record|--since|--base|--stdin|--sanitize|--runs|--seconds|--seed|--input|--junit|--edits|--coverage|--bundle|--run-bundle|--bin|--example|--message-format|--name) skip=1 ;;
+            --format|--color|--set|--jobs|-j|--trace|--name|--package|-p|--kind|--target|--profile|--features|-F|--since|--sanitize|--message-format|--edits|--bin|--example|--junit|--seed|--shards|--weights|--partition|--plan-file|--record|--coverage|--bundle|--run-bundle|--runs|--seconds|--input|--stdin|--output|--crate|--field|--view|--out|--advisory|--precise|--when|--registry|--path|--git|--rev|--tag|--branch|--token|--base|--mode|--fact|--lock|--verifier|--site|--format-version|--manifest-path) skip=1 ;;
             -*) ;;
             *)
                 case "$path $word" in
-                    'sr init'|'sr new'|'sr import'|'sr export'|'sr build'|'sr check'|'sr run'|'sr test'|'sr bench'|'sr fuzz'|'sr doc'|'sr fmt'|'sr fix'|'sr ci'|'sr ci verify'|'sr preinstantiate'|'sr self'|'sr self update'|'sr self rollback'|'sr query'|'sr query evidence'|'sr query invariants'|'sr query config'|'sr query toolchain'|'sr query inventory'|'sr query timings'|'sr why'|'sr why feature'|'sr why lock'|'sr why package'|'sr why rebuild'|'sr editor'|'sr editor project'|'sr editor check'|'sr lock'|'sr update'|'sr add'|'sr remove'|'sr fetch'|'sr vendor'|'sr package'|'sr publish'|'sr yank'|'sr help'|'sr explain'|'sr report'|'sr completions'|'sr clean'|'sr store'|'sr store gc'|'sr store stats'|'sr store publish'|'sr store verify') path="$path $word" ;;
+                    'sr init'|'sr new'|'sr import'|'sr export'|'sr build'|'sr check'|'sr run'|'sr test'|'sr bench'|'sr fuzz'|'sr doc'|'sr fmt'|'sr fix'|'sr ci'|'sr ci verify'|'sr preinstantiate'|'sr self'|'sr self update'|'sr self rollback'|'sr query'|'sr query evidence'|'sr query invariants'|'sr query config'|'sr query toolchain'|'sr query inventory'|'sr query timings'|'sr why'|'sr why feature'|'sr why lock'|'sr why package'|'sr why rebuild'|'sr editor'|'sr editor project'|'sr editor check'|'sr lock'|'sr update'|'sr add'|'sr remove'|'sr fetch'|'sr vendor'|'sr package'|'sr publish'|'sr yank'|'sr help'|'sr explain'|'sr report'|'sr completions'|'sr clean'|'sr store'|'sr store gc'|'sr store stats'|'sr store publish'|'sr store verify'|'sr cargo'|'sr cargo metadata'|'sr cargo locate-project'|'sr cargo version'|'sr cargo build'|'sr cargo rustc') path="$path $word" ;;
                 esac ;;
         esac
     done
@@ -21,56 +21,58 @@ _sr() {
         --set) compadd -- ; return ;;
         --jobs|-j) compadd -- ; return ;;
         --trace) compadd -- ; return ;;
-        --site) compadd -- ; return ;;
-        --verifier) compadd -- ; return ;;
-        --registry) compadd -- ; return ;;
-        --token) compadd -- ; return ;;
+        --name) compadd -- ; return ;;
         --package|-p) compadd -- ; return ;;
-        --when) compadd -- ; return ;;
-        --features|-F) compadd -- ; return ;;
-        --path) compadd -- ; return ;;
-        --git) compadd -- ; return ;;
-        --rev) compadd -- ; return ;;
-        --tag) compadd -- ; return ;;
-        --branch) compadd -- ; return ;;
-        --advisory) compadd -- ; return ;;
-        --precise) compadd -- ; return ;;
         --kind) compadd -- lib bin test bench example cdylib staticlib fuzz; return ;;
         --target) compadd -- ; return ;;
         --profile) compadd -- ; return ;;
-        --crate) compadd -- ; return ;;
-        --field) compadd -- dir domain version publish edition rust-version license description repository homepage documentation keywords categories readme license-file metadata links default-run crates deps features feature-groups cfgs lints workspace-lints feature-policy replaced; return ;;
-        --view) compadd -- declared resolved contexts skeleton; return ;;
-        --out) compadd -- ; return ;;
-        --lock) compadd -- ; return ;;
-        --mode) compadd -- check build; return ;;
-        --fact) compadd -- unused-externs check-cfg unreachable-pub dead-code env-reads unsafe-sites loaded-externs items references retentions macro-provenance; return ;;
-        --output) compadd -- ; return ;;
+        --features|-F) compadd -- ; return ;;
+        --since) compadd -- ; return ;;
+        --sanitize) compadd -- address leak; return ;;
+        --message-format) compadd -- json; return ;;
+        --edits) compadd -- ; return ;;
+        --bin) compadd -- ; return ;;
+        --example) compadd -- ; return ;;
+        --junit) compadd -- ; return ;;
+        --seed) compadd -- ; return ;;
         --shards) compadd -- ; return ;;
         --weights) compadd -- ; return ;;
         --partition) compadd -- ; return ;;
         --plan-file) compadd -- ; return ;;
         --record) compadd -- ; return ;;
-        --since) compadd -- ; return ;;
-        --base) compadd -- ; return ;;
-        --stdin) compadd -- ; return ;;
-        --sanitize) compadd -- address leak; return ;;
-        --runs) compadd -- ; return ;;
-        --seconds) compadd -- ; return ;;
-        --seed) compadd -- ; return ;;
-        --input) compadd -- ; return ;;
-        --junit) compadd -- ; return ;;
-        --edits) compadd -- ; return ;;
         --coverage) compadd -- lcov json html; return ;;
         --bundle) compadd -- ; return ;;
         --run-bundle) compadd -- ; return ;;
-        --bin) compadd -- ; return ;;
-        --example) compadd -- ; return ;;
-        --message-format) compadd -- json; return ;;
-        --name) compadd -- ; return ;;
+        --runs) compadd -- ; return ;;
+        --seconds) compadd -- ; return ;;
+        --input) compadd -- ; return ;;
+        --stdin) compadd -- ; return ;;
+        --output) compadd -- ; return ;;
+        --crate) compadd -- ; return ;;
+        --field) compadd -- dir domain version publish edition rust-version license description repository homepage documentation keywords categories readme license-file metadata links default-run crates deps features feature-groups cfgs lints workspace-lints feature-policy replaced; return ;;
+        --view) compadd -- declared resolved contexts skeleton; return ;;
+        --out) compadd -- ; return ;;
+        --advisory) compadd -- ; return ;;
+        --precise) compadd -- ; return ;;
+        --when) compadd -- ; return ;;
+        --registry) compadd -- ; return ;;
+        --path) compadd -- ; return ;;
+        --git) compadd -- ; return ;;
+        --rev) compadd -- ; return ;;
+        --tag) compadd -- ; return ;;
+        --branch) compadd -- ; return ;;
+        --token) compadd -- ; return ;;
+        --base) compadd -- ; return ;;
+        --mode) compadd -- check build; return ;;
+        --fact) compadd -- unused-externs check-cfg unreachable-pub dead-code env-reads unsafe-sites loaded-externs items references retentions macro-provenance; return ;;
+        --lock) compadd -- ; return ;;
+        --verifier) compadd -- ; return ;;
+        --site) compadd -- ; return ;;
+        --format-version) compadd -- 1; return ;;
+        --manifest-path) compadd -- ; return ;;
     esac
     case $path in
-        'sr') candidates=('init:Create a package in an existing directory' 'new:Create a package in a new directory' 'import:Write native manifests for a Cargo workspace' 'export:Write the Cargo files of the project' 'build:Build the project' 'check:Check the project' 'run:Build a binary and run it' 'test:Build the tests and run them' 'bench:Build the benches and run each one alone' 'fuzz:Fuzz each fuzz crate' 'doc:Document the project with rustdoc' 'fmt:Format each crate of the project with rustfmt' 'fix:Write each confirmed fix, then check again' 'ci:Run each required check' 'preinstantiate:Preview a helper that compiles selected async methods' 'self:Manage the installed sr executable' 'query:Show the facts of the project' 'why:Explain a plan or a build' 'editor:Give an editor what a file needs' 'lock:Resolve each domain and write its lock' 'update:Take newer versions of locked packages' 'add:Add dependencies to a manifest, then lock' 'remove:Remove dependencies from a manifest, then lock' 'fetch:Fetch each source and toolchain into the store' 'vendor:Write locked sources into the vendor directory' 'package:Write the archive of each package' 'publish:Publish each package to its registry' 'yank:Yank a version of a package' 'help:Show help for subrosa or a command' 'explain:Explain a diagnostic code' 'report:Print a report of a problem and the link to file it' 'completions:Print a shell completion script' 'clean:Remove the build state of this workspace' 'store:Manage the store of this machine' '--help:Show help' '-h:Show help' '--version:Show version' '-V:Show version' '--format:human or json' '--color:auto, always, or never' '--set:Override a configuration key for this run' '--offline:Use no network, and name what the store lacks' '--jobs:Run at most this many actions and tool threads at once (the machine key `jobs`)' '-j:Run at most this many actions and tool threads at once (the machine key `jobs`)' '--trace:Write a Chrome trace of the command to this file') ;;
+        'sr') candidates=('init:Create a package in an existing directory' 'new:Create a package in a new directory' 'import:Write native manifests for a Cargo workspace' 'export:Write the Cargo files of the project' 'build:Build the project' 'check:Check the project' 'run:Build a binary and run it' 'test:Build the tests and run them' 'bench:Build the benches and run each one alone' 'fuzz:Fuzz each fuzz crate' 'doc:Document the project with rustdoc' 'fmt:Format each crate of the project with rustfmt' 'fix:Write each confirmed fix, then check again' 'ci:Run each required check' 'preinstantiate:Preview a helper that compiles selected async methods' 'self:Manage the installed sr executable' 'query:Show the facts of the project' 'why:Explain a plan or a build' 'editor:Give an editor what a file needs' 'lock:Resolve each domain and write its lock' 'update:Take newer versions of locked packages' 'add:Add dependencies to a manifest, then lock' 'remove:Remove dependencies from a manifest, then lock' 'fetch:Fetch each source and toolchain into the store' 'vendor:Write locked sources into the vendor directory' 'package:Write the archive of each package' 'publish:Publish each package to its registry' 'yank:Yank a version of a package' 'help:Show help for subrosa or a command' 'explain:Explain a diagnostic code' 'report:Print a report of a problem and the link to file it' 'completions:Print a shell completion script' 'clean:Remove the build state of this workspace' 'store:Manage the store of this machine' 'cargo:Answer a Cargo command for a tool that runs Cargo' '--help:Show help' '-h:Show help' '--version:Show version' '-V:Show version' '--format:human or json' '--color:auto, always, or never' '--set:Override a configuration key for this run' '--offline:Use no network, and name what the store lacks' '--jobs:Run at most this many actions and tool threads at once (the machine key `jobs`)' '-j:Run at most this many actions and tool threads at once (the machine key `jobs`)' '--trace:Write a Chrome trace of the command to this file') ;;
         'sr init') candidates=('--lib:Create a library, not a binary' '--name:The package name (the directory name when none)' '--help:Show help' '-h:Show help' '--version:Show version' '-V:Show version' '--format:human or json' '--color:auto, always, or never' '--set:Override a configuration key for this run' '--offline:Use no network, and name what the store lacks' '--jobs:Run at most this many actions and tool threads at once (the machine key `jobs`)' '-j:Run at most this many actions and tool threads at once (the machine key `jobs`)' '--trace:Write a Chrome trace of the command to this file') ;;
         'sr new') candidates=('--lib:Create a library, not a binary' '--name:The package name (the directory name when none)' '--help:Show help' '-h:Show help' '--version:Show version' '-V:Show version' '--format:human or json' '--color:auto, always, or never' '--set:Override a configuration key for this run' '--offline:Use no network, and name what the store lacks' '--jobs:Run at most this many actions and tool threads at once (the machine key `jobs`)' '-j:Run at most this many actions and tool threads at once (the machine key `jobs`)' '--trace:Write a Chrome trace of the command to this file') ;;
         'sr import') candidates=('--check:Build once in a private copy with the machine store' '--trial:Measure fetch, builds, reuse, and a leaf edit in a private copy with an empty store' '--apply-fixes:Apply supported task commands and dependency schedules without a terminal prompt' '--help:Show help' '-h:Show help' '--version:Show version' '-V:Show version' '--format:human or json' '--color:auto, always, or never' '--set:Override a configuration key for this run' '--offline:Use no network, and name what the store lacks' '--jobs:Run at most this many actions and tool threads at once (the machine key `jobs`)' '-j:Run at most this many actions and tool threads at once (the machine key `jobs`)' '--trace:Write a Chrome trace of the command to this file') ;;
@@ -124,6 +126,12 @@ _sr() {
         'sr store stats') candidates=('--help:Show help' '-h:Show help' '--version:Show version' '-V:Show version' '--format:human or json' '--color:auto, always, or never' '--set:Override a configuration key for this run' '--offline:Use no network, and name what the store lacks' '--jobs:Run at most this many actions and tool threads at once (the machine key `jobs`)' '-j:Run at most this many actions and tool threads at once (the machine key `jobs`)' '--trace:Write a Chrome trace of the command to this file') ;;
         'sr store publish') candidates=('--verifier:Print the public verifier for the signing seed and namespace' '--help:Show help' '-h:Show help' '--version:Show version' '-V:Show version' '--format:human or json' '--color:auto, always, or never' '--set:Override a configuration key for this run' '--offline:Use no network, and name what the store lacks' '--jobs:Run at most this many actions and tool threads at once (the machine key `jobs`)' '-j:Run at most this many actions and tool threads at once (the machine key `jobs`)' '--trace:Write a Chrome trace of the command to this file') ;;
         'sr store verify') candidates=('--help:Show help' '-h:Show help' '--version:Show version' '-V:Show version' '--format:human or json' '--color:auto, always, or never' '--set:Override a configuration key for this run' '--offline:Use no network, and name what the store lacks' '--jobs:Run at most this many actions and tool threads at once (the machine key `jobs`)' '-j:Run at most this many actions and tool threads at once (the machine key `jobs`)' '--trace:Write a Chrome trace of the command to this file') ;;
+        'sr cargo') candidates=('metadata:Print the project as Cargo metadata of format version 1' 'locate-project:Print the path of the `Cargo.toml` of the project' 'version:Print the Cargo version of the selected toolchain' 'build:Build as `sr build`, with the JSON messages of Cargo' 'rustc:Build as `sr cargo build`, for tools that run `cargo rustc`' '--help:Show help' '-h:Show help' '--color:auto, always, or never' '--offline:Use no network, and name what the store lacks') ;;
+        'sr cargo metadata') candidates=('--format-version:The format of the output\: 1' '--no-deps:Leave out the dependencies' '--features:Select these features' '-F:Select these features' '--all-features:Select each feature' '--no-default-features:Leave out the default features' '--manifest-path:The `Cargo.toml` of the project to answer for' '--locked:Fail when a lock needs a change' '--frozen:`--locked` and `--offline`' '--quiet:Accepted, with no effect' '-q:Accepted, with no effect' '--verbose:Accepted, with no effect' '-v:Accepted, with no effect' '--help:Show help' '-h:Show help' '--color:auto, always, or never' '--offline:Use no network, and name what the store lacks') ;;
+        'sr cargo locate-project') candidates=('--workspace:Name the manifest of the workspace root' '--message-format:The form of the output\: json or plain' '--manifest-path:The `Cargo.toml` of the project to answer for' '--locked:Fail when a lock needs a change' '--frozen:`--locked` and `--offline`' '--quiet:Accepted, with no effect' '-q:Accepted, with no effect' '--verbose:Accepted, with no effect' '-v:Accepted, with no effect' '--help:Show help' '-h:Show help' '--color:auto, always, or never' '--offline:Use no network, and name what the store lacks') ;;
+        'sr cargo version') candidates=('--help:Show help' '-h:Show help' '--color:auto, always, or never' '--offline:Use no network, and name what the store lacks') ;;
+        'sr cargo build') candidates=('--message-format:Print the build messages of Cargo in a JSON form' '--manifest-path:The `Cargo.toml` of the project to answer for' '--lib:Build the library' '--bins:Build each binary' '--examples:Build each example' '--bin:Build this binary' '--example:Build this example' '--frozen:`--locked` and `--offline`' '--quiet:Accepted, with no effect' '-q:Accepted, with no effect' '--verbose:Accepted, with no effect' '-v:Accepted, with no effect' '--help:Show help' '-h:Show help' '--color:auto, always, or never' '--offline:Use no network, and name what the store lacks') ;;
+        'sr cargo rustc') candidates=('--message-format:Print the build messages of Cargo in a JSON form' '--manifest-path:The `Cargo.toml` of the project to answer for' '--lib:Build the library' '--bins:Build each binary' '--examples:Build each example' '--bin:Build this binary' '--example:Build this example' '--frozen:`--locked` and `--offline`' '--quiet:Accepted, with no effect' '-q:Accepted, with no effect' '--verbose:Accepted, with no effect' '-v:Accepted, with no effect' '--help:Show help' '-h:Show help' '--color:auto, always, or never' '--offline:Use no network, and name what the store lacks') ;;
     esac
     _describe -t words sr candidates
 }

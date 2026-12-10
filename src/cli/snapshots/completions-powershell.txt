@@ -3,7 +3,7 @@ Register-ArgumentCompleter -Native -CommandName sr -ScriptBlock {
     param($wordToComplete, $commandAst, $cursorPosition)
     $tokens = @($commandAst.CommandElements | Select-Object -Skip 1 | ForEach-Object { $_.ToString() })
     if ($wordToComplete -ne '' -and $tokens.Count -gt 0) { $tokens = @($tokens | Select-Object -SkipLast 1) }
-    $known = @('sr init', 'sr new', 'sr import', 'sr export', 'sr build', 'sr check', 'sr run', 'sr test', 'sr bench', 'sr fuzz', 'sr doc', 'sr fmt', 'sr fix', 'sr ci', 'sr ci verify', 'sr preinstantiate', 'sr self', 'sr self update', 'sr self rollback', 'sr query', 'sr query evidence', 'sr query invariants', 'sr query config', 'sr query toolchain', 'sr query inventory', 'sr query timings', 'sr why', 'sr why feature', 'sr why lock', 'sr why package', 'sr why rebuild', 'sr editor', 'sr editor project', 'sr editor check', 'sr lock', 'sr update', 'sr add', 'sr remove', 'sr fetch', 'sr vendor', 'sr package', 'sr publish', 'sr yank', 'sr help', 'sr explain', 'sr report', 'sr completions', 'sr clean', 'sr store', 'sr store gc', 'sr store stats', 'sr store publish', 'sr store verify')
+    $known = @('sr init', 'sr new', 'sr import', 'sr export', 'sr build', 'sr check', 'sr run', 'sr test', 'sr bench', 'sr fuzz', 'sr doc', 'sr fmt', 'sr fix', 'sr ci', 'sr ci verify', 'sr preinstantiate', 'sr self', 'sr self update', 'sr self rollback', 'sr query', 'sr query evidence', 'sr query invariants', 'sr query config', 'sr query toolchain', 'sr query inventory', 'sr query timings', 'sr why', 'sr why feature', 'sr why lock', 'sr why package', 'sr why rebuild', 'sr editor', 'sr editor project', 'sr editor check', 'sr lock', 'sr update', 'sr add', 'sr remove', 'sr fetch', 'sr vendor', 'sr package', 'sr publish', 'sr yank', 'sr help', 'sr explain', 'sr report', 'sr completions', 'sr clean', 'sr store', 'sr store gc', 'sr store stats', 'sr store publish', 'sr store verify', 'sr cargo', 'sr cargo metadata', 'sr cargo locate-project', 'sr cargo version', 'sr cargo build', 'sr cargo rustc')
     $valueOptions = @{
         '--format' = @('human', 'json')
         '--color' = @('auto', 'always', 'never')
@@ -11,55 +11,57 @@ Register-ArgumentCompleter -Native -CommandName sr -ScriptBlock {
         '--jobs' = @()
         '-j' = @()
         '--trace' = @()
-        '--site' = @()
-        '--verifier' = @()
-        '--registry' = @()
-        '--token' = @()
+        '--name' = @()
         '--package' = @()
         '-p' = @()
-        '--when' = @()
-        '--features' = @()
-        '-F' = @()
-        '--path' = @()
-        '--git' = @()
-        '--rev' = @()
-        '--tag' = @()
-        '--branch' = @()
-        '--advisory' = @()
-        '--precise' = @()
         '--kind' = @('lib', 'bin', 'test', 'bench', 'example', 'cdylib', 'staticlib', 'fuzz')
         '--target' = @()
         '--profile' = @()
-        '--crate' = @()
-        '--field' = @('dir', 'domain', 'version', 'publish', 'edition', 'rust-version', 'license', 'description', 'repository', 'homepage', 'documentation', 'keywords', 'categories', 'readme', 'license-file', 'metadata', 'links', 'default-run', 'crates', 'deps', 'features', 'feature-groups', 'cfgs', 'lints', 'workspace-lints', 'feature-policy', 'replaced')
-        '--view' = @('declared', 'resolved', 'contexts', 'skeleton')
-        '--out' = @()
-        '--lock' = @()
-        '--mode' = @('check', 'build')
-        '--fact' = @('unused-externs', 'check-cfg', 'unreachable-pub', 'dead-code', 'env-reads', 'unsafe-sites', 'loaded-externs', 'items', 'references', 'retentions', 'macro-provenance')
-        '--output' = @()
+        '--features' = @()
+        '-F' = @()
+        '--since' = @()
+        '--sanitize' = @('address', 'leak')
+        '--message-format' = @('json')
+        '--edits' = @()
+        '--bin' = @()
+        '--example' = @()
+        '--junit' = @()
+        '--seed' = @()
         '--shards' = @()
         '--weights' = @()
         '--partition' = @()
         '--plan-file' = @()
         '--record' = @()
-        '--since' = @()
-        '--base' = @()
-        '--stdin' = @()
-        '--sanitize' = @('address', 'leak')
-        '--runs' = @()
-        '--seconds' = @()
-        '--seed' = @()
-        '--input' = @()
-        '--junit' = @()
-        '--edits' = @()
         '--coverage' = @('lcov', 'json', 'html')
         '--bundle' = @()
         '--run-bundle' = @()
-        '--bin' = @()
-        '--example' = @()
-        '--message-format' = @('json')
-        '--name' = @()
+        '--runs' = @()
+        '--seconds' = @()
+        '--input' = @()
+        '--stdin' = @()
+        '--output' = @()
+        '--crate' = @()
+        '--field' = @('dir', 'domain', 'version', 'publish', 'edition', 'rust-version', 'license', 'description', 'repository', 'homepage', 'documentation', 'keywords', 'categories', 'readme', 'license-file', 'metadata', 'links', 'default-run', 'crates', 'deps', 'features', 'feature-groups', 'cfgs', 'lints', 'workspace-lints', 'feature-policy', 'replaced')
+        '--view' = @('declared', 'resolved', 'contexts', 'skeleton')
+        '--out' = @()
+        '--advisory' = @()
+        '--precise' = @()
+        '--when' = @()
+        '--registry' = @()
+        '--path' = @()
+        '--git' = @()
+        '--rev' = @()
+        '--tag' = @()
+        '--branch' = @()
+        '--token' = @()
+        '--base' = @()
+        '--mode' = @('check', 'build')
+        '--fact' = @('unused-externs', 'check-cfg', 'unreachable-pub', 'dead-code', 'env-reads', 'unsafe-sites', 'loaded-externs', 'items', 'references', 'retentions', 'macro-provenance')
+        '--lock' = @()
+        '--verifier' = @()
+        '--site' = @()
+        '--format-version' = @('1')
+        '--manifest-path' = @()
     }
     $path = 'sr'
     $skip = $false
@@ -72,7 +74,7 @@ Register-ArgumentCompleter -Native -CommandName sr -ScriptBlock {
     $last = if ($tokens.Count -gt 0) { $tokens[-1] } else { '' }
     if ($valueOptions.ContainsKey($last)) { $candidates = $valueOptions[$last] } else {
         $candidates = switch ($path) {
-            'sr' { @('init', 'new', 'import', 'export', 'build', 'check', 'run', 'test', 'bench', 'fuzz', 'doc', 'fmt', 'fix', 'ci', 'preinstantiate', 'self', 'query', 'why', 'editor', 'lock', 'update', 'add', 'remove', 'fetch', 'vendor', 'package', 'publish', 'yank', 'help', 'explain', 'report', 'completions', 'clean', 'store', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
+            'sr' { @('init', 'new', 'import', 'export', 'build', 'check', 'run', 'test', 'bench', 'fuzz', 'doc', 'fmt', 'fix', 'ci', 'preinstantiate', 'self', 'query', 'why', 'editor', 'lock', 'update', 'add', 'remove', 'fetch', 'vendor', 'package', 'publish', 'yank', 'help', 'explain', 'report', 'completions', 'clean', 'store', 'cargo', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
             'sr init' { @('--lib', '--name', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
             'sr new' { @('--lib', '--name', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
             'sr import' { @('--check', '--trial', '--apply-fixes', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
@@ -126,6 +128,12 @@ Register-ArgumentCompleter -Native -CommandName sr -ScriptBlock {
             'sr store stats' { @('--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
             'sr store publish' { @('--verifier', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
             'sr store verify' { @('--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
+            'sr cargo' { @('metadata', 'locate-project', 'version', 'build', 'rustc', '--help', '-h', '--color', '--offline') }
+            'sr cargo metadata' { @('--format-version', '--no-deps', '--features', '-F', '--all-features', '--no-default-features', '--manifest-path', '--locked', '--frozen', '--quiet', '-q', '--verbose', '-v', '--help', '-h', '--color', '--offline') }
+            'sr cargo locate-project' { @('--workspace', '--message-format', '--manifest-path', '--locked', '--frozen', '--quiet', '-q', '--verbose', '-v', '--help', '-h', '--color', '--offline') }
+            'sr cargo version' { @('--help', '-h', '--color', '--offline') }
+            'sr cargo build' { @('--message-format', '--manifest-path', '--lib', '--bins', '--examples', '--bin', '--example', '--frozen', '--quiet', '-q', '--verbose', '-v', '--help', '-h', '--color', '--offline') }
+            'sr cargo rustc' { @('--message-format', '--manifest-path', '--lib', '--bins', '--examples', '--bin', '--example', '--frozen', '--quiet', '-q', '--verbose', '-v', '--help', '-h', '--color', '--offline') }
         }
     }
     $candidates | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {

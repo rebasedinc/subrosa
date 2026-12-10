@@ -32,6 +32,7 @@ Inspect
   query           Show the facts of the project
   why             Explain a plan or a build
   editor          Give an editor what a file needs
+  cargo           Answer a Cargo command for a tool that runs Cargo
 
 Dependencies
   lock            Resolve each domain and write its lock
@@ -1739,6 +1740,153 @@ Options
   -j, --jobs <n>         Run at most this many actions and tool threads at once
                          (the machine key `jobs`)
       --trace <file>     Write a Chrome trace of the command to this file
+
+Everything is experimental in 0.x.
+```
+
+## `sr cargo`
+
+```text
+sr cargo — Answer a Cargo command for a tool that runs Cargo
+
+The words after `cargo` are a Cargo command line. A tool that runs `$CARGO` gets
+the same answers when `CARGO` names `sr`. subrosa refuses each command and each
+option of Cargo that it does not answer.
+
+Usage: sr cargo <command> [options]
+
+Commands
+  metadata        Print the project as Cargo metadata of format version 1
+  locate-project  Print the path of the `Cargo.toml` of the project
+  version         Print the Cargo version of the selected toolchain
+  build           Build as `sr build`, with the JSON messages of Cargo
+  rustc           Build as `sr cargo build`, for tools that run `cargo rustc`
+
+Options
+  -h, --help          Show help
+      --color <when>  auto, always, or never
+      --offline       Use no network, and name what the store lacks
+
+Run `sr cargo <command> --help` for details.
+```
+
+## `sr cargo metadata`
+
+```text
+sr cargo metadata — Print the project as Cargo metadata of format version 1
+
+Usage: sr cargo metadata [options]
+
+Options
+      --format-version <version>  The format of the output: 1
+      --no-deps                   Leave out the dependencies
+  -F, --features <features>       Select these features
+      --all-features              Select each feature
+      --no-default-features       Leave out the default features
+      --manifest-path <path>      The `Cargo.toml` of the project to answer for
+      --locked                    Fail when a lock needs a change
+      --frozen                    `--locked` and `--offline`
+  -q, --quiet                     Accepted, with no effect
+  -v, --verbose                   Accepted, with no effect
+  -h, --help                      Show help
+      --color <when>              auto, always, or never
+      --offline                   Use no network, and name what the store lacks
+
+Everything is experimental in 0.x.
+```
+
+## `sr cargo locate-project`
+
+```text
+sr cargo locate-project — Print the path of the `Cargo.toml` of the project
+
+Usage: sr cargo locate-project [options]
+
+Options
+      --workspace                Name the manifest of the workspace root
+      --message-format <format>  The form of the output: json or plain
+      --manifest-path <path>     The `Cargo.toml` of the project to answer for
+      --locked                   Fail when a lock needs a change
+      --frozen                   `--locked` and `--offline`
+  -q, --quiet                    Accepted, with no effect
+  -v, --verbose                  Accepted, with no effect
+  -h, --help                     Show help
+      --color <when>             auto, always, or never
+      --offline                  Use no network, and name what the store lacks
+
+Everything is experimental in 0.x.
+```
+
+## `sr cargo version`
+
+```text
+sr cargo version — Print the Cargo version of the selected toolchain
+
+`sr cargo --version` and `sr cargo -V` print the same line.
+
+Usage: sr cargo version [options]
+
+Options
+  -h, --help          Show help
+      --color <when>  auto, always, or never
+      --offline       Use no network, and name what the store lacks
+
+Everything is experimental in 0.x.
+```
+
+## `sr cargo build`
+
+```text
+sr cargo build — Build as `sr build`, with the JSON messages of Cargo
+
+With a JSON message format, the command prints the messages of `cargo build`.
+Each other option is an option of `sr build`.
+
+Usage: sr cargo build [options]
+
+Options
+      --message-format <format>  Print the build messages of Cargo in a JSON
+                                 form
+      --manifest-path <path>     The `Cargo.toml` of the project to answer for
+      --lib                      Build the library
+      --bins                     Build each binary
+      --examples                 Build each example
+      --bin <name>               Build this binary
+      --example <name>           Build this example
+      --frozen                   `--locked` and `--offline`
+  -q, --quiet                    Accepted, with no effect
+  -v, --verbose                  Accepted, with no effect
+  -h, --help                     Show help
+      --color <when>             auto, always, or never
+      --offline                  Use no network, and name what the store lacks
+
+Everything is experimental in 0.x.
+```
+
+## `sr cargo rustc`
+
+```text
+sr cargo rustc — Build as `sr cargo build`, for tools that run `cargo rustc`
+
+The command takes no argument for rustc after `--`.
+
+Usage: sr cargo rustc [options]
+
+Options
+      --message-format <format>  Print the build messages of Cargo in a JSON
+                                 form
+      --manifest-path <path>     The `Cargo.toml` of the project to answer for
+      --lib                      Build the library
+      --bins                     Build each binary
+      --examples                 Build each example
+      --bin <name>               Build this binary
+      --example <name>           Build this example
+      --frozen                   `--locked` and `--offline`
+  -q, --quiet                    Accepted, with no effect
+  -v, --verbose                  Accepted, with no effect
+  -h, --help                     Show help
+      --color <when>             auto, always, or never
+      --offline                  Use no network, and name what the store lacks
 
 Everything is experimental in 0.x.
 ```

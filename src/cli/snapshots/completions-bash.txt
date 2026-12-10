@@ -6,11 +6,11 @@ _sr() {
         word="${COMP_WORDS[i]}"
         if ((skip)); then skip=0; continue; fi
         case "$word" in
-            --format|--color|--set|--jobs|-j|--trace|--site|--verifier|--registry|--token|--package|-p|--when|--features|-F|--path|--git|--rev|--tag|--branch|--advisory|--precise|--kind|--target|--profile|--crate|--field|--view|--out|--lock|--mode|--fact|--output|--shards|--weights|--partition|--plan-file|--record|--since|--base|--stdin|--sanitize|--runs|--seconds|--seed|--input|--junit|--edits|--coverage|--bundle|--run-bundle|--bin|--example|--message-format|--name) skip=1 ;;
+            --format|--color|--set|--jobs|-j|--trace|--name|--package|-p|--kind|--target|--profile|--features|-F|--since|--sanitize|--message-format|--edits|--bin|--example|--junit|--seed|--shards|--weights|--partition|--plan-file|--record|--coverage|--bundle|--run-bundle|--runs|--seconds|--input|--stdin|--output|--crate|--field|--view|--out|--advisory|--precise|--when|--registry|--path|--git|--rev|--tag|--branch|--token|--base|--mode|--fact|--lock|--verifier|--site|--format-version|--manifest-path) skip=1 ;;
             -*) ;;
             *)
                 case "$path $word" in
-                    "sr init"|"sr new"|"sr import"|"sr export"|"sr build"|"sr check"|"sr run"|"sr test"|"sr bench"|"sr fuzz"|"sr doc"|"sr fmt"|"sr fix"|"sr ci"|"sr ci verify"|"sr preinstantiate"|"sr self"|"sr self update"|"sr self rollback"|"sr query"|"sr query evidence"|"sr query invariants"|"sr query config"|"sr query toolchain"|"sr query inventory"|"sr query timings"|"sr why"|"sr why feature"|"sr why lock"|"sr why package"|"sr why rebuild"|"sr editor"|"sr editor project"|"sr editor check"|"sr lock"|"sr update"|"sr add"|"sr remove"|"sr fetch"|"sr vendor"|"sr package"|"sr publish"|"sr yank"|"sr help"|"sr explain"|"sr report"|"sr completions"|"sr clean"|"sr store"|"sr store gc"|"sr store stats"|"sr store publish"|"sr store verify") path="$path $word" ;;
+                    "sr init"|"sr new"|"sr import"|"sr export"|"sr build"|"sr check"|"sr run"|"sr test"|"sr bench"|"sr fuzz"|"sr doc"|"sr fmt"|"sr fix"|"sr ci"|"sr ci verify"|"sr preinstantiate"|"sr self"|"sr self update"|"sr self rollback"|"sr query"|"sr query evidence"|"sr query invariants"|"sr query config"|"sr query toolchain"|"sr query inventory"|"sr query timings"|"sr why"|"sr why feature"|"sr why lock"|"sr why package"|"sr why rebuild"|"sr editor"|"sr editor project"|"sr editor check"|"sr lock"|"sr update"|"sr add"|"sr remove"|"sr fetch"|"sr vendor"|"sr package"|"sr publish"|"sr yank"|"sr help"|"sr explain"|"sr report"|"sr completions"|"sr clean"|"sr store"|"sr store gc"|"sr store stats"|"sr store publish"|"sr store verify"|"sr cargo"|"sr cargo metadata"|"sr cargo locate-project"|"sr cargo version"|"sr cargo build"|"sr cargo rustc") path="$path $word" ;;
                 esac ;;
         esac
     done
@@ -20,57 +20,59 @@ _sr() {
         --set) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
         --jobs|-j) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
         --trace) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
-        --site) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
-        --verifier) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
-        --registry) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
-        --token) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
+        --name) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
         --package|-p) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
-        --when) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
-        --features|-F) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
-        --path) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
-        --git) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
-        --rev) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
-        --tag) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
-        --branch) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
-        --advisory) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
-        --precise) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
         --kind) COMPREPLY=($(compgen -W "lib bin test bench example cdylib staticlib fuzz" -- "$cur")); return ;;
         --target) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
         --profile) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
-        --crate) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
-        --field) COMPREPLY=($(compgen -W "dir domain version publish edition rust-version license description repository homepage documentation keywords categories readme license-file metadata links default-run crates deps features feature-groups cfgs lints workspace-lints feature-policy replaced" -- "$cur")); return ;;
-        --view) COMPREPLY=($(compgen -W "declared resolved contexts skeleton" -- "$cur")); return ;;
-        --out) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
-        --lock) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
-        --mode) COMPREPLY=($(compgen -W "check build" -- "$cur")); return ;;
-        --fact) COMPREPLY=($(compgen -W "unused-externs check-cfg unreachable-pub dead-code env-reads unsafe-sites loaded-externs items references retentions macro-provenance" -- "$cur")); return ;;
-        --output) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
+        --features|-F) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
+        --since) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
+        --sanitize) COMPREPLY=($(compgen -W "address leak" -- "$cur")); return ;;
+        --message-format) COMPREPLY=($(compgen -W "json" -- "$cur")); return ;;
+        --edits) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
+        --bin) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
+        --example) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
+        --junit) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
+        --seed) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
         --shards) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
         --weights) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
         --partition) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
         --plan-file) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
         --record) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
-        --since) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
-        --base) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
-        --stdin) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
-        --sanitize) COMPREPLY=($(compgen -W "address leak" -- "$cur")); return ;;
-        --runs) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
-        --seconds) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
-        --seed) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
-        --input) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
-        --junit) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
-        --edits) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
         --coverage) COMPREPLY=($(compgen -W "lcov json html" -- "$cur")); return ;;
         --bundle) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
         --run-bundle) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
-        --bin) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
-        --example) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
-        --message-format) COMPREPLY=($(compgen -W "json" -- "$cur")); return ;;
-        --name) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
+        --runs) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
+        --seconds) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
+        --input) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
+        --stdin) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
+        --output) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
+        --crate) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
+        --field) COMPREPLY=($(compgen -W "dir domain version publish edition rust-version license description repository homepage documentation keywords categories readme license-file metadata links default-run crates deps features feature-groups cfgs lints workspace-lints feature-policy replaced" -- "$cur")); return ;;
+        --view) COMPREPLY=($(compgen -W "declared resolved contexts skeleton" -- "$cur")); return ;;
+        --out) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
+        --advisory) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
+        --precise) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
+        --when) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
+        --registry) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
+        --path) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
+        --git) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
+        --rev) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
+        --tag) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
+        --branch) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
+        --token) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
+        --base) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
+        --mode) COMPREPLY=($(compgen -W "check build" -- "$cur")); return ;;
+        --fact) COMPREPLY=($(compgen -W "unused-externs check-cfg unreachable-pub dead-code env-reads unsafe-sites loaded-externs items references retentions macro-provenance" -- "$cur")); return ;;
+        --lock) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
+        --verifier) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
+        --site) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
+        --format-version) COMPREPLY=($(compgen -W "1" -- "$cur")); return ;;
+        --manifest-path) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
     esac
     local words=
     case "$path" in
-        "sr") words="init new import export build check run test bench fuzz doc fmt fix ci preinstantiate self query why editor lock update add remove fetch vendor package publish yank help explain report completions clean store --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr") words="init new import export build check run test bench fuzz doc fmt fix ci preinstantiate self query why editor lock update add remove fetch vendor package publish yank help explain report completions clean store cargo --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr init") words="--lib --name --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr new") words="--lib --name --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr import") words="--check --trial --apply-fixes --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
@@ -124,6 +126,12 @@ _sr() {
         "sr store stats") words="--help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr store publish") words="--verifier --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr store verify") words="--help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr cargo") words="metadata locate-project version build rustc --help -h --color --offline" ;;
+        "sr cargo metadata") words="--format-version --no-deps --features -F --all-features --no-default-features --manifest-path --locked --frozen --quiet -q --verbose -v --help -h --color --offline" ;;
+        "sr cargo locate-project") words="--workspace --message-format --manifest-path --locked --frozen --quiet -q --verbose -v --help -h --color --offline" ;;
+        "sr cargo version") words="--help -h --color --offline" ;;
+        "sr cargo build") words="--message-format --manifest-path --lib --bins --examples --bin --example --frozen --quiet -q --verbose -v --help -h --color --offline" ;;
+        "sr cargo rustc") words="--message-format --manifest-path --lib --bins --examples --bin --example --frozen --quiet -q --verbose -v --help -h --color --offline" ;;
     esac
     COMPREPLY=($(compgen -W "$words" -- "$cur"))
 }

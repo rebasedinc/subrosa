@@ -88,6 +88,9 @@ fn help_and_version() {
     assert_eq!(sr(&["help"]).stdout, top.stdout);
     snapshot("help-explain", &sr(&["help", "explain"]).stdout);
     assert_eq!(sr(&["explain", "--help"]).stdout, sr(&["help", "explain"]).stdout);
+    // The words after `sr cargo` are a Cargo command line, so this help lists no `--format`, `--set`, `--jobs`, or
+    // `--trace`, which `sr cargo metadata` refuses.
+    snapshot("help-cargo-metadata", &sr(&["help", "cargo", "metadata"]).stdout);
     assert_eq!(
         sr(&["self", "update", "--help"]).stdout,
         sr(&["help", "self", "update"]).stdout
@@ -848,4 +851,16 @@ fn thousands_of_human_diagnostics_keep_a_bounded_buffer() {
         most = most.max(stderr.len());
     }
     assert_eq!((results.0, most, stderr.len()), (2, 1365 * 48, 268 * 48));
+}
+
+/// Contract: `sr cargo <command> --help` asks subrosa for help, and each other command line after `sr cargo` goes to
+/// the Cargo interface whole. The defect: the interface refused `--help` with SR0004, so the command gave no help.
+#[test]
+fn a_help_request_after_sr_cargo_goes_to_subrosa() {
+    let words = |words: &[&str]| words.iter().map(std::ffi::OsString::from).collect::<Vec<_>>();
+    assert_eq!(super::cargo::selected(&words(&["cargo", "metadata", "--help"])), None);
+    assert_eq!(
+        super::cargo::selected(&words(&["cargo", "metadata", "--no-deps"])),
+        Some(&words(&["metadata", "--no-deps"])[..])
+    );
 }

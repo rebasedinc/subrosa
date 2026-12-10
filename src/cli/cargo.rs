@@ -28,7 +28,9 @@ pub(super) fn selected(args: &[OsString]) -> Option<&[OsString]> {
     if let Some((first, rest)) = args.split_first()
         && first == "cargo"
     {
-        return Some(rest);
+        // A help request is for subrosa, whose surface holds the help of each Cargo command that it answers.
+        let help = rest.iter().any(|word| word == "--help" || word == "-h");
+        return (!help).then_some(rest);
     }
     if json_messages(args)
         && args

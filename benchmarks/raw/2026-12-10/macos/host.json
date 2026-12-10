@@ -1,0 +1,8 @@
+{
+  "os_version": "27.2.1",
+  "arch": "arm64",
+  "cpu": "Apple M1 Pro",
+  "logical_cpus": 10,
+  "memory_bytes": 17179869184,
+  "power": "Now drawing from 'AC Power'"
+}

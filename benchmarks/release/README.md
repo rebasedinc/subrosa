@@ -20,6 +20,22 @@ On Windows, the executable code section (`.text`) occupied 30.87 MiB in subrosa 
 
 [Four native builds and archive verification](https://github.com/rebasedinc/subrosa/actions/runs/47941779177)
 
+## December 10 rehearsal
+
+The four native hosts started all six executables from revision `888d0934`. Each archive passed its SHA-256 check.
+The executable column counts the extracted binary. The download column counts the compressed archive.
+
+| Target | Executable (MiB) | Download (MiB) |
+| --- | ---: | ---: |
+| `aarch64-apple-darwin` | 22.57 | 10.84 |
+| `x86_64-pc-windows-msvc` | 40.04 | 14.38 |
+| `x86_64-unknown-linux-gnu` | 28.06 | 12.36 |
+| `x86_64-unknown-linux-musl` | 28.17 | 12.45 |
+| `aarch64-unknown-linux-gnu` | 23.20 | 11.32 |
+| `aarch64-unknown-linux-musl` | 23.32 | 11.41 |
+
+[Exact byte counts and SHA-256 digests](../raw/2026-12-10/rehearsal.json) · [Release rehearsal](https://github.com/rebasedinc/subrosa/actions/runs/48537120181)
+
 ## Why the Windows executable is larger
 
 Two groups of functions account for the excess code. Exception cleanup routines add 5,881,586 bytes.

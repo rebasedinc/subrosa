@@ -1,0 +1,12 @@
+{"name":"check","command":["cargo","xtask","lab","quick","check"],"exit":0,"trial":1,"seconds":29.008,"finished_utc":"2026-12-10T11:59:23.871184+00:00"}
+{"name":"build","command":["cargo","xtask","lab","quick","build"],"exit":0,"trial":1,"seconds":49.378,"finished_utc":"2026-12-10T12:00:13.632249+00:00"}
+{"name":"edit","command":["cargo","xtask","lab","quick","edit"],"exit":0,"trial":1,"seconds":56.56,"finished_utc":"2026-12-10T12:01:10.577951+00:00"}
+{"name":"test","command":["cargo","xtask","lab","quick","test"],"exit":0,"trial":1,"seconds":50.55,"finished_utc":"2026-12-10T12:02:01.508730+00:00"}
+{"name":"doc","command":["cargo","xtask","lab","quick","doc"],"exit":0,"trial":1,"seconds":53.619,"finished_utc":"2026-12-10T12:02:55.515805+00:00"}
+{"name":"worktree","command":["cargo","xtask","lab","quick","worktree"],"exit":0,"trial":1,"seconds":114.647,"finished_utc":"2026-12-10T12:04:50.548637+00:00"}
+{"name":"since","command":["cargo","xtask","lab","quick","since"],"exit":0,"trial":1,"seconds":46.418,"finished_utc":"2026-12-10T12:05:37.355299+00:00"}
+{"name":"coverage","command":["cargo","xtask","lab","quick","coverage"],"exit":0,"trial":1,"seconds":43.549,"finished_utc":"2026-12-10T12:06:21.292129+00:00"}
+{"name":"lock","command":["cargo","xtask","lab","quick","lock"],"exit":0,"trial":1,"seconds":10.398,"finished_utc":"2026-12-10T12:06:32.069469+00:00"}
+{"name":"replay","command":["cargo","xtask","lab","quick","replay"],"exit":0,"trial":1,"seconds":122.229,"finished_utc":"2026-12-10T12:08:34.682368+00:00"}
+{"name":"release","command":["cargo","xtask","lab","quick","release"],"exit":0,"trial":1,"seconds":41.078,"finished_utc":"2026-12-10T12:09:16.147974+00:00"}
+{"name":"agents","command":["cargo","xtask","lab","quick","agents"],"exit":0,"trial":1,"seconds":103.909,"finished_utc":"2026-12-10T12:11:00.472216+00:00"}

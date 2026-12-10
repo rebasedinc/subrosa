@@ -60,7 +60,7 @@ Each platform ran the executable from its v0.1 rehearsal archive at `ba27fda6`. 
 | Linux Arm64 |          21.78 MiB |        34.25 MiB |     -36.4% |        10.58 MiB |
 | Windows x64 |          37.55 MiB |        26.29 MiB |     +42.8% |        13.35 MiB |
 
-[Exact bytes and archive checksums](benchmarks/release/README.md)
+The December 10 rehearsal verified all six archives at `888d0934`. [Rehearsal sizes and checksums](benchmarks/release/README.md#december-10-rehearsal)
 
 ## What a second worktree costs
 
@@ -118,24 +118,24 @@ To report a problem, run `sr report` and open the link that it prints. After a f
 
 ## Measured build performance
 
-The December 7, 2026 suite completed all twelve workflows on each platform at revision `3530ef3a` from the project's earlier Git history.
-Each host ran the executable from its standalone release archive.
+On December 10, 2026, the daily suite completed twelve workflows on each platform at revision `888d0934`.
 The table shows one unchanged ripgrep build per tool. Each cell gives Cargo first and subrosa second.
 Peak memory covers the process tree. Device writes cover the host device during the command.
 
-| Platform    |  Elapsed (ms) |     CPU (ms) | Peak memory (MiB) | Device writes (MiB) |
-| ----------- | ------------: | -----------: | ----------------: | ------------------: |
-| macOS Arm64 |  164.8 / 12.6 | 150.1 / 12.3 |        20.6 / 0.2 |           3.8 / 0.5 |
-| Linux x64   |   60.9 / 16.3 |   56.9 / 5.9 |        18.6 / 4.2 |           0.0 / 0.0 |
-| Linux Arm64 |   65.8 / 18.6 |   59.1 / 6.6 |        18.8 / 4.3 |           0.0 / 0.2 |
-| Windows x64 | 137.5 / 156.2 | 156.2 / 62.5 |        13.0 / 6.6 |           0.0 / 1.3 |
+| Platform | Elapsed (ms) | CPU (ms) | Peak memory (MiB) | Device writes (MiB) |
+| --- | --- | --- | --- | --- |
+| macOS Arm64 | 170.7 / 13.5 | 150.3 / 13.5 | 16.7 / 0.2 | 2.9 / 0.5 |
+| Linux x64 | 59.5 / 7.9 | 61.0 / 7.5 | 4.3 / 1.7 | 2.1 / 0.5 |
+| Linux Arm64 | 55.8 / 7.6 | 57.9 / 7.0 | 8.2 / 1.7 | 2.0 / 0.6 |
+| Windows x64 | 121.4 / 66.8 | 109.4 / 93.8 | 13.0 / 7.1 | 0.6 / 1.2 |
 
 The report includes cold builds, edits, tests, allocated disk space, and the limits of each counter.
-The repeated Windows warm-build median was 125.8 ms for Cargo and 47.5 ms for subrosa.
+In twelve earlier Windows trials at `3530ef3a`, the median was 125.8 ms for Cargo and 47.5 ms for subrosa.
 On Arm64, changing the compiler's path map for build-script output reduced incremental object reuse during the first edit in another worktree.
 [All daily measurements](benchmarks/README.md) · [Repeated measurements and compiler controls](benchmarks/additional/README.md#first-edits-on-arm64-and-warm-builds-on-windows) · [Reproduce the benchmarks](benches/README.md#quick-daily-benchmarks)
 
-In the December 9 follow-up, macOS per-file allocation, Windows warm checks, and Linux worktree writes still missed their targets. [Follow-up measurements and open targets](benchmarks/gap/2026-12-09/README.md)
+On December 10, the unchanged ripgrep build missed the 10× target on Linux and Windows. Worktree allocation missed the 2× target on all four hosts.
+[December 10 results by target](benchmarks/raw/2026-12-10/report.md) · [Test scheduling, cold builds, and command coverage](benchmarks/raw/2026-12-10/additional/README.md) · [December 9 investigations](benchmarks/gap/2026-12-09/README.md)
 
 ## Crates.io compatibility
 

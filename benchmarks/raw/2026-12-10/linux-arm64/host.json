@@ -1,0 +1,25 @@
+{
+  "os": "linux",
+  "arch": "aarch64",
+  "kernel": "Linux 7.0.0-1018-aws",
+  "cpu": "Neoverse-V2",
+  "cores": "8",
+  "memory": "MemTotal:       64641280 kB",
+  "rustc_wrapper": "disabled for every measured command (RUSTC_WRAPPER and RUSTC_WORKSPACE_WRAPPER set empty)",
+  "rustc": "rustc 1.102.0-nightly (61893d563 2026-12-04)\nbinary: rustc\ncommit-hash: 61893d56367670287cae0462cb6618d050a27b2f\ncommit-date: 2026-12-04\nhost: aarch64-unknown-linux-gnu\nrelease: 1.102.0-nightly\nLLVM version: 23.1.7",
+  "cargo": "cargo 1.102.0-nightly (39eba940b 2026-11-27)",
+  "allocation": "CPUs 2 to 7",
+  "native_archive": {
+    "revision": "888d0934acfcb45a108f1c474d3f870c1d3d8aa7",
+    "version": "subrosa 0.1.0 (888d0934acfcb45a108f1c474d3f870c1d3d8aa7)",
+    "exe_sha256": "da988ceed9b93fa94561d6a4b0ae0f32e3b7d4209c4f86ea79265361c5c249ee",
+    "archive": "subrosa-aarch64-unknown-linux-gnu.tar.gz",
+    "archive_sha256": "41bca4b0c2944376c347f790f7bae1c67bd494ff8cca87876c39d50e4a9961a5",
+    "archive_bytes": 11870417,
+    "exe_bytes": 24326000,
+    "cargo_version": "cargo 1.102.0-nightly (39eba940b 2026-11-27)",
+    "cargo_bytes": 35958376,
+    "cargo_sha256": "5f7a22f74fa9384ef5a8d39f14c48ba073187ef0efc67068a849139c852d90ea",
+    "starts_with_empty_path": true
+  }
+}

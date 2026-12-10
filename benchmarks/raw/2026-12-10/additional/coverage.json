@@ -1,0 +1,218 @@
+[
+  {
+    "host": "linux-x64",
+    "accepted": [
+      "cargo-bevy",
+      "cargo-iggy",
+      "cargo-image",
+      "cargo-ripgrep",
+      "cargo-semver",
+      "cargo-serde_json",
+      "cargo-tokio",
+      "cargo-uv",
+      "cargo-wasmtime",
+      "cargo-ws-100-f4-k3",
+      "cargo-ws-1000-f4-k3",
+      "cargo-ws-10000-f4-k3",
+      "cargo-zed",
+      "cold-bevy",
+      "cold-image",
+      "cold-ripgrep",
+      "cold-semver",
+      "cold-serde_json",
+      "cold-tokio",
+      "cold-uv",
+      "cold-zed",
+      "engine",
+      "fresh-ripgrep",
+      "fresh-semver",
+      "fresh-tokio",
+      "fresh-uv",
+      "fresh-zed",
+      "micro",
+      "worktree-disk"
+    ],
+    "failed": {
+      "cold-wasmtime": {
+        "exit": 1,
+        "diagnostic": "linking with `cc` failed: exit status: 1.",
+        "source_log_sha256": "3ec4b766b1b9ef2823622546837afb0f5920bf891da8868829f43c8ae23f252d",
+        "driver_revision": "d1425d835b78c8809c9def33e9f6716339b98b73"
+      },
+      "runtime-micro": {
+        "exit": 1,
+        "diagnostic": "runtime cost bounds missed: round_trip_ns 20626 > 20000.",
+        "source_log_sha256": "d26a823925cf9ee4a04cb559277675a24f0e2311a3a73d15815e82bd3d59314a",
+        "driver_revision": "3c2a049e6cc505c6f54c13b56ad652f0dafe5e44"
+      },
+      "cold-iggy": {
+        "exit": 1,
+        "diagnostic": "use of deprecated method `std::sync::atomic::Atomic::<u64>::fetch_update`: renamed to `try_update` for consistency.",
+        "source_log_sha256": "7136b9fb79b665707b15608c0190cbd101b8213f34408aefd23d9b3709616226",
+        "driver_revision": "3c2a049e6cc505c6f54c13b56ad652f0dafe5e44"
+      }
+    },
+    "upstream_boundaries": {},
+    "not_reached": []
+  },
+  {
+    "host": "linux-arm64",
+    "accepted": [
+      "cargo-bevy",
+      "cargo-image",
+      "cargo-ripgrep",
+      "cargo-semver",
+      "cargo-serde_json",
+      "cargo-tokio",
+      "cargo-wasmtime",
+      "cargo-ws-100-f4-k3",
+      "cargo-ws-1000-f4-k3",
+      "cargo-ws-10000-f4-k3",
+      "cold-image",
+      "cold-ripgrep",
+      "cold-semver",
+      "cold-serde_json",
+      "cold-tokio",
+      "cold-uv",
+      "engine",
+      "fresh-ripgrep",
+      "fresh-semver",
+      "fresh-tokio",
+      "fresh-uv",
+      "fresh-zed",
+      "micro",
+      "runtime-micro",
+      "worktree-disk"
+    ],
+    "failed": {
+      "cold-bevy": {
+        "exit": 124,
+        "diagnostic": "The run reached its time limit.",
+        "source_log_sha256": "20d6053ddadd7a69975c92223c40b482ce3cc5a60635ee0943be31c88694ee28",
+        "driver_revision": "d1425d835b78c8809c9def33e9f6716339b98b73"
+      },
+      "cold-iggy": {
+        "exit": 1,
+        "diagnostic": "use of deprecated method `std::sync::atomic::Atomic::<u64>::fetch_update`: renamed to `try_update` for consistency.",
+        "source_log_sha256": "2a78f7c33ea16a22591078209b17b1580993f5227cf475c2aef2e352897bb027",
+        "driver_revision": "d1425d835b78c8809c9def33e9f6716339b98b73"
+      },
+      "cold-wasmtime": {
+        "exit": 1,
+        "diagnostic": "linking with `cc` failed: exit status: 1.",
+        "source_log_sha256": "e35dc268fc2e14d92cefb4c0d47fc842d0c65a17c57b09bd308afcfd020e3876",
+        "driver_revision": "d1425d835b78c8809c9def33e9f6716339b98b73"
+      },
+      "cold-zed": {
+        "exit": 1,
+        "diagnostic": "internal compiler error: /rustc-dev/61893d56367670287cae0462cb6618d050a27b2f/compiler/rustc_monomorphize/src/mono_checks/abi_check.rs:302:21: llvm.* function must use `extern \"llvm-intrinsic\"`.",
+        "source_log_sha256": "a1f0fa1d89be2580e750e2a3b95b545c7dc24a7907bd7767264754d057f2b659",
+        "driver_revision": "d1425d835b78c8809c9def33e9f6716339b98b73"
+      }
+    },
+    "upstream_boundaries": {},
+    "not_reached": []
+  },
+  {
+    "host": "windows",
+    "accepted": [
+      "cargo-bevy",
+      "cargo-image",
+      "cargo-ripgrep",
+      "cargo-semver",
+      "cargo-serde_json",
+      "cargo-tokio",
+      "cargo-wasmtime",
+      "cargo-ws-100-f4-k3",
+      "cargo-ws-10000-f4-k3",
+      "cold-image",
+      "cold-ripgrep",
+      "cold-semver",
+      "cold-serde_json",
+      "cold-tokio",
+      "cold-uv",
+      "fresh-semver",
+      "fresh-tokio",
+      "worktree-disk"
+    ],
+    "failed": {
+      "fresh-ripgrep": {
+        "exit": 1,
+        "diagnostic": "The earlier archive reused 0 of 38 cases after the five worktrees were prepared.",
+        "source_log_sha256": "77536b4877a9c37a46321701b16bcd22145856be4d1d27bddc755fa0a4ba264d",
+        "driver_revision": "e3e45d537bb13514f42bc47ce3cf7e491974b919"
+      },
+      "fresh-uv": {
+        "exit": 1,
+        "diagnostic": "The earlier archive reused 0 of 63 cases after the five worktrees were prepared.",
+        "source_log_sha256": "c54168f0611a9b47364d7b25736f8bfb03b06c18d46a296e4af8b9747bd3a8f0",
+        "driver_revision": "e3e45d537bb13514f42bc47ce3cf7e491974b919"
+      },
+      "fresh-zed": {
+        "exit": 1,
+        "diagnostic": "The earlier archive reused 0 of 19 cases after the five worktrees were prepared.",
+        "source_log_sha256": "32454a1302e5297a4e3ba7a619412854c63bd9ebaf6db1527f08707c5ba99e9f",
+        "driver_revision": "e3e45d537bb13514f42bc47ce3cf7e491974b919"
+      },
+      "cold-bevy": {
+        "exit": 1,
+        "diagnostic": "Stock Cargo exited with code 101 before Subrosa ran.",
+        "source_log_sha256": "4ba35ff2abb2752874cfadc66cb869664966fd6384eb2c3c511916dcb6121903",
+        "driver_revision": "e3e45d537bb13514f42bc47ce3cf7e491974b919"
+      },
+      "cold-wasmtime": {
+        "exit": 1,
+        "diagnostic": "Stock Cargo exited with code 101 before Subrosa ran.",
+        "source_log_sha256": "df966bad9a95023ee02f3d47323ed3c33e5699d4d0a7df34ad9feacee52168a5",
+        "driver_revision": "e3e45d537bb13514f42bc47ce3cf7e491974b919"
+      },
+      "cold-zed": {
+        "exit": 1,
+        "diagnostic": "Stock Cargo exited with code 101 before Subrosa ran.",
+        "source_log_sha256": "987c2af91b6260b226d9399083d4898db9a603fee56e5a18c410a4f7f7e1e7b7",
+        "driver_revision": "e3e45d537bb13514f42bc47ce3cf7e491974b919"
+      },
+      "cold-iggy": {
+        "exit": 1,
+        "diagnostic": "Stock Cargo exited with code 101 before Subrosa ran.",
+        "source_log_sha256": "6759bca4c801351e95722a9892f9ca9eb5dada288c62f4dd0da1093ebcce0711",
+        "driver_revision": "e3e45d537bb13514f42bc47ce3cf7e491974b919"
+      },
+      "micro": {
+        "exit": 124,
+        "diagnostic": "The run reached its time limit.",
+        "source_log_sha256": "5c877deef02bb5f1f3f0311286cdd77f6620e4b9b9790b9ac93d8bf4ac6e13fa",
+        "driver_revision": "e3e45d537bb13514f42bc47ce3cf7e491974b919"
+      },
+      "cargo-ws-1000-f4-k3": {
+        "exit": 124,
+        "diagnostic": "The run reached its time limit.",
+        "source_log_sha256": "d6c3802a31b411a5a7cd1a51eaccb3d8fad6faf269d908c8739438ce00712bd2",
+        "driver_revision": "d1425d835b78c8809c9def33e9f6716339b98b73"
+      }
+    },
+    "upstream_boundaries": {
+      "cargo-tokio-build": {
+        "exit": 1,
+        "upstream_benchmarks": [
+          "fs",
+          "signal"
+        ],
+        "diagnostic": "E0601",
+        "messages": [
+          "error[E0601]: `main` function not found in crate `fs`",
+          "error[E0601]: `main` function not found in crate `signal`"
+        ],
+        "source_log_sha256": "f7f2a31d2535b2e14bd39413d304a4cd7428caabed1f39ab34219647ed2fe2c5",
+        "driver_revision": "d1425d835b78c8809c9def33e9f6716339b98b73"
+      }
+    },
+    "not_reached": [
+      "runtime-micro",
+      "engine",
+      "cargo-uv",
+      "cargo-iggy",
+      "cargo-zed"
+    ]
+  }
+]

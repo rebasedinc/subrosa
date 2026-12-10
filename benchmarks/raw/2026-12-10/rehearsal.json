@@ -1,0 +1,60 @@
+{
+  "revision": "888d0934acfcb45a108f1c474d3f870c1d3d8aa7",
+  "workflow": "https://github.com/rebasedinc/subrosa/actions/runs/48537120181",
+  "archives": [
+    {
+      "archive": "subrosa-aarch64-apple-darwin.tar.gz",
+      "target": "aarch64-apple-darwin",
+      "revision": "888d0934acfcb45a108f1c474d3f870c1d3d8aa7",
+      "sha256": "7c171d8c282dfc98349fc2b210bbe1db594edee856f2720954ef1861c2a94f31",
+      "bytes": 11368692,
+      "exe_bytes": 23668912,
+      "exe_sha256": "07161333715ca66b244f43fbe861c202ffe29aab83c737cd00cb962a11b8e522"
+    },
+    {
+      "archive": "subrosa-x86_64-pc-windows-msvc.zip",
+      "target": "x86_64-pc-windows-msvc",
+      "revision": "888d0934acfcb45a108f1c474d3f870c1d3d8aa7",
+      "sha256": "f487aa56a6e2c1bfcb33ae69521557bc45c58fb65a57f66c3d7c0bc0e976baa0",
+      "bytes": 15074977,
+      "exe_bytes": 41989120,
+      "exe_sha256": "a6884756c5af2c8b25fdb4997498b1930804e224bb34572b62ae5c6c3b625677"
+    },
+    {
+      "archive": "subrosa-x86_64-unknown-linux-gnu.tar.gz",
+      "target": "x86_64-unknown-linux-gnu",
+      "revision": "888d0934acfcb45a108f1c474d3f870c1d3d8aa7",
+      "sha256": "c168e5ba6da957b55b24e22655165d55ad9f6082aa22ecdb33ac67705f0fde10",
+      "bytes": 12965581,
+      "exe_bytes": 29423344,
+      "exe_sha256": "ef6221479e1c907f26bd94544a0343a78212658591c11618232fac34cd24996d"
+    },
+    {
+      "archive": "subrosa-x86_64-unknown-linux-musl.tar.gz",
+      "target": "x86_64-unknown-linux-musl",
+      "revision": "888d0934acfcb45a108f1c474d3f870c1d3d8aa7",
+      "sha256": "e95c9f3bb8e5aa01b9776958e648da0ef0d5f4a698826e1bd8d37196f8e081e0",
+      "bytes": 13050940,
+      "exe_bytes": 29538640,
+      "exe_sha256": "ca22061f234a2259fd4abb46d3e4cb3fe7ea3767ba2c2f0d03a3e3da0439e7f3"
+    },
+    {
+      "archive": "subrosa-aarch64-unknown-linux-gnu.tar.gz",
+      "target": "aarch64-unknown-linux-gnu",
+      "revision": "888d0934acfcb45a108f1c474d3f870c1d3d8aa7",
+      "sha256": "41bca4b0c2944376c347f790f7bae1c67bd494ff8cca87876c39d50e4a9961a5",
+      "bytes": 11870417,
+      "exe_bytes": 24326000,
+      "exe_sha256": "da988ceed9b93fa94561d6a4b0ae0f32e3b7d4209c4f86ea79265361c5c249ee"
+    },
+    {
+      "archive": "subrosa-aarch64-unknown-linux-musl.tar.gz",
+      "target": "aarch64-unknown-linux-musl",
+      "revision": "888d0934acfcb45a108f1c474d3f870c1d3d8aa7",
+      "sha256": "b5cb95ed9c5c02e8d3c569b4f37c419a7065cfde3681a7a4ec12c28ffbd53b50",
+      "bytes": 11960504,
+      "exe_bytes": 24451272,
+      "exe_sha256": "b66cc6a2e0ebec8644c65c4f911936a830825805caffe0fe1d01ec7bece0bf98"
+    }
+  ]
+}

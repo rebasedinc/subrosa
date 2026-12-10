@@ -634,7 +634,7 @@ fn admission_service() -> String {
 }
 
 /// Kills the process `process` at once, so no drop and no cleanup of its own runs. Gives whether the kill succeeded.
-pub(super) fn kill(process: &str) -> bool {
+fn kill(process: &str) -> bool {
     #[cfg(unix)]
     let killed = Command::new("kill").args(["-KILL", process]).status();
     #[cfg(windows)]

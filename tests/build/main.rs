@@ -25,7 +25,7 @@ mod team;
 mod test;
 mod toolchain;
 mod utf8;
-use admission::{kill, pending_handoffs};
+use admission::pending_handoffs;
 use basics::entries;
 use ci::{coded, ends, imported, obligations, required};
 use doc::{doc_events, doc_step};

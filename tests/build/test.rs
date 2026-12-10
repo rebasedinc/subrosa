@@ -8,7 +8,6 @@ use super::exit_of;
 use super::grouped_cases;
 use super::grouped_root;
 use super::json::Json;
-use super::kill;
 use super::manifest;
 use super::pending_handoffs;
 use super::pinned;
@@ -871,15 +870,17 @@ fn machine_lease_a_test_binary_runs_once_its_link_ends() {
 /// A fixture ends its commands on drop. The next run ends the commands that an interrupted test left.
 /// This catches a build that keeps the checkout's admission after its test ends.
 /// Each inner run starts a build script that writes a mark and waits. The first run exits before its fixture drops.
-/// The second run must leave both process IDs free within one minute.
+/// Both builds must close their inherited pipes within one minute.
 #[test]
 fn a_test_ends_each_sr_that_it_started() {
     let name = "test::a_test_ends_each_sr_that_it_started";
     let minute = std::time::Duration::from_secs(60);
-    if let Some(dir) = std::env::var_os("SUBROSA_TEST_LEFT") {
-        let (started, scratch) = (Path::new(&dir).join("started"), Scratch::new("left"));
+    if let Some(release) = std::env::var_os("SUBROSA_TEST_LEFT") {
+        let scratch = Scratch::new("left");
+        let started = scratch.0.join("store/started");
         let script = format!(
-            "fn main() {{\n    std::fs::write({started:?}, \"\").unwrap();\n    loop {{\n        std::thread::park();\n    }}\n}}\n"
+            "fn main() {{\n    let gate = std::fs::File::open({release:?}).unwrap();\n    \
+             std::fs::write({started:?}, []).unwrap();\n    gate.lock_shared().unwrap();\n}}\n"
         );
         scratch.write("app/build.rs", &script);
         #[expect(
@@ -888,7 +889,8 @@ fn a_test_ends_each_sr_that_it_started() {
         )]
         let mut build = scratch
             .command(&["build"])
-            .stdout(Stdio::null())
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
@@ -900,72 +902,48 @@ fn a_test_ends_each_sr_that_it_started() {
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        fs::write(Path::new(&dir).join("sr"), build.id().to_string()).unwrap();
         if std::env::var_os("SUBROSA_TEST_STOP").is_some() {
             std::process::exit(0);
         }
         return;
     }
-    // The marks are no fixture: a fixture takes the machine lease, which a run alone takes too. A test that waits to take
-    // it alone then waits for this test, and the run alone waits for that test (Windows).
-    let marks = std::env::temp_dir().join(format!("sr-left-{}", std::process::id()));
-    fs::create_dir_all(&marks).unwrap();
-    // The process of the `sr build` of one run alone, which stops with `stop`.
+    // A Scratch here would hold the machine lease that the inner run needs.
+    let gate = std::env::temp_dir().join(format!("sr-left-{}.lock", std::process::id()));
+    let release = fs::File::create(&gate).unwrap();
+    release.lock().unwrap();
     let run = |stop: bool| {
-        // The mark of an earlier run goes first. The first run has none.
-        drop(fs::remove_file(marks.join("started")));
         let mut inner = Command::new(std::env::current_exe().unwrap());
         inner
             .args(["--exact", name, "--test-threads", "1"])
-            .env("SUBROSA_TEST_LEFT", &marks);
+            .env("SUBROSA_TEST_LEFT", &gate)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
         if stop {
             inner.env("SUBROSA_TEST_STOP", "1");
         }
-        // The stopped run leaves a build alive. Its inherited pipe handles can keep a reader waiting on Windows.
-        assert_eq!(exit_of(inner.spawn().unwrap(), name).code(), Some(0), "{name}");
-        let sr = marks.join("sr");
-        let id = fs::read_to_string(&sr).unwrap();
-        fs::remove_file(sr).unwrap();
-        id
+        let mut child = inner.spawn().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut output = child.stdout.take().unwrap();
+        let (done, closed) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // A timed-out test can drop its receiver before the build closes its pipe.
+            drop(done.send(std::io::copy(&mut output, &mut std::io::sink())));
+        });
+        assert_eq!(exit_of(child, name).code(), Some(0), "{name}");
+        if stop && cfg!(unix) {
+            std::io::Write::write_all(&mut input, b"?").expect("the interrupted fixture leaves its build alive");
+        }
+        closed
     };
-    let stopped = run(true);
-    let left = running(&stopped);
-    let ended = run(false);
+    // EOF identifies the original build even when Windows gives its process ID to another program.
+    let builds = [run(true), run(false)];
     let start = std::time::Instant::now();
-    while [&stopped, &ended].iter().any(|process| running(process)) && start.elapsed() < minute {
-        std::thread::sleep(std::time::Duration::from_millis(10));
+    let closed = builds.map(|build| build.recv_timeout(minute.saturating_sub(start.elapsed())));
+    drop(release);
+    fs::remove_file(gate).unwrap();
+    for result in closed {
+        result.expect("an sr build outlived its run").unwrap();
     }
-    let running = [&stopped, &ended].map(|process| running(process));
-    for (process, _) in [&stopped, &ended].iter().zip(running).filter(|(_, running)| *running) {
-        kill(process);
-    }
-    fs::remove_dir_all(&marks).unwrap();
-    // On Windows, a stopped run took its `sr build` with it, so only the end of each build shows there.
-    assert_eq!(
-        (left || cfg!(windows), running),
-        (true, [false, false]),
-        "an `sr build` of a run runs after its end"
-    );
-}
-
-/// Whether the process `process` runs.
-fn running(process: &str) -> bool {
-    #[cfg(unix)]
-    let running = Command::new("kill")
-        .args(["-0", process])
-        .output()
-        .unwrap()
-        .status
-        .success();
-    #[cfg(windows)]
-    let running = {
-        let filter = format!("PID eq {process}");
-        let listed = Command::new("tasklist")
-            .args(["/FI", &filter, "/NH", "/FO", "CSV"])
-            .output();
-        String::from_utf8_lossy(&listed.unwrap().stdout).contains(&format!("\"{process}\""))
-    };
-    running
 }
 
 /// Waits until the flush of each operation of `store` removed its mark, and then until no pending record of a handoff

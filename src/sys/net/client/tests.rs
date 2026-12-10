@@ -760,42 +760,40 @@ fn origin11(notify: bool) -> u16 {
     port
 }
 
-/// An HTTP/1.1 origin over TLS on loopback, as [`origin11`] with `close_notify`, that resets each connection after it.
-/// It reads one record at a time until its handshake ends, so the request stays unread in the socket. Then it answers
-/// and closes, and the kernel resets the connection in place of its TCP close, because a byte is unread. Its port.
-fn origin11_reset() -> u16 {
+/// Sends the response and its TLS close alert. The unread request makes the socket reset when the test drops it.
+fn origin11_reset() -> (u16, thread::JoinHandle<TcpStream>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let config = Arc::new(server_config(ApplicationProtocol::Http11));
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { return };
-            let mut tls = Connection::new(Arc::clone(&config)).unwrap();
-            let (mut input, mut plain, mut out) = (VecInput::default(), Vec::new(), Vec::new());
-            while tls.is_handshaking() {
-                stream.write_all(&out).unwrap();
-                out.clear();
-                // A record header holds the length of its body in its last two bytes.
-                let mut record = vec![0; 5];
-                stream.read_exact(&mut record).unwrap();
-                let length = usize::from(u16::from_be_bytes([record[3], record[4]]));
-                record.resize(5 + length, 0);
-                stream.read_exact(&mut record[5..]).unwrap();
-                let mut bytes = record.as_slice();
-                while !bytes.is_empty() {
-                    input.read(&mut bytes).unwrap();
-                }
-                tls.read_tls(&mut input, &mut out).handle_all(&mut plain).unwrap();
-            }
-            // The request has arrived and stays unread.
-            stream.peek(&mut [0]).unwrap();
-            let response = b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\nwhole";
-            tls.write(response.as_slice().into(), &mut out).unwrap();
-            tls.send_close_notify(&mut out).unwrap();
+    let origin = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let mut tls = Connection::new(config).unwrap();
+        let (mut input, mut plain, mut out) = (VecInput::default(), Vec::new(), Vec::new());
+        while tls.is_handshaking() {
             stream.write_all(&out).unwrap();
+            out.clear();
+            // A record header holds the length of its body in its last two bytes.
+            let mut record = vec![0; 5];
+            stream.read_exact(&mut record).unwrap();
+            let length = usize::from(u16::from_be_bytes([record[3], record[4]]));
+            record.resize(5 + length, 0);
+            stream.read_exact(&mut record[5..]).unwrap();
+            let mut bytes = record.as_slice();
+            while !bytes.is_empty() {
+                input.read(&mut bytes).unwrap();
+            }
+            tls.read_tls(&mut input, &mut out).handle_all(&mut plain).unwrap();
         }
+        // The request has arrived and stays unread.
+        assert_eq!(stream.peek(&mut [0]).unwrap(), 1);
+        let response = b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\nwhole";
+        tls.write(response.as_slice().into(), &mut out).unwrap();
+        tls.send_close_notify(&mut out).unwrap();
+        stream.write_all(&out).unwrap();
+        stream
     });
-    port
+    (port, origin)
 }
 
 /// Contract (RFC 8446, Section 6.1; RFC 9112, Section 9.8): over TLS, the `close_notify` of the server ends an HTTP/1.1
@@ -804,13 +802,15 @@ fn origin11_reset() -> u16 {
 /// data follows `close_notify`), and the bytes that the origin sent.
 #[test]
 fn a_tls_body_ends_at_close_notify_when_a_reset_follows() {
-    let port = origin11_reset();
+    let (port, origin) = origin11_reset();
     let net = Net::new(configs().remove(0));
     let answer = Runtime::new().unwrap().run(async |_| {
         let url = format!("https://localhost:{port}/index");
         within(Duration::from_secs(20), read(net.fetch(get(url, Class::Wait)))).await
     });
     assert_eq!(answer.map(Result::unwrap), Some((200, b"whole".to_vec())));
+    // Keep TCP open until the client accepts the TLS alert. An earlier reset can discard unread bytes on Windows.
+    drop(origin.join().unwrap());
 }
 
 /// Contract (layer 3; RFC 9112, Section 9.8): over TLS, an HTTP/1.1 body that ends with the connection

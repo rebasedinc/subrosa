@@ -349,16 +349,34 @@ impl Sr {
     }
 }
 
-/// The last 15 lines of a failed command, in output order.
+/// The first Cargo or rustc error and the last 15 lines of a failed command.
 pub(crate) fn tail(stderr: &str) -> String {
     let mut lines: Vec<_> = stderr.lines().rev().take(15).collect();
     lines.reverse();
+    if let Some(cause) = stderr
+        .lines()
+        .find(|line| line.starts_with("error:") || line.starts_with("error["))
+        && !lines.contains(&cause)
+    {
+        lines.insert(0, cause);
+    }
     lines.join("\n")
 }
 
 #[cfg(test)]
 mod tests {
     use super::cargo_in;
+
+    /// Cargo can print warnings after a failure. The benchmark must still show the compiler error.
+    #[test]
+    fn warnings_after_a_failed_build_keep_its_error() {
+        let warnings = "warning: unused dependency\n".repeat(16);
+        let error = "error[E0308]: mismatched types";
+        assert_eq!(
+            super::tail(&format!("{error}\n{warnings}")),
+            format!("{error}{}", "\nwarning: unused dependency".repeat(15))
+        );
+    }
 
     /// Contract: the gate puts a new copy of `sr` beside a running old copy and leaves the old file whole. Catches a copy
     /// in place, which changed the program of a live admission service, so macOS killed the next `sr export` of the gate

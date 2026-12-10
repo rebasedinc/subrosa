@@ -493,8 +493,11 @@ that it takes with status 201. For an error status, the step prints the answer o
 
 Enable the dependency graph and Dependabot alerts in repository settings.
 Open **Security → Dependabot alerts** and check the manifest path on the alert.
-A snapshot receipt confirms submission. The alert identifies the affected package and its native lock.
-[GitHub dependency submission](https://docs.github.com/en/rest/dependency-graph/dependency-submission)
+On 2026-12-10, GitHub accepted snapshot `133622884` from a private fixture with only native manifests and locks.
+Dependabot opened alert #1 for `shlex` 1.1.0 and named `subrosa.lock` as its manifest.
+The update publisher opened one pull request for the fix in 1.3.0.
+After the merge, a snapshot of the fixed lock closed the alert.
+[GitHub advisory for shlex](https://github.com/advisories/GHSA-r7qv-8r2h-pg27)
 
 ## Next
 

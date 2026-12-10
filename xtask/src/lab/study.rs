@@ -110,7 +110,12 @@ pub(super) fn run(count: usize, summary: &mut Summary) -> Result<(), String> {
                 let at: &Path = &trial;
                 let command = |tree: &Path, args: &[&str]| -> Command {
                     match TOOLS[tool] {
-                        "subrosa" => sr_command(&sr, tree, (&at.join("store"), &compiler), args),
+                        "subrosa" => {
+                            let mut command = sr_command(&sr, tree, (&at.join("store"), &compiler), args);
+                            // The import reads rustup's selection when it resolves the lock for the fetch.
+                            command.env("RUSTUP_TOOLCHAIN", &toolchain);
+                            command
+                        }
                         "mitts" => {
                             let mut command = cargo_command(&mitts, &toolchain, tree, &at.join("home"), args);
                             command

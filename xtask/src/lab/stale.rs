@@ -169,7 +169,16 @@ impl Tool {
     }
 }
 
-pub(super) fn run(summary: &mut Summary) -> Result<(), String> {
+/// What one tool gave over the corpus: its wrong results, and the builds that failed.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Count {
+    pub(super) tool: &'static str,
+    pub(super) wrong: usize,
+    pub(super) failed: usize,
+}
+
+/// Runs the corpus, and gives the count of its cases, then the count of each tool.
+pub(super) fn run(summary: &mut Summary) -> Result<(usize, Vec<Count>), String> {
     let toolchain = run::pinned_toolchain()?.channel;
     let cargo = cargo_binary(&toolchain)?;
     summary.version("cargo", &cargo)?;
@@ -350,7 +359,14 @@ pub(super) fn run(summary: &mut Summary) -> Result<(), String> {
         return Err(format!("subrosa: {} wrong results", wrong[ours]));
     }
     work.keep = false;
-    Ok(())
+    let counts = (tools.iter().enumerate())
+        .map(|(index, tool)| Count {
+            tool: tool.name(),
+            wrong: wrong[index],
+            failed: failed[index],
+        })
+        .collect();
+    Ok((CASES.len(), counts))
 }
 
 /// Writes the files of `case` into `dir` with the input `one`, and commits them with a lock in a new repository.

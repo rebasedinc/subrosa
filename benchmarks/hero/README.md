@@ -1,20 +1,22 @@
 # Homepage card benchmarks
 
-The homepage card compares subrosa with the other setups of each view, in four views on four platforms. Each tool
-runs once on each host (owner, 2026-12-08). The card compares subrosa with the fastest valid setup of each view.
+The homepage card compares subrosa with the other setups of each view, in five views on four platforms. Each tool
+runs once on each host (owner, 2026-12-08). In each timed view, the card compares subrosa with the fastest valid
+setup. The correctness view counts wrong results and measures no time.
 
 | View | Project | Setups |
 | --- | --- | --- |
-| [Worktrees](#worktrees) | ripgrep 15.2.0, `e89fff89ac9af12e8d4ce9d5fd07beb408ca730f` | subrosa, Cargo, Cargo + sccache, Cargo + Kache, Cargo + mbx |
+| [Worktrees](#worktrees) | ripgrep 15.2.0, `e89fff89ac9af12e8d4ce9d5fd07beb408ca730f` | subrosa, Cargo, Cargo + sccache, Cargo + Kache, Cargo + mbx, Mitts |
 | [Parallel](#parallel) | Tokio 1.53.1, `75fef53d0a8590c2d1dbb63672aa7b7d1ef51155` | subrosa, Cargo with separate targets, Cargo with one shared target, Mitts, Cargo + mbx |
 | [Tests](#tests) | rustls 0.23.48, `caa8b108a545eebbb9e7425a501660f464389a82` | subrosa, `cargo test`, Nextest, Cargo + Kache + Nextest |
+| [Correctness](#correctness) | Six generated projects of `lab stale` | subrosa, Cargo, Cargo + sccache, Cargo + Kache, Mitts, Cargo + mbx |
 | [CI](#ci) | Bevy 0.19.1, `b56fc29d3016e641754765244b5ba3f9cc504671` | subrosa shards, Cargo matrix, Cargo matrix + Rust Cache, Nextest archive |
 
 ## Run the local views
 
 1. Check out the subrosa commit that you measure.
 2. Put the tools of the table below on the `PATH`.
-3. Run the three views. The command builds the release `sr` of the checkout first.
+3. Run the four local views. The command builds the release `sr` of the checkout first.
 
    ```sh
    cargo xtask lab hero
@@ -25,7 +27,7 @@ runs once on each host (owner, 2026-12-08). The card compares subrosa with the f
 Set `SUBROSA_BENCH_SR` to measure another `sr` executable. Each view appends one record to
 `benchmarks/raw/<host>/hero.jsonl`. The record has the format of the `hero.json` asset of the website. Its member
 `raw` holds each sample in run order, the tool order, the versions, the settings, each check, and the log directory.
-The log directory holds the output of each command.
+The log directory holds the output of each command. The record of the correctness view has counts in place of times.
 
 | Tool | Version |
 | --- | --- |
@@ -48,7 +50,8 @@ check of another setup puts that setup in `raw.invalid`. The card must not use a
 5. The `rg` of worktree B must then print `1 lines with matches`.
 
 Kache caches executables on each host (`KACHE_CACHE_EXECUTABLES=1`). Kache leaves this setting off by default on
-Windows only. mbx (Mr. Boxington) runs Cargo with its cache and no remote cache. Each setup has a private cache in its
+Windows only. mbx (Mr. Boxington) runs Cargo with its cache and no remote cache. Mitts shares the units of the
+workspace across worktrees (`MITTS_SHARE_WORKSPACE_CRATES=1`), as subrosa does. Each setup has a private cache in its
 trial. The record keeps the sccache counts and the Kache statistics after the build of B, which show the cache hits.
 
 ## Parallel
@@ -78,6 +81,24 @@ add `cargo test --doc`.
    report them as failed.
 
 The record gives the executed tests, the reused passes, and the compiler starts of each setup.
+
+## Correctness
+
+The view runs the stale-reuse corpus of `cargo xtask lab stale`. Each of its six cases is a small generated project.
+Its build script or its proc macro reads a file, a variable, or the commit of its repository, and declares none of
+them.
+
+1. Stock Cargo runs the case with an empty target directory. Its output is the expected output.
+2. Each setup runs the case.
+3. The input that the build does not declare changes.
+4. Each setup runs the case again. Its output must be the expected output for the new input.
+
+A setup that prints the output for the old input gave a wrong result. A setup that stops the build gave none: the
+record counts that build as stopped. subrosa runs as a trial, with no import, as a new user meets it first. A wrong
+result of subrosa fails the run, and the view then writes no record.
+
+The record gives `cases`, and for each setup its `wrongResults` and its `stoppedBuilds`.
+`benchmarks/raw/<host>/stale.jsonl` keeps each output of each setup in each case.
 
 ## CI
 

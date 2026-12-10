@@ -1,12 +1,14 @@
 //! `cargo xtask lab hero [VIEW...]`: the views of the homepage card on this host, with one run of each tool
-//! (owner, 2026-12-08). The views are `worktrees` (ripgrep), `parallel` (Tokio), and `tests` (rustls). With no view,
-//! all three run. The fourth view, CI, runs on fresh GitHub runners in the public repository `rebasedinc/subrosa-bench`.
+//! (owner, 2026-12-08). The views are `worktrees` (ripgrep), `parallel` (Tokio), `tests` (rustls), and `correctness`
+//! (the stale-reuse corpus of `lab stale`). With no view, all four run. The fifth view, CI, runs on fresh GitHub
+//! runners in the public repository `rebasedinc/subrosa-bench`.
 //!
 //! Each view rotates the order of its tools by the minute of its start, and checks the output of each tool. The output
 //! of each command goes to the log directory of the view. Each view appends one record to
 //! `benchmarks/raw/<host>/hero.jsonl` in the format of the `hero.json` release asset of the website. Its member `raw`
 //! holds each sample in run order, the tool order, the versions, the settings, each check, and the log directory. A
-//! failed check of subrosa clears `verified`. A failed check of a base tool names that tool in `raw.invalid`.
+//! failed check of subrosa clears `verified`. A failed check of a base tool names that tool in `raw.invalid`. The
+//! correctness view measures no time: its record counts the wrong results and the stopped builds of each setup.
 //! `benchmarks/hero/README.md` gives the commands and the assembly of the asset.
 
 use std::{
@@ -25,7 +27,7 @@ use subrosa::{
 
 use super::{
     BUILD, Cost, Json, Sccache, Summary, WORKTREE_RUN, bench, cargo_binary, cargo_command, clients, compiled,
-    completed, mbx_command, named, nanoseconds, revision, scratch, spec, sr_command, sr_toolchain, step,
+    completed, mbx_command, named, nanoseconds, revision, scratch, spec, sr_command, sr_toolchain, stale, step,
     worktree_patch, write,
 };
 use crate::run;
@@ -36,6 +38,9 @@ const VIEWS: [(&str, &str); 3] = [
     ("parallel", "tokio"),
     ("tests", "rustls-0.23.48"),
 ];
+
+/// The setups of the correctness view, in the order of the card.
+const CORRECTNESS: [&str; 6] = ["subrosa", "cargo", "sccache", "kache", "mitts", "mbx"];
 
 /// The worktrees of each tool in the parallel view, each with its own edit.
 const CLIENTS: usize = 5;
@@ -63,15 +68,19 @@ const RUSTLS_INVALIDATED: [&str; 2] = ["large_client_hello", "large_client_hello
 
 pub(super) fn run(views: &[&str], summary: &mut Summary) -> Result<(), String> {
     let views: Vec<&str> = if views.is_empty() {
-        VIEWS.iter().map(|&(view, _)| view).collect()
+        (VIEWS.iter().map(|&(view, _)| view)).chain(["correctness"]).collect()
     } else {
         views.to_vec()
     };
     let sr = super::sr(summary)?;
     for name in views {
-        let &(name, project) = (VIEWS.iter())
-            .find(|&&(view, _)| view == name)
-            .ok_or_else(|| format!("lab hero takes the views worktrees, parallel, and tests, not {name}"))?;
+        if name == "correctness" {
+            correctness(summary)?;
+            continue;
+        }
+        let &(name, project) = (VIEWS.iter()).find(|&&(view, _)| view == name).ok_or_else(|| {
+            format!("lab hero takes the views worktrees, parallel, tests, and correctness, not {name}")
+        })?;
         let view = View::new(name, project, &sr, summary)?;
         let mut out = Out::default();
         // Other work on the host slows each tool. The load before the view shows it. Windows has no `uptime`.
@@ -131,7 +140,7 @@ impl View {
         let logs = bench::baseline_dir()?.join(format!("hero-{name}-{}", started.as_secs()));
         fs::create_dir_all(&logs).map_err(named(&logs))?;
         let tools: &[&'static str] = match name {
-            "worktrees" => &["subrosa", "cargo", "sccache", "kache", "mbx"],
+            "worktrees" => &["subrosa", "cargo", "sccache", "kache", "mbx", "mitts"],
             "parallel" => &["subrosa", "cargo-isolated", "cargo-shared", "mitts", "mbx"],
             _ => &["subrosa", "cargo-test", "nextest", "kache-nextest"],
         };
@@ -466,7 +475,7 @@ impl Tools {
 /// empty `target/`. The time of B is the headline. A pinned edit in B then gives the first-edit time. The `rg` of B must
 /// search with its own source before and after the edit.
 fn worktrees(view: &View, out: &mut Out, summary: &mut Summary) -> Result<(), String> {
-    let tools = Tools::find(&["sccache", "kache", "mbx"], summary)?;
+    let tools = Tools::find(&["sccache", "kache", "mbx", "mitts"], summary)?;
     out.settings
         .push(("kache executables", "cached (KACHE_CACHE_EXECUTABLES=1)".to_owned()));
     bench::trial_worktrees(&view.dir, 2 * view.order.len(), true, |trees| {
@@ -628,6 +637,73 @@ fn parallel(view: &View, out: &mut Out, summary: &mut Summary) -> Result<(), Str
         }
         Ok(())
     })
+}
+
+/// The correctness view: each setup builds each case of the stale-reuse corpus, an input that the build does not
+/// declare changes, and the setup builds again ([`stale::run`]). The record counts the wrong results of each setup.
+fn correctness(summary: &mut Summary) -> Result<(), String> {
+    let (cases, counts) = stale::run(summary)?;
+    let record = correctness_record((cases, &counts), (platform()?, &revision()?), |w| {
+        stamp(w)?;
+        versions(w, summary);
+        Ok(())
+    })?;
+    println!("correctness: record in {}", append(&record)?.display());
+    Ok(())
+}
+
+/// The record of the correctness view for the website: the count of the cases, then the wrong results and the stopped
+/// builds of each setup of the card ([`CORRECTNESS`]). A stopped build is a build that the setup failed, which is no
+/// wrong result. `raw` writes the members of `raw`. A tool of `counts` that the card does not show has no member.
+fn correctness_record(
+    (cases, counts): (usize, &[stale::Count]),
+    (platform, revision): (&str, &str),
+    raw: impl FnOnce(&mut Writer) -> Result<(), String>,
+) -> Result<String, String> {
+    let shown = (CORRECTNESS.iter())
+        .map(|&setup| {
+            (counts.iter().copied().find(|count| count.tool == setup))
+                .ok_or_else(|| format!("lab hero correctness needs {setup} on the PATH"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut w = Writer::new();
+    w.object_start();
+    for (key, value) in [
+        ("workflow", "correctness"),
+        ("platform", platform),
+        ("subrosaRevision", revision.trim_end_matches("-dirty")),
+    ] {
+        w.key(key);
+        w.string(value);
+    }
+    w.key("trials");
+    w.u64(1);
+    w.key("verified");
+    w.bool(!revision.ends_with("-dirty"));
+    w.key("reproduce");
+    w.string("benchmarks/hero/README.md#correctness");
+    w.key("cases");
+    w.u64(cases as u64);
+    w.key("wrongResults");
+    w.object_start();
+    for count in &shown {
+        w.key(count.tool);
+        w.u64(count.wrong as u64);
+    }
+    w.object_end();
+    w.key("stoppedBuilds");
+    w.object_start();
+    for count in &shown {
+        w.key(count.tool);
+        w.u64(count.failed as u64);
+    }
+    w.object_end();
+    w.key("raw");
+    w.object_start();
+    raw(&mut w)?;
+    w.object_end();
+    w.object_end();
+    Ok(w.finish())
 }
 
 /// The outcome of each case of a test run, by its name, and the counts of the cases that ran and of the passes that
@@ -802,4 +878,46 @@ fn tests(view: &View, out: &mut Out, summary: &mut Summary) -> Result<(), String
     );
     out.check(view, "subrosa", what, differ == 0);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{correctness_record, stale::Count};
+
+    /// Contract (`benchmarks/hero/README.md#correctness`): the record of the correctness view gives the website the
+    /// count of the cases, then the wrong results and the stopped builds of each setup of the card, and of no other
+    /// tool. A dirty revision is not verified. Catches a stopped build that counts as a wrong result, a tool that the
+    /// card does not show, a dirty revision that the record calls verified, and a record with a setup missing.
+    /// Oracle: the text below, by hand from these counts. `lab stale` gives its tools in this order.
+    #[test]
+    fn the_correctness_record_counts_wrong_results_and_stopped_builds_apart() {
+        let count = |tool, wrong, failed| Count { tool, wrong, failed };
+        let counts = [
+            count("cargo", 6, 0),
+            count("sccache", 6, 0),
+            count("kache", 6, 0),
+            count("mitts", 6, 0),
+            count("mbx", 5, 1),
+            count("forge", 6, 0),
+            count("subrosa", 0, 2),
+        ];
+        let revision = "1".repeat(40);
+        let record =
+            |counts: &[Count], revision: &str| correctness_record((6, counts), ("linux-x64", revision), |_| Ok(()));
+        let expected = format!(
+            "{{\"workflow\":\"correctness\",\"platform\":\"linux-x64\",\"subrosaRevision\":\"{revision}\",\"trials\":1,\
+             \"verified\":true,\"reproduce\":\"benchmarks/hero/README.md#correctness\",\"cases\":6,\
+             \"wrongResults\":{{\"subrosa\":0,\"cargo\":6,\"sccache\":6,\"kache\":6,\"mitts\":6,\"mbx\":5}},\
+             \"stoppedBuilds\":{{\"subrosa\":2,\"cargo\":0,\"sccache\":0,\"kache\":0,\"mitts\":0,\"mbx\":1}},\"raw\":{{}}}}"
+        );
+        assert_eq!(record(&counts, &revision), Ok(expected.clone()));
+        assert_eq!(
+            record(&counts, &format!("{revision}-dirty")),
+            Ok(expected.replace("\"verified\":true", "\"verified\":false"))
+        );
+        assert_eq!(
+            record(&counts[..4], &revision),
+            Err("lab hero correctness needs subrosa on the PATH".to_owned())
+        );
+    }
 }

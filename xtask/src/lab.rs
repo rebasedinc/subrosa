@@ -307,7 +307,7 @@ fn run_lab(args: &[String], command: &[&str], quick: bool) -> Result<(), String>
         if !rest.is_empty() {
             return Err("usage: cargo xtask lab stale".to_owned());
         }
-        return bench::release(command, || stale::run(&mut Summary::default()));
+        return bench::release(command, || stale::run(&mut Summary::default()).map(drop));
     }
     if verb == "study" {
         let count = match rest {

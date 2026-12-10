@@ -266,7 +266,7 @@ installs each tool at the version that the owner approves, and each record names
 | Coverage (8.12, 12.8) | `lab coverage NAME` | cargo-llvm-cov |
 | Concurrent clients (8.4) | `lab agents --clients N NAME...` | Cargo, `--against` mbx, huacnlee/cargo, Mitts |
 | Fresh locks for all imported workspaces, with their differences | `lab lock NAME` | Cargo |
-| The four views of the homepage card, one run each | `lab hero [VIEW...]` | Cargo, sccache, Kache, mbx, Mitts, Nextest ([views](../benchmarks/hero/README.md)) |
+| The local views of the homepage card, one run each | `lab hero [VIEW...]` | Cargo, sccache, Kache, mbx, Mitts, Nextest ([views](../benchmarks/hero/README.md)) |
 | Reuse after a change of an input that the build does not declare | `lab stale` | Cargo, sccache, Kache, Mitts, and each of mbx, Forge, and Flint on the `PATH` |
 | Top crates in 12 worktrees each, cold, with subrosa as a trial | `lab study [--count N]` | Cargo, Mitts |
 

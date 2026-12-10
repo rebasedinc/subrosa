@@ -1,23 +1,31 @@
 #!/usr/bin/env bash
-# Build the Linux release with its native GNU compiler and glibc 2.17 startup files.
+# Prepare the glibc 2.17 link environment for the native GNU compiler.
 set -euo pipefail
 case "$1" in
-  x86_64-unknown-linux-gnu) image=quay.io/pypa/manylinux2014_x86_64@sha256:cc6823d5b35a317f75c55431a036eb74dbf8b1e2d1bcdc46da5a6d3033e61e9c ;;
-  aarch64-unknown-linux-gnu) image=quay.io/pypa/manylinux2014_aarch64@sha256:0cc97fd7dd03b7cc3165d195da5740db842514d4759238b9c33bafefd27529f5 ;;
+  x86_64-unknown-linux-gnu) package=sysroot_linux-64-2.17-h4a8ded7_13; digest=f09f2fea4b571dcd225f1e35bd3c851e809cd4c2f5f151438133969ab28478e5 ;;
+  aarch64-unknown-linux-gnu) package=sysroot_linux-aarch64-2.17-h43d7e78_13; digest=932f7f8947c206ad4707a18c3bebbe217efdef67fd2cf9e0e94f5ccf0edeee38 ;;
   *) exit 2 ;;
 esac
-
-checkout=$(git rev-parse --show-toplevel)
-gitdir=$(git rev-parse --path-format=absolute --git-common-dir)
-cargo_home=${CARGO_HOME:-"$HOME/.cargo"}
-rustup_home=${RUSTUP_HOME:-"$HOME/.rustup"}
-# A host binary already in target/ can require a newer libc. Give the baseline build its own target/.
-build="$checkout/target/dist/gnu-build"
-release="$checkout/target/dist/release"
-mkdir -p "$build/dist/release" "$release"
-docker run --rm --init --user "$(id -u):$(id -g)" --workdir "$checkout" \
-  --volume "$checkout:$checkout:ro" --volume "$gitdir:$gitdir:ro" \
-  --volume "$build:$checkout/target" --volume "$release:$checkout/target/dist/release" \
-  --volume "$cargo_home:/cargo" --volume "$rustup_home:/rustup:ro" \
-  --env HOME=/tmp --env CARGO_HOME=/cargo --env RUSTUP_HOME=/rustup \
-  "$image" bash -ec 'export PATH="/cargo/bin:$PATH"; test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.17"; exec cargo xtask dist build'
+base="$(git rev-parse --show-toplevel)/target/dist"
+mkdir -p "$base"
+sdk="$base/$package"
+exec 9>"$sdk.lock"
+flock --wait 120 9
+if [[ ! -x "$sdk/bin/cc" ]]; then
+  temp=$(mktemp -d "$base/gnu.XXXXXXXX")
+  trap 'rm -rf -- "$temp"' EXIT
+  curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+    --max-time 90 --max-filesize 40000000 "https://conda.anaconda.org/conda-forge/noarch/$package.tar.bz2" -o "$temp/archive"
+  printf '%s  %s\n' "$digest" "$temp/archive" | sha256sum --check --status
+  tar -xjf "$temp/archive" -C "$temp" "${1%%-*}-conda-linux-gnu/sysroot"
+  mkdir -p "$temp/sdk/bin"
+  mv "$temp/${1%%-*}-conda-linux-gnu/sysroot" "$temp/sdk/sysroot"
+  cat >"$temp/sdk/bin/cc" <<'DRIVER'
+#!/bin/sh
+root=$(CDPATH= cd -- "$(dirname -- "$0")/../sysroot" && pwd)
+exec /usr/bin/cc --sysroot="$root" -B"$root/usr/lib64/" -L"$root/usr/lib64" -L"$root/lib64" -Wl,-rpath-link,"$root/lib64" "$@"
+DRIVER
+  chmod +x "$temp/sdk/bin/cc"
+  mv "$temp/sdk" "$sdk"
+fi
+printf '%s\n' "$sdk/bin"

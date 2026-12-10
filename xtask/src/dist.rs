@@ -33,11 +33,6 @@ fn build(target: &str, out: &Path) -> Result<(), String> {
     if !git(&["status", "--porcelain", "--untracked-files=normal"])?.is_empty() {
         return Err("a release requires a clean checkout".into());
     }
-    if target.ends_with("-linux-gnu")
-        && crate::run::output(Command::new("getconf").arg("GNU_LIBC_VERSION"))? != "glibc 2.17"
-    {
-        return step("dist: build with glibc 2.17", Command::new("bash").arg(root().join(".github/gnu-release")).arg(target));
-    }
     let dir = root().join("target/dist");
     let sr = Sr::build("dist: cargo builds subrosa", &dir.join("stage0"), &dir.join("store"))?;
     let words = [
@@ -52,12 +47,26 @@ fn build(target: &str, out: &Path) -> Result<(), String> {
         "--kind",
         "bin",
     ];
-    step(
-        &format!("dist: subrosa builds sr for {target}"),
-        &mut sr.command(&words),
-    )?;
+    let mut command = sr.command(&words);
+    if target.ends_with("-linux-gnu") {
+        let bin = crate::run::output(Command::new("bash").arg(root().join(".github/gnu-release")).arg(target))?;
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let dirs = std::iter::once(PathBuf::from(bin)).chain(std::env::split_paths(&path));
+        command.env("PATH", std::env::join_paths(dirs).map_err(|error| error.to_string())?);
+    }
+    step(&format!("dist: subrosa builds sr for {target}"), &mut command)?;
     let executable = release::program(target);
     let built = root().join("target").join(target).join("dist").join(&executable);
+    if target.ends_with("-linux-gnu") {
+        let versions = crate::run::output(Command::new("readelf").arg("--version-info").arg(&built))?;
+        let required: Vec<_> = versions.lines().filter_map(|line| line.split_once("Name: GLIBC_")?.1.split_whitespace().next()).collect();
+        if required.is_empty() || required.iter().any(|v| {
+            let mut fields = v.split('.');
+            fields.next() != Some("2") || fields.next().and_then(|v| v.parse::<u32>().ok()).is_none_or(|minor| minor > 17)
+        }) {
+            return Err(format!("the GNU release requires glibc 2.17: found {required:?}"));
+        }
+    }
     let version = crate::run::output(Command::new(&built).arg("--version"))?;
     if version != format!("{} {} ({revision})", subrosa::NAME, subrosa::VERSION) {
         return Err(format!("`{version}` does not state the revision {revision}"));

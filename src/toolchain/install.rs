@@ -432,12 +432,11 @@ pub(crate) async fn install(
     if let Some(record) = verified().await.map_err(|error| stored(&error))? {
         return Ok(record);
     }
-    counts.installing.fetch_add(1, Ordering::Relaxed);
     let (rates, origin) = (store.toolchains("rates"), origin(dist));
     let xz = (component.archives.xz.as_ref()).filter(|_| prefers_xz(&rates, &origin, downloads));
     let archive = xz.unwrap_or(&component.archives.gzip);
     let (source, shown) = located(dist, &archive.url);
-    let unpacked = unpack(runtime, (net, store), (&source, archive, xz.is_some()), &id).await;
+    let unpacked = unpack(runtime, (net, store), (&source, archive, xz.is_some()), &id, counts).await;
     let (name, target) = (&component.name, &component.target);
     let (record, flow) = unpacked.map_err(|failed| {
         let mut refusal = false;
@@ -548,8 +547,10 @@ async fn unpack(
     (net, store): (&Net, &Store),
     (source, archive, xz): (&Source, &Archive, bool),
     id: &str,
+    counts: &Counts,
 ) -> Result<(Record, archive::Flow), Failed> {
     let mut body = Body::open(net, source, None).await?;
+    counts.installing.fetch_add(1, Ordering::Relaxed);
     let state = (
         Reading::new(archive.hash, xz),
         Extract::new(runtime.buffers().clone(), store, id, body.length()),

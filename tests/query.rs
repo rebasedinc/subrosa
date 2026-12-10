@@ -963,13 +963,16 @@ fn sr_installs_the_toolchain_that_its_lock_records() {
     fs::write(scratch.0.join("built/src/lib.rs"), "").unwrap();
     text(&sr("built", "built", &url, &["lock"]).output().unwrap());
     let built = sr("built", "built", &url, &["build"]).output().unwrap();
+    let stderr = unwaited(&String::from_utf8_lossy(&built.stderr));
+    let (progress, error) = stderr.split_once("error[SR5003]").expect(&stderr);
+    // The fixture compiler selects x86_64-unknown-test. Its standard library joins the host compiler and library.
+    assert_eq!(progress.lines().last(), Some("Installing Rust toolchain · 3/3 components installed"));
     assert_eq!(
-        (built.status.code(), unwaited(&String::from_utf8_lossy(&built.stderr))),
+        (built.status.code(), error),
         (
             Some(1),
-            "error[SR5003]: build failed · 1 crate had errors (c)\n  = note: `c` failed with no error diagnostic: \
+            ": build failed · 1 crate had errors (c)\n  = note: `c` failed with no error diagnostic: \
              it exited with code 1\n"
-                .to_owned()
         )
     );
     // The project file of an editor holds `rust-src`, which subrosa installs on demand: the crates of its

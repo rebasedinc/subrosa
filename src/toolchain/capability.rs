@@ -166,6 +166,11 @@ fn contains_change(release: &Version, date: Option<&str>, cycle: u64, merged: &s
                 && (!matches!(release.pre.as_str(), "nightly" | "dev") || date.is_some_and(|date| date > merged)))
 }
 
+/// rust-lang/rust#139453 gives Linux split debug files unique names across incremental sessions.
+pub(crate) fn unique_dwo(release: &Version, date: Option<&str>) -> bool {
+    contains_change(release, date.filter(|&date| date != "unknown"), 88, "2025-04-11")
+}
+
 impl Capabilities {
     /// What a toolchain can do. `release` and `date` come from `rustc -vV`. `components` lists the installed
     /// components, one on each line, and `wrappers` the programs of `gcc-ld`.

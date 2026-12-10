@@ -268,7 +268,7 @@ const STACK_DEPTH: &str = "-Cllvm-args=-sanitizer-coverage-stack-depth";
 /// profile on a triple that holds `-linux-` then takes [`STACK_DEPTH`], as cargo-fuzz adds it.
 pub(super) fn targets(
     cx: &Cx<'_>,
-    (classes, fuzz): (&[Codegen; 3], bool),
+    (classes, fuzz, unique_dwo): (&[Codegen; 3], bool, bool),
     entries: &[TargetFlags],
     targets: &[Value<Facts>],
 ) -> Result<Vec<[Codegen; 3]>, Failure> {
@@ -291,9 +291,13 @@ pub(super) fn targets(
             } else {
                 "unwind"
             };
+            // Older Linux compilers reuse split debug names across edits. Keep their default debug data in each object.
+            let embedded = (!unique_dwo && facts.has("target_os", Some("linux")))
+                .then(|| facts.split_debuginfo(Some("off")))
+                .flatten();
             let mut classes = classes.clone().map(|mut codegen| {
                 codegen.panic.get_or_insert(panic);
-                codegen.split_debuginfo = facts.split_debuginfo(codegen.split_debuginfo);
+                codegen.split_debuginfo = facts.split_debuginfo(codegen.split_debuginfo).or(embedded);
                 codegen.linker = linker;
                 codegen.rustflags.extend_from_slice(&flags);
                 codegen

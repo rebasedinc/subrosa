@@ -970,7 +970,8 @@ impl Query for Plan {
             }
             let errors = match walk.finish() {
                 Ok(()) => {
-                    let classes = (&classes, base == "fuzz");
+                    let unique_dwo = toolchain::unique_dwo(&walk.release, walk.date.as_deref());
+                    let classes = (&classes, base == "fuzz", unique_dwo);
                     let targets = profile::targets(cx, classes, &outline.settings.targets, &walk.facts)?;
                     let deferred = profile::deferred(&outline.settings.profiles, &request.profile);
                     let units = walk.units(cx, (&request.profile, &packages, deferred), targets, &roots)?;

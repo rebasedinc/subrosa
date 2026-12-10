@@ -533,7 +533,6 @@ fn an_import_check_writes_nothing_and_builds_a_private_copy() {
         trial_records(&repeated),
         [r#"{"type":"trial","phase":"build","compiled":0,"reused":3}"#]
     );
-    assert_eq!(fs::read_dir(store.join("tmp")).unwrap().count(), 0);
 }
 
 /// Contract: the report of `sr import --check` gives one SR3008 line for each package
@@ -648,7 +647,6 @@ fn an_import_check_that_does_not_build_exits_1() {
         [r#"{"type":"trial","phase":"build","compiled":2,"reused":0,"failed":true}"#],
         "{stdout}"
     );
-    assert_eq!(fs::read_dir(store.join("tmp")).unwrap().count(), 0);
 
     fs::remove_file(root.join("build.rs")).unwrap();
     fs::write(root.join("src/lib.rs"), "compile_error!(\"select a database\");\n").unwrap();
@@ -677,7 +675,6 @@ fn an_import_check_that_does_not_build_exits_1() {
         [r#"{"type":"trial","phase":"build","compiled":1,"reused":0,"failed":true}"#],
         "{stdout}"
     );
-    assert_eq!(fs::read_dir(store.join("tmp")).unwrap().count(), 0);
 
     // A registry package whose archive the index does not hold: its fetch fails. The private store holds no tree before
     // the trial, so the report has no line of the edges that subrosa cannot check without one.
@@ -1008,7 +1005,6 @@ fn an_import_check_stops_at_the_bound_of_its_copy() {
             (1, Some(fs::canonicalize(dir.join(named)).unwrap())),
             "{named}: {stdout}"
         );
-        assert_eq!(fs::read_dir(store.join("tmp")).unwrap().count(), 0, "{named}");
         for (path, text) in files {
             assert_eq!(&fs::read_to_string(dir.join(path)).unwrap(), text, "{path}");
         }
@@ -1072,7 +1068,6 @@ fn an_import_check_copies_no_directory_above_the_top_of_the_file_system() {
         ["write the path of that package with fewer `..`"],
         "{stdout}"
     );
-    assert_eq!(fs::read_dir(store.join("tmp")).unwrap().count(), 0);
     assert_eq!([tree(&root), tree(&dir.join("companion"))], before);
 }
 
@@ -1232,6 +1227,14 @@ fn check(root: &Path, store: &Path, [mode, format]: [&str; 2], keys: &[&str]) ->
     command.args(["import", mode, "--format", format]).current_dir(root);
     host(&mut command);
     let output = command.output().unwrap();
+    // The shared store can still flush compiled units. Each finished import must release its own private copy.
+    let staging = store.join("tmp");
+    if staging.try_exists().unwrap() {
+        for operation in fs::read_dir(staging).unwrap() {
+            let copy = operation.unwrap().path().join("import");
+            assert!(!copy.try_exists().unwrap(), "import left {}", copy.display());
+        }
+    }
     let text = |bytes| String::from_utf8(bytes).unwrap();
     (output.status.code(), text(output.stdout), text(output.stderr))
 }

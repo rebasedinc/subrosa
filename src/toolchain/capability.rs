@@ -158,6 +158,14 @@ const SCHEMA: [(&str, Needs); 16] = [
 #[derive(Clone, Copy, Debug)]
 pub struct Capabilities(u32);
 
+/// A stable or beta compiler has every change of its cycle. A nightly has the changes merged before its date.
+fn contains_change(release: &Version, date: Option<&str>, cycle: u64, merged: &str) -> bool {
+    release.major == 1
+        && (release.minor > cycle
+            || release.minor == cycle
+                && (!matches!(release.pre.as_str(), "nightly" | "dev") || date.is_some_and(|date| date > merged)))
+}
+
 impl Capabilities {
     /// What a toolchain can do. `release` and `date` come from `rustc -vV`. `components` lists the installed
     /// components, one on each line, and `wrappers` the programs of `gcc-ld`.
@@ -168,12 +176,6 @@ impl Capabilities {
         (components, wrappers): (&str, &[&str]),
     ) -> Self {
         let nightly = matches!(release.pre.as_str(), "nightly" | "dev");
-        // A beta or stable release has each change of its own cycle. A nightly has the changes merged before it.
-        let contains = |cycle: u64, merged: &str| {
-            release.major == 1
-                && (release.minor > cycle
-                    || (release.minor == cycle && (!nightly || date.is_some_and(|date| date > merged))))
-        };
         let installed = |name: &str| {
             components
                 .lines()
@@ -186,7 +188,7 @@ impl Capabilities {
                     cycle,
                     merged,
                     nightly: only,
-                } => (nightly || !only) && contains(cycle, merged),
+                } => (nightly || !only) && contains_change(release, date, cycle, merged),
                 Needs::Component { name, nightly: only } => (nightly || !only) && installed(name),
                 Needs::Wrapper { name } => (wrappers.iter()).any(|wrapper| wrapper.trim_end_matches(".exe") == name),
             };

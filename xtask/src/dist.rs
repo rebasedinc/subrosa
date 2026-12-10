@@ -51,7 +51,7 @@ fn build(target: &str, out: &Path) -> Result<(), String> {
     if target.ends_with("-linux-gnu") {
         let bin = crate::run::output(Command::new("bash").arg(root().join(".github/gnu-release")).arg(target))?;
         let path = std::env::var_os("PATH").unwrap_or_default();
-        let dirs = std::iter::once(PathBuf::from(bin)).chain(std::env::split_paths(&path));
+        let dirs = std::iter::once(std::path::PathBuf::from(bin)).chain(std::env::split_paths(&path));
         command.env("PATH", std::env::join_paths(dirs).map_err(|error| error.to_string())?);
     }
     step(&format!("dist: subrosa builds sr for {target}"), &mut command)?;

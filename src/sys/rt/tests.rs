@@ -357,7 +357,7 @@ fn blocking_jobs_retain_capacity_and_root_ownership_after_drop() {
             let mut first = Box::pin(context.blocking(INLINE_BYTES + 1, move || {
                 first_started.send((1, thread::current().id())).unwrap();
                 first_gate.recv_timeout(Duration::from_secs(30)).unwrap();
-                held
+                drop(held);
             }));
             let mut second = Box::pin(context.blocking(INLINE_BYTES + 1, move || {
                 started.send((2, thread::current().id())).unwrap();

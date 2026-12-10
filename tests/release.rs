@@ -213,8 +213,6 @@ fn a_verified_release_recovers_an_ambiguous_installation_once() {
     for step in 0..3 {
         let bin = scratch.join(step.to_string());
         fs::create_dir(&bin).unwrap();
-        #[cfg(unix)]
-        let bin = fs::canonicalize(bin).unwrap();
         let program = bin.join(RELEASE.1);
         let previous = bin.join(RELEASE.1.replacen("sr", "sr-previous", 1));
         let numbered = program.with_added_extension("4100.0");
@@ -251,12 +249,22 @@ fn a_verified_release_recovers_an_ambiguous_installation_once() {
                     error.starts_with("error[SR5074]") && error.contains("self update VERSION"),
                     "{error}"
                 );
+                let notes: std::collections::BTreeMap<_, _> = error
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("  = note: `")?.rsplit_once("` "))
+                    .filter(|(path, _)| Path::new(path).is_absolute())
+                    .map(|(path, detail)| (fs::canonicalize(path).unwrap(), detail))
+                    .collect();
+                let reported = |path: &Path| notes.get(&path.canonicalize().unwrap()).copied();
                 for (path, bytes) in files {
-                    assert!(error.contains(&format!("`{}` b3:", path.display())), "{error}");
+                    let digest = subrosa::digest::B3::of(bytes).to_string();
+                    assert_eq!(reported(path), Some(digest.as_str()), "{error}");
                     assert_eq!(fs::read(path).unwrap(), bytes);
                 }
-                assert!(
-                    error.contains(EMPTY) && error.contains(&unreadable.display().to_string()),
+                assert_eq!(reported(&damaged), Some(EMPTY), "{error}");
+                assert_eq!(
+                    reported(&unreadable),
+                    Some("the candidate is not a regular file"),
                     "{error}"
                 );
                 assert!(unreadable.is_dir());

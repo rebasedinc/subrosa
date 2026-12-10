@@ -111,7 +111,7 @@ const RUN_ONLY: bool = cfg!(any(
 /// An interrupt stops the command and discards its unwritten output. The trace ends either way.
 pub async fn main(runtime: &rt::Context, args: &[OsString]) -> Exit {
     if let Some(args) = cargo::selected(args) {
-        return match runtime.interruptible(cargo::run(runtime, args)).await {
+        return match runtime.interruptible(Box::pin(cargo::run(runtime, args))).await {
             Some(exit) => Exit::Code(exit),
             None => Exit::Interrupted,
         };

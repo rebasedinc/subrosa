@@ -3,7 +3,7 @@
 
 use std::{fs, path::Path, process::Output};
 
-use crate::support::{pinned, scratch, unwaited};
+use crate::support::{cargo, pinned, scratch, unwaited};
 
 /// External Cargo clients locate a runnable binary, identify a cache hit, and receive rustc errors as JSON.
 /// Maturin requests the cached binary with `cargo rustc`. The invalid source has a literal type mismatch, E0308.
@@ -17,13 +17,13 @@ fn cargo_build_messages_name_the_artifact_and_report_compiler_failure() {
             command[0] = "rustc";
         }
         let built = fixture.sr(&command);
+        let messages = String::from_utf8(built.stdout).unwrap();
         assert_eq!(
             built.status.code(),
             Some(0),
-            "{}",
+            "{messages}{}",
             String::from_utf8_lossy(&built.stderr)
         );
-        let messages = String::from_utf8(built.stdout).unwrap();
         let app = messages
             .lines()
             .find(|line| line.contains(r#""name":"app","kind":["bin"]"#))
@@ -110,11 +110,7 @@ impl Scratch {
             command.args(["--set", &format!("{key}={value}")]);
         }
         command.args(args);
-        for name in ["HOME", "USERPROFILE", "SystemRoot"] {
-            if let Some(value) = std::env::var_os(name) {
-                command.env(name, value);
-            }
-        }
+        cargo::host(&mut command);
         command.output().unwrap()
     }
 

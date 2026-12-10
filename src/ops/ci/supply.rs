@@ -52,10 +52,11 @@ pub(crate) async fn run(
         let policy = project.settings.supply.as_deref().unwrap_or(&default);
         let store = Store::new(session.store("supply-chain")?);
         let acquired = Instant::now();
-        let snapshot = match advisory::snapshot(runtime, &session.client, &store, policy.snapshot.as_ref(), &root.dir).await {
-            Ok(snapshot) => snapshot,
-            Err(error) => return Ok(Err(error)),
-        };
+        let snapshot =
+            match advisory::snapshot(runtime, &session.client, &store, policy.snapshot.as_ref(), &root.dir).await {
+                Ok(snapshot) => snapshot,
+                Err(error) => return Ok(Err(error)),
+            };
         let hash = snapshot.hash;
         let restored = if snapshot.parsed.is_zero() {
             acquired.elapsed()

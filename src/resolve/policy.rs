@@ -18,6 +18,8 @@ pub enum Filter {
     Unsupported,
     /// It comes from the source of a `[patch]` entry of its name, and the `version` of the entry does not match it.
     Patch,
+    /// The version does not fix the requested advisory.
+    Advisory,
     /// Its registry yanked it.
     Yanked,
     /// Its `rust-version` is above the MSRV bound of the `msrv` solution.
@@ -97,6 +99,7 @@ impl ResolveRequest {
             prefer.versions(&first.source, first.name),
             prefer.pinned(&first.source, first.name),
         );
+        let repair = prefer.repair(&first.source, first.name);
         let timed = candidates.iter().any(|candidate| candidate.published.is_some());
         for (index, candidate) in candidates.iter().enumerate() {
             let held = locked.contains(&candidate.version);
@@ -119,6 +122,18 @@ impl ResolveRequest {
                 Some(Filter::Denied(index))
             } else if unpatched {
                 Some(Filter::Patch)
+            } else if repair.is_some_and(|(issue, versions)| {
+                if held && !issue.affects(&candidate.version, None, None) {
+                    return false;
+                }
+                let floor = versions
+                    .iter()
+                    .find(|v| v.compat_bucket() == candidate.version.compat_bucket())
+                    .or_else(|| versions.first());
+                floor.is_some_and(|floor| candidate.version <= *floor)
+                    || !issue.patched.iter().any(|range| range.matches(&candidate.version))
+            }) {
+                Some(Filter::Advisory)
             } else if other {
                 Some(Filter::Precise)
             } else if self.policy.msrv.as_ref().is_some_and(|(bound, _)| above(bound)) {

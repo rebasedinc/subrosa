@@ -53,6 +53,10 @@ pub struct Report {
     pub resolved: Vec<Resolved>,
 }
 
+/// The edits of a multi-domain update. The session publishes them together after the last solve.
+#[derive(Default)]
+pub(crate) struct UpdateEdits(pub(crate) Vec<Edit>);
+
 /// One resolve that wrote a lock.
 #[derive(Debug)]
 pub struct Resolved {
@@ -184,6 +188,8 @@ pub struct Update {
 pub enum Precise {
     /// A version, the one version of its bucket.
     Version(Version),
+    /// The smallest published fix that the project permits.
+    Advisory(Arc<crate::source::advisory::Advisory>),
     /// The revision of the git source of the package, where a branch, a tag, or a name under `refs/` names it.
     Revision(Revision),
 }
@@ -194,12 +200,19 @@ impl Persist for Precise {
         match self {
             Self::Version(version) => version.encode(e),
             Self::Revision(revision) => e.display(revision),
+            Self::Advisory(issue) => {
+                e.str("advisory");
+                issue.encode(e);
+            }
         }
     }
 
     fn decode(d: &mut Decoder<'_>) -> Option<Self> {
         let text = d.str()?;
         d.allocation(text.len())?;
+        if text == "advisory" {
+            return Some(Self::Advisory(Arc::new(crate::source::advisory::Advisory::decode(d)?)));
+        }
         Some(match Revision::parse(text) {
             Some(revision) => Self::Revision(revision),
             None => Self::Version(Version::parse(text).ok()?),
@@ -373,7 +386,7 @@ fn doubles(solution: &Solution, addition: &Addition, names: &Names) -> bool {
 /// Whether `lock` holds a record of the package `name`.
 #[must_use]
 pub fn holds(lock: &Lock, name: &str) -> bool {
-    (lock.packages.iter()).any(|package| identity_of(&package.identity).is_some_and(|(held, ..)| held == name))
+    lock.records().any(|record| lock::name_of(&record.identity) == name)
 }
 
 /// The lowest version that a solution of `lock` binds to the record `identity` of its `default` solution:
@@ -527,7 +540,7 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
     let runtime = cx.runtime();
     let default = bounded(&request, release.as_ref());
     let mut prefer = preferences(read.as_ref(), cx.names(), update, Some(&default)).map_err(resource)?;
-    prefer.choose_first(matches!(how, Settle::Add(_)));
+    prefer.choose_first(matches!(how, Settle::Add(_)) || prefer.repair.is_some());
     let mut prefer = Arc::new(prefer);
     let (mut metadata, now) = service(cx, root, &outline.packages, &outline.settings.registries);
     let (solution, mut warnings, mut stats) =
@@ -543,7 +556,6 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
         &solution,
         &cx.names().read(),
     )?;
-    precise_update(update, &file, &new.packages)?;
     let mut entering = self::entering(&solution);
     new.bindings.clear();
     new.binds.clear();
@@ -557,6 +569,7 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
         (&mut new, &mut entering),
     )
     .await?;
+    precise_update(update, &file, &new)?;
     stats += more;
     warnings.extend(said);
     let proved = metadata.prove(runtime, entering);
@@ -735,29 +748,36 @@ async fn solve_default<'e>(
 }
 
 /// Requires the requested version or revision to occur in the solution.
-fn precise_update(update: Option<&Update>, file: &str, packages: &[Package]) -> Result<(), Failure> {
+fn precise_update(update: Option<&Update>, file: &str, lock: &Lock) -> Result<(), Failure> {
     // A pin that no requirement takes changes nothing, so it fails.
     if let Some(Update {
         names,
         precise: Some(precise),
     }) = update
     {
-        let taken = |package: &Package| match precise {
-            Precise::Version(version) => package.version == *version,
-            Precise::Revision(revision) => package.revision.as_deref().and_then(Revision::parse) == Some(*revision),
-        };
-        if !packages
-            .iter()
-            .any(|package| taken(package) && holds_one(package, names))
-        {
-            let named = names.join(" ");
-            let message = match precise {
-                Precise::Version(version) => format!("the requirements of `{file}` take no `{named} {version}`"),
-                Precise::Revision(revision) => format!(
+        let named = names.join(" ");
+        let refused = match precise {
+            Precise::Version(version) => (!lock
+                .packages
+                .iter()
+                .any(|p| holds_one(p, names) && p.version == *version))
+            .then(|| format!("the requirements of `{file}` take no `{named} {version}`")),
+            Precise::Revision(revision) => (!lock
+                .packages
+                .iter()
+                .any(|p| holds_one(p, names) && p.revision.as_deref().and_then(Revision::parse) == Some(*revision)))
+            .then(|| {
+                format!(
                     "the requirements of `{file}` take no `{named}` at the revision `{}`",
                     revision.hex()
-                ),
-            };
+                )
+            }),
+            Precise::Advisory(issue) => lock
+                .records()
+                .find(|p| issue.matches_record(p))
+                .map(|p| format!("`{file}` still holds `{named} {}`, affected by {}", p.version, issue.id)),
+        };
+        if let Some(message) = refused {
             return Err(vec![Diagnostic::error("SR6010", message)]);
         }
     }
@@ -784,6 +804,10 @@ async fn write<'e>(
 ) -> Result<(), Failure> {
     let runtime = cx.runtime();
     let text = lock::write(&unbound(new, request, &cx.names().read())?);
+    if let Some(edits) = cx.lent::<UpdateEdits>() {
+        edits.0.push(Edit { path, base: seen, bytes: Some(text.into_bytes()) });
+        return Ok(());
+    }
     let digest = B3::of(text.as_bytes());
     let state = cx
         .store()
@@ -3011,9 +3035,26 @@ fn preferences(
         prefer.first(names.intern(name)?);
     }
     let locks = sides(read);
+    let repair = match update.and_then(|u| u.precise.as_ref()) {
+        Some(Precise::Advisory(issue)) => {
+            let affected = locks
+                .iter()
+                .flat_map(|lock| lock.records())
+                .filter(|p| issue.matches_record(p))
+                .map(|p| p.version.clone())
+                .collect::<std::collections::BTreeSet<_>>();
+            Some((names.intern(&issue.package)?, Arc::clone(issue), affected))
+        }
+        _ => None,
+    };
     let mut moved = FastSet::default();
-    let relaxes = |name: &str, bucket: Bucket| {
+    let relaxes = |name: &str, bucket: Bucket, source: &Source| {
         let named = update.is_some_and(|update| update.names.iter().any(|held| held == name));
+        if let Some((_, issue, versions)) = &repair {
+            return issue.package == name
+                && source.is_crates_io()
+                && versions.iter().any(|v| v.compat_bucket() == bucket);
+        }
         match update {
             None => false,
             Some(Update {
@@ -3030,7 +3071,7 @@ fn preferences(
             };
             let from = (source, names.intern(&name)?, bucket);
             for (name, bucket, source) in package.deps.iter().filter_map(|dep| identity_of(dep)) {
-                if !relaxes(&name, bucket) {
+                if !relaxes(&name, bucket, &source) {
                     prefer.bind(Some(from.clone()), (source, names.intern(&name)?, bucket), None);
                 }
             }
@@ -3049,7 +3090,7 @@ fn preferences(
             for (at, bucket, source) in records.named(&lock.packages, names.text(written.name)) {
                 let record = &lock.packages[at];
                 let bound = member.deps.contains(&record.identity) && takes(written.version.as_ref(), record);
-                if bound && *source == written.source && !relaxes(lock::name_of(&record.identity), bucket) {
+                if bound && *source == written.source && !relaxes(lock::name_of(&record.identity), bucket, source) {
                     prefer.bind(None, (source.clone(), written.name, bucket), written.version.clone());
                 }
             }
@@ -3060,7 +3101,7 @@ fn preferences(
             continue;
         };
         let named = update.is_some_and(|update| update.names.contains(&name));
-        let relaxed = relaxes(&name, bucket);
+        let relaxed = relaxes(&name, bucket, &source);
         let symbol = names.intern(&name)?;
         // A trusted publish of the lock bounds each higher version, also of a package that `sr update` names.
         if let Some(publisher) = (package.publisher.as_ref())
@@ -3098,6 +3139,7 @@ fn preferences(
             None => prefer.forget_revision(&source),
         }
     }
+    prefer.repair = repair;
     Ok(prefer)
 }
 

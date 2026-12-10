@@ -85,6 +85,76 @@ fn checksum(digit: char) -> String {
     format!("{}{digit}", "a".repeat(63))
 }
 
+/// A scheduled repair takes the earliest patched release allowed by the lock policy.
+/// A yanked release, a release inside the age limit, and a newer permitted release must all lose.
+#[test]
+fn an_advisory_takes_the_smallest_permitted_fix() {
+    let scratch = Scratch::new("advisory-update", "util = \"*\"\nalpha = \"1\"\n");
+    let manifest = scratch.read("project/subrosa.toml")
+        + "\n[policy.supply-chain]\nsnapshot = { source = 'advisories.gz', sha256 = 'e9f1a49561884c9027bf77ac9ca7268b844d91dc5e4ed6df36cf07cd795d71ad' }\n";
+    scratch.write("project/subrosa.toml", &manifest);
+    fs::write(
+        scratch.0.join("project/advisories.gz"),
+        include_bytes!("fixtures/advisory/affected.tar.gz"),
+    )
+    .unwrap();
+    let release = |version: &str, yanked: bool, year: u16| {
+        format!(
+            r#"{{"name":"util","vers":"{version}","deps":[],"cksum":"{}","features":{{}},"yanked":{yanked},"pubtime":"{year}-01-01T00:00:00Z"}}"#,
+            checksum('9')
+        )
+    };
+    let mut index = release("0.9.0", false, 2020);
+    scratch.write("registry/ut/il/util", &index);
+    let run = |args: &[&str]| {
+        let output = scratch.sr("registry", args);
+        assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+        text(&output.stdout)
+    };
+    run(&["lock"]);
+    let old = scratch.read("project/subrosa.lock");
+    for (version, yanked, year) in [
+        ("1.0.0", true, 2020),
+        ("1.0.1", false, 2099),
+        ("1.1.0", false, 2020),
+        ("1.2.0", false, 2020),
+        ("2.0.0", false, 2020),
+    ] {
+        write!(index, "\n{}", release(version, yanked, year)).unwrap();
+    }
+    scratch.write("registry/ut/il/util", &index);
+    assert_eq!(
+        run(&["update", "--list"]),
+        "{\"alpha\":[],\"util\":[\"RUSTSEC-2026-9999\"]}\n"
+    );
+    let args = ["update", "--advisory", "RUSTSEC-2026-9999"];
+    run(&args);
+    let expected = old.replace("util 0.9", "util 1").replace("0.9.0", "1.1.0");
+    assert_eq!(scratch.read("project/subrosa.lock"), expected);
+    run(&args);
+    assert_eq!(scratch.read("project/subrosa.lock"), expected);
+    assert_eq!(run(&["update", "--list"]), "{\"alpha\":[],\"util\":[]}\n");
+}
+
+/// If one domain refuses a grouped update, no other domain can publish its new lock.
+#[test]
+fn a_refused_update_keeps_each_domain_lock() {
+    let scratch = Scratch::new("update-domains", "");
+    scratch.write("project/subrosa.toml", "[workspace]\nmembers = ['app', 'legacy']\n[domains.legacy]\nmembers = ['legacy']\n");
+    scratch.write("project/app/subrosa.toml", "[package]\nname='app'\n[deps]\nalpha='1'\n");
+    scratch.write("project/legacy/subrosa.toml", "[package]\nname='legacy'\n[deps]\nalpha='=1.0.0'\n");
+    let locked = scratch.sr("registry", &["lock"]);
+    assert_eq!(locked.status.code(), Some(0), "{}", text(&locked.stderr));
+    let files = ["project/subrosa.lock", "project/subrosa.legacy.lock"];
+    let before = files.map(|file| scratch.read(file));
+    let index = scratch.read("registry/al/ph/alpha") + ALPHA_1_2;
+    scratch.write("registry/al/ph/alpha", &index);
+    let refused = scratch.sr("registry", &["update", "alpha", "--precise", "1.2.0"]);
+    assert_eq!(refused.status.code(), Some(1), "{}", text(&refused.stderr));
+    assert!(text(&refused.stderr).contains("subrosa.legacy.lock"), "{}", text(&refused.stderr));
+    assert_eq!(files.map(|file| scratch.read(file)), before);
+}
+
 /// A version of `alpha` newer than each of the fixture in its bucket.
 const ALPHA_1_2: &str = concat!(
     r#"{"name":"alpha","vers":"1.2.0","deps":[],"cksum":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa7","#,

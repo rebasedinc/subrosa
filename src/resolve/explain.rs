@@ -687,6 +687,7 @@ pub(super) fn removed(policy: &super::Policy, now: i64, candidate: &super::Candi
         Filter::Patch => "is not the version of the `[patch]` of its name".to_owned(),
         Filter::Yanked => "is yanked".to_owned(),
         Filter::Precise => "is not the pinned version".to_owned(),
+        Filter::Advisory => "is not a newer release that fixes the advisory".to_owned(),
         Filter::Msrv => {
             let bound = (policy.msrv.as_ref())
                 .map(|(bound, _)| bound.to_string())

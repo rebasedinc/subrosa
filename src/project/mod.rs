@@ -170,6 +170,12 @@ pub enum Source {
     Path(String),
 }
 
+impl Source {
+    pub(crate) fn is_crates_io(&self) -> bool {
+        matches!(self, Self::Registry(id) if &**id == crate::source::CRATES_IO)
+    }
+}
+
 /// A git reference.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum GitRef {

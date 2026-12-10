@@ -53,6 +53,15 @@ pub struct Lock {
     pub binds: Vec<(String, Binds)>,
 }
 
+impl Lock {
+    /// The default records and each different record of another solution.
+    pub(crate) fn records(&self) -> impl Iterator<Item = &Package> {
+        self.packages
+            .iter()
+            .chain(self.solutions.iter().flat_map(|(_, records)| records))
+    }
+}
+
 /// The bindings of a named solution: each member that its bound reaches, by name, with the identity of each record that
 /// the requirements of the member bind in it.
 pub type Bindings = Vec<(String, Vec<String>)>;
@@ -318,7 +327,7 @@ type Single<'l> = FastMap<&'l str, Option<&'l str>>;
 /// The [`Single`] identities of the records of `lock` and of its named solutions.
 fn single(lock: &Lock) -> Single<'_> {
     let mut single = Single::default();
-    let records = (lock.packages.iter()).chain(lock.solutions.iter().flat_map(|(_, records)| records));
+    let records = lock.records();
     for identity in records.map(|package| package.identity.as_str()) {
         let held = single.entry(name_of(identity)).or_insert(Some(identity));
         if *held != Some(identity) {
@@ -646,7 +655,7 @@ fn document(bytes: &[u8], whole: bool) -> Result<Lock, Error> {
 /// the file leaves out of the `deps` of a member each binding that a requirement decides. Checks that each requirement
 /// reads.
 fn bound_edges(lock: &Lock) -> Result<(), Error> {
-    let records = || (lock.packages.iter()).chain(lock.solutions.iter().flat_map(|(_, packages)| packages));
+    let records = || lock.records();
     let members = (lock.members.iter().map(|member| (member.name.as_str(), &member.binds)))
         .chain(
             lock.binds

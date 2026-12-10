@@ -54,6 +54,12 @@ persist!(Advisory {
 });
 
 impl Advisory {
+    pub(crate) fn matches_record(&self, record: &crate::format::lock::Package) -> bool {
+        crate::format::lock::name_of(&record.identity) == self.package
+            && crate::resolve::identity_of(&record.identity).is_some_and(|(_, _, source)| source.is_crates_io())
+            && self.affects(&record.version, None, None)
+    }
+
     pub(crate) fn fix(&self) -> String {
         let subject = if self.toolchain { "toolchain" } else { "dependency" };
         let fix = if self.patched.is_empty() {
@@ -264,13 +270,21 @@ pub(crate) async fn snapshot(
     pin: Option<&(String, Sha256)>,
     root: &Path,
 ) -> Result<Snapshot, Diagnostic> {
-    let (url, hash) = pin.cloned().unwrap_or_else(|| (
-        format!("https://codeload.github.com/RustSec/advisory-db/tar.gz/{REVISION}"), SHA256
-    ));
+    let (url, hash) = pin.cloned().unwrap_or_else(|| {
+        (
+            format!("https://codeload.github.com/RustSec/advisory-db/tar.gz/{REVISION}"),
+            SHA256,
+        )
+    });
     load(runtime, net, store, &url, hash, root).await.map_err(|why| {
-        Diagnostic::error("SR6019", format!("the supply-chain check needs RustSec snapshot {hash}"))
-            .note(why.message.as_str())
-            .help(format!("restore access to `{url}` or supply a verified snapshot in `[policy.supply-chain]`"))
+        Diagnostic::error(
+            "SR6019",
+            format!("the supply-chain check needs RustSec snapshot {hash}"),
+        )
+        .note(why.message.as_str())
+        .help(format!(
+            "restore access to `{url}` or supply a verified snapshot in `[policy.supply-chain]`"
+        ))
     })
 }
 
@@ -301,7 +315,7 @@ async fn load(
         .await
     {
         return Ok(Snapshot {
-        hash,
+            hash,
             records,
             stored,
             waited: Duration::ZERO,

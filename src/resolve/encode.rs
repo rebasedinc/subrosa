@@ -1052,6 +1052,17 @@ impl<I: Index> Problem for Encoding<'_, I> {
 
     fn pick(&self, var: u32, left: &Set, decided: &[Option<u32>]) -> usize {
         let newest = left.last().expect("a variable to decide has a value left").index();
+        let fallback = |package: u32| {
+            let entry = &self.packages[package as usize];
+            if self.prefer.repair(&entry.source, entry.name).is_some() {
+                left.iter()
+                    .next()
+                    .expect("a variable to decide has a value left")
+                    .index()
+            } else {
+                newest
+            }
+        };
         match self.vars[var as usize].key {
             // A feature, `default`, or dependency variable takes the version of its package, as its tie forces.
             Key::Feature(package, _) | Key::Default(package) | Key::Dep(package, _) => (decided[package as usize])
@@ -1082,12 +1093,12 @@ impl<I: Index> Problem for Encoding<'_, I> {
                         .filter(|bucket| self.preferred.contains_key(&buckets[bucket.index()]))
                         .last()
                 };
-                held.or_else(locked).map_or(newest, Id::index)
+                held.or_else(locked).map_or_else(|| fallback(package), Id::index)
             }
             // A package takes its newest preferred version that is left, else its newest.
-            Key::Package(..) => (self.preferred.get(&var))
+            Key::Package(package, _) => (self.preferred.get(&var))
                 .and_then(|set| set.iter().filter(|&index| left.contains(index)).last())
-                .map_or(newest, Id::index),
+                .map_or_else(|| fallback(package), Id::index),
             _ => newest,
         }
     }

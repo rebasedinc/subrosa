@@ -638,6 +638,8 @@ Options
                           file
       --verify-reuse      Run each test whose recorded pass would stand for its
                           run, and compare the two outcomes
+      --since <revision>  Run only the work that the changes since this revision
+                          can affect (`<revision>...` for the merge base)
   -h, --help              Show help
   -V, --version           Show version
       --format <format>   human or json
@@ -1231,14 +1233,18 @@ Everything is experimental in 0.x.
 ```text
 sr update — Take newer versions of locked packages
 
-The command resolves each lock again, for one package or for each package.
+Named packages update together. With no name, all packages update.
 
-Usage: sr update [options] [package]
+Usage: sr update [options] [package]...
 
 Arguments
-  <package>  The package whose versions move (each package when none)
+  <package>  The packages whose versions can move
 
 Options
+      --list                        List locked packages and their RustSec
+                                    advisories as JSON
+      --advisory <id>               Take the smallest permitted fix for this
+                                    RustSec advisory
       --precise <version|revision>  Take this version of the package, or this
                                     revision of its git source
   -h, --help                        Show help

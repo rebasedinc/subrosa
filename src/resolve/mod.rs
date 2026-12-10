@@ -25,7 +25,7 @@ use std::{
 
 pub use encode::Index;
 pub use explain::{Explanation, explain};
-pub(crate) use lock::YankStatus;
+pub(crate) use lock::{UpdateEdits, YankStatus};
 pub use lock::{
     Added, Addition, Bound, Drafted, Locked, Minimum, Move, Nightly, Owner, Precise, Replayed, Report, Resolved,
     Solved, Update, Updated, file, holds, instant, lowest, unsolved,
@@ -302,6 +302,11 @@ impl Candidate {
 /// of its bucket (`sr update --precise`).
 #[derive(Clone, Debug, Default)]
 pub struct Prefer {
+    repair: Option<(
+        Sym,
+        Arc<crate::source::advisory::Advisory>,
+        std::collections::BTreeSet<Version>,
+    )>,
     versions: FastMap<(Source, Sym), Vec<Version>>,
     pins: FastMap<(Source, Sym), Version>,
     /// The newest trusted publish of each package that a read lock holds: its version and its publisher. Each higher
@@ -323,6 +328,16 @@ pub struct Prefer {
 type Edge = (Option<validate::Package>, Source, Sym, Option<VersionReq>);
 
 impl Prefer {
+    /// The advisory and the installed versions it affects, for its public registry package alone.
+    fn repair(
+        &self,
+        source: &Source,
+        name: Sym,
+    ) -> Option<(&crate::source::advisory::Advisory, &std::collections::BTreeSet<Version>)> {
+        let (target, issue, versions) = self.repair.as_ref()?;
+        (*target == name && source.is_crates_io()).then_some((issue, versions))
+    }
+
     /// Prefers `version` of `name` from `source`.
     pub fn insert(&mut self, source: Source, name: Sym, version: Version) {
         let versions = self.versions.entry((source, name)).or_default();

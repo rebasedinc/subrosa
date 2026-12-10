@@ -267,7 +267,7 @@ pub(in crate::cli) const LOCKED: Opt = Opt {
 };
 
 /// The options of `sr ci`.
-const CI: [Opt; 8] = [
+const CI: [Opt; 9] = [
     LOCKED,
     Opt {
         long: "plan",
@@ -318,6 +318,7 @@ const CI: [Opt; 8] = [
         summary: "Also write the shard record of `--partition` to this file",
     },
     VERIFY_REUSE,
+    SINCE,
 ];
 
 /// Test execution for a required check that verifies each recorded pass.
@@ -1526,24 +1527,42 @@ pub(super) const COMMANDS: &[Command] = &[
     Command {
         name: "update",
         summary: "Take newer versions of locked packages",
-        detail: "The command resolves each lock again, for one package or for each package.",
+        detail: "Named packages update together. With no name, all packages update.",
         group: Group::Dependencies,
         hidden: false,
-        options: &[Opt {
-            long: "precise",
-            short: None,
-            value: Some("version|revision"),
-            values: &[],
-            repeatable: false,
-            summary: "Take this version of the package, or this revision of its git source",
-        }],
+        options: &[
+            Opt {
+                long: "list",
+                short: None,
+                value: None,
+                values: &[],
+                repeatable: false,
+                summary: "List locked packages and their RustSec advisories as JSON",
+            },
+            Opt {
+                long: "advisory",
+                short: None,
+                value: Some("id"),
+                values: &[],
+                repeatable: false,
+                summary: "Take the smallest permitted fix for this RustSec advisory",
+            },
+            Opt {
+                long: "precise",
+                short: None,
+                value: Some("version|revision"),
+                values: &[],
+                repeatable: false,
+                summary: "Take this version of the package, or this revision of its git source",
+            },
+        ],
         args: &[Arg {
             name: "package",
-            summary: "The package whose versions move (each package when none)",
+            summary: "The packages whose versions can move",
             required: false,
             values: &[],
             rest: false,
-            many: false,
+            many: true,
         }],
         subcommands: &[],
     },

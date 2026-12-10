@@ -2210,6 +2210,40 @@ fn full_lock_checks_an_unlinked_registry_version() {
     );
 }
 
+/// A target-specific subtree cannot exempt another source of the same version on a target that never links it.
+#[test]
+fn full_lock_scopes_duplicate_exemptions_to_the_configured_targets() {
+    let scratch = Scratch::new("supply-target-exemption");
+    scratch.write("app/subrosa.toml", "[package]\nname='app'\nversion='1.0.0'\nlicense='MIT'\n[deps]\nremote={package='cfg-if',version='1',registry='crates-io',when='cfg(windows)'}\n");
+    scratch.write("util/subrosa.toml", "[package]\nname='cfg-if'\nversion='1.0.4'\n");
+    scratch.write("registry/config.json", r#"{"dl":"{crate}-{version}.crate"}"#);
+    scratch.write("registry/cf/g-/cfg-if", super::sources::CFG_IF);
+    fs::write(scratch.0.join("registry/cfg-if-1.0.4.crate"), super::sources::CFG_IF_ARCHIVE).unwrap();
+    fs::write(scratch.0.join("snapshot.gz"), include_bytes!("../fixtures/advisory/fixed.tar.gz")).unwrap();
+    scratch.write("Cargo.lock", concat!("version=4\n[[package]]\nname='app'\nversion='1.0.0'\n",
+        "dependencies=['cfg-if 1.0.4 (registry+https://github.com/rust-lang/crates.io-index)']\n",
+        "[[package]]\nname='cfg-if'\nversion='1.0.4'\n",
+        "[[package]]\nname='cfg-if'\nversion='1.0.4'\nsource='registry+https://github.com/rust-lang/crates.io-index'\n",
+        "checksum='9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801'\n"));
+    let check = |target| {
+        scratch.root(&["app", "util"], &format!("[policy]\nrequired=['supply-chain']\n[policy.supply-chain]\nscope='full-lock'\nduplicates='deny'\ntargets=['{target}']\nskip-duplicates=[{{package='app',depth=2}}]\nsnapshot={{source='snapshot.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}}\n"));
+        let index = format!("index={}", scratch.0.join("registry").display());
+        let result = scratch.sr(&["ci", "--set", &index, "--format", "json"]);
+        let stdout = String::from_utf8(result.stdout).unwrap();
+        let mut rows: Vec<_> = records(&stdout, "diagnostic").into_iter().map(Json::parse)
+            .filter(|r| r.get("code").text() == "SR6020")
+            .map(|r| (r.get("severity").text().to_owned(), r.get("message").text().to_owned())).collect();
+        rows.sort();
+        rows
+    };
+    let diagnostic = |level: &str, rule| (level.to_owned(), format!("package `cfg-if 1.0.4` violates `{rule}`"));
+    let license = vec![diagnostic("error", "license"), diagnostic("warning", "no-license-field"), diagnostic("warning", "unlicensed")];
+    assert_eq!(check("x86_64-pc-windows-msvc"), license);
+    let mut linux = vec![diagnostic("error", "duplicates")];
+    linux.extend(license);
+    assert_eq!(check("x86_64-unknown-linux-gnu"), linux);
+}
+
 /// Identical Git trees keep both origins in the linked policy check. An allowed mirror cannot approve the other origin.
 #[test]
 fn a_shared_git_tree_keeps_each_linked_origin() {

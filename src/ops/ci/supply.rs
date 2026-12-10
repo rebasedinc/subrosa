@@ -37,8 +37,9 @@ type Package = (String, String, String);
 type Evidence<'a> = (
     &'a mut BTreeSet<Package>,
     &'a mut Findings,
-    &'a std::cell::RefCell<BTreeSet<usize>>,
+    &'a Usage,
 );
+type Versions<'a> = BTreeMap<&'a str, BTreeSet<(String, &'a str, &'a str)>>;
 type Manifests = BTreeMap<usize, crate::engine::Value<project::Package>>;
 type Findings = BTreeMap<(String, String, String, String), BTreeSet<String>>;
 
@@ -128,7 +129,7 @@ pub(crate) async fn run(
         let mut packages = BTreeSet::new();
         let mut selected = BTreeSet::new();
         let mut licenses = BTreeMap::new();
-        let used = std::cell::RefCell::new(BTreeSet::new());
+        let used = Usage::default();
         let check_toolchain = |os: Option<&str>, arch: Option<&str>, label: &str, findings: &mut Findings| {
             let Some(compiler) = &compiler else { return };
             for issue in toolchain_issues
@@ -140,7 +141,7 @@ pub(crate) async fn run(
                         && now < e.expires
                         && e.via.is_empty()
                 }) {
-                    used.borrow_mut().insert(i);
+                    used.exceptions.borrow_mut().insert(i);
                     continue;
                 }
                 findings
@@ -238,7 +239,7 @@ pub(crate) async fn run(
             }
         }
         if let Some(closure) = coverage {
-            let mut versions = BTreeMap::<&str, BTreeSet<String>>::new();
+            let mut versions = Versions::new();
             let members: BTreeSet<_> = closure.iter().filter(|e| e.member).map(|e| e.name.as_str()).collect();
             for entry in closure.iter() {
                 let manifest = match &entry.source {
@@ -300,7 +301,7 @@ pub(crate) async fn run(
                 );
                 packages.insert((name.to_owned(), entry.version.to_string(), source.to_owned()));
                 if !entry.skip_duplicates {
-                    versions.entry(name).or_default().insert(entry.version.to_string());
+                    versions.entry(name).or_default().insert((entry.version.to_string(), source, &entry.dir));
                 }
             }
             duplicates(versions, policy, "full lock", &mut findings);
@@ -333,7 +334,7 @@ pub(crate) async fn run(
             .exceptions
             .iter()
             .enumerate()
-            .filter(|(i, e)| now < e.expires && !used.borrow().contains(i))
+            .filter(|(i, e)| now < e.expires && !used.exceptions.borrow().contains(i))
         {
             let rule = if exception.rule.starts_with("RUSTSEC-") || exception.rule.starts_with("CVE-") {
                 "unused-advisories"
@@ -351,10 +352,14 @@ pub(crate) async fn run(
                 ))
                 .or_default();
         }
+        used.unused(policy, &packages, &mut findings);
         let mut errors = Vec::new();
         let mut warnings = Vec::new();
         for ((name, version, rule, fix), contexts) in findings {
             let level = match rule.as_str() {
+                "unused-allowed-licenses" => policy.unused_allowed_licenses.as_deref().unwrap_or("allow"),
+                "no-license-field" | "unlicensed" | "license-parse" | "license-file" | "unmatched-allow-build-script"
+                | "allowed-script-without-script" | "unnecessary-skip" | "unmatched-skip" | "unmatched-skip-root" => "warn",
                 "unknown-registry" => policy.unknown_registries.as_deref().unwrap_or("deny"),
                 "unknown-git" => policy.unknown_git.as_deref().unwrap_or("deny"),
                 "yanked" => policy.yanked.as_deref().unwrap_or("deny"),
@@ -399,6 +404,36 @@ pub(crate) async fn run(
     .await
 }
 
+#[derive(Default)]
+struct Usage {
+    exceptions: std::cell::RefCell<BTreeSet<usize>>,
+    licenses: std::cell::RefCell<BTreeSet<usize>>,
+    scripts: std::cell::RefCell<BTreeSet<String>>,
+}
+
+impl Usage {
+    fn unused(&self, policy: &Supply, packages: &BTreeSet<Package>, findings: &mut Findings) {
+        let mut report = |subject: &str, rule: &str| {
+            findings.entry((subject.into(), String::new(), rule.into(), format!("review the policy entry for `{subject}`"))).or_default();
+        };
+        for (i, license) in policy.licenses.iter().flatten().enumerate() {
+            if !self.licenses.borrow().contains(&i) { report(license, "unused-allowed-licenses"); }
+        }
+        for name in policy.build_scripts.iter().flatten() {
+            if !self.scripts.borrow().contains(name) {
+                report(name, if packages.iter().any(|p| &p.0 == name) { "allowed-script-without-script" } else { "unmatched-allow-build-script" });
+            }
+        }
+        for skip in &policy.skip_duplicates {
+            let mut copies = packages.iter().filter(|p| p.0 == skip.package);
+            let matched = copies.clone().any(|p| skip.version.as_ref().is_none_or(|r| crate::format::semver::Version::parse(&p.1).is_ok_and(|v| r.matches(&v))));
+            if !matched {
+                report(&skip.package, if skip.depth.is_some() { "unmatched-skip-root" } else { "unmatched-skip" });
+            } else if skip.depth.is_none() && copies.nth(1).is_none() { report(&skip.package, "unnecessary-skip"); }
+        }
+    }
+}
+
 /// Applies the policy to a package at its source, version, and place in the dependency graph.
 struct Check<'a> {
     policy: &'a Supply,
@@ -411,7 +446,7 @@ struct Check<'a> {
     now: i64,
     context: String,
     findings: &'a mut Findings,
-    used: &'a std::cell::RefCell<BTreeSet<usize>>,
+    used: &'a Usage,
 }
 
 impl Check<'_> {
@@ -428,7 +463,7 @@ impl Check<'_> {
                 && (e.via.is_empty() || self.via(&e.via))
         });
         if let Some(index) = matched {
-            self.used.borrow_mut().insert(index);
+            self.used.exceptions.borrow_mut().insert(index);
         }
         matched.is_some()
     }
@@ -478,18 +513,28 @@ impl Check<'_> {
                 self.record(&advisory.id, advisory.fix());
             }
         }
-        let allowed = |id: &str| {
-            policy.licenses.as_ref().map_or_else(
-                || matches!(id, "MIT" | "Apache-2.0"),
-                |allowed| allowed.iter().any(|item| item == id),
-            ) || self.except(&format!("license:{id}"))
-        };
         let private = policy.private_licenses.as_ref().is_some_and(|registries| {
             manifest
                 .publish
                 .as_ref()
                 .is_some_and(|publish| publish.iter().all(|r| registries.contains(r)))
         });
+        let declared = manifest.license.is_some() || (license.is_some() && policy.clarifications.iter().any(|c| c.package == name));
+        if !private && !declared {
+            self.record("no-license-field", "declare the package license in its manifest".into());
+        }
+        if !private && license.is_none() {
+            self.record("unlicensed", "supply a verified license expression or a recognizable license file".into());
+        }
+        let allowed = |id: &str| {
+            self.except(&format!("license:{id}")) || policy.licenses.as_ref().map_or_else(
+                || matches!(id, "MIT" | "Apache-2.0"),
+                |allowed| allowed.iter().position(|item| item == id).is_some_and(|i| {
+                    self.used.licenses.borrow_mut().insert(i);
+                    true
+                }),
+            )
+        };
         if !private && !license.is_some_and(|s| licensed(s, allowed)) {
             self.record(
                 "license",
@@ -499,16 +544,13 @@ impl Check<'_> {
                 ),
             );
         }
-        if policy
-            .build_scripts
-            .as_ref()
-            .is_some_and(|list| !list.iter().any(|s| s == name))
-            && manifest.crates.iter().any(|c| c.kind == project::CrateKind::Build)
-        {
-            self.record(
-                "build-script",
-                format!("review the build script for `{name}` before allowing it"),
-            );
+        if let Some(list) = &policy.build_scripts
+            && manifest.crates.iter().any(|c| c.kind == project::CrateKind::Build) {
+            if list.iter().any(|s| s == name) {
+                self.used.scripts.borrow_mut().insert(name.to_owned());
+            } else {
+                self.record("build-script", format!("review the build script for `{name}` before allowing it"));
+            }
         }
         if !allowed_source {
             let rule = if self.source_git && self.policy.unknown_git.is_some() {
@@ -580,21 +622,21 @@ fn inspect(
         .filter(|u| u.member())
         .map(|u| names.text(u.package))
         .collect();
-    let mut versions: BTreeMap<&str, BTreeSet<_>> = BTreeMap::new();
+    let mut versions = Versions::new();
     for (i, u) in units.iter().enumerate() {
         let at = plan.actions.package[i] as usize;
         let abi = &plan.actions.abi[at];
         let name = names.text(u.package);
         let version = abi.version.as_deref();
         let release = version.map(ToString::to_string).unwrap_or_default();
-        if !skips.contains(&at) && !policy.full_lock {
-            versions.entry(name).or_default().insert(release.clone());
-        }
         let source = match u.place {
             Place::Member | Place::Path => names.text(u.dir),
             Place::Store { identity, .. } => names.text(identity),
             Place::Git { cargo, .. } => names.text(cargo),
         };
+        if !skips.contains(&at) && !policy.full_lock {
+            versions.entry(name).or_default().insert((release.clone(), source, names.text(u.dir)));
+        }
         packages.insert((name.to_owned(), release, source.to_owned()));
         let mut check = Check {
             source_git: matches!(u.place, Place::Git { .. }),
@@ -687,7 +729,7 @@ fn allowed_path(source: &str) -> bool {
         .all(|p| matches!(p, std::path::Component::Normal(_) | std::path::Component::CurDir))
 }
 
-fn duplicates(versions: BTreeMap<&str, BTreeSet<String>>, policy: &Supply, context: &str, findings: &mut Findings) {
+fn duplicates(versions: Versions<'_>, policy: &Supply, context: &str, findings: &mut Findings) {
     for (name, versions) in versions.into_iter().filter(|(_, versions)| versions.len() > 1) {
         let denied = policy.denied.iter().any(|ban| {
             ban.duplicates
@@ -695,15 +737,22 @@ fn duplicates(versions: BTreeMap<&str, BTreeSet<String>>, policy: &Supply, conte
                 && ban.version.as_ref().is_none_or(|req| {
                     versions
                         .iter()
-                        .any(|text| crate::format::semver::Version::parse(text).is_ok_and(|v| req.matches(&v)))
+                        .any(|(text, _, _)| crate::format::semver::Version::parse(text).is_ok_and(|v| req.matches(&v)))
                 })
         });
+        let releases: BTreeSet<_> = versions.iter().map(|(release, _, _)| release.as_str()).collect();
+        let fix = if releases.len() == versions.len() {
+            "update the requirements to select one version".to_owned()
+        } else {
+            let origins = versions.iter().map(|(version, source, dir)| format!("{version} {source} ({dir})")).collect::<Vec<_>>().join(", ");
+            format!("select one source for each version. The lock contains {origins}")
+        };
         findings
             .entry((
                 name.to_owned(),
-                versions.into_iter().collect::<Vec<_>>().join(", "),
+                releases.into_iter().collect::<Vec<_>>().join(", "),
                 if denied { "denied-duplicates" } else { "duplicates" }.into(),
-                "update the requirements to select one version".into(),
+                fix,
             ))
             .or_default()
             .insert(context.to_owned());
@@ -769,16 +818,22 @@ async fn reviewed_license(
     let result = runtime
         .blocking(0, move || {
             let mut expressions = Vec::new();
-            let choices = file.map_or_else(
-                || {
-                    vec![
-                        PathBuf::from("LICENSE"),
-                        PathBuf::from("LICENSE.txt"),
-                        PathBuf::from("COPYING"),
-                    ]
-                },
-                |p| vec![p],
-            );
+            let mut choices = BTreeSet::new();
+            if rule.is_none() {
+                // Limit directory entries and license files independently of the file byte limit.
+                let mut entries = std::fs::read_dir(&base).ok()?.take(65_537);
+                for (i, entry) in entries.by_ref().enumerate() {
+                    let entry = entry.ok()?;
+                    if i == 65_536 { return None; }
+                    let name = entry.file_name();
+                    if name.to_str().is_some_and(|s| s.starts_with("LICENSE") || s.starts_with("COPYING"))
+                        && entry.file_type().ok()?.is_file() {
+                        choices.insert(PathBuf::from(name));
+                        if choices.len() > 64 { return None; }
+                    }
+                }
+            }
+            choices.extend(file);
             for relative in choices {
                 let path = base.join(relative);
                 let file = match crate::sys::fs::open_regular(&path) {

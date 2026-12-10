@@ -108,17 +108,16 @@ pub(crate) async fn acquire(
     }
     if let Some(trees) = &mut trees {
         while let Some((tree, outcome)) = trees.next().await {
-            match outcome {
-                Err(error) => errors.push(error),
-                Ok(()) => {
-                    if let Some(store) = &store {
-                        for dir in manifests.remove(&tree).into_iter().flatten() {
-                            cx.renew::<crate::engine::inputs::FileDigest>(&store.join(dir).join("Cargo.toml"))
-                                .await?;
-                        }
-                    }
-                }
+            if let Err(error) = outcome {
+                errors.push(error);
+                manifests.remove(&tree);
             }
+        }
+    }
+    // Drain the downloads before borrowing a file worker to refresh the negative manifest reads.
+    if let Some(store) = store {
+        for dir in manifests.into_values().flatten() {
+            cx.renew::<crate::engine::inputs::FileDigest>(&store.join(dir).join("Cargo.toml")).await?;
         }
     }
     Ok(sources)

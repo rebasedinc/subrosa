@@ -40,10 +40,14 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                 ("sources", "unknown-registry", "unknown-registries", "warn"),
                 ("sources", "unknown-git", "unknown-git", "warn"),
                 ("licenses", "unused-license-exception", "unused-licenses", "warn"),
+                ("licenses", "unused-allowed-license", "unused-allowed-licenses", "warn"),
             ] {
                 if !supplied(section, key) {
                     writeln!(text, "{native} = {}", quote(fallback)).unwrap_or_default();
                 }
+            }
+            if !supplied("licenses", "confidence-threshold") {
+                text.push_str("license-confidence = 0.8\n");
             }
             if !supplied("licenses", "allow") {
                 item(&mut text, "licenses", &[]);
@@ -169,11 +173,12 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                         item(&mut text, if git { "git" } else { "registries" }, &converted);
                     }),
                     (true, "advisories", "yanked" | "unused-ignored-advisory")
-                    | (true, "licenses", "unused-license-exception")
+                    | (true, "licenses", "unused-license-exception" | "unused-allowed-license")
                     | (true, "bans", "multiple-versions" | "wildcards") => {
                         let native = match key.name.as_ref() {
                             "unused-ignored-advisory" => "unused-advisories",
                             "unused-license-exception" => "unused-licenses",
+                            "unused-allowed-license" => "unused-allowed-licenses",
                             "multiple-versions" => "duplicates",
                             other => other,
                         };

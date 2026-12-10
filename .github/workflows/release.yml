@@ -136,6 +136,12 @@ jobs:
             cmp "$dir/subrosa-$target/LICENSE" "$GITHUB_WORKSPACE/LICENSE"
             actual=$(PATH='' "$binary" --version)
             test "${actual%$'\r'}" = "subrosa ${version#subrosa-v} ($GITHUB_SHA)"
+            report=(python3 "$GITHUB_WORKSPACE/.github/verify-release-report.py" "$binary" "$target" "$GITHUB_SHA")
+            case "$RUNNER_OS" in
+              Linux) sudo -n unshare --net --setgid="$(id -g)" --setuid="$(id -u)" -- "${report[@]}" ;;
+              macOS) sandbox-exec -p '(version 1)(allow default)(deny network*)' "${report[@]}" ;;
+              Windows) "${report[@]}" ;;
+            esac
           done
 
       - uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2

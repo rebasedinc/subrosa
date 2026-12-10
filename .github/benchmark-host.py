@@ -53,9 +53,11 @@ def run_host(args):
         env.pop(inherited, None)
     windows = os.name == "nt"
     linux = platform.system() == "Linux"
-    if linux:
-        temporary = scratch / "tmp"
-        temporary.mkdir(mode=0o700)
+    short = tempfile.TemporaryDirectory(prefix="", dir="/tmp") if linux else None
+    if short:
+        # Keep socket paths short and store build data on the checkout volume.
+        temporary = Path(short.name) / "t"
+        temporary.symlink_to(scratch, target_is_directory=True)
         env["TMPDIR"] = str(temporary)
     suffix = ".exe" if windows else ""
     copies = {}
@@ -245,6 +247,8 @@ def run_host(args):
             else:
                 run("cargo-"+project, command, candidate, measured=True)
     finally:
+        if short:
+            short.cleanup()
         (out / "host-run.json").write_text(json.dumps({"source": args.sha, "baseline": args.baseline,
             "native_host": platform.platform(), "arch": platform.machine(), "scratch": str(scratch),
             "minutes_budget": args.minutes, "elapsed_seconds": round(time.monotonic()-started, 3)}, indent=2) + "\n")

@@ -363,7 +363,7 @@ fn a_first_import_makes_its_store_below_the_workspace() {
 }
 
 /// Contract (and The trial): `sr import --check` imports into a private
-/// copy of the workspace, builds the copy with a private store, and writes nothing. The workspace keeps each entry and
+/// copy of the workspace. A check reuses the machine store. An explicit trial measures five phases. The workspace keeps each entry and
 /// each byte, and the store keeps no entry of the operation. Its report is the report of `sr import`. Its summary and
 /// its `report` record say that it wrote nothing, and name the Cargo files of the fixture, with `rust-toolchain.toml`.
 /// The copy leaves out each directory that holds a `CACHEDIR.TAG`. The trial gives its
@@ -415,7 +415,7 @@ fn an_import_check_writes_nothing_and_builds_a_private_copy() {
     write_files(&root, &files);
     write_files(&root, &cache);
     let before = tree(&root);
-    let (code, stdout, stderr) = check(&root, &store, "human", &[]);
+    let (code, stdout, stderr) = check(&root, &store, ["--trial", "human"], &[]);
     assert_eq!((code, stdout.as_str()), (Some(0), ""), "{stderr}");
     assert_eq!(tree(&root), before);
     let own: Vec<&str> = (stderr.lines())
@@ -453,7 +453,7 @@ fn an_import_check_writes_nothing_and_builds_a_private_copy() {
     let wanted = format!(" · 4 manifests and 1 lock, not written{end}");
     let (head, finished) = stderr.split_once("Finished import check in ").unwrap_or_default();
     assert!(head.ends_with(&cargo) && finished.ends_with(&wanted), "{stderr}");
-    let (code, stdout, _) = check(&root, &store, "json", &[]);
+    let (code, stdout, _) = check(&root, &store, ["--check", "json"], &[]);
     let bytes: usize = files.iter().map(|(_, text)| text.len()).sum();
     let copy = format!("{{\"type\":\"copy\",\"files\":8,\"bytes\":{bytes},\"wall\":");
     assert_eq!(
@@ -463,13 +463,7 @@ fn an_import_check_writes_nothing_and_builds_a_private_copy() {
     );
     assert_eq!(
         trial_records(&stdout),
-        [
-            r#"{"type":"trial","phase":"fetch","sources":0,"components":0}"#,
-            r#"{"type":"trial","phase":"cold build","compiled":3,"reused":0}"#,
-            r#"{"type":"trial","phase":"warm no-op","compiled":0,"reused":3}"#,
-            r#"{"type":"trial","phase":"second worktree","compiled":0,"reused":3}"#,
-            r#"{"type":"trial","phase":"leaf edit","compiled":1,"reused":2,"file":"app/src/main.rs"}"#,
-        ],
+        [r#"{"type":"trial","phase":"build","compiled":3,"reused":0}"#],
         "{stdout}"
     );
     let [unsupported, boundary, facility] = counts;
@@ -481,6 +475,9 @@ fn an_import_check_writes_nothing_and_builds_a_private_copy() {
     );
     assert_eq!(stdout.lines().last(), Some(report.as_str()), "{stdout}");
     assert_eq!(tree(&root), before);
+    let (code, repeated, stderr) = check(&root, &store, ["--check", "json"], &[]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(trial_records(&repeated), [r#"{"type":"trial","phase":"build","compiled":0,"reused":3}"#]);
     assert_eq!(fs::read_dir(store.join("tmp")).unwrap().count(), 0);
 }
 
@@ -535,7 +532,7 @@ fn an_import_check_names_each_question_of_build_time_code() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     }
-    let (code, _, stderr) = check(&root, &store, "human", &[]);
+    let (code, _, stderr) = check(&root, &store, ["--check", "human"], &[]);
     let own: Vec<&str> = (stderr.lines())
         .filter(|line| line.starts_with("warning[") && !inherited::foreign(line.split_once("]: ").unwrap().1, &root))
         .collect();
@@ -577,7 +574,7 @@ fn an_import_check_that_does_not_build_exits_1() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     }
-    let (code, stdout, _) = check(&root, &store, "json", &[]);
+    let (code, stdout, _) = check(&root, &store, ["--check", "json"], &[]);
     let errors: Vec<&str> = (stdout.lines())
         .filter(|line| line.contains(r#""severity":"error""#))
         .collect();
@@ -593,17 +590,14 @@ fn an_import_check_that_does_not_build_exits_1() {
     );
     assert_eq!(
         trial_records(&stdout),
-        [
-            r#"{"type":"trial","phase":"fetch","sources":0,"components":0}"#,
-            r#"{"type":"trial","phase":"cold build","compiled":2,"reused":0,"failed":true}"#,
-        ],
+        [r#"{"type":"trial","phase":"build","compiled":2,"reused":0,"failed":true}"#],
         "{stdout}"
     );
     assert_eq!(fs::read_dir(store.join("tmp")).unwrap().count(), 0);
 
     fs::remove_file(root.join("build.rs")).unwrap();
     fs::write(root.join("src/lib.rs"), "compile_error!(\"select a database\");\n").unwrap();
-    let (code, stdout, stderr) = check(&root, &store, "json", &[]);
+    let (code, stdout, stderr) = check(&root, &store, ["--check", "json"], &[]);
     assert_eq!((code, stderr.as_str()), (Some(1), ""), "{stdout}");
     let records: Vec<json::Json> = stdout.lines().map(json::Json::parse).collect();
     let errors: Vec<&json::Json> = records
@@ -625,10 +619,7 @@ fn an_import_check_that_does_not_build_exits_1() {
     assert_eq!(lines[3], "1 | compile_error!(\"select a database\");");
     assert_eq!(
         trial_records(&stdout),
-        [
-            r#"{"type":"trial","phase":"fetch","sources":0,"components":0}"#,
-            r#"{"type":"trial","phase":"cold build","compiled":1,"reused":0,"failed":true}"#,
-        ],
+        [r#"{"type":"trial","phase":"build","compiled":1,"reused":0,"failed":true}"#],
         "{stdout}"
     );
     assert_eq!(fs::read_dir(store.join("tmp")).unwrap().count(), 0);
@@ -654,7 +645,7 @@ fn an_import_check_that_does_not_build_exits_1() {
         fs::write(dir.join(path), text).unwrap();
     }
     let registry = format!("index={}", dir.join("registry").display());
-    let (code, stdout, stderr) = check(&root, &store, "json", &[&registry]);
+    let (code, stdout, stderr) = check(&root, &store, ["--check", "json"], &[&registry]);
     let phases: Vec<&str> = (stdout.lines())
         .filter_map(|line| line.strip_prefix(r#"{"type":"trial","phase":""#)?.split('"').next())
         .collect();
@@ -664,14 +655,14 @@ fn an_import_check_that_does_not_build_exits_1() {
             phases.as_slice(),
             stdout.contains("because the store lacks a tree")
         ),
-        (Some(1), &["fetch"][..], false),
+        (Some(1), &["build"][..], false),
         "{stdout}{stderr}"
     );
 }
 
 /// An import preview can generate bindings beside a schema above the workspace root.
 /// A link to the saved schema directory lets that generator replace the user's bindings.
-/// All five private phases pass. The saved bindings and Git index keep their bytes.
+/// The private build passes. The saved bindings and Git index keep their bytes.
 /// On Unix the checkout also holds a file and a directory that the user cannot read, and a socket. `sr import` reads
 /// none of them, so the preview passes too. Catches a copy that stops at such an entry with SR3007.
 #[test]
@@ -717,7 +708,7 @@ fn an_import_check_reads_a_path_above_the_root_in_the_repository() {
             std::os::unix::net::UnixListener::bind(repo.join("daemon.sock")).unwrap(),
         )
     };
-    let (code, stdout, _) = check(&repo.join("rust"), &store, "json", &[]);
+    let (code, stdout, _) = check(&repo.join("rust"), &store, ["--check", "json"], &[]);
     // The fixture goes at the end of the test, which needs each entry readable.
     #[cfg(unix)]
     for (path, mode) in closed.iter().zip([0o600, 0o700]) {
@@ -727,7 +718,7 @@ fn an_import_check_reads_a_path_above_the_root_in_the_repository() {
     let phases: Vec<&str> = (stdout.lines())
         .filter_map(|line| line.strip_prefix(r#"{"type":"trial","phase":""#)?.split('"').next())
         .collect();
-    let all = ["fetch", "cold build", "warm no-op", "second worktree", "leaf edit"];
+    let all = ["build"];
     assert_eq!((code, phases.as_slice()), (Some(0), &all[..]), "{stdout}");
     assert_eq!(
         fs::read_to_string(repo.join("proto/bindings.rs")).unwrap(),
@@ -851,7 +842,7 @@ fn an_import_check_copies_each_path_package_outside_the_workspace() {
         // The lock reads no file of this name, so the copy leaves it out.
         fs::write(saved.join("notes.txt"), "saved\n").unwrap();
         let before = tree(&saved);
-        let (code, stdout, stderr) = check(&saved.join("ws"), &store, "json", &[&registry]);
+        let (code, stdout, stderr) = check(&saved.join("ws"), &store, ["--check", "json"], &[&registry]);
         let errors: Vec<&str> = (stdout.lines())
             .filter(|line| line.contains(r#""severity":"error""#))
             .collect();
@@ -866,23 +857,9 @@ fn an_import_check_copies_each_path_package_outside_the_workspace() {
         let (first, last) = (stdout.lines().next().unwrap(), stdout.lines().last().unwrap());
         assert!(first.starts_with(&copy) && last.ends_with(exported), "{case}: {stdout}");
         // The second worktree is a moved copy. This contract does not give its counts for a package outside the root.
-        let trial = trial_records(&stdout);
-        let phases: Vec<&str> = (trial.iter())
-            .filter_map(|record| record.strip_prefix(r#"{"type":"trial","phase":""#)?.split('"').next())
-            .collect();
-        let all = ["fetch", "cold build", "warm no-op", "second worktree", "leaf edit"];
-        assert_eq!(phases, all, "{case}: {stdout}");
         assert_eq!(
-            [&trial[0], &trial[1], &trial[2], &trial[4]],
-            [
-                &r#"{"type":"trial","phase":"fetch","sources":0,"components":0}"#.to_owned(),
-                &format!(r#"{{"type":"trial","phase":"cold build","compiled":{crates},"reused":0}}"#),
-                &format!(r#"{{"type":"trial","phase":"warm no-op","compiled":0,"reused":{crates}}}"#),
-                &format!(
-                    r#"{{"type":"trial","phase":"leaf edit","compiled":1,"reused":{},"file":"src/main.rs"}}"#,
-                    crates - 1
-                ),
-            ],
+            trial_records(&stdout),
+            [format!(r#"{{"type":"trial","phase":"build","compiled":{crates},"reused":0}}"#)],
             "{case}: {stdout}"
         );
         assert_eq!(tree(&saved), before, "{case}");
@@ -946,7 +923,7 @@ fn an_import_check_stops_at_the_bound_of_its_copy() {
         let (wide, length) = (dir.join(wide), (4 << 30) + 1);
         fs::File::create(&wide).unwrap().set_len(length).unwrap();
         let store = dir.join(named).with_extension("store");
-        let (code, stdout, stderr) = check(&dir.join(root), &store, "json", &[]);
+        let (code, stdout, stderr) = check(&dir.join(root), &store, ["--check", "json"], &[]);
         assert_eq!((code, stderr.as_str()), (Some(1), ""), "{named}: {stdout}");
         let records: Vec<json::Json> = stdout.lines().map(json::Json::parse).collect();
         let kinds: Vec<&str> = (records.iter())
@@ -1019,7 +996,7 @@ fn an_import_check_copies_no_directory_above_the_top_of_the_file_system() {
         fs::write(path, text).unwrap();
     }
     let before = [tree(&root), tree(&dir.join("companion"))];
-    let (code, stdout, stderr) = check(&root, &store, "json", &[]);
+    let (code, stdout, stderr) = check(&root, &store, ["--check", "json"], &[]);
     let records: Vec<json::Json> = stdout.lines().map(json::Json::parse).collect();
     let errors: Vec<&json::Json> = (records.iter())
         .filter(|record| record.get("severity").text() == "error")
@@ -1099,11 +1076,11 @@ fn an_import_check_writes_no_file_of_the_repository_of_a_linked_worktree() {
     };
     let index = main.join(".git/worktrees/linked/index");
     let before = (stamps(), fs::read(&index).unwrap(), tree(&linked));
-    let (code, stdout, stderr) = check(&linked, &store, "json", &[]);
+    let (code, stdout, stderr) = check(&linked, &store, ["--check", "json"], &[]);
     let phases: Vec<&str> = (stdout.lines())
         .filter_map(|line| line.strip_prefix(r#"{"type":"trial","phase":""#)?.split('"').next())
         .collect();
-    let all = ["fetch", "cold build", "warm no-op", "second worktree", "leaf edit"];
+    let all = ["build"];
     assert_eq!((code, phases.as_slice()), (Some(0), &all[..]), "{stdout}{stderr}");
     let after = (stamps(), fs::read(&index).unwrap(), tree(&linked));
     assert!(after == before, "the preview wrote the repository of the user");
@@ -1164,7 +1141,7 @@ fn an_import_check_builds_a_copy_of_an_absolute_path_dependency() {
         }
         git::run(&repo, &["init", "--quiet"]);
         let before = tree(&generator);
-        let (code, stdout, stderr) = check(&repo.join("ws"), &store, "json", &[]);
+        let (code, stdout, stderr) = check(&repo.join("ws"), &store, ["--check", "json"], &[]);
         let phases: Vec<&str> = (stdout.lines())
             .filter_map(|line| line.strip_prefix(r#"{"type":"trial","phase":""#)?.split('"').next())
             .collect();
@@ -1176,7 +1153,7 @@ fn an_import_check_builds_a_copy_of_an_absolute_path_dependency() {
                     error.get("message").text().to_owned(),
                 )
             });
-        let all = ["fetch", "cold build", "warm no-op", "second worktree", "leaf edit"];
+        let all = ["build"];
         assert_eq!(
             (code, phases.as_slice(), error),
             (Some(0), &all[..], None),
@@ -1186,7 +1163,7 @@ fn an_import_check_builds_a_copy_of_an_absolute_path_dependency() {
     }
 }
 
-fn check(root: &Path, store: &Path, format: &str, keys: &[&str]) -> (Option<i32>, String, String) {
+fn check(root: &Path, store: &Path, [mode, format]: [&str; 2], keys: &[&str]) -> (Option<i32>, String, String) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_sr"));
     command.args(["--set", &format!("store={}", store.display())]);
     for key in keys {
@@ -1196,7 +1173,7 @@ fn check(root: &Path, store: &Path, format: &str, keys: &[&str]) -> (Option<i32>
         command.args(["--set", &format!("{key}={value}")]);
     }
     command
-        .args(["import", "--check", "--format", format])
+        .args(["import", mode, "--format", format])
         .current_dir(root);
     host(&mut command);
     let output = command.output().unwrap();

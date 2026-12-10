@@ -255,10 +255,8 @@ pub struct Phase {
 }
 
 /// Imports the Cargo workspace that holds `start` into a private copy, and writes nothing in the workspace.
-/// The copy and its private store are in the directory of an operation of the store of the machine keys of
-/// `set`, which the check removes before it returns. When the report has no error, the trial builds the copy. The
-/// report is that of [`import()`], with the errors of a phase of the trial that fails, and SR5022 for a file that the
-/// removal leaves.
+/// The check builds the copy once with the configured store. It removes the copy before returning.
+/// A failed build contributes its diagnostics. SR5022 reports a file that cleanup leaves.
 ///
 /// # Errors
 ///
@@ -269,6 +267,17 @@ pub async fn check(
     start: &Path,
     env: &Variables,
     set: &[(String, String)],
+) -> Result<Checked, Vec<Diagnostic>> {
+    preview(runtime, start, env, set, false).await
+}
+
+/// Builds the private copy once, or measures the five phases with an empty store when `timed` is set.
+pub(crate) async fn preview(
+    runtime: &rt::Context,
+    start: &Path,
+    env: &Variables,
+    set: &[(String, String)],
+    timed: bool,
 ) -> Result<Checked, Vec<Diagnostic>> {
     let start = std::path::absolute(start).unwrap_or_else(|_| start.to_path_buf());
     let request = query::Request {
@@ -293,7 +302,7 @@ pub async fn check(
     let private = (runtime.blocking(0, move || begun.dir()).await)
         .map(|dir| Private(dir.join("import")))
         .map_err(|error| vec![unwritten(format!("cannot begin an operation of the store: {error}"))])?;
-    let mut checked = checked(runtime, (&start, &private.0), env, set).await;
+    let mut checked = checked(runtime, (&start, &private.0), env, set, timed).await;
     let (removed, ended) = runtime
         .blocking(0, move || (private.remove(), operation.end(Vec::new())))
         .await;
@@ -333,7 +342,7 @@ impl Drop for Private {
     }
 }
 
-/// The import of [`check`] into `private`, the private directory of its operation: its store in `store/`, and the
+/// The import of [`check`] into `private`, with an optional empty timing store in `store/`, and the
 /// copy of the workspace in `tree/`. It copies sibling files up to the nearest checkout so a generator can edit them
 /// without changing the saved files. A workspace outside a checkout uses its own root. The copy takes each directory
 /// outside the workspace that the lock reads in the same way ([`outside`]). So the lock and the trial read each path
@@ -344,9 +353,12 @@ async fn checked(
     (start, private): (&Path, &Path),
     env: &Variables,
     set: &[(String, String)],
+    timed: bool,
 ) -> Result<Checked, Vec<Diagnostic>> {
     let mut set = set.to_vec();
-    set.push(("store".to_owned(), private.join("store").display().to_string()));
+    if timed {
+        set.push(("store".to_owned(), private.join("store").display().to_string()));
+    }
     let mut engine = Engine::new(runtime, env.clone());
     let planned = plan(runtime, &mut engine, start, (env, &set)).await?;
     let (outside, mut absolute) = outside(runtime, &mut engine, &planned).await?;
@@ -420,7 +432,7 @@ async fn checked(
     // An import whose report has an error is not done, so it builds nothing.
     if !(lines.iter()).any(|line| line.diagnostic.severity == Severity::Error) {
         let added;
-        (phases, added) = trial(runtime, (private, &copy), env, &set).await;
+        (phases, added) = trial(runtime, (private, &copy), env, &set, timed).await;
         lines.extend(added);
     }
     imported.report = import::ordered(lines);
@@ -588,7 +600,7 @@ fn relocate(files: &[PathBuf], locations: &[(PathBuf, PathBuf)], tree: &Path) ->
 }
 
 /// Runs the trial of a check in the copy `copy` in `tree/` of `private`. Each phase is one
-/// child `sr` with the machine keys of `set`, which name the private store. The second worktree renames `tree/` to
+/// child `sr` with the machine keys of `set`. A timed trial uses a private store. The second worktree renames `tree/` to
 /// `moved/`. Gives each phase that ran, and the lines that the trial adds to the report: a SR3008 line for each
 /// question of the build-time code of the cold build, and the errors of the phase that failed, after which no phase
 /// runs. A copy with no leaf crate runs no leaf edit.
@@ -597,10 +609,14 @@ async fn trial(
     (private, copy): (&Path, &Path),
     env: &Variables,
     set: &[(String, String)],
+    timed: bool,
 ) -> (Vec<Phase>, Vec<Line>) {
-    let leaf = match leaf(runtime, copy, env).await {
+    let leaf = match timed {
+        false => None,
+        true => match leaf(runtime, copy, env).await {
         Ok(leaf) => leaf,
         Err(errors) => return (Vec::new(), errors.into_iter().map(Line::from).collect()),
+        },
     };
     let program = match std::env::current_exe() {
         Ok(program) => program,
@@ -612,13 +628,18 @@ async fn trial(
     let (tree, moved) = (private.join("tree"), private.join("moved"));
     let worktree = moved.join(copy.strip_prefix(&tree).unwrap_or(copy));
     let (mut phases, mut lines) = (Vec::new(), Vec::new());
-    for (name, dir) in [
+    let steps: &[(&str, &Path)] = if timed {
+        &[
         ("fetch", copy),
         ("cold build", copy),
         ("warm no-op", copy),
         ("second worktree", &worktree),
         ("leaf edit", &worktree),
-    ] {
+        ]
+    } else {
+        &[("build", copy)]
+    };
+    for &(name, dir) in steps {
         let prepared = match (name, &leaf) {
             // A new path is a new workspace: no state, no slots, and no `target/`, so each output comes from the store.
             ("second worktree", _) => {
@@ -650,7 +671,7 @@ async fn trial(
             Err((phase, errors)) => (phase, Vec::new(), errors),
         };
         // Each action runs in the cold build, so its questions are each question of the build-time code.
-        if name == "cold build" {
+        if matches!(name, "build" | "cold build") {
             lines.extend(asked);
         }
         if let Some(mut phase) = phase {

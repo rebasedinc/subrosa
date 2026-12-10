@@ -65,11 +65,10 @@ These steps use `semver` 1.0.28. The examples show the final status line of each
    [Try CI on a Cargo workspace](ci.md#try-ci-on-a-cargo-workspace)
    To remove the trial outputs, run `sr clean`.
 
-5. To try native manifests, preview the import in a private copy.
+5. Preview the import in a private copy. The preview builds once with the machine store.
 
    ```console
    $ sr import --check
-   Finished import check in 59.10s · 2 manifests and 2 locks, not written · 4 unsupported, 7 at a boundary, 6 native facilities
    ```
 
 6. Review the warnings. Import the checkout.

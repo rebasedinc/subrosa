@@ -28,10 +28,11 @@ pub(super) async fn run(
 ) -> Result<(), Failed> {
     let started = Instant::now();
     let inputs = inputs(parsed)?;
-    let check = parsed.flag("check");
+    let timed = parsed.flag("trial");
+    let check = timed || parsed.flag("check");
     let (imported, copied, trial) = match check {
         true => {
-            let checked = import::check(runtime, Path::new("."), &inputs.env, &inputs.set).await;
+            let checked = import::preview(runtime, Path::new("."), &inputs.env, &inputs.set, timed).await;
             let checked = checked.map_err(|errors| (errors, EXIT_FAILED))?;
             (checked.imported, Some((checked.copied, checked.copy)), checked.trial)
         }
@@ -75,7 +76,9 @@ pub(super) async fn run(
     lock::report(&imported.resolved, true, format, environment, (stdout, stderr));
     match format {
         Format::Human if !trial.is_empty() => {
-            stderr.push_str("Trial in a private copy, with an empty store\n");
+            if timed {
+                stderr.push_str("Trial in a private copy, with an empty store\n");
+            }
             for phase in &trial {
                 let time = duration(phase.wall);
                 writeln!(stderr, "  {:<16}{time:>7}   {}", phase.name, counted(phase)).unwrap_or_default();

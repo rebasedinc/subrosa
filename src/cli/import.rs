@@ -1,6 +1,6 @@
 //! `sr import`: writes native manifests and a lock for a Cargo workspace and prints the report.
 
-use std::{fmt::Write as _, io::Write, path::Path, time::Instant};
+use std::{fmt::Write as _, io::{self, IsTerminal, Read, Write}, path::Path, time::{Duration, Instant}};
 
 use super::{
     EXIT_FAILED, Environment, Failed, Format,
@@ -30,6 +30,12 @@ pub(super) async fn run(
     let inputs = inputs(parsed)?;
     let timed = parsed.flag("trial");
     let check = timed || parsed.flag("check");
+    let apply = parsed.flag("apply-fixes");
+    if check && apply {
+        let error = crate::diagnostic::Diagnostic::error("SR0004", "`--apply-fixes` requires a writable import")
+            .help("run `sr import --apply-fixes` after the preview");
+        return Err((vec![error], super::EXIT_USAGE));
+    }
     let (imported, copied, trial) = match check {
         true => {
             let checked = import::preview(runtime, Path::new("."), &inputs.env, &inputs.set, timed).await;
@@ -37,13 +43,21 @@ pub(super) async fn run(
             (checked.imported, Some((checked.copied, checked.copy)), checked.trial)
         }
         false => {
-            let imported = import::import(runtime, Path::new("."), &inputs.env, &inputs.set).await;
+            let choose: Option<fn(&[String]) -> bool> = if apply {
+                Some(|_| true)
+            } else if format == Format::Human && io::stdin().is_terminal() && io::stderr().is_terminal()
+                && std::env::var_os("CI").is_none() {
+                Some(confirm)
+            } else {
+                None
+            };
+            let imported = import::with_fixes(runtime, Path::new("."), &inputs.env, &inputs.set, choose).await;
             (imported.map_err(|errors| (errors, EXIT_FAILED))?, None, Vec::new())
         }
     };
     let mut line = Writer::new();
     // A check writes no file, so it names none.
-    for file in imported.written.iter().chain(&imported.locks).filter(|_| !check) {
+    for file in imported.written.iter().chain(&imported.locks).chain(&imported.fixed).filter(|_| !check) {
         // A closed output ends the results. It is not a failure.
         let written = match format {
             Format::Human => writeln!(stdout, "wrote {file}"),
@@ -178,6 +192,25 @@ pub(super) async fn run(
         return Err((Vec::new(), EXIT_FAILED));
     }
     Ok(())
+}
+
+/// A terminal user has two minutes to accept all listed task edits. EOF or a closed terminal declines them.
+fn confirm(files: &[String]) -> bool {
+    let mut out = io::stderr().lock();
+    for file in files {
+        if writeln!(out, "Replace Cargo commands in {file}").is_err() { return false; }
+    }
+    if write!(out, "Apply these fixes? [y/N] ").and_then(|()| out.flush()).is_err() { return false; }
+    drop(out);
+    let (send, reply) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut answer = String::new();
+        let accepted = io::BufRead::read_line(&mut io::stdin().lock().take(16), &mut answer).is_ok()
+            && matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes");
+        // The prompt can expire while the terminal waits for input.
+        let _ = send.send(accepted);
+    });
+    reply.recv_timeout(Duration::from_secs(120)).unwrap_or(false)
 }
 
 /// The line of the Cargo files of an import, for people: the files that the import wrote the

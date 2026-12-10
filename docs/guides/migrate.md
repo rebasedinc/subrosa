@@ -56,6 +56,10 @@ A Cargo patch scoped to a source URL stops migration with SR3003. The Cargo file
 
 ## Apply the import
 
+Run `sr import --apply-fixes` to update literal Cargo commands in `justfile` and `Makefile.toml`.
+In a terminal, `sr import` lists the affected files and asks before it edits them.
+CI and agents must pass the flag to apply the edits. Review any remaining commands in the import report.
+
 1. Run the import in a clean worktree. The first four lines below name the native files of the example.
 
    ```console

@@ -16,6 +16,34 @@ fn write_files(dir: &Path, files: &[(&str, impl AsRef<[u8]>)]) {
     }
 }
 
+/// An unattended import edits task files only with explicit consent. Literal commands change and shell data stays.
+#[test]
+fn an_import_applies_only_literal_commands_with_consent() {
+    let dir = scratch::Scratch::new("import-recipes").unwrap();
+    let cargo = "[package]\nname = \"recipe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let just = "build:\r\n    @cargo build --release\r\ncheck:\r\n    cargo check\r\nexample:\r\n    echo 'cargo test'\r\nscript:\r\n    #!/bin/sh\r\n    cargo build\r\ncustom:\r\n    cargo unknown\r\n";
+    let make = "[tasks.test]\ncommand = 'cargo' # keep\nargs = ['test', '--locked']\n[tasks.example]\ncommand = 'echo'\nargs = ['cargo']\n[tasks.other]\ncommand = 'cargo'\nargs = ['+nightly', 'build']\n";
+    for apply in [false, true] {
+        let root = dir.join(if apply { "apply" } else { "default" });
+        write_files(&root, &[("Cargo.toml", cargo), ("src/lib.rs", ""), ("justfile", just), ("Makefile.toml", make)]);
+        let mut command = support::sr(&root);
+        command.args(["--set", "dist=", "import", "--format", "json"]);
+        if apply { command.arg("--apply-fixes"); }
+        let result = command.output().unwrap();
+        assert_eq!(result.status.code(), Some(0), "{}", String::from_utf8_lossy(&result.stdout));
+        assert_eq!(result.stderr, b"");
+        let expected = if apply { just.replacen("cargo build", "sr build", 1).replace("cargo check", "sr check") } else { just.to_owned() };
+        assert_eq!(fs::read(root.join("justfile")).unwrap(), expected.as_bytes());
+        let expected = if apply { make.replacen("'cargo' #", "'sr' #", 1) } else { make.to_owned() };
+        assert_eq!(fs::read(root.join("Makefile.toml")).unwrap(), expected.as_bytes());
+        let stdout = String::from_utf8(result.stdout).unwrap();
+        for file in ["justfile", "Makefile.toml"] {
+            let record = format!(r#"{{"type":"import","file":"{file}"}}"#);
+            assert_eq!(stdout.lines().any(|line| line == record), apply, "{stdout}");
+        }
+    }
+}
+
 /// Contract: an import whose report has only warnings exits 0. It
 /// names each manifest that it writes with `/` on each host, as its report does. For people, a line names the Cargo
 /// files that the import writes the export over, and the summary line after it counts the lines of each

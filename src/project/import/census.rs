@@ -117,13 +117,13 @@ const TOOLS: &[(Found, &str, &[&str], &str)] = &[
         Found::File("Makefile.toml"),
         "cargo-make",
         &["its tasks run commands of Cargo"],
-        "change each `cargo` command of its tasks into the `sr` command",
+        "run `sr import --apply-fixes` to replace supported Cargo commands in its tasks",
     ),
     (
         Found::File("justfile"),
         "just",
         &["its recipes can run commands of Cargo"],
-        "change each `cargo` command of its recipes into the `sr` command",
+        "run `sr import --apply-fixes` to replace supported Cargo commands in its recipes",
     ),
     (
         Found::File("Cross.toml"),

@@ -54,6 +54,8 @@ pub struct Imported {
     pub cargo: Vec<String>,
     /// Each file of the export that the import wrote at the path of a Cargo file that it read, in path order.
     pub exported: Vec<String>,
+    /// Each task file that the import updated with the consent of the caller.
+    pub fixed: Vec<String>,
 }
 
 /// Imports the Cargo workspace that holds `start`, and locks it with the machine keys of `set`. The errors of the lock
@@ -77,11 +79,22 @@ pub async fn import(
     env: &Variables,
     set: &[(String, String)],
 ) -> Result<Imported, Vec<Diagnostic>> {
+    with_fixes(runtime, start, env, set, None).await
+}
+
+/// Imports the workspace and offers the caller each task file with a mechanical fix.
+pub(crate) async fn with_fixes(
+    runtime: &rt::Context,
+    start: &Path,
+    env: &Variables,
+    set: &[(String, String)],
+    choose: Option<fn(&[String]) -> bool>,
+) -> Result<Imported, Vec<Diagnostic>> {
     let start = std::path::absolute(start).unwrap_or_else(|_| start.to_path_buf());
     let mut engine = Engine::new(runtime, env.clone());
     let mut planned = plan(runtime, &mut engine, &start, (env, set)).await?;
     let (root, recovered) = (planned.root.clone(), planned.recovered.take());
-    let (mut imported, mut lines) = match write(runtime, engine, planned, (&root, env, set)).await {
+    let (mut imported, mut lines) = match write(runtime, engine, planned, (&root, env, set), choose).await {
         Ok(written) => written,
         Err(errors) => return Err(recovered.into_iter().chain(errors).collect()),
     };
@@ -427,7 +440,7 @@ async fn checked(
         ]);
     }
     let wall = started.elapsed();
-    let (mut imported, mut lines) = write(runtime, engine, planned, (&copy, env, &set)).await?;
+    let (mut imported, mut lines) = write(runtime, engine, planned, (&copy, env, &set), None).await?;
     let mut phases = Vec::new();
     // An import whose report has an error is not done, so it builds nothing.
     if !(lines.iter()).any(|line| line.diagnostic.severity == Severity::Error) {
@@ -1175,8 +1188,10 @@ async fn export(
     (dest, cargo, olds): (&Path, &[String], &[Option<Vec<u8>>]),
     (removed, state): (bool, Option<PathBuf>),
     report: &mut Vec<Line>,
-) -> Vec<String> {
+    choose: Option<fn(&[String]) -> bool>,
+) -> (Vec<String>, Vec<String>) {
     let mut exported = Vec::new();
+    let mut fixed = Vec::new();
     if !report.iter().any(|line| line.diagnostic.severity == Severity::Error) {
         let unwritten = |message: String| {
             Diagnostic::error("SR3007", message)
@@ -1186,20 +1201,39 @@ async fn export(
         let failed = |path: &Path, error: &dyn std::fmt::Display| {
             unwritten(format!("cannot write the export over `{}`: {error}", path.display()))
         };
+        let recipes: Vec<_> = report.iter().filter(|line| import::recipe(&line.file)).map(|line| line.file.as_str()).collect();
         let write = async |session: &mut query::Session, export: Export| -> Result<Written, Vec<Diagnostic>> {
-            let (edits, backs, paths) = over(export.files, (cargo, olds), dest);
+            let (mut edits, mut backs, mut paths) = over(export.files, (cargo, olds), dest);
+            if let Some(choose) = choose {
+                let mut fixes = Vec::new();
+                for &file in &recipes {
+                    let path = dest.join(file);
+                    if let Some(old) = session.engine.read(runtime, &path).await?
+                        && let Some(new) = import::fix_recipe(file, &old)
+                    {
+                        let edit = Edit { path, base: Some(B3::of(&old)), bytes: Some(new.into_bytes()) };
+                        fixes.push((file.to_owned(), edit.back(Some(old.to_vec())), edit));
+                    }
+                }
+                let names: Vec<_> = fixes.iter().map(|(file, ..)| file.clone()).collect();
+                if !names.is_empty() && runtime.blocking(0, move || choose(&names)).await {
+                    for (file, back, edit) in fixes {
+                        paths.push(file);
+                        backs.push(back);
+                        edits.push(edit);
+                    }
+                }
+            }
             // The export holds `rust-toolchain.toml` only when the root names a channel, so its check comes now, after
             // the native set.
-            let toolchain: Vec<String> = (paths.iter())
-                .filter(|path| *path == "rust-toolchain.toml")
-                .flat_map(|path| [path.clone()].into_iter().chain(removed.then(|| LEGACY.to_owned())))
-                .collect();
+            let checked = paths.iter().filter(|path| *path == "rust-toolchain.toml" || import::recipe(path))
+                .cloned().chain(removed.then(|| LEGACY.to_owned())).collect();
             let way = "replace the link with the file that it names, then run `sr export`";
             let stopped = |mut error: Diagnostic| {
                 error.help = vec![way.to_owned()];
                 error.note("the native files hold the import, and each Cargo file keeps its bytes")
             };
-            (super::export::confined(runtime, dest, toolchain).await)
+            (super::export::confined(runtime, dest, checked).await)
                 .map_err(|errors| errors.into_iter().map(stopped).collect::<Vec<_>>())?;
             for edit in &edits {
                 session.engine.wrote(&edit.path)?;
@@ -1250,7 +1284,7 @@ async fn export(
                     .collect();
                 report.extend(lines);
                 if refused.is_none() {
-                    exported.clone_from(&paths);
+                    (fixed, exported) = paths.iter().cloned().partition(|path| import::recipe(path));
                 }
                 report.extend(refused.map(Line::from));
                 targets = paths;
@@ -1271,7 +1305,7 @@ async fn export(
             }
         }
     }
-    exported
+    (exported, fixed)
 }
 
 /// Writes the files of `planned` into the directory `dest`, which holds the workspace of `planned.root`. Then it loads
@@ -1283,6 +1317,7 @@ async fn write(
     mut engine: Engine,
     planned: Planned,
     (dest, env, set): (&Path, &Variables, &[(String, String)]),
+    choose: Option<fn(&[String]) -> bool>,
 ) -> Result<(Imported, Vec<Line>), Vec<Diagnostic>> {
     let Planned {
         root,
@@ -1466,7 +1501,7 @@ async fn write(
         }
     }
     let removed = cargo.iter().any(|file| file == LEGACY);
-    let exported = export(runtime, &request, (dest, &cargo, &olds), (removed, state), &mut report).await;
+    let (exported, fixed) = export(runtime, &request, (dest, &cargo, &olds), (removed, state), &mut report, choose).await;
     let imported = Imported {
         root,
         written,
@@ -1475,6 +1510,7 @@ async fn write(
         report: Vec::new(),
         cargo,
         exported,
+        fixed,
     };
     Ok((imported, report))
 }

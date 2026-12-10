@@ -984,6 +984,13 @@ pub(super) const COMMANDS: &[Command] = &[
             values: &[],
             repeatable: false,
             summary: "Measure fetch, builds, reuse, and a leaf edit in a private copy with an empty store",
+        }, Opt {
+            long: "apply-fixes",
+            short: None,
+            value: None,
+            values: &[],
+            repeatable: false,
+            summary: "Replace supported Cargo commands in task files without a terminal prompt",
         }],
         args: &[],
         subcommands: &[],

@@ -2,9 +2,10 @@
 
 Install `sr` with one command. You need no Rust toolchain and no login.
 
-`sr` runs on macOS (Apple Silicon), Linux x64 and ARM64, and Windows x64. The installer needs `curl`, `tar`, and
-OpenSSH. To build a project, you also need a linker: Xcode Command Line Tools on macOS, a C linker on Linux, or
-Visual Studio Build Tools on Windows.
+`sr` runs on Apple Silicon Macs, Linux x64 and ARM64, and Windows x64. On macOS and Linux, the installer needs
+`curl`, `tar`, and OpenSSH with signature support. On Windows, it uses PowerShell, Windows `tar.exe`, and OpenSSH
+from Windows or Git for Windows. Builds need Xcode Command Line Tools on macOS, a C linker on Linux, or Visual
+Studio Build Tools on Windows.
 
 ## Install the latest release
 
@@ -20,8 +21,8 @@ On Windows, in PowerShell:
 irm https://github.com/rebasedinc/subrosa/releases/latest/download/install.ps1 | iex
 ```
 
-The installer puts `sr` in `~/.local/bin` (`%USERPROFILE%\.local\bin` on Windows). Its last line names the version,
-the revision, and the path. If the directory is not on your `PATH`, the installer prints the line to add.
+The installer puts `sr` in `~/.local/bin` (`%USERPROFILE%\.local\bin` on Windows). For a new installation, it prints
+the version, revision, and path. If the directory is missing from `PATH`, the installer prints the line to add.
 
 Check the result:
 
@@ -29,8 +30,7 @@ Check the result:
 sr --version
 ```
 
-> **Note:** Intel Macs, Windows on Arm, and other hosts have no release. On them, the installer stops with
-> `this host has no release of sr`.
+The installer stops on Intel Macs, Windows on Arm, and other hosts without a release.
 
 To install in another directory, set `SUBROSA_INSTALL`. If `sr` is already installed, the installer updates it and
 keeps the old executable as `sr-previous`.
@@ -49,10 +49,10 @@ curl -fsSL https://github.com/rebasedinc/subrosa/releases/latest/download/instal
 
 ## What the installer checks
 
-The installer writes `sr` only after these checks pass. A failed check writes no file.
+The installer replaces `sr` only after these checks pass.
 
 1. The SHA-256 of the archive has the signature of the release key.
-2. The archive states the version that you asked for.
+2. If you gave a version, the archive states that version.
 3. If you gave a revision, the archive states that revision.
 
 The fingerprint of the release key is `SHA256:tJ8Cd3aEWFm3WQuXiLyqhyb9VSo1W2c5AzXv+ZvXOXA`.
@@ -64,13 +64,21 @@ Each [release](https://github.com/rebasedinc/subrosa/releases) lists each archiv
 
 ```sh
 archive=subrosa-aarch64-apple-darwin.tar.gz
-base=https://github.com/rebasedinc/subrosa/releases/latest/download
-for file in "$archive" "$archive.sha256" "$archive.sha256.sig"; do curl -fsSLO "$base/$file" || break; done
-sha256sum --check "$archive.sha256"   # on macOS: shasum -a 256 --check
-printf '%s\n' 'loadingalias ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBTKsMmaEC5lI60gBO1YhukiNOVX1DSBS3F6ryas5qhf' > signers
-ssh-keygen -Y verify -f signers -I loadingalias -n loadingalias/subrosa:cargo-xtask-dist-build \
-  -s "$archive.sha256.sig" < "$archive.sha256"
-mkdir -p ~/.local/bin && tar -xzf "$archive" -C ~/.local/bin --strip-components=1 "${archive%.tar.gz}/sr"
+(
+  set -eu
+  base=https://github.com/rebasedinc/subrosa/releases/latest/download
+  for file in "$archive" "$archive.sha256.sig"; do
+    curl -fsSLO --max-time 120 "$base/$file"
+  done
+  if command -v sha256sum >/dev/null; then
+    sha256sum "$archive" > checksum
+  else
+    shasum -a 256 "$archive" > checksum
+  fi
+  printf '%s\n' 'loadingalias ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBTKsMmaEC5lI60gBO1YhukiNOVX1DSBS3F6ryas5qhf' > signers
+  ssh-keygen -Y verify -f signers -I loadingalias -n loadingalias/subrosa:cargo-xtask-dist-build \
+    -s "$archive.sha256.sig" < checksum
+)
 ```
 
 The signature check ends with the fingerprint above. Each public release also has SLSA provenance. To check it, log

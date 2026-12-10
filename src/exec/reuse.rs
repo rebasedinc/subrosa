@@ -346,7 +346,7 @@ impl Inputs<'_> {
         }
         let write = move || -> io::Result<Observed> {
             let set = observed.path_set();
-            let recorded = Recorded {
+            let record = || Recorded {
                 dir: String::new(),
                 tree: B3::from_bytes([0; 32]),
                 artifacts: Vec::new(),
@@ -361,10 +361,13 @@ impl Inputs<'_> {
                 purity: Purity::Tracked.in_workspace(),
                 operation: operation.id().to_owned(),
             };
-            let (recorded, _) = operation.record(&store, (&key, &first), recorded)?;
+            let observed = match self::passed(key, store.result(&key)) {
+                Some((_, saved)) => saved,
+                None => operation.record(&store, (&key, &first), record())?.0.observed,
+            };
             let sets = store.sets(&first);
             operation.observe(&store, &first, (sets, set), &[])?;
-            Ok(recorded.observed)
+            Ok(observed)
         };
         // A record that cannot be written costs one run of the case, and no reuse.
         let observed =

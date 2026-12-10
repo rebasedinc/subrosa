@@ -835,6 +835,19 @@ pub(super) fn physical_bytes(pid: u32) -> Option<u64> {
     footprint(pid)
 }
 
+/// Each thread has its own children file. An unreadable list requires the host snapshot.
+pub(super) fn childless(pid: u32) -> bool {
+    let tasks = PathBuf::from(format!("/proc/{pid}/task"));
+    let mut left = MOST_ENTRIES;
+    ids(&tasks, &mut left).is_some_and(|threads| {
+        threads.into_iter().all(|tid| {
+            File::open(tasks.join(format!("{tid}/children")))
+                .and_then(|mut file| file.read(&mut [0]))
+                .is_ok_and(|bytes| bytes == 0)
+        })
+    })
+}
+
 /// One snapshot of parent IDs for the whole workload. Some kernels omit the optional per-thread children files.
 pub(super) fn child_lists() -> Option<std::collections::BTreeMap<u32, Vec<u32>>> {
     let mut children = std::collections::BTreeMap::<_, Vec<_>>::new();

@@ -262,10 +262,7 @@ impl Family {
         let mut seen = BTreeMap::new();
         let mut total = 0u64;
         #[cfg(target_os = "linux")]
-        let Some(lists) = native::child_lists() else {
-            self.incomplete = true;
-            return;
-        };
+        let mut lists = None;
         #[cfg(target_os = "macos")]
         let mut children = Vec::new();
         let mut visits = 0;
@@ -287,7 +284,19 @@ impl Family {
             unseen.insert(now_birth);
             let bytes = native::physical_bytes(pid);
             #[cfg(target_os = "linux")]
-            let children = lists.get(&pid).map_or(&[][..], Vec::as_slice);
+            let children = {
+                if lists.is_none() && !native::childless(pid) {
+                    let Some(snapshot) = native::child_lists() else {
+                        self.incomplete = true;
+                        return;
+                    };
+                    lists = Some(snapshot);
+                }
+                lists
+                    .as_ref()
+                    .and_then(|lists| lists.get(&pid))
+                    .map_or(&[][..], Vec::as_slice)
+            };
             #[cfg(target_os = "macos")]
             let listed = native::children(pid, &mut children);
             if native::parentage(pid).is_some_and(|(_, again)| again == now_birth) {

@@ -5850,6 +5850,11 @@ fn workspace_check_reports_errors_in_every_cargo_member_pattern() {
     let dir = scratch::Scratch::new("workspace-patterns").unwrap();
     let ws = dir.join("ws");
     fs::create_dir_all(ws.join("src")).unwrap();
+    fs::write(
+        ws.join("rust-toolchain.toml"),
+        format!("[toolchain]\nchannel='{}'\n", pinned::channel()),
+    )
+    .unwrap();
     fs::write(ws.join("src/lib.rs"), "").unwrap();
     let package = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"1.0.0\"\nedition = \"2024\"\n");
     for (path, name) in [

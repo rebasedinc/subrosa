@@ -176,7 +176,7 @@ const ENTROPY: &[u8] = b"SUBROSA_TRACE_ENTROPY";
 
 // The calls that this library makes and does not take the place of.
 #[cfg_attr(target_os = "linux", link(name = "c"))]
-#[cfg_attr(target_os = "linux", link(name = "dl"))]
+#[cfg_attr(all(target_os = "linux", not(subrosa_musl)), link(name = "dl"))]
 #[cfg_attr(target_os = "macos", link(name = "System"))]
 unsafe extern "C" {
     fn abort() -> !;
@@ -193,7 +193,7 @@ unsafe extern "C" {
     fn fallocate(fd: c_int, mode: c_int, offset: i64, len: i64) -> c_int;
     #[cfg(target_os = "macos")]
     fn proc_pidinfo(pid: c_int, flavor: c_int, arg: u64, buffer: *mut c_void, size: c_int) -> c_int;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", subrosa_musl))]
     fn pthread_atfork(
         prepare: Option<unsafe extern "C" fn()>,
         parent: Option<unsafe extern "C" fn()>,
@@ -202,7 +202,7 @@ unsafe extern "C" {
     /// The function behind `pthread_atfork` of glibc, which also takes the handle of the library of the handlers.
     /// Before glibc 2.34, no shared library exports `pthread_atfork`: `libc_nonshared.a` gives it as a call of this
     /// function.
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(subrosa_musl)))]
     fn __register_atfork(
         prepare: Option<unsafe extern "C" fn()>,
         parent: Option<unsafe extern "C" fn()>,
@@ -390,11 +390,11 @@ fn start(state: &mut State) -> bool {
     }
     // SAFETY: the handlers are functions of this library, which the process never unloads. So no unload of a library
     // removes them, and they need no handle.
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(subrosa_musl)))]
     unsafe {
         __register_atfork(Some(prepare), Some(parent), Some(child), ptr::null_mut())
     };
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", subrosa_musl))]
     // SAFETY: as above.
     unsafe {
         pthread_atfork(Some(prepare), Some(parent), Some(child))

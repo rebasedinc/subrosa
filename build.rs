@@ -1,33 +1,8 @@
-//! The build of `sr`: it compiles the tracer (`tracer/src/`) into the one library that `sr` holds
-//! (`exec::trace::LIBRARY`). So no build toolchain of a project compiles the tracer, and each toolchain gets the same
-//! library. The library is for the host of `sr`, because the processes that it enters are those of that host:
-//!
-//! | `sr` | The library |
-//! | --- | --- |
-//! | `x86_64-unknown-linux-gnu` | `x86_64-unknown-linux-gnu` |
-//! | `aarch64-unknown-linux-gnu` | `aarch64-unknown-linux-gnu` |
-//! | `aarch64-apple-darwin` | `aarch64-apple-darwin` |
-//! | `x86_64-pc-windows-msvc` | `x86_64-pc-windows-msvc` |
-//!
-//! On each other target, the library is empty, and `sr` traces nothing. A static `sr` is such a target: a static
-//! program loads no library, so no tracer of an outer run enters a nested `sr`, and its run keeps no result.
-//!
-//! The compile uses only the toolchain that builds `sr`. Linux and Windows link with its `rust-lld` and no library of
-//! the host, so a check of `sr` for those targets also runs on a Mac. macOS links with the `cc` of Xcode, as `sr` does.
-//!
-//! The Linux library needs no glibc version above `GLIBC_2.17` (CentOS 7, the oldest glibc of rustc). So no glibc
-//! of a host sets a floor. The link takes stub libraries in place of those of glibc ([`stub`]). Each stub defines each
-//! symbol that the tracer imports, at the version that a link against glibc 2.17 gives (the `libc.abilist` of glibc).
-//! `-z defs` fails the link on each import that no stub defines, so no import has no version. Simpler forms fail:
-//!
-//! - A link with the C library of the host: `rust-lld` finds no `-lc`, and the Mac has no glibc. A link with the glibc
-//!   of a Linux host gives the versions of that host: 2.39 gives `GLIBC_2.34` (`dlclose`) and `GLIBC_2.33` (`fstat`),
-//!   and the loader of glibc 2.31 and 2.17 then stops each traced program.
-//! - A link with the `libc.so.6` of glibc 2.17: the tracer imports `fstat` and `pthread_atfork` with no version. glibc
-//!   exports them from no shared library before 2.33 and 2.34 (`libc_nonshared.a` gives them), so the loader stops each
-//!   traced program again. The tracer resolves `__fxstat` at runtime and links to `__register_atfork`.
-//! - `#[link(kind = "raw-dylib")]`, which takes versions: it is unstable on ELF in the pinned toolchain.
-//! - No library for the import: glibc before 2.34 exports `dlclose` only from `libdl.so.2`, so the tracer needs it.
+//! Compile the tracer for the host tools that each release can run.
+//! Linux releases embed a glibc tracer and a musl tracer for the release architecture.
+//! A static executable can trace dynamic children. An outer tracer cannot enter a static executable.
+//! Linux links with the pinned Rust linker and ABI stubs. The glibc stubs cap symbol versions at 2.17.
+//! Windows uses the Rust linker. macOS uses the Xcode compiler driver.
 
 use std::{
     env,
@@ -110,7 +85,7 @@ fn build() -> Result<(), String> {
     let arch = variable("CARGO_CFG_TARGET_ARCH")?;
     let os = variable("CARGO_CFG_TARGET_OS")?;
     let target = match (os.as_str(), arch.as_str(), variable("CARGO_CFG_TARGET_ENV")?.as_str()) {
-        ("linux", "x86_64" | "aarch64", "gnu") => format!("{arch}-unknown-linux-gnu"),
+        ("linux", "x86_64" | "aarch64", "gnu" | "musl") => format!("{arch}-unknown-linux-gnu"),
         ("macos", "aarch64", _) => "aarch64-apple-darwin".to_owned(),
         ("windows", "x86_64", _) => "x86_64-pc-windows-msvc".to_owned(),
         _ => String::new(),
@@ -119,11 +94,14 @@ fn build() -> Result<(), String> {
     if target.is_empty() {
         return fs::write(&library, b"").map_err(|error| format!("cannot write `{}`: {error}", library.display()));
     }
-    tracer(&target, &arch, &out, &library)
+    if os == "linux" {
+        tracer(&target, &arch, &out, &out.join("tracer-musl"), true)?;
+    }
+    tracer(&target, &arch, &out, &library, false)
 }
 
 /// Compiles the tracer for one target with the pinned toolchain.
-fn tracer(target: &str, arch: &str, out: &Path, library: &Path) -> Result<(), String> {
+fn tracer(target: &str, arch: &str, out: &Path, library: &Path, musl: bool) -> Result<(), String> {
     let rustc = variable("RUSTC")?;
     let source = Path::new(&variable("CARGO_MANIFEST_DIR")?).join("tracer/src");
     // The library names no directory of the checkout, so each checkout gives the same bytes.
@@ -172,11 +150,19 @@ fn tracer(target: &str, arch: &str, out: &Path, library: &Path) -> Result<(), St
             compile.args(["-C", "linker-flavor=lld-link", "-C", "link-arg=/NODEFAULTLIB"]);
             compile.args(["-C", "link-arg=/DEBUG:NONE", "-C", "link-arg=/Brepro"]);
         } else {
-            let stubs = out.join("glibc");
+            let stubs = out.join(if musl { "musl" } else { "glibc" });
             fs::create_dir_all(&stubs).map_err(|error| format!("cannot create `{}`: {error}", stubs.display()))?;
             let aarch64 = arch == "aarch64";
-            stub(&lld, &stubs, ("libc.so.6", "libc"), &LIBC, aarch64)?;
-            stub(&lld, &stubs, ("libdl.so.2", "libdl"), &LIBDL, aarch64)?;
+            if musl {
+                compile.args(["--cfg", "subrosa_musl"]);
+                let mut symbols: Vec<_> = LIBC.iter().flat_map(|(_, names)| names.iter().copied())
+                    .filter(|&name| name != "__register_atfork").collect();
+                symbols.extend(["pthread_atfork", "dlclose"]);
+                stub(&lld, &stubs, ("libc.so", "libc"), &[("", &symbols)], aarch64)?;
+            } else {
+                stub(&lld, &stubs, ("libc.so.6", "libc"), &LIBC, aarch64)?;
+                stub(&lld, &stubs, ("libdl.so.2", "libdl"), &LIBDL, aarch64)?;
+            }
             let mut search = OsString::from("native=");
             search.push(&stubs);
             compile
@@ -228,16 +214,18 @@ fn stub(
 ) -> Result<(), String> {
     let names = || symbols.iter().flat_map(|(_, names)| names.iter());
     let mut script: String = names().map(|name| format!("{name} = 0;\n")).collect();
-    script.push_str("VERSION {\n");
-    if aarch64 {
-        let all: Vec<&str> = names().copied().collect();
-        writeln!(script, "GLIBC_2.17 {{ {}; }};", all.join("; ")).unwrap_or_default();
-    } else {
-        for (version, names) in symbols {
-            writeln!(script, "{version} {{ {}; }};", names.join("; ")).unwrap_or_default();
+    if symbols.iter().any(|(version, _)| !version.is_empty()) {
+        script.push_str("VERSION {\n");
+        if aarch64 {
+            let all: Vec<&str> = names().copied().collect();
+            writeln!(script, "GLIBC_2.17 {{ {}; }};", all.join("; ")).unwrap_or_default();
+        } else {
+            for (version, names) in symbols {
+                writeln!(script, "{version} {{ {}; }};", names.join("; ")).unwrap_or_default();
+            }
         }
+        script.push_str("}\n");
     }
-    script.push_str("}\n");
     let path = dir.join(format!("{file}.ld"));
     fs::write(&path, script).map_err(|error| format!("cannot write `{}`: {error}", path.display()))?;
     let emulation = if aarch64 { "aarch64linux" } else { "elf_x86_64" };

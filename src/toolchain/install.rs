@@ -360,7 +360,24 @@ pub(crate) fn host() -> Option<String> {
     match std::env::consts::OS {
         "macos" => Some(format!("{arch}-apple-darwin")),
         "windows" => Some(format!("{arch}-pc-windows-msvc")),
-        "linux" => Some(format!("{arch}-unknown-linux-gnu")),
+        "linux" => {
+            // A static release also runs on GNU systems. Only a machine with a musl loader can run a musl toolchain.
+            #[cfg(target_env = "musl")]
+            {
+                static MUSL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                let musl = MUSL.get_or_init(|| {
+                    let loader = format!("/lib/ld-musl-{arch}.so.1");
+                    let gnu = match arch {
+                        "x86_64" => "/lib64/ld-linux-x86-64.so.2",
+                        "aarch64" => "/lib/ld-linux-aarch64.so.1",
+                        _ => return true,
+                    };
+                    Path::new(&loader).is_file() && (Path::new("/etc/alpine-release").is_file() || !Path::new(gnu).is_file())
+                });
+                if *musl { return Some(format!("{arch}-unknown-linux-musl")); }
+            }
+            Some(format!("{arch}-unknown-linux-gnu"))
+        }
         _ => None,
     }
 }

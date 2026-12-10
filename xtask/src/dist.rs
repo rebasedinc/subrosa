@@ -13,7 +13,7 @@ use subrosa::{
 use crate::run::{Sr, named, probe, read, root, step, write};
 
 const USAGE: &str =
-    "usage: cargo xtask dist build | cargo xtask dist check <old-dir> <dir> | cargo xtask dist publish <tag>";
+    "usage: cargo xtask dist build [target] | cargo xtask dist check <old-dir> <dir> | cargo xtask dist publish <tag>";
 
 /// Runs `build` or `check`.
 pub(crate) fn run(args: &[std::ffi::OsString]) -> Result<(), String> {
@@ -21,6 +21,14 @@ pub(crate) fn run(args: &[std::ffi::OsString]) -> Result<(), String> {
     let out = root().join("target/dist/release");
     match args {
         [verb] if verb == "build" => build(host, &out),
+        [verb, target] if verb == "build" => {
+            let target = target.to_str().ok_or(USAGE)?;
+            let musl = target.strip_suffix("-linux-musl");
+            if target != host && (musl.is_none() || musl != host.strip_suffix("-linux-gnu")) {
+                return Err(format!("the release runner for {host} cannot build {target}"));
+            }
+            build(target, &out)
+        }
         [verb, old, next] if verb == "check" => check(host, Path::new(old), Path::new(next)),
         [verb, tag] if verb == "publish" => publish(tag.to_str().ok_or("a release tag must be Unicode")?),
         _ => Err(USAGE.to_owned()),
@@ -57,6 +65,12 @@ fn build(target: &str, out: &Path) -> Result<(), String> {
     step(&format!("dist: subrosa builds sr for {target}"), &mut command)?;
     let executable = release::program(target);
     let built = root().join("target").join(target).join("dist").join(&executable);
+    if target.ends_with("-linux-musl") {
+        let elf = crate::run::output(Command::new("readelf").args(["-lW", "-dW"]).arg(&built))?;
+        if elf.contains("INTERP") || elf.contains("(NEEDED)") {
+            return Err(format!("the {target} release requires a dynamic loader or a shared library"));
+        }
+    }
     if target.ends_with("-linux-gnu") {
         let versions = crate::run::output(Command::new("readelf").arg("--version-info").arg(&built))?;
         let required: Vec<_> = versions.lines().filter_map(|line| line.split_once("Name: GLIBC_")?.1.split_whitespace().next()).collect();

@@ -8,7 +8,7 @@ on:
         type: string
         required: true
       dry_run:
-        description: Rehearse all checks and build four archives
+        description: Rehearse all checks and build six archives
         type: boolean
         default: true
 
@@ -58,7 +58,7 @@ jobs:
           fi
           .github/verified-run ci.yml "$branch" plan linux-x64-gnu linux-arm64-gnu windows-x64-msvc self-host
           if [[ "$DRY_RUN" == false ]]; then
-            rehearsal=$(.github/verified-run release.yml main 'Verify the four archives and installers')
+            rehearsal=$(.github/verified-run release.yml main 'Verify the six archives and installers')
             echo "rehearsal=$rehearsal" >> "$GITHUB_OUTPUT"
           fi
 
@@ -93,7 +93,15 @@ jobs:
 
       - name: cargo xtask dist build
         shell: bash
-        run: cargo xtask dist build
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          cargo xtask dist build
+          if [[ "$TARGET" == *-linux-gnu ]]; then
+            musl=${TARGET%-gnu}-musl
+            rustup target add "$musl"
+            cargo xtask dist build "$musl"
+          fi
 
       - name: Verify the archive revision and checksum
         shell: bash
@@ -101,39 +109,43 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          case "$TARGET" in
-            *-windows-*) archive="subrosa-$TARGET.zip" ;;
-            *) archive="subrosa-$TARGET.tar.gz" ;;
-          esac
-          test "$(cat "$archive.revision")" = "$GITHUB_SHA"
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            shasum -a 256 -c "$archive.sha256"
-          else
-            sha256sum --check --strict "$archive.sha256"
-          fi
-          version=$(cd "$GITHUB_WORKSPACE" && .github/release-tag)
-          version=${version%$'\r'}
-          dir=$(mktemp -d)
-          if [[ "$TARGET" == *-windows-* ]]; then
-            python3 -m zipfile -e "$archive" "$dir"
-            binary="$dir/subrosa-$TARGET/sr.exe"
-          else
-            tar -xzf "$archive" -C "$dir"
-            binary="$dir/subrosa-$TARGET/sr"
-          fi
-          test "$(cat "$dir/subrosa-$TARGET/RELEASE")" = "${version#subrosa-v} $GITHUB_SHA"
-          cmp "$dir/subrosa-$TARGET/LICENSE" "$GITHUB_WORKSPACE/LICENSE"
-          actual=$(PATH='' "$binary" --version)
-          test "${actual%$'\r'}" = "subrosa ${version#subrosa-v} ($GITHUB_SHA)"
+          targets=("$TARGET")
+          if [[ "$TARGET" == *-linux-gnu ]]; then targets+=("${TARGET%-gnu}-musl"); fi
+          for target in "${targets[@]}"; do
+            case "$target" in
+              *-windows-*) archive="subrosa-$target.zip" ;;
+              *) archive="subrosa-$target.tar.gz" ;;
+            esac
+            test "$(cat "$archive.revision")" = "$GITHUB_SHA"
+            if [[ "$RUNNER_OS" == macOS ]]; then
+              shasum -a 256 -c "$archive.sha256"
+            else
+              sha256sum --check --strict "$archive.sha256"
+            fi
+            version=$(cd "$GITHUB_WORKSPACE" && .github/release-tag)
+            version=${version%$'\r'}
+            dir=$(mktemp -d)
+            if [[ "$target" == *-windows-* ]]; then
+              python3 -m zipfile -e "$archive" "$dir"
+              binary="$dir/subrosa-$target/sr.exe"
+            else
+              tar -xzf "$archive" -C "$dir"
+              binary="$dir/subrosa-$target/sr"
+            fi
+            test "$(cat "$dir/subrosa-$target/RELEASE")" = "${version#subrosa-v} $GITHUB_SHA"
+            cmp "$dir/subrosa-$target/LICENSE" "$GITHUB_WORKSPACE/LICENSE"
+            actual=$(PATH='' "$binary" --version)
+            test "${actual%$'\r'}" = "subrosa ${version#subrosa-v} ($GITHUB_SHA)"
+          done
 
       - uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
         with:
           name: release-${{ matrix.target }}
-          path: target/dist/release/subrosa-${{ matrix.target }}.*
+          path: target/dist/release/subrosa-*.*
           if-no-files-found: error
 
   bundle:
-    name: Verify the four archives and installers
+    name: Verify the six archives and installers
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -155,18 +167,21 @@ jobs:
           export LC_ALL=C
           mkdir publish
           # The archive of each host of the matrix, by its exact name, built from the reviewed commit.
-          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-apple-darwin; do
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'release-*' --dir release
+          for target in {x86_64,aarch64}-unknown-linux-{gnu,musl} x86_64-pc-windows-msvc aarch64-apple-darwin; do
+            owner=${target%-musl}
+            if [[ "$owner" != "$target" ]]; then owner=$owner-gnu; fi
+            assets=release/release-$owner
             case $target in
               *-windows-*) archive=subrosa-$target.zip ;;
               *) archive=subrosa-$target.tar.gz ;;
             esac
-            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "release-$target" --dir "release/$target"
-            if [ "$(cat "release/$target/$archive.revision")" != "$GITHUB_SHA" ]; then
-              echo "::error::$archive is built from $(cat "release/$target/$archive.revision"), not $GITHUB_SHA"
+            if [ "$(cat "$assets/$archive.revision")" != "$GITHUB_SHA" ]; then
+              echo "::error::$archive is built from $(cat "$assets/$archive.revision"), not $GITHUB_SHA"
               exit 1
             fi
-            (cd "release/$target" && sha256sum --check --strict -- "$archive.sha256")
-            cp "release/$target/$archive" "release/$target/$archive.sha256" publish/
+            (cd "$assets" && sha256sum --check --strict -- "$archive.sha256")
+            cp "$assets/$archive" "$assets/$archive.sha256" publish/
           done
           (cd publish && cat -- *.sha256 > sha256.sum && sha256sum --check --strict sha256.sum && cat sha256.sum)
           cp installer/install.sh installer/install.ps1 publish/

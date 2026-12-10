@@ -1013,11 +1013,9 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR5014",
         summary: "the tracer does not serve the host of the toolchain",
-        explanation: "subrosa runs each action under its tracer, a library that `sr` carries for the processes of \
-                      its own host. That host is x86_64 or AArch64 Linux with glibc, arm64 macOS, or x64 Windows. The toolchain of the project runs on another host, so the tracer \
-                      cannot enter its processes, and each traced action fails. The note names both hosts. Examples \
-                      are an x86_64 toolchain under Rosetta, a musl toolchain on a host with musl alone, and an i686 \
-                      toolchain on Windows. Select a toolchain of the host of `sr`.",
+        explanation: "The toolchain runs on a host that this tracer cannot observe. Linux x86_64 and AArch64 releases \
+                      carry tracers for GNU and musl toolchains of the same architecture. macOS supports arm64. \
+                      Windows supports x86_64. Select a toolchain for a supported host.",
     },
     Code {
         code: "SR5015",

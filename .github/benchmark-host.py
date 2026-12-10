@@ -62,6 +62,7 @@ def run_host(args):
     suffix = ".exe" if windows else ""
     copies = {}
     boundaries = {}
+    failures = None
 
     def written(cwd):
         if linux:
@@ -132,6 +133,9 @@ def run_host(args):
                 boundaries[label] = {"exit": status, "upstream_benchmarks": ["fs", "signal"],
                                      "diagnostic": "E0601", "log": log_path.name}
                 (out / "platform-boundaries.json").write_text(json.dumps(boundaries, indent=2) + "\n")
+                return log_path
+            if measured and failures is not None:
+                failures.append(f"{label} exited {status}")
                 return log_path
             raise RuntimeError(f"{label} exited {status}")
         return log_path
@@ -222,6 +226,8 @@ def run_host(args):
         assert names == "check build edit test doc worktree since coverage lock replay release agents".split(), names
         for workflow in names:
             run("daily-" + workflow, ["cargo", "xtask", "lab", "quick", workflow], candidate, measured=True)
+        # Each remaining workload has its own inputs. Keep completed results when another workload fails.
+        failures = []
         for project in ["semver", "ripgrep", "tokio", "uv", "zed"]:
             run("fresh-" + project, ["cargo", "xtask", "lab", "fresh-tests", "--runs", "1", "--against", previous, project],
                 candidate, measured=True)
@@ -246,6 +252,8 @@ def run_host(args):
                                           "--scenario", "check-edit"], candidate, measured=True)
             else:
                 run("cargo-"+project, command, candidate, measured=True)
+        if failures:
+            raise RuntimeError(", ".join(failures))
     finally:
         if short:
             short.cleanup()

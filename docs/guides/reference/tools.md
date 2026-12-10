@@ -10,7 +10,8 @@ Use the Cargo export for tools that read manifests. Use the inventory for depend
 | cargo-deny and cargo-audit | Native import | `sr import` converts supported rules and names each key that needs review. [Dependency policy](../ci.md#check-dependency-policy) |
 | OSV-Scanner and Trivy | CycloneDX or SPDX inventory | Both read the inventory. Compare the package versions with the lock when findings differ. |
 | Grype | CycloneDX or SPDX inventory | Grype can match a workspace package without a package URL to a package from another ecosystem. |
-| Dependabot and Renovate version updates | Cargo export | They edit generated files. Update the native manifest and regenerate the export before running `sr ci`. |
+| Dependabot alerts | Submitted native locks | Enable alerts and submit the dependency snapshot. [Dependency submission](../ci.md#dependency-submission) |
+| Dependency updates | Native locks | The scheduled job opens pull requests for package groups and individual RustSec advisories. [Scheduled dependency updates](../ci.md#scheduled-dependency-updates) |
 
 The importer detects cargo-vet, cargo-dist, release-plz, Tauri CLI, and maturin configuration when it recognizes their files.
 These tools have no recorded end-to-end result in the compatibility corpus.

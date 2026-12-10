@@ -145,7 +145,7 @@ path of the store. For each dependency that you step into, map its name to that 
 | Nightly rustdoc versions with per-crate index metadata produce repeatable parallel indexes. Stable Rust 1.100 also produces repeatable indexes. Other versions use their native index writer. After an upgrade, `sr doc --no-deps` preserves a previous dependency index. A full `sr doc` builds a new index. | | |
 | A toolchain of a host that the tracer does not serve fails each traced action. | SR5014 | [Hosts](#hosts) |
 | A Linux host with no Landlock of ABI 2 keeps no write rule. A build script of a dependency and a proc macro can then write each path that the user can. | SR5078 | [Hosts](#hosts) |
-| The version updates of Dependabot and Renovate edit the export, so `sr ci` fails them. The import report names this limit. | SR3011 | [Other tools](tools.md) |
+| Import identifies Cargo update entries that the scheduled native job can replace. | SR3011 | [Other tools](tools.md) |
 | The private copy of `sr import --check` holds at most 1048576 files and 4 GiB outside the workspace: the levels of its checkout above it, and the directories that path dependencies name. | SR3016 | [Migrate from Cargo](../migrate.md#preview-the-changes) |
 | A build script in the preview of `sr import --check` that writes by an absolute path outside its package still writes there. The copy holds each path package, but not such a path. | | [Migrate from Cargo](../migrate.md#preview-the-changes) |
 | In a linked worktree, the private copy of `sr import --check` shares the objects and the refs of the main repository. A git command of build-time code that writes an object or a ref writes that repository. | | [Migrate from Cargo](../migrate.md#preview-the-changes) |

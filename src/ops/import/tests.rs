@@ -1179,8 +1179,7 @@ fn the_import_reports_each_setting_that_a_build_of_cargo_inherits() {
 /// `pyproject.toml` whose backend is not maturin gives no line. A `rustfmt.toml` of a member gives no line, because `sr
 /// fmt` reads it as `cargo fmt` does, and one above the root is SR1020. A `clippy.toml` of a member gives
 /// no line, because `sr check` reads it as `cargo clippy` does. A note says what subrosa does,
-/// and a help says what the team does, with no part of the plan of subrosa. The version updates of Dependabot edit the
-/// export, so its help names the native way. Catches lines in the order of their codes or of
+/// and a help says what the team does, with no part of the plan of subrosa. The Dependabot finding names the scheduled native update. Catches lines in the order of their codes or of
 /// the files that the import reads, and the two keys reported as SR3002. Also catches a tool of the census that the
 /// import does not find, a test dependency found by its name and not by its package, a driver of Cargo found in each
 /// class of dependency, a `pyproject.toml` named with no check of its backend, a SR3003 line with no help, and the
@@ -1294,13 +1293,6 @@ fn the_import_report_gives_each_line_its_class() {
          files",
     ]
     .map(str::to_owned);
-    // Dependabot edits the export, so its line says how a team applies its version updates.
-    let updates = [
-        "it reads `Cargo.toml` and `Cargo.lock`, not `subrosa.toml` and `subrosa.lock`",
-        "its version updates edit the export, so `sr ci` fails each such pull request",
-        "its alerts read the export",
-    ]
-    .map(str::to_owned);
     assert_eq!(
         [said(0), said(4), said(5), said(7)],
         [
@@ -1313,9 +1305,10 @@ fn the_import_report_gives_each_line_its_class() {
                 &text("keep the Cargo files that it reads while the project uses it")[..]
             ),
             (
-                &updates[..],
-                &text("apply the update with `sr update <package>` or an edit of `subrosa.toml`, then run `sr export`")
-                    [..]
+                &text("Dependabot alerts can use the submitted native locks")[..],
+                &text(
+                    "replace each Cargo entry with the scheduled subrosa job in the CI guide. Keep entries for other ecosystems"
+                )[..]
             ),
             (
                 &trybuild[..],

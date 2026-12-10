@@ -21,10 +21,17 @@ Create a package or try subrosa in an existing Cargo workspace.
 
    ```console
    $ sr run
-   Locked subrosa.lock: added toolchain build 1.100.0
-   build        passed   14.75s  1 unit compiled
+   Installing Rust toolchain · 0/5 components installed
+   ...
+   Installing Rust toolchain · 5/5 components installed
+   Locked subrosa.lock: added toolchain build 1.100.1
+   build        passed    7.21s  1 unit compiled
    Hello, world!
    ```
+
+   On an Apple Silicon Mac, this run took 7.37 seconds with an empty store and no rustup toolchain.
+   The last component finished after 3.63 seconds. The command then prepared the toolchain, built the binary, and ran it.
+   With the same toolchain cached, a changed one-unit program took 0.37 seconds and compiled one unit.
 
 ## Try an existing project
 
@@ -70,6 +77,9 @@ These steps use `semver` 1.0.28. The examples show the final status line of each
    ```console
    $ sr import --check
    ```
+
+   After step 4, this preview took 0.93 seconds on the same Mac. It compiled one unit and reused two.
+   Use `sr import --trial` to time a cold build, reuse, and a source edit with an empty store.
 
 6. Review the warnings. Import the checkout.
 

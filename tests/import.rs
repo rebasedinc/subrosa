@@ -5379,6 +5379,114 @@ fn a_locked_trial_keeps_cargo_lock_and_completes_its_own_lock() {
     );
 }
 
+/// An offline checkout reuses a verified Cargo resolution. New index bytes with a different checksum for
+/// alpha 1.0.0 must still produce SR6011 for the original Cargo lock.
+#[test]
+fn a_fresh_locked_checkout_checks_the_inputs_of_a_shared_resolution() {
+    let scratch = scratch::Scratch::new("shared-trial-lock").unwrap();
+    let fixture = scratch.join("registry");
+    fs::create_dir_all(&fixture).unwrap();
+    copy(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/registry"),
+        &fixture,
+    );
+    let alpha = fixture.join("al/ph/alpha");
+    let (index, _) = support::origin::origin(move |ask| match ask.path.as_str() {
+        "/config.json" | "/al/ph/alpha" => (
+            200,
+            vec![("etag".to_owned(), "\"fixture\"".to_owned())],
+            fs::read(fixture.join(ask.path.trim_start_matches('/'))).unwrap(),
+        ),
+        _ => (404, Vec::new(), Vec::new()),
+    });
+    let seed = scratch.join("seed");
+    fs::create_dir_all(seed.join("src")).unwrap();
+    fs::write(seed.join("src/lib.rs"), "").unwrap();
+    fs::write(
+        seed.join("Cargo.toml"),
+        "[package]\nname='app'\nversion='0.1.0'\nedition='2021'\n[dependencies]\nalpha={version='1',optional=true}\n",
+    )
+    .unwrap();
+    let checksum = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1";
+    let cargo = format!(
+        "version = 4\n[[package]]\nname='app'\nversion='0.1.0'\ndependencies=['alpha']\n\
+        [[package]]\nname='alpha'\nversion='1.0.0'\nsource='registry+https://github.com/rust-lang/crates.io-index'\nchecksum='{checksum}'\n"
+    );
+    fs::write(seed.join("Cargo.lock"), &cargo).unwrap();
+    let run = |dir: &Path, args: &[&str]| {
+        trial_command(&scratch, dir, Some(Path::new(&index)), args)
+            .output()
+            .unwrap()
+    };
+    let trial = scratch.join("trial");
+    let changed = scratch.join("changed");
+    let refresh = scratch.join("refresh");
+    for dir in [&trial, &changed, &refresh] {
+        fs::create_dir_all(dir).unwrap();
+        copy(&seed, dir);
+    }
+    let imported = run(&seed, &["import"]);
+    assert!(
+        imported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    let trace = scratch.join("trial.json");
+    let checked = run(
+        &trial,
+        &[
+            "--offline",
+            "--trace",
+            trace.to_str().unwrap(),
+            "check",
+            "--locked",
+            "--plan",
+        ],
+    );
+    assert!(checked.status.success(), "{}", String::from_utf8_lossy(&checked.stderr));
+    use subrosa::format::json::{Event, Reader};
+    let bytes = fs::read(trace).unwrap();
+    let mut reader = Reader::new(&bytes).unwrap();
+    assert_eq!(reader.next_event().unwrap(), Some(Event::ArrayStart));
+    let mut replayed = false;
+    while reader.next_event().unwrap() == Some(Event::ObjectStart) {
+        while let Some(Event::Key(key)) = reader.next_event().unwrap() {
+            match key.decode().as_ref() {
+                "name" => replayed |= reader.next_string::<String>().unwrap() == "Replayed",
+                "cat" => assert_ne!(reader.next_string::<String>().unwrap(), "metadata wait"),
+                _ => reader.skip_value().unwrap(),
+            }
+        }
+    }
+    assert!(replayed);
+    assert_eq!(fs::read_to_string(trial.join("Cargo.lock")).unwrap(), cargo);
+    let different = "b".repeat(64);
+    fs::write(
+        &alpha,
+        fs::read_to_string(&alpha).unwrap().replace(checksum, &different),
+    )
+    .unwrap();
+    fs::write(refresh.join("Cargo.lock"), cargo.replace(checksum, &different)).unwrap();
+    let updated = run(&refresh, &["import"]);
+    assert!(updated.status.success(), "{}", String::from_utf8_lossy(&updated.stderr));
+    let refused = run(
+        &changed,
+        &["--format", "json", "--offline", "check", "--locked", "--plan"],
+    );
+    assert_eq!(refused.status.code(), Some(1));
+    let output = String::from_utf8(refused.stdout).unwrap();
+    let errors: Vec<_> = output
+        .lines()
+        .map(json::Json::parse)
+        .filter(|row| row.get("severity").text() == "error")
+        .collect();
+    assert_eq!(
+        errors.iter().map(|row| row.get("code").text()).collect::<Vec<_>>(),
+        ["SR6011"],
+        "{output}"
+    );
+}
+
 /// Contract (overview §3.3, "Trial"; disk spec D7): past its budget, a sweep demotes an idle trial in its own output
 /// directory alone. `deps/` there empties, and each file of the layout of Cargo below the root stays. A trial where a
 /// command runs keeps its files. Catches a demotion that empties `target/debug/deps/` of the root, where Cargo keeps

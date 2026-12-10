@@ -6,6 +6,7 @@
 
 use std::{
     borrow::Cow,
+    collections::BTreeMap,
     io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -33,6 +34,7 @@ use crate::{
     },
     project::{self, Allowance, Dep, DepClass, GitRef, Patch, Root, Scope, Source, Target},
     source::{Asking, CRATES_IO, Indexed, Location, Metadata, Origins, path_candidate},
+    store::{Notes, Store},
     sys::fs::{Edit, Paths},
     vcs::Revision,
 };
@@ -543,6 +545,60 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
     prefer.choose_first(matches!(how, Settle::Add(_)) || prefer.repair.is_some());
     let mut prefer = Arc::new(prefer);
     let (mut metadata, now) = service(cx, root, &outline.packages, &outline.settings.registries);
+    let completion = if matches!(how, Settle::Lock | Settle::Plan)
+        && outline.domains.len() == 1
+        && request.patches.is_empty()
+        && request.policy.allow.is_empty()
+        && policy.is_none()
+        && let (Some(Read::One(cargo)), Some(seen)) = (&read, seen)
+        && translated(cargo)
+    {
+        let problem = cx.fingerprint::<Request>(&(root.clone(), domain)).await?;
+        cx.lent::<Origins>()
+            .and_then(|origins| Completion::of((seen, problem), (&inputs, &default), origins, now))
+    } else {
+        None
+    };
+    if let Some(completion) = &completion {
+        metadata.indexes_read = Some(Default::default());
+        if matches!(how, Settle::Plan)
+            && locked
+            && root.trial.is_some()
+            && cx.lent::<Origins>().is_some_and(|origins| origins.net.offline())
+            && let Some(store) = &store
+        {
+            let saved = {
+                let (completion, store) = (*completion, store.clone());
+                runtime.blocking(0, move || completion.read(&store)).await
+            };
+            if let Some(lock) = saved {
+                let lock = bound(lock, &request, &cx.names().read());
+                if lock.build == inputs.build
+                    && same_inputs(&lock, &inputs)
+                    && moves_of(read.as_ref(), &lock).0.is_empty()
+                {
+                    write(
+                        cx,
+                        &mut metadata,
+                        (root, path, &file),
+                        (&lock, &request, seen),
+                        (Some(store), policy, None),
+                    )
+                    .await?;
+                    if let Some(report) = cx.lent::<Report>() {
+                        report.resolved.push(Resolved {
+                            file,
+                            moves: Vec::new(),
+                            warnings: Vec::new(),
+                            stats: Stats::default(),
+                            changed,
+                        });
+                    }
+                    return Ok(lock);
+                }
+            }
+        }
+    }
     let (solution, mut warnings, mut stats) =
         solve_default(cx, &mut metadata, (root, &file), &default, &mut prefer, how, now).await?;
     unused_patches(cx, (root, &outline.packages), &default, &solution).await?;
@@ -602,12 +658,19 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
         return Err(vec![error]);
     }
     if !draft {
+        let completed = completion
+            .filter(|_| {
+                warnings.is_empty()
+                    && moves_of(read.as_ref(), &new).0.is_empty()
+                    && metadata.stable_age(request.policy.min_publish_age, now.div_euclid(3600))
+            })
+            .zip(metadata.indexes_read.take());
         write(
             cx,
             &mut metadata,
             (root, path, &file),
             (&new, &request, seen),
-            (store.as_ref(), policy),
+            (store.as_ref(), policy, completed),
         )
         .await?;
     }
@@ -784,6 +847,79 @@ fn precise_update(update: Option<&Update>, file: &str, lock: &Lock) -> Result<()
     Ok(())
 }
 
+/// The inputs of a Cargo translation that a fresh worktree can complete from the shared store.
+/// Each URL must have supplied the same index bytes to the original solve and the offline trial.
+#[derive(Clone, Copy)]
+struct Completion(B3);
+
+type Completed = (Completion, BTreeMap<String, B3>);
+
+impl Completion {
+    fn of(
+        (seen, problem): (B3, B3),
+        (inputs, request): (&Lock, &ResolveRequest),
+        origins: &Origins,
+        now: i64,
+    ) -> Option<Self> {
+        if !origins.staged.is_empty() {
+            return None;
+        }
+        let mut key = Encoder::new(Domain::Fingerprint);
+        key.str("Cargo lock completion v2");
+        for (name, index, _) in indexed(origins, &request.registries) {
+            let Location::Url(url) = index else { return None };
+            key.str(&name);
+            key.str(&url);
+        }
+        key.str(crate::VERSION);
+        key.str(crate::REVISION.unwrap_or_default());
+        key.digest(&seen);
+        key.digest(&problem);
+        key.str(&lock::write(inputs));
+        key.option(request.policy.toolchain.as_ref(), |key, release| {
+            key.str(&release.to_string())
+        });
+        if !request.requirements.is_empty() && request.policy.min_publish_age != 0 {
+            key.i64(now.div_euclid(3600));
+        }
+        Some(Self(key.finish()))
+    }
+
+    fn key(self, indexes: &[u8]) -> String {
+        format!("Cargo lock {} {}", self.0, B3::of(indexes))
+    }
+
+    fn save(self, store: &Store, indexes: BTreeMap<String, B3>, lock: &[u8]) {
+        let mut writer = Writer::into(Vec::new());
+        indexes.into_iter().collect::<Vec<_>>().encode(&mut writer);
+        let indexes = writer.finish();
+        store.write_note(Notes::CargoLock, &self.key(&indexes), lock);
+        store.write_note(Notes::CargoLock, &format!("Cargo indexes {}", self.0), &indexes);
+    }
+
+    fn read(self, store: &Store) -> Option<Lock> {
+        let indexes = store.note(Notes::CargoLock, &format!("Cargo indexes {}", self.0))?;
+        let mut reader = Decoder::new(&indexes);
+        for (url, expected) in Vec::<(String, B3)>::decode(&mut reader)? {
+            let note = store.note(Notes::Fetch, &url)?;
+            if note.first_chunk()? != expected.as_bytes() {
+                return None;
+            }
+        }
+        if !reader.rest().is_empty() {
+            return None;
+        }
+        let bytes = store.note(Notes::CargoLock, &self.key(&indexes))?;
+        if !store.checked(&B3::of(&bytes)) {
+            return None;
+        }
+        match lock::read(&bytes).ok()? {
+            Read::One(lock) => Some(lock),
+            Read::Merge(..) => None,
+        }
+    }
+}
+
 /// A checked lock without policy keeps its existing key and performs no extra hashing.
 fn proof_key(lock: B3, policy: Option<B3>) -> B3 {
     let Some(policy) = policy else { return lock };
@@ -800,7 +936,7 @@ async fn write<'e>(
     metadata: &mut Metadata<'e>,
     (root, path, file): (&Root, PathBuf, &str),
     (new, request, seen): (&Lock, &ResolveRequest, Option<B3>),
-    (store, policy): (Option<&crate::store::Store>, Option<B3>),
+    (store, policy, completed): (Option<&Store>, Option<B3>, Option<Completed>),
 ) -> Result<(), Failure> {
     let runtime = cx.runtime();
     let text = lock::write(&unbound(new, request, &cx.names().read())?);
@@ -823,7 +959,13 @@ async fn write<'e>(
         .transpose()
         .map_err(|error| vec![unwritten(file, &error)])?
         .flatten();
-    let written = runtime.blocking(usize::MAX, move || commit(path, seen, text, state.as_deref(), intent));
+    let note = store.cloned().zip(completed);
+    let written = runtime.blocking(usize::MAX, move || {
+        if let Some((store, (completion, indexes))) = note {
+            completion.save(&store, indexes, text.as_bytes());
+        }
+        commit(path, seen, text, state.as_deref(), intent)
+    });
     let path = metadata.beside(runtime, written).await;
     let path = path.map_err(|error| vec![unwritten(file, &error)])?;
     if let Some(round) = cx.lent::<crate::ops::edit::FixLocks>() {

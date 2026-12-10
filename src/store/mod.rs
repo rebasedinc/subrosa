@@ -1095,6 +1095,8 @@ fn head(path: &Path) -> Option<(String, B3)> {
 /// cannot be written costs its work once more in a later run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Notes {
+    /// A completed Cargo translation under its resolution inputs and index digests.
+    CargoLock,
     /// The payload of each index file that subrosa fetched, under its URL. The key of a note names the format of
     /// the index records, so a new format starts with no note.
     Fetch,
@@ -1109,6 +1111,7 @@ impl Notes {
     /// The area of the notes, and the most bytes of a payload.
     fn area(self) -> (&'static str, usize) {
         match self {
+            Self::CargoLock => ("locks-v1", 64 << 20),
             Self::Fetch => (FETCH_NOTES, usize::MAX),
             Self::Log => (LOG_NOTES, usize::MAX),
             Self::List => (LIST_NOTES, usize::MAX),
@@ -1119,7 +1122,7 @@ impl Notes {
     fn key(self, key: &str) -> std::borrow::Cow<'_, str> {
         match self {
             Self::Fetch => format!("index-v{} {key}", INDEX.1).into(),
-            Self::Log | Self::List | Self::History => key.into(),
+            Self::CargoLock | Self::Log | Self::List | Self::History => key.into(),
         }
     }
 }

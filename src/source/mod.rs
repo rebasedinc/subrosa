@@ -9,7 +9,7 @@
 //! answers changes a result.
 
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     future::Future,
     io,
     path::{Path, PathBuf},
@@ -339,6 +339,8 @@ struct Read {
     versions: Versions,
     record: Option<Record>,
     note: Option<(String, Vec<u8>)>,
+    /// The sparse file and the digest that supplied these versions.
+    index: Option<(String, B3)>,
     /// The tree of a git source that the read acquired, which each key of the source waits for.
     tree: Option<Result<Arc<git::GitTree>, Diagnostic>>,
 }
@@ -349,6 +351,7 @@ impl Read {
             versions,
             record,
             note: None,
+            index: None,
             tree: None,
         }
     }
@@ -397,6 +400,8 @@ pub(crate) struct Metadata<'e> {
     writing: Option<Writing<'e>>,
     /// Each answer, frozen for the operation: the same key gets the same answer.
     answered: FastMap<Key, Answer>,
+    /// The index bytes of a translated lock. A read from another source ends collection.
+    pub(crate) indexes_read: Option<BTreeMap<String, B3>>,
     /// Each read that ended before the `config.json` of its index.
     held: Vec<(Key, Result<Read, Diagnostic>)>,
     /// Each key read or queued as a guess that no solve asked yet.
@@ -485,6 +490,7 @@ impl<'e> Metadata<'e> {
             kept: Vec::new(),
             writing: None,
             answered: FastMap::default(),
+            indexes_read: None,
             held: Vec::new(),
             guessed: FastSet::default(),
             deferred: Queue::default(),
@@ -791,6 +797,23 @@ impl<'e> Metadata<'e> {
         }
     }
 
+    /// An age cutoff inside this hour can change the solver's answer while its index bytes stay the same.
+    pub(crate) fn stable_age(&self, age: u64, hour: i64) -> bool {
+        let span = i64::try_from(age).unwrap_or(i64::MAX);
+        age == 0
+            || self
+                .answered
+                .values()
+                .filter_map(|answer| answer.as_ref().ok())
+                .all(|versions| {
+                    versions.candidates().iter().all(|candidate| {
+                        candidate
+                            .published
+                            .is_none_or(|published| published.saturating_add(span).div_euclid(3600) != hour)
+                    })
+                })
+    }
+
     /// Takes the outcome of the `config.json` of the index of the registry `at`, and gives back each read of that
     /// registry that waited for it.
     fn configure(
@@ -817,6 +840,17 @@ impl<'e> Metadata<'e> {
             Some(Configured::Refused(error)) => Err(error.clone()),
             _ => read,
         };
+        if let Some(indexes) = &mut self.indexes_read {
+            if let Ok(Read {
+                index: Some((url, digest)),
+                ..
+            }) = &read
+            {
+                indexes.insert(url.clone(), *digest);
+            } else {
+                self.indexes_read = None;
+            }
+        }
         let answer = read.map(|read| {
             if read.record.is_some() || read.note.is_some() {
                 self.kept.push((read.record, read.note));
@@ -1155,7 +1189,12 @@ async fn fetch(
                     .map_err(unadmitted)?
                     .map_err(exceeded)?;
                 match recorded {
-                    Some(versions) => return Ok(Read::of(versions, None)),
+                    Some(versions) => {
+                        return Ok(Read {
+                            index: Some((url, digest)),
+                            ..Read::of(versions, None)
+                        });
+                    }
                     None => noted = false,
                 }
             }
@@ -1186,6 +1225,7 @@ async fn fetch(
                 return Ok(Read {
                     versions,
                     record,
+                    index: digest.map(|digest| (url.clone(), digest)),
                     note: note.map(|note| (url, note.bytes)),
                     tree: None,
                 });

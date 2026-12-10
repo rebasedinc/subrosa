@@ -146,7 +146,8 @@ The job also uploads the final log.
 
 The native CI lanes replay the committed fuzz inputs. Run the long checks on the reviewed commit.
 
-1. Dispatch `gh workflow run fuzz.yml --ref main` for one fuzz campaign on standard GitHub Linux.
+1. Dispatch `gh workflow run fuzz.yml --ref main` for one fuzz campaign on the 16 GiB Linux x64 runner.
+   Set the optional `sha` input to qualify an earlier commit on the same branch.
    Setup, testing, and uploads share a 60-minute job limit. The test step has a 50-minute limit.
    It runs `cargo xtask fuzz --all --runs push --seed 1`. Each target runs 20,000 inputs, except `nextest`, which runs 256 workspace imports.
    The job checks the count, seed, exit status, and findings for every target in the manifest.

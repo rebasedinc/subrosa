@@ -30,7 +30,8 @@ pub use lock::{
     Solved, Update, Updated, file, holds, instant, lowest, unsolved,
 };
 pub(crate) use lock::{
-    CargoLock, Stable, dist, duplicates, identity, identity_of, keeps_cargo_lock, pinned, translate,
+    CargoLock, Stable, cargo_edges, cargo_source, dist, duplicates, identity, identity_of, keeps_cargo_lock, pinned,
+    translate,
 };
 pub(crate) use lock::{UpdateEdits, YankStatus};
 pub use policy::{Exclusion, Filter, Filtered};

@@ -33,6 +33,7 @@ const ENTRIES: usize = 65_536;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Advisory {
     pub(crate) toolchain: bool,
+    pub(crate) informational: Option<String>,
     pub(crate) package: String,
     pub(crate) id: String,
     pub(crate) patched: Vec<VersionReq>,
@@ -44,6 +45,7 @@ pub struct Advisory {
 
 persist!(Advisory {
     toolchain,
+    informational,
     package,
     id,
     patched,
@@ -170,6 +172,10 @@ pub fn parse(bytes: &[u8]) -> Result<Option<Advisory>, &'static str> {
     let platforms = |name| affected.map_or_else(|| Ok(Vec::new()), |table| strings(table, name, false));
     Ok(Some(Advisory {
         toolchain: false,
+        informational: doc
+            .string(table, "informational")
+            .map_err(|_| "has an invalid advisory type")?
+            .map(str::to_owned),
         package: package.to_owned(),
         id: id.to_owned(),
         patched: ranges("patched", true)?,
@@ -298,7 +304,7 @@ async fn load(
     root: &Path,
 ) -> Result<Snapshot, Diagnostic> {
     let mut key = Encoder::new(Domain::Index);
-    key.str("rustsec-v2");
+    key.str("rustsec-v3");
     key.bytes(hash.as_bytes());
     let key: B3 = key.finish();
     let owned = store.clone();

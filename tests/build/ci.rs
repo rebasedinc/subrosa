@@ -2155,6 +2155,61 @@ fn supply_chain_rechecks_the_archive_and_the_expiry() {
     assert_eq!(reasons[0].0, "SR6019");
 }
 
+/// Full-lock CI reports a banned, yanked registry version that no build selects. A plan-only check stays clean.
+#[test]
+fn full_lock_checks_an_unlinked_registry_version() {
+    let scratch = Scratch::new("supply-full-lock");
+    scratch.write(
+        "util/subrosa.toml",
+        "[package]\nname='util'\nversion='1.0.0'\nlicense='MIT'\n",
+    );
+    let index = super::sources::CFG_IF.replace("\"yanked\":false", "\"yanked\":true");
+    scratch.write("registry/config.json", r#"{"dl":"{crate}-{version}.crate"}"#);
+    scratch.write("registry/cf/g-/cfg-if", &index);
+    fs::write(
+        scratch.0.join("registry/cfg-if-1.0.4.crate"),
+        super::sources::CFG_IF_ARCHIVE,
+    )
+    .unwrap();
+    scratch.write(
+        "Cargo.lock",
+        concat!(
+            "version=4\n[[package]]\nname='cfg-if'\nversion='1.0.4'\n",
+            "source='registry+https://github.com/rust-lang/crates.io-index'\n",
+            "checksum='9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801'\n",
+        ),
+    );
+    fs::write(
+        scratch.0.join("snapshot.gz"),
+        include_bytes!("../fixtures/advisory/fixed.tar.gz"),
+    )
+    .unwrap();
+    let check = |scope| {
+        scratch.root(&["util"],&format!("[policy]\nrequired=['supply-chain']\n[policy.supply-chain]\nscope='{scope}'\nsnapshot={{source='snapshot.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}}\ndeny=[{{package='cfg-if',reason='disallowed by the team'}}]\n"));
+        let index = format!("index={}", scratch.0.join("registry").display());
+        let out = scratch.sr(&["ci", "--set", &index, "--format", "json"]);
+        let text = String::from_utf8(out.stdout).unwrap();
+        let diagnostics = records(&text, "diagnostic")
+            .into_iter()
+            .map(Json::parse)
+            .filter(|r| r.get("code").text() == "SR6020")
+            .map(|r| r.get("message").text().to_owned())
+            .collect::<Vec<_>>();
+        (out.status.code(), diagnostics)
+    };
+    assert_eq!(check("plans"), (Some(0), Vec::new()));
+    assert_eq!(
+        check("full-lock"),
+        (
+            Some(1),
+            vec![
+                "package `cfg-if 1.0.4` violates `denied-package`".into(),
+                "package `cfg-if 1.0.4` violates `yanked`".into()
+            ]
+        )
+    );
+}
+
 /// Identical Git trees keep both origins in the linked policy check. An allowed mirror cannot approve the other origin.
 #[test]
 fn a_shared_git_tree_keeps_each_linked_origin() {

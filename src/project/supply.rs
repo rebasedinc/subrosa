@@ -13,6 +13,17 @@ use crate::{
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Supply {
     pub(crate) snapshot: Option<(String, Sha256)>,
+    pub(crate) full_lock: bool,
+    pub(crate) unknown_registries: Option<String>,
+    pub(crate) unknown_git: Option<String>,
+    pub(crate) orgs: Vec<String>,
+    pub(crate) unmaintained: Option<String>,
+    pub(crate) unsound: Option<String>,
+    pub(crate) all_features: bool,
+    pub(crate) no_default_features: bool,
+    pub(crate) private_licenses: Option<Vec<String>>,
+    pub(crate) build_scripts: Option<Vec<String>>,
+    pub(crate) skip_duplicates: Vec<Skip>,
     pub(crate) licenses: Option<Vec<String>>,
     pub(crate) registries: Option<Vec<String>>,
     pub(crate) git: Vec<String>,
@@ -31,23 +42,39 @@ pub struct Supply {
     pub(crate) exceptions: Vec<Exception>,
 }
 
+/// A duplicate exemption covers one package, or its dependencies through the selected depth.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Skip {
+    pub(crate) package: String,
+    pub(crate) version: Option<VersionReq>,
+    pub(crate) depth: Option<u32>,
+}
+persist!(Skip {
+    package,
+    version,
+    depth
+});
+
 /// A reviewed SPDX expression for one exact license file of one package.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Clarification {
     pub(crate) package: String,
     pub(crate) file: String,
-    pub(crate) digest: B3,
+    pub(crate) digest: Option<B3>,
+    pub(crate) xxh32: Option<u32>,
     pub(crate) expression: String,
 }
 persist!(Clarification {
     package,
     file,
     digest,
+    xxh32,
     expression
 });
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Ban {
+    pub(crate) duplicates: bool,
     pub(crate) package: String,
     pub(crate) version: Option<VersionReq>,
     pub(crate) via: Vec<String>,
@@ -81,6 +108,17 @@ pub(crate) struct Exception {
 
 persist!(Supply {
     snapshot,
+    full_lock,
+    unknown_registries,
+    unknown_git,
+    orgs,
+    unmaintained,
+    unsound,
+    all_features,
+    no_default_features,
+    private_licenses,
+    build_scripts,
+    skip_duplicates,
     licenses,
     registries,
     git,
@@ -99,6 +137,7 @@ persist!(Supply {
     exceptions
 });
 persist!(Ban {
+    duplicates,
     package,
     version,
     via,
@@ -117,6 +156,34 @@ persist!(Exception {
     reason,
     expires
 });
+
+impl Supply {
+    pub(crate) fn registry(&self, source: &str) -> bool {
+        self.registries
+            .as_ref()
+            .map_or(source == crate::source::CRATES_IO, |allowed| {
+                allowed.iter().any(|id| id == source)
+            })
+    }
+
+    pub(crate) fn git_source(&self, url: &str) -> bool {
+        self.git.iter().any(|allowed| allowed == url)
+            || crate::sys::net::client::Url::parse(url).is_ok_and(|parsed| {
+                let owner = parsed
+                    .path()
+                    .trim_start_matches('/')
+                    .split_once('/')
+                    .map(|(owner, _)| owner);
+                owner.is_some_and(|owner| {
+                    self.orgs.iter().any(|org| {
+                        org.split_once('/').is_some_and(|(host, group)| {
+                            host.eq_ignore_ascii_case(parsed.host()) && group.eq_ignore_ascii_case(owner)
+                        })
+                    })
+                })
+            })
+    }
+}
 
 /// Reads each policy key once. An unknown key cannot silently turn off a check.
 pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, String> {
@@ -153,6 +220,17 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
         table,
         &[
             "snapshot",
+            "scope",
+            "unknown-registries",
+            "unknown-git",
+            "git-organizations",
+            "unmaintained",
+            "unsound",
+            "all-features",
+            "no-default-features",
+            "private-licenses",
+            "build-scripts",
+            "skip-duplicates",
             "licenses",
             "registries",
             "git",
@@ -178,7 +256,31 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
             _ => Err(format!("`{name}` needs allow, warn, or deny")),
         }
     };
+    let flag = |table: &Table, name: &str| match doc.get(table, name).map(|n| &n.value) {
+        None => Ok(false),
+        Some(Value::Boolean(value)) => Ok(*value),
+        _ => Err(format!("`{name}` needs a boolean")),
+    };
+    let scope = |key| match doc.string(table, key) {
+        Ok(None) => Ok(None),
+        Ok(Some(value @ ("all" | "workspace" | "transitive" | "none"))) => Ok(Some(value.to_owned())),
+        _ => Err(format!("`{key}` needs all, workspace, transitive, or none")),
+    };
     let mut policy = Supply {
+        unknown_registries: level("unknown-registries")?,
+        unknown_git: level("unknown-git")?,
+        orgs: list(table, "git-organizations")?.unwrap_or_default(),
+        unmaintained: scope("unmaintained")?,
+        unsound: scope("unsound")?,
+        full_lock: match doc.string(table, "scope") {
+            Ok(None | Some("plans")) => false,
+            Ok(Some("full-lock")) => true,
+            _ => return Err("`scope` needs plans or full-lock".into()),
+        },
+        all_features: flag(table, "all-features")?,
+        no_default_features: flag(table, "no-default-features")?,
+        private_licenses: list(table, "private-licenses")?,
+        build_scripts: list(table, "build-scripts")?,
         license_confidence: match doc.get(table, "license-confidence").map(|node| &node.value) {
             None => None,
             Some(Value::Float(v)) if (0.0..=1.0).contains(v) => Some(v.to_bits()),
@@ -190,11 +292,7 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
         unused_advisories: level("unused-advisories")?,
         unused_licenses: level("unused-licenses")?,
         std_replacements: level("std-replacements")?,
-        wildcard_paths: match doc.get(table, "wildcard-paths").map(|n| &n.value) {
-            None => false,
-            Some(Value::Boolean(b)) => *b,
-            _ => return Err("`wildcard-paths` needs a boolean".into()),
-        },
+        wildcard_paths: flag(table, "wildcard-paths")?,
         licenses: list(table, "licenses")?,
         registries: list(table, "registries")?,
         git: list(table, "git")?.unwrap_or_default(),
@@ -212,7 +310,7 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
             .map_err(|_| "`sha256` needs 64 lowercase hex digits")?;
         policy.snapshot = Some((source, hash));
     }
-    for key in ["deny", "features", "exceptions", "clarify"] {
+    for key in ["deny", "features", "exceptions", "clarify", "skip-duplicates"] {
         let Some(entries) = doc
             .array(table, key)
             .map_err(|_| format!("`{key}` needs an array of tables"))?
@@ -224,9 +322,29 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
                 return Err(format!("`{key}` needs tables"));
             };
             let package = string(entry, "package")?;
+            let version = || {
+                doc.string(entry, "version")
+                    .map_err(|_| "invalid package version")?
+                    .map(VersionReq::parse)
+                    .transpose()
+                    .map_err(|_| "invalid package version range")
+            };
             match key {
+                "skip-duplicates" => {
+                    keys(entry, &["package", "version", "depth"])?;
+                    let depth = match doc.get(entry, "depth").map(|v| &v.value) {
+                        None => None,
+                        Some(Value::Integer(n)) => Some(u32::try_from(*n).map_err(|_| "invalid dependency depth")?),
+                        _ => return Err("invalid dependency depth".into()),
+                    };
+                    policy.skip_duplicates.push(Skip {
+                        package,
+                        version: version()?,
+                        depth,
+                    });
+                }
                 "clarify" => {
-                    keys(entry, &["package", "file", "blake3", "expression"])?;
+                    keys(entry, &["package", "file", "blake3", "xxh32", "expression"])?;
                     let file = string(entry, "file")?;
                     if !std::path::Path::new(&file)
                         .components()
@@ -235,9 +353,21 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
                     {
                         return Err("a clarification needs a file inside its package".into());
                     }
-                    let digest = format!("b3:{}", string(entry, "blake3")?)
-                        .parse()
-                        .map_err(|_| "`blake3` needs 64 lowercase hex digits")?;
+                    let (digest, xxh32) = match (doc.get(entry, "blake3"), doc.get(entry, "xxh32").map(|n| &n.value)) {
+                        (Some(_), None) => (
+                            Some(
+                                format!("b3:{}", string(entry, "blake3")?)
+                                    .parse()
+                                    .map_err(|_| "`blake3` needs 64 lowercase hex digits")?,
+                            ),
+                            None,
+                        ),
+                        (None, Some(Value::Integer(n))) => (
+                            None,
+                            Some(u32::try_from(*n).map_err(|_| "`xxh32` needs an unsigned 32-bit value")?),
+                        ),
+                        _ => return Err("a clarification needs one file checksum".into()),
+                    };
                     let expression = string(entry, "expression")?;
                     if !licensed(&expression, |_| true) {
                         return Err("a clarification needs an SPDX expression".into());
@@ -246,20 +376,16 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
                         package,
                         file,
                         digest,
+                        xxh32,
                         expression,
                     });
                 }
                 "deny" => {
-                    keys(entry, &["package", "version", "via", "reason"])?;
-                    let version = doc
-                        .string(entry, "version")
-                        .map_err(|_| "invalid denied version")?
-                        .map(VersionReq::parse)
-                        .transpose()
-                        .map_err(|_| "invalid denied version range")?;
+                    keys(entry, &["package", "version", "via", "reason", "duplicates"])?;
                     policy.denied.push(Ban {
+                        duplicates: flag(entry, "duplicates")?,
                         package,
-                        version,
+                        version: version()?,
                         via: list(entry, "via")?.unwrap_or_default(),
                         reason: string(entry, "reason")?,
                     });

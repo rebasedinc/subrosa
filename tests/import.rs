@@ -2222,6 +2222,10 @@ fn imported_default_members_select_daily_commands_and_workspace_ci_checks_every_
             "[workspace]\nmembers = [\"products/*\", \"shared\", \"tools/broken\"]\ndefault-members = [\"products/desk*\"]\nresolver = \"3\"\n",
         ),
         (
+            "products/desktop-notes.txt",
+            "A regular file also matches the default member glob.",
+        ),
+        (
             "products/desktop/Cargo.toml",
             "[package]\nname = \"editor\"\nversion = \"1.0.0\"\nedition = \"2024\"\n[dependencies]\nshared = { path = \"../../shared\" }\n",
         ),
@@ -5751,7 +5755,7 @@ fn importing_supply_policy_preserves_requirements_and_reports_each_leaf() {
                 "[package]\nname='native'\nversion='1.0.0'\nedition='2024'\nlicense='MIT'\n",
             ),
             ("src/lib.rs", "pub const VALUE:u8=1;\n"),
-            ("deny.toml", &deny),
+            (".cargo/deny.toml", &deny),
             (
                 ".cargo/audit.toml",
                 "[advisories]\nignore=['RUSTSEC-2026-9999']\n[database]\noptions={one=1,two=2}\n",
@@ -5782,6 +5786,7 @@ fn importing_supply_policy_preserves_requirements_and_reports_each_leaf() {
     ] {
         assert!(native.contains(expected), "{expected}: {native}");
     }
+    assert!(report.contains(".cargo/deny.toml"));
     for path in [
         "sources.allow-git[0]",
         "database.options.one",

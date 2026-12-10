@@ -262,7 +262,7 @@ async fn expand(cx: &mut Cx<'_>, root: &Path, pattern: &str) -> Result<Vec<Strin
             }
             for entry in entries.iter().flatten() {
                 let Some(name) = entry.name.to_str() else { continue };
-                if (last || entry.kind == EntryKind::Dir) && glob(segment, name) {
+                if (entry.kind == EntryKind::Dir || (last && entry.kind != EntryKind::File)) && glob(segment, name) {
                     next.push(rooted(Path::new(&dir), name));
                 }
             }

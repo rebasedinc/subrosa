@@ -103,7 +103,23 @@ An expired exception fails CI. For a license file, `clarify` binds the reviewed 
 
 `sr import` reads `deny.toml` and `.cargo/audit.toml`. Review each reported key and set an expiry for each imported exception.
 Keep a separate check for any rule you still need outside the imported policy.
-Keep a full-lock audit when you also need findings for dependencies outside the configured build plans.
+Set `scope = "full-lock"` in `[policy.supply-chain]` to check packages outside the selected build plans.
+The check reads each domain lock and the original `Cargo.lock`. It includes optional packages and packages for other targets.
+The default `scope = "plans"` checks the packages in the selected build plans. Feature rules use the features of each selected plan.
+
+The comparison against cargo-deny 0.22.3 still has differences. Keep the existing CI checks until your policy produces the expected findings.
+The importer reports each setting it cannot preserve. These settings need an external check.
+
+| Policy | Settings that need cargo-deny |
+| --- | --- |
+| Graph | Package exclusions, named features, per-target feature lists, `exclude-dev`, and `exclude-unpublished` |
+| Advisories | Additional databases, freshness limits, Git options, patch policy, scoped or time-limited advisory ignores, and individual yanked-version ignores |
+| Bans | Nonempty package allowlists, workspace dependency rules, dev-only duplicate settings, and default-feature levels other than `allow` |
+| Build scripts | Executable or interpreted-file detection, file globs, checksum bypasses, and build scan scope |
+| Licenses | Build or dev filters, private source exclusions, unused allowed licenses, versioned exceptions, and clarifications with multiple files |
+| Sources | Private sources, required Git reference types, unused allowed sources, and unused organization levels other than `allow` |
+
+Set an expiry on each imported waiver before you enable it. CI treats a newly imported waiver as expired.
 
 ## Incremental state
 

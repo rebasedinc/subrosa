@@ -4,15 +4,16 @@ use super::{Line, line};
 use crate::format::toml::{self, Document, Node, Table, Value, quote};
 use std::fmt::Write as _;
 
-pub(super) const FILES: [&str; 2] = ["deny.toml", ".cargo/audit.toml"];
+pub(super) const DENY: [&str; 4] = ["deny.toml", ".deny.toml", ".cargo/deny.toml", ".config/deny.toml"];
+pub(super) const AUDIT: &str = ".cargo/audit.toml";
 
 /// The converted policy and each source key that still needs a decision.
-pub(super) fn convert(inputs: [Option<&[u8]>; 2]) -> (String, Vec<Line>) {
+pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>) {
     let mut text = String::from("\n[policy.supply-chain]\n");
     let mut report = Vec::new();
     let mut exceptions = Vec::new();
-    for (file, bytes) in FILES.into_iter().zip(inputs) {
-        let Some(bytes) = bytes else { continue };
+    let mut skipped = Vec::new();
+    for (file, bytes) in inputs.into_iter().flatten() {
         let Ok(doc) = toml::parse(bytes) else {
             report.push(line(
                 "SR3003",
@@ -22,6 +23,32 @@ pub(super) fn convert(inputs: [Option<&[u8]>; 2]) -> (String, Vec<Line>) {
             ));
             continue;
         };
+        if file != AUDIT {
+            let supplied = |section, key| {
+                doc.table(doc.root(), section)
+                    .ok()
+                    .flatten()
+                    .and_then(|t| doc.get(t, key))
+                    .is_some()
+            };
+            for (section, key, native, fallback) in [
+                ("advisories", "yanked", "yanked", "warn"),
+                ("advisories", "unused-ignored-advisory", "unused-advisories", "warn"),
+                ("advisories", "unmaintained", "unmaintained", "workspace"),
+                ("advisories", "unsound", "unsound", "workspace"),
+                ("bans", "multiple-versions", "duplicates", "warn"),
+                ("sources", "unknown-registry", "unknown-registries", "warn"),
+                ("sources", "unknown-git", "unknown-git", "warn"),
+                ("licenses", "unused-license-exception", "unused-licenses", "warn"),
+            ] {
+                if !supplied(section, key) {
+                    writeln!(text, "{native} = {}", quote(fallback)).unwrap_or_default();
+                }
+            }
+            if !supplied("licenses", "allow") {
+                item(&mut text, "licenses", &[]);
+            }
+        }
         for (section, node) in doc.entries(doc.root()) {
             let Value::Table(table) = &node.value else {
                 report.push(unconverted(file, &section.name));
@@ -30,21 +57,120 @@ pub(super) fn convert(inputs: [Option<&[u8]>; 2]) -> (String, Vec<Line>) {
             for (key, value) in doc.entries(table) {
                 let path = format!("{}.{}", section.name, key.name);
                 let field = |key: &str| doc.string(table, key).ok().flatten();
-                let converted = match (file, section.name.as_ref(), key.name.as_ref()) {
-                    ("deny.toml", "graph", "targets") => {
-                        strings(&doc, value).map(|list| item(&mut text, "targets", &list))
+                let converted = match (file != AUDIT, section.name.as_ref(), key.name.as_ref()) {
+                    (true, "graph", "targets") => {
+                        if let Value::Array(arr) = &value.value {
+                            doc.items(arr)
+                                .map(|n| match &n.value {
+                                    Value::String(t) => Some(t.as_ref()),
+                                    Value::Table(t) if doc.entries(t).count() == 1 => {
+                                        doc.string(t, "triple").ok().flatten()
+                                    }
+                                    _ => None,
+                                })
+                                .collect::<Option<Vec<_>>>()
+                                .map(|targets| item(&mut text, "targets", &targets))
+                        } else {
+                            None
+                        }
                     }
-                    ("deny.toml", "licenses", "allow") => {
-                        strings(&doc, value).map(|list| item(&mut text, "licenses", &list))
+                    (true, "graph", "all-features" | "no-default-features") => match value.value {
+                        Value::Boolean(b) => {
+                            writeln!(text, "{} = {b}", key.name).unwrap_or_default();
+                            Some(())
+                        }
+                        _ => None,
+                    },
+                    (true, "advisories" | "licenses", "version") if matches!(value.value, Value::Integer(2)) => {
+                        Some(())
                     }
-                    ("deny.toml", "sources", "allow-registry" | "allow-git") => strings(&doc, value).map(|list| {
+                    (true, "bans", "workspace-default-features" | "external-default-features")
+                        if field(&key.name) == Some("allow") =>
+                    {
+                        Some(())
+                    }
+                    (true, "output", "feature-depth") if matches!(value.value, Value::Integer(0..)) => Some(()),
+                    (true, "bans", "allow") if strings(&doc, value).is_some_and(|v| v.is_empty()) => Some(()),
+                    (true, "bans", "skip" | "skip-tree") => {
+                        let Value::Array(arr) = &value.value else {
+                            report.push(unconverted(file, &path));
+                            continue;
+                        };
+                        for (index, n) in doc.items(arr).enumerate() {
+                            let at = format!("{path}[{index}]");
+                            let Some((name, version)) = spec(&doc, n) else {
+                                unconverted_keys(&doc, n, file, &at, &mut report);
+                                continue;
+                            };
+                            let mut row = format!("{{ package = {}", quote(name));
+                            if let Some(v) = version {
+                                write!(row, ", version = {}", quote(&v)).unwrap_or_default();
+                            }
+                            if let Value::Table(t) = &n.value {
+                                more(
+                                    &doc,
+                                    t,
+                                    &["name", "crate", "version", "reason", "depth"],
+                                    file,
+                                    &at,
+                                    &mut report,
+                                );
+                            }
+                            if key.name == "skip-tree" {
+                                let depth = match &n.value {
+                                    Value::Table(t) => doc.get(t, "depth"),
+                                    _ => None,
+                                };
+                                let depth = match depth.map(|n| &n.value) {
+                                    None => Some(u32::MAX),
+                                    Some(Value::Integer(n)) => u32::try_from(*n).ok(),
+                                    _ => None,
+                                };
+                                let Some(depth) = depth else {
+                                    report.push(unconverted(file, &at));
+                                    continue;
+                                };
+                                write!(row, ", depth = {depth}").unwrap_or_default();
+                            }
+                            row.push_str(" }");
+                            skipped.push(row);
+                        }
+                        Some(())
+                    }
+                    (true, "bans", "build") => {
+                        let Value::Table(t) = &value.value else {
+                            report.push(unconverted(file, &path));
+                            continue;
+                        };
+                        more(&doc, t, &["allow-build-scripts"], file, &path, &mut report);
+                        doc.get(t, "allow-build-scripts")
+                            .and_then(|list| strings(&doc, list))
+                            .map(|list| item(&mut text, "build-scripts", &list))
+                    }
+                    (true, "licenses", "private") => {
+                        let Value::Table(t) = &value.value else {
+                            report.push(unconverted(file, &path));
+                            continue;
+                        };
+                        more(&doc, t, &["ignore", "registries"], file, &path, &mut report);
+                        match doc.get(t, "ignore").map(|n| &n.value) {
+                            Some(Value::Boolean(true)) => doc
+                                .get(t, "registries")
+                                .map_or(Some(Vec::new()), |n| strings(&doc, n))
+                                .map(|v| item(&mut text, "private-licenses", &v)),
+                            None | Some(Value::Boolean(false)) => Some(()),
+                            _ => None,
+                        }
+                    }
+                    (true, "licenses", "allow") => strings(&doc, value).map(|list| item(&mut text, "licenses", &list)),
+                    (true, "sources", "allow-registry" | "allow-git") => strings(&doc, value).map(|list| {
                         let git = key.name == "allow-git";
                         let converted = sources(list, git, file, &path, &mut report);
                         item(&mut text, if git { "git" } else { "registries" }, &converted);
                     }),
-                    ("deny.toml", "advisories", "yanked" | "unused-ignored-advisory")
-                    | ("deny.toml", "licenses", "unused-license-exception")
-                    | ("deny.toml", "bans", "multiple-versions" | "wildcards") => {
+                    (true, "advisories", "yanked" | "unused-ignored-advisory")
+                    | (true, "licenses", "unused-license-exception")
+                    | (true, "bans", "multiple-versions" | "wildcards") => {
                         let native = match key.name.as_ref() {
                             "unused-ignored-advisory" => "unused-advisories",
                             "unused-license-exception" => "unused-licenses",
@@ -57,23 +183,117 @@ pub(super) fn convert(inputs: [Option<&[u8]>; 2]) -> (String, Vec<Line>) {
                                 writeln!(text, "{native} = {}", quote(level)).unwrap_or_default();
                             })
                     }
-                    ("deny.toml", "sources", "unknown-registry" | "unknown-git")
-                        if field(&key.name) == Some("deny") =>
-                    {
+                    (true, "sources", "unknown-registry" | "unknown-git") => field(&key.name)
+                        .filter(|v| matches!(*v, "deny" | "warn" | "allow"))
+                        .map(|level| {
+                            let native = if key.name == "unknown-registry" {
+                                "unknown-registries"
+                            } else {
+                                "unknown-git"
+                            };
+                            writeln!(text, "{native} = {}", quote(level)).unwrap_or_default();
+                        }),
+                    (true, "sources", "allow-org") => {
+                        let Value::Table(t) = &value.value else {
+                            report.push(unconverted(file, &path));
+                            continue;
+                        };
+                        let mut orgs = Vec::new();
+                        for (k, v) in doc.entries(t) {
+                            let host = match k.name.as_ref() {
+                                "github" => "github.com",
+                                "gitlab" => "gitlab.com",
+                                "bitbucket" => "bitbucket.org",
+                                _ => {
+                                    report.push(unconverted(file, &format!("{path}.{}", k.name)));
+                                    continue;
+                                }
+                            };
+                            if let Some(names) = strings(&doc, v) {
+                                orgs.extend(names.into_iter().map(|name| format!("{host}/{name}")));
+                            } else {
+                                report.push(unconverted(file, &format!("{path}.{}", k.name)));
+                            }
+                        }
+                        item(
+                            &mut text,
+                            "git-organizations",
+                            &orgs.iter().map(String::as_str).collect::<Vec<_>>(),
+                        );
                         Some(())
                     }
-                    ("deny.toml", "advisories", "unmaintained" | "unsound") if field(&key.name) == Some("all") => {
+                    (true, "sources", "unused-allowed-org") if field(&key.name) == Some("allow") => Some(()),
+                    (true, "advisories", "unmaintained" | "unsound") => field(&key.name)
+                        .filter(|v| matches!(*v, "all" | "none" | "workspace" | "transitive"))
+                        .map(|v| {
+                            writeln!(text, "{} = {}", key.name, quote(v)).unwrap_or_default();
+                        }),
+                    (true, "licenses", "clarify") => {
+                        let Value::Array(a) = &value.value else {
+                            report.push(unconverted(file, &path));
+                            continue;
+                        };
+                        let mut rules = Vec::new();
+                        for (i, n) in doc.items(a).enumerate() {
+                            let at = format!("{path}[{i}]");
+                            let parsed = (|| {
+                                let Value::Table(t) = &n.value else { return None };
+                                let (package, None) = spec(&doc, n)? else { return None };
+                                more(
+                                    &doc,
+                                    t,
+                                    &["name", "version", "crate", "expression", "license-files"],
+                                    file,
+                                    &at,
+                                    &mut report,
+                                );
+                                let expr = doc.string(t, "expression").ok()??;
+                                let files = doc.array(t, "license-files").ok()??;
+                                let mut files = doc.items(files);
+                                let Value::Table(f) = &files.next()?.value else {
+                                    return None;
+                                };
+                                if files.next().is_some() {
+                                    return None;
+                                }
+                                more(
+                                    &doc,
+                                    f,
+                                    &["path", "hash"],
+                                    file,
+                                    &format!("{at}.license-files[0]"),
+                                    &mut report,
+                                );
+                                let path = doc.string(f, "path").ok()??;
+                                let Value::Integer(hash) = doc.get(f, "hash")?.value else {
+                                    return None;
+                                };
+                                Some(format!(
+                                    "{{ package = {}, file = {}, xxh32 = {}, expression = {} }}",
+                                    quote(package),
+                                    quote(path),
+                                    u32::try_from(hash).ok()?,
+                                    quote(expr)
+                                ))
+                            })();
+                            if let Some(row) = parsed {
+                                rules.push(row);
+                            } else {
+                                unconverted_keys(&doc, n, file, &at, &mut report);
+                            }
+                        }
+                        writeln!(text, "clarify = [{}]", rules.join(", ")).unwrap_or_default();
                         Some(())
                     }
-                    ("deny.toml", "bans", "highlight") if field(&key.name) == Some("all") => Some(()),
-                    ("deny.toml", "bans", "allow-wildcard-paths") => match value.value {
+                    (true, "bans", "highlight") if field(&key.name) == Some("all") => Some(()),
+                    (true, "bans", "allow-wildcard-paths") => match value.value {
                         Value::Boolean(b) => {
                             writeln!(text, "wildcard-paths = {b}").unwrap_or_default();
                             Some(())
                         }
                         _ => None,
                     },
-                    ("deny.toml", "bans", "std-replacements") => {
+                    (true, "bans", "std-replacements") => {
                         if let Value::Table(t) = &value.value
                             && doc.string(t, "scope").ok().flatten() == Some("workspace")
                             && let Ok(Some(level @ ("allow" | "warn" | "deny"))) = doc.string(t, "level")
@@ -85,14 +305,14 @@ pub(super) fn convert(inputs: [Option<&[u8]>; 2]) -> (String, Vec<Line>) {
                             None
                         }
                     }
-                    ("deny.toml", "licenses", "confidence-threshold") => match value.value {
+                    (true, "licenses", "confidence-threshold") => match value.value {
                         Value::Float(n) if (0.0..=1.0).contains(&n) => {
                             writeln!(text, "license-confidence = {n:?}").unwrap_or_default();
                             Some(())
                         }
                         _ => None,
                     },
-                    ("deny.toml", "licenses", "exceptions") | ("deny.toml", "bans", "deny" | "features") => {
+                    (true, "licenses", "exceptions") | (true, "bans", "deny" | "features") => {
                         let Value::Array(list) = &value.value else {
                             report.push(unconverted(file, &path));
                             continue;
@@ -133,6 +353,9 @@ pub(super) fn convert(inputs: [Option<&[u8]>; 2]) -> (String, Vec<Line>) {
                 }
             }
         }
+    }
+    if !skipped.is_empty() {
+        writeln!(text, "skip-duplicates = [{}]", skipped.join(", ")).unwrap_or_default();
     }
     if !exceptions.is_empty() {
         writeln!(text, "exceptions = [{}]", exceptions.join(", ")).unwrap_or_default();
@@ -175,8 +398,15 @@ fn license_exceptions(
     report: &mut Vec<Line>,
 ) -> Option<Vec<String>> {
     let Value::Table(table) = &entry.value else { return None };
-    let (name, version) = package_spec(doc.string(table, "crate").ok().flatten()?)?;
-    more(doc, table, &["crate", "allow", "reason"], file, at, report);
+    let (name, version) = spec(doc, entry)?;
+    more(
+        doc,
+        table,
+        &["name", "version", "crate", "allow", "reason"],
+        file,
+        at,
+        report,
+    );
     let allow = strings(doc, doc.get(table, "allow")?)?;
     if version.is_some() {
         return None;
@@ -196,22 +426,47 @@ fn denied_package(
     at: &str,
     report: &mut Vec<Line>,
 ) -> Option<String> {
-    let (spec, table) = match &entry.value {
-        Value::String(spec) => (spec.as_ref(), None),
-        Value::Table(table) => (doc.string(table, "crate").ok().flatten()?, Some(table)),
-        _ => return None,
+    let (name, version) = spec(doc, entry)?;
+    let table = match &entry.value {
+        Value::Table(table) => Some(table),
+        _ => None,
     };
-    let (name, version) = package_spec(spec)?;
     let mut reason = "denied by project policy";
     let mut wrappers = None;
+    let mut duplicates = false;
     if let Some(table) = table {
-        more(doc, table, &["crate", "reason", "wrappers"], file, at, report);
+        more(
+            doc,
+            table,
+            &[
+                "name",
+                "version",
+                "crate",
+                "reason",
+                "wrappers",
+                "deny-multiple-versions",
+            ],
+            file,
+            at,
+            report,
+        );
         reason = doc.string(table, "reason").ok()?.unwrap_or(reason);
         wrappers = doc.get(table, "wrappers");
+        duplicates = match doc.get(table, "deny-multiple-versions").map(|v| &v.value) {
+            None => false,
+            Some(Value::Boolean(b)) => *b,
+            _ => return None,
+        };
+        if duplicates && wrappers.is_some() {
+            return None;
+        }
     }
     let mut row = format!("{{ package = {}, reason = {}", quote(name), quote(reason));
     if let Some(version) = version {
         write!(row, ", version = {}", quote(&version)).unwrap_or_default();
+    }
+    if duplicates {
+        row.push_str(", duplicates = true");
     }
     if let Some(wrappers) = wrappers {
         write!(row, ", via = {}", toml::string_array(strings(doc, wrappers)?)).unwrap_or_default();
@@ -224,8 +479,15 @@ fn denied_package(
 /// entry that does not convert.
 fn feature_rule(doc: &Document<'_>, entry: &Node<'_>, file: &str, at: &str, report: &mut Vec<Line>) -> Option<String> {
     let Value::Table(table) = &entry.value else { return None };
-    let (name, version) = package_spec(doc.string(table, "crate").ok().flatten()?)?;
-    more(doc, table, &["crate", "allow", "deny", "exact"], file, at, report);
+    let (name, version) = spec(doc, entry)?;
+    more(
+        doc,
+        table,
+        &["name", "version", "crate", "allow", "deny", "exact"],
+        file,
+        at,
+        report,
+    );
     if version.is_some() {
         return None;
     }
@@ -259,6 +521,27 @@ fn item(out: &mut String, key: &str, list: &[&str]) {
     writeln!(out, "{key} = {}", toml::string_array(list)).unwrap_or_default();
 }
 
+/// Reads both cargo-deny package specifications and the older name and version fields.
+fn spec<'a>(doc: &'a Document<'_>, entry: &'a Node<'_>) -> Option<(&'a str, Option<String>)> {
+    match &entry.value {
+        Value::String(s) => package_spec(s),
+        Value::Table(t) => match (
+            doc.string(t, "crate").ok()?,
+            doc.string(t, "name").ok()?,
+            doc.string(t, "version").ok()?,
+        ) {
+            (Some(s), None, None) => package_spec(s),
+            (None, Some(name), ver)
+                if crate::project::read::is_name(name)
+                    && ver.is_none_or(|v| crate::format::semver::VersionReq::parse(v).is_ok()) =>
+            {
+                Some((name, ver.map(str::to_owned)))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
 /// cargo-deny uses `@` for an exact requirement and `:` for a semver range.
 fn package_spec(text: &str) -> Option<(&str, Option<String>)> {
     let (name, version) = if let Some((name, version)) = text.split_once('@') {

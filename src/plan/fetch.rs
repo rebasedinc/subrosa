@@ -46,10 +46,20 @@ pub(crate) async fn sources(
     outline: &project::Outline,
     errors: &mut Vec<Diagnostic>,
 ) -> Result<usize, Failure> {
-    let Locked {
+    let locked = locked(cx, root, outline).await?;
+    acquire(cx, root, locked, errors).await
+}
+
+/// Acquires one set of immutable registry and Git sources.
+pub(crate) async fn acquire(
+    cx: &mut Cx<'_>,
+    root: &Root,
+    Locked {
         trees: wanted,
         revisions,
-    } = locked(cx, root, outline).await?;
+    }: Locked,
+    errors: &mut Vec<Diagnostic>,
+) -> Result<usize, Failure> {
     let sources = wanted.len() + revisions.len();
     let mut missing: Vec<(Tree, Failure)> = Vec::new();
     for tree in wanted {
@@ -73,11 +83,14 @@ pub(crate) async fn sources(
         return Ok(sources);
     }
     // A tree of a registry whose index names no archive keeps its SR4001.
+    let mut manifests = std::collections::BTreeMap::<String, Vec<String>>::new();
+    let store = cx.store().map(std::path::Path::to_path_buf);
     let mut trees = Trees::new(cx, root).await;
     let served = trees.as_ref().map(Trees::names).unwrap_or_default();
     for (tree, mut failed) in missing {
         match (&mut trees, served.contains(&tree.registry)) {
             (Some(trees), true) => {
+                manifests.entry(tree.dir.clone()).or_default().push(tree.dir.clone());
                 trees.want(tree);
             }
             _ => errors.append(&mut failed),
@@ -87,15 +100,24 @@ pub(crate) async fn sources(
         match &mut trees {
             Some(trees) => {
                 let tree = crate::store::git_tree_of(&dir).unwrap_or(&dir).to_owned();
+                manifests.entry(tree.clone()).or_default().push(dir);
                 trees.want_git(tree, &url, revision);
             }
             None => errors.append(&mut failed),
         }
     }
     if let Some(trees) = &mut trees {
-        while let Some((_, outcome)) = trees.next().await {
-            if let Err(error) = outcome {
-                errors.push(error);
+        while let Some((tree, outcome)) = trees.next().await {
+            match outcome {
+                Err(error) => errors.push(error),
+                Ok(()) => {
+                    if let Some(store) = &store {
+                        for dir in manifests.remove(&tree).into_iter().flatten() {
+                            cx.renew::<crate::engine::inputs::FileDigest>(&store.join(dir).join("Cargo.toml"))
+                                .await?;
+                        }
+                    }
+                }
             }
         }
     }

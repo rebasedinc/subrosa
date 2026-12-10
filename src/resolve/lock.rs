@@ -1453,17 +1453,28 @@ pub(super) fn bounded(request: &ResolveRequest, release: Option<&Version>) -> Re
 #[derive(Debug)]
 pub(crate) struct YankStatus;
 
+impl YankStatus {
+    /// The maximum number of registry versions in one query key and one metadata request.
+    pub(crate) const BATCH: usize = 64;
+}
+
 impl Query for YankStatus {
     const NAME: &'static str = "YankStatus";
-    type Key = (Root, Vec<(String, Sym, Version)>);
+    type Key = (Root, Vec<(String, String, Version)>);
     type Value = Vec<Option<bool>>;
 
     async fn compute(cx: &mut Cx<'_>, (root, selected): &Self::Key) -> Result<Self::Value, Failure> {
         use super::Index as _;
         cx.get::<Drift>(&root.native().join("subrosa.toml")).await?;
         let manifest = cx.get::<project::Load>(root).await?;
+        let selected = selected
+            .iter()
+            .map(|(registry, name, version)| {
+                let name = cx.intern(name)?;
+                Ok((registry.clone(), name, version.clone()))
+            })
+            .collect::<Result<Vec<_>, Failure>>()?;
         let (mut metadata, _) = service(cx, root, &manifest.packages, &manifest.settings.registries);
-        let selected = selected.clone();
         let runtime = cx.runtime();
         let prefer = Prefer::default();
         let answer = runtime
@@ -1471,22 +1482,20 @@ impl Query for YankStatus {
                 move |asker| {
                     let mut index = Asking::new(asker);
                     let mut state = Vec::with_capacity(selected.len());
-                    for batch in selected.chunks(64) {
-                        for (registry, name, _) in batch {
-                            index.request_registry(registry, *name);
-                        }
-                        for (registry, name, version) in batch {
-                            let records = index
-                                .versions(&project::Source::Registry(registry.as_str().into()), *name)
-                                .map_err(|error| vec![error])?;
-                            state.push(
-                                records
-                                    .candidates()
-                                    .iter()
-                                    .find(|candidate| candidate.version == *version)
-                                    .map(|candidate| candidate.yanked),
-                            );
-                        }
+                    for (registry, name, _) in &selected {
+                        index.request_registry(registry, *name);
+                    }
+                    for (registry, name, version) in &selected {
+                        let records = index
+                            .versions(&project::Source::Registry(registry.as_str().into()), *name)
+                            .map_err(|error| vec![error])?;
+                        state.push(
+                            records
+                                .candidates()
+                                .iter()
+                                .find(|candidate| candidate.version == *version)
+                                .map(|candidate| candidate.yanked),
+                        );
                     }
                     Ok(state)
                 },
@@ -2163,7 +2172,7 @@ fn cargo_dependency<'h>(held: &'h [lock::cargo::Locked], dependency: &str) -> Op
 }
 
 /// The native source and pinned Git revision of a Cargo lock record.
-pub(super) fn cargo_source(package: &lock::cargo::Locked) -> Option<(Source, Option<String>)> {
+pub(crate) fn cargo_source(package: &lock::cargo::Locked) -> Option<(Source, Option<String>)> {
     let crates_io = |source: &str| {
         source == "registry+https://github.com/rust-lang/crates.io-index" || source == "sparse+https://index.crates.io/"
     };
@@ -2187,6 +2196,36 @@ pub(super) fn cargo_source(package: &lock::cargo::Locked) -> Option<(Source, Opt
     }
 }
 
+/// Resolves each dependency spelling in a Cargo lock to its unique package index.
+pub(crate) fn cargo_edges(locked: &[lock::cargo::Locked]) -> Vec<Vec<usize>> {
+    let mut named: FastMap<&str, Vec<usize>> = FastMap::default();
+    for (at, package) in locked.iter().enumerate() {
+        named.entry(&package.name).or_default().push(at);
+    }
+    locked
+        .iter()
+        .map(|package| {
+            package
+                .dependencies
+                .iter()
+                .filter_map(|dependency| {
+                    let mut parts = dependency.splitn(3, ' ');
+                    let (name, version, source) = (parts.next()?, parts.next(), parts.next());
+                    let source = source.map(|s| s.trim_start_matches('(').trim_end_matches(')'));
+                    let mut found = named.get(name)?.iter().copied().filter(|&at| {
+                        version.is_none_or(|v| locked[at].version.to_string() == v)
+                            && source.is_none_or(|s| locked[at].source.as_deref() == Some(s))
+                    });
+                    match (found.next(), found.next()) {
+                        (Some(at), None) => Some(at),
+                        _ => None,
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
 /// The translation of the `Cargo.lock` `bytes`: a lock without inputs, which `sr import` writes as `subrosa.lock`.
 /// It holds a record for each package from crates-io and from git, with the edges of Cargo, and a member for each
 /// package with no source, with the records that Cargo binds to it. The next resolve prefers its versions, keeps its
@@ -2202,34 +2241,16 @@ pub(crate) fn translate(bytes: &[u8]) -> Result<Lock, Diagnostic> {
             Some(identity(source, &package.name, package.version.compat_bucket()))
         })
         .collect();
-    let mut named: FastMap<&str, Vec<usize>> = FastMap::default();
-    for (at, package) in locked.iter().enumerate() {
-        named.entry(&package.name).or_default().push(at);
-    }
-    // A dependency is `name`, `name version`, or `name version (source)`: as much as names one package of the file.
-    let edges = |package: &lock::cargo::Locked| {
-        let mut deps: Vec<String> = (package.dependencies.iter())
-            .filter_map(|dependency| {
-                let mut parts = dependency.splitn(3, ' ');
-                let (name, version, source) = (parts.next()?, parts.next(), parts.next());
-                let source = source.map(|source| source.trim_start_matches('(').trim_end_matches(')'));
-                let mut found = (named.get(name)?.iter()).filter(|&&at| {
-                    version.is_none_or(|version| locked[at].version.to_string() == version)
-                        && source.is_none_or(|source| locked[at].source.as_deref() == Some(source))
-                });
-                let (Some(&at), None) = (found.next(), found.next()) else {
-                    return None;
-                };
-                identities[at].clone()
-            })
-            .collect();
+    let graph = cargo_edges(&locked);
+    let edges = |index: usize| {
+        let mut deps: Vec<_> = graph[index].iter().filter_map(|&at| identities[at].clone()).collect();
         deps.sort();
         deps.dedup();
         deps
     };
     let (mut packages, mut members) = (Vec::new(), Vec::new());
-    for ((package, record), identity) in locked.iter().zip(&records).zip(&identities) {
-        let deps = edges(package);
+    for (at, ((package, record), identity)) in locked.iter().zip(&records).zip(&identities).enumerate() {
+        let deps = edges(at);
         match (record, identity) {
             (Some((_, revision)), Some(identity)) => packages.push(Package {
                 identity: identity.clone(),

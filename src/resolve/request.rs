@@ -61,7 +61,7 @@ impl Query for Request {
                     .iter()
                     .map(|rule| (rule.clone(), after(&rule.package, "features"))),
             );
-            for rule in &policy.denied {
+            for rule in policy.denied.iter().filter(|r| !r.duplicates) {
                 denied.push(super::Denied {
                     name: cx.intern(&rule.package)?,
                     via: rule.via.iter().map(|s| cx.intern(s)).collect::<Result<Vec<_>, _>>()?,

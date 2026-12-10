@@ -1,5 +1,7 @@
 //! Supply-chain evidence for the packages that the required contexts build.
 
+mod lock;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     time::{Duration, Instant},
@@ -39,6 +41,37 @@ type Evidence<'a> = (
 );
 type Manifests = BTreeMap<usize, crate::engine::Value<project::Package>>;
 type Findings = BTreeMap<(String, String, String, String), BTreeSet<String>>;
+
+/// Finds duplicate exemptions at package identities. A tree root has depth one.
+fn exempt<'a, I: IntoIterator<Item = usize>>(
+    rules: &[project::supply::Skip],
+    packages: impl IntoIterator<Item = (&'a str, Option<&'a crate::format::semver::Version>)>,
+    children: impl Fn(usize) -> I,
+) -> BTreeSet<usize> {
+    let mut result = BTreeSet::new();
+    if rules.is_empty() {
+        return result;
+    }
+    let mut pending = std::collections::BinaryHeap::new();
+    for (id, (name, version)) in packages.into_iter().enumerate() {
+        for rule in rules {
+            if rule.package == name
+                && rule
+                    .version
+                    .as_ref()
+                    .is_none_or(|r| version.is_some_and(|v| r.matches(v)))
+            {
+                pending.push((rule.depth.unwrap_or(1).saturating_sub(1), id));
+            }
+        }
+    }
+    while let Some((remaining, id)) = pending.pop() {
+        if result.insert(id) && remaining > 0 {
+            pending.extend(children(id).into_iter().map(|child| (remaining - 1, child)));
+        }
+    }
+    result
+}
 
 /// Uses the build planner and the source receipts of the current CI session. The lock never holds the snapshot.
 pub(crate) async fn run(
@@ -81,15 +114,55 @@ pub(crate) async fn run(
                 ))
                 .or_default();
         }
-        let selection = session.engine.get::<project::Selected>(runtime, root).await?;
-        let compiler = session
-            .engine
-            .get::<crate::toolchain::Find>(runtime, &selection)
-            .await?;
+        let compiler = if toolchain_issues.is_empty() {
+            None
+        } else {
+            let selection = session.engine.get::<project::Selected>(runtime, root).await?;
+            Some(
+                session
+                    .engine
+                    .get::<crate::toolchain::Find>(runtime, &selection)
+                    .await?,
+            )
+        };
         let mut packages = BTreeSet::new();
         let mut selected = BTreeSet::new();
         let mut licenses = BTreeMap::new();
         let used = std::cell::RefCell::new(BTreeSet::new());
+        let check_toolchain = |os: Option<&str>, arch: Option<&str>, label: &str, findings: &mut Findings| {
+            let Some(compiler) = &compiler else { return };
+            for issue in toolchain_issues
+                .iter()
+                .filter(|a| a.affects(&compiler.release, os, arch))
+            {
+                if let Some(i) = policy.exceptions.iter().position(|e| {
+                    (e.package.as_str(), e.rule.as_str()) == (issue.package.as_str(), issue.id.as_str())
+                        && now < e.expires
+                        && e.via.is_empty()
+                }) {
+                    used.borrow_mut().insert(i);
+                    continue;
+                }
+                findings
+                    .entry((
+                        issue.package.clone(),
+                        compiler.release.to_string(),
+                        issue.id.clone(),
+                        issue.fix(),
+                    ))
+                    .or_default()
+                    .insert(label.to_owned());
+            }
+        };
+        let coverage = if policy.full_lock {
+            Some(session.engine.get::<lock::Coverage>(runtime, root).await?)
+        } else {
+            None
+        };
+        let needs_plan = !policy.full_lock
+            || !policy.features.is_empty()
+            || policy.std_replacements.as_deref().is_some_and(|level| level != "allow")
+            || policy.wildcards.as_deref().is_some_and(|level| level != "allow");
         let mut targets: Vec<_> = policy.targets.iter().map(|t| Some(t.as_str())).collect();
         if let Some(target) = wanted.target.as_deref()
             && !targets.contains(&Some(target))
@@ -99,13 +172,18 @@ pub(crate) async fn run(
         if targets.is_empty() {
             targets.push(None)
         }
-        for target in targets {
+        if !needs_plan {
+            check_toolchain(None, None, "full lock", &mut findings);
+        }
+        for target in targets.into_iter().filter(|_| needs_plan) {
             for mut context in crate::plan::contexts(&project, target)? {
                 if !wanted.packages.is_empty() && !context.request.packages.iter().any(|p| wanted.packages.contains(p))
                 {
                     continue;
                 }
                 context.request.profile.clone_from(&wanted.profile);
+                context.request.all_features |= policy.all_features;
+                context.request.default_features &= !policy.no_default_features;
                 let planned = session
                     .planned(runtime, request, root, (&context.request, Mode::Check), None)
                     .await?;
@@ -118,28 +196,12 @@ pub(crate) async fn run(
                             .find(|(name, _)| name == key)
                             .and_then(|(_, value)| value.as_deref())
                     };
-                    for issue in toolchain_issues
-                        .iter()
-                        .filter(|a| a.affects(&compiler.release, cfg("target_os"), cfg("target_arch")))
-                    {
-                        if let Some(i) = policy.exceptions.iter().position(|e| {
-                            (e.package.as_str(), e.rule.as_str()) == (issue.package.as_str(), issue.id.as_str())
-                                && now < e.expires
-                                && e.via.is_empty()
-                        }) {
-                            used.borrow_mut().insert(i);
-                            continue;
-                        }
-                        findings
-                            .entry((
-                                issue.package.clone(),
-                                compiler.release.to_string(),
-                                issue.id.clone(),
-                                issue.fix(),
-                            ))
-                            .or_default()
-                            .insert(format!("{label} ({})", facts.target));
-                    }
+                    check_toolchain(
+                        cfg("target_os"),
+                        cfg("target_arch"),
+                        &format!("{label} ({})", facts.target),
+                        &mut findings,
+                    );
                 }
                 let manifests = manifests(session, runtime, root, &planned).await?;
                 let reviewed = license_files(
@@ -165,7 +227,7 @@ pub(crate) async fn run(
                     {
                         selected.insert((
                             planned.names.read().text(registry).to_owned(),
-                            unit.package,
+                            planned.names.read().text(unit.package).to_owned(),
                             version.as_ref().clone(),
                         ));
                     }
@@ -175,27 +237,95 @@ pub(crate) async fn run(
                 }
             }
         }
+        if let Some(closure) = coverage {
+            let mut versions = BTreeMap::<&str, BTreeSet<String>>::new();
+            let members: BTreeSet<_> = closure.iter().filter(|e| e.member).map(|e| e.name.as_str()).collect();
+            for entry in closure.iter() {
+                let manifest = match &entry.source {
+                    project::Source::Path(_) if entry.member => {
+                        session
+                            .engine
+                            .get::<project::Resolve>(runtime, &(root.as_ref().clone(), entry.dir.clone().into()))
+                            .await?
+                    }
+                    project::Source::Path(_) => {
+                        session
+                            .engine
+                            .get::<project::Dependency>(runtime, &(root.dir.clone(), entry.dir.clone().into()))
+                            .await?
+                    }
+                    _ => {
+                        session
+                            .engine
+                            .get::<crate::source::Acquired>(runtime, &entry.dir)
+                            .await?
+                    }
+                };
+                let (source, allowed_source) = match &entry.source {
+                    project::Source::Registry(registry) => {
+                        let origin = project::registry(&project.settings.registries, registry);
+                        selected.insert((registry.to_string(), entry.name.clone(), entry.version.clone()));
+                        (origin, policy.registry(origin))
+                    }
+                    project::Source::Git { url, .. } => (url.as_str(), policy.git_source(url)),
+                    project::Source::Path(dir) => (dir.as_str(), entry.member || allowed_path(dir)),
+                };
+                let name = entry.name.as_str();
+                let parents = entry.parents.iter().map(String::as_str).collect();
+                let mut check = Check {
+                    source_git: matches!(entry.source, project::Source::Git { .. }),
+                    direct: entry.parents.iter().any(|s| members.contains(s.as_str())),
+                    transitive: entry.parents.iter().any(|s| !members.contains(s.as_str())),
+                    policy,
+                    name,
+                    version: Some(&entry.version),
+                    parents: &parents,
+                    now,
+                    context: "full lock".into(),
+                    findings: &mut findings,
+                    used: &used,
+                };
+                let dir = match entry.source {
+                    project::Source::Path(_) => root.dir.join(&entry.dir),
+                    _ => store.path(&entry.dir),
+                };
+                let license = reviewed_license(runtime, name, &manifest, dir, policy, &mut licenses).await;
+                check.package(
+                    &snapshot.records,
+                    (None, None),
+                    license.as_deref(),
+                    source,
+                    allowed_source,
+                    &manifest,
+                );
+                packages.insert((name.to_owned(), entry.version.to_string(), source.to_owned()));
+                if !entry.skip_duplicates {
+                    versions.entry(name).or_default().insert(entry.version.to_string());
+                }
+            }
+            duplicates(versions, policy, "full lock", &mut findings);
+        }
         if !selected.is_empty() && policy.yanked.as_deref() != Some("allow") {
             let selected: Vec<_> = selected.into_iter().collect();
-            let key = (root.as_ref().clone(), selected);
-            let statuses = session.engine.get::<crate::resolve::YankStatus>(runtime, &key).await?;
-            let names = project.names.read();
-            for ((registry, name, version), status) in key.1.iter().zip(statuses.iter()) {
-                let name = names.text(*name);
-                if *status != Some(false) {
-                    let why = if status.is_some() {
-                        "yanked the version"
-                    } else {
-                        "does not list the version"
-                    };
-                    findings
-                        .entry((
-                            name.to_owned(),
-                            version.to_string(),
-                            "yanked".to_owned(),
-                            format!("`{registry}` {why}. Update or replace the dependency"),
-                        ))
-                        .or_default();
+            for batch in selected.chunks(crate::resolve::YankStatus::BATCH) {
+                let key = (root.as_ref().clone(), batch.to_vec());
+                let statuses = session.engine.get::<crate::resolve::YankStatus>(runtime, &key).await?;
+                for ((registry, name, version), status) in key.1.iter().zip(statuses.iter()) {
+                    if *status != Some(false) {
+                        let why = if status.is_some() {
+                            "yanked the version"
+                        } else {
+                            "does not list the version"
+                        };
+                        findings
+                            .entry((
+                                name.to_owned(),
+                                version.to_string(),
+                                "yanked".to_owned(),
+                                format!("`{registry}` {why}. Update or replace the dependency"),
+                            ))
+                            .or_default();
+                    }
                 }
             }
         }
@@ -225,6 +355,8 @@ pub(crate) async fn run(
         let mut warnings = Vec::new();
         for ((name, version, rule, fix), contexts) in findings {
             let level = match rule.as_str() {
+                "unknown-registry" => policy.unknown_registries.as_deref().unwrap_or("deny"),
+                "unknown-git" => policy.unknown_git.as_deref().unwrap_or("deny"),
                 "yanked" => policy.yanked.as_deref().unwrap_or("deny"),
                 "duplicates" => policy.duplicates.as_deref().unwrap_or("allow"),
                 "wildcards" => policy.wildcards.as_deref().unwrap_or("allow"),
@@ -270,6 +402,9 @@ pub(crate) async fn run(
 /// Applies the policy to a package at its source, version, and place in the dependency graph.
 struct Check<'a> {
     policy: &'a Supply,
+    source_git: bool,
+    direct: bool,
+    transitive: bool,
     name: &'a str,
     version: Option<&'a crate::format::semver::Version>,
     parents: &'a BTreeSet<&'a str>,
@@ -319,6 +454,7 @@ impl Check<'_> {
         license: Option<&str>,
         source: &str,
         allowed_source: bool,
+        manifest: &project::Package,
     ) {
         let (name, version, policy) = (self.name, self.version, self.policy);
         let start = advisories.partition_point(|a| a.package.as_str() < name);
@@ -327,6 +463,17 @@ impl Check<'_> {
             .take_while(|a| a.package == name)
             .filter(|a| !a.toolchain)
         {
+            let scope = match advisory.informational.as_deref() {
+                Some("unmaintained") => policy.unmaintained.as_deref(),
+                Some("unsound") => policy.unsound.as_deref(),
+                _ => None,
+            };
+            if matches!(scope, Some("none"))
+                || (scope == Some("workspace") && !self.direct)
+                || (scope == Some("transitive") && !self.transitive)
+            {
+                continue;
+            }
             if version.is_none_or(|v| advisory.affects(v, os, arch)) {
                 self.record(&advisory.id, advisory.fix());
             }
@@ -337,7 +484,13 @@ impl Check<'_> {
                 |allowed| allowed.iter().any(|item| item == id),
             ) || self.except(&format!("license:{id}"))
         };
-        if !license.is_some_and(|s| licensed(s, allowed)) {
+        let private = policy.private_licenses.as_ref().is_some_and(|registries| {
+            manifest
+                .publish
+                .as_ref()
+                .is_some_and(|publish| publish.iter().all(|r| registries.contains(r)))
+        });
+        if !private && !license.is_some_and(|s| licensed(s, allowed)) {
             self.record(
                 "license",
                 format!(
@@ -346,14 +499,30 @@ impl Check<'_> {
                 ),
             );
         }
-        if !allowed_source {
+        if policy
+            .build_scripts
+            .as_ref()
+            .is_some_and(|list| !list.iter().any(|s| s == name))
+            && manifest.crates.iter().any(|c| c.kind == project::CrateKind::Build)
+        {
             self.record(
-                "source",
-                format!("verify the source `{source}` and allow its exact origin"),
+                "build-script",
+                format!("review the build script for `{name}` before allowing it"),
             );
         }
+        if !allowed_source {
+            let rule = if self.source_git && self.policy.unknown_git.is_some() {
+                "unknown-git"
+            } else if self.policy.unknown_registries.is_some() && !self.source_git {
+                "unknown-registry"
+            } else {
+                "source"
+            };
+            self.record(rule, format!("verify the source `{source}` and allow its exact origin"));
+        }
         for ban in policy.denied.iter().filter(|r| {
-            r.package == name
+            !r.duplicates
+                && r.package == name
                 && r.version
                     .as_ref()
                     .is_none_or(|req| version.is_none_or(|v| req.matches(v)))
@@ -375,6 +544,19 @@ fn inspect(
 ) {
     let names = plan.names.read();
     let units = &plan.units.units;
+    let skips: BTreeSet<_> = exempt(
+        &policy.skip_duplicates,
+        units.iter().enumerate().map(|(i, u)| {
+            (
+                names.text(u.package),
+                plan.actions.abi[plan.actions.package[i] as usize].version.as_deref(),
+            )
+        }),
+        |i| units[i].inputs.iter().map(|e| e.unit().index()),
+    )
+    .into_iter()
+    .map(|i| plan.actions.package[i] as usize)
+    .collect();
     let mut parents = vec![BTreeSet::new(); plan.actions.abi.len()];
     let mut member_minimum = vec![None; plan.actions.abi.len()];
     for (i, u) in units.iter().enumerate() {
@@ -393,6 +575,11 @@ fn inspect(
             }
         }
     }
+    let members: BTreeSet<_> = units
+        .iter()
+        .filter(|u| u.member())
+        .map(|u| names.text(u.package))
+        .collect();
     let mut versions: BTreeMap<&str, BTreeSet<_>> = BTreeMap::new();
     for (i, u) in units.iter().enumerate() {
         let at = plan.actions.package[i] as usize;
@@ -400,14 +587,19 @@ fn inspect(
         let name = names.text(u.package);
         let version = abi.version.as_deref();
         let release = version.map(ToString::to_string).unwrap_or_default();
-        versions.entry(name).or_default().insert(release.clone());
+        if !skips.contains(&at) && !policy.full_lock {
+            versions.entry(name).or_default().insert(release.clone());
+        }
         let source = match u.place {
             Place::Member | Place::Path => names.text(u.dir),
             Place::Store { identity, .. } => names.text(identity),
             Place::Git { cargo, .. } => names.text(cargo),
         };
-        packages.insert((name.to_owned(), release.clone(), source.to_owned()));
+        packages.insert((name.to_owned(), release, source.to_owned()));
         let mut check = Check {
+            source_git: matches!(u.place, Place::Git { .. }),
+            direct: parents[at].iter().any(|s| members.contains(s)),
+            transitive: parents[at].iter().any(|s| !members.contains(s)),
             policy,
             name,
             version,
@@ -454,19 +646,12 @@ fn inspect(
         };
         let allowed_source = match u.place {
             Place::Member => true,
-            Place::Path => std::path::Path::new(source)
-                .components()
-                .all(|part| matches!(part, std::path::Component::Normal(_) | std::path::Component::CurDir)),
-            Place::Store { .. } => policy
-                .registries
-                .as_ref()
-                .map_or(source == crate::source::CRATES_IO, |allowed| {
-                    allowed.iter().any(|id| id == source)
-                }),
+            Place::Path => allowed_path(source),
+            Place::Store { .. } => policy.registry(source),
             Place::Git { .. } => source
                 .strip_prefix("git+")
                 .and_then(|s| s.split(['?', '#']).next())
-                .is_some_and(|url| policy.git.iter().any(|allowed| allowed == url)),
+                .is_some_and(|url| policy.git_source(url)),
         };
         let license = reviewed
             .get(&at)
@@ -477,6 +662,7 @@ fn inspect(
             license,
             source,
             allowed_source,
+            &manifests[&at],
         );
         for rule in policy.features.iter().filter(|r| r.package == name) {
             let enabled: BTreeSet<_> = u.features.iter().map(|(id, _)| names.text(*id)).collect();
@@ -492,12 +678,31 @@ fn inspect(
             }
         }
     }
+    duplicates(versions, policy, context, findings);
+}
+
+fn allowed_path(source: &str) -> bool {
+    std::path::Path::new(source)
+        .components()
+        .all(|p| matches!(p, std::path::Component::Normal(_) | std::path::Component::CurDir))
+}
+
+fn duplicates(versions: BTreeMap<&str, BTreeSet<String>>, policy: &Supply, context: &str, findings: &mut Findings) {
     for (name, versions) in versions.into_iter().filter(|(_, versions)| versions.len() > 1) {
+        let denied = policy.denied.iter().any(|ban| {
+            ban.duplicates
+                && ban.package == name
+                && ban.version.as_ref().is_none_or(|req| {
+                    versions
+                        .iter()
+                        .any(|text| crate::format::semver::Version::parse(text).is_ok_and(|v| req.matches(&v)))
+                })
+        });
         findings
             .entry((
                 name.to_owned(),
                 versions.into_iter().collect::<Vec<_>>().join(", "),
-                "duplicates".into(),
+                if denied { "denied-duplicates" } else { "duplicates" }.into(),
                 "update the requirements to select one version".into(),
             ))
             .or_default()
@@ -514,81 +719,102 @@ async fn license_files(
     store: &Store,
     cache: &mut BTreeMap<std::path::PathBuf, Option<String>>,
 ) -> BTreeMap<usize, Option<String>> {
-    use std::{io::Read as _, path::PathBuf};
-    const LIMIT: u64 = 256 << 10;
     let mut reviewed = BTreeMap::new();
     for (index, unit) in plan.units.units.iter().enumerate() {
         let at = plan.actions.package[index] as usize;
         if reviewed.contains_key(&at) {
             continue;
         }
-        let package = &manifests[&at];
-        let (rule, dir, file) = {
+        let (name, base) = {
             let names = plan.names.read();
-            let rule = policy
-                .clarifications
-                .iter()
-                .find(|r| r.package == names.text(unit.package));
-            if rule.is_none() && (package.license.is_some() || policy.license_confidence.is_none()) {
-                continue;
-            }
             let dir = names.text(unit.dir);
-            let base = match unit.place {
-                Place::Store { .. } | Place::Git { .. } => store.path(dir),
-                _ => root.join(dir),
-            };
-            let file = rule
-                .map(|r| r.file.as_str())
-                .or_else(|| package.license_file.as_deref())
-                .map(PathBuf::from);
-            (rule.cloned(), base, file)
+            (
+                names.text(unit.package).to_owned(),
+                match unit.place {
+                    Place::Store { .. } | Place::Git { .. } => store.path(dir),
+                    _ => root.join(dir),
+                },
+            )
         };
-        if let Some(cached) = cache.get(&dir) {
-            reviewed.insert(at, cached.clone());
-            continue;
-        }
-        let threshold = policy.license_confidence.map(f64::from_bits);
-        let base = dir.clone();
-        let result = runtime
-            .blocking(0, move || {
-                let mut expressions = Vec::new();
-                let choices = file.map_or_else(
-                    || {
-                        vec![
-                            PathBuf::from("LICENSE"),
-                            PathBuf::from("LICENSE.txt"),
-                            PathBuf::from("COPYING"),
-                        ]
-                    },
-                    |p| vec![p],
-                );
-                for relative in choices {
-                    let path = base.join(relative);
-                    let file = match crate::sys::fs::open_regular(&path) {
-                        Ok(Some((file, metadata))) if metadata.len() <= LIMIT => file,
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                        _ => return None,
-                    };
-                    let mut bytes = Vec::new();
-                    file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
-                    if bytes.len() as u64 > LIMIT {
-                        return None;
-                    }
-                    if let Some(rule) = &rule {
-                        return (crate::digest::B3::of(&bytes) == rule.digest).then(|| rule.expression.clone());
-                    }
-                    expressions.push(project::supply::identify(
-                        std::str::from_utf8(&bytes).ok()?,
-                        threshold?,
-                    )?);
-                }
-                (!expressions.is_empty()).then(|| expressions.join(" AND "))
-            })
-            .await;
-        cache.insert(dir, result.clone());
-        reviewed.insert(at, result);
+        let license = reviewed_license(runtime, &name, &manifests[&at], base, policy, cache).await;
+        reviewed.insert(at, license);
     }
     reviewed
+}
+
+async fn reviewed_license(
+    runtime: &rt::Context,
+    name: &str,
+    package: &project::Package,
+    dir: std::path::PathBuf,
+    policy: &Supply,
+    cache: &mut BTreeMap<std::path::PathBuf, Option<String>>,
+) -> Option<String> {
+    use std::{io::Read as _, path::PathBuf};
+    const LIMIT: u64 = 256 << 10;
+    let rule = policy.clarifications.iter().find(|r| r.package == name);
+    if rule.is_none() && (package.license.is_some() || policy.license_confidence.is_none()) {
+        return package.license.clone();
+    }
+    if let Some(license) = cache.get(&dir) {
+        return license.clone();
+    }
+    let file = rule
+        .map(|r| r.file.as_str())
+        .or(package.license_file.as_deref())
+        .map(PathBuf::from);
+    let rule = rule.cloned();
+    let threshold = policy.license_confidence.map(f64::from_bits);
+    let base = dir.clone();
+    let result = runtime
+        .blocking(0, move || {
+            let mut expressions = Vec::new();
+            let choices = file.map_or_else(
+                || {
+                    vec![
+                        PathBuf::from("LICENSE"),
+                        PathBuf::from("LICENSE.txt"),
+                        PathBuf::from("COPYING"),
+                    ]
+                },
+                |p| vec![p],
+            );
+            for relative in choices {
+                let path = base.join(relative);
+                let file = match crate::sys::fs::open_regular(&path) {
+                    Ok(Some((file, metadata))) if metadata.len() <= LIMIT => file,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    _ => return None,
+                };
+                let mut bytes = Vec::new();
+                file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+                if bytes.len() as u64 > LIMIT {
+                    return None;
+                }
+                if let Some(rule) = &rule {
+                    let matched = if let Some(hash) = rule.xxh32 {
+                        use rscrypto::FastHash as _;
+                        let mut normalized = String::with_capacity(bytes.len());
+                        for line in std::str::from_utf8(&bytes).ok()?.split_inclusive('\n') {
+                            normalized.push_str(line.trim_end_matches(['\r', '\n']));
+                            normalized.push('\n');
+                        }
+                        rscrypto::Xxh32::hash_with_seed(0, normalized.as_bytes()) == hash
+                    } else {
+                        rule.digest == Some(crate::digest::B3::of(&bytes))
+                    };
+                    return matched.then(|| rule.expression.clone());
+                }
+                expressions.push(project::supply::identify(
+                    std::str::from_utf8(&bytes).ok()?,
+                    threshold?,
+                )?);
+            }
+            (!expressions.is_empty()).then(|| expressions.join(" AND "))
+        })
+        .await;
+    cache.insert(dir, result.clone());
+    result
 }
 
 /// Reuses the manifest queries that supplied the linked units. Each package is read once per plan.

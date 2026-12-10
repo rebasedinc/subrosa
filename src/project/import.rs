@@ -1180,8 +1180,14 @@ pub(crate) async fn plan(
         packages.push(package);
     }
     let nextest = r.read(&root.join(nextest::FILE)).await?;
-    let deny = r.read(&root.join(supply::FILES[0])).await?;
-    let audit = r.read(&root.join(supply::FILES[1])).await?;
+    let mut deny = None;
+    for path in supply::DENY {
+        if let Some(bytes) = r.read(&root.join(path)).await? {
+            deny = Some((path, bytes));
+            break;
+        }
+    }
+    let audit = r.read(&root.join(supply::AUDIT)).await?;
     // A virtual workspace has no root package, so its manifest is not a member.
     let virtual_root;
     let root_manifest = match members.iter().position(|member| member.dir.is_empty()) {
@@ -1228,7 +1234,10 @@ pub(crate) async fn plan(
         configs,
         config,
         paths,
-        supply: [deny.as_deref().map(|b| &b[..]), audit.as_deref().map(|b| &b[..])],
+        supply: [
+            deny.as_ref().map(|(path, bytes)| (*path, &bytes[..])),
+            audit.as_deref().map(|bytes| (supply::AUDIT, &bytes[..])),
+        ],
         nextest: nextest.as_deref().map(|bytes| &bytes[..]),
         walk: &walk,
         spelled,

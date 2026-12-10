@@ -559,6 +559,7 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
     } else {
         None
     };
+    let mut solving = None;
     if let Some(completion) = &completion {
         metadata.indexes_read = Some(Default::default());
         if matches!(how, Settle::Plan)
@@ -567,16 +568,23 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
             && cx.lent::<Origins>().is_some_and(|origins| origins.net.offline())
             && let Some(store) = &store
         {
-            let saved = {
+            let saved = || {
                 let (completion, store) = (*completion, store.clone());
-                runtime.blocking(0, move || completion.read(&store)).await
+                runtime.blocking(0, move || completion.read(&store))
             };
-            if let Some(lock) = saved {
+            let mut answer = saved().await;
+            if answer.is_none() {
+                solving = completion.claim(runtime, store).await;
+                answer = saved().await;
+            }
+            if let Some((lock, warnings)) = answer {
                 let lock = bound(lock, &request, &cx.names().read());
+                let (mut moves, _) = moves_of(read.as_ref(), &lock);
                 if lock.build == inputs.build
                     && same_inputs(&lock, &inputs)
-                    && moves_of(read.as_ref(), &lock).0.is_empty()
+                    && moves.iter().all(|moved| moved.to.is_none())
                 {
+                    causes(cx, &mut metadata, (&default, &prefer, now), &mut moves).await?;
                     write(
                         cx,
                         &mut metadata,
@@ -588,8 +596,8 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
                     if let Some(report) = cx.lent::<Report>() {
                         report.resolved.push(Resolved {
                             file,
-                            moves: Vec::new(),
-                            warnings: Vec::new(),
+                            moves,
+                            warnings,
                             stats: Stats::default(),
                             changed,
                         });
@@ -660,11 +668,14 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
     if !draft {
         let completed = completion
             .filter(|_| {
-                warnings.is_empty()
-                    && moves_of(read.as_ref(), &new).0.is_empty()
+                warnings
+                    .iter()
+                    .all(|warning| warning.code == "SR6004" && warning.source.is_none())
+                    && moves_of(read.as_ref(), &new).0.iter().all(|moved| moved.to.is_none())
                     && metadata.stable_age(request.policy.min_publish_age, now.div_euclid(3600))
             })
-            .zip(metadata.indexes_read.take());
+            .zip(metadata.indexes_read.take())
+            .map(|(completion, indexes)| (completion, indexes, warnings.clone()));
         write(
             cx,
             &mut metadata,
@@ -674,6 +685,7 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
         )
         .await?;
     }
+    drop(solving);
     let moved = (&default, &prefer, now);
     report(
         cx,
@@ -852,7 +864,7 @@ fn precise_update(update: Option<&Update>, file: &str, lock: &Lock) -> Result<()
 #[derive(Clone, Copy)]
 struct Completion(B3);
 
-type Completed = (Completion, BTreeMap<String, B3>);
+type Completed = (Completion, BTreeMap<String, B3>, Vec<Diagnostic>);
 
 impl Completion {
     fn of(
@@ -885,19 +897,49 @@ impl Completion {
         Some(Self(key.finish()))
     }
 
+    /// One offline checkout solves. Other checkouts wait once for its result. An absent result permits independent solves.
+    async fn claim(self, runtime: &crate::sys::rt::Context, store: &Store) -> Option<crate::sys::fs::Lock> {
+        let held = store.clone();
+        let take = move || -> io::Result<_> {
+            let mut file = held.open_claim(&self.0)?;
+            file.take(crate::sys::fs::try_lock)?;
+            Ok(file.into_lock())
+        };
+        match runtime.blocking(0, take).await {
+            Ok(lock) => return Some(lock),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            // An unavailable store lock only prevents sharing.
+            Err(_) => return None,
+        }
+        let store = store.clone();
+        let claims = crate::sys::rt::Claims::new(1);
+        let deadline = crate::sys::rt::sleep(std::time::Duration::from_secs(30));
+        // On timeout the checkout uses its own solver. The waiter never holds the lock during that solve.
+        drop(claims.take(runtime, move || store.open_claim(&self.0), deadline)?.await);
+        None
+    }
+
     fn key(self, indexes: &[u8]) -> String {
         format!("Cargo lock {} {}", self.0, B3::of(indexes))
     }
 
-    fn save(self, store: &Store, indexes: BTreeMap<String, B3>, lock: &[u8]) {
+    fn save(self, store: &Store, indexes: BTreeMap<String, B3>, lock: &[u8], warnings: Vec<Diagnostic>) {
         let mut writer = Writer::into(Vec::new());
         indexes.into_iter().collect::<Vec<_>>().encode(&mut writer);
         let indexes = writer.finish();
-        store.write_note(Notes::CargoLock, &self.key(&indexes), lock);
+        let key = self.key(&indexes);
+        let mut diagnostics = Writer::into(Vec::new());
+        warnings.encode(&mut diagnostics);
+        store.write_note(
+            Notes::CargoLock,
+            &format!("{key} diagnostics {}", B3::of(lock)),
+            &diagnostics.finish(),
+        );
+        store.write_note(Notes::CargoLock, &key, lock);
         store.write_note(Notes::CargoLock, &format!("Cargo indexes {}", self.0), &indexes);
     }
 
-    fn read(self, store: &Store) -> Option<Lock> {
+    fn read(self, store: &Store) -> Option<(Lock, Vec<Diagnostic>)> {
         let indexes = store.note(Notes::CargoLock, &format!("Cargo indexes {}", self.0))?;
         let mut reader = Decoder::new(&indexes);
         for (url, expected) in Vec::<(String, B3)>::decode(&mut reader)? {
@@ -909,12 +951,24 @@ impl Completion {
         if !reader.rest().is_empty() {
             return None;
         }
-        let bytes = store.note(Notes::CargoLock, &self.key(&indexes))?;
-        if !store.checked(&B3::of(&bytes)) {
+        let key = self.key(&indexes);
+        let bytes = store.note(Notes::CargoLock, &key)?;
+        let digest = B3::of(&bytes);
+        if !store.checked(&digest) {
+            return None;
+        }
+        let diagnostics = store.note(Notes::CargoLock, &format!("{key} diagnostics {digest}"))?;
+        let mut reader = Decoder::new(&diagnostics);
+        let warnings = Vec::<Diagnostic>::decode(&mut reader)?;
+        if !reader.rest().is_empty()
+            || warnings.iter().any(|warning| {
+                warning.code != "SR6004" || warning.severity != Severity::Warning || warning.source.is_some()
+            })
+        {
             return None;
         }
         match lock::read(&bytes).ok()? {
-            Read::One(lock) => Some(lock),
+            Read::One(lock) => Some((lock, warnings)),
             Read::Merge(..) => None,
         }
     }
@@ -961,8 +1015,8 @@ async fn write<'e>(
         .flatten();
     let note = store.cloned().zip(completed);
     let written = runtime.blocking(usize::MAX, move || {
-        if let Some((store, (completion, indexes))) = note {
-            completion.save(&store, indexes, text.as_bytes());
+        if let Some((store, (completion, indexes, warnings))) = note {
+            completion.save(&store, indexes, text.as_bytes(), warnings);
         }
         commit(path, seen, text, state.as_deref(), intent)
     });

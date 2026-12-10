@@ -5379,8 +5379,8 @@ fn a_locked_trial_keeps_cargo_lock_and_completes_its_own_lock() {
     );
 }
 
-/// An offline checkout reuses a verified Cargo resolution. New index bytes with a different checksum for
-/// alpha 1.0.0 must still produce SR6011 for the original Cargo lock.
+/// An offline checkout reuses a verified Cargo resolution and explains each unused record.
+/// New index bytes with a different checksum for alpha 1.0.0 must produce SR6011 for the original Cargo lock.
 #[test]
 fn a_fresh_locked_checkout_checks_the_inputs_of_a_shared_resolution() {
     let scratch = scratch::Scratch::new("shared-trial-lock").unwrap();
@@ -5392,7 +5392,7 @@ fn a_fresh_locked_checkout_checks_the_inputs_of_a_shared_resolution() {
     );
     let alpha = fixture.join("al/ph/alpha");
     let (index, _) = support::origin::origin(move |ask| match ask.path.as_str() {
-        "/config.json" | "/al/ph/alpha" => (
+        "/config.json" | "/al/ph/alpha" | "/be/ta/beta" => (
             200,
             vec![("etag".to_owned(), "\"fixture\"".to_owned())],
             fs::read(fixture.join(ask.path.trim_start_matches('/'))).unwrap(),
@@ -5411,6 +5411,10 @@ fn a_fresh_locked_checkout_checks_the_inputs_of_a_shared_resolution() {
     let cargo = format!(
         "version = 4\n[[package]]\nname='app'\nversion='0.1.0'\ndependencies=['alpha']\n\
         [[package]]\nname='alpha'\nversion='1.0.0'\nsource='registry+https://github.com/rust-lang/crates.io-index'\nchecksum='{checksum}'\n"
+    );
+    let cargo = format!(
+        "{cargo}[[package]]\nname='beta'\nversion='0.3.0'\nsource='registry+https://github.com/rust-lang/crates.io-index'\n\
+        checksum='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa4'\ndependencies=['alpha']\n"
     );
     fs::write(seed.join("Cargo.lock"), &cargo).unwrap();
     let run = |dir: &Path, args: &[&str]| {
@@ -5435,6 +5439,8 @@ fn a_fresh_locked_checkout_checks_the_inputs_of_a_shared_resolution() {
     let checked = run(
         &trial,
         &[
+            "--format",
+            "json",
             "--offline",
             "--trace",
             trace.to_str().unwrap(),
@@ -5444,6 +5450,20 @@ fn a_fresh_locked_checkout_checks_the_inputs_of_a_shared_resolution() {
         ],
     );
     assert!(checked.status.success(), "{}", String::from_utf8_lossy(&checked.stderr));
+    let output = String::from_utf8(checked.stdout).unwrap();
+    let moves: Vec<_> = output
+        .lines()
+        .map(json::Json::parse)
+        .filter(|row| row.get("type").text() == "move")
+        .collect();
+    assert_eq!(
+        moves
+            .iter()
+            .map(|row| (row.get("identity").text(), row.get("cause").texts()))
+            .collect::<Vec<_>>(),
+        [("beta 0.3", vec!["no requirement or edge of the solution binds it"])],
+        "{output}"
+    );
     use subrosa::format::json::{Event, Reader};
     let bytes = fs::read(trace).unwrap();
     let mut reader = Reader::new(&bytes).unwrap();

@@ -75,16 +75,8 @@ pub(crate) async fn cargo_build(
     plan: &crate::plan::Request,
 ) -> Answer<(Build, super::Planned, PathBuf, PathBuf)> {
     let mode = crate::toolchain::Mode::Build;
-    let (mut session, start) = match Session::start(runtime, request).await {
-        Ok(started) => started,
-        Err(errors) => return Answer::failed(errors),
-    };
-    let found = session.build_root(runtime, &start, (mode, request.locked)).await;
-    let result = async {
-        let root = found.as_ref().map_err(Clone::clone)?;
-        session.lend_resolves(request.locked);
-        let store = session.store("build")?;
-        let (selected, _) = session.affected(runtime, root, (plan, mode), (None, false)).await?;
+    building(runtime, request, (mode, plan.deps), async |session, root, store| {
+        let selected = session.scoped(runtime, root, plan.clone()).await?;
         let build = session
             .build(
                 runtime,
@@ -94,14 +86,10 @@ pub(crate) async fn cargo_build(
                 (false, None, None),
             )
             .await?;
-        let planned = session.planned(runtime, request, root, (plan, mode), None).await?;
+        let planned = session.planned(runtime, request, root, (&selected, mode), None).await?;
         Ok((build, planned, root.dir.to_path_buf(), store))
-    }
-    .await;
-    let locks = session.resolved().resolved;
-    session
-        .answer(runtime, found.ok().as_deref(), false, (result, locks))
-        .await
+    })
+    .await
 }
 
 /// `sr test`: builds `plan`, then runs each run unit of its roots with the arguments and the environment
@@ -212,6 +200,25 @@ pub(in crate::ops) async fn built(
     ),
     options: RunOptions,
 ) -> Answer<Build> {
+    building(runtime, request, (mode, deps), async |session, root, store| {
+        let selector = options.2.as_ref().and_then(|tests| tests.selector.as_ref());
+        let plan = plan(session, root).await?;
+        let (plan, left_out) = tested(session, runtime, root, plan, selector).await?;
+        let build = session
+            .build(runtime, request, root, (&plan, mode, store), options)
+            .await?;
+        Ok(Build { left_out, ..build })
+    })
+    .await
+}
+
+/// Opens the build store and the project once. Both command interfaces share the same build session.
+async fn building<T>(
+    runtime: &rt::Context,
+    request: &Request<'_>,
+    (mode, deps): (crate::toolchain::Mode, bool),
+    run: impl AsyncFnOnce(&mut Session, &Root, PathBuf) -> Result<T, Vec<Diagnostic>>,
+) -> Answer<T> {
     let (mut session, start) = match Session::start(runtime, request).await {
         Ok(started) => started,
         Err(errors) => return Answer::failed(errors),
@@ -227,16 +234,7 @@ pub(in crate::ops) async fn built(
     let result = match &found {
         Ok(root) => {
             session.lend_resolves(request.locked);
-            let selector = (options.2.as_ref()).and_then(|tests| tests.selector.as_ref());
-            let built = match plan(&mut session, root).await {
-                Ok(plan) => match tested(&mut session, runtime, root, plan, selector).await {
-                    Ok((plan, left_out)) => (session.build(runtime, request, root, (&plan, mode, store), options))
-                        .await
-                        .map(|build| Build { left_out, ..build }),
-                    Err(errors) => Err(errors),
-                },
-                Err(errors) => Err(errors),
-            };
+            let built = run(&mut session, root, store).await;
             (built, session.resolved().resolved)
         }
         Err(errors) => (Err(errors.clone()), Vec::new()),

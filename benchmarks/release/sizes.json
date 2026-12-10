@@ -65,7 +65,17 @@
         ".rsrc": 2048,
         ".reloc": 90112
       },
-      "other_bytes": 1024
+      "other_bytes": 1024,
+      "sha256": "5bfa04b9851b0be78addadb7aed2b4e709af3f4b0218f567729aff34b3ab83e9",
+      "code": {
+        "cleanup_ranges": 38696,
+        "cleanup_bytes": 3462070,
+        "eh3_parent_ranges": 9324,
+        "eh3_owner_bytes": 9525578,
+        "other_runtime_bytes": 6481090,
+        "outside_runtime_bytes": 782910
+      },
+      "archive_sha256": "2d7b7a9561caae9e2c20db09ffce0159a18428c6d7f57f8f219b67d405e996e4"
     },
     "sr": {
       "file_bytes": 39378432,
@@ -81,7 +91,16 @@
         "_RDATA": 1536,
         ".reloc": 40960
       },
-      "other_bytes": 1024
+      "other_bytes": 1024,
+      "sha256": "cb3be680608c9ad6f1cb3112854cb118f284418af38653b446301c0b62cea52d",
+      "code": {
+        "cleanup_ranges": 71189,
+        "cleanup_bytes": 9343656,
+        "eh3_parent_ranges": 9403,
+        "eh3_owner_bytes": 18790782,
+        "other_runtime_bytes": 3187284,
+        "outside_runtime_bytes": 1048966
+      }
     }
   },
   "run_id": 47941779177

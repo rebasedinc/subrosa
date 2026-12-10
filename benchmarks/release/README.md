@@ -19,3 +19,35 @@ On Windows, the executable code section (`.text`) occupied 30.87 MiB in subrosa 
 [Exact byte counts, native executable hashes, and archive checksums](sizes.json)
 
 [Four native builds and archive verification](https://github.com/rebasedinc/subrosa/actions/runs/47941779177)
+
+## Why the Windows executable is larger
+
+Two groups of functions account for the excess code. Exception cleanup routines add 5,881,586 bytes.
+The functions that own these routines add 9,265,204 bytes. The other code and alignment reduce the difference by 3,027,750 bytes.
+
+| Windows x64 code in bytes | sr | Cargo | sr minus Cargo |
+| --- | ---: | ---: | ---: |
+| Exception cleanup routines | 9,343,656 | 3,462,070 | +5,881,586 |
+| Functions with an EH3 exception map | 18,790,782 | 9,525,578 | +9,265,204 |
+| Other functions with a runtime entry | 3,187,284 | 6,481,090 | −3,293,806 |
+| Bytes outside runtime entries, including alignment | 1,048,966 | 782,910 | +266,056 |
+| Total code section | 32,370,688 | 20,251,648 | +12,119,040 |
+
+Both executables use EH3, the Microsoft exception format that maps cleanup steps to executable addresses.
+They have similar numbers of functions with EH3 maps: 9,403 in sr and 9,324 in Cargo.
+Those functions in sr contain almost twice as much code. Their maps also reference more cleanup routines: 71,189 against 38,696.
+Cleanup routines alone explain 48.5% of the code difference. A function with an EH3 map also performs ordinary application work.
+These measurements do not identify individual Rust functions or predict the saving from a different panic strategy.
+[Windows x64 exception tables](https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64)
+[LLVM emission of Windows exception maps](https://github.com/llvm/llvm-project/blob/main/llvm/lib/CodeGen/AsmPrinter/WinException.cpp)
+
+1. Extract the recorded Windows release archive and the Cargo archive from the pinned Rust distribution.
+   Check their SHA-256 values against the [byte counts and hashes](sizes.json).
+2. Run the command below on either host. It reads each executable as data.
+
+   ```sh
+   python3 benchmarks/release/windows-code.py /path/to/sr.exe /path/to/cargo.exe
+   ```
+
+The script counts each distinct cleanup address once. It checks that each address starts a complete, disjoint runtime entry in the code section.
+The other sections together reduce the file difference by 307,200 bytes.

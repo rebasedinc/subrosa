@@ -805,7 +805,11 @@ async fn write<'e>(
     let runtime = cx.runtime();
     let text = lock::write(&unbound(new, request, &cx.names().read())?);
     if let Some(edits) = cx.lent::<UpdateEdits>() {
-        edits.0.push(Edit { path, base: seen, bytes: Some(text.into_bytes()) });
+        edits.0.push(Edit {
+            path,
+            base: seen,
+            bytes: Some(text.into_bytes()),
+        });
         return Ok(());
     }
     let digest = B3::of(text.as_bytes());

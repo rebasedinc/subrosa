@@ -1141,10 +1141,11 @@ impl Session {
             }
             let known = errors.is_empty();
             if advisory.is_some()
-                && let Some(mut report) = self.engine.reclaim::<crate::resolve::Report>() {
-                    report.locked = false;
-                    self.engine.lend(report);
-                }
+                && let Some(mut report) = self.engine.reclaim::<crate::resolve::Report>()
+            {
+                report.locked = false;
+                self.engine.lend(report);
+            }
             if locks.len() > 1 {
                 self.engine.lend(crate::resolve::UpdateEdits::default());
             }
@@ -1158,8 +1159,12 @@ impl Session {
                 if !known || !touched {
                     continue;
                 }
-                if let Some(issue) = advisory && issue.patched.is_empty() {
-                    errors.push(Diagnostic::error("SR6010", format!("{} has no published fix", issue.id)).help(issue.fix()));
+                if let Some(issue) = advisory
+                    && issue.patched.is_empty()
+                {
+                    errors.push(
+                        Diagnostic::error("SR6010", format!("{} has no published fix", issue.id)).help(issue.fix()),
+                    );
                     break;
                 }
                 let key = (root.clone(), domain, update.clone());
@@ -1169,7 +1174,9 @@ impl Session {
                 }
             }
         }
-        if let Some(edits) = self.engine.reclaim::<crate::resolve::UpdateEdits>() && errors.is_empty() {
+        if let Some(edits) = self.engine.reclaim::<crate::resolve::UpdateEdits>()
+            && errors.is_empty()
+        {
             self.publish(runtime, root, (edits.0, "domain lock"), None).await?;
         }
         let report = self.resolved();

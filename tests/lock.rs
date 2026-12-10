@@ -140,9 +140,15 @@ fn an_advisory_takes_the_smallest_permitted_fix() {
 #[test]
 fn a_refused_update_keeps_each_domain_lock() {
     let scratch = Scratch::new("update-domains", "");
-    scratch.write("project/subrosa.toml", "[workspace]\nmembers = ['app', 'legacy']\n[domains.legacy]\nmembers = ['legacy']\n");
+    scratch.write(
+        "project/subrosa.toml",
+        "[workspace]\nmembers = ['app', 'legacy']\n[domains.legacy]\nmembers = ['legacy']\n",
+    );
     scratch.write("project/app/subrosa.toml", "[package]\nname='app'\n[deps]\nalpha='1'\n");
-    scratch.write("project/legacy/subrosa.toml", "[package]\nname='legacy'\n[deps]\nalpha='=1.0.0'\n");
+    scratch.write(
+        "project/legacy/subrosa.toml",
+        "[package]\nname='legacy'\n[deps]\nalpha='=1.0.0'\n",
+    );
     let locked = scratch.sr("registry", &["lock"]);
     assert_eq!(locked.status.code(), Some(0), "{}", text(&locked.stderr));
     let files = ["project/subrosa.lock", "project/subrosa.legacy.lock"];
@@ -151,7 +157,11 @@ fn a_refused_update_keeps_each_domain_lock() {
     scratch.write("registry/al/ph/alpha", &index);
     let refused = scratch.sr("registry", &["update", "alpha", "--precise", "1.2.0"]);
     assert_eq!(refused.status.code(), Some(1), "{}", text(&refused.stderr));
-    assert!(text(&refused.stderr).contains("subrosa.legacy.lock"), "{}", text(&refused.stderr));
+    assert!(
+        text(&refused.stderr).contains("subrosa.legacy.lock"),
+        "{}",
+        text(&refused.stderr)
+    );
     assert_eq!(files.map(|file| scratch.read(file)), before);
 }
 

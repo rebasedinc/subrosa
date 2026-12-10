@@ -228,7 +228,7 @@ The shared filesystem must support atomic hard links. Cloud and registry clients
 
 1. Generate a 32-byte Ed25519 seed in your secret manager. Store its 64 lowercase hexadecimal digits as `SUBROSA_REMOTE_SIGNING_KEY`.
 2. On the signing machine, run `sr store publish --verifier acme-ci` with that secret in the environment. Copy the public output.
-3. Set the repository variable `SUBROSA_REMOTE` to `https://BUCKET.s3.REGION.amazonaws.com VERIFIER`. Use that same setting on developer machines.
+3. Set the repository variable `SUBROSA_REMOTE` to your record endpoint, a space, and the public verifier. Use the same setting on developer machines.
 4. Give readers permission to get objects and detect missing keys. Give the signing job permission to create objects under `team-v1/acme-ci/`.
 5. Run one macOS Arm64 build job and a separate signing job. Pin both uses of the subrosa action to the same release commit.
 

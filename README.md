@@ -85,7 +85,7 @@ Each time is the median of five paired trials. A first edit can still need a ful
   An unchanged macOS Arm64 Cranelift build started zero compilers. A changed library or incomplete evidence triggers another compile. [Choose a backend](docs/guides/manifest.md#profiles)
 - **CI.** Pin the GitHub Action to a published release commit. By default, it restores the repository cache and saves it on default-branch pushes.
   Native projects can select required checks, split them across jobs, and verify that the jobs covered the plan. [CI guide](docs/guides/ci.md)
-- **Team builds.** A separate CI job signs protected-branch builds and publishes eligible release libraries to your S3-compatible bucket. A fresh Mac verifies each result before reuse.
+- **Team builds.** A separate CI job signs protected-branch builds and publishes eligible release libraries to your team's storage. A fresh Mac verifies each result before reuse.
   The v0.1 team store supports native macOS Arm64 libraries with a locked compiler and its default backend.
   subrosa keeps build scripts, procedural macros, incremental compiles, and units with custom compiler flags local. Linux and Windows use local stores.
 

@@ -15,7 +15,7 @@ inputs:
     description: The version of the release of sr, such as 0.1.0. When empty, the release of the commit of the action.
     default: ''
   remote:
-    description: The S3 bucket URL and public verifier for shared libraries. Defaults to the SUBROSA_REMOTE repository variable.
+    description: The record endpoint and public verifier for shared libraries. Defaults to the SUBROSA_REMOTE repository variable.
     default: ''
   submit-dependencies:
     description: "When true, a push to the default branch submits the dependencies of the locks to GitHub. The job needs `contents: write`."

@@ -38,7 +38,7 @@ Windows.
 
    ```console
    $ sr --version
-   subrosa 0.1.0 (51e683d8a6c1f0b7e2d94c35a8f6b1d07e3c9a42)
+   subrosa 0.1.0 (<revision>)
    ```
 
    The text in parentheses is the revision of the release, which differs for each release.

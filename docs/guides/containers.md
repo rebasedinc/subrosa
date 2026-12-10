@@ -153,3 +153,9 @@ image, and `ln` gives it its fixed name.
 - `sr build --deps` takes the library of each member at `src/lib.rs`, and a build script when the member has
   `[build-deps]`. A member with `[build-deps]` and no build script makes the dependency stage compile units that the
   final build does not use.
+
+## Next
+
+- [CI](ci.md)
+- [Installation](install.md)
+- [Support and limits](reference/support.md)

@@ -108,7 +108,9 @@ Finished export · 2 files, 0 written
 
 - `sr help <command>` shows the help of a command.
 - `sr explain <code>` explains a diagnostic code.
-- `sr why rebuild <crate>` shows why each action of a crate ran in the last build.
+- `sr why rebuild <crate>` shows why each action of a crate ran in the last build. It needs a project with
+  `subrosa.toml`.
+- `sr report [code]` prints a problem report and the link that files it.
 
 ## Questions and reports
 

@@ -115,7 +115,7 @@ These steps use `semver` 1.0.28. The examples show the final status line of each
 
     ```console
     $ sr test
-    test         passed    696ms  72 units reused · 38 tests passed
+    test         passed    696ms  72 units reused · 38 tests passed (38 reused from this machine)
     ```
 
     The compile counts describe build actions. The last count describes test cases.

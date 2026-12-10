@@ -4,7 +4,7 @@ Run workspace checks alongside Cargo or run the required checks of a native subr
 
 ## Try CI on a Cargo workspace
 
-Start at the Cargo workspace root with a committed `Cargo.lock`. Use a version of `sr` that lists `--verify-reuse` in `sr help ci`.
+Start at the Cargo workspace root with a committed `Cargo.lock`.
 `sr ci` checks and tests every member, including members outside Cargo's `default-members`.
 
 subrosa reads the Cargo manifests and lockfile. It writes its own files under the Cargo target directory and in the subrosa store.
@@ -161,10 +161,10 @@ jobs:
           run: ci --locked
 ```
 
-For a Cargo workspace, choose a release that includes commit `c7647c0`. Pin the action to the full commit of that release.
-The tag `subrosa-v<version>` names the release commit, and the
-installer prints it as the revision. The action installs that release with no token, and it checks that the release
-states that commit. A tag or a branch names no commit, so the step fails unless the input `version` names a release.
+Pin the action to the full commit of a release. The tag `subrosa-v<version>` names that commit.
+The action installs that release with no token, and it checks that the release states that commit.
+The action reads the commit from its own ref. With a tag or a branch as the ref, the step fails unless the input
+`version` names a release.
 
 | Input | Default | Value |
 | --- | --- | --- |

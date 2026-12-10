@@ -2,8 +2,8 @@
 
 Write the Cargo files from the native files, and leave subrosa.
 
-`sr export` writes `Cargo.toml` for the root and each member, `Cargo.lock`, and `rust-toolchain.toml`. It prints a
-line for each native item that the Cargo files leave out.
+`sr export` writes `Cargo.toml` for the root and each member, and `Cargo.lock`. It writes `rust-toolchain.toml` when
+the root `[toolchain]` names a `channel`. It prints a line for each native item that the Cargo files leave out.
 
 ## Steps
 

@@ -2,6 +2,10 @@
 
 This page gives the `sr` command for each Cargo command.
 
+In a Cargo checkout with no `subrosa.toml`, these commands run as a trial: `sr check`, `sr build`, `sr test`, `sr run`,
+`sr doc`, `sr clean`, and unsharded `sr ci`. Each other command that needs a project stops with `SR1010`. Run
+`sr import` first.
+
 | Use | Cargo | subrosa | Notes |
 | --- | --- | --- | --- |
 | Create a package in a new directory | `cargo new` | [`sr new`](commands.md#sr-new) | |

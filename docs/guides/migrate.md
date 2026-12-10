@@ -39,7 +39,7 @@ A Cargo patch scoped to a source URL stops migration with SR3003. The Cargo file
    The checkout keeps its files. A copy that exceeds the size bound stops with `SR3016`.
 
    To measure the five phases with an empty store, run `sr import --trial`.
-   It reports fetch, cold build, warm build, a second worktree, and a leaf edit.
+   It reports fetch, cold build, warm no-op, second worktree, and leaf edit.
    For a Cargo comparison, use the same compiler, target, packages, and project flags. Record any unsupported settings in the import report.
 
 3. Read each diagnostic that names a project file or a setting. The report gives the reason and a correction when one exists.

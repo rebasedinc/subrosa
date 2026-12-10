@@ -31,9 +31,10 @@ def known_tokio_failure(status, log):
         f"error[E0601]: `main` function not found in crate `{name}`",
         f'error: could not compile `benches` (bench "{name}") due to 1 previous error',
     )]
-    # The resource collector reports the nested Cargo command's exit after copying its complete stderr.
-    if re.fullmatch(r"error: (?:.*[\\/])?cargo(?:\.exe)?: it exited with code 1", errors[-1], re.IGNORECASE):
-        errors.pop()
+    # The release harness can report its failure after the resource collector reports the Cargo exit.
+    footer = errors[-2:] if errors[-1] == "error: lab capture failed" else errors[-1:]
+    if re.fullmatch(r"error: (?:.*[\\/])?cargo(?:\.exe)?: it exited with code 1", footer[0], re.IGNORECASE):
+        del errors[-len(footer):]
     return sorted(errors[1:]) == sorted(expected)
 
 

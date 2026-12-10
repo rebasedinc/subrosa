@@ -1,13 +1,10 @@
-//! rustc message fuzz target. Reading never panics. A diagnostic keeps its line byte for byte, also through the store
-//! encoding, where two diagnostics share one buffer. Each edit of a suggestion starts at or before its end. Each
-//! suggestion has edits, and no two of its edits overlap or start at one byte. The primary span starts at or before its
-//! end, and no diagnostic is both an error and a warning. The same bytes as a Rust source go to the
-//! reader of the crate prelude, which never panics. Each attribute that it gives starts with `#`, ends with `]`, and
-//! holds the name of the owned lint, and so does the `feature` attribute that it gives. They also go to the reader of
-//! crate names, which never panics and gives each name a line of the source, and to the reader of a test crate source,
-//! which never panics. Each attribute that it gives, also of a module, starts with `#` and ends with `]`, and the source
-//! holds the string of each call. Each test, each call, each statement that blocks the calls of a test, and the first
-//! module of another file or macro call has a line of the source.
+//! A rustc diagnostic must retain its JSON line when two diagnostics share one store buffer.
+//! Severity must distinguish errors from warnings. Primary spans and edits must start at or before their end.
+//! Each suggestion must contain edits with distinct start positions and no overlap within a file.
+//!
+//! The crate prelude reader must return complete `unused_crate_dependencies` and `feature` attributes.
+//! Test and module attributes must start with `#` and end with `]`. Each reported call path must occur in the source.
+//! Reported lines for crate names, tests, calls, blocked calls, external modules, and macro calls must lie within the source.
 
 #![no_main]
 

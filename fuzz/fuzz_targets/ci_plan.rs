@@ -1,7 +1,6 @@
-//! Plan file, shard record, and bundle fuzz target. Reading never panics. A plan that reads writes its
-//! records again, and they read to the same plan, so each item keeps its ID, and the plan keeps the status of each
-//! obligation and its digest. A shard record reads or names why it does not. A bundle comes from another host: its
-//! manifest that reads writes again to the same bundle, and its archive gives its parts or names why it does not.
+//! CI plans retain their item IDs, obligation statuses, and digest after serialization.
+//! Bundle manifests also parse back to their original values.
+//! The target passes each input to the shard and bundle archive readers.
 
 #![no_main]
 

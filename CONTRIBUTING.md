@@ -20,7 +20,7 @@ Live fuzzing also needs a C++ compiler: the Xcode command-line tools on macOS, `
 
 ## Commands
 
-`cargo xtask` is the one command front door. It is a `--locked` alias in `.cargo/config.toml`.
+Run contributor commands with `cargo xtask`. The alias in `.cargo/config.toml` builds xtask with `--locked`.
 
 ```sh
 cargo xtask fix -p subrosa          # daily: format each workspace, then lint and fix the selected packages
@@ -71,26 +71,26 @@ It verifies the provenance of both static Linux archives and publishes their exe
 The workflow signs a provenance attestation for the image index and prints its digest.
 The rehearsal builds a local OCI image from both verified static Linux archives.
 
-`cargo xtask gate` runs these steps, in order:
+The local gate and native CI lanes run these steps.
 
-1. **Toolchain and tools.** The active toolchain is the `rust-toolchain.toml` pin, with each component that it
-   lists. The tools are the versions pinned in `xtask/src/toolchain.rs`. The step reports each version and
-   each ignored override.
-2. **Fuzz workspace and members.** Each target in `fuzz/Cargo.toml` has a committed corpus, and each corpus has a
-   target. The fuzz workspace and `tools/semver-oracle` pin the same exact `semver`. Each member of the main
-   workspace inherits the workspace lints. The gate runs `sr test --locked --profile replay kind:fuzz`.
-   The corpus and native tests share the replay profile and its compiled units. Its line tables retain file and line information.
-3. **Checks.** fmt and clippy over each workspace, which first write their fixes unless `--check` is given. Between
-   them, the check of `xtask/src/test_only.rs` fails on each public item of the library that only tests name. The
-   Cargo files of `sr export`, written first in the same way. Tests and doctests with `sr test`, whose `[test]` is the
-   import of `.config/nextest.toml` (no retries, flaky results fail, each failure reported). rustdoc over public and
-   private items, with warnings denied. cargo-deny (advisories, licenses, bans, sources) over each workspace.
-4. **Live fuzzing (Unix).** Each fuzz target runs under AddressSanitizer, from a new scratch corpus, for a
-   fixed number of executions with a fixed seed. `SUBROSA_FUZZ_RUNS` and `SUBROSA_FUZZ_SEED` override the defaults in
-   `xtask/src/gate.rs` and `xtask/src/fuzz.rs`. A value that is not a number stops the gate. A failure reproduces
-   exactly with `cargo xtask fuzz <target> --runs N --seed S`. The default gate and the native CI lanes replay committed inputs.
-   The manual workflow runs the live campaign described under [Long gates](#long-gates).
-5. **Lockfiles.** No `Cargo.lock` changed.
+1. The gate checks the toolchain and components in `rust-toolchain.toml` and the tool versions in `xtask/src/toolchain.rs`.
+   It reports each version and each environment override it ignores.
+2. The gate checks that each fuzz target has a committed corpus and each corpus has a target.
+   The fuzz workspace and `tools/semver-oracle` must pin the same `semver` version. Each main workspace member must inherit the workspace lints.
+3. The gate formats the workspaces, checks for public library items that only tests use, and runs Clippy.
+   It then checks the Cargo files that `sr export` generates. By default, it applies formatting, Clippy fixes, and export changes.
+   Pass `--check` to report differences without editing source files.
+4. The gate replays the committed fuzz inputs with `sr test --locked --profile replay kind:fuzz`, then runs the tests and doctests.
+   A panic or a failed assertion fails the replay.
+   Both runs share compiled units and retain file names and line numbers. Test settings come from `.config/nextest.toml` through `[test]` in `subrosa.toml`.
+   The gate reports every failure, disables retries, and treats flaky results as failures.
+5. The gate checks public and private documentation with rustdoc and treats warnings as errors.
+   cargo-deny checks advisories, licenses, bans, and sources for each workspace in `WORKSPACES`.
+6. On Unix, a positive `SUBROSA_FUZZ_RUNS` adds live fuzzing under AddressSanitizer. The default is zero.
+   Each target starts with a fresh corpus and a fixed seed. Set `SUBROSA_FUZZ_SEED` to select another seed.
+   The gate rejects nonnumeric values for either variable. Reproduce a failure with `cargo xtask fuzz <target> --runs N --seed S`.
+   The manual workflow runs the campaign under [Long gates](#long-gates).
+7. The gate checks that the native and Cargo lockfiles still match their contents at the start of the checks.
 
 ## Determinism contract
 

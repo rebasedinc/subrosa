@@ -1,7 +1,5 @@
-//! JSON fuzz target. Reading never panics, and error spans are inside the
-//! input. Each decoded string matches an independent RFC 8259 decoder. Each
-//! accepted document survives a write and read round trip unchanged. The
-//! readers of the lines of a credential provider never panic.
+//! JSON error spans must lie within the input. Each string must match an independent RFC 8259 decoder.
+//! A second parse must preserve the document's events. The target also parses credential provider messages.
 
 #![no_main]
 
@@ -44,10 +42,8 @@ fn read(data: &[u8]) -> Option<Vec<Event<'_>>> {
     }
 }
 
-/// The text between a string's quotes, decoded as RFC 8259 section 7 defines
-/// it, without the reader. The
-/// writer never writes `\/`, and it writes `\u` only for control characters.
-/// Thus the round trip alone cannot catch a reader that decodes them wrongly.
+/// Decodes string escapes independently under RFC 8259 section 7.
+/// The writer omits `\/` and uses `\u` only for control characters, so a round trip misses some decoding errors.
 fn rfc8259_decode(raw: &str) -> String {
     let mut out = String::new();
     let mut units: Vec<u16> = Vec::new();

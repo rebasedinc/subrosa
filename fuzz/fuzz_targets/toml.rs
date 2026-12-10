@@ -1,6 +1,5 @@
-//! TOML fuzz target. Parsing never panics. Every span (of each key, each value,
-//! and the error) is inside the input, on character boundaries when the input
-//! is UTF-8.
+//! TOML key, value, and error spans must lie within the input.
+//! In UTF-8 text, each span must start and end on character boundaries.
 
 #![no_main]
 

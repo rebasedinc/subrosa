@@ -1,5 +1,4 @@
-//! Test history note fuzz target. Reading never panics. Each note has one spelling, so a note that reads writes back to
-//! the same bytes.
+//! Encoding an accepted test history note must reproduce its original bytes.
 
 #![no_main]
 

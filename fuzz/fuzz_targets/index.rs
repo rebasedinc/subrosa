@@ -1,5 +1,5 @@
-//! Index-line fuzz target. Reading and lowering never panic, nor does the reader of `config.json`.
-//! A record that reads, written back as a line with each field that it holds, reads back to the same record.
+//! Each accepted registry index record must retain its fields after serialization.
+//! The target also reads each input as registry `config.json` and as a resolver candidate.
 
 #![no_main]
 

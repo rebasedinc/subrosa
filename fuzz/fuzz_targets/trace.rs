@@ -1,5 +1,4 @@
-//! Trace record fuzz target. Reading never panics. A record that reads, written back in the form of the tracer, reads
-//! back to the same record.
+//! Writing an accepted trace record in the tracer's format must preserve every event when the reader parses it again.
 
 #![no_main]
 

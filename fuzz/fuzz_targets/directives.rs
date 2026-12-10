@@ -1,6 +1,6 @@
-//! Build-script output fuzz target. Reading never panics. Output that reads, written back with `cargo::` and one line
-//! for each directive, reads back to the same directives. A value with a line feed or white space at its end, or a
-//! name with `=`, has no such form, so it only reads.
+//! Buffered and whole-input reads must produce the same build-script directives or error.
+//! Directives that fit on `cargo::` lines must parse back unchanged.
+//! A line cannot represent a line feed, trailing whitespace in a value, or `=` in a name.
 
 #![no_main]
 

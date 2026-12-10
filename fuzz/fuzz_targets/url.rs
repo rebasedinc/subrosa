@@ -1,5 +1,5 @@
-//! URL fuzz target. The input, as UTF-8, is a URL. The reader never panics. Each parsed URL has a lowercase host, a
-//! nonzero port, and a path that starts with `/`. Its printed form parses to the same URL.
+//! Every accepted URL must have a lowercase host, a nonzero port, and a path that starts with `/`.
+//! Its printed form must parse to the same URL.
 
 #![no_main]
 

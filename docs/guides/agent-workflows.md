@@ -32,9 +32,8 @@ Use the process exit code for the job result. A lockfile error can end CI before
 4. Check the process exit code. A build failure can stop the command before any test runs.
 5. After an edit, run the same command again. The `build` record gives the counts of compiled and reused actions.
 
-`sr --format json test --verify-reuse` runs each reused pass again. The `tests` record counts the passes that it ran
-again in `verified`, and those that did not pass again in `differed`. A `diagnostic` record with the code `SR5076`
-names each pass that differed, and its notes name the files of both outputs.
+`sr --format json test --verify-reuse` reruns each reused pass. In the `tests` record, `verified` counts those reruns.
+`differed` counts the reruns that failed to pass. Each `SR5076` diagnostic identifies the test and gives the paths to both outputs.
 
 Run `sr why rebuild <crate>` to see which input caused an action to run.
 Run `sr explain <code>` for a diagnostic such as `SR5018`.

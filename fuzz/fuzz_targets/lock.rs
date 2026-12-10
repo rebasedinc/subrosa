@@ -1,7 +1,7 @@
-//! Lock fuzz target. Reading never panics, as a lock of subrosa or as a `Cargo.lock`. Each lock that reads, a
-//! side of a merge too, decodes from its state encoding as the same lock, with no byte left. It also reads back from its
-//! canonical form as the same lock, but a side that keeps a short edge: an edge that names no one record stays short in
-//! a side of a merge, and a whole lock refuses it (Merges).
+//! Each input goes through the native and `Cargo.lock` readers.
+//! The state decoder must consume the full encoding of each native lock.
+//! A complete lock and either side of a merge must retain their values after decoding.
+//! The text format also preserves the lock unless a merge side contains a short edge that identifies no single record.
 
 #![no_main]
 

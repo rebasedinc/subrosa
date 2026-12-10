@@ -1,6 +1,5 @@
-//! Event log fuzz target. Reading never panics. A log that reads writes back to the same bytes. Its timings count each
-//! end once, of an action or of a run unit, and its critical path holds each action at most once, each with a crate of
-//! the log.
+//! Each accepted event log has one byte encoding. The timing summary counts each action or run-unit end once.
+//! The critical path cannot exceed the action count. Every step must name a crate in the log.
 
 #![no_main]
 

@@ -1,6 +1,5 @@
-//! SemVer differential fixtures: each version and requirement string in the
-//! crates.io index, with what the `semver` crate of Cargo does with each.
-//! `tools/semver-oracle` generates them. See `tests/fixtures/semver/SOURCE.md`.
+//! `tools/semver-oracle` uses the pinned `semver` crate to record Cargo's results for versions and requirements in the crates.io index.
+//! `tests/fixtures/semver/SOURCE.md` identifies the index revision and fixture counts.
 
 use std::{borrow::Cow, collections::BTreeMap, fs, path::Path};
 
@@ -40,11 +39,8 @@ fn lines(bytes: &[u8]) -> impl Iterator<Item = Vec<Option<Cow<'_, str>>>> {
     json::lines(bytes).map(fields)
 }
 
-/// Contract: every version string in the crates.io index parses, displays, and
-/// sorts as Cargo's `semver` crate does. Oracle: the output of
-/// `tools/semver-oracle`, made with the pinned `semver`. Catches a parse,
-/// display, or order that differs from Cargo, also an order that is not
-/// antisymmetric.
+/// Version acceptance, display, and order must match Cargo.
+/// Comparing each adjacent pair in both directions catches inconsistent ordering.
 #[test]
 fn versions_parse_display_and_order_like_cargo() {
     let mut failures = Vec::new();
@@ -84,10 +80,8 @@ fn versions_parse_display_and_order_like_cargo() {
     );
 }
 
-/// Contract: every requirement string in the crates.io index parses, displays,
-/// and matches the same probe versions as Cargo's `semver` crate. Oracle: the
-/// output of `tools/semver-oracle`. Catches a requirement that matches a
-/// different set of versions than Cargo.
+/// Requirement acceptance and display must match Cargo.
+/// The fixture checksum detects differences in which probe versions match.
 #[test]
 fn requirements_parse_display_and_match_like_cargo() {
     let mut failures = Vec::new();

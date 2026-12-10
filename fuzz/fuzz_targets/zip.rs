@@ -1,4 +1,4 @@
-//! zip reader fuzz target. The read of one file of any archive ends, and never panics.
+//! Extracting a ZIP entry must respect the byte limit. A limit one byte below a nonempty entry's size must fail.
 
 #![no_main]
 

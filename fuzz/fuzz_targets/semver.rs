@@ -1,5 +1,5 @@
-//! SemVer fuzz target: parsing never panics, errors point inside the input,
-//! and accepted values display in a form that parses back to themselves.
+//! Displayed versions and requirements must parse again. A requirement must still match the same probe versions.
+//! Parse errors must point inside the input on UTF-8 character boundaries.
 
 #![no_main]
 

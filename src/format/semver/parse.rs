@@ -1,7 +1,5 @@
-//! Parsing versions and requirements with the exact grammar of Cargo.
-//!
-//! Each function takes the remaining input as a suffix of the original text.
-//! Thus the byte offset of an error is the original length minus what is left.
+//! Parses versions and requirements with Cargo's grammar. Each function takes the unconsumed suffix.
+//! Subtract its byte length from the input length to find the error offset.
 
 use std::{fmt, ops::Range};
 

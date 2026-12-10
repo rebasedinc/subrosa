@@ -1,5 +1,5 @@
-//! Tar reader fuzz target. The archive reads in one piece and one byte at a time. Reading never panics. Both reads
-//! give the same events and outcome. Each body has its declared size before the next entry or end.
+//! Whole-archive and byte-at-a-time reads must report the same tar entries and result.
+//! Each body must reach its declared size before the next entry or the end of the archive.
 
 #![no_main]
 

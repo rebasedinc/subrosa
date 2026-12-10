@@ -365,7 +365,10 @@ pub(crate) fn tail(stderr: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::cargo_in;
+    use crate::scratch::Scratch;
 
     /// Cargo can print warnings after a failure. The benchmark must still show the compiler error.
     #[test]
@@ -378,9 +381,8 @@ mod tests {
         );
     }
 
-    /// Contract: the gate puts a new copy of `sr` beside a running old copy and leaves the old file whole. Catches a copy
-    /// in place, which changed the program of a live admission service, so macOS killed the next `sr export` of the gate
-    /// with SIGKILL (2026-12-02). Oracle: a second name of the old file still reads its old bytes.
+    /// Replacing `sr` must preserve the executable of a running admission service.
+    /// An in-place copy caused macOS to kill the next `sr export` with SIGKILL. A hard link checks the original bytes.
     #[test]
     fn a_new_copy_of_sr_leaves_the_running_one_whole() {
         let scratch = Scratch::new("replace-sr").unwrap();
@@ -394,11 +396,8 @@ mod tests {
             (b"new".to_vec(), b"old".to_vec())
         );
     }
-    use crate::scratch::Scratch;
-    use std::fs;
-
-    /// Qualified builds and docs must ignore Cargo configuration flags. Invalid flags expose accidental inheritance.
-    /// The fixture gives Cargo an invalid rustc flag. Inheriting it would make the qualified command fail.
+    /// Qualified builds and documentation must ignore ambient compiler flags.
+    /// The fixture sets invalid flags for both rustc and rustdoc, so either command fails if it inherits them.
     #[test]
     fn cargo_config_cannot_inject_compiler_flags() {
         let dir = Scratch::new("cargo-flags").unwrap();

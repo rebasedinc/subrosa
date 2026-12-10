@@ -134,7 +134,7 @@ pub(crate) async fn locked(cx: &mut Cx<'_>, root: &Root, outline: &project::Outl
 }
 
 impl Locked {
-    /// Add each registry tree and Git revision in one lock.
+    /// Adds the registry trees and Git revisions in `lock` that earlier locks did not name.
     pub(crate) fn extend(&mut self, lock: &crate::format::lock::Lock) -> Result<(), Failure> {
         for package in &lock.packages {
             let invalid = |field: &str| {
@@ -146,25 +146,33 @@ impl Locked {
             match (resolve::identity_of(&package.identity), package.checksum) {
                 (Some((name, _, Source::Registry(registry))), Some(checksum)) => {
                     let dir = crate::store::source_dir(&name, &package.version, &checksum);
-                    if !(self.trees.iter()).any(|tree| tree.dir == dir && *tree.registry == *registry) {
-                        let (registry, version) = (registry.to_string(), package.version.clone());
-                        self.trees.push(Tree {
-                            registry,
-                            dir,
-                            name,
-                            version,
-                            checksum,
-                        });
+                    if self
+                        .trees
+                        .iter()
+                        .any(|tree| tree.dir == dir && *tree.registry == *registry)
+                    {
+                        continue;
                     }
+                    self.trees.push(Tree {
+                        registry: registry.to_string(),
+                        dir,
+                        name,
+                        version: package.version.clone(),
+                        checksum,
+                    });
                 }
                 (Some((_, _, Source::Git { url, .. })), _) => {
                     let revision = package.revision.as_deref().ok_or_else(|| invalid("`revision`"))?;
                     let parsed = Revision::parse(revision).ok_or_else(|| invalid("`revision`"))?;
                     let tree = crate::store::git_dir(revision);
-                    if self.revisions.iter().all(|(other, ..)| !other.starts_with(&tree)) {
-                        let dir = (package.dir.as_ref()).map_or_else(|| tree.clone(), |dir| format!("{tree}/{dir}"));
-                        self.revisions.push((dir, url, parsed));
+                    if self.revisions.iter().any(|(other, ..)| other.starts_with(&tree)) {
+                        continue;
                     }
+                    let dir = match &package.dir {
+                        Some(dir) => format!("{tree}/{dir}"),
+                        None => tree,
+                    };
+                    self.revisions.push((dir, url, parsed));
                 }
                 (Some((_, _, Source::Registry(_))), None) => return Err(invalid("`sha256`")),
                 (None, _) => return Err(invalid("source identity")),

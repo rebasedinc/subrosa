@@ -1,7 +1,6 @@
-//! Dep-info fuzz target. Reading never panics. A file that parses keeps its paths and variables after writing and
-//! parsing in rustc format. The writer escapes spaces in paths. It also escapes backslashes, line feeds, and carriage
-//! returns in variables. A variable name with `=`, or a path that ends in a carriage return, has no such form, so it
-//! only reads.
+//! Paths and environment variables must survive a round trip through rustc's dep-info format.
+//! The writer escapes spaces in paths and backslashes, line feeds, and carriage returns in variables.
+//! The target skips the write when a variable name contains `=` or a path ends in a carriage return.
 
 #![no_main]
 

@@ -11,8 +11,7 @@ subrosa is experimental in 0.x. [Support and limits](reference/support.md) names
 - [Try CI on a Cargo workspace](ci.md#try-ci-on-a-cargo-workspace) shows how to run `sr ci --locked` alongside your required Cargo job.
 - [Replay the demo](replay-the-demo.md) with five Zed worktrees, uv test reuse, and three ripgrep CI shards.
 
-Install the native `sr` executable from GitHub Releases. [Installation](install.md) gives its checks, the install of one version, and the
-removal.
+Install the native `sr` executable from GitHub Releases. The installation guide covers signature checks, specific versions, and removal. [Installation](install.md)
 
 ```sh
 curl -fsSL https://github.com/rebasedinc/subrosa/releases/latest/download/install.sh | sh    # macOS and Linux

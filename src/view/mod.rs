@@ -101,20 +101,21 @@ async fn acquire(cx: &mut Cx<'_>, root: &Root, records: &Records, store: &Path) 
             missing.push(path);
         }
     }
-    if !missing.is_empty() {
-        let mut errors = Vec::new();
-        let mut locked = crate::plan::Locked::default();
-        for lock in &records.locks {
-            locked.extend(lock)?;
-        }
-        crate::plan::acquire(cx, root, locked, &mut errors).await?;
-        if !errors.is_empty() {
-            return Err(errors);
-        }
-        for path in missing {
-            cx.renew::<PathKind>(&path).await?;
-            cx.renew::<FileDigest>(&path).await?;
-        }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let mut errors = Vec::new();
+    let mut locked = crate::plan::Locked::default();
+    for lock in &records.locks {
+        locked.extend(lock)?;
+    }
+    crate::plan::acquire(cx, root, locked, &mut errors).await?;
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    for path in missing {
+        cx.renew::<PathKind>(&path).await?;
+        cx.renew::<FileDigest>(&path).await?;
     }
     Ok(())
 }
@@ -130,7 +131,7 @@ impl Query for CargoMetadata {
     async fn compute(cx: &mut Cx<'_>, root: &Root) -> Result<String, Failure> {
         let mut records = Records::read(cx, root, true).await?;
         let (mut trees, mut sourced) = records.trees(cx).await?;
-        if records.cargo_locks(cx, root, &trees, sourced).await? || !sourced {
+        if records.cargo_locks(cx, root, &trees, sourced).await? {
             if let Some(store) = cx.store().map(Path::to_path_buf) {
                 acquire(cx, root, &records, &store).await?;
             }
@@ -254,7 +255,8 @@ impl Records {
         })
     }
 
-    /// Project native locks into Cargo locks when Cargo can see additional dependency edges.
+    /// Replaces the native locks when Cargo needs to resolve the graph and returns whether it did so.
+    /// A missing source always requires Cargo resolution.
     async fn cargo_locks(
         &mut self,
         cx: &mut Cx<'_>,
@@ -262,15 +264,17 @@ impl Records {
         trees: &[(String, Value<Package>)],
         sourced: bool,
     ) -> Result<bool, Failure> {
-        // The resolve of the export also binds each edge of a record to a member, which no native lock holds: a root
-        // `[patch]` gives a member in place of a registry package, or a path package names a member. So the export takes
-        // that resolve whatever the store holds, and two stores give one export.
-        let dirs: Vec<&std::path::Path> = self.packages.iter().map(|package| package.dir.as_path()).collect();
-        let patched = (self.outline.settings.patches.iter()).any(
-            |patch| matches!(&patch.source, project::Source::Path(dir) if dirs.contains(&std::path::Path::new(dir))),
-        );
-        let named = (self.paths.iter())
-            .any(|(_, package)| (package.deps.iter()).any(|dep| matches!(dep.target, project::Target::Member(_))));
+        // A root `[patch]` or a path dependency can select a workspace member. Native locks omit these links.
+        // Cargo must resolve them even when the store already contains every source.
+        let patched = self.outline.settings.patches.iter().any(|patch| match &patch.source {
+            Source::Path(dir) => self.packages.iter().any(|member| member.dir == Path::new(dir)),
+            _ => false,
+        });
+        let named = self
+            .paths
+            .iter()
+            .flat_map(|(_, package)| &package.deps)
+            .any(|dep| matches!(dep.target, Target::Member(_)));
         let needs = {
             let names = cx.names().read();
             !sourced
@@ -299,9 +303,8 @@ impl Records {
         trees
     }
 
-    /// The package of the tree of each record of a registry or of git that the store holds, once, by its directory in
-    /// the store, with the `[package.metadata]` of its manifest. Then whether the store holds each such
-    /// tree: a tree that it lacks leaves `sources` missing.
+    /// Reads each available registry or Git package once, with its store directory and `[package.metadata]`.
+    /// The flag reports whether the store contains every locked source tree.
     async fn trees(&self, cx: &mut Cx<'_>) -> Result<(Vec<(String, Value<Package>)>, bool), Failure> {
         let trees = self.tree_dirs();
         let Some(root) = cx.store() else {

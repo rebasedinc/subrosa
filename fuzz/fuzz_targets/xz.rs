@@ -1,5 +1,4 @@
-//! xz reader fuzz target. The stream reads in one piece and one byte at a time. Reading never panics, and both reads
-//! give the same bytes and the same outcome.
+//! Reading an xz stream one byte at a time must give the same output digest, length, and result as one whole read.
 
 #![no_main]
 

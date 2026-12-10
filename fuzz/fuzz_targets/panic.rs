@@ -1,5 +1,5 @@
-//! Panic line fuzz target. Reading never panics. A line that reads names a line and a column from one, and the line that
-//! the hook writes for its panic reads back to the same panic, with and without the ID of the thread.
+//! A panic location must have a positive line and column.
+//! The hook's output must parse to the same panic with or without a thread ID.
 
 #![no_main]
 

@@ -66,6 +66,11 @@ Sign the four checksum files with the release key and upload their signatures to
 Run `cargo xtask dist publish <tag>` from the clean tagged checkout.
 It verifies the installers, digests, signatures, and provenance before publication.
 It then dispatches the website update for both languages.
+Publication of the GitHub release starts the container image workflow.
+It verifies the provenance of both static Linux archives and publishes their executables under the release version on GHCR.
+The workflow signs a provenance attestation for the image index and prints its digest.
+The rehearsal builds a local OCI image when its verified bundle includes the static Linux archives.
+Public image publication requires both static archives.
 
 `cargo xtask gate` runs these steps, in order:
 

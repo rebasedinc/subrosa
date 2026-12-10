@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Package the two verified musl archives. The caller selects a local OCI archive or a registry export.
+set -euo pipefail
+assets=$(cd "${1:?release archive directory}" && pwd)
+output=${2:?Buildx output}
+tag=$(.github/release-tag)
+version=${tag#subrosa-v}
+image_tag=${version/+/_}
+if (( ${#image_tag} > 128 )); then
+    echo "the release version exceeds the 128-character container tag limit" >&2
+    exit 1
+fi
+revision=$(git rev-parse HEAD)
+image=ghcr.io/${GITHUB_REPOSITORY,,}
+dir=$(mktemp -d)
+trap 'rm -rf -- "$dir"' EXIT
+cp LICENSE "$dir/"
+for arch in amd64 arm64; do
+    case $arch in
+        amd64) cpu=x86_64; machine='Advanced Micro Devices X86-64' ;;
+        arm64) cpu=aarch64; machine=AArch64 ;;
+    esac
+    name=subrosa-$cpu-unknown-linux-musl
+    archive=$name.tar.gz
+    (cd "$assets" && sha256sum "$archive" | cmp - "$archive.sha256")
+    if [[ $(tar -xOzf "$assets/$archive" "$name/RELEASE") != "$version $revision" ]]; then
+        echo "$archive has the wrong release version or revision" >&2
+        exit 1
+    fi
+    mkdir "$dir/$arch"
+    binary=$dir/$arch/sr
+    tar -xOzf "$assets/$archive" "$name/sr" > "$binary"
+    actual=$(LC_ALL=C readelf -hW "$binary" | awk -F': *' '/Machine:/ {print $2}')
+    if [[ "$actual" != "$machine" ]]; then
+        echo "$archive contains $actual instead of $machine" >&2
+        exit 1
+    fi
+    headers=$(LC_ALL=C readelf -lWd "$binary")
+    if [[ "$headers" == *INTERP* || "$headers" == *'(NEEDED)'* ]]; then
+        echo "$archive contains a dynamically linked executable" >&2
+        exit 1
+    fi
+done
+
+docker buildx build --platform linux/amd64,linux/arm64 --file .github/release.Dockerfile \
+    --tag "$image:$image_tag" --provenance=false --build-arg SOURCE_DATE_EPOCH=0 \
+    --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+    --label "org.opencontainers.image.version=$version" --label "org.opencontainers.image.revision=$revision" \
+    --metadata-file "$dir/metadata.json" --output "$output,oci-mediatypes=true,rewrite-timestamp=true" "$dir"
+digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' "$dir/metadata.json")
+printf 'image=%s\ndigest=%s\n' "$image" "$digest" >> "$GITHUB_OUTPUT"
+printf '`COPY --from=%s@%s /sr /usr/local/bin/sr`\n' "$image" "$digest" >> "$GITHUB_STEP_SUMMARY"

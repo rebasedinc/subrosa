@@ -286,13 +286,7 @@ impl Out {
         let revision = revision()?;
         let failed = |tool: &str| (self.checks.iter()).any(|(name, _, passed)| *name == tool && !passed);
         let verified = !revision.ends_with("-dirty") && !failed("subrosa") && self.medians.len() == view.order.len();
-        let platform = match (std::env::consts::OS, std::env::consts::ARCH) {
-            ("macos", "aarch64") => "macos-arm64",
-            ("linux", "x86_64") => "linux-x64",
-            ("linux", "aarch64") => "linux-arm64",
-            ("windows", "x86_64") => "windows-x64",
-            (os, arch) => return Err(format!("the homepage card has no platform {os} {arch}")),
-        };
+        let platform = platform()?;
         let rev = (bench::CORPUS.iter())
             .find(|project| project.name == view.project)
             .ok_or("no pinned revision")?
@@ -332,15 +326,7 @@ impl Out {
         w.object_end();
         w.key("raw");
         w.object_start();
-        w.key("unix_seconds");
-        w.u64(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|error| error.to_string())?
-                .as_secs(),
-        );
-        w.key("host");
-        w.string(&bench::baseline_dir()?.file_name().unwrap_or_default().to_string_lossy());
+        stamp(&mut w)?;
         w.key("order");
         w.strings(&view.order.iter().map(|tool| (*tool).to_owned()).collect::<Vec<_>>());
         w.key("invalid");
@@ -385,22 +371,12 @@ impl Out {
             w.string(value);
         }
         w.object_end();
-        w.key("versions");
-        w.object_start();
-        for (role, line) in &summary.versions {
-            w.key(role);
-            w.string(line);
-        }
-        w.object_end();
+        versions(&mut w, summary);
         w.key("logs");
         w.string(&view.logs.display().to_string());
         w.object_end();
         w.object_end();
-        let path = bench::baseline_dir()?.join("hero.jsonl");
-        let mut file = (fs::OpenOptions::new().create(true).append(true))
-            .open(&path)
-            .map_err(named(&path))?;
-        writeln!(file, "{}", w.finish()).map_err(named(&path))?;
+        let path = append(&w.finish())?;
         println!(
             "{}: medians {:?}, verified {verified}, invalid {invalid:?}, record in {}",
             view.name,
@@ -409,6 +385,52 @@ impl Out {
         );
         Ok(())
     }
+}
+
+/// The platform of this host in the records of the card.
+fn platform() -> Result<&'static str, String> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => Ok("macos-arm64"),
+        ("linux", "x86_64") => Ok("linux-x64"),
+        ("linux", "aarch64") => Ok("linux-arm64"),
+        ("windows", "x86_64") => Ok("windows-x64"),
+        (os, arch) => Err(format!("the homepage card has no platform {os} {arch}")),
+    }
+}
+
+/// Writes the time and the host of a record into its `raw` member.
+fn stamp(w: &mut Writer) -> Result<(), String> {
+    w.key("unix_seconds");
+    w.u64(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_secs(),
+    );
+    w.key("host");
+    w.string(&bench::baseline_dir()?.file_name().unwrap_or_default().to_string_lossy());
+    Ok(())
+}
+
+/// Writes the version of each tool of `summary` into the `raw` member of a record.
+fn versions(w: &mut Writer, summary: &Summary) {
+    w.key("versions");
+    w.object_start();
+    for (role, line) in &summary.versions {
+        w.key(role);
+        w.string(line);
+    }
+    w.object_end();
+}
+
+/// Appends `record` to `hero.jsonl` of this host, and gives the path of that file.
+fn append(record: &str) -> Result<PathBuf, String> {
+    let path = bench::baseline_dir()?.join("hero.jsonl");
+    let mut file = (fs::OpenOptions::new().create(true).append(true))
+        .open(&path)
+        .map_err(named(&path))?;
+    writeln!(file, "{record}").map_err(named(&path))?;
+    Ok(path)
 }
 
 /// The executables of the base tools that a view needs.

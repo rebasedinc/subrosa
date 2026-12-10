@@ -13,6 +13,7 @@ pub(crate) struct Asked {
     pub(crate) condition: Option<String>,
     pub(crate) gzip: bool,
     pub(crate) authorization: Option<String>,
+    pub(crate) fields: Vec<(String, String)>,
     pub(crate) body: Vec<u8>,
     /// The connection, which takes the answer, so an answer can see the client close it first.
     pub(crate) stream: TcpStream,
@@ -50,6 +51,7 @@ pub(crate) fn origin(answer: impl Fn(&Asked) -> Answer + Send + Sync + 'static) 
                         condition: None,
                         gzip: false,
                         authorization: None,
+                        fields: Vec::new(),
                         body: Vec::new(),
                         stream: stream.try_clone().unwrap(),
                     };
@@ -58,6 +60,9 @@ pub(crate) fn origin(answer: impl Fn(&Asked) -> Answer + Send + Sync + 'static) 
                         let mut field = String::new();
                         reader.read_line(&mut field).unwrap();
                         let field = field.trim_end();
+                        if let Some((name, value)) = field.split_once(": ") {
+                            asked.fields.push((name.to_ascii_lowercase(), value.to_owned()));
+                        }
                         if let Some((name, value)) = field.split_once(": ")
                             && name.eq_ignore_ascii_case("authorization")
                         {

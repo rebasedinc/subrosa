@@ -32,6 +32,12 @@ fn run(data: &[u8]) {
         }
         return;
     }
+    if choice == b'O' {
+        if let Some((size, manifest)) = rest.split_first_chunk::<8>() {
+            let _ = subrosa::format::team::oci_layer(manifest, u64::from_le_bytes(*size));
+        }
+        return;
+    }
     let text = String::from_utf8_lossy(rest);
     match choice % 5 {
         0 => {

@@ -180,6 +180,167 @@ fn the_signer_preserves_the_first_complete_verified_closure() {
     assert_eq!(objects.lock().unwrap()[&record], note.as_bytes());
 }
 
+/// The signer uses conditional writes for both cloud services. A shared directory keeps the first record
+/// when another writer or a corrupted blob occupies its name.
+#[test]
+fn directory_records_bind_verified_cloud_blobs() {
+    let scratch = Scratch::new("team-cloud");
+    let public = verifier(&scratch);
+    let rows = ROWS.strip_prefix('T').unwrap();
+    let action = rows.split_whitespace().next().unwrap().strip_prefix("b3:").unwrap();
+    let blob = rows
+        .lines()
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .strip_prefix("b3:")
+        .unwrap();
+    let body = format!("subrosa-team-v1 {OBSERVATION} ci\n{rows}");
+    scratch.write(&format!("handoff/blobs/{blob}"), "answer");
+    scratch.write(&format!("handoff/results/{action}"), &body);
+    for provider in ["azure", "gcs"] {
+        let dir = scratch.0.join(format!("shared {provider}"));
+        let setting = format!("dir:{} {public}", dir.display());
+        let held = Arc::new(Mutex::new(None));
+        let seen = Arc::clone(&held);
+        let (url, _) = origin::origin(move |r| {
+            let field = |key| r.fields.iter().find(|(n, _)| n == key).map(|(_, v)| v.as_str());
+            let mut stored = seen.lock().unwrap();
+            if r.authorization.as_deref() != Some("Bearer vector") {
+                return (403, vec![], vec![]);
+            };
+            match r.method.as_str() {
+                "PUT" => {
+                    let valid = if provider == "azure" {
+                        field("x-ms-blob-type") == Some("BlockBlob")
+                            && field("x-ms-version") == Some("2023-11-03")
+                            && field("x-ms-date").is_some_and(|value| value.ends_with(" GMT"))
+                            && r.condition.as_deref() == Some("*")
+                    } else {
+                        field("x-goog-if-generation-match") == Some("0")
+                    };
+                    if !valid {
+                        return (400, vec![], vec![]);
+                    }
+                    if stored.is_some() {
+                        return (412, vec![], vec![]);
+                    }
+                    *stored = Some(r.body.clone());
+                    (201, vec![], vec![])
+                }
+                "GET" => stored
+                    .as_ref()
+                    .map_or((404, vec![], vec![]), |b| (200, vec![], b.clone())),
+                _ => (405, vec![], vec![]),
+            }
+        });
+        let publish = || {
+            let mut cmd = signer(&scratch, &setting);
+            cmd.env("SUBROSA_REMOTE_BLOBS", format!("{provider}+{url}")).env(
+                if provider == "azure" {
+                    "SUBROSA_AZURE_TOKEN"
+                } else {
+                    "SUBROSA_GCS_TOKEN"
+                },
+                "vector",
+            );
+            cmd
+        };
+        output(&mut publish(), 0);
+        assert_eq!(held.lock().unwrap().as_deref(), Some(b"answer".as_slice()));
+        let record = dir.join(format!("team-v1.ci.results.{action}"));
+        let note = std::fs::read_to_string(&record).unwrap();
+        assert_eq!(Key::parse(&public).unwrap().open(&note).unwrap(), body);
+        output(&mut publish(), 0);
+        *held.lock().unwrap() = Some(b"broken".to_vec());
+        assert!(output(&mut publish(), 1).contains("SR5080"));
+        assert_eq!(std::fs::read_to_string(record).unwrap(), note);
+    }
+    let dir = scratch.0.join("shared-blobs");
+    let setting = format!("dir:{} {public}", dir.display());
+    output(&mut signer(&scratch, &setting), 0);
+    let saved = dir.join(format!("team-v1.ci.blobs.{blob}"));
+    assert_eq!(std::fs::read(&saved).unwrap(), b"answer");
+    std::fs::write(&saved, b"broken").unwrap();
+    assert!(output(&mut signer(&scratch, &setting), 1).contains("SR5080"));
+}
+
+/// An OCI registry retains each output through an artifact tag. An existing tag cannot substitute other bytes.
+#[test]
+fn oci_conflicts_verify_the_referenced_layer() {
+    let scratch = Scratch::new("team-oci");
+    let public = verifier(&scratch);
+    let rows = ROWS.strip_prefix('T').unwrap();
+    let action = rows.split_whitespace().next().unwrap().strip_prefix("b3:").unwrap();
+    let blob = rows
+        .lines()
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .strip_prefix("b3:")
+        .unwrap();
+    scratch.write(&format!("handoff/blobs/{blob}"), "answer");
+    let body = format!("subrosa-team-v1 {OBSERVATION} ci\n{rows}");
+    scratch.write(&format!("handoff/results/{action}"), &body);
+    let tag = format!("/v2/team/cache/manifests/b3-{blob}");
+    let objects = Objects::default();
+    let hold = Arc::clone(&objects);
+    let (url, _) = origin::origin(move |r| {
+        if r.authorization.as_deref() != Some("Bearer fixture") {
+            return (403, vec![], vec![]);
+        }
+        let mut objects = hold.lock().unwrap();
+        let ack = |code| (code, vec![], vec![]);
+        match r.method.as_str() {
+            "POST" if r.path == "/v2/team/cache/blobs/uploads/" => {
+                (202, vec![("location".into(), "/upload/session?state=1".into())], vec![])
+            }
+            "PUT" if r.path.starts_with("/upload/session?state=1&digest=") => {
+                let digest = subrosa::digest::Sha256::of(&r.body).to_string();
+                if !r.path.ends_with(&digest) {
+                    return ack(400);
+                }
+                objects.insert(format!("/v2/team/cache/blobs/{digest}"), r.body.clone());
+                ack(201)
+            }
+            "PUT" if r.path == tag => {
+                let text = std::str::from_utf8(&r.body).unwrap();
+                for bytes in [b"{}".as_slice(), b"answer"] {
+                    let sha = subrosa::digest::Sha256::of(bytes);
+                    if !text.contains(&sha.to_string()) || !objects.contains_key(&format!("/v2/team/cache/blobs/{sha}"))
+                    {
+                        return ack(400);
+                    }
+                }
+                objects.insert(tag.clone(), r.body.clone());
+                ack(201)
+            }
+            "GET" => objects
+                .get(&r.path)
+                .map_or_else(|| ack(404), |bytes| (200, vec![], bytes.clone())),
+            _ => ack(405),
+        }
+    });
+    let setting = format!("dir:{} {public}", scratch.0.join("records").display());
+    let publish = || {
+        let mut cmd = signer(&scratch, &setting);
+        cmd.env("SUBROSA_REMOTE_BLOBS", format!("oci+{url}/team/cache"))
+            .env("SUBROSA_OCI_TOKEN", "fixture");
+        cmd
+    };
+    output(&mut publish(), 0);
+    output(&mut publish(), 0);
+    let key = format!("/v2/team/cache/blobs/{}", subrosa::digest::Sha256::of(b"answer"));
+    assert_eq!(
+        objects.lock().unwrap().insert(key, b"broken".to_vec()).unwrap(),
+        b"answer"
+    );
+    assert!(output(&mut publish(), 1).contains("SR5080"));
+}
 /// A fresh store restores the exact library and object time. Missing or untrusted data can never become a local hit.
 /// Two empty stores must produce the same action and tree. A source outside the package must stay local.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

@@ -11,7 +11,7 @@ pub(super) const KEYS: &[ConfigKey] = &[
     },
     ConfigKey {
         name: "remote",
-        summary: "The S3 bucket URL and the team's signed-note verifier key, separated by a space",
+        summary: "The team record endpoint and public verifier key, separated by a space",
         env: Some("SUBROSA_REMOTE"),
     },
     ConfigKey {

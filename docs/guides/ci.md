@@ -170,7 +170,7 @@ states that commit. A tag or a branch names no commit, so the step fails unless 
 | --- | --- | --- |
 | `run` | `ci` | The arguments of `sr`, as words separated by spaces. No word is a glob, and a quote groups no words. |
 | `version` | The release of the commit of the action | The version of the release of `sr`, such as `0.1.0`. |
-| `remote` | Repository variable `SUBROSA_REMOTE` | The bucket URL and public verifier for signed team builds. [Team store setup](#share-a-protected-branchs-builds) |
+| `remote` | Repository variable `SUBROSA_REMOTE` | The record endpoint and public verifier for signed team builds. [Team store setup](#share-a-protected-branchs-builds) |
 | `submit-dependencies` | `false` | When `true`, a push to the default branch submits the dependencies to GitHub. See [Dependency submission](#dependency-submission). |
 
 The action runs `sr` in the root of the checkout, so the root of the project is the root of the repository. It runs
@@ -210,10 +210,21 @@ in its completed work.
 
 ## Share a protected branch's builds
 
-Set `SUBROSA_REMOTE` to the S3 bucket URL, a space, and the public verifier.
-A fresh store can then reuse eligible release libraries from your protected branch.
-A local hit sends no request. Readers can use anonymous reads or the standard AWS access key, secret, and session token.
-Set `AWS_REGION` to the bucket region. The default region is `us-east-1`.
+Set `SUBROSA_REMOTE` to a record endpoint, a space, and the public verifier.
+The signing job creates each record once. Each reader verifies its signature and every output before reuse.
+A local hit sends no request.
+
+| Storage | Record or blob endpoint | Access |
+| --- | --- | --- |
+| S3-compatible | `https://BUCKET.s3.REGION.amazonaws.com` | AWS access key, secret, optional session token, and `AWS_REGION` |
+| Azure Blob Storage | `azure+https://ACCOUNT.blob.core.windows.net/CONTAINER` | Microsoft Entra access token in `SUBROSA_AZURE_TOKEN` |
+| Google Cloud Storage | `gcs+https://storage.googleapis.com/BUCKET` | OAuth access token in `SUBROSA_GCS_TOKEN` |
+| Shared directory | `dir:/absolute/path` | Read access for consumers and write access for the signing job |
+| OCI registry | `oci+https://HOST/REPOSITORY` in `SUBROSA_REMOTE_BLOBS` | Registry bearer token in `SUBROSA_OCI_TOKEN` |
+
+The default blob endpoint is the record endpoint. To select different storage for outputs, set `SUBROSA_REMOTE_BLOBS` on readers and signers.
+An OCI registry stores outputs. Keep signed records in a directory or an object store that supports create-only writes.
+The shared filesystem must support atomic hard links. Cloud and registry clients can read public objects anonymously.
 
 1. Generate a 32-byte Ed25519 seed in your secret manager. Store its 64 lowercase hexadecimal digits as `SUBROSA_REMOTE_SIGNING_KEY`.
 2. On the signing machine, run `sr store publish --verifier acme-ci` with that secret in the environment. Copy the public output.

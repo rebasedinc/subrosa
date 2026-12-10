@@ -607,7 +607,7 @@ pub async fn publish_team(runtime: &rt::Context, request: &Request<'_>) -> Answe
             return Err(io::Error::other("only a protected branch push can publish team builds"));
         }
         let setting = config::value(&machine.settings, "remote")
-            .ok_or_else(|| io::Error::other("configure the remote bucket URL and verifier key"))?;
+            .ok_or_else(|| io::Error::other("configure the remote endpoint and verifier key"))?;
         let stage = config::value(&machine.settings, "remote-stage")
             .ok_or_else(|| io::Error::other("configure the remote-stage handoff directory"))?;
         let remote = crate::store::team::Team::new(

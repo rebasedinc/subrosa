@@ -6,6 +6,8 @@ use crate::{
 use std::io;
 
 mod http;
+mod objects;
+mod oci;
 mod s3;
 
 use super::{Backend, Store};
@@ -26,7 +28,8 @@ use std::{
 };
 
 pub(crate) struct Team {
-    http: http::Http,
+    records: objects::Objects,
+    blobs: Option<objects::Objects>,
     verifier: Key,
     pub(crate) required: bool,
     /// A private directory of the protected build job. The signing job receives its sealed files.
@@ -45,20 +48,29 @@ pub(crate) fn protected_branch() -> bool {
 impl Team {
     pub(crate) fn new(setting: &str, required: bool, stage: Option<PathBuf>, net: Arc<Net>) -> io::Result<Self> {
         let (url, key) = setting
-            .split_once(' ')
-            .ok_or_else(|| io::Error::other("remote takes a bucket URL and a signed-note verifier key"))?;
+            .rsplit_once(' ')
+            .ok_or_else(|| io::Error::other("remote takes a storage endpoint and a signed-note verifier key"))?;
         let verifier = Key::parse(key).map_err(|e| io::Error::other(e.0))?;
         let name = verifier.name();
         if !crate::format::team::namespace_name(name) {
             return Err(invalid());
         }
-        let http = http::Http::new(url, net)?;
+        let records = objects::Objects::new(url, Arc::clone(&net))?;
+        if matches!(records, objects::Objects::Oci(_)) {
+            return Err(objects::Objects::record_error());
+        }
+        let blobs = match std::env::var("SUBROSA_REMOTE_BLOBS") {
+            Ok(endpoint) => Some(objects::Objects::new(&endpoint, net)?),
+            Err(std::env::VarError::NotPresent) => None,
+            Err(error) => return Err(io::Error::other(error)),
+        };
         let stage = stage.filter(|_| protected_branch());
         if let Some(dir) = &stage {
             fs::create_dir_all(dir)?;
         }
         Ok(Self {
-            http,
+            records,
+            blobs,
             verifier,
             required,
             stage,
@@ -73,7 +85,10 @@ impl Team {
         self.verifier.name()
     }
     pub(crate) fn endpoint(&self) -> &str {
-        &self.http.base
+        self.records.endpoint()
+    }
+    fn blobs(&self) -> &objects::Objects {
+        self.blobs.as_ref().unwrap_or(&self.records)
     }
     fn object(&self, kind: &str, key: &B3) -> String {
         format!("team-v1/{}/{kind}/{}", self.namespace(), key.hex().digits(64))
@@ -89,7 +104,7 @@ impl Team {
 
     pub(crate) async fn restore(&self, runtime: &rt::Context, key: &B3, out: &Path) -> io::Result<Lookup> {
         let started = Instant::now();
-        let Some(note) = self.http.note(&self.object("results", key)).await? else {
+        let Some(note) = self.records.note(runtime, &self.object("results", key)).await? else {
             return Ok(Lookup::Miss);
         };
         let verify = Instant::now();
@@ -103,7 +118,7 @@ impl Team {
         let complete = http::bounded(http::TRANSFER, async {
             for file in &manifest.files {
                 let Some(time) = self
-                    .http
+                    .blobs()
                     .download(
                         runtime,
                         &self.object("blobs", &file.digest),
@@ -207,8 +222,8 @@ impl Team {
             }
             let note = format!("{body}\n{}", public.line(&key.sign(body.as_bytes()).to_bytes()));
             let object = self.object("results", &action);
-            if !self.http.put_note(&object, note).await? {
-                let old = self.http.note(&object).await?.ok_or_else(invalid)?;
+            if !self.records.put_note(runtime, &object, note).await? {
+                let old = self.records.note(runtime, &object).await?.ok_or_else(invalid)?;
                 let old = self.verifier.open(&old).map_err(|_| invalid())?;
                 if !same_result(&Manifest::parse(old, self.namespace(), &action)?, &manifest) {
                     return Err(io::Error::other(
@@ -256,10 +271,10 @@ impl Backend for Team {
     type Address = ();
     async fn put_blob(&self, runtime: &rt::Context, file: PathBuf, digest: B3, length: u64) -> io::Result<()> {
         let object = self.object("blobs", &digest);
-        if !self.http.put(runtime, &object, file, length, digest).await?
+        if !self.blobs().put(runtime, &object, file, length, digest).await?
             && http::bounded(
                 http::TRANSFER,
-                self.http.download(runtime, &object, None, (digest, length)),
+                self.blobs().download(runtime, &object, None, (digest, length)),
             )
             .await?
             .is_none()

@@ -2,7 +2,10 @@
 
 use std::{fmt::Write as _, io};
 
-use crate::{digest::B3, format::trace::OBSERVATION};
+use crate::{
+    digest::{B3, Sha256},
+    format::{json, trace::OBSERVATION},
+};
 
 /// The maximum signed note, output entries, and total bytes of one transferable library.
 pub(crate) const NOTE: usize = 256 * 1024;
@@ -149,4 +152,44 @@ impl Manifest {
         }
         Ok(record)
     }
+}
+
+/// Reads the single layer digest of an OCI manifest for a signed output of `length` bytes.
+#[must_use]
+pub fn oci_layer(bytes: &[u8], length: u64) -> Option<Sha256> {
+    if bytes.len() > NOTE {
+        return None;
+    }
+    let mut doc = json::object(bytes)?;
+    let (mut schema, mut sha) = (None, None);
+    while let Some(key) = doc.next_key()? {
+        match key.as_ref() {
+            "schemaVersion" if schema.is_none() => schema = Some(doc.next_u64()?),
+            "layers" if sha.is_none() => {
+                if doc.next_event().ok()?? != json::Event::ArrayStart
+                    || doc.next_event().ok()?? != json::Event::ObjectStart
+                {
+                    return None;
+                }
+                let mut size = None;
+                while let Some(field) = doc.next_key()? {
+                    match field.as_ref() {
+                        "size" if size.is_none() => size = Some(doc.next_u64()?),
+                        "digest" if sha.is_none() => sha = Some(doc.next_parsed()?),
+                        "size" | "digest" => return None,
+                        _ => doc.skip_value().ok()?,
+                    }
+                }
+                if size != Some(length) || sha.is_none() || doc.next_event().ok()?? != json::Event::ArrayEnd {
+                    return None;
+                }
+            }
+            "schemaVersion" | "layers" => return None,
+            _ => doc.skip_value().ok()?,
+        }
+    }
+    if schema != Some(2) || doc.next_event().ok()?.is_some() {
+        return None;
+    }
+    sha
 }

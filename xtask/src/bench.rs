@@ -556,13 +556,15 @@ fn host_id() -> String {
     format!("{}-{}", std::env::consts::OS, cleaned.trim_matches('-'))
 }
 
-/// Makes a Cargo command measure Cargo alone, on a stated toolchain. It sets no
-/// `rustc` wrapper, and no target directory is inherited. An empty variable
-/// overrides a wrapper in `~/.cargo/config.toml`, such as a compiler cache. The
-/// program must be the rustup proxy `cargo`, rather than the repository pin in `run::cargo_in`.
-/// Only the proxy lets `RUSTUP_TOOLCHAIN` select the own Cargo of the project.
+/// Selects the project toolchain and lets Cargo read the project's compiler flags.
+/// An empty wrapper disables compiler caches. The benchmark inherits no target directory.
 pub(crate) fn plain_cargo<'c>(command: &'c mut Command, toolchain: &str) -> &'c mut Command {
-    run::qualified(command).env("RUSTUP_TOOLCHAIN", toolchain)
+    run::qualified(command)
+        .env("RUSTUP_TOOLCHAIN", toolchain)
+        .env_remove("RUSTFLAGS")
+        .env_remove("RUSTDOCFLAGS")
+        .env_remove("CARGO_BUILD_RUSTFLAGS")
+        .env_remove("CARGO_BUILD_RUSTDOCFLAGS")
 }
 
 /// The baseline directory for both recording and reporting. A remote run can write directly into its collected artifacts.
@@ -846,6 +848,24 @@ pub(crate) fn project_toolchain(dir: &Path) -> Result<String, String> {
         "" => run::pinned_toolchain().map(|toolchain| toolchain.channel),
         channel => Ok(channel.to_owned()),
     }
+}
+
+/// Prepare the tools and targets of the project before a timed command. Native checks also use Clippy.
+pub(crate) fn prepare_components(name: &str, dir: &Path, channel: &str, clippy: bool) -> Result<(), String> {
+    let (mut components, targets) = run::toolchain_in(dir)?
+        .map(|pin| (pin.components, pin.targets))
+        .unwrap_or_default();
+    if clippy && !components.iter().any(|name| name == "clippy") {
+        components.push("clippy".to_owned());
+    }
+    for (kind, names) in [("component", components), ("target", targets)] {
+        if !names.is_empty() {
+            let mut command = Command::new("rustup");
+            command.args([kind, "add", "--toolchain", channel]).args(names);
+            step(&format!("{name}: prepare {kind} for {channel}"), &mut command)?;
+        }
+    }
+    Ok(())
 }
 
 /// Installs `toolchain` for the measures of `name` through rustup, with its minimal profile. A toolchain that rustup

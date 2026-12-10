@@ -1,5 +1,5 @@
 name: Native benchmarks
-run-name: Native benchmarks on ${{ inputs.platform }} for ${{ inputs.sha }}
+run-name: Native benchmarks (${{ inputs.workload }}) on ${{ inputs.platform }} for ${{ inputs.sha }}
 on:
   workflow_dispatch:
     inputs:
@@ -13,29 +13,76 @@ on:
         required: true
         default: windows
         options: [windows, linux-x64, linux-arm64]
+      workload:
+        description: All commands, a group (workflows, cold, cargo), or one command such as cold-iggy
+        type: string
+        default: all
+      baseline:
+        description: Optional full commit for the earlier scheduling archive
+        type: string
 permissions:
   contents: read
+env:
+  HOST_TRIPLE: ${{ inputs.platform == 'windows' && 'x86_64-pc-windows-msvc' || inputs.platform == 'linux-arm64' && 'aarch64-unknown-linux-gnu' || 'x86_64-unknown-linux-gnu' }}
+  CANDIDATE_SHA: ${{ inputs.sha }}
+  SUBROSA_BENCH_BASELINE: ${{ inputs.baseline }}
 jobs:
-  measure:
-    runs-on: runs-on=${{ github.run_id }}/runner=subrosa-bench-${{ inputs.platform }}/env=rebased-ci
-    timeout-minutes: ${{ inputs.platform == 'windows' && 135 || 120 }}
-    env:
-      HOST_TRIPLE: ${{ inputs.platform == 'windows' && 'x86_64-pc-windows-msvc' || inputs.platform == 'linux-arm64' && 'aarch64-unknown-linux-gnu' || 'x86_64-unknown-linux-gnu' }}
+  archives:
+    if: inputs.workload == 'all'
+    runs-on: &native runs-on=${{ github.run_id }}/runner=subrosa-bench-${{ inputs.platform }}/env=rebased-ci
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: ./.github/actions/rust
+      - &rust
+        uses: ./.github/actions/rust
         with:
           host-triple: ${{ env.HOST_TRIPLE }}
+      - name: Build and verify both native archives
+        shell: python
+        run: |
+          import os, pathlib, subprocess, sys
+          subprocess.run([sys.executable, '.github/benchmark-host.py', '--sha', os.environ['CANDIDATE_SHA'],
+                          '--prepare', '--out', str(pathlib.Path(os.environ['RUNNER_TEMP']) / 'archives'), '--minutes', '50'], check=True)
+      - name: Retain archive receipts and binaries
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ inputs.platform }}-benchmark-archives
+          path: ${{ runner.temp }}/archives/
+          retention-days: 14
+  measure:
+    needs: archives
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(inputs.workload == 'all' && '["workflows","cold","cargo"]' || '["selected"]') }}
+    runs-on: *native
+    timeout-minutes: ${{ inputs.platform == 'windows' && 135 || 120 }}
+    permissions:
+      contents: read
+      actions: read
+    env:
+      WORKLOAD: ${{ matrix.group == 'selected' && inputs.workload || matrix.group }}
+    steps:
+      - *checkout
+      - *rust
       - uses: ./.github/actions/tools
+        if: env.WORKLOAD == 'workflows' || startsWith(env.WORKLOAD, 'daily-')
         with:
           host-triple: ${{ env.HOST_TRIPLE }}
       - name: Prepare the Rust targets for the Wasmtime workspace
+        if: env.WORKLOAD == 'cold' || env.WORKLOAD == 'cargo' || endsWith(env.WORKLOAD, '-wasmtime')
         run: rustup target add wasm32-wasip2 wasm32-wasip1 wasm32-unknown-unknown
+      - name: Prepare hwloc for the native Windows Iggy build
+        if: runner.os == 'Windows' && (env.WORKLOAD == 'cold' || env.WORKLOAD == 'cold-iggy')
+        run: python .github/benchmark-hwloc.py
       - name: Install the pinned Cargo coverage tool
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && (env.WORKLOAD == 'workflows' || env.WORKLOAD == 'daily-coverage')
         shell: pwsh
         run: |
           $archive = Join-Path $env:RUNNER_TEMP 'cargo-llvm-cov.zip'
@@ -55,9 +102,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get install --no-install-recommends -y libasound2-dev libudev-dev libfontconfig-dev libgit2-dev \
+          sudo apt-get install --no-install-recommends -y libasound2-dev libudev-dev libfontconfig-dev libgit2-dev libhwloc-dev \
             libglib2.0-dev libssl-dev libva-dev libvulkan1 libwayland-dev libx11-dev libx11-xcb-dev \
             libxkbcommon-x11-dev libzstd-dev libsqlite3-dev cmake clang lld llvm gettext-base elfutils musl-tools pkg-config
+          if [[ "$WORKLOAD" != workflows && "$WORKLOAD" != daily-coverage ]]; then exit 0; fi
           case "$HOST_TRIPLE" in
             x86_64-unknown-linux-gnu) sha=1e0ed5c64f11e9217f7b9d7c776b3125eab26f27d49313919c909881a2fc7cff ;;
             aarch64-unknown-linux-gnu) sha=150331cd34177e52ec9aed2e32dfe624714030752b5436595281af15c778e38e ;;
@@ -71,23 +119,28 @@ jobs:
           tar -xf "$archive" -C "$dir" cargo-llvm-cov
           "$dir/cargo-llvm-cov" llvm-cov --version
           echo "$dir" >> "$GITHUB_PATH"
-      - name: Run the native measurements on the qualified commit
+      - name: Restore verified archives for paired measurements
+        if: inputs.workload == 'all' && matrix.group != 'cargo'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ inputs.platform }}-benchmark-archives
+        run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$ARTIFACT" --dir "$RUNNER_TEMP/archives"
+      - name: Run the selected native measurements
         shell: python
         timeout-minutes: 114
-        env:
-          CANDIDATE_SHA: ${{ inputs.sha }}
         run: |
-          import os, pathlib, re, subprocess, sys
-          sha = os.environ['CANDIDATE_SHA']
-          assert re.fullmatch('[0-9a-f]{40}', sha)
-          subprocess.run(['git','merge-base','--is-ancestor',sha,'HEAD'],check=True)
-          destination = pathlib.Path(os.environ['RUNNER_TEMP']) / 'benchmarks'
-          subprocess.run([sys.executable,'.github/benchmark-host.py','--sha',sha,'--out',str(destination),'--minutes','110'],check=True)
+          import os, pathlib, subprocess, sys
+          root = pathlib.Path(os.environ['RUNNER_TEMP'])
+          assets = root / 'archives'
+          subprocess.run([sys.executable, '.github/benchmark-host.py', '--sha', os.environ['CANDIDATE_SHA'],
+                          '--workload', os.environ['WORKLOAD'], '--out', str(root / 'benchmarks'), '--minutes', '110',
+                          *(['--assets', str(assets)] if assets.is_dir() else [])], check=True)
       - name: Retain every completed measurement
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ${{ inputs.platform }}-native-benchmarks
+          name: ${{ inputs.platform }}-native-benchmarks-${{ matrix.group }}
           path: ${{ runner.temp }}/benchmarks/
           if-no-files-found: warn
           retention-days: 14

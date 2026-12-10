@@ -2,6 +2,8 @@
 
 The December 10 report includes native test scheduling, cold builds, and command coverage for `888d0934`. [December 10 measurements](../raw/2026-12-10/additional/README.md)
 
+The follow-up uses project-pinned compilers and records the Windows comparison baseline. [Corrected measurements](../raw/2026-12-10/additional/follow-up.md)
+
 The daily workflow tables report single paired observations. The tables below use the selected trial budget of each command.
 Each cell gives the median for the comparison tool first and subrosa second. The raw samples contain each trial. Device-write totals cover the host during each measurement window.
 The macOS mbx 1.31.0 timings cover check and build. The installation receipt identifies the official macOS Arm64 archive.

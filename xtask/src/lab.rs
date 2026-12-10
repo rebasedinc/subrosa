@@ -1199,8 +1199,6 @@ impl Base {
                 let upper = name.to_uppercase();
                 // The tool sets the flags and the wrapper of rustc that load its plugin, so the lab sets neither.
                 bench::plain_cargo(&mut command, toolchain)
-                    .env_remove("RUSTFLAGS")
-                    .env_remove("RUSTDOCFLAGS")
                     .env_remove("RUSTC_WRAPPER")
                     .env_remove("RUSTC_WORKSPACE_WRAPPER")
                     .env("CARGO_HOME", trial.join("home"))
@@ -1832,6 +1830,12 @@ fn workflow(
     if verb == "coverage" && !against_cargo {
         return Err("lab coverage compares with cargo llvm-cov alone".to_owned());
     }
+    // Wasmtime's workspace also contains a WebAssembly-only adapter. Its documented native build selects the CLI.
+    let scope: &[&str] = if name == "wasmtime" && verb == "build" {
+        &["-p", "wasmtime-cli"]
+    } else {
+        &["--workspace"]
+    };
     let dir = bench::checkout(name)?;
     let channel = bench::project_toolchain(&dir)?;
     let edit = edit_file(name);
@@ -1862,8 +1866,9 @@ fn workflow(
                 bench::git(tree, &["submodule", "update", "--init", "--recursive", "--depth", "1"])?;
             }
         }
-        let toolchain = toolchain_of(base)?;
+        let toolchain = toolchain_of(base, &channel)?;
         let cargo = cargo_binary(&toolchain)?;
+        bench::prepare_components(name, &dir, &toolchain, verb == "check")?;
         summary.version("cargo", &cargo)?;
         let compiler = sr_toolchain(&cargo, &channel);
         println!("{name} {verb}: compiler {toolchain}");
@@ -1902,22 +1907,22 @@ fn workflow(
                     "coverage" => vec!["llvm-cov", "--lcov", "--output-path", &lcov],
                     _ => vec![verb],
                 };
-                args.extend(["--locked", "--workspace"]);
+                args.push("--locked");
+                args.extend_from_slice(scope);
                 if matches!(verb, "test" | "coverage") {
                     args.push("--no-fail-fast");
                 }
                 args.extend_from_slice(config);
-                // Each member, as the base tool builds it: a bare command builds only the root package of a workspace
-                // that has one.
-                let sr_args: &[&str] = if verb == "coverage" {
-                    &["test", "--coverage", "lcov", "--workspace", "--locked"]
+                let mut sr_args = if verb == "coverage" {
+                    vec!["test", "--coverage", "lcov", "--locked"]
                 } else {
-                    &[verb, "--workspace", "--locked"]
+                    vec![verb, "--locked"]
                 };
+                sr_args.extend_from_slice(scope);
                 let (mut base_run, base_target) =
-                    base.command((&cargo, &toolchain, &compiler), (base_tree, &trial), (&args, sr_args));
+                    base.command((&cargo, &toolchain, &compiler), (base_tree, &trial), (&args, &sr_args));
                 let (mut sr_run, sr_target) = (
-                    sr_command(sr, sr_tree, (&trial.join("store"), &compiler), sr_args),
+                    sr_command(sr, sr_tree, (&trial.join("store"), &compiler), &sr_args),
                     sr_tree.join("target"),
                 );
                 if let Some(profile) = profile {
@@ -2021,7 +2026,8 @@ fn workflow(
                 trial.keep = false;
             }
             if let Some(profile) = profile {
-                summary.publish(&cold, format!("{name} cold build, {profile}"));
+                let package = scope.get(1).copied().unwrap_or(name);
+                summary.publish(&cold, format!("{package} cold build, {profile}"));
                 continue;
             }
             summary.gate(&cold, format!("{name} cold {verb}, {mode}"), 1);
@@ -2070,10 +2076,8 @@ fn workflow(
     Ok(())
 }
 
-/// Select the matching stock nightly when Blaze supplies its own compiler: the word after `Rust ` in the output of
-/// `blaze toolchain`, which is `Rust nightly-<date>` (0.20261127.0) or `<name>, blaze's toolchain (Rust
-/// nightly-<date>), at <path>` (0.20261105.4).
-fn toolchain_of(base: &Base) -> Result<String, String> {
+/// Use the project's compiler unless the comparison tool supplies its own.
+fn toolchain_of(base: &Base, channel: &str) -> Result<String, String> {
     // Forge and Flint load the plugin of the toolchain that the manifest of their archive names.
     if let Base::Own { name, path, .. } = base {
         let manifest = (path.parent().and_then(Path::parent))
@@ -2087,7 +2091,7 @@ fn toolchain_of(base: &Base) -> Result<String, String> {
         return Ok(toolchain);
     }
     let Base::Blaze(blaze) = base else {
-        return Ok(run::pinned_toolchain()?.channel);
+        return Ok(channel.to_owned());
     };
     let text = run::output(Command::new(blaze).arg("toolchain"))?;
     let pin = (text.split_once("Rust "))
@@ -2235,8 +2239,9 @@ fn edit_loop(name: &str, runs: usize, (sr, base): (&Path, &Base), summary: &mut 
         let [base_tree, sr_tree] = trees else {
             return Err("two worktrees".to_owned());
         };
-        let toolchain = toolchain_of(base)?;
+        let toolchain = toolchain_of(base, &channel)?;
         let cargo = cargo_binary(&toolchain)?;
+        bench::prepare_components(name, &dir, &toolchain, false)?;
         summary.version("cargo", &cargo)?;
         let compiler = sr_toolchain(&cargo, &channel);
         println!("{name} edit: compiler {toolchain}");

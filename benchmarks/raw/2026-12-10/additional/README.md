@@ -5,6 +5,9 @@ The candidate archive contains Subrosa `888d0934acfcb45a108f1c474d3f870c1d3d8aa7
 Each paired comparison ran once. The harness checked both executable revisions. The records identify the harness revision separately.
 Linux used CPUs 2 through 7. Windows used the host scheduler. The command receipts give the available hardware counters.
 
+The cold builds in this report used the repository nightly. The uv, Zed, and Iggy projects pin different compilers.
+The earlier driver also suppressed project flags. The follow-up excludes affected trials from the win counts. [Current cold-build counts](follow-up.md#cold-builds-against-cargo)
+
 | Host | Processor | Logical CPUs | Visible memory (GiB) |
 | --- | --- | --- | --- |
 | Linux x64 | Intel(R) Xeon(R) 6975P-C | 32 | 61.77 |
@@ -84,7 +87,7 @@ Each pair lists Cargo first and Subrosa second. Both built the same workspace wi
 | Windows x64 | uv | 105487.2 / 119325.8 | 692250.0 / 750687.5 | 3881.0 / 3467.2 | 4113.8 / 7198.7 |
 
 The cold-build target is a win on at least 95% of a representative corpus, including Bevy and Zed.
-The table counts completed pairs among ten projects. The 10% band uses Cargo wall time for each project.
+This historical table counts completed pairs from the original nightly run. The 10% band uses Cargo wall time for each project.
 
 | Host | Paired projects | Subrosa over 10% faster | Within 10% | Subrosa over 10% slower |
 | --- | --- | --- | --- | --- |

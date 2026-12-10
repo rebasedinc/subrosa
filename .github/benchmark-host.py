@@ -38,11 +38,62 @@ def known_tokio_failure(status, log):
     return sorted(errors[1:]) == sorted(expected)
 
 
+DAILY = "check build edit test doc worktree since coverage lock replay release agents".split()
+PRODUCT_BENCHES = {"micro", "runtime-micro", "engine"}
+
+
+def workloads(selection, system, arch, candidate, same, previous):
+    """Select commands before building archives or starting a measurement."""
+    lab = ["cargo", "xtask", "lab"]
+    bench = ["cargo", "xtask", "bench"]
+    workflows = {
+        "aa": [*lab, "build", "--runs", "1", "--against", same, "ripgrep"],
+        "observer": [*lab, "observer", "--runs", "1", "ripgrep"],
+        **{"daily-" + name: [*lab, "quick", name] for name in DAILY},
+        **{"fresh-" + name: [*lab, "fresh-tests", "--runs", "1", "--against", previous, name]
+           for name in ("semver", "ripgrep", "tokio", "uv", "zed")},
+        "worktree-disk": [*lab, "disk"],
+        "micro": [*bench, "micro"],
+        "runtime-micro": [*bench, "rt"],
+        "engine": [*bench, "engine", candidate],
+    }
+    projects = "semver image serde_json ripgrep tokio uv bevy wasmtime zed iggy".split()
+    cold = {"cold-" + name: [*lab, "build", "--runs", "1", "--profile", "dev", name] for name in projects}
+    cargo = {}
+    for name in [*projects, "ws-100-f4-k3", "ws-1000-f4-k3", "ws-10000-f4-k3"]:
+        if system == "Linux" and arch == "aarch64" and name in ("uv", "iggy", "zed"):
+            # The large-memory cohort owns these stock Cargo commands.
+            continue
+        command = [*bench, "cargo", "--trials", "1", "--project", name]
+        if system == "Windows" and name == "tokio":
+            cargo["cargo-tokio"] = [*command, "--scenario", "metadata", "--scenario", "locked-resolve"]
+            cargo["cargo-tokio-build"] = [*command, "--scenario", "check-cold", "--scenario", "check-noop",
+                                         "--scenario", "check-edit"]
+        else:
+            cargo["cargo-" + name] = command
+    groups = {"workflows": workflows, "cold": cold, "cargo": cargo}
+    if selection in groups:
+        return groups[selection]
+    commands = workflows | cold | cargo
+    if selection == "all":
+        return commands
+    if selection in commands:
+        return {selection: commands[selection]}
+    raise ValueError(f"Unknown workload for {system} {arch}: {selection}. Choose from {', '.join([*groups, *commands])}")
+
+
 def run_host(args):
     source = Path(args.source).resolve()
+    if not all(re.fullmatch("[0-9a-f]{40}", sha) for sha in (args.sha, args.baseline)):
+        raise ValueError("The candidate and baseline need full commit IDs")
+    subprocess.run(["git", "merge-base", "--is-ancestor", args.sha, "HEAD"], cwd=source, check=True)
+    driver = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip()
+    if subprocess.check_output(["git", "status", "--porcelain"], cwd=source):
+        raise ValueError("The benchmark driver checkout contains local changes")
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=False)
-    scratch = Path(tempfile.mkdtemp(prefix="sb1-", dir=Path.home() if platform.system()=="Linux" else None))
+    scratch_dir = tempfile.TemporaryDirectory(prefix="sb1-", dir=Path.home() if platform.system()=="Linux" else None)
+    scratch = Path(scratch_dir.name)
     started = time.monotonic()
     available = args.minutes * 60
     if args.expires_at:
@@ -61,9 +112,16 @@ def run_host(args):
         temporary.symlink_to(scratch, target_is_directory=True)
         env["TMPDIR"] = str(temporary)
     suffix = ".exe" if windows else ""
+    candidate = scratch / "candidate"
+    same = out / ("aa-sr" + suffix)
+    assets = Path(args.assets).resolve() if args.assets else out
+    previous = assets / ("baseline-sr" + suffix)
+    commands = workloads(args.workload, platform.system(), platform.machine(), candidate, same, previous)
+    needs_baseline = args.prepare or any(label.startswith("fresh-") for label in commands)
     copies = {}
     boundaries = {}
-    failures = None
+    failures = []
+    finished = set()
 
     def written(cwd):
         if linux:
@@ -92,11 +150,12 @@ def run_host(args):
         if measured and (label.startswith("cargo-") or label in ("worktree-disk","micro","runtime-micro","engine")):
             capture = out / (label + ".resources.json")
             command = ["cargo", "xtask", "lab", "capture", str(capture), str(cwd), "--", *command]
+            cwd = source
         if measured and linux:
             # sudo-rs clears these paths when it starts the memory scope.
             paths = ("SUBROSA_BENCH_SR", "SUBROSA_BENCH_BASELINES", "TMPDIR")
-            command = [str(cwd / ".github/run-with-memory"), "taskset", "-c", "2-7", "env",
-                       *(f"{key}={settings[key]}" for key in paths), *command]
+            command = [str(source / ".github/run-with-memory"), "taskset", "-c", "2-7", "env",
+                       *(f"{key}={settings[key]}" for key in paths if key in settings), *command]
         print(f"{label}: {shlex.join(command)}", flush=True)
         writes_before = written(cwd) if measured else None
         mark = time.monotonic()
@@ -127,6 +186,8 @@ def run_host(args):
                    "finished_utc": datetime.datetime.now(datetime.timezone.utc).isoformat()}
         with (out / "steps.jsonl").open("a") as stream:
             stream.write(json.dumps(receipt) + "\n")
+        if measured:
+            finished.add(label)
         if status:
             log_text = log_path.read_text(encoding="utf-8", errors="replace")
             print(log_text[-2500:], flush=True)
@@ -135,7 +196,7 @@ def run_host(args):
                                      "diagnostic": "E0601", "log": log_path.name}
                 (out / "platform-boundaries.json").write_text(json.dumps(boundaries, indent=2) + "\n")
                 return log_path
-            if measured and failures is not None:
+            if measured:
                 failures.append(f"{label} exited {status}")
                 return log_path
             raise RuntimeError(f"{label} exited {status}")
@@ -146,43 +207,54 @@ def run_host(args):
         run(role + "-clone", ["git", "clone", "--local", "--no-checkout", str(source), str(tree)], source)
         run(role + "-checkout", ["git", "checkout", "--detach", revision], tree)
         head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tree, text=True).strip()
-        assert head == revision, (head, revision)
-        assert not subprocess.check_output(["git", "status", "--porcelain"], cwd=tree)
+        if head != revision or subprocess.check_output(["git", "status", "--porcelain"], cwd=tree):
+            raise ValueError(f"The {role} checkout does not match {revision}")
         return tree
 
-    def executable(role, revision, tree):
-        run(role + "-archive", ["cargo", "xtask", "dist", "build"], tree)
-        directory = tree / "target/dist/release"
-        archive, = [p for p in directory.iterdir() if p.name.endswith((".tar.gz", ".zip"))]
-        assert (directory / (archive.name + ".revision")).read_text().strip() == revision
-        with archive.open("rb") as stream:
-            archive_hash = hashlib.file_digest(stream, "sha256").hexdigest()
-        assert archive_hash == (directory / (archive.name + ".sha256")).read_text().split()[0]
-        file = out / (role + "-sr" + suffix)
-        prefix = archive.name.removesuffix(".tar.gz").removesuffix(".zip")
-        if archive.suffix == ".zip":
-            with zipfile.ZipFile(archive) as bundle:
-                file.write_bytes(bundle.read(prefix + "/sr.exe"))
+    def executable(role, revision):
+        file = assets / (role + "-sr" + suffix)
+        if args.assets:
+            record = json.loads((assets / "binaries.json").read_text())[role]
         else:
-            with tarfile.open(archive, "r:gz") as bundle:
-                with bundle.extractfile(prefix + "/sr") as binary, file.open("wb") as dest:
-                    shutil.copyfileobj(binary, dest)
-            file.chmod(0o755)
-        version = subprocess.check_output([str(file), "--version"], text=True).strip()
-        assert f"({revision})" in version, version
+            tree = candidate if role == "candidate" else checkout(role, revision)
+            run(role + "-archive", ["cargo", "xtask", "dist", "build"], tree)
+            directory = tree / "target/dist/release"
+            archive, = [p for p in directory.iterdir() if p.name.endswith((".tar.gz", ".zip"))]
+            with archive.open("rb") as stream:
+                archive_hash = hashlib.file_digest(stream, "sha256").hexdigest()
+            if ((directory / (archive.name + ".revision")).read_text().strip() != revision
+                    or (directory / (archive.name + ".sha256")).read_text().split()[0] != archive_hash):
+                raise ValueError(f"The {role} archive does not match its release receipt")
+            prefix = archive.name.removesuffix(".tar.gz").removesuffix(".zip")
+            if archive.suffix == ".zip":
+                with zipfile.ZipFile(archive) as bundle:
+                    file.write_bytes(bundle.read(prefix + "/sr.exe"))
+            else:
+                with tarfile.open(archive, "r:gz") as bundle:
+                    with bundle.extractfile(prefix + "/sr") as binary, file.open("wb") as dest:
+                        shutil.copyfileobj(binary, dest)
+            record = {"revision": revision, "archive": archive.name, "archive_sha256": archive_hash,
+                      "archive_bytes": archive.stat().st_size}
         with file.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        copies[role] = {"revision": revision, "version": version, "exe_sha256": digest, "archive": archive.name,
-                        "archive_sha256": archive_hash, "archive_bytes": archive.stat().st_size, "exe_bytes": file.stat().st_size}
+        if args.assets and (record["revision"] != revision or record["exe_sha256"] != digest):
+            raise ValueError(f"The {role} executable does not match its archive receipt")
+        file.chmod(0o755)
+        version = subprocess.check_output([str(file), "--version"], text=True, timeout=20).strip()
+        if f"({revision})" not in version or (args.assets and version != record["version"]):
+            raise ValueError(f"The {role} executable reports {version}")
+        copies[role] = {**record, "version": version, "exe_sha256": digest, "exe_bytes": file.stat().st_size}
         (out / "binaries.json").write_text(json.dumps(copies, indent=2) + "\n")
         return file
 
     try:
-        candidate = checkout("candidate", args.sha)
+        if needs_baseline and args.sha == args.baseline:
+            raise ValueError("Test scheduling needs two different product commits")
+        checkout("candidate", args.sha)
         if linux and platform.machine()=="x86_64":
             run("shell-prerequisites", ["dpkg-query","-W","bash","zsh","fish"], candidate)
             shutil.copy2("/etc/os-release",out/"os-release")
-        run("host", ["cargo", "xtask", "bench", "host"], candidate)
+        run("host", ["cargo", "xtask", "bench", "host"], source)
         run("compiler", ["rustc", "-vV"], candidate)
         if windows:
             run("hardware", ["powershell", "-NoProfile", "-Command",
@@ -201,66 +273,65 @@ def run_host(args):
             if "AC Power" not in power:
                 raise RuntimeError("The Mac needs AC power for the benchmark")
             run("hardware", ["sysctl", "hw.model", "hw.ncpu", "hw.memsize", "machdep.cpu.brand_string"], candidate)
-        program = executable("candidate", args.sha, candidate)
-        if linux and platform.machine() == "x86_64":
-            for shell, check in [("bash", "-n"), ("zsh", "-n"), ("fish", "--no-execute")]:
-                script = run("completion-" + shell, [program, "completions", shell], candidate)
-                run("parse-" + shell, [shell, check, script], candidate)
-        cargo_file = Path(subprocess.check_output(["rustup", "which", "cargo"], cwd=candidate, text=True).strip())
-        stock_version = subprocess.check_output([str(cargo_file), "--version"], text=True).strip()
-        with cargo_file.open("rb") as stream:
-            stock_hash = hashlib.file_digest(stream, "sha256").hexdigest()
-        empty_path = subprocess.check_output([str(program), "--version"], env={**env, "PATH":""}, text=True).strip()
-        assert empty_path == copies["candidate"]["version"], empty_path
-        (out / "distribution.json").write_text(json.dumps({**copies["candidate"], "cargo_version":stock_version,
-            "cargo_bytes":cargo_file.stat().st_size,"cargo_sha256":stock_hash,"starts_with_empty_path":True}, indent=2) + "\n")
-        baseline = checkout("baseline", args.baseline)
-        previous = executable("baseline", args.baseline, baseline)
-        assert copies["candidate"]["exe_sha256"] != copies["baseline"]["exe_sha256"]
-        env["SUBROSA_BENCH_SR"] = str(program)
-        same = out / ("aa-sr" + suffix)
-        shutil.copy2(program, same)
-        run("aa", ["cargo", "xtask", "lab", "build", "--runs", "1", "--against", same, "ripgrep"], candidate, measured=True)
-        run("observer", ["cargo", "xtask", "lab", "observer", "--runs", "1", "ripgrep"], candidate, measured=True)
-        workflow_list = run("daily-list", ["cargo", "xtask", "lab", "quick", "--list"], candidate)
-        names = [line.split(": ", 1)[0] for line in workflow_list.read_text().splitlines() if ": " in line]
-        assert names == "check build edit test doc worktree since coverage lock replay release agents".split(), names
-        for workflow in names:
-            run("daily-" + workflow, ["cargo", "xtask", "lab", "quick", workflow], candidate, measured=True)
-        # Each remaining workload has its own inputs. Keep completed results when another workload fails.
-        failures = []
-        for project in ["semver", "ripgrep", "tokio", "uv", "zed"]:
-            run("fresh-" + project, ["cargo", "xtask", "lab", "fresh-tests", "--runs", "1", "--against", previous, project],
-                candidate, measured=True)
-        # One pair measures each pinned development build.
-        for project in ['semver', 'image', 'serde_json', 'ripgrep', 'tokio', 'uv', 'bevy', 'wasmtime', 'zed', 'iggy']:
-            run("cold-" + project, ["cargo", "xtask", "lab", "build", "--runs", "1", "--profile", "dev", project],
-                candidate, measured=True)
-        run("worktree-disk", ["cargo", "xtask", "lab", "disk"], candidate, measured=True)
-        run("micro", ["cargo", "xtask", "bench", "micro"], candidate, measured=True)
-        projects = ["semver", "serde_json", "image", "ripgrep", "bevy", "wasmtime",
-                    "ws-100-f4-k3", "ws-1000-f4-k3", "ws-10000-f4-k3", "uv", "iggy", "zed", "tokio"]
-        if linux and platform.machine() == "aarch64":
-            # These three stock Cargo workloads used 128 GiB during the preceding complete campaign.
-            projects = [name for name in projects if name not in ("uv", "zed", "iggy")]
-        run("runtime-micro", ["cargo", "xtask", "bench", "rt"], candidate, measured=True)
-        run("engine", ["cargo", "xtask", "bench", "engine", candidate], candidate, measured=True)
-        for project in projects:
-            command = ["cargo", "xtask", "bench", "cargo", "--trials", "1", "--project", project]
-            if windows and project == "tokio":
-                run("cargo-tokio", [*command, "--scenario", "metadata", "--scenario", "locked-resolve"], candidate, measured=True)
-                run("cargo-tokio-build", [*command, "--scenario", "check-cold", "--scenario", "check-noop",
-                                          "--scenario", "check-edit"], candidate, measured=True)
-            else:
-                run("cargo-"+project, command, candidate, measured=True)
+        if args.prepare or any(not label.startswith("cargo-") and label not in PRODUCT_BENCHES for label in commands):
+            program = executable("candidate", args.sha)
+            env["SUBROSA_BENCH_SR"] = str(program)
+            if not args.assets:
+                if linux and platform.machine() == "x86_64":
+                    for shell, check in [("bash", "-n"), ("zsh", "-n"), ("fish", "--no-execute")]:
+                        script = run("completion-" + shell, [program, "completions", shell], candidate)
+                        run("parse-" + shell, [shell, check, script], candidate)
+                cargo_file = Path(subprocess.check_output(["rustup", "which", "cargo"], cwd=candidate, text=True).strip())
+                stock_version = subprocess.check_output([str(cargo_file), "--version"], text=True).strip()
+                with cargo_file.open("rb") as stream:
+                    stock_hash = hashlib.file_digest(stream, "sha256").hexdigest()
+                empty_path = subprocess.check_output([str(program), "--version"], env={**env, "PATH":""}, text=True).strip()
+                if empty_path != copies["candidate"]["version"]:
+                    raise ValueError(f"The executable reports {empty_path} with an empty PATH")
+                (out / "distribution.json").write_text(json.dumps({**copies["candidate"], "cargo_version":stock_version,
+                    "cargo_bytes":cargo_file.stat().st_size,"cargo_sha256":stock_hash,"starts_with_empty_path":True}, indent=2) + "\n")
+            if "aa" in commands and not args.prepare:
+                shutil.copy2(program, same)
+        if needs_baseline:
+            executable("baseline", args.baseline)
+            if copies["candidate"]["exe_sha256"] == copies["baseline"]["exe_sha256"]:
+                raise ValueError("The candidate and baseline executables have the same digest")
+        if args.prepare:
+            return
+        # The lab and its resource collector execute the release driver.
+        run("driver-release-harness", ["cargo", "build", "--locked", "--release", "-p", "xtask"], source)
+        if any(label.startswith("daily-") for label in commands):
+            listing = run("daily-list", ["cargo", "xtask", "lab", "quick", "--list"], source)
+            names = [line.split(": ", 1)[0] for line in listing.read_text().splitlines() if ": " in line]
+            if names != DAILY:
+                raise ValueError(f"The harness lists unexpected daily workflows: {names}")
+        # Build the product's benchmark tools before the resource collector starts.
+        unavailable = set()
+        for label, uses, prepare in (
+            ("product-harness", PRODUCT_BENCHES, ["cargo", "xtask", "bench", "host"]),
+            ("product-release-harness", {"runtime-micro", "engine"}, ["cargo", "build", "--release", "--locked", "-p", "xtask"]),
+            ("product-model", {"micro"}, ["cargo", "bench", "--locked", "--bench", "model", "--no-run"]),
+        ):
+            if (commands.keys() & uses) - unavailable:
+                try:
+                    run(label, prepare, candidate)
+                except RuntimeError as error:
+                    failures.append(str(error))
+                    unavailable.update(uses)
+        for label, command in commands.items():
+            if label not in unavailable:
+                run(label, command, candidate if label in PRODUCT_BENCHES else source, measured=True)
         if failures:
             raise RuntimeError(", ".join(failures))
     finally:
         if short:
             short.cleanup()
         (out / "host-run.json").write_text(json.dumps({"source": args.sha, "baseline": args.baseline,
+            "driver": driver,
+            "workload": args.workload, "unreached": [] if args.prepare else sorted(commands.keys() - finished),
             "native_host": platform.platform(), "arch": platform.machine(), "scratch": str(scratch),
             "minutes_budget": args.minutes, "elapsed_seconds": round(time.monotonic()-started, 3)}, indent=2) + "\n")
+        scratch_dir.cleanup()
 
 
 if __name__ == "__main__":
@@ -268,8 +339,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--source", default=".")
     parser.add_argument("--sha", required=True)
-    parser.add_argument("--baseline", default="d64127b8a8ad73afdd31c8eba1d75076dc450fdc")
+    # The Windows supervisor assigns each client a PDB endpoint. Older archives key that endpoint as a test input.
+    baseline = "3a6f697aafd87111a5b295fc9bf4e6773a893db4" if os.name == "nt" else "d64127b8a8ad73afdd31c8eba1d75076dc450fdc"
+    parser.add_argument("--baseline", default=os.environ.get("SUBROSA_BENCH_BASELINE") or baseline)
     parser.add_argument("--out", required=True)
     parser.add_argument("--minutes", type=int, required=True)
+    parser.add_argument("--workload", default="all", help="Group or exact command name to measure")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--prepare", action="store_true", help="Build and verify both release archives")
+    mode.add_argument("--assets", help="Directory of previously verified native executables and their receipt")
     parser.add_argument("--expires-at", type=int, default=0)
     run_host(parser.parse_args())

@@ -21,6 +21,8 @@ The Mac ran on AC power. Linux used a delegated cgroup. Windows used job account
 
 [Daily performance gates and command timings](raw/2026-12-10/report.md) · [Additional native benchmarks](raw/2026-12-10/additional/README.md) · [Standalone release sizes](release/README.md)
 
+The follow-up records the compiler for each corrected cold build and the earlier archive for Windows scheduling. [Corrected measurements and command coverage](raw/2026-12-10/additional/follow-up.md)
+
 [Reproduce the daily workflows](../benches/README.md#quick-daily-benchmarks) · [December 9 investigations](gap/2026-12-09/README.md) · [December 7 daily measurements](https://github.com/rebasedinc/subrosa/blob/888d0934acfcb45a108f1c474d3f870c1d3d8aa7/benchmarks/README.md)
 
 ![Wall time for twelve daily workflows on four platforms](workflows.svg)

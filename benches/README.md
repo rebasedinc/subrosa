@@ -19,11 +19,36 @@ New runs write to `benchmarks/raw/<host>/`. The [current report](../benchmarks/R
 
 Set `SUBROSA_BENCH_BASELINES` to select the parent directory of the host records for both measurements and reports.
 
+### Run one native benchmark in CI
+
+1. Select a product commit from the history of the workflow branch.
+2. Dispatch the native benchmark with one platform and one workload.
+
+   ```sh
+   gh workflow run benchmarks.yml --ref main -f sha="$(git rev-parse origin/main)" -f platform=linux-x64 -f workload=cold-iggy
+   ```
+
+3. Open the native benchmark run and download its measurement artifact. Read `steps.jsonl` for exit codes and `host-run.json` for unreached commands.
+
+Select `workflows`, `cold`, or `cargo` to run one group. A full run builds both archives once and measures the three groups on separate hosts.
+Each host retains its completed measurements when a command fails. A single command uses the same inputs as its group.
+The workflow branch supplies the harness. The selected product commit supplies the native executable and the model, runtime, and engine benchmarks.
+
+Paired builds use each project's pinned compiler and committed compiler flags. The Wasmtime native build selects `wasmtime-cli`. Its workspace also contains a WebAssembly-only adapter.
+The Linux Iggy build requires the development files for hwloc 2.x.
+The Windows Iggy build uses the static MSVC library and pkgconf from the runner's pinned vcpkg ports.
+
+Stock Cargo reports a linker limit in the full Windows Bevy workspace and a compiler error in Iggy's Kafka gateway.
+The earlier driver suppressed Zed's static runtime flag on Windows. The cold-build counts exclude runs that suppressed applicable project flags. [Windows diagnostics and cold-build coverage](../benchmarks/raw/2026-12-10/additional/follow-up.md#cold-builds-against-cargo)
+
 ### Compare test scheduling on five projects
 
 Run `cargo xtask lab fresh-tests --runs 2 --against /path/to/previous/sr zed`.
 Use `uv`, `ripgrep`, `tokio`, or `semver` to select another pinned project.
 Set `SUBROSA_BENCH_SR` to the candidate release binary.
+
+The native workflow uses `3a6f697` as its Windows scheduling baseline. Earlier binaries include a temporary compiler-service endpoint in whole-environment test keys.
+The Linux baseline is `d64127b8`. Set the workflow input `baseline` to a full commit ID to reproduce another comparison.
 
 Each revision gets five worktrees, a private store, and its own admission service.
 Setup builds the selected packages and saves their test results before timing starts.
@@ -168,6 +193,7 @@ noise floor). Do not rerun until a preferred result wins.
 
 - **Plain Cargo.** Every measured command sets `RUSTC_WRAPPER` and `RUSTC_WORKSPACE_WRAPPER` to empty. This
   overrides a compiler cache in `~/.cargo/config.toml`. No `CARGO_TARGET_DIR` is inherited.
+  The benchmark removes ambient compiler flag variables so Cargo reads the flags in the project's configuration.
 - **Toolchain.** A project's own `rust-toolchain.toml` (or legacy `rust-toolchain`) if it has one. Otherwise,
   the nightly this repository pins. Every record names the toolchain. Micro-benchmarks always use the pinned
   nightly, in the same environment as `cargo xtask ci`.

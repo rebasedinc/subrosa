@@ -204,7 +204,7 @@ pub(super) fn run(summary: &mut Summary) -> Result<(usize, Vec<Count>), String> 
             if let Some(line) = summary.versions.remove("against") {
                 summary.versions.insert(name, line);
             }
-            let own = toolchain_of(&base)?;
+            let own = toolchain_of(&base, &toolchain)?;
             tools.push(Tool::Base(base, own));
         }
     }

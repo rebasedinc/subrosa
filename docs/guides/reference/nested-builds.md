@@ -3,7 +3,7 @@
 A build script receives `sr` as `$CARGO`. It can request `metadata`, `locate-project`, or `--version`.
 A test or a program started by `sr run` receives Cargo from the locked toolchain.
 
-When metadata needs a locked source for another platform, subrosa acquires the missing sources.
+When metadata needs a locked source for another platform, Subrosa acquires the missing sources.
 It gives the build script a complete view and runs the script once more.
 An offline build can use a local archive or a previously fetched source.
 

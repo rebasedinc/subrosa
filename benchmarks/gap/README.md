@@ -118,7 +118,7 @@ subrosa ran as a trial. The raw record gives each crate, each miss, and each sam
 
 No crate failed. subrosa used less wall time than Cargo on each crate. Mitts used less wall time than subrosa on 70
 crates. The device counter includes delayed writes. The subrosa counter also included build-script executions.
-The [phase measurements](2026-12-09/README.md#twelve-worktrees) distinguish these costs.
+The [phase measurements](2026-12-09/README.md#l6-twelve-worktrees) distinguish these costs.
 
 The first two sessions stopped early on two harness defects. Commit `ac3c23a` fetches the sources of a trial in an
 imported worktree that the study does not measure. Commit `6ddf599` gives each crate its own Cargo home and counts

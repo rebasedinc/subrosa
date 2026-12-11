@@ -1,14 +1,14 @@
 # CI
 
-Run workspace checks alongside Cargo or run the required checks of a native subrosa project.
+Run workspace checks alongside Cargo or run the required checks of a native Subrosa project.
 
 ## Try CI on a Cargo workspace
 
 Start at the Cargo workspace root with a committed `Cargo.lock`.
 `sr ci` checks and tests every member, including members outside Cargo's `default-members`.
 
-subrosa reads the Cargo manifests and lockfile. It writes its own files under the Cargo target directory and in the subrosa store.
-Project build scripts and tests can still write files. Read the trial warnings for settings that subrosa handles differently.
+Subrosa reads the Cargo manifests and lockfile. It writes its own files under the Cargo target directory and in the Subrosa store.
+Project build scripts and tests can still write files. Read the trial warnings for settings that Subrosa handles differently.
 
 1. Add a shadow job that runs `sr ci --locked` alongside Cargo. Keep the Cargo job required and the shadow job optional.
    [GitHub Actions workflow](#github-actions) · [Store setup for other CI systems](#keep-the-store-in-the-ci-cache)
@@ -20,15 +20,15 @@ Project build scripts and tests can still write files. Read the trial warnings f
    Use the same runner type and collector for CPU time and peak memory.
 
 A failed check or test fails the shadow job. Its status stays visible on the pull request.
-For a required subrosa check, run `sr ci --locked --verify-reuse` until your team evaluates the test observation limits.
-subrosa reruns eligible cached passes in fresh processes and reuses compiled artifacts. [Test observation limits](#verify-reuse-on-a-schedule)
+For a required Subrosa check, run `sr ci --locked --verify-reuse` until your team evaluates the test observation limits.
+Subrosa reruns eligible cached passes in fresh processes and reuses compiled artifacts. [Test observation limits](#verify-reuse-on-a-schedule)
 Sharding and the optional GitHub dependency submission require native manifests. A shard request in a Cargo trial gives SR1010.
 
 ### Example from scopeguard
 
-Cargo and subrosa used rustc 1.100.1 on macOS Arm64 with scopeguard 1.2.0 at `bb988222`.
+Cargo and Subrosa used rustc 1.100.1 on macOS Arm64 with scopeguard 1.2.0 at `bb988222`.
 The checkout included a Cargo-generated `Cargo.lock`. Both tools passed the same eight unit tests and six doctests.
-With an empty store, subrosa compiled one unit for the check and three for the tests.
+With an empty store, Subrosa compiled one unit for the check and three for the tests.
 
 We then ran two local jobs in fresh checkouts at the original path. Each job restored a copy of that store.
 The ordinary shadow job compiled nothing and reused eight test passes. The verification job printed these status lines.
@@ -41,7 +41,7 @@ test         passed    493ms  3 units reused · 14 tests passed
 ci           passed    518ms  2 checks
 ```
 
-Changing one assertion made both tools identify `tests::test_defer` as the only failing test. Cargo exited 101 and subrosa exited 1.
+Changing one assertion made both tools identify `tests::test_defer` as the only failing test. Cargo exited 101 and Subrosa exited 1.
 
 ## Required checks
 
@@ -68,7 +68,7 @@ checks that the file equals its export.
 A check that has nothing to check is missing, and `sr ci` fails with SR5030. `fuzz` is missing when no fuzz crate has
 an input, and `msrv` when no member states `rust-version`. SR6019 names a missing or invalid supply-chain snapshot.
 
-The output names each check, its result, and its elapsed time. Counts show what compiled or what subrosa reused.
+The output names each check, its result, and its elapsed time. Counts show what compiled or what Subrosa reused.
 For a failed test, the diagnostic names the test and gives the command that runs it again.
 
 ## Check dependency policy
@@ -139,7 +139,7 @@ Use `sr why rebuild <crate>` after a build to see why its actions ran.
 
 ## GitHub Actions
 
-The action of the subrosa repository runs `sr ci` in one step after `actions/checkout`.
+The action of the Subrosa repository runs `sr ci` in one step after `actions/checkout`.
 
 ```yaml
 name: subrosa shadow
@@ -229,7 +229,7 @@ The shared filesystem must support atomic hard links. Cloud and registry clients
 2. On the signing machine, run `sr store publish --verifier acme-ci` with that secret in the environment. Copy the public output.
 3. Set the repository variable `SUBROSA_REMOTE` to your record endpoint, a space, and the public verifier. Use the same setting on developer machines.
 4. Give readers permission to get objects and detect missing keys. Give the signing job permission to create objects under `team-v1/acme-ci/`.
-5. Run one macOS Arm64 build job and a separate signing job. Pin both uses of the subrosa action to the same release commit.
+5. Run one macOS Arm64 build job and a separate signing job. Pin both uses of the Subrosa action to the same release commit.
 
 ```yaml
 on: [push, pull_request]
@@ -277,7 +277,7 @@ A library that needs a file outside its package can still build locally.
 Linux x64, Linux Arm64, and Windows x64 builds report SR5080 and use their local stores.
 
 Each signed record identifies the output tree, file sizes, and object times.
-subrosa verifies the signature, namespace, tree, and each blob before it uses the result.
+Subrosa verifies the signature, namespace, tree, and each blob before it uses the result.
 A missing blob causes a local compile. An invalid signature or a changed blob fails the build with SR5080.
 A lookup can take five seconds. A result's transfers can take thirty seconds.
 An unavailable store gives a warning and the build continues locally. Set `SUBROSA_REMOTE_REQUIRED=true` to fail on an outage.
@@ -447,7 +447,7 @@ test         passed    357ms  72 units reused · 38 tests passed
 
 When a fresh run fails, the test runs once more. Each difference fails the command with
 [SR5076](reference/codes.md#sr5076-a-reused-pass-that-a-fresh-run-did-not-repeat), and the record of the pass grants no
-later reuse. When the second run passes, SR5076 names the test as flaky. Otherwise, report the test to subrosa with
+later reuse. When the second run passes, SR5076 names the test as flaky. Otherwise, report the test to Subrosa with
 both outputs. SR5076 names each file of the output below `target/<profile>/verify-reuse/`.
 
 A verification costs a run of each test that it verifies. If your team accepts pass reuse on pushes, verify it on a schedule. Give

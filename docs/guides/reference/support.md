@@ -1,17 +1,17 @@
 # Support and limits
 
-This page tells what subrosa supports, and what does not work yet.
+This page tells what Subrosa supports, and what does not work yet.
 
 ## Versions
 
-subrosa is experimental in 0.x. Each command, key, and code of the surface is experimental, so a release can change
+Subrosa is experimental in 0.x. Each command, key, and code of the surface is experimental, so a release can change
 it.
 
-A legacy form is a form of Cargo that subrosa takes for 12 months. The first release 12 months after the release that
+A legacy form is a form of Cargo that Subrosa takes for 12 months. The first release 12 months after the release that
 adds a legacy form removes it. Each legacy form of v0.1 comes with 0.1.0. [Manifest keys](manifest-keys.md#legacy-forms)
 lists them.
 
-The root key `subrosa-version` names the oldest release of subrosa that reads a project. An older release stops with
+The root key `subrosa-version` names the oldest release of Subrosa that reads a project. An older release stops with
 SR1024.
 
 ## Hosts
@@ -45,7 +45,7 @@ gives SR5078 one time. On a kernel with Landlock, `cat /sys/kernel/security/lsm`
 
 ## Toolchains
 
-Each build uses stock rustc with the flags of its toolchain channel. subrosa sets no `RUSTC_BOOTSTRAP`, gives no `-Z`
+Each build uses stock rustc with the flags of its toolchain channel. Subrosa sets no `RUSTC_BOOTSTRAP`, gives no `-Z`
 flag to a stable toolchain, and uses no compiler fork.
 
 With Rust 1.90 and later, native `x86_64-unknown-linux-gnu` doctests use the system linker when test reuse is enabled.
@@ -53,7 +53,7 @@ With `[test] reuse = false`, rustc uses its default linker.
 The bundled linker reads system entropy, which prevents reuse of a passing doctest.
 A configured target linker takes precedence.
 
-subrosa keeps the compiler output as rustc wrote it, with one change. On rustc 1.88 and later, it sets the random part
+Subrosa keeps the compiler output as rustc wrote it, with one change. On rustc 1.88 and later, it sets the random part
 of each incremental object name to a fixed value, so equal inputs give equal bytes. One compile keeps a random name: an
 incremental Linux compile with debug information names each split debug file by the random string of its session. So
 a developer build gives other bytes in each new store. A build for CI takes no incremental slot, so it gives equal
@@ -70,7 +70,7 @@ in `target/<profile>/deps/`, where a test finds the binaries of its package. Whe
 file takes no new blocks:
 
 - On a volume that clones (APFS, btrfs, XFS), the file is a clone, which you can change.
-- On another volume (ext4, NTFS), the file is a hard link to its file in the store, as under Cargo. subrosa reads a
+- On another volume (ext4, NTFS), the file is a hard link to its file in the store, as under Cargo. Subrosa reads a
   test binary, a library, and a proc macro again, so the link of each one is read-only. The link of each other file is
   writable.
 
@@ -80,7 +80,7 @@ makes that file again. A file that you remove or replace takes its link again, a
 binary, a library, or a proc macro out of `target/` to change it.
 
 On Rust 1.101 and later, a private library keeps its full compiler metadata in one `.rmeta` file.
-subrosa gives rustc and rustdoc both files when they need to link code.
+Subrosa gives rustc and rustdoc both files when they need to link code.
 By default, a workspace library with declared output types keeps its metadata in the public archive or dynamic library.
 
 A writable incremental compiler cache keeps a separate file for each work product that a build also publishes.
@@ -91,7 +91,7 @@ Editing the cache cannot change that sealed output.
 The `linker` key of a `[target]` entry selects the linker of rustc and doctests ([Manifest keys](manifest-keys.md#targetplatform)).
 An exact target comes before a matching `cfg` condition, and only one matching condition can set it. A `-Clinker` in
 `rustflags` overrides it for rustc, and doctests keep it. Build scripts receive it in `RUSTC_LINKER`. On GNU Linux,
-subrosa adds its default LLD arguments only when the profile and the target give no link options. On macOS and MSVC,
+Subrosa adds its default LLD arguments only when the profile and the target give no link options. On macOS and MSVC,
 `-Clinker-flavor` lets rustc select the program for that interface.
 
 On Windows, .NET Framework build tools compile their managed assemblies as they run.
@@ -142,7 +142,7 @@ path of the store. For each dependency that you step into, map its name to that 
 | A workspace package whose proc macro can take the path of its worktree compiles once in each worktree. | | [Parallel work](../parallel-work.md#limits) |
 | A change of one environment variable runs each test case again. A process can read each variable with no lookup by name. | | |
 | The replay of a fuzz crate runs in each `sr test`, because libFuzzer reads the time of day in the target. | | |
-| A build script or proc macro can read native file metadata. subrosa runs the action again when it cannot validate the reply. Windows examples include compressed file size and ANSI file attributes. Use `sr why rebuild <crate>` to see the reason. | | |
+| A build script or proc macro can read native file metadata. Subrosa runs the action again when it cannot validate the reply. Windows examples include compressed file size and ANSI file attributes. Use `sr why rebuild <crate>` to see the reason. | | |
 | A successful compile and a reused result show no line that rustc wrote outside its JSON. | | |
 | A change of the dependency closure makes `sr doc` document each dependency again. Cargo documents only the changed crates and their dependents. | | |
 | Nightly rustdoc with per-crate index metadata keeps unchanged crate pages after an edit. It updates shared indexes when a fragment changes. Overlapping crate directories or missing fragments require a fresh tree. | | |
@@ -166,7 +166,7 @@ path of the store. For each dependency that you step into, map its name to that 
 | A doctest, a test with a custom harness, and `sr bench` keep one process and one private temporary directory for each run. | | |
 | `sr test --no-run` leaves the test binaries in the store. Cargo prints the path of each one in `target/<profile>/deps/`. | | |
 | The `runner` of a `[target]` entry must name its program by its path. A runner by its name waits for a later release. | | [Manifest keys](manifest-keys.md#targetplatform) |
-| `--target` takes only the name of a built-in target. subrosa reads no target specification file. | SR0004 | |
+| `--target` takes only the name of a built-in target. Subrosa reads no target specification file. | SR0004 | |
 | A test is not reused when it uses a socket that the trace cannot keep inside its run: an unconnected datagram socket, a Unix datagram socket, a send to an address, or a connect that the tracer does not see. A socket call through the libc `syscall()` is a gap. | | |
 | A system call instruction in the code of a test, such as one in inline assembly, passes each hook of the tracer, so the trace records no gap. A test that reaches an input in this way can be reused after that input changes. `sr test --verify-reuse` runs each reused pass again and names each difference. | SR5076 | [CI](../ci.md#verify-reuse-on-a-schedule) |
 | A test whose pass depends only on the times that a nested `sr` prints can be reused while its inputs do not change. | | |

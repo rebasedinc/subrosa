@@ -1,6 +1,6 @@
 # Editors
 
-Connect rust-analyzer to subrosa, and format on save.
+Connect rust-analyzer to Subrosa, and format on save.
 
 ## Connect rust-analyzer
 
@@ -24,7 +24,7 @@ Connect rust-analyzer to subrosa, and format on save.
 4. Save a type error in that file. Check that the editor marks the line with the compiler diagnostic.
 
 The discovery command supplies crate roots, dependency names, and build-script settings.
-On save, rust-analyzer passes the file path to `sr editor check`. subrosa checks the package that owns the file.
+On save, rust-analyzer passes the file path to `sr editor check`. Subrosa checks the package that owns the file.
 On macOS, **Go to Definition** follows a dependency alias or opens a generated function in the build script's `OUT_DIR`.
 A type error in generated code points to the generated file. Change the generator or its input to correct the error.
 
@@ -60,7 +60,7 @@ fn main() {
 5. Apply all edits in one `suggestions` group together. Each range counts bytes from zero and excludes its end.
 
 A `rustc` record holds a compiler message and its machine-applicable suggestions for the buffer. A `diagnostic`
-record holds a subrosa diagnostic. The last record, `editor-check`, gives `passed`, also for a clean buffer.
+record holds a Subrosa diagnostic. The last record, `editor-check`, gives `passed`, also for a clean buffer.
 
 The command checks the buffer in a private copy and keeps the saved file. When the check cannot keep the saved
 workspace intact, it gives `SR5038` and no Rust diagnostic or fix. A generator that writes the saved file gives it, and

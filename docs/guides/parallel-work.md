@@ -4,7 +4,7 @@ Work in several worktrees and branches with one store.
 
 ## One store for the machine
 
-Worktrees and projects on the same machine can use one store. They reuse an output when subrosa verifies its compiler, configuration, and inputs.
+Worktrees and projects on the same machine can use one store. They reuse an output when Subrosa verifies its compiler, configuration, and inputs.
 The machine key `store` names its directory ([Configuration](reference/configuration.md)).
 
 Give a new machine access to signed release libraries from a protected CI branch.
@@ -27,7 +27,7 @@ store  /private/tmp/sr-guides/store · 486.2 MiB of 231.5 GiB · working set 486
 ```
 
 On APFS, the physical column counts shared blocks once. A file-by-file allocation total can count the same blocks for several clones.
-subrosa can compress private Rust libraries, metadata, and build-script executables before it publishes them.
+Subrosa can compress private Rust libraries, metadata, and build-script executables before it publishes them.
 
 ## A second worktree
 
@@ -36,7 +36,7 @@ These steps use the `semver` project of [First steps](first-steps.md), after its
 1. Add a worktree.
 
    ```console
-   $ git worktree add --quiet ../semver-review
+   $ git worktree add --quiet --detach ../semver-review HEAD
    ```
 
 2. Enter it.
@@ -51,6 +51,8 @@ These steps use the `semver` project of [First steps](first-steps.md), after its
    $ sr build
    build        passed     83ms  1 unit compiled · 2 units reused
    ```
+
+Return to the original checkout before removing the worktree with `git worktree remove ../semver-review`.
 
 ## A branch switch
 
@@ -108,7 +110,7 @@ SR5029 can therefore report a test with zero machine CPU slots and a memory rese
 A command that writes the workspace, such as `sr import`, waits for the workspace lock (SR5048).
 
 If the operating system reports a cleanup error, commands waiting for that process tree receive the error.
-subrosa holds its CPU slots until the operating system confirms that the tree has stopped.
+Subrosa holds its CPU slots until the operating system confirms that the tree has stopped.
 
 On Windows, `sr import` and `sr fetch` release their store files before returning. You can then move a private store.
 The shared admission service stays available for other commands.
@@ -130,7 +132,8 @@ The first edit of a crate in a new worktree can need a full compile. A supported
 When the path of a generated source file changes, rustc can discard the previous compiler session.
 On Linux, the store keeps the original debug files for reused objects. A stable toolchain starts the first edit with an empty compiler cache.
 
-`sr clean` removes the build state and `target/` of an idle worktree.
+In an idle native worktree, `sr clean` removes its build state and `target/`.
+In a Cargo trial, it removes only the trial outputs.
 When a build or test holds the target, cleanup leaves it in place and reports `SR5022`.
 Use the updated executable for both commands when they use different stores.
 Other worktrees keep their state, and the store keeps each shared output.

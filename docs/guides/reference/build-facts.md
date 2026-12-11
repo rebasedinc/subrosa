@@ -2,7 +2,7 @@
 
 This page tells how build-time code reads the facts of its action.
 
-subrosa sets `RUST_BUILD_FACTS` for build-time code. The variable names a JSON file with the facts of the action, which
+Subrosa sets `RUST_BUILD_FACTS` for build-time code. The variable names a JSON file with the facts of the action, which
 its key holds: the package, the unit, each direct dependency, and the closure.
 
 Build-time code is a build script, or a proc macro that a compile runs. A compile that runs no proc macro gets no
@@ -73,7 +73,7 @@ This file comes from the build script of a package `facts`, which has one build 
 
 ## The reader
 
-subrosa supplies no reader crate. Read the file with a JSON parser. Read the variable with `std::env::var_os`, and
+Subrosa supplies no reader crate. Read the file with a JSON parser. Read the variable with `std::env::var_os`, and
 handle its absence, because Cargo does not set it.
 
 The key of the action holds each fact of the file. A change of a fact runs the action again. A change that the file
@@ -112,7 +112,7 @@ does not show, such as an edit of another member, does not.
    build        passed    1.03s  2 units compiled · 12 units reused
    ```
 
-## Cargo queries that subrosa answers
+## Cargo queries that Subrosa answers
 
 Build scripts can call `$CARGO metadata --format-version 1`. Each node in `resolve.nodes` lists its active features.
 The answer follows the requested `--features`, `--all-features`, and `--no-default-features` switches across workspace members.

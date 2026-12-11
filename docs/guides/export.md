@@ -51,7 +51,7 @@ Finished export · 2 files, 0 written
 | An artifact dependency | Cargo stable builds no artifact dependency, so the export leaves the dependency out. |
 | `public` of a dependency | Cargo stable checks no public dependency, and warns of `public` at each run. |
 | `cfg` of a dependency | Cargo passes no `--cfg` to one dependency. |
-| The features of a dependency in a workspace of more than one member (SR3004) | Cargo unifies them over the packages that one command selects. subrosa unifies them over each member of the domain. |
+| The features of a dependency in a workspace of more than one member (SR3004) | Cargo unifies them over the packages that one command selects. Subrosa unifies them over each member of the domain. |
 | `[policy] unify-exempt` (SR3004) | Cargo uses the selected packages for all dependencies. A list of individual names applies this rule to those dependencies. `["*"]` matches Cargo. |
 | The `deps` of one crate (SR3004) | Cargo gives each dependency of a package to each crate of the package. |
 | A key of `[profile.<name>.host]` that differs from the dependency settings (SR3004) | Cargo gives a host unit of a dependency the settings of `package."*"` before those of `build-override`. |

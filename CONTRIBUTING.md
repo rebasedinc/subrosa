@@ -190,7 +190,7 @@ The mutation job uses `cargo xtask tools mutation`. It installs only Nextest and
 ## Guides
 
 `docs/guides/` holds the public guides for Rust developers and their agents, in plain Markdown. `README.md` is their
-index, and `llms.txt` is the same index for agents.
+human entry point. `llms.txt` directs coding agents to structured output and the same references.
 
 1. Write in ASD-STE100 Issue 9: one idea in each sentence, the active voice, and the imperative for instructions.
 2. Give each page one job. Its title names the job.
@@ -201,4 +201,6 @@ index, and `llms.txt` is the same index for agents.
 7. Put each limit on the page where it applies, with its code. `reference/support.md` lists each limit.
 8. End each guide with `## Next`, with at most three links.
 9. Do not edit a generated page. Change its source, then write the page again with its command.
-10. Give each page the same description in `README.md` and in `llms.txt`.
+10. Use the same reference for both audiences. Lead the human guide with an outcome and the agent guide with the command contract.
+
+Use the repository [Subrosa documentation skill](.agents/skills/subrosa-docs/SKILL.md) when a change affects a public workflow.

@@ -13,13 +13,13 @@ edition = "2024"
 serde = { version = "1.0.229", features = ["derive"] }
 ```
 
-A key that subrosa does not know is an error (SR1002), and the error can name the closest key. Each key and its values
+A key that Subrosa does not know is an error (SR1002), and the error can name the closest key. Each key and its values
 are on [Manifest keys](reference/manifest-keys.md).
 
 Set `default-target = "wasm32-unknown-unknown"` before the first table to make plain builds target WebAssembly.
 A command-line `--target` overrides this setting. Without either setting, the build uses the host target.
 
-If a build script starts Git or a shell that the tracer cannot observe, subrosa runs that script on the next build.
+If a build script starts Git or a shell that the tracer cannot observe, Subrosa runs that script on the next build.
 This keeps versions from `git describe` current when tags change.
 
 ## The root and its members
@@ -57,7 +57,7 @@ Set the commit of `HEAD` in `[env]` with `REVISION = { git = "revision" }`. Read
 Only a compile gets it, so a commit compiles again only the crates that read it, and each crate that needs one of
 them. Read it in a crate that few crates need, or only in a release build. No build script, test, or program gets
 it. A checkout with no commit sets no value. Neither does a repository of the `reftable`
-format, because subrosa reads the files of git and starts no `git`.
+format, because Subrosa reads the files of git and starts no `git`.
 
 ## Dependencies
 
@@ -222,7 +222,7 @@ level.
 
 A nightly toolchain can select a codegen backend with `rustflags = ["-Zcodegen-backend=cranelift"]`.
 Install the matching backend component in that toolchain. An absolute library path selects a plugin built for that compiler.
-subrosa checks the backend and the libraries that the system loader searched before it reuses a result.
+Subrosa checks the backend and the libraries that the system loader searched before it reuses a result.
 An incomplete loader record makes the unit compile again. `sr why rebuild <crate>` reports the reason.
 Custom backends use the local store. [Team store eligibility](ci.md#share-a-protected-branchs-builds)
 
@@ -250,7 +250,7 @@ opt-level = 3
 
 ## Toolchain
 
-`[toolchain]` in the root names the Rust toolchain of the project. `subrosa.lock` records the exact release. subrosa
+`[toolchain]` in the root names the Rust toolchain of the project. `subrosa.lock` records the exact release. Subrosa
 uses the sysroot that a machine key names for it, else the sysroot that rustup installed for that release. Else it
 installs the release in the store.
 

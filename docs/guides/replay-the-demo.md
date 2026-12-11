@@ -1,8 +1,8 @@
-# Replay the subrosa demo
+# Replay the Subrosa demo
 
 Run five Zed worktrees together, verify reused uv test results, or split ripgrep CI across three jobs. [Watch the 53-second recording](../../assets/subrosa-demo.mp4) · [Read the recorded commands and results](../../assets/subrosa-demo.txt)
 
-The video shows live terminal sessions on Apple Silicon with a local subrosa 0.1.0 build and a warm store.
+The video shows live terminal sessions on Apple Silicon with a local Subrosa 0.1.0 build and a warm store.
 Cuts skip typing and waits. The commands run at their original speed. Your times and reuse counts can differ.
 Replay the uncut terminal sessions with asciinema. Download a cast for [Zed](../../assets/zed.cast.gz), [uv](../../assets/uv.cast.gz), or [ripgrep](../../assets/ripgrep.cast.gz).
 
@@ -10,7 +10,7 @@ Replay the uncut terminal sessions with asciinema. Download a cast for [Zed](../
 gzip -dc zed.cast.gz | asciinema play -
 ```
 
-Use Git, a POSIX shell, the projects' build prerequisites, and a working installation of `sr`. [Install subrosa](install.md)
+Use Git, a POSIX shell, the projects' build prerequisites, and a working installation of `sr`. [Install Subrosa](install.md)
 
 ## Set up a disposable directory
 
@@ -97,7 +97,7 @@ git diff -- "$file"
 sr test --locked -p uv-pep440
 ```
 
-The changed expectation failed in `version::tests::test_packaging_versions`. subrosa reported `SR5077` and 62 other tests passed.
+The changed expectation failed in `version::tests::test_packaging_versions`. Subrosa reported `SR5077` and 62 other tests passed.
 
 3. Restore the original expectation. All 63 tests passed again in the recording.
 

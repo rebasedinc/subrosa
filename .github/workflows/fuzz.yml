@@ -9,6 +9,10 @@ on:
         type: choice
         options: [fuzz, mutation]
         default: fuzz
+      sha:
+        description: Optional full commit to fuzz from the history of this branch
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -20,12 +24,23 @@ concurrency:
 jobs:
   fuzz:
     if: inputs.suite == 'fuzz'
-    runs-on: ubuntu-24.04
+    runs-on: runs-on=${{ github.run_id }}/runner=subrosa-linux-x64-gnu/family=r7a.large/ram=16/env=rebased-ci
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: ${{ inputs.sha && '0' || '1' }}
           persist-credentials: false
+      - name: Check out the frozen fuzz source
+        if: inputs.sha != ''
+        env:
+          PRODUCT: ${{ inputs.sha }}
+        shell: bash
+        run: |
+          [[ "$PRODUCT" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$PRODUCT" HEAD
+          git switch --detach "$PRODUCT"
+          git rev-parse HEAD | grep -Fx "$PRODUCT"
       - uses: ./.github/actions/rust
         with:
           host-triple: x86_64-unknown-linux-gnu
@@ -33,7 +48,7 @@ jobs:
         timeout-minutes: 50
         run: .github/run-with-memory cargo xtask fuzz --all --runs push --seed 1
       - name: Verify every target's result
-        shell: python
+        shell: python3 {0}
         run: |
           import json, pathlib, tomllib
           with open("fuzz/Cargo.toml", "rb") as manifest:

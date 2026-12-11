@@ -740,6 +740,7 @@ fn debug(debug: &str) -> String {
 fn keys(names: &Interner, codegen: &Codegen) -> Vec<(&'static str, String)> {
     let lto = match codegen.lto {
         "off" => "false".to_owned(),
+        "disabled" => toml::quote("off"),
         lto => toml::quote(lto),
     };
     let mut keys = vec![

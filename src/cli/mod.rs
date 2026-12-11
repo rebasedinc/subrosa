@@ -623,7 +623,8 @@ async fn boundary(runtime: &rt::Context, command: &[&str], parsed: &Parsed) -> R
             | "cargo" | "tool",
         ]
         | ["self" | "skill" | "store" | "debug", ..]
-        | ["query", "config"]
+        | ["query", "config" | "timings"]
+        | ["why", "rebuild"]
         | ["ci", "verify"]
         | ["editor", _] => Ok(()),
         ["ci"] if !ci::sharded(parsed) => Ok(()),

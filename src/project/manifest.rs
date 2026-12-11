@@ -641,8 +641,8 @@ pub(crate) const SPLIT_DEBUGINFO: &[&str] = &["off", "packed", "unpacked"];
 /// The debug levels of rustc, from the least: `-C debuginfo` of `0`, `line-directives-only`, `line-tables-only`, `1`,
 /// and `2`.
 pub(crate) const DEBUG: &[&str] = &["none", "line-directives", "line-tables", "limited", "full"];
-/// `off` is written `lto = false`.
-pub(crate) const LTO: &[&str] = &["off", "thin", "fat"];
+/// The stored word `off` means no cross-crate LTO. Explicit `lto = "off"` also disables local LTO.
+pub(crate) const LTO: &[&str] = &["off", "disabled", "thin", "fat"];
 pub(crate) const PANIC: &[&str] = &["unwind", "abort"];
 pub(crate) const DUPLICATES: &[&str] = &["deny-public", "deny", "warn"];
 /// The values of `[policy] required`, in the order that `sr ci` runs them.
@@ -679,8 +679,8 @@ const PROFILE: &[ManifestKey] = &[
     ),
     key(
         "lto",
-        "The link-time optimization of each final file: `false`, `\"thin\"`, or `\"fat\"`. It applies to each unit of a \
-         target.",
+        "Use `\"off\"` to disable all link-time optimization. With `false`, rustc can optimize within each crate. \
+         Use `\"thin\"` or `\"fat\"` for optimization across crates.",
     ),
     ManifestKey {
         values: PANIC,
@@ -2542,7 +2542,10 @@ impl<'d, 'a> Cx<'d, 'a> {
             "lto" => {
                 settings.lto = match &node.value {
                     Value::Boolean(false) => Some("off"),
-                    _ => self.read.choice(node, name, &LTO[1..]),
+                    _ => self
+                        .read
+                        .choice(node, name, &["off", "thin", "fat"])
+                        .map(|value| if value == "off" { "disabled" } else { value }),
                 };
             }
             "codegen-units" => {

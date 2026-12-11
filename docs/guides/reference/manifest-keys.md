@@ -171,7 +171,7 @@ subrosa writes this page from the key tables of `subrosa.toml` (`sr debug refere
 | `deps` | The settings of each unit of a dependency for the target. |
 | `host` | The settings of each unit for the host: build scripts, proc macros, and their dependencies. |
 | `packages` | The settings of each unit of one package, by its name. `"*"` takes each third-party package. |
-| `lto` | The link-time optimization of each final file: `false`, `"thin"`, or `"fat"`. It applies to each unit of a target. |
+| `lto` | Use `"off"` to disable all link-time optimization. With `false`, rustc can optimize within each crate. Use `"thin"` or `"fat"` for optimization across crates. |
 | `panic` | What a panic does. It applies to each unit of a target. Values: `unwind`, `abort`. |
 | `opt-level` | The optimization level of rustc: 0 to 3, `"s"` for a small file, or `"z"` for the smallest file. |
 | `debug` | How much debug information rustc writes. `limited` keeps line tables and functions, but no types or variables. Values: `none`, `line-directives`, `line-tables`, `limited`, `full`. |

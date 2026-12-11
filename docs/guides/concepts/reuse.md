@@ -9,7 +9,7 @@ A change to a feature, target, compiler backend, or library can invalidate the r
 
 A build script can read more than it declares to Cargo. If the recorded value changes, Subrosa runs the script again.
 For example, a script that embeds the Git revision can rebuild after a commit that changes no Rust source.
-In an imported project, use `sr why rebuild <crate>` to see what changed.
+Use `sr why rebuild <crate>` in a trial or an imported project to see what changed.
 
 ## When a test can reuse a pass
 

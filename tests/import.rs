@@ -4486,6 +4486,71 @@ fn the_table_of_each_third_party_package_reaches_its_host_units_as_in_cargo() {
     assert_eq!(compiles, [("app", "0"), ("app", "0"), ("shared", "3"), ("tool", "1")]);
 }
 
+/// An optimized development build preserves explicit LTO-off and keeps separate incremental state for a workspace build dependency.
+/// The exported Cargo profile preserves the difference between disabling local LTO and selecting the compiler default.
+#[test]
+fn a_workspace_build_dependency_keeps_its_incremental_state_and_explicit_lto() {
+    let scratch = scratch::Scratch::new("host-incremental").unwrap();
+    let pin = format!("[toolchain]\nchannel = \"{}\"\n", pinned::channel());
+    for (setting, explicit) in [("\"off\"", true), ("false", false)] {
+        let dir = scratch.join(if explicit { "disabled" } else { "default" });
+        let manifest = format!(
+            "[workspace]\nmembers=['helper']\nresolver='3'\n[package]\nname='app'\nversion='0.1.0'\nedition='2024'\n\
+             [dependencies]\nhelper={{path='helper'}}\n[build-dependencies]\nhelper={{path='helper'}}\n\
+             [profile.dev]\nopt-level=1\nlto={setting}\n"
+        );
+        write_files(
+            &dir,
+            &[
+                ("ws/Cargo.toml", manifest.as_str()),
+                ("ws/rust-toolchain.toml", &pin),
+                ("ws/src/lib.rs", "pub fn value() -> u8 { helper::value() }"),
+                (
+                    "ws/build.rs",
+                    "fn main() { println!(\"cargo::rustc-env=VALUE={}\", helper::value()); }",
+                ),
+                (
+                    "ws/helper/Cargo.toml",
+                    "[package]\nname='helper'\nversion='0.1.0'\nedition='2024'\n",
+                ),
+                ("ws/helper/src/lib.rs", "pub fn value() -> u8 { 1 }"),
+            ],
+        );
+        let (code, stdout, stderr) = native(&dir, &["build", "--plan", "--format", "json"]);
+        assert_eq!(code, Some(0), "{stdout}{stderr}");
+        let rows: Vec<_> = stdout.lines().map(json::Json::parse).collect();
+        let mut flags = Vec::new();
+        for unit in rows
+            .iter()
+            .filter(|row| row.get("type").text() == "unit" && row.get("crate").text() == "helper")
+        {
+            let action = rows
+                .iter()
+                .find(|row| row.get("type").text() == "action" && row.get("unit") == unit.get("index"))
+                .unwrap();
+            let args = action.get("args").texts();
+            flags.push((
+                unit.get("role").text(),
+                args.contains(&"incremental={incremental}"),
+                args.contains(&"lto=off"),
+            ));
+        }
+        flags.sort_unstable();
+        assert_eq!(flags, [("host", true, false), ("target", true, explicit)], "{stdout}");
+        let (code, _, stderr) = native(&dir, &["import"]);
+        assert_eq!(code, Some(0), "{stderr}");
+        let exported = fs::read_to_string(dir.join("ws/Cargo.toml")).unwrap();
+        let dev = exported
+            .split_once("[profile.dev]\n")
+            .unwrap()
+            .1
+            .split("\n[")
+            .next()
+            .unwrap();
+        assert!(dev.lines().any(|line| line == format!("lto = {setting}")), "{dev}");
+    }
+}
+
 /// A fresh checkout exports the updated Cargo-only optional edge without changing the native build graph.
 /// Full metadata includes the optional package that the native build omits. Stock Cargo supplies the expected lock and graph.
 #[test]
@@ -5152,12 +5217,12 @@ fn each_project_command_of_a_cargo_checkout_stops_before_any_effect() {
         ("query config", Class::Free(&["query", "config"])),
         ("query toolchain", Class::Refused(&["query", "toolchain"])),
         ("query inventory", Class::Refused(&["query", "inventory", "spdx"])),
-        ("query timings", Class::Refused(&["query", "timings"])),
+        ("query timings", Class::Trial),
         ("why", Class::Free(&["why"])),
         ("why feature", Class::Refused(&["why", "feature", "default"])),
         ("why lock", Class::Refused(&["why", "lock"])),
         ("why package", Class::Refused(&["why", "package", "cfg-if"])),
-        ("why rebuild", Class::Refused(&["why", "rebuild", "app"])),
+        ("why rebuild", Class::Trial),
         ("editor", Class::Free(&["editor"])),
         ("editor project", Class::Refused(&["editor", "project"])),
         ("editor check", Class::Refused(&["editor", "check"])),
@@ -5325,6 +5390,15 @@ fn a_trial_builds_a_cargo_checkout_in_its_own_output_directory() {
         .collect();
     assert_eq!(units, ["app"]);
     let built = sr(&["build"]);
+    assert_eq!(
+        sr(&["why", "rebuild", "app", "--format", "json"]),
+        "{\"type\":\"rebuild\",\"crate\":\"app\",\"action\":0,\"end\":\"ran\",\"reason\":\"new\"}\n"
+    );
+    let timings = sr(&["query", "timings", "--format", "json"]);
+    assert!(
+        timings.lines().any(|line| line.contains("\"crate\":\"app\"")),
+        "{timings}"
+    );
     let trial: Vec<String> = (trial_dirs(&ws).iter())
         .map(|dir| dir.file_name().unwrap().to_string_lossy().into_owned())
         .collect();

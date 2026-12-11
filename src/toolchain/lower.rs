@@ -1686,7 +1686,7 @@ impl Lowering {
     }
 
     /// Whether the compile of `unit` is incremental: a first-party unit in a profile based on `dev` or
-    /// `test`, or a host library whose twin is one. A backend with unverified loader inputs gets no slot.
+    /// `test`, including a first-party host library. A backend with unverified loader inputs gets no slot.
     /// A compile-fail case has no slot, as trybuild sets
     /// `CARGO_INCREMENTAL=0`. An incremental compile gives each span the item that holds it, so rustc can
     /// give a label of a case as a note of its own. No unit of a request that builds once is incremental
@@ -1696,7 +1696,7 @@ impl Lowering {
         !self.release
             && !self.once
             && u.member()
-            && u.role == Role::Target
+            && (u.role == Role::Target || u.kind == CrateKind::Lib)
             && u.kind != CrateKind::Ui
             && (!self.opaque_backend(units, names, unit)
                 || cfg!(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))
@@ -2283,7 +2283,12 @@ fn codegen_flags(
         out.option("-C", &["force-frame-pointers=yes"]);
     }
     match (unit.lto, shared) {
-        (Lto::Object, _) => out.option("-C", &["embed-bitcode=no"]),
+        (Lto::Object, _) => {
+            out.option("-C", &["embed-bitcode=no"]);
+            if codegen.lto == "disabled" {
+                out.option("-C", &["lto=off"]);
+            }
+        }
         (Lto::Bitcode, false) => out.option("-C", &["linker-plugin-lto"]),
         (Lto::Bitcode, true) | (Lto::Both, _) => {}
         (Lto::Link, _) => out.option("-C", &["lto=", codegen.lto]),

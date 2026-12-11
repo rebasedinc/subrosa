@@ -32,6 +32,19 @@ Use a project whose build scripts and tests you normally run. They can write fil
 
    Your counts depend on the project and the contents of the store. The summary counts build actions, including compilation and build scripts.
 
+## Explain an edit
+
+1. Edit a source file and run `sr build`.
+2. Run `sr why rebuild <crate>` with the name of the crate you edited.
+3. Run `sr query timings` to see which actions determined the build time.
+
+A trial of a library named `demo` produced this record after an edit to `src/lib.rs`.
+
+```console
+$ sr --format json why rebuild demo
+{"type":"rebuild","crate":"demo","action":0,"end":"ran","reason":"file","input":"src/lib.rs"}
+```
+
 ## Run the tests
 
 1. Run your project's tests.

@@ -614,7 +614,8 @@ impl Units {
     /// Each consumer precedes its libraries in this walk. A doctest links with ordinary object code.
     /// Returns `None` for a missing profile or a reference outside the preceding units.
     pub(super) fn with_lto(mut self) -> Option<Self> {
-        if self.codegen.iter().all(|settings| settings.lto == "off") {
+        let links = |settings: &Codegen| matches!(settings.lto, "thin" | "fat");
+        if !self.codegen.iter().any(links) {
             return Some(self);
         }
         let mut needs = vec![(false, false); self.units.len()];
@@ -628,12 +629,12 @@ impl Units {
         }
         for root in &self.roots {
             let unit = self.units.get(root.index())?;
-            if unit.role == Role::Target && self.codegen.get(unit.codegen.index())?.lto != "off" {
+            if unit.role == Role::Target && links(self.codegen.get(unit.codegen.index())?) {
                 needs[root.index()].1 = true;
             }
         }
         for (index, unit) in self.units.iter_mut().enumerate().rev() {
-            let enabled = unit.role == Role::Target && self.codegen.get(unit.codegen.index())?.lto != "off";
+            let enabled = unit.role == Role::Target && links(self.codegen.get(unit.codegen.index())?);
             let (object, bitcode) = needs[index];
             let types = || unit.crate_types.of(unit.kind);
             let can_link = unit.harness || types().all(|kind| matches!(kind, "bin" | "cdylib" | "staticlib"));

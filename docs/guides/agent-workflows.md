@@ -60,7 +60,7 @@ These two records came from an unchanged run of `semver` 1.0.28. The stream also
 ```
 
 A reused case identifies its origin in `reused.origin`. A zero `verified` count means this run did not verify any reused passes.
-In a native workspace, run `sr why rebuild <crate>` to see which input caused an action to run.
+In a trial or a native workspace, run `sr why rebuild <crate>` to see which input caused an action to run.
 Run `sr explain <code>` for a diagnostic such as `SR5018`.
 
 ## Report a bug in Subrosa

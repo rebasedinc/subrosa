@@ -370,7 +370,7 @@ fn profile_value(key: &str, value: Option<&str>) -> Option<String> {
         ("debug", Some("2")) => Some(quote("full")),
         ("debug", Some(level)) => debug_level(level).map(quote),
         ("lto", Some(lto @ ("thin" | "fat"))) => Some(quote(lto)),
-        ("lto", _) => flag.map(|on| if on { quote("fat") } else { "false".to_owned() }),
+        ("lto", _) => flag.map(|on| quote(if on { "fat" } else { "off" })),
         ("codegen-units", Some(count)) => (count.parse::<u32>().ok())
             .filter(|&count| count > 0)
             .map(|count| count.to_string()),
@@ -675,8 +675,7 @@ fn native(setting: &str, value: &Setting) -> Option<String> {
         }
         ("lto", Setting::Flag(true)) => Some(quote("fat")),
         ("lto", Setting::Flag(false)) => Some("false".to_owned()),
-        ("lto", Setting::Text(lto)) if lto == "fat" || lto == "thin" => Some(quote(lto)),
-        ("lto", Setting::Text(lto)) if lto == "off" => Some("false".to_owned()),
+        ("lto", Setting::Text(lto)) if matches!(lto.as_str(), "off" | "thin" | "fat") => Some(quote(lto)),
         ("codegen-units", Setting::Number(units)) => Some(units.to_string()),
         ("panic", Setting::Text(panic)) => Some(quote(panic)),
         ("strip", Setting::Flag(strip)) => Some(strip.to_string()),

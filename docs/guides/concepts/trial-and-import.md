@@ -12,6 +12,7 @@ Choose a trial to evaluate an existing project. Import it when you want native m
 ## During a trial
 
 Build, check, run, test, and generate documentation in the Cargo checkout. `sr ci --locked` also works with a committed lockfile and no shards.
+Inspect the last build with `sr query timings`. Use `sr why rebuild <crate>` to identify a changed input.
 Generate a container build context with `sr query --view skeleton --out <dir>`. Use `sr clean` to remove this trial's outputs.
 Commands that need native manifests, such as `sr fmt` and `sr query toolchain`, report `SR1010`.
 

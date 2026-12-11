@@ -133,23 +133,15 @@ async fn build_selected(
     (plan, since, mode): (&crate::plan::Request, Option<&str>, crate::toolchain::Mode),
     options: RunOptions,
 ) -> Answer<Build> {
-    let mut selection = None;
     use crate::ops::since::Work;
     let work = match &options.2 {
         None => Work::Build,
         Some(tests) if tests.affected => Work::Cases,
         Some(_) => Work::TestBinaries,
     };
-    let chosen = async |session: &mut Session, root: &Root| {
-        let (request, chosen) = session.affected(runtime, root, (plan, mode), (since, work)).await?;
-        selection = chosen;
-        Ok(request)
-    };
-    let mut answer = built(runtime, request, (chosen, mode, plan.deps), options).await;
-    if let Ok(build) = &mut answer.result {
-        build.selection = selection;
-    }
-    answer
+    let chosen =
+        async |session: &mut Session, root: &Root| session.affected(runtime, root, (plan, mode), (since, work)).await;
+    built(runtime, request, (chosen, mode, plan.deps), options).await
 }
 
 /// Validated compiler evidence for a request. Missing producers remain work, and no action runs.
@@ -204,20 +196,45 @@ pub(in crate::ops) async fn built(
     runtime: &rt::Context,
     request: &Request<'_>,
     (plan, mode, deps): (
-        impl AsyncFnOnce(&mut Session, &Root) -> Result<crate::plan::Request, Vec<Diagnostic>>,
+        impl AsyncFnOnce(
+            &mut Session,
+            &Root,
+        ) -> Result<(crate::plan::Request, Option<crate::ops::since::Selection>), Vec<Diagnostic>>,
         crate::toolchain::Mode,
         bool,
     ),
-    options: RunOptions,
+    mut options: RunOptions,
 ) -> Answer<Build> {
     building(runtime, request, (mode, deps), async |session, root, store| {
+        let (plan, mut selection) = plan(session, root).await?;
+        if let Some(tests) = options.2.as_mut()
+            && tests.compare_ui()
+            && let Some(selection) = selection.as_mut()
+            && selection
+                .units
+                .iter()
+                .any(|unit| unit.kind == crate::project::CrateKind::Ui)
+            && selection.comparison.as_ref().is_ok_and(|base| {
+                base.changes.iter().all(|change| {
+                    change.before.is_some() && change.after == change.before && change.path.ends_with(b".stderr")
+                })
+            })
+        {
+            let mut tally = crate::vcs::Tally::default();
+            tests.case_files = crate::vcs::case_files(runtime, &root.dir, &store, &mut tally).await;
+            selection.processes += tally.processes;
+            selection.read += tally.read;
+        }
         let selector = options.2.as_ref().and_then(|tests| tests.selector.as_ref());
-        let plan = plan(session, root).await?;
         let (plan, left_out) = tested(session, runtime, root, plan, selector).await?;
         let build = session
             .build(runtime, request, root, (&plan, mode, store), options)
             .await?;
-        Ok(Build { left_out, ..build })
+        Ok(Build {
+            selection,
+            left_out,
+            ..build
+        })
     })
     .await
 }

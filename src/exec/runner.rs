@@ -82,6 +82,8 @@ pub struct Tests {
     pub verify_reuse: bool,
     /// An affected test run requires evidence that the observer covered the inputs of each omitted case.
     pub affected: bool,
+    /// Tracked paths eligible for a compile-fail case comparison against the requested base.
+    pub(crate) case_files: Vec<String>,
     /// `--fail-fast`: whether a case failed, so no case starts after it.
     pub fail_fast: Option<Arc<AtomicBool>>,
     /// Whether a libtest binary whose case failed in a process of its own runs once more in one process (SR5072): a full
@@ -106,6 +108,15 @@ pub struct Tests {
     /// Each crate of a root package that did not run, because the request does not enable each feature that its
     /// `requires` names.
     pub skipped: Vec<Skipped>,
+}
+
+impl Tests {
+    /// Whether this request can omit a verified compile-fail comparison on a qualified host.
+    pub(crate) fn compare_ui(&self) -> bool {
+        let fresh = self.bless || self.failed || self.verify_reuse || self.no_capture
+            || !self.coverage.is_empty() || !self.args.is_empty();
+        cfg!(all(target_os = "macos", target_arch = "aarch64")) && self.affected && !fresh
+    }
 }
 
 /// What `sr fuzz` runs of each fuzz crate: a campaign of libFuzzer with its budget, one input, or a
@@ -303,6 +314,8 @@ pub enum Case {
     Filtered,
     /// The arguments selected it, and it did not start, because a case failed first under `--fail-fast`.
     Unstarted,
+    /// The affected comparison proved the inputs of an earlier pass identical before runner admission.
+    Omitted,
 }
 
 impl Case {
@@ -315,6 +328,7 @@ impl Case {
             Self::Ignored => "ignored",
             Self::Filtered => "filtered",
             Self::Unstarted => "unstarted",
+            Self::Omitted => "omitted",
         }
     }
 }
@@ -348,6 +362,8 @@ pub struct Tested {
     pub grant: Option<u64>,
     /// Each case with what it gave, in the order of the list.
     pub cases: Vec<(String, Case)>,
+    /// The inputs that the compile-fail comparator covered in a fresh pass.
+    pub(super) ui_coverage: Option<B3>,
     /// The standard output of its last process, when it wrote some.
     pub stdout: Option<Blob>,
     /// The standard error of its last process, when it wrote some.
@@ -549,7 +565,7 @@ impl Tested {
 
     fn case_seed(&self, outcome: Case, alone: Option<&Alone>, reused: Option<u64>) -> Option<u64> {
         let shared = match outcome {
-            Case::Filtered | Case::Unstarted => None,
+            Case::Filtered | Case::Unstarted | Case::Omitted => None,
             _ => self.tree.1.map(|entropy| entropy.seed),
         };
         alone
@@ -1184,6 +1200,7 @@ pub(super) async fn run_tests(
     built: Option<&super::Outcome>,
 ) -> Result<usize, Failure> {
     exec.built = true;
+    omit_ui(cx, exec).await;
     let weights = weights(cx.runtime(), exec, built).await;
     let weights = (&weights.0[..], &weights.1[..], &weights.2[..]);
     let from = ran(cx);
@@ -1786,38 +1803,179 @@ pub(super) fn refused(cx: &mut Cx<'_>, from: usize) -> Vec<Diagnostic> {
         .collect()
 }
 
+/// Binds each original libtest binary to the Subrosa executable that implements its compile-fail comparisons.
+async fn ui_binaries(cx: &mut Cx<'_>, exec: &Exec<'_>) -> FastMap<(Sym, Sym, Sym), B3> {
+    let mut covered = FastMap::default();
+    if exec.units.replaced.is_empty() {
+        return covered;
+    }
+    // An unreadable observer cannot qualify a pass. The normal comparison can still run.
+    let Some(observer) = cx
+        .get::<crate::engine::inputs::Digest>(&exec.sr)
+        .await
+        .ok()
+        .and_then(|digest| *digest)
+    else {
+        return covered;
+    };
+    let mut binaries = FastMap::default();
+    for &run in &exec.tests {
+        if run.harness(exec.units) == Harness::Libtest {
+            let index = run.unit();
+            let unit = &exec.units.units[index];
+            let digest = exec.done[index]
+                .as_ref()
+                .and_then(|done| done.artifacts.first())
+                .map(|artifact| artifact.1);
+            binaries
+                .entry((unit.package, (unit.krate, unit.kind), unit.triple))
+                .and_modify(|known| *known = None)
+                .or_insert(digest);
+        }
+    }
+    let Some(triple) = exec.names.read().get(exec.toolchain_host.as_bytes()) else {
+        return covered;
+    };
+    for &((package, set), krate, _) in &exec.units.replaced {
+        if let Some(Some(binary)) = binaries.get(&(package, krate, triple)) {
+            covered.insert((package, set, triple), ui_key(*binary, observer));
+        }
+    }
+    covered
+}
+
+/// Binds the comparator evidence to the exact user test binary it replaces.
+fn ui_key(coverage: B3, binary: B3) -> B3 {
+    let mut key = crate::digest::Encoder::new(crate::digest::Domain::Case);
+    key.str("compile-fail harness v1");
+    key.digest(&binary);
+    key.digest(&coverage);
+    key.finish()
+}
+
+/// Finds covered passes before the scheduler receives the run units. Missing evidence leaves a case due.
+async fn omit_ui(cx: &mut Cx<'_>, exec: &Exec<'_>) {
+    if !cx
+        .lent::<super::Report>()
+        .and_then(|report| report.tests.as_ref())
+        .is_some_and(|tests| !tests.case_files.is_empty())
+    {
+        return;
+    }
+    let binaries = ui_binaries(cx, exec).await;
+    let Some(tests) = cx.lent::<super::Report>().and_then(|report| report.tests.as_ref()) else {
+        return;
+    };
+    let mut eligible: std::collections::BTreeMap<&str, Vec<(usize, B3)>> = std::collections::BTreeMap::new();
+    for (test, &run) in exec.tests.iter().enumerate() {
+        if run.harness(exec.units) != Harness::Ui {
+            continue;
+        }
+        let unit = &exec.units.units[run.unit()];
+        let Some(binary) = unit.set.and_then(|set| binaries.get(&(unit.package, set, unit.triple))) else {
+            continue;
+        };
+        let names = exec.names.read();
+        let source = Path::new(names.text(unit.dir)).join(names.text(unit.path));
+        if [source.with_extension("stderr"), source].iter().all(|path| {
+            let path = crate::sys::fs::slashed(path);
+            tests.case_files.binary_search(&path).is_ok()
+        }) {
+            eligible
+                .entry(&exec.scheduled[test].history)
+                .or_default()
+                .push((test, *binary));
+        }
+    }
+    let runtime = cx.runtime().clone();
+    for (key, members) in eligible {
+        let note = noted(&runtime, (&exec.store, &exec.notes), key).await;
+        let Some(history) = note.as_deref().and_then(History::read) else {
+            continue;
+        };
+        let passes: FastMap<_, _> = history
+            .cases
+            .into_iter()
+            .filter_map(|case| case.covered_key().map(|key| (case.name, key)))
+            .collect();
+        for (test, binary) in members {
+            let unit = exec.tests[test].unit();
+            let u = &exec.units.units[unit];
+            let (path, case, previous) = {
+                let names = exec.names.read();
+                let path = names.text(u.path);
+                let Some(&previous) = passes.get(path) else { continue };
+                (path.to_owned(), exec.case(&names, unit), previous)
+            };
+            let observed = runtime.blocking(0, move || case.observed()).await;
+            if observed.is_some_and(|coverage| ui_key(coverage, binary) == previous) {
+                let names = exec.names.read();
+                let mut tested = Tested::new(
+                    (
+                        names.text(u.package).to_owned(),
+                        names.text(u.krate).to_owned(),
+                        u.kind,
+                        u.set.map(|set| names.text(set).to_owned()),
+                        Harness::Ui,
+                    ),
+                    Class::Shared,
+                    false,
+                );
+                tested.cases.push((path, Case::Omitted));
+                drop(names);
+                if let Some(feed) = cx.lent::<super::Report>().and_then(|report| report.feed.as_ref()).filter(|feed| !feed.json) {
+                    lines(feed, &tested);
+                }
+                keep(cx, test, tested);
+            }
+        }
+    }
+}
+
 /// Writes the history note of each `ui` crate whose cases ran after the first `from` runs of the `Report`: a run of `0`
 /// microseconds, then the outcome of each case by its path. A case that did not run keeps its record of the note
 /// before. The note holds no time, so it is a function of the outcomes, and a run writes it only when it differs from
 /// the note that it read: one read and at most one write for each `ui` crate.
 pub(super) async fn note_sets(cx: &mut Cx<'_>, exec: &Exec<'_>, from: usize) {
-    let mut sets: Vec<(String, Vec<(String, Case)>)> = Vec::new();
+    let mut sets = std::collections::BTreeMap::<_, std::collections::BTreeMap<_, _>>::new();
+    let has_pass = cx
+        .lent::<super::Report>()
+        .and_then(|report| report.tests.as_ref())
+        .is_some_and(|tests| tests.ran.iter().skip(from).any(|(_, run)| run.ui_coverage.is_some()));
+    let binaries = if has_pass {
+        ui_binaries(cx, exec).await
+    } else {
+        FastMap::default()
+    };
     let tests = cx.lent::<super::Report>().and_then(|report| report.tests.as_ref());
     for (test, tested) in tests.iter().flat_map(|tests| tests.ran.iter().skip(from)) {
         if tested.harness != Harness::Ui {
             continue;
         }
         let key = &exec.scheduled[*test].history;
-        match sets.iter_mut().find(|(known, _)| *known == *key) {
-            Some((_, cases)) => cases.extend(tested.cases.iter().cloned()),
-            None => sets.push((key.clone(), tested.cases.clone())),
-        }
+        let u = &exec.units.units[exec.tests[*test].unit()];
+        let coverage = tested.ui_coverage.and_then(|coverage| {
+            let binary = binaries.get(&(u.package, u.set?, u.triple))?;
+            Some(ui_key(coverage, *binary))
+        });
+        let cases = tested
+            .cases
+            .iter()
+            .map(|(name, case)| (name.clone(), (*case, coverage)));
+        sets.entry(key.as_str()).or_default().extend(cases);
     }
     let runtime = cx.runtime().clone();
     for (key, mut cases) in sets {
-        let note = noted(&runtime, (&exec.store, &exec.notes), &key).await;
+        let note = noted(&runtime, (&exec.store, &exec.notes), key).await;
         let earlier = note.as_deref().and_then(History::read).unwrap_or_default();
         for case in &earlier.cases {
-            if !cases.iter().any(|(known, _)| *known == case.name) {
-                cases.push((case.name.clone(), Case::Filtered));
-            }
+            cases.entry(case.name.clone()).or_insert((Case::Filtered, None));
         }
-        cases.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let history = History {
             cases: History::cases(
-                cases.iter().map(|(name, case)| (name.as_str(), *case, ())),
+                cases.iter().map(|(name, &(case, key))| (name.as_str(), case, key)),
                 Some(&earlier),
-                |(), recorded, _| recorded,
+                Recorded::with_coverage,
             ),
             ..History::default()
         };
@@ -1825,6 +1983,7 @@ pub(super) async fn note_sets(cx: &mut Cx<'_>, exec: &Exec<'_>, from: usize) {
         if note.as_deref() == Some(payload.as_slice()) {
             continue;
         }
+        let key = key.to_owned();
         let store = exec.store.clone();
         let (key, payload) = runtime
             .blocking(payload.len(), move || {

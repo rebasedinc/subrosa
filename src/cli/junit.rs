@@ -88,6 +88,10 @@ fn testcases(tested: &Tested, suite: &str) -> (String, [usize; 4]) {
                     outputs(&mut cases, [&tested.stdout, &tested.stderr]);
                 }
             }
+            Case::Omitted => {
+                counts[3] += 1;
+                cases.push_str("\n      <skipped message=\"observed inputs are unchanged\"/>");
+            }
             Case::Ignored | Case::Unstarted => {
                 counts[3] += 1;
                 cases.push_str(if case.outcome == Case::Ignored {

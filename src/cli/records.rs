@@ -988,6 +988,10 @@ pub(super) fn case(
     w.string(name);
     w.key("outcome");
     w.string(outcome.as_str());
+    if outcome == Case::Omitted {
+        w.key("reason");
+        w.string("unchanged-compile-fail-inputs");
+    }
     w.key("status");
     match alone {
         Some(alone) => w.string(&super::plan::status(&alone.status)),
@@ -1117,7 +1121,7 @@ pub(super) fn coverage(profile: &str, merged: &Merged) -> String {
 
 /// `sr test`: the number of cases that passed, failed, were ignored, were filtered, and did not start, of `runs` run
 /// units, then the number of reused passes that `--verify-reuse` ran fresh, and of those that differed.
-pub(super) fn tests(counts: [usize; 5], runs: usize, (verified, differed): (usize, usize)) -> String {
+pub(super) fn tests(counts: [usize; 6], runs: usize, (verified, differed): (usize, usize)) -> String {
     record(|w| {
         w.key("type");
         w.string("tests");
@@ -1135,6 +1139,10 @@ pub(super) fn tests(counts: [usize; 5], runs: usize, (verified, differed): (usiz
         {
             w.key(case.as_str());
             w.u64(count as u64);
+        }
+        if counts[Case::Omitted as usize] > 0 {
+            w.key("omitted");
+            w.u64(counts[Case::Omitted as usize] as u64);
         }
         for (key, count) in [("verified", verified), ("differed", differed)] {
             w.key(key);

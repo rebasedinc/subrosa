@@ -667,6 +667,14 @@ impl Session {
             (tests.as_mut()).filter(|tests| tests.class == crate::exec::Class::Shared && tests.fuzz.is_none())
         {
             tests.settings = (*self.engine.get::<project::TestTable>(runtime, root).await?).clone();
+            if tests
+                .settings
+                .groups
+                .iter()
+                .any(|group| group.process == Some(project::Process::Shared))
+            {
+                tests.case_files.clear();
+            }
         }
         self.hold_target(
             runtime,

@@ -27,6 +27,31 @@ use crate::{
     },
 };
 
+/// The tracked Rust sources and expected diagnostics in this project. Missing inventory requires a full case run.
+pub(crate) async fn case_files(runtime: &rt::Context, dir: &Path, store: &Path, tally: &mut Tally) -> Vec<String> {
+    let Ok(git) = Git::find(runtime, store, std::env::vars_os().collect()).await else {
+        return Vec::new();
+    };
+    let args = [
+        "ls-files",
+        "-z",
+        "--cached",
+        "--",
+        ":(glob)**/*.rs",
+        ":(glob)**/*.stderr",
+    ];
+    let Ok((true, out, _)) = read(runtime, (&git, tally), (dir, store), &args).await else {
+        return Vec::new();
+    };
+    let mut paths: Vec<_> = out
+        .split(|&byte| byte == 0)
+        .filter(|path| !path.is_empty())
+        .filter_map(|path| std::str::from_utf8(path).ok().map(str::to_owned))
+        .collect();
+    paths.sort_unstable();
+    paths
+}
+
 /// The most bytes of one listing of git that a comparison reads.
 const LISTED: u64 = 16 << 20;
 

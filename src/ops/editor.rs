@@ -44,7 +44,7 @@ async fn checked(
     let plan = async |session: &mut Session, root: &Root| {
         (*root.dir).clone_into(&mut named);
         session.engine.candidate = view;
-        Ok(self::request(runtime, session, root, request.start).await?.0)
+        Ok((self::request(runtime, session, root, request.start).await?.0, None))
     };
     let answer = query::built(runtime, request, (plan, Mode::Check, false), (false, None, None)).await;
     answer.map(|build| (named, build))

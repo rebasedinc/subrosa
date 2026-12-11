@@ -123,6 +123,21 @@ pub(super) fn within(origin: &Origin, timeout: Option<(u32, Option<usize>)>) -> 
     timeout.is_none_or(|(seconds, _)| origin.micros < u64::from(seconds) * 1_000_000)
 }
 
+impl Recorded {
+    /// Only a completed pass with coverage can stand for a case.
+    pub(super) fn covered_key(&self) -> Option<B3> {
+        self.key
+            .filter(|_| self.outcome == Case::Passed && !self.flaky && !self.shared)
+    }
+
+    /// Records the coverage of this comparison and preserves a known flaky outcome for the same inputs.
+    pub(super) fn with_coverage(key: Option<B3>, mut record: Self, earlier: Option<&Self>) -> Self {
+        record.key = key;
+        record.flaky = earlier.is_some_and(|case| key.is_some() && case.key == key && case.flaky);
+        record
+    }
+}
+
 impl History {
     /// The note of the run `tested`, over the note `earlier` ([`History::cases`]). A case that ran in processes of its
     /// own gives their time, their peak, its grant, and the full key and the seed of its run. A case of a run of
@@ -209,7 +224,7 @@ impl History {
         }
         cases
             .filter_map(|(name, case, details)| match case {
-                Case::Filtered | Case::Unstarted => Some(Recorded {
+                Case::Filtered | Case::Unstarted | Case::Omitted => Some(Recorded {
                     name: name.to_owned(),
                     ..**known.get(unmarked(name))?
                 }),
@@ -269,6 +284,7 @@ impl History {
                 Case::Ignored => 2,
                 Case::Filtered => 3,
                 Case::Unstarted => 4,
+                Case::Omitted => 5,
             });
             let flags = [
                 (case.flaky, FLAKY),

@@ -1273,7 +1273,12 @@ pub(super) async fn run(
     let ran = |test: usize| tests.is_some_and(|tests| tests.ran.iter().any(|&(unit, _)| unit == test));
     let exclusive = tests.is_some_and(|tests| tests.class == Class::Exclusive);
     let starts: Vec<bool> = (0..exec.scheduled.len())
-        .map(|test| !ran(test) && (exec.built || !exclusive))
+        .map(|test| {
+            // The affected comparison needs the original linked binary before it can admit its replacement.
+            let compare = tests.is_some_and(|tests| !tests.case_files.is_empty())
+                && exec.tests[test].harness(exec.units) == runner::Harness::Ui;
+            !ran(test) && (exec.built || (!exclusive && !compare))
+        })
         .collect();
     let starting = starts.contains(&true);
     // A run unit places its binary in the output directory, so it can make that directory, which is a write of the run.

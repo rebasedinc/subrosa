@@ -1542,13 +1542,13 @@ fn finished(
     // does not show it when the selection of `--since` leaves out a root that the words can take. A part of a test name
     // takes each libtest binary and the doctests of each library, so with `--since` a typo in such a part can pass. A
     // fuzz crate with no input is selected, and SR5063 says why it replays nothing.
-    let [passed, failed, ignored, _, unstarted] = counts;
+    let [passed, failed, ignored, _, unstarted, omitted] = counts;
     let inputless = ran_tests
         .iter()
         .any(|tested| tested.harness == Harness::Fuzz && tested.cases.is_empty());
     let unselected = (report.tests.as_ref())
         .and_then(|tests| tests.selector.as_ref())
-        .filter(|_| !run.left_out && !inputless && passed + failed + ignored + unstarted == 0);
+        .filter(|_| !run.left_out && !inputless && passed + failed + ignored + unstarted + omitted == 0);
     match outcome {
         Ok(_) if has_failed_test => {
             let mut errors = failed_tests(&ran_tests, (counts, noun), (rebuilt, root), format);
@@ -1585,7 +1585,7 @@ fn finished(
                 }
                 let mut detail = detail.join(" · ");
                 if report.tests.is_some() {
-                    let [passed, _, ignored, filtered, _] = counts;
+                    let [passed, _, ignored, filtered, _, omitted] = counts;
                     if !detail.is_empty() {
                         detail.push_str(" · ");
                     }
@@ -1595,7 +1595,7 @@ fn finished(
                     if reused > 0 {
                         write!(detail, " ({reused} reused from this machine)").unwrap_or_default();
                     }
-                    for (n, what) in [(ignored, "ignored"), (filtered, "filtered")] {
+                    for (n, what) in [(ignored, "ignored"), (filtered, "filtered"), (omitted, "omitted")] {
                         if n > 0 {
                             write!(detail, ", {n} {what}").unwrap_or_default();
                         }
@@ -1812,8 +1812,8 @@ fn selected(selection: &Selection, format: Format, (stdout, stderr): (&mut impl 
 }
 
 /// The number of cases of `ran` of each `Case`, in the order of its variants.
-fn cases(ran: &[&Tested]) -> [usize; 5] {
-    let mut counts = [0; 5];
+fn cases(ran: &[&Tested]) -> [usize; 6] {
+    let mut counts = [0; 6];
     for (_, case) in ran.iter().flat_map(|tested| &tested.cases) {
         counts[*case as usize] += 1;
     }
@@ -1905,7 +1905,7 @@ pub(super) fn failed_crates(report: &Report) -> Option<Diagnostic> {
 /// benchmark ([`failed`]), then SR5017 with the counts of the cases. A panic names a file below `root`.
 fn failed_tests(
     ran: &[&Tested],
-    ([passed, failed, .., unstarted], noun): ([usize; 5], &str),
+    ([passed, failed, _, _, unstarted, _], noun): ([usize; 6], &str),
     (rebuilt, root): (&[Vec<String>; 2], Option<&Path>),
     format: Format,
 ) -> Vec<Diagnostic> {

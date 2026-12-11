@@ -4276,11 +4276,14 @@ fn a_build_and_its_tests_finish_while_names_are_interned() {
                                 std::thread::yield_now();
                             }
                         }));
-                        Ok(crate::plan::Request {
-                            kinds: vec![project::CrateKind::Test],
-                            tests: true,
-                            ..Default::default()
-                        })
+                        Ok((
+                            crate::plan::Request {
+                                kinds: vec![project::CrateKind::Test],
+                                tests: true,
+                                ..Default::default()
+                            },
+                            None,
+                        ))
                     },
                     crate::toolchain::Mode::Build,
                     false,

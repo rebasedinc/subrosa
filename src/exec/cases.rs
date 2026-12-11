@@ -13,7 +13,7 @@ use std::{
 use super::{Blob, Case, Tested, action::Exec, recorded, store_error};
 use crate::{
     diagnostic::Diagnostic,
-    digest::B3,
+    digest::{B3, Domain, Encoder},
     format::{rustc::Reported, toml::quote},
     model::Interner,
     plan::{Input, Place},
@@ -71,6 +71,8 @@ pub(super) struct CaseRun {
     dependencies: Vec<(String, String, trybuild::Normalization)>,
     /// Each directory of the store that rustc can name, with `/`, and the directory that Cargo gives in its place.
     places: Vec<(String, String)>,
+    /// The host of the compiler and comparison.
+    host: String,
     /// `<case>.stderr`.
     expected: PathBuf,
 }
@@ -156,6 +158,7 @@ impl Exec<'_> {
         CaseRun {
             diagnostics: self.cases.get(&unit).cloned(),
             record: (self.store.clone(), self.workspace.clone(), done),
+            host: self.toolchain_host.clone(),
             package: names.text(u.dir).to_owned(),
             expected: self.package_dir(unit, names).join(&path).with_extension("stderr"),
             path,
@@ -189,16 +192,18 @@ impl CaseRun {
         bless: bool,
     ) -> Tested {
         let name = self.path.clone();
-        let compared = move || -> io::Result<(Case, Option<Blessed>, Option<Mismatch>)> {
-            let (case, blessed, mut mismatch) = self.compare(bless)?;
+        let compared = move || {
+            let mut coverage = None;
+            let (case, blessed, mut mismatch) = self.compare(bless, &mut coverage)?;
             if let (Some(mismatch), Some(operation)) = (&mut mismatch, operation) {
                 let (digest, path) = operation.blob(&store, &mut mismatch.output.as_bytes())?;
                 mismatch.blob = Some(Blob { digest, path });
             }
-            Ok((case, blessed, mismatch))
+            Ok((case, blessed, mismatch, coverage))
         };
         match runtime.blocking(0, compared).await {
-            Ok((case, blessed, mismatch)) => {
+            Ok((case, blessed, mismatch, coverage)) => {
+                tested.ui_coverage = coverage;
                 tested.cases = vec![(name, case)];
                 tested.blessed = blessed;
                 if let Some(Mismatch {
@@ -235,9 +240,56 @@ impl CaseRun {
         })
     }
 
+    /// Identifies every input to this version of the compile-fail comparison on this host.
+    /// A different compiler action, diagnostic, path mapping, or expected file requires execution.
+    fn coverage(&self, diagnostics: &[Reported], expected: &[u8]) -> Option<B3> {
+        let (invocation, observed) = self.record.2?;
+        let mut key = Encoder::new(Domain::Case);
+        key.str("compile-fail coverage v1");
+        for field in [&self.host, &self.root, &self.package, &self.path] {
+            key.str(field);
+        }
+        key.digest(&invocation);
+        key.digest(&observed);
+        key.seq(&self.dependencies, |key, (name, dir, normalization)| {
+            key.str(name);
+            key.str(dir);
+            key.u8(*normalization as u8);
+        });
+        key.seq(&self.places, |key, (place, dir)| {
+            key.str(place);
+            key.str(dir);
+        });
+        key.seq(diagnostics, |key, diagnostic| {
+            key.bool(diagnostic.is_error());
+            key.bool(diagnostic.renders());
+            key.str(diagnostic.json());
+        });
+        key.bytes(expected);
+        Some(key.finish())
+    }
+
+    /// Checks the current inputs before runner admission. Read errors require the normal comparison.
+    pub(super) fn observed(mut self) -> Option<B3> {
+        use std::io::Read;
+        const LIMIT: usize = 16 << 20;
+        let diagnostics = self.diagnostics().ok()?;
+        let mut expected = Vec::new();
+        std::fs::File::open(&self.expected)
+            .ok()?
+            .take((LIMIT + 1) as u64)
+            .read_to_end(&mut expected)
+            .ok()?;
+        (expected.len() <= LIMIT).then(|| self.coverage(&diagnostics, &expected))?
+    }
+
     /// The outcome of the case, the expected file that `--bless` writes when `bless` holds, and why a case fails. It
     /// blocks.
-    fn compare(mut self, bless: bool) -> io::Result<(Case, Option<Blessed>, Option<Mismatch>)> {
+    fn compare(
+        mut self,
+        bless: bool,
+        coverage: &mut Option<B3>,
+    ) -> io::Result<(Case, Option<Blessed>, Option<Mismatch>)> {
         let diagnostics = self.diagnostics()?;
         if !diagnostics.iter().any(Reported::is_error) {
             let mismatch = Mismatch {
@@ -281,7 +333,10 @@ impl CaseRun {
             .as_deref()
             .map(|bytes| String::from_utf8_lossy(bytes).replace("\r\n", "\n"));
         Ok(match read {
-            Some(read) if variations.contains(&read) => (Case::Passed, None, None),
+            Some(read) if variations.contains(&read) => {
+                *coverage = expected.as_deref().and_then(|bytes| self.coverage(&diagnostics, bytes));
+                (Case::Passed, None, None)
+            }
             _ if bless => {
                 let base = expected.as_deref().map(B3::of);
                 let blessed = Blessed {

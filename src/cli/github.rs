@@ -238,14 +238,20 @@ impl Github {
 
     /// Adds the row of the build in `profile`: the actions that it compiled and reused, and, when it ran tests, the cases
     /// that passed, failed, were ignored, and were filtered. The row of each diagnostic names each failure.
-    pub(super) fn build(&self, profile: &str, (ran, reused): (usize, usize), cases: Option<[usize; 5]>) {
-        let tests = cases.map_or_else(String::new, |[passed, failed, ignored, filtered, unstarted]| {
-            let tests = format!("{passed} passed, {failed} failed, {ignored} ignored, {filtered} filtered");
-            match unstarted {
-                0 => tests,
-                unstarted => format!("{tests}, {unstarted} unstarted"),
-            }
-        });
+    pub(super) fn build(&self, profile: &str, (ran, reused): (usize, usize), cases: Option<[usize; 6]>) {
+        let tests = cases.map_or_else(
+            String::new,
+            |[passed, failed, ignored, filtered, unstarted, omitted]| {
+                let mut tests = format!("{passed} passed, {failed} failed, {ignored} ignored, {filtered} filtered");
+                if omitted > 0 {
+                    write!(tests, ", {omitted} omitted").unwrap_or_default();
+                }
+                match unstarted {
+                    0 => tests,
+                    unstarted => format!("{tests}, {unstarted} unstarted"),
+                }
+            },
+        );
         let cells = [profile, &ran.to_string(), &reused.to_string(), &tests];
         self.state().tables[BUILDS].push(&cells);
     }

@@ -442,8 +442,18 @@ Preview the affected units with `sr check --since HEAD --plan`. The preview prin
 
 When a revision names no commit, the command selects each unit and reports the cause.
 
-A native test can read a file that Git ignores. The case record cannot prove that the observer saw every runtime input.
-For that reason, `sr test --since HEAD` executes each matching native case, even with a clean Git diff.
+On Apple silicon, Subrosa can omit a compile-fail case that replaces a tracked `trybuild` test.
+The case must have passed with the same test binary, compiler diagnostics, path mappings, and expected file.
+
+1. Run `sr test` once on the base commit.
+2. Change only `tests/ui/right.stderr` in a suite with two compile-fail cases, `left` and `right`.
+3. Run `sr test --since HEAD`. The output marks `left` as `omitted` and reports the mismatch in `right`.
+4. Run `sr test` with a fresh store. Both cases execute. Only `right` fails.
+
+Subrosa checks these inputs before queuing the case. Missing history, an untracked case, or a different test binary requires execution.
+If a group uses a shared process, Subrosa preserves that boundary.
+Other native tests can read files that Git ignores. Their case records cannot prove that the observer saw every runtime input.
+For that reason, `sr test --since HEAD` executes these cases, even with a clean Git diff.
 The JSON `comparison` record gives `"widened":"runtime"` when incomplete case coverage causes this decision.
 
 For example, the `settings` case reads an ignored settings file. The `words` case reads a tracked dictionary.

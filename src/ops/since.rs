@@ -75,7 +75,7 @@ impl Widened {
             Self::Plan(path) => format!("the plan reads `{path}`, which changed"),
             Self::Unrecorded => "the state holds no recorded build of this request".to_owned(),
             Self::Variable => "a variable that the recorded build read changed".to_owned(),
-            Self::Runtime => "the case records do not establish coverage of all runtime inputs".to_owned(),
+            Self::Runtime => "each case needs verified coverage of its runtime inputs".to_owned(),
             Self::Base(why) => format!("the plan of the base commit is not available: {why}"),
         }
     }

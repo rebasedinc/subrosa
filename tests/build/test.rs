@@ -3879,3 +3879,97 @@ pub(super) fn await_until(done: impl Fn() -> bool, child: &mut std::process::Chi
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
+
+/// A changed expectation must run its case. Its sibling in the same test binary needs no runner slot.
+/// The expected diagnostics come from Cargo with trybuild. Removing coverage must restore both runs.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn an_affected_compile_fail_case_enters_the_runner_only_when_its_inputs_change() {
+    let scratch = Scratch::new("affected-compile-fail");
+    trybuild_stand_in(&scratch);
+    scratch.write(".gitignore", "/store/\n/target/\n");
+    let mut manifest =
+        "[package]\nname = \"util\"\ntest-layout = \"cargo\"\n\n[test-deps]\ntrybuild = { path = \"../trybuild\" }\n"
+            .to_owned();
+    let mut binary = "#[test]\nfn ordinary() {}\n".to_owned();
+    for (case, marker) in [("left", "^^^^^^^^^^^^^^^^^^^^^^"), ("right", "^^^^^^^^^^^^^^^^^^^^^^^")] {
+        let path = format!("tests/ui/{case}.rs");
+        write!(
+            manifest,
+            "\n[crates.{case}]\nkind = \"ui\"\nfail = [\"{path}\"]\nreplaces = {{ crate = \"c\", test = \"{case}\" }}\n"
+        )
+        .unwrap();
+        write!(
+            binary,
+            "#[test]\nfn {case}() {{\n    let t = trybuild::TestCases::new();\n    t.compile_fail(\"{path}\");\n}}\n"
+        )
+        .unwrap();
+        let source = format!("fn main() {{ compile_error!(\"{case}\"); }}");
+        scratch.write(&format!("util/{path}"), &format!("{source}\n"));
+        let expected = format!("error: {case}\n --> {path}:1:13\n  |\n1 | {source}\n  |             {marker}\n");
+        scratch.write(&format!("util/tests/ui/{case}.stderr"), &expected);
+    }
+    scratch.write("util/subrosa.toml", &manifest);
+    scratch.write("util/tests/c.rs", &binary);
+    let run = |flags: &[&str]| {
+        let output = scratch.sr(&[&["--format", "json", "test", "-p", "util"][..], flags].concat());
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let cases: Vec<_> = super::case_fields(&stdout, ["name", "outcome"])
+            .into_iter()
+            .filter(|row| row.starts_with("tests/ui/"))
+            .collect();
+        (output.status.code(), cases, stdout)
+    };
+    let (code, baseline, stdout) = run(&[]);
+    assert_eq!(
+        (code, baseline),
+        (
+            Some(0),
+            vec![
+                "tests/ui/left.rs passed".to_owned(),
+                "tests/ui/right.rs passed".to_owned()
+            ]
+        ),
+        "{stdout}"
+    );
+    super::git::run(&scratch.0, &["init", "-q"]);
+    super::git::run(&scratch.0, &["add", "-A"]);
+    super::git::run(&scratch.0, &["commit", "-qm", "two compile-fail cases"]);
+    scratch.write("util/tests/ui/right.stderr", "planted failure\n");
+    let (code, selected, stdout) = run(&["--since", "HEAD"]);
+    assert_eq!(
+        (code, selected),
+        (
+            Some(1),
+            vec![
+                "tests/ui/left.rs omitted".to_owned(),
+                "tests/ui/right.rs failed".to_owned()
+            ]
+        ),
+        "{stdout}"
+    );
+    let inventory = records(&stdout, "actions");
+    let header = Json::parse(inventory[0]);
+    let actions = header.get("crates").texts();
+    let runner = actions.iter().rposition(|name| *name == "tests/ui/left.rs").unwrap();
+    assert!(
+        records(&stdout, "event")
+            .iter()
+            .all(|row| Json::parse(row).get("action") != &Json::Number(runner as u64)),
+        "{stdout}"
+    );
+    let (code, full, _) = run(&[]);
+    assert_eq!(
+        (code, full.clone()),
+        (
+            Some(1),
+            vec![
+                "tests/ui/left.rs passed".to_owned(),
+                "tests/ui/right.rs failed".to_owned()
+            ]
+        )
+    );
+    fs::remove_dir_all(scratch.0.join("store/history-v4")).unwrap();
+    let (code, widened, _) = run(&["--since", "HEAD"]);
+    assert_eq!((code, widened), (Some(1), full));
+}

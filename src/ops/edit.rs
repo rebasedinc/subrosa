@@ -975,7 +975,7 @@ async fn evaluated(
         if accept && !request.locked {
             before = locks(runtime, session, root).await?;
         }
-        Ok(plan.clone())
+        Ok((plan.clone(), None))
     };
     let built = query::built(
         runtime,

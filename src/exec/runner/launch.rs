@@ -61,6 +61,7 @@ impl Tested {
             granted: 0,
             grant: None,
             cases: Vec::new(),
+            ui_coverage: None,
             stdout: None,
             stderr: None,
             slow: None,

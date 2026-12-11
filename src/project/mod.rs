@@ -171,6 +171,16 @@ pub enum Source {
 }
 
 impl Source {
+    /// Give a relative path through a parent one name from the workspace root.
+    fn normalize_path(&mut self, root: &Path) {
+        if let Self::Path(path) = self
+            && Path::new(path).starts_with("..")
+        {
+            let dir = crate::sys::fs::normal(&root.join(&*path));
+            *path = crate::sys::fs::slashed(&crate::sys::fs::relative(root, &dir));
+        }
+    }
+
     pub(crate) fn is_crates_io(&self) -> bool {
         matches!(self, Self::Registry(id) if &**id == crate::source::CRATES_IO)
     }
@@ -2288,11 +2298,15 @@ impl Query for Load {
                 requirements: domain.requirements.clone(),
             });
         }
+        let mut settings = draft.settings.clone();
+        for patch in &mut settings.patches {
+            patch.source.normalize_path(&root.dir);
+        }
         Ok(Outline {
             packages: resolved,
             package_domains,
             domains,
-            settings: draft.settings.clone(),
+            settings,
         })
     }
 }
@@ -2859,9 +2873,12 @@ impl Resolver<'_, '_> {
         let mut first: Vec<(Span, usize)> = Vec::new();
         for dep in &package.uses {
             self.cx.cooperate().await;
-            let Some(target) = self.target(draft, dep, crates, errors).await? else {
+            let Some(mut target) = self.target(draft, dep, crates, errors).await? else {
                 continue;
             };
+            if let Target::External(written) = &mut target {
+                written.source.normalize_path(&self.root.dir);
+            }
             match first.iter().find(|(span, _)| *span == dep.span) {
                 Some(&(_, earlier)) if !same_source(&deps[earlier].target, &target) => {
                     let message = format!("the entries of `{}` name more than one source", dep.name);

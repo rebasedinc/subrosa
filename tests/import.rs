@@ -782,6 +782,44 @@ fn an_import_check_reads_a_path_above_the_root_in_the_repository() {
     );
 }
 
+/// Two relative paths to one package must export one Cargo lock record. Tokio's nested fuzz workspace reaches
+/// its parent directly and through a sibling. Cargo supplies the original lock for the same three packages.
+#[test]
+fn an_import_keeps_one_lock_record_for_an_external_path_package() {
+    let dir = scratch::Scratch::new("import-one-path").unwrap();
+    for (path, name, deps) in [
+        ("stream", "stream", ""),
+        ("helper", "helper", "[dependencies]\nstream = { path = '../stream' }\n"),
+        (
+            "stream/fuzz",
+            "consumer",
+            "[workspace]\n\n[dependencies]\nstream = { path = '..' }\nhelper = { path = '../../helper' }\n",
+        ),
+    ] {
+        let manifest = format!("[package]\nname = '{name}'\nversion = '1.0.0'\nedition = '2021'\n\n{deps}");
+        write_files(
+            &dir.join(path),
+            &[("Cargo.toml", manifest.as_str()), ("src/lib.rs", "")],
+        );
+    }
+    let ws = dir.join("stream/fuzz");
+    let lock = ws.join("Cargo.lock");
+    let cargo = cargo::consumer(&ws, &dir.join("cargo-home"))
+        .args(["generate-lockfile", "--offline"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        cargo.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&cargo.stderr)
+    );
+    let expected = fs::read_to_string(&lock).unwrap();
+    let (code, _, stderr) = native_in(&dir, "stream/fuzz", &["--offline", "import"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(fs::read_to_string(lock).unwrap(), expected);
+}
+
 /// Contract: `sr import --check` answers as `sr import` does when the lock reads a directory outside the workspace,
 /// and no checkout holds both. Four cases: a path dependency beside the workspace, a path dependency of that path
 /// package, a path package that inherits from the workspace above it, and a `[patch]` that gives a registry package

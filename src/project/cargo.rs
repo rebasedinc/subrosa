@@ -1729,7 +1729,11 @@ fn deps(
             (Some(member), _) => Target::Member(cx.intern(&member.name)?),
             (None, _) => {
                 let path = path_of(dep, shared, (relative, &context.workspace_dir));
-                Target::External(Box::new(requirement(cx, source, package, path, invalid)?))
+                let mut written = requirement(cx, source, package, path, invalid)?;
+                if let Some(root) = context.root {
+                    written.source.normalize_path(root);
+                }
+                Target::External(Box::new(written))
             }
         };
         let features = dep.enabled_features(shared);
@@ -2222,6 +2226,7 @@ impl Query for Dependency {
                 .as_ref()
                 .or_else(|| above.as_ref().map(|(_, workspace)| workspace)),
             workspace_dir: above.as_ref().map_or_else(|| relative.clone(), |(dir, _)| dir.clone()),
+            root: Some(root),
             ..Context::default()
         };
         package(cx, &manifest, &root.join(relative), relative, &context).await

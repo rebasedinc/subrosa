@@ -73,7 +73,8 @@ Record the last completed step and the next action before pausing.
 5. Check settings the import could not translate (SR3003). Use the diagnostic to distinguish a manual setting from a blocked import.
    Keep the old tool for any requirement the native project cannot express.
 6. Edit native settings in `subrosa.toml`. Use `sr export` to regenerate Cargo files.
-   Verify a kept export with `cargo metadata --locked` and the Cargo workflow that consumes it.
+   Verify each kept export with `cargo metadata --locked --format-version 1` and its Cargo workflow.
+   Compare dependency sources and edges from each workspace that consumes a local member. [Comparison procedure](references/differences.md)
 7. Run `sr build`, `sr check`, and `sr --format json test` for the baseline scope. Compare the results again.
    For a whole workspace, select `--workspace` and the same targets, features, and profiles used by Cargo.
    Exercise the binaries, generated artifacts, and nested workspace commands that the project ships.
@@ -104,5 +105,6 @@ Record the last completed step and the next action before pausing.
    Give the owner each machine-level change with its reason. Redact credentials and private URLs from evidence shared outside the team.
 4. Give a one-screen report with the revision, commands, matched test identities, differences, kept tools, and open decisions.
    State which checks actually ran. Link the ledger and give up to three next actions specific to this repository.
-5. For a Subrosa defect, capture `sr --format json report <code>` and the smallest failing command.
+5. For a Subrosa defect, capture the smallest failing command. Use `sr --format json report <code>` when Subrosa gives a diagnostic.
+   If only a downstream tool reports the failure, save its error and the generated input it rejected.
    Show the user the redacted draft before submitting it. Keep migration reports local unless the user chooses a destination.

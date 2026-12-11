@@ -19,6 +19,13 @@ Compare named outcomes within that scope. Equal totals can hide one missing test
 | Possible Subrosa defect | The same inputs reproduce a difference outside a documented rule. | Record the smallest example and report its diagnostic. Keep Cargo for the affected workflow. |
 | Unknown | The available evidence cannot distinguish the causes. | Mark the case unresolved and record the missing evidence. |
 
+For trybuild, SR3004 can map one Cargo test to several native fixtures. Match each enabled fixture path and its expected compile result.
+
+A root Cargo patch can supply a workspace member for a dependency declared on crates.io.
+Compare the original and exported declarations in packages that other workspaces consume.
+To keep a registry declaration, give the dependency its original version and `registry = "crates-io"` in the native manifest.
+Keep the root patch. Check the package identities and dependency edges in both workspaces with Cargo.
+
 Check SR5011 for a build script that runs a Cargo command, SR4004 for ignored `RUSTFLAGS`, and SR4023 for an undeclared cfg.
 SR5072 identifies tests that depend on shared process state. Review the proposed test group before running `sr fix`.
 SR5078 reports missing host write protection. Record it separately from a build or test failure.

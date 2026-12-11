@@ -171,6 +171,19 @@ An import preserves Cargo's `split-debuginfo` profile setting. Each compiler use
 For an older import, replace the generated `"-Csplit-debuginfo=unpacked"` entry in the profile's `rustflags` with `split-debuginfo = "unpacked"`.
 Keep the other flags in their original order.
 
+## Check nested Cargo workspaces
+
+A nested workspace can keep its own lock and depend on a package in the parent workspace.
+Run `sr import` inside each workspace that the root import omitted.
+For a cargo-fuzz workspace, build its targets with `sr build --locked --kind fuzz --profile fuzz --sanitize address`.
+Use the same nightly, target, and features as the Cargo build.
+
+Run `cargo metadata --locked --format-version 1` in each workspace that keeps Cargo files.
+Compare its package sources and dependency edges with the original Cargo result.
+A root patch can supply a local member for a registry dependency. A separate workspace can still need the published crate.
+Keep the original version and set `registry = "crates-io"` on that native dependency. Keep the root patch.
+Run `sr export` and check both workspaces again.
+
 ## Example from Bun
 
 Bun's Rust workspace pins a nightly compiler. Use that compiler for both sides of the comparison.

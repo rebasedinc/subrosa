@@ -11,7 +11,7 @@ cargo xtask bench micro                                  # model/ micro-benchmar
 cargo xtask bench build <workspace> <store> <trace>       # one release build and its process trace
 ```
 
-New runs write to `benchmarks/raw/<host>/`. The [current report](../benchmarks/README.md) identifies the published revision.
+New runs write to `benchmarks/raw/<host>/`. The [v0.1 benchmark report](../benchmarks/README.md) lists each completed phase and its resource use.
 
 - `host.json`: the machine.
 - `<project>.jsonl`: one `run` record for each measured command, then one `summary` for each scenario.
@@ -25,7 +25,7 @@ Set `SUBROSA_BENCH_BASELINES` to select the parent directory of the host records
 2. Dispatch the native benchmark with one platform and one workload.
 
    ```sh
-   gh workflow run benchmarks.yml --ref main -f sha="$(git rev-parse origin/main)" -f platform=linux-x64 -f workload=cold-iggy
+   gh workflow run benchmarks.yml --ref main -f sha="$(git rev-parse 'subrosa-v0.1.0^{commit}')" -f platform=linux-x64 -f workload=cold-iggy
    ```
 
 3. Open the native benchmark run and download its measurement artifact. Read `steps.jsonl` for exit codes and `host-run.json` for unreached commands.

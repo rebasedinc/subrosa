@@ -1,5 +1,7 @@
 # Repeated trials and supplemental measurements
 
+This study used a development build. [v0.1 release benchmarks](../README.md)
+
 The December 10 report includes native test scheduling, cold builds, and command coverage for `888d0934`. [December 10 measurements](../raw/2026-12-10/additional/README.md)
 
 The follow-up uses project-pinned compilers and records the Windows comparison baseline. [Corrected measurements](../raw/2026-12-10/additional/follow-up.md)

@@ -1,5 +1,7 @@
 # Crates.io resolution
 
+This study used a development build. [v0.1 release benchmarks](../README.md)
+
 subrosa `3530ef3a32b8cc5a63eb60fef1498a561a46b0d8` and Cargo read crates.io index `fe6b83c18e59e99352af20e4160fd7779fb577f7` from 2026-12-07T17:02:19+00:00.
 The job ran on a 128 GiB Linux Arm64 host with sixteen workers.
 The independent Cargo resolver came from commit `3960fa69bb617e3d93c4ddc087c1b32bf12ad907`. [Comparison tool](../../tools/resolve-compare/Cargo.toml)

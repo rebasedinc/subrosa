@@ -1,0 +1,75 @@
+{
+  "version": "v0.1",
+  "revision": "c2aeb142d5381054eb7516235b3125552165c550",
+  "date": "2026-12-10",
+  "coverage": {
+    "macos-arm64": {
+      "platform": "macos-arm64",
+      "host": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+      "binary_sha256": "243fda89ce9f6b98572d8405e51ebda7ec0e66778941e2476a923db20a382868",
+      "completed": [
+        "daily-build",
+        "cold-semver",
+        "cold-ripgrep",
+        "daily-worktree",
+        "daily-check",
+        "daily-edit",
+        "daily-test",
+        "daily-doc",
+        "daily-since",
+        "daily-coverage",
+        "daily-lock",
+        "daily-replay",
+        "daily-release",
+        "daily-agents",
+        "cold-tokio",
+        "cold-image"
+      ]
+    },
+    "linux-x64": {
+      "platform": "linux-x64",
+      "host": "Linux-7.0.0-1021-aws-x86_64-with-glibc2.39",
+      "binary_sha256": "bfe33b6b477be09f3baab210b60b5b94b0dcc49ba5e53c2c1ce00279f78bb3c8",
+      "completed": [
+        "daily-build",
+        "daily-worktree",
+        "daily-check",
+        "daily-edit",
+        "daily-test",
+        "daily-doc",
+        "daily-since",
+        "daily-coverage",
+        "daily-lock",
+        "daily-replay"
+      ]
+    },
+    "linux-arm64": {
+      "platform": "linux-arm64",
+      "host": "Linux-7.0.0-1021-aws-aarch64-with-glibc2.39",
+      "binary_sha256": "79848ff8dfcfbc58143a006866a2557f9918827c3135fd98f0355768ba64906c",
+      "completed": [
+        "daily-build"
+      ]
+    },
+    "windows-x64": {
+      "platform": "windows-x64",
+      "host": "Windows-2025Server-10.0.26100-SP0",
+      "binary_sha256": "bffea6ee97aed60cf3d3a1e0e0e4bb187cffa2be8cb7733a85300e6c15a9440c",
+      "completed": []
+    }
+  },
+  "limits": {
+    "daily_workflows_per_platform": 12,
+    "cold_projects_per_platform": 10,
+    "windows": "Both ripgrep commands reached the time limit. The standalone static CRT fixture passed with two compiler versions.",
+    "linux_cold": "The first checkout crossed a filesystem boundary. Both replacement runners reached the original deadline.",
+    "macos_cold_unreached": [
+      "serde_json",
+      "uv",
+      "zed",
+      "wasmtime",
+      "iggy",
+      "bevy"
+    ]
+  }
+}

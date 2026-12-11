@@ -156,15 +156,14 @@ jobs:
       - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
         with:
           persist-credentials: false
-      - uses: "rebasedinc/subrosa@FULL_COMMIT_OF_A_RELEASE"
+      - uses: "rebasedinc/subrosa@subrosa-v0.1.0"
         with:
+          version: "0.1.0"
           run: ci --locked
 ```
 
-Pin the action to the full commit of a release. The tag `subrosa-v<version>` names that commit.
-The action installs that release with no token, and it checks that the release states that commit.
-The action reads the commit from its own ref. With a tag or a branch as the ref, the step fails unless the input
-`version` names a release.
+The example selects the v0.1 release tag. Set the action input `version: "0.1.0"` when using that tag.
+The installer checks the signed archive checksum and the binary version. A full release commit also supports installation without the version input.
 
 | Input | Default | Value |
 | --- | --- | --- |
@@ -384,8 +383,9 @@ jobs:
         with:
           name: plan
           path: ${{ runner.temp }}
-      - uses: "rebasedinc/subrosa@FULL_COMMIT_OF_A_RELEASE"
+      - uses: "rebasedinc/subrosa@subrosa-v0.1.0"
         with:
+          version: "0.1.0"
           run: ci --partition ${{ matrix.shard }}/2 --plan-file ${{ runner.temp }}/plan.json --record ${{ runner.temp }}/record-${{ matrix.shard }}.json
       - if: ${{ !cancelled() }}
         uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
@@ -471,7 +471,7 @@ A release can migrate a plain root Cargo entry with `sr import --apply-fixes`. T
 For a custom schedule or group policy, follow these steps.
 
 1. Allow GitHub Actions to create pull requests in the repository's Actions settings.
-2. Add this workflow to the default branch. Pin the reusable workflow to the full commit of a release.
+2. Add this workflow to the default branch. Pin the reusable workflow to the full commit of the v0.1 release.
 3. Remove the Cargo entries from `.github/dependabot.yml`. Keep the entries for other ecosystems.
 
 ```yaml

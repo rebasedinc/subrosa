@@ -1,107 +1,55 @@
 {
-  "revision": "ba27fda6ad1478e3b4aca5b95e0a1c93092f9a77",
-  "profile": "dist",
-  "unit": "bytes",
-  "comparison": "The stock Cargo executable comes from the same pinned Rust distribution. The Cargo byte counts were measured during the platform benchmarks.",
-  "platforms": [
+  "version": "v0.1",
+  "revision": "c2aeb142d5381054eb7516235b3125552165c550",
+  "workflow": "https://github.com/rebasedinc/subrosa/actions/runs/48659519811",
+  "archives": [
     {
-      "revision": "ba27fda6ad1478e3b4aca5b95e0a1c93092f9a77",
-      "platform": "aarch64-apple-darwin",
-      "subrosa_bytes": 22228992,
-      "subrosa_sha256": "cf751c98c1b8274a72d1cfcdf3bdb9635c7446ced5130937411ea91b08e43f4e",
-      "cargo_bytes": 31993624,
-      "cargo_version": "cargo 1.102.0-nightly (ae8f06eb4 2026-11-21)",
+      "target": "aarch64-apple-darwin",
       "archive": "subrosa-aarch64-apple-darwin.tar.gz",
-      "archive_bytes": 10601456,
-      "archive_sha256": "fc8bb2d34f91f3be8167415bca361932a4938f088826124a1461e5064cb746ad",
-      "starts_with_empty_path": true
+      "bytes": 11401374,
+      "sha256": "65606ccccb15f90ada930298f01966052a9e249e3d2ed7f07260fc52e074eac1",
+      "exe_bytes": 23751968,
+      "exe_sha256": "243fda89ce9f6b98572d8405e51ebda7ec0e66778941e2476a923db20a382868"
     },
     {
-      "revision": "ba27fda6ad1478e3b4aca5b95e0a1c93092f9a77",
-      "platform": "aarch64-unknown-linux-gnu",
-      "subrosa_bytes": 22842792,
-      "subrosa_sha256": "c55ea6f0bd42b474e9414e6ee11eeed385dd7baffa09481671125dba5e098baf",
-      "cargo_bytes": 35908968,
-      "cargo_version": "cargo 1.102.0-nightly (ae8f06eb4 2026-11-21)",
+      "target": "aarch64-unknown-linux-gnu",
       "archive": "subrosa-aarch64-unknown-linux-gnu.tar.gz",
-      "archive_bytes": 11097800,
-      "archive_sha256": "7921ca0f46c472324ceef7f5a6ad832504ddd195389b056a727881ca28d10c69",
-      "starts_with_empty_path": true
+      "bytes": 11909539,
+      "sha256": "5621aae822bb7c1ffd73616bd9ca34617f98f9c48be1a5614d0b7fb87a466366",
+      "exe_bytes": 24410208,
+      "exe_sha256": "79848ff8dfcfbc58143a006866a2557f9918827c3135fd98f0355768ba64906c"
     },
     {
-      "revision": "ba27fda6ad1478e3b4aca5b95e0a1c93092f9a77",
-      "platform": "x86_64-pc-windows-msvc",
-      "subrosa_bytes": 39378432,
-      "subrosa_sha256": "cb3be680608c9ad6f1cb3112854cb118f284418af38653b446301c0b62cea52d",
-      "cargo_bytes": 27566592,
-      "cargo_version": "cargo 1.102.0-nightly (ae8f06eb4 2026-11-21)",
+      "target": "aarch64-unknown-linux-musl",
+      "archive": "subrosa-aarch64-unknown-linux-musl.tar.gz",
+      "bytes": 11996098,
+      "sha256": "9a0cc9f43cf5a0003cf14e0449c47f0835f47ba40c4ef2666e7099494fb6ac95",
+      "exe_bytes": 24582344,
+      "exe_sha256": "216ee214784d35e28520f7e3178c49f5337329b614d0f737bbfd47b042985f80"
+    },
+    {
+      "target": "x86_64-pc-windows-msvc",
       "archive": "subrosa-x86_64-pc-windows-msvc.zip",
-      "archive_bytes": 14002578,
-      "archive_sha256": "6543cf7ffa9cc369f2b0c343caddcf7df38f9b577b8c6d2a4f31f29903345cd6",
-      "starts_with_empty_path": true
+      "bytes": 15120548,
+      "sha256": "360bdd74d366aa9b546710248cc9dd284495b8335a508afc677d6f3a01f1677f",
+      "exe_bytes": 42142720,
+      "exe_sha256": "bffea6ee97aed60cf3d3a1e0e0e4bb187cffa2be8cb7733a85300e6c15a9440c"
     },
     {
-      "revision": "ba27fda6ad1478e3b4aca5b95e0a1c93092f9a77",
-      "platform": "x86_64-unknown-linux-gnu",
-      "subrosa_bytes": 27672904,
-      "subrosa_sha256": "4d1159d7cd2dd9fee41adc54101e91505215fd91fa13db1314ab6988607d8d72",
-      "cargo_bytes": 36403376,
-      "cargo_version": "cargo 1.102.0-nightly (ae8f06eb4 2026-11-21)",
+      "target": "x86_64-unknown-linux-gnu",
       "archive": "subrosa-x86_64-unknown-linux-gnu.tar.gz",
-      "archive_bytes": 12180621,
-      "archive_sha256": "0a6fc28c0ee03f94d9028792ad9f4a0ee55f2dd57c656820369fdc0bcbb00732",
-      "starts_with_empty_path": true
-    }
-  ],
-  "windows_pe_sections": {
-    "cargo": {
-      "file_bytes": 27566592,
-      "sections": {
-        ".text": 20251648,
-        ".rdata": 6399488,
-        ".data": 50176,
-        ".pdata": 771584,
-        ".fptable": 512,
-        ".rsrc": 2048,
-        ".reloc": 90112
-      },
-      "other_bytes": 1024,
-      "sha256": "5bfa04b9851b0be78addadb7aed2b4e709af3f4b0218f567729aff34b3ab83e9",
-      "code": {
-        "cleanup_ranges": 38696,
-        "cleanup_bytes": 3462070,
-        "eh3_parent_ranges": 9324,
-        "eh3_owner_bytes": 9525578,
-        "other_runtime_bytes": 6481090,
-        "outside_runtime_bytes": 782910
-      },
-      "archive_sha256": "2d7b7a9561caae9e2c20db09ffce0159a18428c6d7f57f8f219b67d405e996e4"
+      "bytes": 13002750,
+      "sha256": "0caa675a8b45a12b9ee588b4049548ed4522a6013895064bc52ed603b34e823e",
+      "exe_bytes": 29529712,
+      "exe_sha256": "bfe33b6b477be09f3baab210b60b5b94b0dcc49ba5e53c2c1ce00279f78bb3c8"
     },
-    "sr": {
-      "file_bytes": 39378432,
-      "sections": {
-        ".text": 32370688,
-        ".rdata": 5917184,
-        ".data": 4608,
-        ".pdata": 1036288,
-        ".eh_fram": 4096,
-        ".fptable": 512,
-        ".ltfsmap": 1024,
-        ".tls": 512,
-        "_RDATA": 1536,
-        ".reloc": 40960
-      },
-      "other_bytes": 1024,
-      "sha256": "cb3be680608c9ad6f1cb3112854cb118f284418af38653b446301c0b62cea52d",
-      "code": {
-        "cleanup_ranges": 71189,
-        "cleanup_bytes": 9343656,
-        "eh3_parent_ranges": 9403,
-        "eh3_owner_bytes": 18790782,
-        "other_runtime_bytes": 3187284,
-        "outside_runtime_bytes": 1048966
-      }
+    {
+      "target": "x86_64-unknown-linux-musl",
+      "archive": "subrosa-x86_64-unknown-linux-musl.tar.gz",
+      "bytes": 13088470,
+      "sha256": "e5e5a0f5341e9db58094d5448701f9d74eb4e70664fdd90e82c892bc1614fc2e",
+      "exe_bytes": 29645136,
+      "exe_sha256": "6fae2cc82ad3508435b807fde2be305d0e31a603160acb4e65f3f9f1e4779347"
     }
-  },
-  "run_id": 47941779177
+  ]
 }

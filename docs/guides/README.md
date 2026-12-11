@@ -21,16 +21,13 @@ curl -fsSL https://github.com/rebasedinc/subrosa/releases/latest/download/instal
 irm https://github.com/rebasedinc/subrosa/releases/latest/download/install.ps1 | iex    # Windows x86_64
 ```
 
-![Wall time for twelve workflows on four platforms](../../benchmarks/workflows.svg)
+## v0.1 benchmarks
 
-The December 10 suite measured twelve workflows on each of four hosts at `888d0934`.
-On the Mac, one unchanged ripgrep build took 170.7 ms with Cargo and 13.5 ms with subrosa.
-Compare elapsed time, CPU time, peak memory, and disk use in the full report.
-[Current benchmarks and raw samples](../../benchmarks/README.md) · [Counter definitions](../../benches/README.md#workflow-cpu-and-memory)
+The M1 Pro completed twelve daily workflows and four cold project builds. Linux x64 completed ten daily workflows. Linux Arm64 completed the four ripgrep build phases.
+Windows reached the time limit before it recorded a pair.
+[Release measurements](../../benchmarks/README.md) · [Coverage and performance limits](../../benchmarks/comparisons.md)
 
-For cold builds and test reuse, match your project compiler and both executable revisions. [Native benchmark corrections](../../benchmarks/raw/2026-12-10/additional/follow-up.md)
-
-subrosa resolved 99.00% of 391,462 crates. The top 1,000 build comparison matched Cargo on 854 of 867 judged crates (98.50%). [Registry results](../../benchmarks/resolution/README.md) · [Build results](../../benchmarks/compatibility/README.md)
+## Migration examples
 
 The Bun example compares a Cargo workspace before import and after export.
 [Bun migration results](../../benchmarks/bun/README.md)

@@ -1,5 +1,7 @@
 # Repeated default workflows on Linux x64
 
+This study used a development build. [v0.1 release benchmarks](../../README.md)
+
 subrosa executable BLAKE3 digest `58af6c42d43de6c84ac987f9622e10d48526a323f10fcbf1c82f26d0165f6745`.
 
 Linux used the same executable as the daily suite.

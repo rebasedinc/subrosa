@@ -1,5 +1,7 @@
 # Repeated default workflows on Windows x64
 
+This study used a development build. [v0.1 release benchmarks](../../README.md)
+
 subrosa executable BLAKE3 digest `33f623964b3839cacbc6224e66cc7f377ba9a932f2952c82cc6789b225d7fe22`.
 
 The Windows runner used the corrected worktree reservation. It rebuilt the executable from the candidate's product sources.

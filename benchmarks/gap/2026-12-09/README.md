@@ -1,5 +1,7 @@
 # December 9 performance follow-up
 
+This study used a development build. [v0.1 release benchmarks](../../README.md)
+
 subrosa built the correct ripgrep revision at all ten commits. Mitts did so at four.
 Two Mac worktrees used 198.1 MB of physical storage with subrosa and 407.6 MB with Cargo.
 The same subrosa files accounted for 314.3 MB when each clone counted its allocated blocks.

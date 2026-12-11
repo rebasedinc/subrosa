@@ -1,20 +1,20 @@
-# Homepage card benchmarks
+# Earlier homepage benchmark study
 
-The homepage card compares subrosa with the other setups of each view, in five views on four platforms. Each tool
+The v0.1 homepage uses the [release measurements](../README.md). This earlier study compared subrosa with the other setups of each view, in five views on four platforms. Each tool
 runs once on each host (owner, 2026-12-08). In each timed view, the card compares subrosa with the fastest valid
 setup. The correctness view counts wrong results and measures no time.
 
 | View | Project | Setups |
 | --- | --- | --- |
-| [Worktrees](#worktrees) | ripgrep 15.2.0, `e89fff89ac9af12e8d4ce9d5fd07beb408ca730f` | subrosa, Cargo, Cargo + sccache, Cargo + Kache, Cargo + mbx, Mitts |
-| [Parallel](#parallel) | Tokio 1.53.1, `75fef53d0a8590c2d1dbb63672aa7b7d1ef51155` | subrosa, Cargo with separate targets, Cargo with one shared target, Mitts, Cargo + mbx |
-| [Tests](#tests) | rustls 0.23.48, `caa8b108a545eebbb9e7425a501660f464389a82` | subrosa, `cargo test`, Nextest, Cargo + Kache + Nextest |
+| [Worktrees](#worktrees) | ripgrep 15.2.0 | subrosa, Cargo, Cargo + sccache, Cargo + Kache, Cargo + mbx, Mitts |
+| [Parallel](#parallel) | Tokio 1.53.1 | subrosa, Cargo with separate targets, Cargo with one shared target, Mitts, Cargo + mbx |
+| [Tests](#tests) | rustls 0.23.48 | subrosa, `cargo test`, Nextest, Cargo + Kache + Nextest |
 | [Correctness](#correctness) | Six generated projects of `lab stale` | subrosa, Cargo, Cargo + sccache, Cargo + Kache, Mitts, Cargo + mbx |
-| [CI](#ci) | Bevy 0.19.1, `b56fc29d3016e641754765244b5ba3f9cc504671` | subrosa shards, Cargo matrix, Cargo matrix + Rust Cache, Nextest archive |
+| [CI](#ci) | Bevy 0.19.1 | subrosa shards, Cargo matrix, Cargo matrix + Rust Cache, Nextest archive |
 
-## December 10 qualification
+## Earlier competitor comparison
 
-The runs used subrosa `bef88a072011b0f68437be352de137a26a55a973`, mbx 1.32.0, and Mitts 0.5.10.
+These December 10 runs used a development build, mbx 1.32.0, and Mitts 0.5.10. [v0.1 performance](../comparisons.md)
 Each card record gives the individual samples, output checks, tool order, and executable digests.
 A failing output check excludes that setup from the comparison. [Card records](2026-12-10/hero.jsonl)
 
@@ -28,7 +28,7 @@ The table gives whole milliseconds for subrosa and the fastest comparison setup 
 | Windows x64 | 556 / 3,524 (Mitts) | 20,206 / 30,733 (Mitts) |
 
 The Windows ripgrep worktree passed its output checks. Its driver suppressed the Cargo project flags.
-The time for that worktree cannot establish a speedup with matching compiler settings. [Comparison scope](../comparisons.md#competitor-comparisons)
+The time for that worktree cannot establish a speedup with matching compiler settings. [Comparison scope](../raw/2026-12-10/additional/follow-up.md)
 
 The separate ripgrep controls pair one tool with subrosa on the same host.
 Compare the two timings within that pair. [Worktree controls](2026-12-10/worktree-controls.jsonl)
@@ -143,4 +143,4 @@ the runner minutes of the jobs of a setup, in milliseconds. Its workflow and its
 3. Update `content/benchmark-campaign.json` in the website repository. Set `evidenceRevision` to the commit that contains the raw records.
 4. For each run, set `sourcePath` to its raw record file. Preserve the samples, revision, and comparison checks.
 
-The website labels each result with its measured revision. The signed release contains the archives, checksums, signatures, and installers.
+The website shows release labels on current results and dates on earlier studies. The signed release contains the archives, checksums, signatures, and installers.

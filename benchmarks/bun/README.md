@@ -1,5 +1,7 @@
 # Bun migration on macOS Arm64
 
+This study used a development build. [v0.1 release benchmarks](../README.md)
+
 Original Cargo, subrosa, and exported Cargo built the libraries of Bun's Rust workspace. All three passed the same 57 named codec tests.
 Bun's own build produced the complete executable from each Cargo checkout. Both executables passed the same 116 runtime cases and skipped the same 18.
 All 145 members kept their Cargo publication settings. The two Cargo checkouts had identical lockfile bytes, targets, and resolved graphs.

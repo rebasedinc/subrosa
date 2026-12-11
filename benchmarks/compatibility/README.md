@@ -1,5 +1,7 @@
 # Top 1,000 Cargo build comparisons
 
+This study used a development build. [v0.1 release benchmarks](../README.md)
+
 Linux x64 measured subrosa `3530ef3a32b8cc5a63eb60fef1498a561a46b0d8`.
 The pinned popularity list dates from 2026-12-03T00:57:35Z. [Selection](../../benches/compat/crates.txt)
 

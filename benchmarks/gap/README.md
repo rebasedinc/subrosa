@@ -1,5 +1,7 @@
 # Measure-first gap and homepage card, December 8, 2026
 
+This study used a development build. [v0.1 release benchmarks](../README.md)
+
 Each tool ran once on each host (owner, 2026-12-08). Each pair gives the other tool first and subrosa second, in
 milliseconds of wall time. A **loss** marks a row where subrosa took more time. Each directory below holds the raw
 records, the logs, and the host description of one session. See the [December 9 follow-up](2026-12-09/README.md).

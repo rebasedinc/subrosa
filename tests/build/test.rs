@@ -3958,6 +3958,13 @@ fn an_affected_compile_fail_case_enters_the_runner_only_when_its_inputs_change()
             .all(|row| Json::parse(row).get("action") != &Json::Number(runner as u64)),
         "{stdout}"
     );
+    let human = scratch.sr(&["test", "-p", "util", "--since", "HEAD"]);
+    let text = String::from_utf8(human.stderr).unwrap();
+    assert_eq!(human.status.code(), Some(1), "{text}");
+    assert!(
+        text.contains("Omitted `tests/ui/left.rs`") && text.contains("right.stderr"),
+        "{text}"
+    );
     let (code, full, _) = run(&[]);
     assert_eq!(
         (code, full.clone()),

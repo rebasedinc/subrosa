@@ -1927,13 +1927,6 @@ async fn omit_ui(cx: &mut Cx<'_>, exec: &Exec<'_>) {
                 );
                 tested.cases.push((path, Case::Omitted));
                 drop(names);
-                if let Some(feed) = cx
-                    .lent::<super::Report>()
-                    .and_then(|report| report.feed.as_ref())
-                    .filter(|feed| !feed.json)
-                {
-                    lines(feed, &tested);
-                }
                 keep(cx, test, tested);
             }
         }

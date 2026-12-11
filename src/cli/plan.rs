@@ -1458,6 +1458,20 @@ fn finished(
         // The output of a bench is its result, so it prints also when the bench passed. So does each output of
         // `--no-capture`.
         Format::Human => {
+            if counts[Case::Omitted as usize] > 0 {
+                for tested in &ran_tests {
+                    for (at, (_, case)) in tested.cases.iter().enumerate() {
+                        if *case == Case::Omitted {
+                            writeln!(
+                                stderr,
+                                "Omitted {} because its observed inputs are unchanged.",
+                                tested.case(at)
+                            )
+                            .unwrap_or_default();
+                        }
+                    }
+                }
+            }
             if has_failed_test
                 && environment.check.is_none()
                 && let Some(name) = name

@@ -52,8 +52,9 @@ A shadow job runs alongside the required job until the team accepts its results.
    Compare the shadow job's named cases, reports, artifacts, and exit status with the existing job.
    For a GitLab cache, set `SUBROSA_STORE` below `CI_PROJECT_DIR` and exclude that directory from version control and workspace globs.
    Use a read-only cache policy in merge requests. Attach JUnit output with `artifacts:reports:junit`.
-4. If the team shares signed builds, check producer eligibility first. Native macOS Arm64 release libraries can qualify.
-   Linux and Windows builds use their local store. Preserve the existing remote cache where that difference matters.
+4. Check the installed release before you replace a team cache. Version 0.1.0 shares native macOS Arm64 release libraries.
+   This checkout also supports GNU/Linux x64 and Arm64 and Windows x64 with MSVC.
+   Confirm a signed hit in a fresh store on each host before you remove its existing cache.
 5. Select a supported signed-record endpoint and blob store. Options include S3-compatible storage, Azure Blob, Google Cloud Storage, and a shared directory.
    An OCI registry holds blobs. Keep the signing key with the trusted publisher. Preserve read-only access for pull requests.
 6. Record new permissions and branch protection changes for the owner. Obtain approval for any remote change.

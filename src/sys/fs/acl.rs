@@ -31,6 +31,18 @@ pub(crate) fn dir_sid(dir: &Path) -> Vec<u8> {
     rule_sid(&native::bytes(dir.components().collect::<PathBuf>().as_os_str()))
 }
 
+/// A read has its own SID. A leading zero byte separates its name from an absolute Windows path.
+#[cfg(windows)]
+pub(crate) fn grant_read(path: &Path) -> io::Result<Vec<u8>> {
+    use windows_sys::Win32::Security::Authorization::GRANT_ACCESS;
+    let mut name = vec![0];
+    name.extend_from_slice(&native::bytes(path.as_os_str()));
+    let sid = rule_sid(&name);
+    // FILE_GENERIC_READ | FILE_GENERIC_EXECUTE.
+    rights(path, &[(GRANT_ACCESS, &sid, 0x0012_00a9)])?;
+    Ok(sid)
+}
+
 /// The rights of a write to a file or a directory: its data, its entries, its attributes, its removal, and its rights.
 #[cfg(windows)]
 const WRITES: u32 =
@@ -70,20 +82,72 @@ pub(crate) fn grant_as(dir: &Path, name: &Path) -> io::Result<()> {
     rights(dir, &[(GRANT_ACCESS, &dir_sid(name), MODIFY)])
 }
 
-/// Adds the inheritable ACE of each of `entries` (an access mode of `SetEntriesInAclW`, a SID, and its rights) to the
-/// DACL of `path`, unless the first already has its ACE there. Windows gives the new DACL to each entry below `path`.
+/// Files pass their grants down to their children. Session objects have no descendants.
+#[cfg(windows)]
+fn rights(path: &Path, entries: &[(i32, &[u8], u32)]) -> io::Result<()> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::{
+        Security::Authorization::SE_FILE_OBJECT, Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS,
+    };
+    // READ_CONTROL and WRITE_DAC. A directory needs backup semantics.
+    let file = std::fs::OpenOptions::new()
+        .access_mode(0x0006_0000)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    access(file.as_raw_handle(), SE_FILE_OBJECT, entries)
+}
+
+/// A detached rustc still loads USER32. Let the restricting SID use the existing session and jobserver.
+/// The ordinary user must pass the same checks. No account has this SID.
 #[cfg(windows)]
 #[expect(unsafe_code, reason = "Windows calls")]
-fn rights(path: &Path, entries: &[(i32, &[u8], u32)]) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
+pub(crate) fn compiler_sid(flags: Option<&str>) -> io::Result<Vec<u8>> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Security::Authorization::{GRANT_ACCESS, SE_KERNEL_OBJECT, SE_WINDOW_OBJECT},
+        System::{
+            StationsAndDesktops::{GetProcessWindowStation, GetThreadDesktop},
+            Threading::{GetCurrentThreadId, OpenSemaphoreW},
+        },
+    };
+    let sid = rule_sid(b"subrosa team compiler");
+    // SAFETY: the current process and thread own these borrowed handles.
+    let (station, desktop) = unsafe { (GetProcessWindowStation(), GetThreadDesktop(GetCurrentThreadId())) };
+    // WINSTA_READATTRIBUTES | WINSTA_ACCESSGLOBALATOMS and DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS.
+    access(station, SE_WINDOW_OBJECT, &[(GRANT_ACCESS, &sid, 0x22)])?;
+    access(desktop, SE_WINDOW_OBJECT, &[(GRANT_ACCESS, &sid, 0x81)])?;
+    if let Some(name) = flags
+        .and_then(|flags| flags.strip_prefix("-j --jobserver-auth="))
+        .filter(|name| name.starts_with(r"Global\sr-jobserver-"))
+    {
+        let name: Vec<_> = name.encode_utf16().chain([0]).collect();
+        // SAFETY: the name is NUL-terminated and the function borrows it only during the call.
+        let handle = unsafe { OpenSemaphoreW(0x0006_0000, 0, name.as_ptr()) };
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: only this call owns the new handle. The jobserver needs SYNCHRONIZE and SEMAPHORE_MODIFY_STATE.
+        let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+        access(
+            handle.as_raw_handle(),
+            SE_KERNEL_OBJECT,
+            &[(GRANT_ACCESS, &sid, 0x0010_0002)],
+        )?;
+    }
+    Ok(sid)
+}
 
+/// Adds each access rule unless the first SID already has its entry.
+#[cfg(windows)]
+#[expect(unsafe_code, reason = "Windows calls")]
+fn access(handle: windows_sys::Win32::Foundation::HANDLE, kind: i32, entries: &[(i32, &[u8], u32)]) -> io::Result<()> {
     use windows_sys::Win32::{
         Foundation::{HLOCAL, LocalFree},
         Security::{
             ACE_HEADER, ACL,
             Authorization::{
-                DENY_ACCESS, EXPLICIT_ACCESS_W, GetNamedSecurityInfoW, NO_MULTIPLE_TRUSTEE, SE_FILE_OBJECT,
-                SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+                DENY_ACCESS, EXPLICIT_ACCESS_W, GetSecurityInfo, NO_MULTIPLE_TRUSTEE, SE_FILE_OBJECT, SetEntriesInAclW,
+                SetSecurityInfo, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
             },
             DACL_SECURITY_INFORMATION, EqualSid, GetAce, PSECURITY_DESCRIPTOR, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
         },
@@ -92,13 +156,12 @@ fn rights(path: &Path, entries: &[(i32, &[u8], u32)]) -> io::Result<()> {
         return Ok(());
     };
     let failed = |code: u32| io::Error::from_raw_os_error(code.cast_signed());
-    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     let (mut dacl, mut descriptor): (*mut ACL, PSECURITY_DESCRIPTOR) = (std::ptr::null_mut(), std::ptr::null_mut());
-    // SAFETY: the name ends with NUL. The call allocates the descriptor, and the DACL points into it.
+    // SAFETY: the caller keeps the handle open. The call allocates the descriptor, which owns the DACL.
     let code = unsafe {
-        GetNamedSecurityInfoW(
-            name.as_ptr(),
-            SE_FILE_OBJECT,
+        GetSecurityInfo(
+            handle,
+            kind,
             DACL_SECURITY_INFORMATION,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
@@ -111,7 +174,7 @@ fn rights(path: &Path, entries: &[(i32, &[u8], u32)]) -> io::Result<()> {
         return Err(failed(code));
     }
     // The type of the ACE of the mode: 0 allows, 1 denies. An ACE holds its header, its rights, then its SID.
-    let kind = u8::from(mode == DENY_ACCESS);
+    let ace_type = u8::from(mode == DENY_ACCESS);
     let count = match dacl.is_null() {
         true => 0,
         // SAFETY: the DACL lives in the descriptor until its free below.
@@ -122,7 +185,7 @@ fn rights(path: &Path, entries: &[(i32, &[u8], u32)]) -> io::Result<()> {
         // SAFETY: the index is below the count of the DACL, so `GetAce` gives an ACE of it, whose SID starts at byte 8.
         unsafe {
             GetAce(dacl, index, &raw mut ace) != 0
-                && (*ace.cast::<ACE_HEADER>()).AceType == kind
+                && (*ace.cast::<ACE_HEADER>()).AceType == ace_type
                 && EqualSid(ace.cast::<u8>().add(8).cast(), sid.as_ptr().cast_mut().cast()) != 0
         }
     });
@@ -132,7 +195,11 @@ fn rights(path: &Path, entries: &[(i32, &[u8], u32)]) -> io::Result<()> {
             .map(|&(mode, sid, mask)| EXPLICIT_ACCESS_W {
                 grfAccessPermissions: mask,
                 grfAccessMode: mode,
-                grfInheritance: SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+                grfInheritance: if kind == SE_FILE_OBJECT {
+                    SUB_CONTAINERS_AND_OBJECTS_INHERIT
+                } else {
+                    0
+                },
                 Trustee: TRUSTEE_W {
                     pMultipleTrustee: std::ptr::null_mut(),
                     MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
@@ -147,11 +214,11 @@ fn rights(path: &Path, entries: &[(i32, &[u8], u32)]) -> io::Result<()> {
         // SAFETY: each entry points to a SID that lives through the call. The call allocates the new DACL.
         code = unsafe { SetEntriesInAclW(entries, explicit.as_ptr(), dacl, &raw mut merged) };
         if code == 0 {
-            // SAFETY: the name ends with NUL, and the new DACL lives through the call.
+            // SAFETY: the handle and the new DACL live through the call.
             code = unsafe {
-                SetNamedSecurityInfoW(
-                    name.as_ptr(),
-                    SE_FILE_OBJECT,
+                SetSecurityInfo(
+                    handle,
+                    kind,
                     DACL_SECURITY_INFORMATION,
                     std::ptr::null_mut(),
                     std::ptr::null_mut(),
@@ -163,7 +230,7 @@ fn rights(path: &Path, entries: &[(i32, &[u8], u32)]) -> io::Result<()> {
             unsafe { LocalFree(merged as HLOCAL) };
         }
     }
-    // SAFETY: `GetNamedSecurityInfoW` allocated the descriptor, which nothing uses after this.
+    // SAFETY: `GetSecurityInfo` allocated the descriptor, which nothing uses after this.
     unsafe { LocalFree(descriptor as HLOCAL) };
     match code {
         0 => Ok(()),

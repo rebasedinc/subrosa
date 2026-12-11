@@ -724,8 +724,7 @@ async fn unheld<T>(mut open: impl FnMut() -> io::Result<T>) -> io::Result<T> {
 pub(super) async fn start(
     child: &mut tokio::process::Child,
     env: &[(OsString, OsString)],
-    writes: &[std::path::PathBuf],
-    observation: Option<&super::Observation>,
+    spec: &super::ProcessSpec,
     draft: Option<&DraftSource>,
 ) -> io::Result<()> {
     let process = child
@@ -740,15 +739,19 @@ pub(super) async fn start(
             "one source observation names one compiler"
         );
     }
-    if !writes.is_empty() {
-        contain(process, writes).map_err(|error| {
+    if !spec.writes.is_empty() || spec.read_policy.is_some() {
+        let flags = env
+            .iter()
+            .find(|(name, _)| name == "MAKEFLAGS")
+            .and_then(|(_, value)| value.to_str());
+        contain(process, spec, flags).map_err(|error| {
             io::Error::new(
                 error.kind(),
-                format!("cannot keep the writes of a child below its directories: {error}"),
+                format!("cannot apply the file access rule of a child: {error}"),
             )
         })?;
     }
-    if let Some(observation) = observation {
+    if let Some(observation) = &spec.observation {
         let library: Vec<u16> = observation.library.as_os_str().encode_wide().chain([0]).collect();
         let variable = |name: &str| env.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone());
         let settings = settings(variable, b"0")?;
@@ -957,17 +960,18 @@ pub(super) fn job(flags: u32) -> io::Result<OwnedHandle> {
     Ok(job)
 }
 
-/// Gives the suspended `process` the write rule of `writes`, before its first thread runs: a restricted copy of the token
+/// Gives the suspended `process` the file rule of `spec`, before its first thread runs: a restricted copy of the token
 /// of subrosa, with no privilege. Windows lets an access pass only when it passes for the SIDs of the token and also for
-/// the restricting SIDs: those of the user and of each enabled group, which give the same access, and those of the rule.
+/// the restricting SIDs. Ordinary actions retain the user and enabled groups. A team compiler keeps only the logon
+/// group, Restricted Code, and the explicit grants for this compile.
 /// Each directory of the store denies [`crate::sys::fs::store_sid`] each write ([`crate::sys::fs::keep`]), and a
 /// directory of the store allows the SID of its path ([`crate::sys::fs::dir_sid`]) each write when `writes` names it
-/// ([`crate::sys::fs::grant`]). So each path but the store stays as the user may use it, and each process that the
+/// ([`crate::sys::fs::grant`]). A team compiler also gets read grants for its inputs. Each process that the
 /// child starts takes the rule with its token. Do not use `WRITE_RESTRICTED`: it checks the restricting SIDs only for
 /// the rights of `GENERIC_WRITE`, so a process could still remove, move, or change the rights of each entry of the
 /// store.
 #[expect(unsafe_code, reason = "Windows calls")]
-fn contain(process: HANDLE, writes: &[std::path::PathBuf]) -> io::Result<()> {
+fn contain(process: HANDLE, spec: &super::ProcessSpec, flags: Option<&str>) -> io::Result<()> {
     use windows_sys::Win32::{
         Security::{
             CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, GetTokenInformation, SID_AND_ATTRIBUTES,
@@ -987,6 +991,8 @@ fn contain(process: HANDLE, writes: &[std::path::PathBuf]) -> io::Result<()> {
     const ENABLED: u32 = 4;
     const DENY_ONLY: u32 = 16;
     const INTEGRITY: u32 = 32;
+    // SE_GROUP_LOGON_ID. A restricted compiler needs its logon session for named synchronization objects.
+    const LOGON: u32 = 0xc000_0000;
     let mut own = ptr::null_mut();
     // SAFETY: the pseudo-handle names this process, and the call writes a new handle of its token.
     if unsafe {
@@ -1033,13 +1039,24 @@ fn contain(process: HANDLE, writes: &[std::path::PathBuf]) -> io::Result<()> {
             std::slice::from_raw_parts(first, count),
         )
     };
-    let rule: Vec<Vec<u8>> = std::iter::once(crate::sys::fs::store_sid())
-        .chain(writes.iter().map(|dir| crate::sys::fs::dir_sid(dir)))
+    let mut rule: Vec<Vec<u8>> = std::iter::once(crate::sys::fs::store_sid())
+        .chain(spec.writes.iter().map(|dir| crate::sys::fs::dir_sid(dir)))
         .collect();
+    // The second access check for a team compiler must find an explicit input or output grant.
+    if let Some(inputs) = &spec.read_policy {
+        // Restricted Code (S-1-5-12) can open the system DLL sections.
+        rule.push(vec![1, 1, 0, 0, 0, 0, 0, 5, 12, 0, 0, 0]);
+        rule.push(crate::sys::fs::compiler_sid(flags)?);
+        for path in inputs {
+            rule.push(crate::sys::fs::grant_read(path)?);
+        }
+    }
     let sids: Vec<SID_AND_ATTRIBUTES> = std::iter::once(user.Sid)
+        .filter(|_| spec.read_policy.is_none())
         .chain(
             (groups.iter())
                 .filter(|group| group.Attributes & ENABLED != 0 && group.Attributes & (DENY_ONLY | INTEGRITY) == 0)
+                .filter(|group| spec.read_policy.is_none() || group.Attributes & LOGON == LOGON)
                 .map(|group| group.Sid),
         )
         .chain(rule.iter().map(|sid| sid.as_ptr().cast_mut().cast()))

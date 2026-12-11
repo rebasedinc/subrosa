@@ -1574,10 +1574,10 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR5080",
         summary: "a team build stays local or fails",
-        explanation: "subrosa reports the reason a unit stays local or a team exchange fails. Team builds run on macOS \
-                      Arm64 only, so each unit stays local on Linux and Windows. A consumer verifies the \
-                      producer, the namespace, the action key, and every output. A rejected signature or digest fails the build. \
-                      An unavailable store falls back to local compilation unless `remote-required` is true. Check the endpoint and the verifier in `remote`, and run the command again.",
+        explanation: "Subrosa reports why a unit stays local or a team exchange fails. A producer needs a locked compiler \
+                      and an enforced read policy. A consumer verifies the signer, namespace, action key, and each output. \
+                      A bad signature or digest fails the build. An unavailable store causes a local compile unless \
+                      `remote-required` is true. Check the endpoint and verifier in `remote`.",
     },
     Code {
         code: "SR5081",

@@ -380,9 +380,7 @@ const SESSION: &str = "SUBROSA_SESSION";
 /// `SUBROSA_START_<name>`, so it loads and records nothing of its own.
 pub(super) fn starter(spec: &super::ProcessSpec, use_helper: bool) -> Option<&'static Path> {
     let executable = |path: &Path| fs::metadata(path).is_ok_and(|file| file.is_file() && file.mode() & 0o111 != 0);
-    let ruled = !spec.writes.is_empty() || !spec.keeps.is_empty();
-    #[cfg(target_os = "macos")]
-    let ruled = ruled || spec.read_policy.is_some();
+    let ruled = !spec.writes.is_empty() || !spec.keeps.is_empty() || spec.read_policy.is_some();
     (spec.stdin.is_none() && (ruled || use_helper && executable(&spec.program)))
         .then(super::program)
         .flatten()
@@ -428,6 +426,10 @@ pub(super) fn command(
             write!(profile, "(allow file-read-metadata (literal \"{literal}\"))").expect("writing a String succeeds");
         }
         command.arg("--team-profile").arg(profile);
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(reads) = &spec.read_policy {
+        command.arg("--team-profile").arg(reads.len().to_string()).args(reads);
     }
     command.arg(&spec.program).args(&spec.args).env_clear();
     for (name, value) in env {
@@ -494,15 +496,27 @@ pub fn helper() -> Option<std::process::ExitCode> {
         return failed(format!("cannot register a child with its guardian: {error}"));
     }
     let mut args = std::env::args_os().skip(1);
-    let mut listed = || {
-        let count = args.next().and_then(|count| count.to_str()?.parse::<usize>().ok())?;
-        Some(args.by_ref().take(count).map(PathBuf::from).collect::<Vec<_>>())
-    };
-    let (Some(dirs), Some(kept)) = (listed(), listed()) else {
+    fn listed(args: &mut impl Iterator<Item = OsString>) -> Option<Vec<PathBuf>> {
+        let count = args.next()?.to_str()?.parse().ok()?;
+        Some(args.take(count).map(PathBuf::from).collect())
+    }
+    let (Some(dirs), Some(kept)) = (listed(&mut args), listed(&mut args)) else {
         return failed("the start helper has an invalid directory count".to_owned());
     };
     let (Some(scope), Some(program)) = (args.next(), args.next()) else {
         return failed("the start helper names no program".to_owned());
+    };
+    #[cfg(target_os = "linux")]
+    let (program, reads) = if program == "--team-profile" {
+        if dirs.is_empty() {
+            return failed("the team compiler has no output directory".to_owned());
+        }
+        let (Some(reads), Some(program)) = (listed(&mut args), args.next()) else {
+            return failed("the start helper lacks the team compiler inputs or program".to_owned());
+        };
+        (program, Some(reads))
+    } else {
+        (program, None)
     };
     #[cfg(target_os = "macos")]
     let program = if program == "--team-profile" {
@@ -523,14 +537,20 @@ pub fn helper() -> Option<std::process::ExitCode> {
         .env_remove(START)
         .env_remove(SESSION);
     if !dirs.is_empty() || !kept.is_empty() {
-        // A directory that the program makes, as the incremental slot of rustc, is made first, so the rule names it.
-        let made = (dirs.iter())
+        // The rule needs an existing directory for each writable path, including a new incremental slot.
+        let made = dirs
+            .iter()
             .filter(|dir| fs::symlink_metadata(dir).is_err_and(|error| error.kind() == io::ErrorKind::NotFound))
             .try_for_each(fs::create_dir_all);
-        if let Err(error) = made.and_then(|()| contain(&dirs, &kept)) {
-            return failed(format!(
-                "cannot keep the writes of a child below its directories: {error}"
-            ));
+        if let Err(error) = made.and_then(|()| {
+            contain(
+                &dirs,
+                &kept,
+                #[cfg(target_os = "linux")]
+                reads.as_deref().map(|inputs| (Path::new(&program), inputs)),
+            )
+        }) {
+            return failed(format!("cannot enforce the file access rule of a child: {error}"));
         }
     }
     // The program gets the variables of its spec alone. A tracer that entered this helper, such as that of a subrosa that

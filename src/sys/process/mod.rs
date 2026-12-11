@@ -11,6 +11,8 @@ pub(crate) mod startup;
 #[cfg(target_os = "linux")]
 pub mod supervise;
 #[cfg(target_os = "linux")]
+pub(crate) use linux::LOADER;
+#[cfg(target_os = "linux")]
 pub(in crate::sys) use linux::limits;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -408,6 +410,9 @@ pub struct ProcessSpec {
     /// The kernel read policy of a qualified team compiler. The child cannot remove it.
     #[cfg(target_os = "macos")]
     pub read_policy: Option<String>,
+    /// Declared compiler inputs. A missing rule permits ordinary host reads.
+    #[cfg(not(target_os = "macos"))]
+    pub read_policy: Option<Vec<PathBuf>>,
 }
 
 impl ProcessSpec {
@@ -445,7 +450,6 @@ impl ProcessSpec {
             observation: None,
             writes: Vec::new(),
             keeps: Vec::new(),
-            #[cfg(target_os = "macos")]
             read_policy: None,
         }
     }
@@ -1078,9 +1082,6 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
     #[cfg(target_os = "macos")]
     let (starter, case_start) = {
         let helper = unix::starter(spec, workload.is_none());
-        if spec.read_policy.is_some() && helper.is_none() {
-            return Err(io::Error::other("cannot start the team compiler under its read policy"));
-        }
         if helper.is_some() && token.test_memory() {
             if spec.writes.is_empty() && spec.keeps.is_empty() && spec.read_policy.is_none() {
                 // The pre-exec hook registers this group and its case scope before executing the test directly.
@@ -1103,6 +1104,10 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
     let original = routed.as_ref().map_or(original, |(spec, env)| (spec, env.as_slice()));
     #[cfg(target_os = "linux")]
     let starter = unix::starter(original.0, workload.is_none());
+    #[cfg(unix)]
+    if spec.read_policy.is_some() && starter.is_none() {
+        return Err(io::Error::other("cannot start the team compiler under its read policy"));
+    }
     #[cfg(target_os = "macos")]
     let helper_case = case_start == CaseStart::Helper;
     #[cfg(target_os = "linux")]
@@ -1225,14 +1230,7 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
         exit: Box::pin(async move {
             let child = waiting.child.as_mut().expect("the exit future owns its child");
             #[cfg(windows)]
-            windows::start(
-                child,
-                &environment,
-                &spec.writes,
-                spec.observation.as_ref(),
-                draft.as_deref(),
-            )
-            .await?;
+            windows::start(child, &environment, spec, draft.as_deref()).await?;
             child.wait().await
         }),
         stop: Box::pin(stop),

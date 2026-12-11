@@ -34,8 +34,9 @@ pub(super) struct Policy {
     pub(super) remote: Arc<Team>,
     host: Option<B3>,
     sample: std::num::NonZeroU32,
-    #[cfg(target_os = "macos")]
     tools: Arc<Vec<PathBuf>>,
+    #[cfg(windows)]
+    image: Option<PathBuf>,
 }
 
 pub(super) async fn policy(
@@ -83,14 +84,25 @@ pub(super) async fn policy(
     let selection = request.selection(cx, root).await?;
     let mut tools = Vec::new();
     let mut host = None;
-    if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+    if crate::toolchain::host().as_deref() == Some(&compiler.host)
+        && matches!(
+            compiler.host.as_str(),
+            "aarch64-apple-darwin"
+                | "x86_64-unknown-linux-gnu"
+                | "aarch64-unknown-linux-gnu"
+                | "x86_64-pc-windows-msvc"
+        )
         && let Some(pin) = &selection.pin
         && compiler.identity.field("commit-hash") == Some(pin.commit.as_str())
         && compiler.release == pin.release
         && !matches!(compiler.identity.basis, Basis::Local { manifest: None, .. })
-        && let Some(os) = *cx
-            .get::<Digest>(&PathBuf::from("/System/Library/CoreServices/SystemVersion.plist"))
-            .await?
+        && let Some(os) = runtime(
+            cx,
+            &compiler.host,
+            #[cfg(target_os = "linux")]
+            &mut tools,
+        )
+        .await?
     {
         let mut identity = Encoder::new(Domain::Fingerprint);
         identity.digest(&os);
@@ -106,7 +118,7 @@ pub(super) async fn policy(
         identity.bytes(pin.manifest.as_bytes());
         let mut complete = true;
         for subdir in [
-            PathBuf::from("lib"),
+            PathBuf::from(if cfg!(windows) { "bin" } else { "lib" }),
             PathBuf::from("lib/rustlib").join(&compiler.host).join("lib"),
         ] {
             let dir = sysroot.join(&subdir);
@@ -125,8 +137,9 @@ pub(super) async fn policy(
                 let file = dir.join(entry.name);
                 if !matches!(
                     file.extension().and_then(|s| s.to_str()),
-                    Some("dylib" | "rlib" | "rmeta" | "a")
-                ) {
+                    Some("dylib" | "rlib" | "rmeta" | "a" | "so" | "dll" | "lib")
+                ) && !entry.name.to_str().is_some_and(|name| name.contains(".so."))
+                {
                     continue;
                 }
                 if !installed {
@@ -146,20 +159,83 @@ pub(super) async fn policy(
     if host.is_none() {
         cx.runtime().notices().write(&Diagnostic::warning(
             "SR5080",
-            match std::env::consts::OS {
-                "linux" => "team builds stay local on Linux because the compiler policy enforces writes only",
-                "windows" => "team builds stay local on Windows because the compiler token permits undeclared reads",
-                _ => "team builds require a locked distribution compiler and a qualified macOS Arm64 read policy",
-            },
+            "team builds need a locked distribution compiler and a supported native runtime. Building locally",
         ));
     }
     Ok(Some(Policy {
         remote: Arc::new(remote),
         host,
         sample,
-        #[cfg(target_os = "macos")]
         tools: Arc::new(tools),
+        #[cfg(windows)]
+        image: None,
     }))
+}
+
+/// Bind the host runtime separately from the distribution. The Linux loader gets only the named files.
+async fn runtime(
+    cx: &mut Cx<'_>,
+    host: &str,
+    #[cfg(target_os = "linux")] tools: &mut Vec<PathBuf>,
+) -> Result<Option<B3>, Failed> {
+    if host == "aarch64-apple-darwin" {
+        return Ok(*cx
+            .get::<Digest>(&PathBuf::from("/System/Library/CoreServices/SystemVersion.plist"))
+            .await?);
+    }
+    let mut key = Encoder::new(Domain::Fingerprint);
+    key.str(host);
+    #[cfg(windows)]
+    {
+        let Some(root) = std::env::var_os("SystemRoot") else {
+            return Ok(None);
+        };
+        for file in [
+            "ntdll.dll",
+            "kernel32.dll",
+            "KernelBase.dll",
+            "ucrtbase.dll",
+            "userenv.dll",
+        ] {
+            let Some(digest) = *cx.get::<Digest>(&Path::new(&root).join("System32").join(file)).await? else {
+                return Ok(None);
+            };
+            key.digest(&digest);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let Some(digest) = *cx.get::<Digest>(&PathBuf::from(crate::sys::process::LOADER)).await? else {
+            return Ok(None);
+        };
+        key.digest(&digest);
+        let arch = if cfg!(target_arch = "x86_64") {
+            "/lib/x86_64-linux-gnu"
+        } else {
+            "/lib/aarch64-linux-gnu"
+        };
+        for dir in [arch, "/lib64", "/lib"] {
+            for name in [
+                "libc.so.6",
+                "libgcc_s.so.1",
+                "libm.so.6",
+                "libpthread.so.0",
+                "libdl.so.2",
+                "librt.so.1",
+                "libz.so.1",
+                "libstdc++.so.6",
+            ] {
+                let file = Path::new(dir).join(name);
+                if let Some(digest) = *cx.get::<Digest>(&file).await? {
+                    key.str(dir);
+                    key.str(name);
+                    key.digest(&digest);
+                    tools.push(file);
+                }
+            }
+        }
+    }
+    Ok(Some(key.finish()))
 }
 
 #[derive(Debug)]
@@ -169,15 +245,15 @@ pub(super) struct Build {
     /// The virtual package directory and its immutable source in the local store.
     pub(super) stored: Option<(PathBuf, PathBuf)>,
     expected: Option<B3>,
-    #[cfg(target_os = "macos")]
     pub(super) cwd: PathBuf,
-    #[cfg(target_os = "macos")]
     pub(super) tmp: PathBuf,
     stage: PathBuf,
     namespace: String,
     notices: rt::Notices,
-    #[cfg(target_os = "macos")]
-    pub(super) tools: Arc<Vec<PathBuf>>,
+    #[cfg(unix)]
+    tools: Arc<Vec<PathBuf>>,
+    #[cfg(windows)]
+    image: PathBuf,
     pub(super) private: Vec<Vec<u8>>,
     pub(super) portable: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -299,7 +375,7 @@ impl Exec<'_> {
         let checked = cx
             .runtime()
             .blocking(0, move || {
-                let src = fs::canonicalize(src)?;
+                let src = crate::sys::fs::real(&src)?;
                 for storage in [Some(store), stage].into_iter().flatten() {
                     let storage = crate::sys::fs::real(&storage)?;
                     if let Ok(rel) = storage.strip_prefix(&src)
@@ -439,6 +515,8 @@ impl Exec<'_> {
             .runtime()
             .blocking(0, move || {
                 fs::create_dir(&temp)?;
+                #[cfg(windows)]
+                crate::sys::fs::grant(&temp)?;
                 snapshot(&budget, &src, Some(&dest), 0, &mut (65536, 512 << 20))
             })
             .await;
@@ -452,6 +530,47 @@ impl Exec<'_> {
             ));
             return Ok(None);
         }
+        #[cfg(windows)]
+        let image = {
+            let policy = self.team.as_mut().expect("a team build has a policy");
+            if policy.image.is_none() {
+                let dest = operation.file("compiler");
+                let tools = Arc::clone(&policy.tools);
+                let root = self.sysroot.clone();
+                let copied = cx
+                    .runtime()
+                    .blocking(0, move || {
+                        fs::create_dir(&dest)?;
+                        crate::sys::fs::grant_read(&dest)?;
+                        for input in tools.iter().chain([&root.join("bin/rustc.exe")]) {
+                            let target = dest.join(input.strip_prefix(&root).map_err(io::Error::other)?);
+                            if input.is_dir() {
+                                fs::create_dir_all(&target)?;
+                            } else {
+                                fs::copy(input, target)?;
+                            }
+                        }
+                        let system = std::env::var_os("SystemRoot").ok_or_else(crate::format::team::invalid)?;
+                        fs::copy(
+                            Path::new(&system).join("System32/userenv.dll"),
+                            dest.join("bin/userenv.dll"),
+                        )?;
+                        Ok::<_, io::Error>(dest)
+                    })
+                    .await;
+                match copied {
+                    Ok(path) => policy.image = Some(path),
+                    Err(error) => {
+                        cx.runtime().notices().write(&Diagnostic::warning(
+                            "SR5080",
+                            format!("cannot isolate the compiler: {error}"),
+                        ));
+                        return Ok(None);
+                    }
+                }
+            }
+            policy.image.clone().expect("the compiler image exists")
+        };
         let mut private = Vec::new();
         let home = std::env::home_dir();
         for path in [self.root.as_path(), &self.sysroot, self.store.root(), &cwd]
@@ -474,15 +593,15 @@ impl Exec<'_> {
             observed,
             stored,
             expected,
-            #[cfg(target_os = "macos")]
             cwd,
-            #[cfg(target_os = "macos")]
             tmp,
             stage: stage.clone(),
             namespace: remote.namespace().to_owned(),
             notices: cx.runtime().notices(),
-            #[cfg(target_os = "macos")]
-            tools: Arc::clone(&self.team.as_ref().expect("a team build has a policy").tools),
+            #[cfg(unix)]
+            tools: Arc::clone(&policy.tools),
+            #[cfg(windows)]
+            image,
             portable: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         })))
     }
@@ -582,10 +701,9 @@ impl Build {
 }
 
 /// A protected compiler first uses the declared source snapshot. A failed qualification can produce only a local result.
-#[cfg(target_os = "macos")]
 pub(super) async fn compile(
     (runtime, token, stop): (&rt::Context, &rt::Token, &super::action::Stop),
-    spec: io::Result<crate::sys::process::ProcessSpec>,
+    spec: io::Result<(crate::sys::process::ProcessSpec, Option<(PathBuf, String)>)>,
     portable: &std::sync::atomic::AtomicBool,
     (store, dir): (&store::Store, &str),
     (index, heard): (usize, &super::action::Heard),
@@ -598,7 +716,10 @@ pub(super) async fn compile(
     let mut size = 0_usize;
     const LIMIT: usize = 1 << 20;
     let attempt = match spec {
-        Ok(spec) => {
+        Ok((spec, file)) => {
+            if let Some((path, text)) = file {
+                runtime.blocking(text.len(), move || fs::write(path, text)).await?;
+            }
             run_holding_output(
                 runtime,
                 &spec,
@@ -612,6 +733,8 @@ pub(super) async fn compile(
                         messages.push((index, msg));
                     }
                 },
+                None,
+                #[cfg(windows)]
                 None,
             )
             .await
@@ -633,7 +756,7 @@ pub(super) async fn compile(
             .iter()
             .find_map(|(_, item)| match item {
                 crate::format::rustc::Message::Diagnostic(d) if d.is_error() => Some(d.message()),
-                crate::format::rustc::Message::Text(line) => Some(line.clone()),
+                crate::format::rustc::Message::Text(line) if !line.trim().is_empty() => Some(line.clone()),
                 _ => None,
             })
             .unwrap_or_else(|| result.status.ended(None)),
@@ -650,7 +773,6 @@ pub(super) async fn compile(
     Ok(None)
 }
 
-#[cfg(target_os = "macos")]
 impl Build {
     pub(super) fn confine(
         &self,
@@ -658,51 +780,8 @@ impl Build {
         (store, sysroot): (&Path, &Path),
         out: &Path,
         deps: &[PathBuf],
-        argfile: Option<&Path>,
-    ) -> io::Result<()> {
-        let quote = |path: &Path| -> io::Result<String> {
-            let path = match fs::canonicalize(path) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound && Some(path) == argfile => {
-                    fs::canonicalize(path.parent().ok_or_else(crate::format::team::invalid)?)?
-                        .join(path.file_name().ok_or_else(crate::format::team::invalid)?)
-                }
-                result => result?,
-            };
-            let text = path
-                .to_str()
-                .filter(|s| !s.chars().any(char::is_control))
-                .ok_or_else(|| io::Error::other("a team input path has no portable spelling"))?;
-            Ok(format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"")))
-        };
-        let (src, tmp, dst, compiler, tools) = (
-            quote(&self.cwd)?,
-            quote(&self.tmp)?,
-            quote(out)?,
-            quote(&spec.program)?,
-            quote(sysroot)?,
-        );
-        let mut files = String::new();
-        let mut parents = String::new();
-        for path in self.tools.iter().chain(deps).map(PathBuf::as_path).chain(argfile) {
-            let name = quote(path)?;
-            use std::fmt::Write as _;
-            write!(files, " (literal {name})").expect("writing a String succeeds");
-            parents.push(' ');
-            parents.push_str(&name);
-        }
-        if files.len() + parents.len() > 80000 {
-            return Err(io::Error::other(
-                "the team compiler input policy exceeds its size limit",
-            ));
-        }
-        spec.read_policy = Some(format!(
-            r#"(version 1)(deny default)(import "dyld-support.sb")
-(allow process-exec (literal {compiler}))(allow sysctl-read)(allow signal (target self))
-(allow file-map-executable (literal {compiler}){files})
-(allow file-read* (literal {compiler}) (subpath {src}) (subpath {dst}) (subpath {tmp}) (literal "/dev/null"){files})
-(allow file-read-metadata file-test-existence (path-ancestors {src} {dst} {tmp} {tools} {compiler}{parents}))
-(allow file-write* (subpath {dst}) (subpath {tmp}) (literal "/dev/null"))"#
-        ));
+        op: &Operation,
+    ) -> io::Result<Option<(PathBuf, String)>> {
         if let Some((prefix, _)) = &self.stored {
             // rustc records this relative spelling in both file!() and dep-info.
             for arg in &mut spec.args {
@@ -711,8 +790,8 @@ impl Build {
                 }
             }
         }
-        spec.dir = fs::canonicalize(&self.cwd)?;
-        let physical_store = fs::canonicalize(store)?;
+        spec.dir = crate::sys::fs::real(&self.cwd)?;
+        let physical_store = crate::sys::fs::real(store)?;
         if physical_store != store {
             // The kernel grants the physical path. rustc probes each --extern and -L input by the spelling it receives.
             for arg in &mut spec.args {
@@ -729,16 +808,27 @@ impl Build {
         spec.writes.clear();
         spec.keeps.clear();
         spec.observation = None;
+        // Keep SUBROSA_TRACE itself. Its distinct prefix stops an outer tracer from injecting its library into rustc.
         spec.env.retain(|(k, _)| {
             !k.to_str().is_some_and(|k| {
-                crate::exec::trace::temporary(k) || k.starts_with("DYLD_") || k.starts_with("SUBROSA_TRACE_")
+                crate::exec::trace::temporary(k)
+                    || k.starts_with("DYLD_")
+                    || k.starts_with("LD_")
+                    || k.starts_with("SUBROSA_TRACE_")
             })
         });
         spec.env
-            .extend(crate::exec::trace::temporaries(&fs::canonicalize(&self.tmp)?));
+            .extend(crate::exec::trace::temporaries(&crate::sys::fs::real(&self.tmp)?));
+        #[cfg(windows)]
+        {
+            spec.program = self.image.join("bin/rustc.exe");
+            spec.terminal = false;
+        }
         for (from, to) in [
             (physical_store.as_path(), "/subrosa/store"),
             (sysroot, "/subrosa/toolchain"),
+            #[cfg(windows)]
+            (self.image.as_path(), "/subrosa/toolchain"),
             (&spec.dir, "."),
             (out, "/subrosa/store/output"),
         ] {
@@ -748,6 +838,68 @@ impl Build {
             value.push(to);
             spec.args.push(value);
         }
-        Ok(())
+        let file = super::action::argument_file(op, &mut spec.args);
+        let argfile = file.as_ref().map(|(path, _)| path.as_path());
+        #[cfg(target_os = "macos")]
+        {
+            let quote = |path: &Path| -> io::Result<String> {
+                let path = match fs::canonicalize(path) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound && Some(path) == argfile => {
+                        fs::canonicalize(path.parent().ok_or_else(crate::format::team::invalid)?)?
+                            .join(path.file_name().ok_or_else(crate::format::team::invalid)?)
+                    }
+                    result => result?,
+                };
+                let text = path
+                    .to_str()
+                    .filter(|s| !s.chars().any(char::is_control))
+                    .ok_or_else(|| io::Error::other("a team input path has no portable spelling"))?;
+                Ok(format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"")))
+            };
+            let (src, tmp, dst, compiler, tools) = (
+                quote(&self.cwd)?,
+                quote(&self.tmp)?,
+                quote(out)?,
+                quote(&spec.program)?,
+                quote(sysroot)?,
+            );
+            let mut files = String::new();
+            let mut parents = String::new();
+            for path in self.tools.iter().chain(deps).map(PathBuf::as_path).chain(argfile) {
+                let name = quote(path)?;
+                use std::fmt::Write as _;
+                write!(files, " (literal {name})").expect("writing a String succeeds");
+                parents.push(' ');
+                parents.push_str(&name);
+            }
+            if files.len() + parents.len() > 80000 {
+                return Err(io::Error::other(
+                    "the team compiler input policy exceeds its size limit",
+                ));
+            }
+            spec.read_policy = Some(format!(
+                r#"(version 1)(deny default)(import "dyld-support.sb")
+(allow process-exec (literal {compiler}))(allow sysctl-read)(allow signal (target self))
+(allow file-map-executable (literal {compiler}){files})
+(allow file-read* (literal {compiler}) (subpath {src}) (subpath {dst}) (subpath {tmp}) (literal "/dev/null"){files})
+(allow file-read-metadata file-test-existence (path-ancestors {src} {dst} {tmp} {tools} {compiler}{parents}))
+(allow file-write* (subpath {dst}) (subpath {tmp}) (literal "/dev/null"))"#
+            ));
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            spec.writes = vec![out.to_owned(), self.tmp.clone()];
+            #[cfg(target_os = "linux")]
+            let inputs = self.tools.iter().cloned();
+            #[cfg(windows)]
+            let inputs = [self.cwd.clone(), self.image.clone()].into_iter();
+            spec.read_policy = Some(
+                inputs
+                    .chain(deps.iter().cloned())
+                    .chain(argfile.map(Path::to_owned))
+                    .collect(),
+            );
+        }
+        Ok(file)
     }
 }

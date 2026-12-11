@@ -85,7 +85,7 @@ fn signer(scratch: &Scratch, remote: &str) -> Command {
 }
 
 /// Use the pinned distribution files for the signed action vector. Extra host components change its compiler inputs.
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(target_os = "macos")]
 fn compiler(scratch: &Scratch) -> String {
     use std::{fs, path::Path};
     let source = Path::new(super::pinned::sysroot());
@@ -109,6 +109,11 @@ fn compiler(scratch: &Scratch) -> String {
     }
     fs::write(root.join(rustlib).join("components"), components.join("\n")).unwrap();
     format!("toolchains.{}={}", super::pinned::channel(), root.display())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn compiler(_: &Scratch) -> String {
+    format!("toolchains.{}={}", super::pinned::channel(), super::pinned::sysroot())
 }
 
 /// Only a protected push publishes the signed closure. A duplicate checks the bytes that already occupy its address.
@@ -343,7 +348,6 @@ fn oci_conflicts_verify_the_referenced_layer() {
 }
 /// A fresh store restores the exact library and object time. Missing or untrusted data can never become a local hit.
 /// Two empty stores must produce the same action and tree. A source outside the package must stay local.
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
     use std::fs;
@@ -385,20 +389,23 @@ fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
     let second = project("team-second");
     let b = staged(&second, build(&second, &setting));
     assert_eq!(&a[..2], &b[..2]);
-    // The pinned compiler gives a portable tree. The action also includes the observation version and the producer OS.
-    let (action, tree) = a[1].split_once(' ').unwrap();
-    assert_eq!(
-        tree,
-        "b3:e5a128a208147e2469d6f2f328d5f251540893935d0edeb8c3cacadd79afa9d7"
-    );
-    let system = subrosa::digest::B3::of(&fs::read("/System/Library/CoreServices/SystemVersion.plist").unwrap());
-    if system.to_string() == "b3:0f11d45c417e61aeb5a0f34aa1e8d0eac4a02c7f2e341b797585fe3cf911f7d4" {
+    #[cfg(target_os = "macos")]
+    {
+        // The pinned compiler gives a portable tree. The action also includes the observation version and the producer OS.
+        let (action, tree) = a[1].split_once(' ').unwrap();
         assert_eq!(
-            action,
-            "b3:0f08d110e38840c0405cce24e607786d8f9be9bb9ddc4462f7475f5218ffba7e"
+            tree,
+            "b3:e5a128a208147e2469d6f2f328d5f251540893935d0edeb8c3cacadd79afa9d7"
         );
-    } else {
-        eprintln!("Team release fixture on {system}: {action} {tree}");
+        let system = subrosa::digest::B3::of(&fs::read("/System/Library/CoreServices/SystemVersion.plist").unwrap());
+        if system.to_string() == "b3:0f11d45c417e61aeb5a0f34aa1e8d0eac4a02c7f2e341b797585fe3cf911f7d4" {
+            assert_eq!(
+                action,
+                "b3:d0ce2925a7ecc8cfa63977fb2bd8a5170ca6b526becf12d13c7a54dacf0b4c08"
+            );
+        } else {
+            eprintln!("Team release fixture on {system}: {action} {tree}");
+        }
     }
     output(&mut signer(&first, &setting), 0);
     let sample = project("team-sample");
@@ -416,6 +423,7 @@ fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
     let consumer = project("team-consumer");
     let hit = output(&mut build(&consumer, &setting), 0);
     assert!(hit.contains("\"compiled\":0,\"reused\":1"), "{hit}");
+    assert!(hit.contains("\"type\":\"remote-cache\",\"hits\":1"), "{hit}");
     assert!(!hit.contains("\"event\":\"start\""));
     let find = |s: &Scratch, name: &str| {
         fs::read_dir(s.0.join("store/out"))
@@ -497,7 +505,8 @@ fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
         "{local}"
     );
     let physical = project("team-path");
-    let name = fs::canonicalize(&*physical.0).unwrap().to_str().unwrap().to_owned();
+    let name = fs::canonicalize(&*physical.0).unwrap();
+    let name = name.to_str().unwrap();
     physical.write("util/src/lib.rs", &format!("pub static LOCATION: &[u8] = b{name:?};"));
     let local = output(
         protected(&mut build(&physical, &setting)).env("SUBROSA_REMOTE_STAGE", physical.0.join("handoff")),
@@ -509,7 +518,10 @@ fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
     outside.write("private", "local only");
     outside.write(
         "util/src/lib.rs",
-        "pub const PRIVATE: &[u8] = include_bytes!(\"../../private\");",
+        &format!(
+            "pub const PRIVATE: &[u8] = include_bytes!({:?});",
+            outside.0.join("private")
+        ),
     );
     let fallback = output(
         protected(&mut build(&outside, &setting)).env("SUBROSA_REMOTE_STAGE", outside.0.join("handoff")),
@@ -520,7 +532,6 @@ fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
 }
 
 /// A registry library retains its published file!() spelling when a fresh checkout restores it and its dependent.
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn registry_paths_survive_a_fresh_team_restore() {
     use super::sources::{registry_line, registry_tree};
@@ -547,7 +558,7 @@ fn registry_paths_survive_a_fresh_team_restore() {
             "util/src/lib.rs",
             r#"const _: () = {
     let actual = leaf::SOURCE.as_bytes();
-    let expected = b"leaf-1.0.0/src/lib.rs";
+    let expected = if cfg!(windows) { br"leaf-1.0.0\src\lib.rs" } else { b"leaf-1.0.0/src/lib.rs" };
     assert!(actual.len() == expected.len());
     let mut i = 0;
     while i < expected.len() { assert!(actual[i] == expected[i]); i += 1; }

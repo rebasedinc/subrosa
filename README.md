@@ -72,9 +72,9 @@ Each tool ran once. The first edit took the same time to three decimal places. [
   An unchanged macOS Arm64 Cranelift build started zero compilers. A changed library or incomplete evidence triggers another compile. [Choose a backend](docs/guides/manifest.md#profiles)
 - **CI.** The GitHub Action installs the signed CLI release. By default, it restores the repository cache and saves it on default-branch pushes.
   Native projects can select required checks, split them across jobs, and verify that the jobs covered the plan. [CI guide](docs/guides/ci.md)
-- **Team builds.** A separate CI job signs protected-branch builds and publishes eligible release libraries to your team's storage. A fresh Mac verifies each result before reuse.
-  The v0.1 team store supports native macOS Arm64 libraries with a locked compiler and its default backend.
-  Subrosa keeps build scripts, procedural macros, incremental compiles, and units with custom compiler flags local. Linux and Windows use local stores.
+- **Team builds.** A separate CI job signs release libraries from protected branches. Each reader verifies the signature and the files before reuse.
+  This checkout supports native libraries on macOS Arm64, GNU/Linux x64 and Arm64, and Windows x64 with MSVC.
+  The published 0.1.0 release supports team builds on macOS Arm64 only.
 
   An earlier team-cache trial with a protected release build of `regex-syntax` 0.8.12 took 2.585 s, plus 55 ms to sign and publish.
   A fresh store restored it over loopback in 504 ms. Cold Cargo took 2.028 s. The next local build made zero S3 requests. [Team cache setup and eligibility](docs/guides/ci.md#share-a-protected-branchs-builds)

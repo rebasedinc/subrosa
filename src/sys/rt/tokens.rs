@@ -1328,7 +1328,8 @@ mod host {
         /// pool that was out has room when it returns.
         #[expect(unsafe_code, reason = "a Windows call")]
         pub(super) fn create(_dir: &Path, name: &str, (free, tokens): (usize, usize)) -> io::Result<(Self, String)> {
-            let auth = format!("sr-jobserver-{name}");
+            // Restricted compilers resolve unqualified names in a private object directory.
+            let auth = format!(r"Global\sr-jobserver-{name}");
             let wide: Vec<u16> = auth.encode_utf16().chain([0]).collect();
             let count = |count| i32::try_from(count).map_err(io::Error::other);
             let (free, most) = (count(free)?, count(tokens)?);

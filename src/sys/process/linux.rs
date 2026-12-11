@@ -552,6 +552,13 @@ struct Beneath {
     parent_fd: i32,
 }
 
+/// The ELF interpreter of the supported GNU compilers. The kernel opens it for execution with rustc.
+pub(crate) const LOADER: &str = if cfg!(target_arch = "x86_64") {
+    "/lib64/ld-linux-x86-64.so.2"
+} else {
+    "/lib/ld-linux-aarch64.so.1"
+};
+
 /// The ABI of Landlock that the kernel serves, or 0 when it serves none.
 pub(super) fn landlock() -> i64 {
     /// `LANDLOCK_CREATE_RULESET_VERSION`: the call gives the ABI, and takes no ruleset.
@@ -572,23 +579,32 @@ pub(super) fn landlock() -> i64 {
 /// Lets this process, and each process that it starts, write only below `dirs` (Landlock), and gain no privilege by an
 /// exec. A path of `dirs` that another process removed allows nothing. `false` when the kernel serves no ABI 2.
 /// Landlock only allows, so it keeps no directory of `kept` among paths that stay writable.
-pub(super) fn contain(dirs: &[PathBuf], kept: &[PathBuf]) -> io::Result<bool> {
+/// A team compiler also needs ABI 3. It can read the source tree and the listed inputs.
+pub(super) fn contain(dirs: &[PathBuf], kept: &[PathBuf], compiler: Option<(&Path, &[PathBuf])>) -> io::Result<bool> {
+    if !kept.is_empty() {
+        return Err(io::Error::other(
+            "Landlock keeps no directory read-only among writable ones",
+        ));
+    }
+    const EXECUTE: u64 = 1;
+    const READ_FILE: u64 = 1 << 2;
+    const READ_DIR: u64 = 1 << 3;
     use std::os::{
         fd::{FromRawFd, OwnedFd, RawFd},
         unix::fs::OpenOptionsExt,
     };
     /// `LANDLOCK_RULE_PATH_BENEATH`.
     const BENEATH: u32 = 1;
-    if !kept.is_empty() {
-        return Err(io::Error::other(
-            "Landlock keeps no directory read-only among writable ones",
-        ));
-    }
     let abi = landlock();
+    if compiler.is_some() && abi < 3 {
+        return Err(io::Error::other("the team compiler needs Landlock ABI 3"));
+    }
     if abi < 2 {
         return Ok(false);
     }
-    let handled = if abi >= 3 { WRITES | TRUNCATE } else { WRITES };
+    let writes = if abi >= 3 { WRITES | TRUNCATE } else { WRITES };
+    let reads = if compiler.is_some() { READ_FILE | READ_DIR } else { 0 };
+    let handled = writes | reads | if compiler.is_some() { EXECUTE } else { 0 };
     let attributes = Ruleset {
         handled_access_fs: handled,
     };
@@ -609,19 +625,20 @@ pub(super) fn contain(dirs: &[PathBuf], kept: &[PathBuf]) -> io::Result<bool> {
     // SAFETY: the call returned a new descriptor, which nothing else owns.
     #[expect(unsafe_code, reason = "the descriptor of a new ruleset")]
     let ruleset = unsafe { OwnedFd::from_raw_fd(ruleset) };
-    for dir in dirs {
+    let allow = |dir: &Path, access: u64| -> io::Result<()> {
         let opened = fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_PATH | libc::O_CLOEXEC)
             .open(dir);
         let entry = match opened {
             Ok(entry) => entry,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) if compiler.is_none() && error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error),
         };
         let rights = match entry.metadata()?.is_dir() {
-            true => handled,
-            false => handled & FILE_WRITES,
+            true if access == READ_FILE => READ_DIR,
+            true => access,
+            false => access & (FILE_WRITES | READ_FILE | EXECUTE),
         };
         let rule = Beneath {
             allowed_access: rights,
@@ -640,6 +657,19 @@ pub(super) fn contain(dirs: &[PathBuf], kept: &[PathBuf]) -> io::Result<bool> {
         };
         if added != 0 {
             return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    };
+    for dir in dirs {
+        allow(dir, writes | reads)?;
+    }
+    if let Some((program, inputs)) = compiler {
+        allow(program, EXECUTE | READ_FILE)?;
+        allow(Path::new(LOADER), EXECUTE | READ_FILE)?;
+        allow(Path::new("."), reads)?;
+        allow(Path::new("/dev/null"), READ_FILE | (1 << 1))?;
+        for file in inputs {
+            allow(file, READ_FILE)?;
         }
     }
     // SAFETY: both calls take plain integers and the descriptor of the ruleset.

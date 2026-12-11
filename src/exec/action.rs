@@ -2181,12 +2181,6 @@ impl Exec<'_> {
             )),
             _ => None,
         };
-        // A compile on Windows takes its arguments from a file: a command line there holds 32,767 characters. Elsewhere
-        // only a long command line does (`ARG_MAX`), so no compile writes a file. A run takes no argument.
-        let file = match run {
-            true => None,
-            false => argument_file(&miss.operation, &mut args),
-        };
         // A process that no tracer enters takes the private temporary directory too, which its rule lets it write. So
         // does a traced action of a build with no tracer, such as one that only an outer run traces.
         if miss.trace.is_none() {
@@ -2239,7 +2233,6 @@ impl Exec<'_> {
         if let Some((library, prefix)) = observer {
             spec.observe(library, &prefix);
         }
-        #[cfg(target_os = "macos")]
         let confinement = miss.team.as_ref().map(|build| {
             let mut inputs = Vec::new();
             for dep in &self.units.libraries(unit) {
@@ -2261,9 +2254,9 @@ impl Exec<'_> {
                     (self.store.root(), &self.sysroot),
                     &out,
                     &inputs,
-                    file.as_ref().map(|(p, _)| p.as_path()),
+                    &miss.operation,
                 )
-                .map(|()| strict);
+                .map(|file| (strict, file));
             (
                 policy,
                 Arc::clone(&build.portable),
@@ -2271,6 +2264,7 @@ impl Exec<'_> {
                 miss.dir.clone(),
             )
         });
+        let file = (!run).then(|| argument_file(&miss.operation, &mut spec.args)).flatten();
         async move {
             let ended = async {
                 #[cfg(target_os = "macos")]
@@ -2279,7 +2273,7 @@ impl Exec<'_> {
                         .blocking(0, move || crate::sys::fs::relink(&source, &link, false))
                         .await?;
                 }
-                let files = facts.into_iter().chain(file);
+                let files = facts.into_iter();
                 #[cfg(target_os = "macos")]
                 let files = files.chain(
                     bundle_info
@@ -2311,13 +2305,6 @@ impl Exec<'_> {
                         .blocking(project.1.len(), move || super::cases::create(&project))
                         .await?;
                 }
-                // The standard error of a build script is not rustc, so it gives no message.
-                #[cfg(windows)]
-                let projection = match &draft {
-                    Some(source) => source.prepare(runtime, stop.wait()).await,
-                    None => None,
-                };
-                #[cfg(target_os = "macos")]
                 if let Some((policy, portable, store, dir)) = confinement
                     && let Some(result) = super::team::compile(
                         (runtime, &token, stop),
@@ -2330,6 +2317,15 @@ impl Exec<'_> {
                 {
                     return Ok(result);
                 }
+                if let Some((path, text)) = file {
+                    runtime.blocking(text.len(), move || std::fs::write(path, text)).await?;
+                }
+                // The standard error of a build script is not rustc, so it gives no message.
+                #[cfg(windows)]
+                let projection = match &draft {
+                    Some(source) => source.prepare(runtime, stop.wait()).await,
+                    None => None,
+                };
                 let result = process::run_holding_output(
                     runtime,
                     &spec,
@@ -3292,7 +3288,7 @@ impl Sink for Compiling<'_> {
 /// The argument file that the command line `args` takes, in `operation`: its path and its text. A command line takes
 /// one on Windows, and elsewhere when it is longer than [`LINE`], if each argument is one line of text. `args` then
 /// names the file.
-fn argument_file(operation: &Operation, args: &mut Vec<OsString>) -> Option<(PathBuf, String)> {
+pub(super) fn argument_file(operation: &Operation, args: &mut Vec<OsString>) -> Option<(PathBuf, String)> {
     if !cfg!(windows) && args.iter().map(|arg| arg.len() + 1).sum::<usize>() <= LINE {
         return None;
     }

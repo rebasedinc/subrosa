@@ -244,7 +244,9 @@ The shared filesystem must support atomic hard links. Cloud and registry clients
 2. On the signing machine, run `sr store publish --verifier acme-ci` with that secret in the environment. Copy the public output.
 3. Set the repository variable `SUBROSA_REMOTE` to your record endpoint, a space, and the public verifier. Use the same setting on developer machines.
 4. Give readers permission to get objects and detect missing keys. Give the signing job permission to create objects under `team-v1/acme-ci/`.
-5. Run one macOS Arm64 build job and a separate signing job. Pin both uses of the action to the same action commit.
+5. Run a protected build and a separate signing job. Pin both to the same action commit and CLI version.
+
+The example pins the published 0.1.0 release. Its team builds require macOS Arm64.
 
 ```yaml
 on: [push, pull_request]
@@ -287,11 +289,24 @@ For a public bucket, omit the two reader credentials. Give a private bucket's bu
 Keep write credentials and the signing seed in the protected `team-signing` environment.
 Restrict that environment to the protected branches. The signing job receives the build's files and runs no project command.
 
-A macOS Arm64 producer runs native library compiles in a private source tree with an enforced read policy.
+This checkout also supports GNU/Linux x64 and Arm64 and Windows x64 with MSVC.
+Use these steps with a CLI that you build from source.
+
+1. Use the same revision for producers, signers, and consumers.
+2. On the protected producer, set `SUBROSA_REMOTE_STAGE` to an empty directory outside the checkout.
+3. Run `sr build --release`. Transfer that directory to the signing job as a private artifact.
+4. On the signer, set `SUBROSA_REMOTE_STAGE` to the downloaded directory. Run `sr store publish` with the signing key.
+5. On a matching host, use an empty `SUBROSA_STORE` and the public verifier. Run `sr build --release --format json`.
+   Check for a positive `hits` value in the `remote-cache` record.
+
+Each producer restricts compiler reads to the package snapshot, dependencies, compiler, and system runtime.
+Linux producers need Landlock ABI 3 or later. Windows producers use a restricted process token.
+On the first eligible miss, a Windows producer makes a private compiler copy for the build. Readers need no copy.
+If the host cannot enforce the rule, Subrosa reports SR5080 and keeps the build local.
+Each host architecture, runtime, and compiler has a separate cache key.
 Eligible workspace and registry libraries can share results. A restored registry library keeps its published path in `file!()`.
 The project must lock its compiler. Build scripts, procedural macros, custom compiler flags, and incremental compilations stay local.
 A library that needs a file outside its package can still build locally.
-Linux x64, Linux Arm64, and Windows x64 builds report SR5080 and use their local stores.
 
 Each signed record identifies the output tree, file sizes, and object times.
 Subrosa verifies the signature, namespace, tree, and each blob before it uses the result.

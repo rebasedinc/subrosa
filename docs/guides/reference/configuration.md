@@ -19,6 +19,7 @@ The machine configuration file is `subrosa/config.toml` in the configuration dir
 | `verify-sample` | `SUBROSA_VERIFY_SAMPLE` | Rebuild one in N team hits on protected producers. The default is 1/64. |
 | `remote-stage` | `SUBROSA_REMOTE_STAGE` | The private handoff directory for a protected branch build and its separate signing job. |
 | `jobs` | `SUBROSA_JOBS` | The most actions and tool threads that run at once. The default is the available parallelism. |
+| `generated-paths` | `SUBROSA_GENERATED_PATHS` | Source names for generated files in local incremental builds. The default `versioned` keeps compiler work when the output directory changes. `canonical` gives the same displayed name across generations. |
 | `index` | `SUBROSA_INDEX` | The index of the `crates-io` registry: the URL of a sparse index, or a directory in its layout. An empty value names none. |
 | `dist` | `SUBROSA_DIST` | The dist of Rust: its URL, by default `https://static.rust-lang.org/dist`, a mirror of it, or a directory in its layout. `subrosa.lock` records the build toolchain from its channel manifest. subrosa installs that toolchain from the dist when no machine key names it and rustup holds no `rustc` of it with the standard library of each target and each component of the root `[toolchain] components`. An empty value names none. |
 | `releases` | `SUBROSA_RELEASES` | The URL of the releases of sr on GitHub, or a directory with the signed archives of one release. The default is the releases of `github.com/rebasedinc/subrosa`. |

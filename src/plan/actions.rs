@@ -140,6 +140,17 @@ impl Query for Lowered {
                         && project::split_debug(code.flags(&names)).0.or(code.split_debuginfo) == Some("unpacked")
                 })
             };
+        let paths = cx
+            .get::<project::config::Machine>(&"generated-paths".to_owned())
+            .await?;
+        let versioned_paths = match paths.as_deref().unwrap_or(project::config::GENERATED_PATHS) {
+            "canonical" => false,
+            "versioned" => true,
+            value => {
+                let message = format!("`generated-paths` takes `canonical` or `versioned`. It received `{value}`");
+                return Err(vec![Diagnostic::error("SR1016", message)]);
+            }
+        };
         let mut lowering = Lowering {
             abi,
             package,
@@ -165,6 +176,7 @@ impl Query for Lowered {
             backends: toolchain::selected_backends(cx, &platform.toolchain, &units, &root.dir).await?,
             release,
             once: request.once || old_unpacked,
+            versioned_paths,
             tests: request.tests,
             nightly: platform.toolchain.nightly(),
             sanitizer: request.sanitizer,
@@ -312,6 +324,7 @@ const EXTERNAL_PACKAGE: u8 = 6;
 const BACKEND: u8 = 7;
 const BACKEND_HOST: u8 = 8;
 const SCRIPT_VARIABLE: u8 = 9;
+const GENERATED_DIRECTORY: u8 = 10;
 
 impl Lowering {
     /// The twin of each host library: the library of the target role of the same crate, with the
@@ -690,6 +703,12 @@ impl Key<'_> {
     pub(crate) fn external_package(&mut self, dir: &Path) {
         self.e.tag(EXTERNAL_PACKAGE);
         self.e.bytes(&native::bytes(dir.as_os_str()));
+    }
+
+    /// A generated source can embed its immutable directory name through `file!()`.
+    pub(crate) fn generated_directory(&mut self, dir: &str) {
+        self.e.tag(GENERATED_DIRECTORY);
+        self.e.str(dir);
     }
 
     /// A script can enumerate its environment. An earlier run cannot record a name added later.

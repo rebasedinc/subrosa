@@ -94,10 +94,14 @@ fn user_dir(env: &FastMap<String, String>, dir: Dir) -> Option<PathBuf> {
     }
 }
 
+/// The source names for generated files when the machine has no preference.
+pub(crate) const GENERATED_PATHS: &str = "versioned";
+
 /// The default of `key`, if it has one here.
 fn default(key: &str, env: &FastMap<String, String>) -> Option<String> {
     match key {
         "store" => user_dir(env, Dir::Cache).map(|dir| dir.join(crate::NAME).display().to_string()),
+        "generated-paths" => Some(GENERATED_PATHS.to_owned()),
         "index" => Some("https://index.crates.io/".to_owned()),
         "dist" => Some("https://static.rust-lang.org/dist".to_owned()),
         "releases" => Some(format!("{}/releases", crate::REPOSITORY)),

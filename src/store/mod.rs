@@ -1576,9 +1576,8 @@ impl Operation {
 
     /// Gives the tree `tree` that a run of a build script sealed in `dir` its one directory: the directory of the first
     /// run that sealed this tree and that still stands, else `dir`. Also gives the file of the record, for the flush.
-    /// The tree is the key of the record, so a sweep takes the record with its directory. A consumer keys the tree of
-    /// a run and not its path, but rustc keeps an incremental session only while each path of `--remap-path-prefix`
-    /// stays. With one directory, each worktree and each revision with an equal tree gives rustc equal arguments.
+    /// A sweep removes this record with its directory. Equal trees share a directory across worktrees and revisions.
+    /// This keeps the compiler arguments stable for canonical names. It keeps versioned source names equal too.
     pub(crate) fn first(
         &self,
         store: &Store,

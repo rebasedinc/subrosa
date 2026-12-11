@@ -3591,7 +3591,7 @@ mod build_abi {
             "--extern core2=<core2 Lib>/libcore2-#core2.rmeta",
             DERIVE,
             LINTS,
-            "--remap-path-prefix=<run app>=target",
+            "--remap-path-prefix=<store>/out=target/generated",
             "--remap-path-prefix=<split>",
         ])
     }
@@ -3658,7 +3658,7 @@ mod build_abi {
             "--extern core2=<core2 Lib>/libcore2-#core2.rlib",
             DERIVE,
             LINTS,
-            "--remap-path-prefix=<run app>=target",
+            "--remap-path-prefix=<store>/out=target/generated",
             "--remap-path-prefix=<split>",
         ]);
         let env = line(&[
@@ -3708,6 +3708,10 @@ mod build_abi {
                      -C overflow-checks=off -C embed-bitcode=no -C strip=debuginfo";
         let lib = (action(&built, "<app Lib>").replace(&format!("{DEBUG} -C split-debuginfo=unpacked"), optimized))
             .replace(" -C incremental=<incremental>", "")
+            .replace(
+                "--remap-path-prefix=<store>/out=target/generated",
+                "--remap-path-prefix=<run app>=target",
+            )
             .replace(" --remap-path-prefix=<split>", "")
             .replace("OUT_DIR=<run app>/debug/", "OUT_DIR=<run app>/release/");
         assert_eq!(action(&released, "<app Lib>"), lib);

@@ -1208,6 +1208,11 @@ impl Exec<'_> {
                 key.script_variable(name);
             }
         }
+        if let Some(producer) = self.lowering.versioned_run(self.units, &names, index)
+            && let Some(dir) = self.dir(producer as usize)
+        {
+            key.generated_directory(dir);
+        }
         let (place, [_, dir]) = crate::toolchain::lower::package_dir(&names, &self.units.units[unit], None);
         if place == Symbol::ExternalRoot {
             key.external_package(&crate::sys::fs::normal(&self.root.join(dir)));

@@ -1516,8 +1516,8 @@ const STABLE: &[(&str, &str)] = &[
 const TWO: &str = "pub mod a {\n    pub fn a() -> u32 {\n        1\n    }\n}\n\npub mod b {\n    pub fn b() -> u32 {\n        2\n    }\n}\n";
 
 /// Contract: an incremental library keeps the code of each codegen unit that an edit leaves
-/// unchanged, also after its archive gets stable object names. Catches a rewrite of a file of the slot, which rustc
-/// reads as a work product of its next session, so that it compiles each codegen unit again. Oracle: rustc links or
+/// unchanged across generated output directories and stable archive names. A changed remap argument discards the
+/// compiler session. A write through an archive into its slot also destroys reusable work. Oracle: rustc links or
 /// copies a reused object into its new session, which keeps its modification time, and writes a new file for each
 /// codegen unit that it compiles again (`rustc_incremental`, work products). The module `b` of `two` does not change,
 /// so its object keeps its time, and the published archive names each object with the suffix `0000000`.
@@ -1525,6 +1525,26 @@ const TWO: &str = "pub mod a {\n    pub fn a() -> u32 {\n        1\n    }\n}\n\n
 fn an_incremental_library_reuses_its_code_after_its_archive_gets_stable_names() {
     let scratch = Scratch::new();
     let root = scratch.write("stable", STABLE);
+    let two_dir = root.join("two");
+    fs::write(two_dir.join("input"), "1").unwrap();
+    fs::write(
+        two_dir.join("build.rs"),
+        r#"fn main() {
+    let out = std::env::var("OUT_DIR").unwrap();
+    std::fs::copy("input", format!("{out}/number.rs")).unwrap();
+    println!("cargo::rerun-if-changed=input");
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        two_dir.join("src/lib.rs"),
+        TWO.replace(
+            "        1",
+            r#"        include!(concat!(env!("OUT_DIR"), "/number.rs"))"#,
+        ),
+    )
+    .unwrap();
     let store = scratch.store();
     let two = |outcome: &Outcome| {
         (outcome.done())
@@ -1574,7 +1594,7 @@ fn an_incremental_library_reuses_its_code_after_its_archive_gets_stable_names() 
         "the member name and the link reference of each object have the stable suffix"
     );
     let kept = objects(&before);
-    fs::write(root.join("two/src/lib.rs"), TWO.replace("        1\n", "        3\n")).unwrap();
+    fs::write(two_dir.join("input"), "3").unwrap();
     let (edited, _) = scratch.build(&root);
     let (after, _) = two(&edited);
     assert_ne!(after.dir, before.dir);
@@ -4197,15 +4217,9 @@ fn a_slot_from_another_worktree_gives_the_program_of_its_own_sources() {
     );
 }
 
-/// Contract (one directory for each tree of a build script, `Operation::first`): each compile of a package names the
-/// output directory of its build script in `--remap-path-prefix`, and rustc keeps an incremental session only while
-/// that path stays. So two runs of a build script that seal equal trees give their compiles one directory, in each
-/// worktree and at each revision. A run keeps its own directory when a value that it discovered names the directory
-/// twice, because only the first occurrence follows the directory. Catches a first edit in a new worktree, and an
-/// edit after a changed build script, that compile with no state. Also catches a value that names a directory that is
-/// gone. Oracle: the contract, by hand. Each worktree has its own `main.rs`, so each one compiles, and each build
-/// script writes the same `made.rs`. Each directory that a program prints must hold `made.rs`: its `OUT_DIR`, and each
-/// entry of `PAIR`, which holds `OUT_DIR` once in `one` and `two`, and twice in `three`.
+/// Equal generated trees share a directory across worktrees and revisions. A script keeps its directory when
+/// a value names it twice, because only the first occurrence follows the directory. A discarded directory
+/// would leave a stale path in the program. Each path from `OUT_DIR` and `PAIR` must contain the original `made.rs`.
 #[test]
 fn the_runs_of_a_build_script_with_equal_trees_give_one_directory() {
     let scratch = Scratch::new();
@@ -4245,6 +4259,96 @@ fn the_runs_of_a_build_script_with_equal_trees_give_one_directory() {
     };
     assert_eq!(printed("one", "{out}"), printed("two", "{out}"));
     printed("three", "{out}|{out}");
+}
+
+/// A generated `file!()` identifies the source that rustc read. Equal file trees can occupy different directories
+/// when a build script reports its directory. Reusing the earlier compile would give the new executable the old name.
+/// Each retained executable must also read the data of its own generation.
+#[test]
+fn generated_source_names_follow_the_selected_output_directory() {
+    let mut scratch = Scratch::new();
+    let script = r#"fn main() {
+    let out = std::env::var("OUT_DIR").unwrap();
+    let input = std::fs::read_to_string("input").unwrap();
+    let value = input.split_once('/').unwrap().0;
+    std::fs::write(format!("{out}/data"), value).unwrap();
+    std::fs::write(format!("{out}/made.rs"), "const SOURCE: &str = file!();").unwrap();
+    println!("cargo::rerun-if-changed=input");
+    println!("cargo::warning=generated in {out}");
+}
+"#;
+    let main = r#"include!(concat!(env!("OUT_DIR"), "/made.rs"));
+fn main() {
+    let value = std::fs::read_to_string(concat!(env!("OUT_DIR"), "/data")).unwrap();
+    println!("{SOURCE}|{value}");
+}
+"#;
+    let root = scratch.write(
+        "generated",
+        &[
+            ("subrosa.toml", "[package]\nname = \"app\"\n"),
+            ("build.rs", script),
+            ("src/main.rs", main),
+            ("input", "one/a"),
+        ],
+    );
+    let store = scratch.store();
+    let names = |outcome: &Outcome| {
+        let run = outcome.done().find(|done| done.run).unwrap();
+        let output = store.path(&run.dir);
+        let mut crates = fs::read_dir(output.join("debug/build")).unwrap();
+        let made = crates.next().unwrap().unwrap().path().join("out/made.rs");
+        assert!(crates.next().is_none());
+        assert_eq!(fs::read_to_string(&made).unwrap(), "const SOURCE: &str = file!();");
+        let version = made.strip_prefix(store.path("out")).unwrap();
+        let canonical = made.strip_prefix(output).unwrap();
+        (
+            Path::new("target/generated").join(version),
+            Path::new("target").join(canonical),
+        )
+    };
+    let output = |outcome: &Outcome| {
+        let bytes = printed(&store, outcome);
+        String::from_utf8(bytes).unwrap().trim_end().replace('\\', "/")
+    };
+    let expected = |name: &Path, value: &str| format!("{}|{value}", crate::sys::fs::slashed(name));
+    let policy = "SUBROSA_GENERATED_PATHS".to_owned();
+    let (one, _) = scratch.build(&root);
+    let original = expected(&names(&one).0, "one");
+    assert_eq!(output(&one), original);
+    fs::write(root.join("input"), "two/b").unwrap();
+    let (two, _) = scratch.build(&root);
+    let second = expected(&names(&two).0, "two");
+    assert_eq!(output(&two), second);
+    fs::write(root.join("input"), "two/c").unwrap();
+    let (three, _) = scratch.build(&root);
+    let third = expected(&names(&three).0, "two");
+    assert_ne!(second, third);
+    assert_eq!(output(&three), third);
+    assert_eq!(output(&one), original);
+    fs::write(root.join("input"), "one/a").unwrap();
+    let (reverted, processes) = scratch.build(&root);
+    assert_eq!(output(&reverted), original);
+    assert!(processes.is_empty(), "{processes:?}");
+    scratch.env.vars.insert(policy.clone(), "canonical".to_owned());
+    let (canonical, _) = scratch.build(&root);
+    assert_eq!(output(&canonical), expected(&names(&canonical).1, "one"));
+    assert_eq!(output(&two), second);
+
+    scratch.env.vars.insert(policy, "versioned".to_owned());
+    scratch.request.once = true;
+    let (ci, _) = scratch.build(&root);
+    assert_eq!(output(&ci), expected(&names(&ci).1, "one"));
+    scratch.request.once = false;
+    let manifest = root.join("subrosa.toml");
+    let original = fs::read_to_string(&manifest).unwrap();
+    fs::write(
+        manifest,
+        format!("{original}\n[profile.dev]\nrustflags = [\"--remap-path-prefix\", \"example=src\"]\n"),
+    )
+    .unwrap();
+    let (explicit, _) = scratch.build(&root);
+    assert_eq!(output(&explicit), expected(&names(&explicit).1, "one"));
 }
 
 /// Contract: a build captures the state of its inputs at its start. Another writer edits two crates while
@@ -8056,9 +8160,9 @@ fn a_build_script_gives_its_discoveries_to_the_compiles_that_cargo_gives_them() 
     let script = text_with(&texts, &["--crate-name build_script_build", "$CARGO_PKG_NAME=native"]);
     let hash = (script.iter().find_map(|line| line.strip_prefix("-C metadata="))).unwrap();
     let out_dir = format!("{{output}}/debug/build/native-{hash}/out");
-    // Each compile of a package with a run names each file of the output directory of that run below `target`. On
-    // MSVC the last remap follows it: a compile with debug information names no output directory in its objects.
-    const RUN_REMAP: &str = "--remap-path-prefix={output}=target";
+    // Local incremental builds name generated sources below `target/generated`.
+    // MSVC also removes the compiler output directory from object debug information.
+    const RUN_REMAP: &str = "--remap-path-prefix={store}/out=target/generated";
     let remaps = match cfg!(target_env = "msvc") {
         true => vec!["--remap-path-prefix={out}=".to_owned()],
         false => Vec::new(),

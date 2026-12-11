@@ -35,6 +35,12 @@ pub(super) const KEYS: &[ConfigKey] = &[
         env: Some("SUBROSA_JOBS"),
     },
     ConfigKey {
+        name: "generated-paths",
+        summary: "Source names for generated files in local incremental builds. The default `versioned` keeps compiler work when \
+                  the output directory changes. `canonical` gives the same displayed name across generations",
+        env: Some("SUBROSA_GENERATED_PATHS"),
+    },
+    ConfigKey {
         name: "index",
         summary: "The index of the `crates-io` registry: the URL of a sparse index, or a directory in its \
                   layout. An empty value names none",

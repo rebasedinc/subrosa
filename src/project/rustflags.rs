@@ -149,6 +149,17 @@ pub(crate) fn searches<'a>(args: impl Iterator<Item = &'a str>) -> bool {
     options(args).any(|flag| flag.dashes == "-" && matches!(flag.name, "L" | "l"))
 }
 
+/// Whether the project sets which source paths the compiler remaps.
+pub(crate) fn remaps<'a>(args: impl Iterator<Item = &'a str>) -> bool {
+    options(args).any(|flag| {
+        flag.dashes == "--" && matches!(flag.name, "remap-path-prefix" | "remap-path-scope")
+            || (flag.dashes, flag.name) == ("-", "Z")
+                && flag
+                    .value
+                    .is_some_and(|(value, _)| value.starts_with("remap-cwd-prefix="))
+    })
+}
+
 /// The last codegen backend that `-Z` selects, in rustc option order.
 pub(crate) fn backend<'a>(args: impl Iterator<Item = &'a str>) -> Option<&'a str> {
     options(args)

@@ -40,7 +40,8 @@ pub(crate) use manifest::{
 use manifest::{CrateDecl, Draft, Fields, PackageDraft, Role, Use, syms};
 pub(crate) use read::{is_crate_name, is_name, refused};
 pub(crate) use rustflags::{
-    GLOBAL_CFG, backend, cfgs, custom_link, global, ignored, link_options, searches, selects_linker, split_debug,
+    GLOBAL_CFG, backend, cfgs, custom_link, global, ignored, link_options, remaps, searches, selects_linker,
+    split_debug,
 };
 pub(crate) use selector::DOCTEST;
 pub use selector::{Selector, TestIdentity};

@@ -58,6 +58,7 @@ subrosa writes this page from its surface table (`sr debug reference environment
 | `SUBROSA_VERIFY_SAMPLE` | Sets the configuration key [`verify-sample`](configuration.md). |
 | `SUBROSA_REMOTE_STAGE` | Sets the configuration key [`remote-stage`](configuration.md). |
 | `SUBROSA_JOBS` | Sets the configuration key [`jobs`](configuration.md). |
+| `SUBROSA_GENERATED_PATHS` | Sets the configuration key [`generated-paths`](configuration.md). |
 | `SUBROSA_INDEX` | Sets the configuration key [`index`](configuration.md). |
 | `SUBROSA_DIST` | Sets the configuration key [`dist`](configuration.md). |
 | `SUBROSA_RELEASES` | Sets the configuration key [`releases`](configuration.md). |

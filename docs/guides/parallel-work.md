@@ -129,8 +129,14 @@ So does a workspace package whose proc macro can read the worktree: a file, a va
 own directory. A registry or git package gets no such path, so it builds once for all worktrees.
 
 The first edit of a crate in a new worktree can need a full compile. A supported nightly toolchain can reuse unchanged compiler work from another worktree.
-When the path of a generated source file changes, rustc can discard the previous compiler session.
 On Linux, the store keeps the original debug files for reused objects. A stable toolchain starts the first edit with an empty compiler cache.
+
+Local incremental builds use versioned filenames when a build script writes generated sources.
+Subrosa gives rustc one path prefix across edits. Each generated source name includes its output directory.
+The name can appear in `file!()`, diagnostics, and debug information. Each executable keeps access to its own generated files.
+
+Set `generated-paths = "canonical"` for repeatable generated source names. A change of output directory can then discard the compiler session.
+Release builds, CI builds, and crates with explicit path remapping use canonical names.
 
 In an idle native worktree, `sr clean` removes its build state and `target/`.
 In a Cargo trial, it removes only the trial outputs.

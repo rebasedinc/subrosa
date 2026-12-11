@@ -1547,7 +1547,7 @@ fn since_through_a_junction_selects_as_at_the_real_path() {
 }
 
 /// A Git comparison can miss a runtime input. Both cases must execute when their records lack coverage evidence.
-/// The ignored file and the tracked file each change the verdict of one case in the same binary.
+/// The ignored file and the tracked file each change one verdict. A renamed case cannot inherit a deleted case’s pass.
 #[test]
 fn since_runs_cases_without_coverage_even_when_git_sees_no_change() {
     let scratch = since_fixture("since-test");
@@ -1620,6 +1620,26 @@ fn settings() {
             codes.iter().map(|record| record.get("code").text()).collect::<Vec<_>>(),
             ["SR5047"]
         );
+    }
+
+    // The new binary removes both old case names. Neither earlier pass can answer for the replacement.
+    scratch.write(
+        "app/src/main.rs",
+        r#"fn main() {}
+#[test]
+fn glossary() {
+    assert_eq!(std::fs::read_to_string("../data/words.txt").unwrap(), "new dictionary");
+}
+"#,
+    );
+    let fresh = format!("store={}", scratch.0.join("renamed-store").display());
+    for args in [["--since", "HEAD"], ["--set", &fresh]] {
+        let (status, stdout) = run(&args);
+        assert_eq!(status, Some(1), "{stdout}");
+        assert_eq!(super::case_outcomes(&stdout), ["app glossary failed"]);
+        for case in records(&stdout, "case").into_iter().map(Json::parse) {
+            assert_eq!(*case.get("reused"), Json::Null, "{stdout}");
+        }
     }
 }
 

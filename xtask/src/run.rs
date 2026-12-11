@@ -37,16 +37,16 @@ pub(crate) fn write(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> Result<(
     fs::write(path, bytes).map_err(named(path))
 }
 
+/// The checksum log writer has its own Cargo workspace and lockfile.
+pub(crate) const REGISTRY: &str = "registry/Cargo.toml";
+
 /// The workspace manifests that each routine gate builds. The root manifest comes first.
 /// Each workspace commits its lockfile. Only `cargo xtask update` changes them.
-pub(crate) const WORKSPACES: &[&str] = &["Cargo.toml", "fuzz/Cargo.toml", "tools/semver-oracle/Cargo.toml"];
+pub(crate) const WORKSPACES: &[&str] = &["Cargo.toml", "fuzz/Cargo.toml", "tools/semver-oracle/Cargo.toml", REGISTRY];
 
-/// Every Cargo workspace with a committed lockfile, including the standalone registry and comparison tool.
+/// Every Cargo workspace with a committed lockfile, including the standalone comparison tool.
 pub(crate) fn manifests() -> impl Iterator<Item = &'static str> {
-    WORKSPACES
-        .iter()
-        .copied()
-        .chain(["registry/Cargo.toml", "tools/resolve-compare/Cargo.toml"])
+    WORKSPACES.iter().copied().chain(["tools/resolve-compare/Cargo.toml"])
 }
 
 /// Variables that would change compilation or bless test results without

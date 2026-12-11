@@ -81,7 +81,7 @@ The local gate and native CI lanes run these steps.
    It then checks the Cargo files that `sr export` generates. By default, it applies formatting, Clippy fixes, and export changes.
    Pass `--check` to report differences without editing source files.
 4. The gate replays the committed fuzz inputs with `sr test --locked --profile replay kind:fuzz`, then runs the tests and doctests.
-   A panic or a failed assertion fails the replay.
+   A panic or a failed assertion fails the replay. Nextest runs the checksum log writer tests with the registry workspace lockfile.
    Both runs share compiled units and retain file names and line numbers. Test settings come from `.config/nextest.toml` through `[test]` in `subrosa.toml`.
    The gate reports every failure, disables retries, and treats flaky results as failures.
 5. The gate checks public and private documentation with rustdoc and treats warnings as errors.

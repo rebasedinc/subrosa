@@ -8,7 +8,7 @@ use std::{fs, time::Instant};
 use crate::{
     fuzz::{self, Budget},
     manifest,
-    run::{Sr, WORKSPACES, cargo, reported_step, root, step},
+    run::{REGISTRY, Sr, WORKSPACES, cargo, reported_step, root, step},
     test_only, toolchain,
 };
 
@@ -69,6 +69,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         "test",
         sr.command(&tests).args(["--junit", "target/nextest/ci/junit.xml"]),
     )?;
+    test(&["--manifest-path", REGISTRY])?;
     step(
         "doc",
         cargo(&["doc", "--workspace", "--no-deps", "--locked", "--quiet"]).env("RUSTDOCFLAGS", "-D warnings"),
@@ -161,7 +162,7 @@ fn clippy(fix: bool, name: &str, scope: &[impl AsRef<std::ffi::OsStr>]) -> Resul
 }
 
 /// `cargo xtask test`: Nextest for the selected scope, for focused runs. Required completion shells must exist.
-pub(crate) fn test(args: &[std::ffi::OsString]) -> Result<(), String> {
+pub(crate) fn test(args: &[impl AsRef<std::ffi::OsStr>]) -> Result<(), String> {
     step("test", cargo(&["nextest", "run", "--locked"]).args(args))
 }
 

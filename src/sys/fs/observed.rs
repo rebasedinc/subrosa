@@ -45,7 +45,7 @@ fn access_time(call: Call) -> std::ops::Range<usize> {
         Call::Stat | Call::Lstat => 0..0,
         Call::Statx | Call::Lstatx => 62..74,
         Call::File | Call::Reparse => 12..20,
-        Call::Basic | Call::Network => 8..16,
+        Call::Basic | Call::Network | Call::All => 8..16,
         Call::FileId | Call::Directory64 | Call::Named64 | Call::RemoteDevice | Call::Listing => 0..0,
     }
 }
@@ -311,7 +311,7 @@ fn sample<T>(path: &Path, call: Call, take: impl FnOnce(&mut [u8]) -> T) -> Opti
     let error = match call {
         Call::Directory64 | Call::Named64 => return directory64(path, call, take),
         Call::Listing => return listing(path, take),
-        Call::File | Call::Reparse | Call::FileId | Call::RemoteDevice => {
+        Call::File | Call::Reparse | Call::FileId | Call::RemoteDevice | Call::All => {
             const _: () = assert!(size_of::<BY_HANDLE_FILE_INFORMATION>() == 52);
             let flags = if call == Call::Reparse {
                 FILE_FLAG_OPEN_REPARSE_POINT
@@ -323,6 +323,35 @@ fn sample<T>(path: &Path, call: Call, take: impl FnOnce(&mut [u8]) -> T) -> Opti
                 .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | flags)
                 .open(path)
                 .ok()?;
+            if call == Call::All {
+                use crate::format::trace::metadata::nt::{ALL_BYTES, all_fields};
+                use windows_sys::{
+                    Wdk::Storage::FileSystem::{FileAllInformation, NtQueryInformationFile},
+                    Win32::System::IO::IO_STATUS_BLOCK,
+                };
+                let mut status = IO_STATUS_BLOCK::default();
+                let mut buffer = [0u64; ALL_BYTES as usize / 8];
+                let info = buffer.as_mut_ptr().cast();
+                // SAFETY: the synchronous file and aligned output live through the native query.
+                let result = unsafe {
+                    NtQueryInformationFile(
+                        file.as_raw_handle(),
+                        &raw mut status,
+                        info,
+                        ALL_BYTES,
+                        FileAllInformation,
+                    )
+                };
+                if !matches!(result.cast_unsigned(), 0 | 0x8000_0005)
+                    // SAFETY: the completed query filled its status block and the returned number of bytes.
+                    || !unsafe { all_fields(info.cast(), result, status.Information) }
+                {
+                    return None;
+                }
+                let mut fields = [0; 188];
+                // SAFETY: all_fields checked the initialized fields before the copy excludes the padding.
+                return Some(take(unsafe { call.copy(info.cast(), &mut fields) }?));
+            }
             if call == Call::RemoteDevice {
                 use windows_sys::{
                     Wdk::Storage::FileSystem::{FileIsRemoteDeviceInformation, NtQueryInformationFile},

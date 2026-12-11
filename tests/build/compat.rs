@@ -1642,3 +1642,31 @@ fn a_macro_that_uses_unverified_windows_file_metadata_keeps_its_reason() {
         );
     }
 }
+
+/// A generator can use the file length from a Windows metadata reply with a truncated name.
+/// The same reply reuses the generator. A new length must reach the executable.
+#[cfg(windows)]
+#[test]
+fn a_generator_reuses_the_fixed_windows_file_information_reply() {
+    let scratch = Scratch::new("file-all");
+    scratch.root(&["app"], "");
+    scratch.write("app/subrosa.toml", "[package]\nname = \"app\"\n");
+    scratch.write("app/build.rs", include_str!("../fixtures/tracer/windows_file_all.rs"));
+    scratch.write(
+        "app/src/main.rs",
+        "fn main() { println!(\"{}\", env!(\"INPUT_BYTES\")); }\n",
+    );
+    let program = scratch.0.join("target/debug/app.exe");
+    for (bytes, count, printed) in [
+        ("abc", "3 compiled, 0 reused", "3\n"),
+        ("0123456789", "2 compiled, 1 reused", "10\n"),
+    ] {
+        scratch.write("app/metadata-input.txt", bytes);
+        assert_eq!(summary(&scratch.sr(&["build"])), format!("profile=dev · {count}\n"));
+        assert_eq!(
+            String::from_utf8(Command::new(&program).output().unwrap().stdout).unwrap(),
+            printed
+        );
+        assert_eq!(summary(&scratch.sr(&["build"])), "profile=dev · 0 compiled, 3 reused\n");
+    }
+}

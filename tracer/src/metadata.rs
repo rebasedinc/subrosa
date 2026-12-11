@@ -176,6 +176,8 @@ pub enum Call {
     /// that its program stopped early has `|` and the count of the entries that it returned after the search name,
     /// which no search name holds, and the digest of those entries.
     Listing,
+    /// File fields and the returned name prefix of a Windows FILE_ALL_INFORMATION with its fixed ABI size.
+    All,
 }
 
 impl Call {
@@ -194,6 +196,7 @@ impl Call {
             18 => Self::Named64,
             19 => Self::RemoteDevice,
             20 => Self::Listing,
+            21 => Self::All,
             _ => return None,
         })
     }
@@ -215,6 +218,7 @@ impl Call {
             Self::Listing => &[(0, 32)],
             Self::Directory64 | Self::Named64 => &[],
             Self::Network => &[(0, 52)],
+            Self::All => &[(0, 36), (40, 62), (64, 76), (92, 104)],
             #[cfg(not(any(
                 target_os = "macos",
                 all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
@@ -369,6 +373,24 @@ pub(crate) mod nt {
     unsafe extern "system" {
         pub(crate) fn NtQueryAttributesFile(object: *const Object, info: Handle) -> i32;
         pub(crate) fn NtQueryFullAttributesFile(object: *const Object, info: Handle) -> i32;
+    }
+
+    /// The fixed Windows ABI size of FILE_ALL_INFORMATION, including two UTF-16 name units.
+    pub(crate) const ALL_BYTES: u32 = 104;
+
+    /// A reply that filled the fixed structure and its four name bytes. Windows sets BUFFER_OVERFLOW
+    /// when the remaining name did not fit. Each status must agree with the returned full name length.
+    ///
+    /// # Safety
+    ///
+    /// `info` points to `written` initialized output bytes from the native call, apart from ABI padding.
+    pub(crate) unsafe fn all_fields(info: *const u8, status: i32, written: usize) -> bool {
+        if written != ALL_BYTES as usize || info.is_null() {
+            return false;
+        }
+        // SAFETY: the returned header contains the four-byte length of its UTF-16 file name at offset 96.
+        let name = unsafe { info.add(96).cast::<u32>().read_unaligned() };
+        matches!((status.cast_unsigned(), name), (0, 4) | (0x8000_0005, 6..)) && name.is_multiple_of(2)
     }
 
     /// `STATUS_ACCESS_DENIED`.

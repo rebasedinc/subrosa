@@ -1418,6 +1418,7 @@ unsafe fn opened(
             path.as_bytes(),
             (lookup, redirected.is_some()),
             object.attributes & 2 == 0,
+            access & 0x0200_0000 == 0,
         );
     }
     if let Some(physical) = redirected {
@@ -1866,7 +1867,10 @@ unsafe extern "system" fn query_information(
             }
             // FileNameInformation (9) and FileNormalizedNameInformation (48) give the name alone.
             draft::only_names(file, matches!(class, 9 | 48));
-            if result == 0 {
+            let fixed = class == 18 && !file.is_null() && place(file).explicit.load(Acquire) == file as usize && len == crate::metadata::nt::ALL_BYTES && matches!(result.cast_unsigned(), 0 | 0x8000_0005)
+                // SAFETY: each completed status supplies the caller's byte count and the corresponding output.
+                && unsafe { crate::metadata::nt::all_fields(info.cast(), result, (*status).information) };
+            if result == 0 || fixed {
                 document_handle(file);
             }
             let query = FileQuery {
@@ -1876,7 +1880,11 @@ unsafe extern "system" fn query_information(
                 capacity: len,
                 flags: 0,
             };
-            handle_query(file, class, info.cast(), result, query);
+            if fixed {
+                handle_metadata(file, Some(Call::All), &[], info.cast(), true, query);
+            } else {
+                handle_query(file, class, info.cast(), result, query);
+            }
         },
     )
 }
@@ -2192,6 +2200,10 @@ fn forget(handle: Handle) {
             slot.store(0, Release);
         }
     }
+    let _ = place(handle)
+        .explicit
+        .compare_exchange(handle as usize, 0, AcqRel, Relaxed)
+        .ok();
     first_scan(handle);
     let opened = &place(handle).handle;
     if opened.load(Relaxed) == handle as usize {
@@ -2204,6 +2216,8 @@ fn forget(handle: Handle) {
 struct Opened {
     /// The handle, or 0. A close sets 0 with no lock.
     handle: AtomicUsize,
+    /// A handle opened with explicit rights. MAXIMUM_ALLOWED can depend on the current access token.
+    explicit: AtomicUsize,
     /// A new non-inheritable handle until its first directory query or duplication.
     first: AtomicUsize,
     /// The handle whose kernel query and recording are in progress, or zero.
@@ -2223,6 +2237,7 @@ unsafe impl Sync for Opened {}
 static OPENED: [Opened; 16] = [const {
     Opened {
         handle: AtomicUsize::new(0),
+        explicit: AtomicUsize::new(0),
         first: AtomicUsize::new(0),
         querying: AtomicUsize::new(0),
         busy: AtomicBool::new(false),
@@ -2271,13 +2286,14 @@ fn scanning(file: Handle, call: impl FnOnce(bool) -> i32) -> i32 {
 
 /// Keeps the opening path and link policy of a file or directory when its slot is free.
 /// A device, such as the directory of pipes, keeps the name that Windows gives it.
-fn remember(handle: Handle, path: &[u8], lookup: (Option<(Call, Validation)>, bool), private: bool) {
+fn remember(handle: Handle, path: &[u8], lookup: (Option<(Call, Validation)>, bool), private: bool, explicit: bool) {
     let slot = place(handle);
     let named = path.get(1) == Some(&b':') || path.starts_with(b"//");
     if !named || handle.is_null() || slot.busy.swap(true, Acquire) {
         return;
     }
     slot.handle.store(0, Relaxed);
+    slot.explicit.store(0, Relaxed);
     slot.first.store(0, Relaxed);
     // SAFETY: this thread holds the slot.
     let kept = unsafe { &mut *slot.path.get() };
@@ -2290,6 +2306,9 @@ fn remember(handle: Handle, path: &[u8], lookup: (Option<(Call, Validation)>, bo
     if kept.push(path) {
         // SAFETY: this thread holds the slot.
         unsafe { *slot.lookup.get() = lookup };
+        if explicit && private {
+            slot.explicit.store(handle as usize, Release);
+        }
         if private {
             slot.first.store(handle as usize, Release);
         }
@@ -2413,6 +2432,9 @@ unsafe extern "system" fn duplicate(
         return 0xc000_0022u32.cast_signed();
     }
     // Both handles can advance the same directory cursor.
+    let _ = place(source)
+        .explicit
+        .compare_exchange(source as usize, 0, AcqRel, Relaxed);
     first_scan(source);
     listing::forget(source as usize);
     if options & 1 != 0 {

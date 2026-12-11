@@ -58,6 +58,10 @@
 //! the directory, `/`, and the search name of the query, `*` for none. The validator repeats the query. A query that
 //! its program stopped early records the digest of the entries that it returned. Its path then ends with `|` and
 //! their count in decimal, and the validator takes that many entries.
+//! Operation 21 repeats the 104-byte Windows FILE_ALL_INFORMATION query. It records 82 little-endian bytes.
+//! They hold the basic, standard, internal, extended-attribute, alignment, and name fields, without padding.
+//! The name contains its full byte length and the four bytes that the caller received. The length determines the status.
+//! Access, mode, and position belong to the open handle. The file's change time also tracks changes to its permissions.
 //! A metadata frame starts with `m` for a repeatable lookup or `v` for comparison during this run only.
 //! The tracer samples a directory around each call of the image that changed one of its entries.
 //! The frame of the sample before the call starts with `b`. The frame of the sample after it starts with `a`.
@@ -91,7 +95,7 @@ pub use metadata::{Call, FileApi, FileQuery, LATER, Validation};
 /// that reads records into observed sets. It enters the invocation of each action, so a result that an older version
 /// recorded never answers a newer one. Raise it with each change that can add an input to an observed set. A test pins
 /// the digest of those sources to it (`exec::tests::the_observation_version_pins_its_sources`).
-pub const OBSERVATION: u32 = 401;
+pub const OBSERVATION: u32 = 402;
 
 /// Private CPU-delegation capability. It is never an observed project input.
 pub(crate) const JOBSERVER_VARIABLE: &str = "SUBROSA_JOBSERVER";

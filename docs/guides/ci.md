@@ -440,9 +440,15 @@ check        passed    456ms  1 unit compiled
 
 Preview the affected units with `sr check --since HEAD --plan`. The preview prints the selection and starts no build action.
 
-When a revision names no commit, the command selects each unit and names the cause. `sr test --since` keeps each
-test on each change, because no test run records what it read. Each test whose inputs did not change still takes its
-earlier result, so it costs no run.
+When a revision names no commit, the command selects each unit and reports the cause.
+
+A native test can read a file that Git ignores. The case record cannot prove that the observer saw every runtime input.
+For that reason, `sr test --since HEAD` executes each matching native case, even with a clean Git diff.
+The JSON `comparison` record gives `"widened":"runtime"` when incomplete case coverage causes this decision.
+
+For example, the `settings` case reads an ignored settings file. The `words` case reads a tracked dictionary.
+Changing the settings makes `settings` fail and leaves `words` passing. A full run in a fresh store gives the same results.
+Changing the dictionary instead makes only `words` fail.
 
 ## Verify reuse on a schedule
 

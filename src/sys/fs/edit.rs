@@ -75,7 +75,7 @@ pub(crate) fn below<'p>(root: &Path, real: &Path, path: &'p Path) -> Option<&'p 
 }
 
 /// The file that the edit path `path` names below `root`, relative to `root`. A relative
-/// `path` is below `root`. An absolute `path` must be below a spelling of the root ([`below`]). No component below the
+/// `path` is below `root`. An absolute `path` must be below a spelling of the root. No component below the
 /// root may be `..`, a root, or a prefix, and no file or directory below the root may be a link: a write there could
 /// leave the workspace, or replace a link with a file. The check follows no link below the root.
 ///

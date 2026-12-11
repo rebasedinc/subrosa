@@ -5,8 +5,8 @@
 # The action verifies the release digest and runs the requested command. By default it restores the repository cache.
 # A configured S3 store supplies signed libraries. A separate protected job signs the build handoff.
 # docs/guides/ci.md gives both workflows.
-name: subrosa
-description: Run sr with the repository cache or a signed team store.
+name: subrosa-ci
+description: Build and test Rust projects with Subrosa and reuse cached build results.
 inputs:
   run:
     description: The arguments of sr, as words separated by spaces. No word is a glob.

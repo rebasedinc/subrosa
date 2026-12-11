@@ -2169,7 +2169,7 @@ fn a_cold_build_downloads_only_the_trees_that_the_domain_of_its_scope_reads() {
 
 /// Contract (the plan, and the views): members build and run with git-tree-root packages
 /// and their subdirectory path dependencies. Locks hold revisions without `dir`. New-store `--locked` builds acquire
-/// locked revision trees alongside walks. Uses four git processes plus git probes. Warm builds start no git process.
+/// locked revision trees alongside walks. Cold builds use four Git commands and one version probe. Warm builds start no Git process.
 /// `sr fetch` restores missing trees from store-checked locks. Later offline builds start no git process.
 /// A stored tree whose manifest does not parse is SR1001 for a build and for `sr fetch`, and neither acquires the tree
 /// again. Catches git records
@@ -2237,11 +2237,10 @@ fn a_git_dependency_builds_from_the_tree_of_its_locked_revision() {
     let trace = scratch.0.with_extension("trace.json");
     let cold = scratch.sr(&["--trace", trace.to_str().unwrap(), "build", "--locked"]);
     assert!(cold.status.success());
-    let probes = if cfg!(windows) { 2 } else { 1 };
     assert_eq!(
         git::processes(&fs::read_to_string(&trace).unwrap()),
-        4 + probes,
-        "init, fetch, ls-tree, cat-file"
+        5,
+        "version probe, init, fetch, ls-tree, cat-file"
     );
     let store = scratch
         .0

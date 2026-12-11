@@ -1295,16 +1295,15 @@ fn since_agrees_with_a_clean_evaluation_of_the_base() {
         let traced = git::processes(&fs::read_to_string(trace).unwrap()) as u64;
         (widened, processes, traced)
     };
-    // No change selects nothing. The first git of the store takes its probe, which no comparison counts.
+    // An empty change selects nothing. The trace includes one Git version probe before the four comparison commands.
     checked(&scratch.0, &["check"]);
     let empty = checked(
         &scratch.0,
         &["--trace", trace, "check", "--since", &base, "--format", "json"],
     );
-    let probes = if cfg!(windows) { 2 } else { 1 };
     assert_eq!(
         (compiled(&empty), since(&empty)),
-        (Vec::<String>::new(), ("-".to_owned(), 4, 4 + probes))
+        (Vec::<String>::new(), ("-".to_owned(), 4, 5))
     );
     let case = |edit: &dyn Fn(), expected: &[&str], compiles: &[&str], (widened, processes): (&str, u64)| {
         // The build script of a member runs once in each worktree, and it keys the modification time of each file

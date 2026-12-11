@@ -11,7 +11,7 @@
 //! Equal input gives equal output bytes.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::BTreeMap,
     fmt::Write as _,
     fs,
     io::{self, IsTerminal, Read},
@@ -26,6 +26,7 @@ use subrosa::{
         base64, index,
         log::{Checkpoint, Entry, Key, Tile, Tree, WIDTH, leaf},
     },
+    model::hash::FastSet,
 };
 
 fn main() -> ExitCode {
@@ -76,7 +77,7 @@ fn write(dir: &Path, origin: &str, seed: &str, entries: &Path) -> Result<Key, St
         let entry = Entry::read(line).map_err(|broken| format!("line {}: {}", index + 1, broken.0))?;
         let (name, lookup, versions, last) = lookups
             .entry(index::path(entry.name))
-            .or_insert_with(|| (entry.name, String::new(), HashSet::new(), index));
+            .or_insert_with(|| (entry.name, String::new(), FastSet::default(), index));
         if *name != entry.name {
             return Err(format!(
                 "line {}: {} shares a lookup with {name}",

@@ -347,11 +347,18 @@ impl Checkpoint {
     }
 }
 
-/// Who published a version: with a token, or by trusted publishing from a repository.
+/// Publisher evidence in a signed version entry. Earlier log entries keep their original encoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Publisher<'a> {
     /// A publish with a token.
     Token,
+    /// Facts from the crates.io dump or API. Neither source always identifies the account.
+    Observed {
+        /// The crates.io account ID, when available.
+        account: Option<u64>,
+        /// The provider's build evidence, when available.
+        build: Option<PublishedBuild<'a>>,
+    },
     /// A trusted publish: the issuer of its identity (`github`), the repository, and the workflow.
     Trusted {
         /// The issuer, in lowercase letters.
@@ -363,12 +370,58 @@ pub enum Publisher<'a> {
     },
 }
 
+/// The build that crates.io associates with a trusted publish.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PublishedBuild<'a> {
+    /// The provider, either `github` or `gitlab`.
+    pub provider: &'a str,
+    /// The GitHub repository or GitLab project path.
+    pub repository: &'a str,
+    /// The GitHub workflow run ID or GitLab job ID.
+    pub run: u64,
+    /// The commit named by that build.
+    pub commit: &'a str,
+}
+
 impl<'a> Publisher<'a> {
-    /// The publisher of the text `token`, or `<issuer> <repository> <workflow>`.
+    /// Reads legacy evidence and `pub-v1 <account|-> [<provider> <repository> <run> <commit>]`.
     #[must_use]
     pub fn read(text: &'a str) -> Option<Self> {
         if text == "token" {
             return Some(Self::Token);
+        }
+        if let Some(fields) = text.strip_prefix("pub-v1 ") {
+            let mut fields = fields.split(' ');
+            let id = |text: &str| decimal(text).filter(|&n| n > 0);
+            let account = match fields.next()? {
+                "-" => None,
+                value => Some(id(value)?),
+            };
+            let build = if let Some(provider) = fields.next() {
+                let (repository, run, commit) = (fields.next()?, id(fields.next()?)?, fields.next()?);
+                if !matches!(provider, "github" | "gitlab")
+                    || repository.len() > 255
+                    || !repository.contains('/')
+                    || !repository.split('/').all(|part| {
+                        !matches!(part, "" | "." | "..")
+                            && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+                    })
+                    || !matches!(commit.len(), 40 | 64)
+                    || !commit.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    || fields.next().is_some()
+                {
+                    return None;
+                }
+                Some(PublishedBuild {
+                    provider,
+                    repository,
+                    run,
+                    commit,
+                })
+            } else {
+                None
+            };
+            return Some(Self::Observed { account, build });
         }
         let (issuer, rest) = text.split_once(' ')?;
         let (repository, workflow) = rest.split_once(' ')?;
@@ -384,21 +437,25 @@ impl<'a> Publisher<'a> {
         })
     }
 
-    /// Why this publish is weaker than the trusted publish `before`, which came earlier: `token` after a trusted
-    /// publish, or another repository. `None` when it is as strong. A change of workflow is no change.
+    /// The provider and repository for which crates.io supplied trusted publishing evidence.
+    #[must_use]
+    pub(crate) fn origin(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::Trusted { issuer, repository, .. } => Some((issuer, repository)),
+            Self::Observed { build: Some(build), .. } => Some((build.provider, build.repository)),
+            Self::Token | Self::Observed { build: None, .. } => None,
+        }
+    }
+
+    /// A later publish must preserve the provider and repository of an earlier trusted publish.
     #[must_use]
     pub fn weaker(&self, before: &Self) -> Option<&'static str> {
-        match (self, before) {
-            (Self::Token, Self::Trusted { .. }) => Some("a token publish after a trusted publish"),
-            (
-                Self::Trusted { issuer, repository, .. },
-                Self::Trusted {
-                    issuer: was,
-                    repository: from,
-                    ..
-                },
-            ) if (issuer, repository) != (was, from) => Some("a trusted publish from another repository"),
-            _ => None,
+        let before = before.origin()?;
+        match self.origin() {
+            Some(now) if now != before => Some("a trusted publish from another repository"),
+            Some(_) => None,
+            None if matches!(self, Self::Token) => Some("a token publish after a trusted publish"),
+            None => Some("no trusted publisher evidence after a trusted publish"),
         }
     }
 }
@@ -449,9 +506,7 @@ impl<'a> Entry<'a> {
             .and_then(|time| i64::try_from(time).ok())
             .ok_or(Broken("the time of an entry is no decimal number"))?;
         if Publisher::read(publisher).is_none() {
-            return Err(Broken(
-                "the publisher of an entry is not `token` or `<issuer> <repository> <workflow>`",
-            ));
+            return Err(Broken("the publisher evidence of an entry is malformed"));
         }
         Ok(Self {
             name,

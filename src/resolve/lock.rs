@@ -3375,7 +3375,7 @@ fn preferences(
         let symbol = names.intern(&name)?;
         // A trusted publish of the lock bounds each higher version, also of a package that `sr update` names.
         if let Some(publisher) = (package.publisher.as_ref())
-            .filter(|publisher| matches!(Publisher::read(publisher), Some(Publisher::Trusted { .. })))
+            .filter(|publisher| Publisher::read(publisher).is_some_and(|publisher| publisher.origin().is_some()))
         {
             prefer.published(source.clone(), symbol, package.version.clone(), publisher.clone());
         }

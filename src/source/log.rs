@@ -152,7 +152,7 @@ pub(super) fn attach(
             let why = publisher.weaker(&Publisher::read(before)?)?;
             Some(format!("{why}: `{version}` came from `{before}`"))
         });
-        if matches!(publisher, Publisher::Trusted { .. }) {
+        if publisher.origin().is_some() {
             trusted = Some((entry.version, entry.publisher));
         }
         // A version that does not read is no version of the index either.

@@ -198,3 +198,19 @@ fn a_writer_resumes_and_preserves_each_first_observation() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+/// An interrupted upstream API read must preserve the first checksum and resume from the last index commit.
+#[test]
+fn upstream_observations_resume_in_log_order() {
+    let result = Command::new("python3")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ingest.py"))
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&result.stdout).trim(),
+        "dump, first observations, API rate, interrupted follow, and clean replay agree",
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(result.status.code(), Some(0));
+}

@@ -134,6 +134,8 @@ CI treats a newly imported waiver as expired until you set its expiry.
 
 Obtain the log URL, its verifier key, and the witness keys from your organization.
 A witness signs a checkpoint that states the size and root hash of the log.
+A database observation records the crates.io account ID when available. An API observation can also identify the provider, repository, build, and commit.
+Missing publisher evidence cannot confirm continuity with an earlier trusted publish.
 The quorum is the number of different witness signatures your policy requires.
 
 1. Set `registries.crates-io.log` to `<url> <log-key> <quorum> <witness-key> ...` in the machine configuration.

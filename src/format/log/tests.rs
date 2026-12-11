@@ -302,7 +302,7 @@ fn a_lookup_gives_each_entry_in_the_order_of_the_log() {
         ),
         (
             text.replacen(" token", " github x", 1),
-            "the publisher of an entry is not `token` or `<issuer> <repository> <workflow>`",
+            "the publisher evidence of an entry is malformed",
         ),
         (
             text.replacen(" token", "", 1),
@@ -339,6 +339,42 @@ fn a_publisher_is_weaker_after_a_trusted_publish() {
     ];
     for (text, weaker) in cases {
         assert_eq!(read(text).weaker(&trusted), weaker, "{text}");
+    }
+    let sha = "00112233445566778899aabbccddeeff00112233";
+    let from_api = format!("pub-v1 - github serde-rs/serde 321 {sha}");
+    let api = read(&from_api);
+    assert_eq!(
+        api,
+        Publisher::Observed {
+            account: None,
+            build: Some(super::PublishedBuild {
+                provider: "github",
+                repository: "serde-rs/serde",
+                run: 321,
+                commit: sha,
+            }),
+        },
+    );
+    let account = read("pub-v1 42");
+    assert_eq!(
+        account,
+        Publisher::Observed {
+            account: Some(42),
+            build: None
+        }
+    );
+    assert_eq!(api.weaker(&trusted), None);
+    assert_eq!(trusted.weaker(&api), None);
+    assert_eq!(
+        account.weaker(&api),
+        Some("no trusted publisher evidence after a trusted publish")
+    );
+    assert_eq!(
+        read("pub-v1 -").weaker(&trusted),
+        Some("no trusted publisher evidence after a trusted publish")
+    );
+    for bad in ["pub-v1 0", "pub-v1 01", "pub-v1 42 ", "pub-v1 - github a/b 7 bogus"] {
+        assert_eq!(Publisher::read(bad), None, "{bad}");
     }
     assert_eq!(trusted.weaker(&read("token")), None);
     assert_eq!(Publisher::read("GitHub a/b c"), None);

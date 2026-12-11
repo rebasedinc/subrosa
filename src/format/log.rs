@@ -107,33 +107,10 @@ impl Key {
     /// A note that breaks the form, a note with no signature of this key, or a signature of this key that does not
     /// verify.
     pub fn open<'n>(&self, note: &'n str) -> Result<&'n str, Broken> {
-        let split = note
-            .rfind("\n\n")
-            .ok_or(Broken("a note has no blank line before its signatures"))?;
-        let (text, signatures) = note.split_at(split + 1);
-        if text.bytes().any(|byte| byte.is_ascii_control() && byte != b'\n') {
-            return Err(Broken("the text of a note holds a control character"));
-        }
-        let signatures = (signatures.strip_prefix('\n'))
-            .and_then(|lines| lines.strip_suffix('\n'))
-            .ok_or(Broken("the signatures of a note do not end with a newline"))?;
         let mut signed = false;
-        for (at, line) in signatures.split('\n').enumerate() {
-            if at == SIGNATURES {
-                return Err(Broken("a note has more than 100 signatures"));
-            }
-            let (name, signature) = (line.strip_prefix("\u{2014} "))
-                .and_then(|line| line.split_once(' '))
-                .ok_or(Broken("a signature line is not `\u{2014} <name> <signature>`"))?;
-            let signature = base64::decode(signature).ok_or(Broken("a signature is not base64"))?;
-            let (id, signature) = (signature.split_first_chunk::<4>()).ok_or(Broken("a signature has no key ID"))?;
-            if !named(name) {
-                return Err(Broken(
-                    "the name of a signature is empty, or holds a space or a control character",
-                ));
-            }
+        let text = signatures(note, |text, name, id, signature| {
             if name != self.name || *id != self.id {
-                continue;
+                return Ok(());
             }
             let signature: &[u8; 64] =
                 (signature.try_into()).map_err(|_| Broken("an Ed25519 signature is not 64 bytes"))?;
@@ -141,12 +118,47 @@ impl Key {
                 return Err(Broken("the signature of the key of the log does not verify"));
             }
             signed = true;
-        }
+            Ok(())
+        })?;
         match signed {
             true => Ok(text),
             false => Err(Broken("the key of the log did not sign the note")),
         }
     }
+}
+
+/// Reads each signature of a signed note and returns the text that the signatures cover.
+fn signatures<'n>(
+    note: &'n str,
+    mut visit: impl FnMut(&str, &'n str, &[u8; 4], &[u8]) -> Result<(), Broken>,
+) -> Result<&'n str, Broken> {
+    let split = note
+        .rfind("\n\n")
+        .ok_or(Broken("a note has no blank line before its signatures"))?;
+    let (text, signatures) = note.split_at(split + 1);
+    if text.bytes().any(|byte| byte.is_ascii_control() && byte != b'\n') {
+        return Err(Broken("the text of a note holds a control character"));
+    }
+    let signatures = (signatures.strip_prefix('\n'))
+        .and_then(|lines| lines.strip_suffix('\n'))
+        .ok_or(Broken("the signatures of a note do not end with a newline"))?;
+    for (at, line) in signatures.split('\n').enumerate() {
+        if at == SIGNATURES {
+            return Err(Broken("a note has more than 100 signatures"));
+        }
+        let (name, signature) = (line.strip_prefix("\u{2014} "))
+            .and_then(|line| line.split_once(' '))
+            .ok_or(Broken("a signature line is not `\u{2014} <name> <signature>`"))?;
+        let signature = base64::decode(signature).ok_or(Broken("a signature is not base64"))?;
+        let (id, signature) = (signature.split_first_chunk::<4>()).ok_or(Broken("a signature has no key ID"))?;
+        if !named(name) {
+            return Err(Broken(
+                "the name of a signature is empty, or holds a space or a control character",
+            ));
+        }
+        visit(text, name, id, signature)?;
+    }
+    Ok(text)
 }
 
 impl std::fmt::Display for Key {

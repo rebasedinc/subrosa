@@ -1886,10 +1886,26 @@ impl Query for CargoLock {
             )]
         })?;
         let mut projected = solved((*native).clone(), &request, &solution, &cx.names().read(), &prefer);
-        // A record binds no member in a native lock. The export binds each edge of a record to a member by the name of
-        // the member (`view::cargo::locked`), as the check of this solution finds it with its features.
+        // The Cargo lock also names dependencies on workspace members. The solution records the member that each edge binds.
         {
             let names = cx.names().read();
+            let mut patched = FastMap::<_, Vec<_>>::default();
+            for (requirement, bound) in request.requirements.iter().zip(solution.requirements()) {
+                if let (None, Target::External(written)) = (bound, &requirement.dep.target) {
+                    let owner = request.roots[requirement.member as usize].name;
+                    patched
+                        .entry(names.text(owner))
+                        .or_default()
+                        .push(names.text(written.name).to_owned());
+                }
+            }
+            for member in &mut projected.members {
+                if let Some(edges) = patched.remove(member.name.as_str()) {
+                    member.deps.extend(edges);
+                    member.deps.sort();
+                    member.deps.dedup();
+                }
+            }
             for record in solution.records().iter().filter(|record| !record.members().is_empty()) {
                 let candidate = record.candidate();
                 let held = identity(

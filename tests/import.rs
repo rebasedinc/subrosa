@@ -820,6 +820,48 @@ fn an_import_keeps_one_lock_record_for_an_external_path_package() {
     assert_eq!(fs::read_to_string(lock).unwrap(), expected);
 }
 
+/// The exported Cargo lock keeps a registry dependency that a root patch binds to another member.
+/// Tokio's exported crates lost these edges when they kept their registry declarations for downstream workspaces.
+#[test]
+fn an_export_keeps_a_members_dependency_on_a_patched_member() {
+    let dir = scratch::Scratch::new("export-patched-member").unwrap();
+    let ws = dir.join("ws");
+    write_files(
+        &ws,
+        &[
+            (
+                "subrosa.toml",
+                "[workspace]\nmembers = ['app', 'base']\n\n[patch]\nbase = { path = 'base' }\n",
+            ),
+            (
+                "app/subrosa.toml",
+                "[package]\nname = 'app'\nversion = '1.0.0'\nedition = '2021'\n\n[deps]\nbase = { version = '1', registry = 'crates-io' }\n",
+            ),
+            (
+                "base/subrosa.toml",
+                "[package]\nname = 'base'\nversion = '1.0.0'\nedition = '2021'\n",
+            ),
+            ("app/src/lib.rs", ""),
+            ("base/src/lib.rs", ""),
+        ],
+    );
+    let (code, _, stderr) = native(&dir, &["--offline", "export"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let lock = ws.join("Cargo.lock");
+    let exported = fs::read_to_string(&lock).unwrap();
+    let cargo = cargo::consumer(&ws, &dir.join("cargo-home"))
+        .args(["metadata", "--offline", "--format-version", "1"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        cargo.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&cargo.stderr)
+    );
+    assert_eq!(exported, fs::read_to_string(lock).unwrap());
+}
+
 /// Contract: `sr import --check` answers as `sr import` does when the lock reads a directory outside the workspace,
 /// and no checkout holds both. Four cases: a path dependency beside the workspace, a path dependency of that path
 /// package, a path package that inherits from the workspace above it, and a `[patch]` that gives a registry package

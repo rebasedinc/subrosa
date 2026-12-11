@@ -242,6 +242,11 @@ fn built(view: &View) -> Cow<'_, View> {
     }
     let names: FastMap<&str, &str> = (view.records.iter())
         .map(|record| (record.id.as_str(), record.name.as_str()))
+        .chain(
+            view.members
+                .iter()
+                .map(|member| (member.name.as_str(), member.name.as_str())),
+        )
         .collect();
     let (packages, members) = (&built.packages, &mut built.members);
     for member in members.iter_mut() {

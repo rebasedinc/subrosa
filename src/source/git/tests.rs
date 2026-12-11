@@ -32,7 +32,7 @@ fn git(processes: &[String]) -> usize {
 /// directory's digest. The index takes the walk of Cargo: no virtual manifest, no directory whose name starts with
 /// `.`, and no `target` beside a manifest. A `target` with no manifest beside it holds packages. A file at the top
 /// other than `Cargo.toml` is no manifest. Cold acquisition uses at most four git processes for the source and four
-/// for its submodule. Probes `git --version` once, and `git --exec-path` once on Windows. Its revision then starts no
+/// for its submodule. It probes `git --version` once. Its revision then starts no
 /// process. A branch or an annotated tag on a cache that exists starts one `ls-remote`. Catches empty submodules and
 /// relative `.gitmodules` URLs resolved against incorrect origins. Catches virtual manifests, hidden directories,
 /// `target` beside a manifest, and other top files in package indexes. Catches each `target` left out of the index.
@@ -74,13 +74,10 @@ fn a_cold_source_publishes_its_tree_with_its_submodule_and_its_index() {
             .unwrap()
     });
     assert_eq!(acquired.revision, revision);
-    // The probe of `git --version`, and on Windows the probe of `git --exec-path`, which names the git behind the
-    // launcher of Git for Windows.
-    let probes = if cfg!(windows) { 2 } else { 1 };
     assert_eq!(
         git(&processes),
-        8 + probes,
-        "4 for the source, 4 for its submodule, and the probes: {processes:?}"
+        9,
+        "one version probe and four Git commands for each of the source and submodule: {processes:?}"
     );
     let store = Store::new(scratch.0.join("store"));
     let tree = store.path(&acquired.dir);
@@ -313,8 +310,7 @@ fn a_tree_published_during_the_wait_for_the_cache_starts_no_fetch() {
         (tree, other.join().unwrap())
     });
     assert_eq!(tree.receipt, published.receipt);
-    let probes = if cfg!(windows) { 2 } else { 1 };
-    assert_eq!(git(&processes), probes, "the probes alone: {processes:?}");
+    assert_eq!(git(&processes), 1, "only the Git version probe: {processes:?}");
 }
 
 /// Contract: a vendored git tree goes into the store through the writer of each git tree, which

@@ -381,12 +381,9 @@ pub struct Git {
 }
 
 impl Git {
-    /// The git of the machine: the first `git` on `PATH`. On macOS, `/usr/bin/git` is a
-    /// shim that runs `xcrun`, so subrosa runs the git of the selected developer directory in its place. On Windows, subrosa runs
-    /// the git of the exec path that the first one names, in place of the launcher of Git for Windows. Its version
-    /// comes from a probe that `probes-v1/` of `store` notes, so a machine runs `git --version` once for each install
-    /// of git. The environment is `environment`, as [`Git::new`] takes it. SR8001 with no git, and SR8002 for one older
-    /// than 2.30.
+    /// Finds the first Git on `PATH`. On macOS, resolves the Xcode launcher to the selected developer installation.
+    /// On Windows, the installed launcher sets up the paths to Git's libraries and helpers.
+    /// The store caches the version probe for each installation. SR8001 reports a missing Git. SR8002 requires Git 2.30 or newer.
     pub async fn find(
         runtime: &rt::Context,
         store: &Path,
@@ -399,17 +396,6 @@ impl Git {
                 "subrosa needs git 2.30 or newer to fetch a git source, and finds no `git` on `PATH`",
             )
             .help("install git, and put it on `PATH`"));
-        };
-        // `cmd\git.exe` of Git for Windows is a launcher. The git that it runs sets its own environment up.
-        #[cfg(windows)]
-        let (program, tuple) = {
-            let noted = tuple.map(|tuple| (store.to_path_buf(), tuple));
-            let exec = crate::engine::inputs::probe(runtime, &program, &["--exec-path".into()], noted).await;
-            let real = exec.ok().map(|exec| PathBuf::from(exec.trim()).join("git.exe"));
-            match real.and_then(|real| Some((fs::metadata(&real).ok()?.tuple, real))) {
-                Some((tuple, real)) => (real, Some(tuple)),
-                None => (program, tuple),
-            }
         };
         let noted = tuple.map(|tuple| (store.to_path_buf(), tuple));
         let version = crate::engine::inputs::probe(runtime, &program, &["--version".into()], noted).await;

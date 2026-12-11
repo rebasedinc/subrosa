@@ -2380,7 +2380,10 @@ fn compare(
                 if a.lto != b.lto {
                     explain("lto", &format!("{:?}", b.lto), Side::Sr, None, false);
                 }
-            } else if a.profile.iter().any(|flag| flag.starts_with("opt-level=") && flag != "opt-level=0")
+            } else if a
+                .profile
+                .iter()
+                .any(|flag| flag.starts_with("opt-level=") && flag != "opt-level=0")
                 && a.lto.iter().any(|flag| flag == "lto=off") != b.lto.iter().any(|flag| flag == "lto=off")
             {
                 explain("lto", &format!("{:?}", b.lto), Side::Sr, None, false);

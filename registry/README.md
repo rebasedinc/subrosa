@@ -30,5 +30,15 @@ The signed `pub-v1` field contains the crates.io account ID or `-` when the acco
 When available, it also contains the provider, repository, numeric run or job ID, and commit.
 The database dump lacks build evidence. A legacy signed entry keeps its original bytes.
 
-Keep signing and witness keys under separate custody. Distribute verifier keys through a channel independent of the log.
-Back up the observer database and signed checkpoints. During recovery, verify the restored prefix against a checkpoint held by an independent witness.
+## Operate a witnessed log
+
+Before default use, publish the endpoint, signing-key custodian, witness operators, verifier keys, and required signature count through an independent channel.
+Each witness operator must check consistency with its own last checkpoint before signing the next one.
+
+1. Back up the observer database, the signed checkpoints, and the append-only entries after each publication.
+2. To replace a witness key, have both keys sign the same checkpoint. Distribute the new verifier policy independently.
+3. Count each operator once during rotation. Retire the old key after clients accept the new policy.
+4. To replace the log key, sign the same tree with both keys. Publish its size and root hash independently.
+5. Before trusting the new key, compare that checkpoint with the last accepted tree under the old key.
+6. After a failure, restore the database and entries. Rebuild the tree and compare its size and root with an independent witness.
+7. Resume publication after the witnesses confirm continuity. Keep the last accepted lock during an outage.

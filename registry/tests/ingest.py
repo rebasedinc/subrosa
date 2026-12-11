@@ -1,6 +1,7 @@
 """Exercise the production observer against a dump, index, and loopback crates.io API."""
 
 import csv
+import gzip
 import io
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -51,6 +52,11 @@ def check(root):
     git("init", "-q")
     base = commit("baseline")
     dump(archive, SUMS[0])
+    # The download ends inside the second CSV member, after the observer reads the version table.
+    interrupted = root / "interrupted.tar.gz"
+    interrupted.write_bytes(gzip.compress(gzip.decompress(archive.read_bytes())[:1540]))
+    assert "unexpected end" in run(db, "backfill", interrupted, base, success=False)
+    assert run(db, "export") == ""
     run(db, "backfill", archive, base)
     baseline = f"demo 1.0.0 {SUMS[0]} 1700000000 pub-v1 42\n"
     assert run(db, "export") == baseline
@@ -97,11 +103,20 @@ def check(root):
             clean = root / "clean.sqlite"
             run(clean, "backfill", archive, base)
             run(clean, *words)
-            assert run(clean, "export") == expected
+            logs = []
+            for state in (db, clean):
+                entries = root / (state.stem + ".entries")
+                entries.write_text(run(state, "export"))
+                assert entries.read_text() == expected
+                log = root / (state.stem + "-log")
+                subprocess.run([sys.argv[1], "log", log, "example.com/log", entries],
+                               input=b"01" * 32, capture_output=True, check=True, timeout=10)
+                logs.append({f.relative_to(log): f.read_bytes() for f in log.rglob("*") if f.is_file()})
+            assert Path("checkpoint") in logs[0] and logs[0] == logs[1]
         finally:
             server.shutdown()
             worker.join(timeout=2)
-    print("dump, first observations, API rate, interrupted follow, and clean replay agree")
+    print("interrupted dump and API follow reproduce the complete signed history")
 
 
 if __name__ == "__main__":

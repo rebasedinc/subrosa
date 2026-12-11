@@ -5348,6 +5348,9 @@ fn a_checksum_log_refuses_an_unlogged_version_a_moved_repository_a_changed_check
     assert!(!scratch.0.join("store/src-v1").exists());
     assert_eq!(fs::read(scratch.0.join("project/subrosa.lock")).unwrap(), locked);
     // The store took the checkpoint of 6 entries. A tree of 7 with another first entry is another history.
+    let checkpoint = subrosa::digest::B3::of(format!("checkpoint {LOG_KEY}").as_bytes());
+    let accepted = scratch.0.join("store/logs-v1").join(checkpoint.hex().digits(32));
+    let before = fs::read(&accepted).unwrap();
     fs::remove_dir_all(scratch.0.join("registry/log")).unwrap();
     let (url, set, _requests) = logged(&scratch, "fork");
     scratch.write(
@@ -5362,6 +5365,7 @@ fn a_checksum_log_refuses_an_unlogged_version_a_moved_repository_a_changed_check
         stderr.contains("error[SR7006]: the checksum log at") && stderr.contains("forked"),
         "{stderr}"
     );
+    assert_eq!(fs::read(&accepted).unwrap(), before);
     // `gamma 1.0.0` at leaf 3 enters the lock. A changed checkpoint, tile, or lookup fails its proof (SR7006). A log
     // that cannot answer is SR7004. The lock keeps its bytes.
     fs::remove_dir_all(scratch.0.join("registry/log")).unwrap();

@@ -40,6 +40,49 @@ use std::{
 };
 use tokio::sync::OwnedSemaphorePermit;
 
+impl Tested {
+    /// The empty outcome of a run unit before its cases have a decision.
+    pub(super) fn new(
+        (package, krate, kind, set, harness): (String, String, CrateKind, Option<String>, Harness),
+        class: Class,
+        probe_shared: bool,
+    ) -> Self {
+        Self {
+            package,
+            krate,
+            kind,
+            set,
+            harness,
+            status: Ok(Status::Exited(0)),
+            class,
+            duration: 0,
+            peak: None,
+            cpu: None,
+            granted: 0,
+            grant: None,
+            cases: Vec::new(),
+            stdout: None,
+            stderr: None,
+            slow: None,
+            flaky: Vec::new(),
+            unrecorded: false,
+            leaked: false,
+            alone: Vec::new(),
+            shared_process: false,
+            shared_passes: Vec::new(),
+            probe_shared,
+            reused: Vec::new(),
+            verified: Vec::new(),
+            tree: (None, None),
+            blessed: None,
+            campaign: None,
+            input: None,
+            minimized: None,
+            refused: None,
+        }
+    }
+}
+
 impl Exec<'_> {
     /// The run of the run unit `test`: the [`Launch::run`] of what it runs ([`Exec::describe`]), or of what the run
     /// unit of a bundle runs on this host ([`Exec::unbundled`]).
@@ -505,39 +548,7 @@ impl<'r> Launch<'r> {
             corpus: held.unwrap_or_default().then(|| format!("corpus/{krate}")),
             committed,
         });
-        let tested = Tested {
-            package,
-            krate,
-            kind,
-            set,
-            harness,
-            status: Ok(Status::Exited(0)),
-            class,
-            duration: 0,
-            peak: None,
-            cpu: None,
-            granted: 0,
-            grant: None,
-            cases: Vec::new(),
-            stdout: None,
-            stderr: None,
-            slow: None,
-            flaky: Vec::new(),
-            unrecorded: false,
-            leaked: false,
-            alone: Vec::new(),
-            shared_process: false,
-            shared_passes: Vec::new(),
-            probe_shared: tests.probe_shared,
-            reused: Vec::new(),
-            verified: Vec::new(),
-            tree: (None, None),
-            blessed: None,
-            campaign: None,
-            input: None,
-            minimized: None,
-            refused: None,
-        };
+        let tested = Tested::new((package, krate, kind, set, harness), class, tests.probe_shared);
         let draft = (exec.candidate.as_ref()).map(|view| Draft::new((exec, view), &mut spec, tested.named()));
         Self {
             admission,

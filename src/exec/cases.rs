@@ -221,10 +221,9 @@ impl CaseRun {
         tested
     }
 
-    /// The outcome of the case, the expected file that `--bless` writes when `bless` holds, and why a case fails. It
-    /// blocks.
-    fn compare(mut self, bless: bool) -> io::Result<(Case, Option<Blessed>, Option<Mismatch>)> {
-        let diagnostics = match self.diagnostics.take() {
+    /// Reads the diagnostics from this compile or its stored result.
+    fn diagnostics(&mut self) -> io::Result<Vec<Reported>> {
+        Ok(match self.diagnostics.take() {
             Some(diagnostics) => diagnostics,
             None => {
                 let (store, workspace, done) = &self.record;
@@ -233,7 +232,13 @@ impl CaseRun {
                     .ok_or_else(|| io::Error::other(format!("the store holds no result of `{}`", self.path)))?
                     .diagnostics
             }
-        };
+        })
+    }
+
+    /// The outcome of the case, the expected file that `--bless` writes when `bless` holds, and why a case fails. It
+    /// blocks.
+    fn compare(mut self, bless: bool) -> io::Result<(Case, Option<Blessed>, Option<Mismatch>)> {
+        let diagnostics = self.diagnostics()?;
         if !diagnostics.iter().any(Reported::is_error) {
             let mismatch = Mismatch {
                 reason: "it compiled".to_owned(),

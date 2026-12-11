@@ -1,21 +1,22 @@
 name: Report a problem
-description: Report a wrong result, failure, or unexpected slowdown in subrosa.
-title: subrosa problem report
+description: Errors, wrong output, or slow commands.
 type: Bug
 body:
   - type: markdown
     attributes:
       value: |
-        For a suspected vulnerability, use the [private reporting instructions](https://github.com/rebasedinc/subrosa/blob/main/SECURITY.md).
+        Use a title like **`sr test` hangs on macOS**.
+
+        For a suspected vulnerability, use the [private reporting instructions](https://github.com/rebasedinc/subrosa/security/policy).
   - type: textarea
     id: problem
     attributes:
-      label: What did you run, and what happened?
-      description: Include the expected result and the output of `rustc -V`. Remove private paths and names.
+      label: What happened?
+      description: Include the command, expected result, and output of `rustc -V`. Remove private details.
     validations:
       required: true
   - type: textarea
     id: report
     attributes:
-      label: Report
-      description: If this field is empty, paste the output of `sr report`.
+      label: System report
+      description: If empty, paste the output of `sr report`.

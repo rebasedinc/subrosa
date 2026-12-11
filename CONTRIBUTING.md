@@ -112,7 +112,7 @@ The local gate and native CI lanes run these steps.
     variable.
   - xtask sets the few flags that it needs explicitly.
 - **Lockfiles.** Each workspace commits its `Cargo.lock`. The workspaces are in `WORKSPACES` in
-  `xtask/src/run.rs`: the main one, `fuzz/`, and `tools/semver-oracle/`. Routine commands use `--locked`. Only
+  `xtask/src/run.rs`: the main one, `fuzz/`, `tools/semver-oracle/`, and `registry/`. Routine commands use `--locked`. Only
   `cargo xtask update` changes resolution.
 - **Bytes.** `.gitattributes` makes each text file LF and keeps conformance fixtures and fuzz corpora
   byte-exact. rustfmt writes LF.

@@ -113,8 +113,12 @@ pub struct Tests {
 impl Tests {
     /// Whether this request can omit a verified compile-fail comparison on a qualified host.
     pub(crate) fn compare_ui(&self) -> bool {
-        let fresh = self.bless || self.failed || self.verify_reuse || self.no_capture
-            || !self.coverage.is_empty() || !self.args.is_empty();
+        let fresh = self.bless
+            || self.failed
+            || self.verify_reuse
+            || self.no_capture
+            || !self.coverage.is_empty()
+            || !self.args.is_empty();
         cfg!(all(target_os = "macos", target_arch = "aarch64")) && self.affected && !fresh
     }
 }
@@ -1923,7 +1927,11 @@ async fn omit_ui(cx: &mut Cx<'_>, exec: &Exec<'_>) {
                 );
                 tested.cases.push((path, Case::Omitted));
                 drop(names);
-                if let Some(feed) = cx.lent::<super::Report>().and_then(|report| report.feed.as_ref()).filter(|feed| !feed.json) {
+                if let Some(feed) = cx
+                    .lent::<super::Report>()
+                    .and_then(|report| report.feed.as_ref())
+                    .filter(|feed| !feed.json)
+                {
                     lines(feed, &tested);
                 }
                 keep(cx, test, tested);

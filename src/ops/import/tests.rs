@@ -241,11 +241,11 @@ fn a_cargo_workspace_imports_with_a_complete_report() {
          [workspace.metadata.docs]\nall = true\n\n\
          [lints]\nunsafe_code = \"forbid\"\nunexpected_cfgs = { level = \"warn\", priority = -1 }\n\n\
          [profile.release]\nlto = \"fat\"\nopt-level = 3\ndebug = \"limited\"\ncodegen-units = 16\npanic = \"abort\"\nstrip = true\n\n\
-         [profile.dev]\nopt-level = \"s\"\ndebug = \"line-tables\"\nlto = false\nstrip = false\n\
+         [profile.dev]\nopt-level = \"s\"\ndebug = \"line-tables\"\nlto = \"off\"\nstrip = false\n\
          overflow-checks = false\n\n[profile.dev.deps]\nopt-level = \"s\"\ndebug = \"line-tables\"\n\n\
          [profile.dist]\nopt-level = 3\ncodegen-units = 16\npanic = \"abort\"\ndebug = \"full\"\nlto = \"thin\"\nstrip = true\n\n\
          [profile.profiling]\nopt-level = 3\ncodegen-units = 16\npanic = \"abort\"\ndebug = \"none\"\n\n\
-         [profile.test]\nopt-level = \"s\"\nlto = false\nstrip = false\noverflow-checks = false\ndebug = \"none\"\n\n\
+         [profile.test]\nopt-level = \"s\"\nlto = \"off\"\nstrip = false\noverflow-checks = false\ndebug = \"none\"\n\n\
          [profile.test.deps]\nopt-level = \"s\"\ndebug = \"none\"\n\n\
          [profile.bench]\nopt-level = 3\ncodegen-units = 16\npanic = \"abort\"\nstrip = true\ndebug = \"full\"\nlto = false\n\n\
          [profile.fast]\ninherits = \"dev\"\nopt-level = 2\n\n[profile.fast.deps]\nopt-level = 2\ndebug = \"line-tables\"\n\n[patch]\ncore = { path = \"crates/core\" }\n\n\

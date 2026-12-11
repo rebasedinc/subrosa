@@ -140,17 +140,6 @@ impl Query for Lowered {
                         && project::split_debug(code.flags(&names)).0.or(code.split_debuginfo) == Some("unpacked")
                 })
             };
-        let paths = cx
-            .get::<project::config::Machine>(&"generated-paths".to_owned())
-            .await?;
-        let versioned_paths = match paths.as_deref().unwrap_or(project::config::GENERATED_PATHS) {
-            "canonical" => false,
-            "versioned" => true,
-            value => {
-                let message = format!("`generated-paths` takes `canonical` or `versioned`. It received `{value}`");
-                return Err(vec![Diagnostic::error("SR1016", message)]);
-            }
-        };
         let mut lowering = Lowering {
             abi,
             package,
@@ -176,7 +165,7 @@ impl Query for Lowered {
             backends: toolchain::selected_backends(cx, &platform.toolchain, &units, &root.dir).await?,
             release,
             once: request.once || old_unpacked,
-            versioned_paths,
+            generated: Vec::new(),
             tests: request.tests,
             nightly: platform.toolchain.nightly(),
             sanitizer: request.sanitizer,
@@ -209,6 +198,14 @@ impl Query for Lowered {
         lowering.artifacts(cx, &units, selection, &checks).await?;
         lowering.twins(&units);
         lowering.runs(&units);
+        if (request.docs.is_none() && units.doctests.is_empty())
+            || toolchain::rustdoc_remap(
+                &platform.toolchain.release,
+                platform.toolchain.identity.field("commit-date"),
+            )
+        {
+            lowering.generated_sources(cx, &units).await?;
+        }
         if let Some(docs) = &request.docs {
             (lowering.steps, lowering.left) = super::docs::steps(&units, &lowering, &cx.names().read(), docs);
         }
@@ -327,6 +324,49 @@ const SCRIPT_VARIABLE: u8 = 9;
 const GENERATED_DIRECTORY: u8 = 10;
 
 impl Lowering {
+    /// A compiler that reads a dependency's spans needs the same source map as that dependency.
+    /// Units follow their inputs, so each linked library already knows whether it needs the map.
+    async fn generated_sources(&mut self, cx: &mut Cx<'_>, units: &Units) -> Result<(), Failure> {
+        if self.release || self.once || self.runs.is_empty() {
+            return Ok(());
+        }
+        let eligible: Vec<_> = {
+            let names = cx.names().read();
+            self.run_of
+                .iter()
+                .enumerate()
+                .map(|(index, run)| {
+                    run.is_some()
+                        && self.incremental(units, &names, index)
+                        && !project::remaps(units.codegen[units.units[self.twin(index)].codegen.index()].flags(&names))
+                })
+                .collect()
+        };
+        if !eligible.contains(&true) {
+            return Ok(());
+        }
+        let paths = cx
+            .get::<project::config::Machine>(&"generated-paths".to_owned())
+            .await?;
+        match paths.as_deref().unwrap_or(project::config::GENERATED_PATHS) {
+            "canonical" => return Ok(()),
+            "versioned" => {}
+            value => {
+                let message = format!("`generated-paths` takes `canonical` or `versioned`. It received `{value}`");
+                return Err(vec![Diagnostic::error("SR1016", message)]);
+            }
+        }
+        for (unit, own) in units.units.iter().zip(eligible) {
+            let mapped = own
+                || unit
+                    .inputs
+                    .iter()
+                    .any(|input| matches!(input, Input::Link { unit, .. } if self.generated[unit.index()].1));
+            self.generated.push((own, mapped));
+        }
+        Ok(())
+    }
+
     /// The twin of each host library: the library of the target role of the same crate, with the
     /// same features, cfg, and settings, and inputs that are the same units or their twins. The plan gives a host library
     /// the `debug` and the `lto` of such a library when the host class defers its `debug`. A twin has the triple of the

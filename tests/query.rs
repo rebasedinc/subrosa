@@ -249,7 +249,7 @@ fn query_config_shows_each_value_and_its_origin() {
     };
     let line = |value: &Path, origin: &str| {
         format!(
-            "store = {:?}  # {origin}\nindex = \"https://index.crates.io/\"  # default\n\
+            "store = {:?}  # {origin}\ngenerated-paths = \"versioned\"  # default\nindex = \"https://index.crates.io/\"  # default\n\
              dist = \"https://static.rust-lang.org/dist\"  # default\n\
              releases = \"https://github.com/rebasedinc/subrosa/releases\"  # default\n",
             value.display().to_string()

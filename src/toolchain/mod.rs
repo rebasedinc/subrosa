@@ -16,7 +16,7 @@ use std::{
 
 pub(crate) use backend::{Backend, selected as selected_backends};
 pub use capability::Capabilities;
-pub(crate) use capability::unique_dwo;
+pub(crate) use capability::{rustdoc_remap, unique_dwo};
 pub use channel::{Archive, Archives, Component, component, manifest};
 pub(crate) use channel::{current, published};
 pub use discover::named as locked_rustup_name;

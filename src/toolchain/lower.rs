@@ -322,6 +322,9 @@ pub enum Mode {
     Build,
 }
 
+/// The virtual directory of generated sources in local compiler and debugger output.
+pub(crate) const GENERATED_PREFIX: &str = "sr-generated";
+
 /// The facts of one package that its invocations read. The cfg declarations keep only
 /// their `--check-cfg` text.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -465,8 +468,9 @@ pub struct Lowering {
     pub(crate) release: bool,
     /// Whether the request builds once (`Request::once`), so no unit is incremental.
     pub(crate) once: bool,
-    /// Whether local incremental compiles can show a distinct source name for each generated tree.
-    pub(crate) versioned_paths: bool,
+    /// Per unit, whether its script uses versioned names and whether its compile reads such names.
+    /// A dependency can supply those names in its metadata. A plan with no such source keeps this empty.
+    pub(crate) generated: Vec<(bool, bool)>,
     /// Whether the request runs tests (`Request::tests`), so each example that it links proves only that it links
     /// ([`Lowering::proves`]).
     pub(crate) tests: bool,
@@ -559,7 +563,7 @@ impl Lowering {
             backends: Vec::new(),
             release: false,
             once: false,
-            versioned_paths: false,
+            generated: Vec::new(),
             tests: false,
             nightly: false,
             sanitizer: None,
@@ -847,12 +851,11 @@ impl Lowering {
         // A fixed parent prefix keeps rustc's incremental session when a script writes a new tree.
         // Each generation has its own source name even when one compile includes files from both.
         // Each other compile gets the canonical name below `target`. Both mappings take precedence over the root.
-        if let Some(run) = self.run_of[unit] {
-            if self.versioned_run(units, names, unit).is_some() {
-                out.arg_at(&["--remap-path-prefix="], Symbol::Store, &["/out=target/generated"]);
-            } else {
-                out.arg_at(&["--remap-path-prefix="], Symbol::Output(run), &["=target"]);
-            }
+        self.generated_prefix(unit, out);
+        if let Some(run) = self.run_of[unit]
+            && self.versioned_run(unit).is_none()
+        {
+            out.arg_at(&["--remap-path-prefix="], Symbol::Output(run), &["=target"]);
         }
         // rustc names each file of a package of the store as Cargo `trim-paths` does: `<name>-<version>/<path>` (owner,
         // 2026-12-02). A path that the package reads from a variable, such as `env!("CARGO_MANIFEST_DIR")`, and a file
@@ -1139,6 +1142,7 @@ impl Lowering {
     ) {
         let u = &units.units[unit];
         let abi = &self.abi[self.package[unit] as usize];
+        self.generated_prefix(unit, out);
         out.option("--crate-name", &[&crate_name(names.text(u.krate))]);
         out.arg(&["--edition=", u.edition.as_str()]);
         for kind in u.crate_types.of(u.kind) {
@@ -1691,13 +1695,18 @@ impl Lowering {
         })
     }
 
-    /// The build script whose directory can appear in source names for this compile.
-    /// Each explicit source mapping of the project keeps its previous precedence.
-    pub(crate) fn versioned_run(&self, units: &Units, names: &Interner, index: usize) -> Option<u32> {
-        let run = (*self.run_of.get(index)?)?;
-        let codegen = &units.codegen[units.units[self.twin(index)].codegen.index()];
-        (self.versioned_paths && self.incremental(units, names, index) && !crate::project::remaps(codegen.flags(names)))
-            .then_some(run)
+    /// The script whose directory the unit can embed in its own source names.
+    pub(crate) fn versioned_run(&self, unit: usize) -> Option<u32> {
+        let &(own, _) = self.generated.get(unit)?;
+        own.then(|| self.run_of[unit]).flatten()
+    }
+
+    /// Rustc needs an unambiguous reverse mapping to display a generated line from a dependency.
+    /// A prefix below `target` would overlap the canonical mapping of a different script.
+    fn generated_prefix(&self, unit: usize, out: &mut Parts<'_, impl Sink>) {
+        if self.generated.get(unit).is_some_and(|&(_, mapped)| mapped) {
+            out.arg_at(&["--remap-path-prefix="], Symbol::Store, &["/out=", GENERATED_PREFIX]);
+        }
     }
 
     /// Whether the compile of `unit` is incremental: a first-party unit in a profile based on `dev` or
@@ -2576,7 +2585,7 @@ impl Persist for Lowering {
         self.backends.encode(e);
         self.release.encode(e);
         self.once.encode(e);
-        self.versioned_paths.encode(e);
+        self.generated.encode(e);
         self.tests.encode(e);
         self.nightly.encode(e);
         self.sanitizer.encode(e);
@@ -2621,7 +2630,7 @@ impl Persist for Lowering {
             backends: Persist::decode(d)?,
             release: Persist::decode(d)?,
             once: Persist::decode(d)?,
-            versioned_paths: Persist::decode(d)?,
+            generated: Persist::decode(d)?,
             tests: Persist::decode(d)?,
             nightly: Persist::decode(d)?,
             sanitizer: Persist::decode(d)?,

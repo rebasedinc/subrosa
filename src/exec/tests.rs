@@ -4303,7 +4303,7 @@ fn main() {
         let version = made.strip_prefix(store.path("out")).unwrap();
         let canonical = made.strip_prefix(output).unwrap();
         (
-            Path::new("target/generated").join(version),
+            Path::new("sr-generated").join(version),
             Path::new("target").join(canonical),
         )
     };
@@ -7409,7 +7409,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (402, "187f5fbb1c75f84178430f4b6fa94c07eff1680d0dd7b91956c127b87819d435");
+    const PINNED: (u32, &str) = (403, "ed9cb83b01d353c9d8945bc95bd77b46d4b3eb0039616be263af45323f2a7c9c");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),
@@ -8160,9 +8160,9 @@ fn a_build_script_gives_its_discoveries_to_the_compiles_that_cargo_gives_them() 
     let script = text_with(&texts, &["--crate-name build_script_build", "$CARGO_PKG_NAME=native"]);
     let hash = (script.iter().find_map(|line| line.strip_prefix("-C metadata="))).unwrap();
     let out_dir = format!("{{output}}/debug/build/native-{hash}/out");
-    // Local incremental builds name generated sources below `target/generated`.
+    // Local incremental builds name generated sources below `sr-generated`.
     // MSVC also removes the compiler output directory from object debug information.
-    const RUN_REMAP: &str = "--remap-path-prefix={store}/out=target/generated";
+    const RUN_REMAP: &str = "--remap-path-prefix={store}/out=sr-generated";
     let remaps = match cfg!(target_env = "msvc") {
         true => vec!["--remap-path-prefix={out}=".to_owned()],
         false => Vec::new(),

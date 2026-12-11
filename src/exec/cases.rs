@@ -150,6 +150,14 @@ impl Exec<'_> {
             let out = format!("{root}target/debug/build/{}-{HASH}/out/", names.text(script.package));
             Some((self.out_dir(names, run, &self.store.path(self.dir(run)?)), out))
         });
+        let store_out = self.store.path("out");
+        let outputs = outputs.flat_map(|(physical, cargo)| {
+            let versioned = physical
+                .strip_prefix(&store_out)
+                .ok()
+                .map(|below| self.root.join(crate::toolchain::lower::GENERATED_PREFIX).join(below));
+            std::iter::once((physical, cargo.clone())).chain(versioned.map(|path| (path, cargo)))
+        });
         let mut places: Vec<(String, String)> = (registry.chain(outputs))
             .map(|(place, cargo)| (dir(place).replace('\\', "/"), cargo))
             .collect();

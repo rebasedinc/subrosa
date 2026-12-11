@@ -45,7 +45,7 @@ use crate::{
 const MAGIC: &[u8; 8] = b"sr-state";
 
 /// The format version: bumped by any change to the header or body layout.
-pub const VERSION: u32 = 18;
+pub const VERSION: u32 = 19;
 
 /// What a state file's header records.
 #[derive(Clone, Debug, PartialEq, Eq)]

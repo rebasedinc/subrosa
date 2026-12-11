@@ -171,6 +171,11 @@ pub(crate) fn unique_dwo(release: &Version, date: Option<&str>) -> bool {
     contains_change(release, date.filter(|&date| date != "unknown"), 88, "2025-04-11")
 }
 
+/// Rustdoc accepts stable source maps from rust-lang/rust#155307 onward.
+pub(crate) fn rustdoc_remap(release: &Version, date: Option<&str>) -> bool {
+    contains_change(release, date.filter(|&date| date != "unknown"), 97, "2026-05-22")
+}
+
 impl Capabilities {
     /// What a toolchain can do. `release` and `date` come from `rustc -vV`. `components` lists the installed
     /// components, one on each line, and `wrappers` the programs of `gcc-ld`.

@@ -1931,7 +1931,12 @@ fn unit_ids_hold_no_path_and_a_warm_plan_does_nothing() {
             .map(|file| (file.clone(), fs::read(file).unwrap()))
             .collect()
     };
-    for (mut scratch, request) in [(first, one), (roles_fixture(), full)] {
+    let machine = "Machine(toolchains.stable)";
+    let lock = "Written(R/subrosa.lock)";
+    for (mut scratch, request, unstamped) in [
+        (first, one, vec![machine, lock]),
+        (roles_fixture(), full, vec!["Machine(generated-paths)", machine, lock]),
+    ] {
         settle(&scratch);
         // The lock write leaves the listing of the root racy for one run, so its time moves back, as for `subrosa.toml`.
         let older = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
@@ -1978,20 +1983,11 @@ fn unit_ids_hold_no_path_and_a_warm_plan_does_nothing() {
                 .run(async |runtime| super::plan(runtime, &scratch.request(), &request, Mode::Build).await);
             scratch.normalize(answer.run.reread)
         };
-        // A machine key and the stat of the lock have no stamp, so each run reads them.
-        assert_eq!(
-            reread(&scratch),
-            [
-                "FileDigest(R/subrosa.toml)",
-                "Machine(toolchains.stable)",
-                "Written(R/subrosa.lock)"
-            ]
-        );
-        assert_eq!(
-            reread(&scratch),
-            ["Machine(toolchains.stable)", "Written(R/subrosa.lock)"],
-            "a run read a kept stamp again"
-        );
+        // The toolchain, the generated source policy, and the lock stat have no stamp.
+        let mut changed = vec!["FileDigest(R/subrosa.toml)"];
+        changed.extend_from_slice(&unstamped);
+        assert_eq!(reread(&scratch), changed);
+        assert_eq!(reread(&scratch), unstamped, "a run read a kept stamp again");
         // Changed lock bytes and timestamps rerun readers `Selected` and `Replayed`. The latter replays using the
         // stored request.
         fs::File::open(scratch.root.join("subrosa.lock"))
@@ -2011,14 +2007,7 @@ fn unit_ids_hold_no_path_and_a_warm_plan_does_nothing() {
         tick();
         let kept = state(&scratch);
         for _ in 0..2 {
-            assert_eq!(
-                reread(&scratch),
-                [
-                    "FileDigest(R/subrosa.toml)",
-                    "Machine(toolchains.stable)",
-                    "Written(R/subrosa.lock)"
-                ]
-            );
+            assert_eq!(reread(&scratch), changed);
         }
         assert_eq!(state(&scratch), kept, "a run saved a stamp that is still racy");
     }
@@ -3591,7 +3580,7 @@ mod build_abi {
             "--extern core2=<core2 Lib>/libcore2-#core2.rmeta",
             DERIVE,
             LINTS,
-            "--remap-path-prefix=<store>/out=target/generated",
+            "--remap-path-prefix=<store>/out=sr-generated",
             "--remap-path-prefix=<split>",
         ])
     }
@@ -3658,7 +3647,7 @@ mod build_abi {
             "--extern core2=<core2 Lib>/libcore2-#core2.rlib",
             DERIVE,
             LINTS,
-            "--remap-path-prefix=<store>/out=target/generated",
+            "--remap-path-prefix=<store>/out=sr-generated",
             "--remap-path-prefix=<split>",
         ]);
         let env = line(&[
@@ -3709,7 +3698,7 @@ mod build_abi {
         let lib = (action(&built, "<app Lib>").replace(&format!("{DEBUG} -C split-debuginfo=unpacked"), optimized))
             .replace(" -C incremental=<incremental>", "")
             .replace(
-                "--remap-path-prefix=<store>/out=target/generated",
+                "--remap-path-prefix=<store>/out=sr-generated",
                 "--remap-path-prefix=<run app>=target",
             )
             .replace(" --remap-path-prefix=<split>", "")

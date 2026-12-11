@@ -1208,7 +1208,8 @@ impl Exec<'_> {
                 key.script_variable(name);
             }
         }
-        if let Some(producer) = self.lowering.versioned_run(self.units, &names, index)
+        if !run
+            && let Some(producer) = self.lowering.versioned_run(unit)
             && let Some(dir) = self.dir(producer as usize)
         {
             key.generated_directory(dir);

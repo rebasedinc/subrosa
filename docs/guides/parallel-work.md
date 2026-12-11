@@ -135,8 +135,15 @@ Local incremental builds use versioned filenames when a build script writes gene
 Subrosa gives rustc one path prefix across edits. Each generated source name includes its output directory.
 The name can appear in `file!()`, diagnostics, and debug information. Each executable keeps access to its own generated files.
 
+In LLDB, map the generated source prefix once per store. Replace `<store>` with the path from `sr store stats`.
+
+```text
+settings append target.source-map sr-generated "<store>/out"
+```
+
 Set `generated-paths = "canonical"` for repeatable generated source names. A change of output directory can then discard the compiler session.
 Release builds, CI builds, and crates with explicit path remapping use canonical names.
+Documentation builds and doctests also keep canonical names on toolchains whose rustdoc lacks stable source remapping.
 
 In an idle native worktree, `sr clean` removes its build state and `target/`.
 In a Cargo trial, it removes only the trial outputs.

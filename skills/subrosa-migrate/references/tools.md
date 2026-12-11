@@ -41,7 +41,8 @@ Check the options of the installed release and compare the old and new results b
 | --- | --- | --- |
 | Cargo build, check, run, test, doc, fmt, fix, bench | Use the corresponding `sr` command. | Compare package selection, features, profiles, targets, and program arguments. |
 | Cargo metadata, dependency trees, feature explanations | `sr query --view resolved`, `sr why package`, `sr why feature` | Use `sr cargo metadata` when a consumer requires Cargo's JSON schema. |
-| Cargo dependency changes, registry operations | `sr add`, `sr remove`, `sr update`, `sr lock`, `sr fetch`, `sr vendor`, `sr package`, `sr publish`, `sr yank` | Check release tooling with a dry run. Use Cargo for installing tools. |
+| Cargo dependency changes, registry operations | `sr add`, `sr remove`, `sr update`, `sr lock`, `sr fetch`, `sr vendor`, `sr package`, `sr publish`, `sr yank` | Check release tooling with a dry run. |
+| Rust tools installed by Cargo or mise | Declare project tools under `[tools]` in the root `subrosa.toml`. Run `sr lock`, then `sr tool run <package> --locked`. | Check the installed version with `sr tool --help`. Keep tools that other projects use. |
 | Nextest profiles, filters, process groups | Import the default profile into `[test]`. Run `sr test` and compare every case. | Keep uncovered filters, profiles, and jobs. |
 | Nextest partition or archive | Use a native shard plan, or `sr test --bundle <file>` and `sr test --run-bundle <file>`. | CI assigns whole test binaries to shards. Check exclusions for doctests and UI cases before replacing archive jobs. |
 | trybuild, escargot, cargo_metadata, insta, Miri | Review SR3011 and any imported UI cases. Use `CARGO_BIN_EXE_<name>` for a built test binary. | Keep Cargo files for remaining Cargo calls, the dependency cache for offline trybuild tests, and tools for snapshot review or Miri. |

@@ -30,6 +30,12 @@ For coding agents, use `sr --format json test` and check the exit status. [Agent
 To build Subrosa from source, run `cargo xtask dist build` in a clean checkout with its pinned toolchain.
 Extract the native archive from `target/dist/release/`. Put `sr` on your path. [Toolchain pin](rust-toolchain.toml)
 
+The source build on `main` adds three features after v0.1.0.
+
+- `sr test --since HEAD` can omit a verified, unchanged compile-fail case. It runs ordinary Rust tests when their runtime inputs are uncertain. [Affected tests](docs/guides/ci.md#affected-work)
+- Declare Rust tools in the root `subrosa.toml`. Commit `subrosa.lock` so developers and CI run the same versions. [Project tools](docs/guides/manifest.md#project-tools)
+- Configure a witnessed crates.io checksum log to check new dependencies. If verification fails, `sr lock` preserves the previous lock. [Checksum verification](docs/guides/ci.md#verify-new-packages-against-a-witnessed-checksum-log)
+
 ### Try CI before import
 
 With `Cargo.lock` committed, run this command from the workspace root.

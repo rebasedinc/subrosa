@@ -158,7 +158,7 @@ path of the store. For each dependency that you step into, map its name to that 
 | The supply-chain check needs a verified RustSec snapshot. Restore access to its HTTPS source or configure a local archive and its SHA-256. | SR6019 | [Dependency policy](../ci.md#check-dependency-policy) |
 | Release 0.1.0 shares native release libraries on macOS Arm64. Source builds also support GNU/Linux x64 and Arm64 and Windows x64 with MSVC. Linux producers need Landlock ABI 3 or later. Custom backends stay local. | SR5080 | [Team store](../ci.md#share-a-protected-branchs-builds) |
 | A linked package violates the root policy. Review the package, rule, and fix in the diagnostic. | SR6020 | [Dependency policy](../ci.md#check-dependency-policy) |
-| `sr test --since` executes each matching native case. Its record cannot prove that the observer covered all runtime inputs. | | [CI](../ci.md#affected-work) |
+| `sr test --since` runs ordinary Rust tests when runtime input coverage is incomplete. It can omit a verified, unchanged compile-fail case on supported hosts. | | [Affected tests](../ci.md#affected-work) |
 | A Cargo workspace supports unsharded `sr ci`. Import the workspace to create a CI shard plan. | SR1010 | [Cargo CI trial](../ci.md#try-ci-on-a-cargo-workspace) |
 | A shard of `sr ci` holds each test binary whole. A partition of the tests of one binary, as `hash:k/n` of nextest gives, waits for v0.2. | | [CI](../ci.md#shards) |
 | A test that passes only in one process with the other tests of its binary needs a `[test.groups]` group with `process = "shared"`. Only a full run names the group to add. `sr fix` then writes it into the root `subrosa.toml`. | SR5072 | [Manifest keys](manifest-keys.md#testgroupsname) |

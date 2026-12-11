@@ -45,7 +45,7 @@ A command that requires native manifests reports `SR1010`. Project-independent c
 | Find the manifest | `cargo locate-project` | `sr cargo locate-project` | Add `--message-format plain` to print the path. [External tools](tools.md) |
 | Show the ID of a package | `cargo pkgid` | Not in v0.1 | `sr query --field version` gives the version of each package. |
 | Show a future incompatibility report | `cargo report` | Not in v0.1 | |
-| Install a tool | `cargo install` | Not in v0.1 | Use `cargo install` to install tools. |
+| Install a project tool | `cargo install` | [`sr tool install --locked`](commands.md#sr-tool-install) | On `main`, declare the tool in the root manifest. For v0.1.0, use Cargo. [Project tools](../manifest.md#project-tools) |
 | Remove a tool | `cargo uninstall` | Not in v0.1 | Cargo manages installed tools. |
 | Log in to a registry | `cargo login` | Not in v0.1 | Subrosa does not read plaintext token files. Set `CARGO_REGISTRY_TOKEN`, or name a credential provider in the machine key `registries.<name>.credential-provider`. |
 | Log out of a registry | `cargo logout` | Not in v0.1 | Subrosa does not store registry tokens. |

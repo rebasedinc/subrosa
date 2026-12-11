@@ -27,8 +27,7 @@ unused-ignored-advisory = "deny"
 # graph must be usable under one of these.
 allow = ["Apache-2.0", "MIT"]
 confidence-threshold = 0.93
-# One policy covers three workspaces. The libfuzzer-sys exception applies only
-# to fuzz/, so it is expected to be unmatched in the other two.
+# Only the fuzz workspace uses the libfuzzer-sys license exception.
 unused-license-exception = "allow"
 
 # libFuzzer is LLVM code under NCSA. It is dev-only (the fuzz workspace) and

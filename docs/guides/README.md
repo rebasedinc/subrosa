@@ -11,7 +11,7 @@ Try it in an existing Cargo workspace to see which work a second build or test r
 
 ## Guides
 
-- [Migrate from Cargo](migrate.md) — Preview the import and review settings that need a decision.
+- [Migrate from Cargo](migrate.md) — Install the migration skill, select an assessment or import, and verify the build and tests.
 - [Return to Cargo](export.md) — Export the project and check it with stock Cargo.
 - [Parallel work](parallel-work.md) — Use the same store from multiple worktrees.
 - [Editors](editors.md) — Connect rust-analyzer to a native workspace.
@@ -53,4 +53,5 @@ Compare elapsed time, CPU, peak memory, and disk use for your workload. Each mea
 
 ## Coding agents
 
-Configure a coding agent to read JSON Lines, report test outcomes, and handle failures. [Agent workflow](agent-workflows.md) · [Markdown index](llms.txt)
+Run `sr skill install` from the Cargo repository root to register the migration skill with your agent.
+Ask for an assessment or a whole-project migration. [Installation and prompts](migrate.md#use-the-migration-skill) · [Agent workflow](agent-workflows.md) · [Markdown index](llms.txt)

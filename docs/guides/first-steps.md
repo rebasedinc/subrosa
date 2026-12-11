@@ -72,6 +72,7 @@ cd semver
 
 ## Finish the trial
 
+- Run `sr skill install` to register the migration skill in the repository. Ask your agent to assess or migrate the project. [Agent prompts](migrate.md#use-the-migration-skill)
 - Run `sr clean` to remove this trial's workspace outputs. Cargo's other outputs and the machine store remain available.
 - Run `sr import --check` to preview migration. It builds a private copy and reports settings that need review.
 - With a committed `Cargo.lock`, try `sr ci --locked` alongside your Cargo job. [Evaluate CI](ci.md#try-ci-on-a-cargo-workspace)

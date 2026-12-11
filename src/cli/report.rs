@@ -69,7 +69,7 @@ fn block(fields: &[(&str, String)]) -> String {
 
 /// The link that opens the problem form of subrosa with `block` in its report field.
 fn link(block: &str) -> String {
-    let report = crate::format::percent_encoded(block);
+    let report = crate::format::percent_encoded(block, false);
     format!("{}/issues/new?template=problem.yml&report={report}", crate::REPOSITORY)
 }
 

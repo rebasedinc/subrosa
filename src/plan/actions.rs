@@ -311,6 +311,7 @@ const CANDIDATE: u8 = 4;
 const EXTERNAL_PACKAGE: u8 = 6;
 const BACKEND: u8 = 7;
 const BACKEND_HOST: u8 = 8;
+const SCRIPT_VARIABLE: u8 = 9;
 
 impl Lowering {
     /// The twin of each host library: the library of the target role of the same crate, with the
@@ -689,6 +690,12 @@ impl Key<'_> {
     pub(crate) fn external_package(&mut self, dir: &Path) {
         self.e.tag(EXTERNAL_PACKAGE);
         self.e.bytes(&native::bytes(dir.as_os_str()));
+    }
+
+    /// A script can enumerate its environment. An earlier run cannot record a name added later.
+    pub(crate) fn script_variable(&mut self, name: &std::ffi::OsStr) {
+        self.e.tag(SCRIPT_VARIABLE);
+        self.e.bytes(&native::bytes(name));
     }
 
     /// Keys the code that a build script or procedural macro loads from this Rust dynamic library.

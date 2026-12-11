@@ -157,7 +157,7 @@ impl Query for CargoRoot {
     type Value = Option<(PathBuf, bool)>;
 
     async fn compute(cx: &mut Cx<'_>, start: &PathBuf) -> Result<Option<(PathBuf, bool)>, Failure> {
-        let mut package = None;
+        let mut package: Option<&Path> = None;
         for dir in start.ancestors() {
             let Some(bytes) = cx.read(&dir.join("Cargo.toml")).await? else {
                 continue;
@@ -165,11 +165,19 @@ impl Query for CargoRoot {
             let workspace =
                 toml::parse(&bytes).is_ok_and(|document| document.get(document.root(), "workspace").is_some());
             if workspace {
+                if let Some(package) = package
+                    && let Ok(relative) = package.strip_prefix(dir)
+                    && super::cargo::read(dir, &bytes)?
+                        .workspace
+                        .is_some_and(|root| root.excludes(&slashed(relative)))
+                {
+                    return Ok(Some((package.to_path_buf(), false)));
+                }
                 return Ok(Some((dir.to_path_buf(), true)));
             }
-            package.get_or_insert_with(|| (dir.to_path_buf(), false));
+            package.get_or_insert(dir);
         }
-        Ok(package)
+        Ok(package.map(|dir| (dir.to_path_buf(), false)))
     }
 }
 

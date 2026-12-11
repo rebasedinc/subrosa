@@ -439,7 +439,13 @@ async fn decide(
                         None => Some(Reason::Unrecorded),
                         Some(observed) => changed.reason(&observed, (&real, answers.as_ref()), &stale),
                     };
-                    let invoked = moved.then(|| held.invocation(&done.invocation).map(|(lines, _)| lines));
+                    let invoked = moved.then(|| {
+                        let (mut lines, _) = held.invocation(&done.invocation)?;
+                        if done.run {
+                            exec::plan_lines(&mut lines);
+                        }
+                        Some(lines)
+                    });
                     ((unit, done.run), reason, invoked)
                 })
                 .collect::<Vec<_>>()

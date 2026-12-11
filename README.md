@@ -79,10 +79,18 @@ Each tool ran once. The first edit took the same time to three decimal places. [
 
 ## Adopt it one workspace at a time
 
-Run `sr skill install` to add the migration skill to your project's `.agents/skills/` directory.
-The installer registers it in the project's agent instructions. Ask for an assessment or a whole-project migration.
-Select `$subrosa-migrate` in Codex or `/subrosa-migrate` in Claude Code.
-If Claude Code does not list the skill, run `sr skill install --agent claude-code`. [Install and use the migration skill](docs/guides/migrate.md#use-the-migration-skill)
+1. Run `sr skill install` from the root of your Cargo repository.
+   The installer writes `.agents/skills/subrosa-migrate/` and registers the skill in each existing root `AGENTS.md` and `CLAUDE.md`.
+   If neither file exists, it creates `AGENTS.md`.
+2. Select `$subrosa-migrate` in Codex or `/subrosa-migrate` in Claude Code.
+   If Claude Code does not list the skill, run `sr skill install --agent claude-code`.
+3. Ask the agent to `migrate this entire repository from Cargo to Subrosa`.
+   For an inventory first, ask it to `assess this repository before import`.
+
+The agent records the original Cargo results, verifies the native build and tests, and checks the exported project with Cargo.
+The signed `subrosa-v0.1.0` binary predates `sr skill install`. If you see `SR0001`, select a build that includes the command. [Build from source](#try-it-on-your-cargo-workspace) · [Migration guide](docs/guides/migrate.md#use-the-migration-skill)
+
+Watch the agent migrate ast-grep, from a clean clone through the final search. [Terminal walkthrough](assets/ast-grep-migration.mp4)
 
 Import a workspace when your team wants native CI policy or sharding.
 

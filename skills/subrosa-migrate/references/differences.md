@@ -19,6 +19,17 @@ Compare named outcomes within that scope. Equal totals can hide one missing test
 | Possible Subrosa defect | The same inputs reproduce a difference outside a documented rule. | Record the smallest example and report its diagnostic. Keep Cargo for the affected workflow. |
 | Unknown | The available evidence cannot distinguish the causes. | Mark the case unresolved and record the missing evidence. |
 
+If Cargo rejects a tracked lockfile under `--locked`, save the original before import.
+In a disposable checkout, let Cargo update the lockfile and save its diff.
+Run Cargo with `--locked` again. Use that lockfile for the trial, import, and export comparison.
+
+For a missing native library, inspect the dependency's build script. Compare its `rerun-if-env-changed` names and `rustc-link-search` directories with Cargo's output.
+Record the library and any host-specific settings. The root `[env]` table can supply a variable that the script reads without declaring.
+
+If a changed setting appears to have no effect, run the smallest affected build with a new empty store.
+Pass `--set store=<directory>` and keep the source, compiler, settings, and environment identical.
+If the outputs differ, inspect the reused actions and check for undeclared inputs. Save both receipts with the smallest example.
+
 For trybuild, SR3004 can map one Cargo test to several native fixtures. Match each enabled fixture path and its expected compile result.
 
 A root Cargo patch can supply a workspace member for a dependency declared on crates.io.

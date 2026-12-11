@@ -3434,10 +3434,9 @@ fn a_macos_build_script_gets_the_tools_of_xcode() {
     assert_eq!(first, format!("clang|clang++|{ar}||"));
     let named = format!("|clang++|{ar}|/usr/bin/cc|");
     assert_eq!(tools(&scratch), (first, vec![]));
-    // The script reads target `CC`, so changing it reruns the script. The library recompiles because its
-    // script-supplied variable changes.
+    // Adding CC replaces the Xcode default. The rebuild names that setting and the changed script output.
     scratch.env.vars.insert("CC".to_owned(), "/usr/bin/cc".to_owned());
-    let cc = Why::Variable(format!("CC_{}", scratch.toolchain().host));
+    let cc = Why::Variable("CC".to_owned());
     let tools_changed = Why::Variable("TOOLS".to_owned());
     assert_eq!(tools(&scratch), (named.clone(), vec![cc, tools_changed]));
     let probe =
@@ -7306,7 +7305,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (397, "69a7efc84eb1b83a43b143acff5720ee00cd6f1a3fae9f6c206b5a42f011aa00");
+    const PINNED: (u32, &str) = (398, "112aa5b3f28e442627a37566d190d711845eabcb260783b0fbeda54416f6ca8c");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),

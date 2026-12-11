@@ -367,7 +367,7 @@ fn a_library_of_several_kinds_takes_its_flags_from_its_lib_crate() {
 #[test]
 fn a_git_package_has_the_source_that_cargo_gives_it() {
     let (url, hex) = ("https://github.com/o/pet", "5aad7164bfc2a58977b103c8ef8fdd7302ed2e9f");
-    let view = [
+    let data = [
         r#"{"type":"view","root":"/r","store":"/s"}"#.to_owned(),
         concat!(
             r#"{"type":"package","name":"app","dir":"","domain":"default","version":"0.1.0","publish":[],"#,
@@ -388,7 +388,7 @@ fn a_git_package_has_the_source_that_cargo_gives_it() {
         ),
     ]
     .join("\n");
-    let view = read(&view).unwrap();
+    let view = read(&data).unwrap();
     let ask = Ask::Metadata {
         selection: Default::default(),
         deps: true,
@@ -409,6 +409,23 @@ fn a_git_package_has_the_source_that_cargo_gives_it() {
     let manifest = file(&view, "Cargo.toml").unwrap();
     let edge = format!("[dependencies]\npet = {{ git = \"{url}\" }}\n");
     assert!(manifest.contains(&edge), "{manifest}");
+    // Cargo 1.97.1 encodes the HelixDB binding generator tag in package IDs and format 4 locks.
+    let tagged = data
+        .replace(r#""branch":"HEAD""#, r#""tag":"v0.7.1+v0.31.0""#)
+        .replace("branch HEAD", "tag v0.7.1+v0.31.0");
+    let view = read(&tagged).unwrap();
+    let metadata = answer(&view, &ask, Path::new("/r")).unwrap();
+    let escaped = format!("git+{url}?tag=v0.7.1%2Bv0.31.0");
+    assert!(
+        metadata.contains(&format!(r#""id":"{escaped}#pet@0.1.0""#)),
+        "{metadata}"
+    );
+    assert!(
+        metadata.contains(&format!(r#""source":"git+{url}?tag=v0.7.1+v0.31.0#{hex}""#)),
+        "{metadata}"
+    );
+    let lock = file(&view, "Cargo.lock").unwrap();
+    assert!(lock.contains(&format!("source = \"{escaped}#{hex}\"")), "{lock}");
 }
 
 /// Contract: the published form of a member is the Cargo

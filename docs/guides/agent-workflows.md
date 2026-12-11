@@ -24,13 +24,20 @@ Use the process exit code for the job result. A lockfile error can end CI before
 
 ## Import a project
 
-Run `sr skill install` to register the release's migration skill in the project's agent instructions.
-Ask the agent to assess the repository or migrate the entire project.
-A full migration compares the Cargo build and test results with the native results after import. [Migration skill and Claude Code instructions](migrate.md#use-the-migration-skill)
+Install the bundled skill from the checkout. This example starts with no root agent instructions.
+
+```console
+$ sr --offline --format json skill install
+{"type":"skill","path":".agents/skills/subrosa-migrate","instructions":["AGENTS.md"],"status":"installed"}
+```
+
+After a successful exit, check the registration in each file listed in `instructions`. Read `SKILL.md` under `path`.
+A repeat install reports `unchanged` when the bundle and registrations match.
+Ask the agent to assess the repository or migrate the entire project. [Migration skill and Claude Code instructions](migrate.md#use-the-migration-skill)
 
 1. Run `sr import --check` in the Cargo workspace.
 2. Read the report. Check each unsupported setting against the way the project uses it.
-3. Run `sr import` in a clean worktree. Review the manifest and lockfile changes.
+3. Account for the installer files in the worktree. Run `sr import` and review the manifest and lockfile changes.
 
 [Migrate from Cargo](migrate.md) explains the report.
 

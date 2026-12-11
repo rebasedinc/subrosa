@@ -859,6 +859,34 @@ pub(crate) fn git_source(url: &str, reference: &crate::project::GitRef, revision
     format!("git+{url}{query}{revision}")
 }
 
+/// Converts the query value between Cargo metadata's Git source and the form encoding of a format 4 lock or package ID.
+fn git_query(source: &str, encode: bool) -> Cow<'_, str> {
+    let Some((prefix, query)) = source.strip_prefix("git+").and_then(|git| git.split_once('?')) else {
+        return Cow::Borrowed(source);
+    };
+    let Some((kind, tail)) = query.split_once('=') else {
+        return Cow::Borrowed(source);
+    };
+    let (value, suffix) = tail.split_at(tail.rfind('#').unwrap_or(tail.len()));
+    if value
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_'))
+    {
+        return Cow::Borrowed(source);
+    }
+    let value = if encode {
+        crate::format::percent_encoded(value, true)
+    } else {
+        let Some(text) =
+            crate::format::percent_decoded(&value.replace('+', " ")).and_then(|bytes| String::from_utf8(bytes).ok())
+        else {
+            return Cow::Borrowed(source);
+        };
+        text
+    };
+    Cow::Owned(format!("git+{prefix}?{kind}={value}{suffix}"))
+}
+
 /// The source of Cargo for a package of the registry `name` of `view`.
 fn registry(view: &View, name: &str) -> Cow<'static, str> {
     source(crate::project::registry(&view.registries, name))
@@ -1033,7 +1061,9 @@ fn id(view: &View, lookup: &Lookup<'_>, package: &Package, root: &Path) -> Strin
 /// `path+file://<dir>#<version>`, with `<name>@` before the version when the last name of the directory differs.
 pub(crate) fn package_id(dir: &Path, name: &str, version: &str, source: Option<&str>) -> String {
     if let Some(source) = source {
-        let source = source.split_once('#').map_or(source, |(source, _)| source);
+        let source = git_query(source, true);
+        let source = &*source;
+        let source = source.rsplit_once('#').map_or(source, |(source, _)| source);
         return format!("{source}#{name}@{version}");
     }
     let dir = normal(dir);
@@ -1405,7 +1435,7 @@ pub(crate) fn published(
     let binary = kept.crates.iter().any(|krate| krate.kind == "bin");
     let lock = binary.then(|| {
         text(
-            &shipped((view, &lookup), &kept, registry, checksums),
+            shipped((view, &lookup), &kept, registry, checksums),
             if old { 3 } else { 4 },
             crate::NAME,
         )
@@ -2028,7 +2058,7 @@ impl HeldLock {
 /// The `Cargo.lock` `bytes` that a project holds. A file that does not read holds no package, so the export then holds
 /// the records of the native locks alone.
 pub(crate) fn held(bytes: &[u8]) -> HeldLock {
-    let locked = crate::format::lock::cargo::read(bytes).unwrap_or_default();
+    let (format, locked) = crate::format::lock::cargo::read_format(bytes).unwrap_or_default();
     let short = (locked.iter())
         .filter_map(|package| {
             let git = package.git()?;
@@ -2041,13 +2071,29 @@ pub(crate) fn held(bytes: &[u8]) -> HeldLock {
         })
         .collect();
     let packages = (locked.into_iter())
-        .map(|package| Held {
-            bucket: package.version.compat_bucket(),
-            version: package.version.to_string(),
-            name: package.name,
-            source: package.source,
-            checksum: package.checksum.map(|checksum| checksum.hex().digits(64).to_owned()),
-            deps: package.dependencies,
+        .map(|mut package| {
+            if format >= 4 {
+                if let Some(source) = &mut package.source
+                    && let Cow::Owned(raw) = git_query(source, false)
+                {
+                    *source = raw;
+                }
+                for dep in &mut package.dependencies {
+                    if let Some((name, source)) = dep.strip_suffix(')').and_then(|dep| dep.split_once(" ("))
+                        && let Cow::Owned(raw) = git_query(source, false)
+                    {
+                        *dep = format!("{name} ({raw})");
+                    }
+                }
+            }
+            Held {
+                bucket: package.version.compat_bucket(),
+                version: package.version.to_string(),
+                name: package.name,
+                source: package.source,
+                checksum: package.checksum.map(|checksum| checksum.hex().digits(64).to_owned()),
+                deps: package.dependencies,
+            }
         })
         .collect();
     HeldLock {
@@ -2059,7 +2105,7 @@ pub(crate) fn held(bytes: &[u8]) -> HeldLock {
 
 /// Root `Cargo.lock`, format 4: each member and each record of each `default` solution once.
 fn lock(view: &View) -> String {
-    text(&locked(view, &[]), 4, crate::NAME)
+    text(locked(view, &[]), 4, crate::NAME)
 }
 
 /// The packages of the root `Cargo.lock`: each member, then each record of each `default` solution once, by its
@@ -2254,8 +2300,8 @@ fn find(held: &[Held], named: &FastMap<&str, Vec<usize>>, dependency: &str) -> O
 /// keeps a file that binds the packages of its resolve, whatever the format, the order, and the line endings of the file.
 /// So when the file `held` binds each package of `packages`, with its version, source, checksum, and dependencies, and
 /// no other package, the export keeps its text.
-fn lock_text(packages: &[Locked<'_>], held: &HeldLock, version: u8) -> String {
-    if binds(held, packages) {
+fn lock_text(packages: Vec<Locked<'_>>, held: &HeldLock, version: u8) -> String {
+    if binds(held, &packages) {
         held.text.clone()
     } else {
         text(packages, version, "Cargo")
@@ -2305,9 +2351,18 @@ fn binds(held: &HeldLock, packages: &[Locked<'_>]) -> bool {
 }
 
 /// The text of a `Cargo.lock` of format `version`, 3 or 4, that holds `packages`: each package by name, version, and
-/// source, with its dependencies as Cargo writes them. Both formats write the same lines for these packages. Its header
+/// source, with its dependencies as Cargo writes them. Format 4 encodes Git query values. Its header
 /// names `writer`, the program that writes the lock.
-fn text(packages: &[Locked<'_>], version: u8, writer: &str) -> String {
+fn text(mut packages: Vec<Locked<'_>>, version: u8, writer: &str) -> String {
+    if version >= 4 {
+        for package in &mut packages {
+            if let Some(source) = &mut package.source
+                && let Cow::Owned(encoded) = git_query(source, true)
+            {
+                *source = Cow::Owned(encoded);
+            }
+        }
+    }
     let mut order: Vec<usize> = (0..packages.len()).collect();
     order.sort_by_cached_key(|&at| {
         let package = &packages[at];
@@ -2321,7 +2376,7 @@ fn text(packages: &[Locked<'_>], version: u8, writer: &str) -> String {
     // when two have both. A path package has no source.
     let mut names: FastMap<&str, usize> = FastMap::default();
     let mut versions: FastMap<(&str, &str), usize> = FastMap::default();
-    for package in packages {
+    for package in &packages {
         *names.entry(package.name).or_default() += 1;
         *versions.entry((package.name, package.version)).or_default() += 1;
     }

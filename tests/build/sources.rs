@@ -165,35 +165,37 @@ fn a_build_script_gets_the_home_of_the_user() {
     assert_eq!(answer.status.code(), Some(0));
 }
 
-/// A build script can enumerate a project variable without calling a named getter.
-/// The second check must report the compiler error selected by the changed variable.
-/// The fixture accepts only a value starting with `a`. Reuse after changing that value hides E0080.
+/// A build script can read a project variable by enumerating its environment.
+/// The program must print the current value after the project adds, changes, or removes that variable.
 #[test]
 fn a_build_script_sees_a_changed_project_variable_in_its_environment() {
     let scratch = Scratch::new("script-enumerates-env");
-    scratch.write(
-        "src/lib.rs",
-        "const _: () = assert!(env!(\"VALUE\").as_bytes()[0] == b'a');\n",
-    );
+    scratch.write("src/main.rs", "fn main() { println!(\"{}\", env!(\"VALUE\")); }\n");
     scratch.write(
         "build.rs",
         r#"fn main() {
-    let value = std::env::vars_os().find(|(name, _)| name == "SR_SCRIPT_VALUE").unwrap().1;
-    println!("cargo:rustc-env=VALUE={}", value.to_str().unwrap());
+    let value = std::env::vars_os().find(|(name, _)| name == "SR_SCRIPT_VALUE");
+    let value = value.as_ref().map_or("absent", |(_, value)| value.to_str().unwrap());
+    println!("cargo:rustc-env=VALUE={value}");
 }"#,
     );
-    for (value, status) in [("a", 0), ("b", 1)] {
+    for (setting, expected) in [
+        ("", "absent\n"),
+        ("SR_SCRIPT_VALUE = 'a'", "a\n"),
+        ("SR_SCRIPT_VALUE = 'b'", "b\n"),
+        ("", "absent\n"),
+    ] {
         scratch.write(
             "subrosa.toml",
             &format!(
-                "[package]\nname = \"sample\"\n[toolchain]\nchannel = \"{}\"\n[env]\nSR_SCRIPT_VALUE = \"{value}\"\n",
+                "[package]\nname = \"sample\"\n[toolchain]\nchannel = \"{}\"\n[env]\n{setting}\n",
                 pinned::channel()
             ),
         );
-        let answer = scratch.sr(&["check"]);
+        let answer = scratch.sr(&["run"]);
         let stderr = String::from_utf8_lossy(&answer.stderr);
-        assert_eq!(answer.status.code(), Some(status), "{stderr}");
-        assert_eq!(stderr.contains("E0080"), status == 1, "{stderr}");
+        assert_eq!(answer.status.code(), Some(0), "{stderr}");
+        assert_eq!(String::from_utf8_lossy(&answer.stdout), expected, "{stderr}");
     }
 }
 

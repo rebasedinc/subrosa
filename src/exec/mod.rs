@@ -59,7 +59,7 @@ pub use runner::{
 };
 pub(crate) use runner::{Runs, chosen, corpus, histories, inputs, last_runs, shared_marks};
 pub(crate) use trace::{TRACED, probing};
-pub(crate) use why::lines;
+pub(crate) use why::{lines, plan_lines};
 
 use crate::{
     diagnostic::Diagnostic,

@@ -2,6 +2,9 @@
 
 Move a Cargo project to Subrosa, and read the import report.
 
+Follow an agent through an ast-grep migration on macOS. The recording covers skill installation, Cargo and Subrosa tests, and a structural search.
+[Watch the terminal walkthrough](../../assets/ast-grep-migration.mp4) · [Download the terminal recording](../../assets/ast-grep-migration.cast.gz)
+
 Bun's Rust workspace provides a larger example. The guide builds `bun_hpack`, compares its 57 codec tests, and identifies the settings that changed on export.
 [Bun migration example](../../benchmarks/bun/README.md)
 
@@ -9,7 +12,9 @@ Bun's Rust workspace provides a larger example. The guide builds `bun_hpack`, co
 
 The `sr` executable includes the migration instructions, tool and CI references, and a template for your project's agent instructions.
 
-1. Open the Cargo checkout you want to assess. Use a build of `sr` that lists `skill` in `sr --help`.
+1. Open the Cargo checkout you want to assess. Run `sr skill install --help` to check the executable on your path.
+   The signed `subrosa-v0.1.0` binary predates the installer. If it reports `SR0001`, select a newer executable. [Build from source](../../README.md#try-it-on-your-cargo-workspace)
+   Run `sr --format json --version` to identify your build.
 2. Install the skill in the shared project directory.
 
    ```console
@@ -34,10 +39,16 @@ The `sr` executable includes the migration instructions, tool and CI references,
 
 4. Ask for the scope you want. For an assessment, enter `Use the migration skill to assess this repository before import.`
    For a whole migration, enter `Use the migration skill to migrate this entire repository from Cargo to Subrosa.`
-   You can also select `$subrosa-migrate` in Codex or `/subrosa-migrate` in Claude Code.
+   Select `$subrosa-migrate` in Codex or `/subrosa-migrate` in Claude Code.
+   Codex suggests an assessment. Use the whole-migration request above to authorize an import.
 5. For a whole migration, review every workspace and the project's build products in the inventory.
    Compare the original Cargo build and named tests with the native build and tests after import.
    Verify required Cargo exports and record any workflow that still needs Cargo.
+
+   Use `cargo metadata --no-deps --format-version 1` in each workspace to identify its targets.
+   A directory named `examples` can contain binary packages. Cargo lists each target's kind under `packages[].targets[].kind`.
+   `sr build --workspace` builds libraries and binaries. For example and benchmark targets, use `--kind example` and `--kind bench` in separate builds.
+   Keep the Cargo feature selection in each build.
 
 Running the installer again checks the bundle and restores a missing registration. Matching registrations stay in place.
 SR0020 identifies a conflicting skill file or instruction file. Correct the reported cause and run the installer again.
@@ -109,7 +120,8 @@ Review custom schedules, groups, and registries in the CI guide. [Scheduled depe
 In a terminal, `sr import` lists the affected files and asks before it edits them.
 CI and agents must pass the flag to apply the edits. Review any remaining commands in the import report.
 
-1. Run the import in a clean worktree. The first four lines below name the native files of the example.
+1. Check `git status --short` before import. Account for the installed skill, its registration, and any other edits.
+   Run the import. The first four lines below name the native files of the example.
 
    ```console
    $ sr import

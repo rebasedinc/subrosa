@@ -55,12 +55,15 @@ pub(crate) fn percent_decoded(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// `text` with each byte but an unreserved one as `%` and two uppercase hex digits (RFC 3986, Sections 2.1 and 2.3).
-pub(crate) fn percent_encoded(text: &str) -> String {
+/// Encodes an RFC 3986 component or an HTML form query value. Form queries write a space as `+`.
+pub(crate) fn percent_encoded(text: &str, form: bool) -> String {
     let mut out = String::with_capacity(text.len());
     for byte in text.bytes() {
         match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => out.push(char::from(byte)),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' => out.push(char::from(byte)),
+            b'~' if !form => out.push('~'),
+            b'*' if form => out.push('*'),
+            b' ' if form => out.push('+'),
             byte => {
                 let hex = |digit: u8| char::from(b"0123456789ABCDEF"[usize::from(digit)]);
                 out.extend(['%', hex(byte >> 4), hex(byte & 15)]);

@@ -13,6 +13,16 @@ use crate::{
     toolchain::{Arg, Found, Lowering, Sink},
 };
 
+/// The planned invocation of a build script ends before its supplied environment.
+const SCRIPT_ENV: &str = "build-script environment";
+
+/// Keeps the planned arguments when comparing a recorded build script with a Git revision.
+pub(crate) fn plan_lines(lines: &mut Vec<String>) {
+    if let Some(end) = lines.iter().position(|line| line == SCRIPT_ENV) {
+        lines.truncate(end);
+    }
+}
+
 impl Exec<'_> {
     /// Why action `index` must run: the input that changed since the earlier result of its unit, or else of its place.
     /// `consumed` holds the digest of each output that it reads, with the action that wrote it.
@@ -71,14 +81,24 @@ impl Exec<'_> {
         }
     }
 
-    /// The invocation of action `index` as text (see [`lines`]).
+    /// The planned invocation of action `index`, followed by the variables supplied to its build script.
     pub(super) fn text(&self, index: usize) -> Vec<String> {
-        lines(
+        let mut text = lines(
             (self.lowering, self.units, &self.names.read()),
             index,
             self.doc_parts,
             &|run| self.found(run),
-        )
+        );
+        if self.lowering.unit(index).1 {
+            text.push(SCRIPT_ENV.to_owned());
+            text.extend(
+                self.host
+                    .iter()
+                    .chain(&self.entries)
+                    .map(|(name, _)| format!("${}={{supplied}}", name.to_string_lossy())),
+            );
+        }
+        text
     }
 
     /// The place of action `index` across contexts: its package, crate, kind, and role, and whether it runs the build
@@ -132,7 +152,9 @@ fn changed_input(was: &Observed, now: &Observed) -> Option<Why> {
 /// the first unique to `was`. The metadata and the file name of a unit come from its ID, so a change of them names
 /// nothing.
 fn changed_line(was: &[String], now: &[String]) -> Option<Why> {
-    let named = |line: &&String| !line.starts_with("-C metadata=") && !line.starts_with("-C extra-filename=");
+    let named = |line: &&String| {
+        line.as_str() != SCRIPT_ENV && !line.starts_with("-C metadata=") && !line.starts_with("-C extra-filename=")
+    };
     let added = now.iter().filter(named).find(|line| !was.contains(line));
     let line = added.or_else(|| was.iter().filter(named).find(|line| !now.contains(line)))?;
     let output = (line.strip_prefix("--extern ")).and_then(|line| line.split_once("={output}"));

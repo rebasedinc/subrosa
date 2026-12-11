@@ -454,6 +454,30 @@ fn cargo_import_keeps_members_inside_the_root() {
     }
 }
 
+/// Import from an excluded package must leave its parent workspace intact. Cargo treats the package as its own root.
+#[test]
+fn importing_an_excluded_package_preserves_the_parent_workspace() {
+    let root = crate::scratch::Scratch::new("excluded-import").unwrap();
+    let parent = "[workspace]\nmembers = ['crates/*']\nexclude = ['crates/launcher']\n";
+    write_files(
+        &root,
+        &[
+            ("Cargo.toml", parent),
+            (
+                "crates/launcher/Cargo.toml",
+                "[package]\nname = 'launcher'\nversion = '1.0.0'\n",
+            ),
+            ("crates/launcher/src/main.rs", "fn main() {}\n"),
+        ],
+    );
+    let package = root.join("crates/launcher");
+    let imported = import_at(&package).unwrap();
+    assert_eq!(imported.root.canonicalize().unwrap(), package.canonicalize().unwrap());
+    assert_eq!(imported.written, ["subrosa.toml"]);
+    assert_eq!(fs::read_to_string(root.join("Cargo.toml")).unwrap(), parent);
+    assert!(!root.join("subrosa.toml").exists());
+}
+
 /// A lone package keeps named test and bench targets and reports unsupported feature and patch settings.
 /// The fixture declares the target names and unsupported settings. Import must neither discard targets nor
 /// apply the unsupported keys.

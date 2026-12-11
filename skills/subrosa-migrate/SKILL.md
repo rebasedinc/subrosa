@@ -29,11 +29,13 @@ A package trial supplies evidence only for that package. Report every unfinished
    Account for its skill files and instruction edits in the baseline. Preserve all other user changes.
 3. Identify each Cargo workspace, its lockfile, its toolchain, and its build prerequisites.
    Check nested workspaces, excluded packages, generated sources, and submodules.
+   Read `packages[].targets[].kind` from `cargo metadata --no-deps --format-version 1` in each workspace.
+   A workspace named `examples` can ship binary targets. Record which targets have doctests.
 4. Read the team's local and CI commands. Record their packages, features, targets, test filters, and external services.
    Ask for missing information only when it affects the requested scope.
 5. Use passing CI results for the same revision and scope, or run the team's baseline once.
    If the project ignores `Cargo.lock`, keep the Cargo baseline's lockfile for both runs. Record its digest in the ledger.
-   Record each test identity and outcome. Mark a missing baseline as unverified.
+   Record each test identity and outcome. If the command fails before discovery, mark the baseline as unverified.
 6. Before an import, account for installer files in the baseline. Resolve unrelated worktree changes with their owner.
    Create a migration branch from the agreed revision. Follow the team's branch and commit conventions.
    Resume an existing migration branch after checking its baseline. Leave local edits with their owner.

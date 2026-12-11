@@ -406,7 +406,7 @@ impl<'v> Form<'v> {
     fn file(&self, view: &View, inputs: &Inputs<'_>, path: &str) -> Option<Result<String, Diagnostic>> {
         Some(match path {
             "Cargo.toml" => root(view, &self.members, inputs, self.old),
-            "Cargo.lock" => Ok(lock_text(&export_lock(view, inputs), inputs.held, self.lock)),
+            "Cargo.lock" => Ok(lock_text(export_lock(view, inputs), inputs.held, self.lock)),
             "rust-toolchain.toml" => {
                 let toolchain = inputs.settings.toolchain.as_ref()?;
                 let mut text = format!(

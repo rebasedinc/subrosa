@@ -73,6 +73,11 @@ impl Locked {
 /// Returns [`Error`] for invalid TOML, formats newer than 4, invalid package names or versions, and checksums other
 /// than SHA-256.
 pub fn read(bytes: &[u8]) -> Result<Vec<Locked>, Error> {
+    read_format(bytes).map(|(_, packages)| packages)
+}
+
+/// Reads the lock format and its packages. Format 4 uses form encoding for Git queries.
+pub(crate) fn read_format(bytes: &[u8]) -> Result<(i64, Vec<Locked>), Error> {
     let document = toml::parse(bytes).map_err(|error| Error {
         message: format!("not valid TOML: {}", error.message()),
         span: error.span(),
@@ -82,9 +87,9 @@ pub fn read(bytes: &[u8]) -> Result<Vec<Locked>, Error> {
         message: format!("`Cargo.lock` has no valid {what}"),
         span: node.span.range(),
     };
-    if let Some(node) = document.get(root, "version") {
+    let format = if let Some(node) = document.get(root, "version") {
         match node.value {
-            Value::Integer(format) if (1..=NEWEST).contains(&format) => {}
+            Value::Integer(format) if (1..=NEWEST).contains(&format) => format,
             Value::Integer(format) => {
                 return Err(Error {
                     message: format!(
@@ -95,12 +100,14 @@ pub fn read(bytes: &[u8]) -> Result<Vec<Locked>, Error> {
             }
             _ => return Err(shaped(node, "`version`")),
         }
-    }
+    } else {
+        1
+    };
     // Format 1 keeps each checksum in `[metadata]`, under `checksum <name> <version> (<source>)`.
     let metadata = document.table(root, "metadata")?;
     let mut packages = Vec::new();
     let Some(array) = document.array(root, "package")? else {
-        return Ok(packages);
+        return Ok((format, packages));
     };
     for node in document.items(array) {
         let Value::Table(table) = &node.value else {
@@ -144,5 +151,5 @@ pub fn read(bytes: &[u8]) -> Result<Vec<Locked>, Error> {
             dependencies,
         });
     }
-    Ok(packages)
+    Ok((format, packages))
 }

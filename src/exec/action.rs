@@ -1191,7 +1191,12 @@ impl Exec<'_> {
         let closures = |library: u32, metadata: bool| self.closure_digest(&names, library as usize, metadata);
         let closures = consumed.is_none().then_some(&closures as &dyn Fn(u32, bool) -> B3);
         let mut key = (self.lowering).invocation(self.units, &names, Some(&outputs), Some(&found), closures);
-        let (unit, _) = self.lowering.unit(index);
+        let (unit, run) = self.lowering.unit(index);
+        if run {
+            for (name, _) in self.host.iter().chain(&self.entries) {
+                key.script_variable(name);
+            }
+        }
         let (place, [_, dir]) = crate::toolchain::lower::package_dir(&names, &self.units.units[unit], None);
         if place == Symbol::ExternalRoot {
             key.external_package(&crate::sys::fs::normal(&self.root.join(dir)));

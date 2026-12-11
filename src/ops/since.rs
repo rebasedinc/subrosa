@@ -47,7 +47,7 @@ pub enum Widened {
     Unrecorded,
     /// A variable that the recorded build read changed.
     Variable,
-    /// A test run can read each file of the worktree, and no record holds what it read.
+    /// The case records lack evidence that the observer covered all runtime inputs.
     Runtime,
     /// The plan of the base commit is not available: why.
     Base(String),
@@ -75,7 +75,7 @@ impl Widened {
             Self::Plan(path) => format!("the plan reads `{path}`, which changed"),
             Self::Unrecorded => "the state holds no recorded build of this request".to_owned(),
             Self::Variable => "a variable that the recorded build read changed".to_owned(),
-            Self::Runtime => "a test run can read each changed file, and no record holds what it read".to_owned(),
+            Self::Runtime => "the case records do not establish coverage of all runtime inputs".to_owned(),
             Self::Base(why) => format!("the plan of the base commit is not available: {why}"),
         }
     }
@@ -148,6 +148,17 @@ impl Reason {
 /// gave.
 pub(crate) type Compared = (Result<Comparison, Unavailable>, vcs::Tally);
 
+/// The work whose inputs the comparison must cover.
+#[derive(Clone, Copy)]
+pub(crate) enum Work {
+    /// Compare the recorded inputs of build actions.
+    Build,
+    /// Prepare test binaries. A worktree change can affect the tests they contain.
+    TestBinaries,
+    /// Execute test cases. Runtime inputs can change outside Git.
+    Cases,
+}
+
 /// What `--since` selected.
 #[derive(Clone, Debug)]
 pub struct Selection {
@@ -203,8 +214,7 @@ impl Choice {
 }
 
 /// The selection of `--since <since>` for the plan of `request` in `mode` of the project at `root`, and the request of
-/// its plan. Each context of one request shares its comparison with the base that `since` names. With
-/// `testing`, the request runs its tests, so any change keeps each unit.
+/// its plan. Each context of one request shares its comparison with the base that `since` names.
 ///
 /// # Errors
 ///
@@ -214,7 +224,7 @@ pub(crate) async fn select(
     runtime: &rt::Context,
     root: &Root,
     (request, mode, store): (&plan::Request, Mode, &Path),
-    (since, cached, testing): (&str, &mut Option<Compared>, bool),
+    (since, cached, work): (&str, &mut Option<Compared>, Work),
 ) -> Result<(Selection, plan::Request), Vec<Diagnostic>> {
     let (comparison, counted): &Compared = match cached {
         Some(comparison) => comparison,
@@ -223,16 +233,20 @@ pub(crate) async fn select(
     // Each input that the recorded build read, verified now. The plan of now can give a record that the build shares
     // with it other dependencies, so these reads come first.
     let built = (root.clone(), request.clone(), (mode, store.to_path_buf()));
-    let recorded = match comparison {
-        Ok(comparison) if !testing || comparison.changes.is_empty() => {
-            engine.inputs::<exec::Built>(runtime, &built).await
-        }
-        _ => None,
+    let runtime_inputs = match work {
+        Work::Build => false,
+        Work::TestBinaries => comparison.as_ref().is_ok_and(|git| !git.changes.is_empty()),
+        Work::Cases => true,
+    };
+    let recorded = if comparison.is_ok() && !runtime_inputs {
+        engine.inputs::<exec::Built>(runtime, &built).await
+    } else {
+        None
     };
     let units = engine.get::<Plan>(runtime, &Plan::key(root, request)).await?;
     let mut based = (0, 0);
     let decided = match comparison {
-        Ok(comparison) if testing && !comparison.changes.is_empty() => Err(Widened::Runtime),
+        Ok(_) if runtime_inputs => Err(Widened::Runtime),
         Ok(comparison) => {
             let known = (comparison, &*units, recorded.unwrap_or_default());
             decide(engine, runtime, root, (request, mode, store), known, &mut based).await?

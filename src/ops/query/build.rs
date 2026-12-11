@@ -100,8 +100,13 @@ pub async fn test(
     request: &Request<'_>,
     (plan, since): (&crate::plan::Request, Option<&str>),
     (fail_fast, feed): (bool, Option<Arc<crate::exec::Feed>>),
-    tests: crate::exec::Tests,
+    mut tests: crate::exec::Tests,
 ) -> Answer<Build> {
+    tests.affected = since.is_some()
+        && tests.class == crate::exec::Class::Shared
+        && tests.fuzz.is_none()
+        && !tests.no_run
+        && tests.bundle.is_none();
     let mode = crate::toolchain::Mode::Build;
     build_selected(runtime, request, (plan, since, mode), (fail_fast, feed, Some(tests))).await
 }
@@ -129,9 +134,14 @@ async fn build_selected(
     options: RunOptions,
 ) -> Answer<Build> {
     let mut selection = None;
-    let testing = options.2.is_some();
+    use crate::ops::since::Work;
+    let work = match &options.2 {
+        None => Work::Build,
+        Some(tests) if tests.affected => Work::Cases,
+        Some(_) => Work::TestBinaries,
+    };
     let chosen = async |session: &mut Session, root: &Root| {
-        let (request, chosen) = session.affected(runtime, root, (plan, mode), (since, testing)).await?;
+        let (request, chosen) = session.affected(runtime, root, (plan, mode), (since, work)).await?;
         selection = chosen;
         Ok(request)
     };

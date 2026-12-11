@@ -334,6 +334,8 @@ struct Launch<'r> {
     /// of its reuse (`--verify-reuse`).
     reusing: bool,
     verifying: bool,
+    /// An ordinary pass record does not establish observation coverage for an affected test run.
+    affected: bool,
     /// The directory of the profile in `target/`, which keeps the output of each verification that differed.
     target: PathBuf,
     /// The launch inputs shared by the cases of this run unit.
@@ -561,6 +563,7 @@ impl<'r> Launch<'r> {
             history: (tests.class == Class::Shared).then(|| exec.scheduled[test].history.clone()),
             reusing,
             verifying: tests.verify_reuse,
+            affected: tests.affected,
             target: exec.target.clone(),
             context,
             real: exec.root.clone(),
@@ -1171,7 +1174,7 @@ impl<'r> Launch<'r> {
                         firsts[at] = Some((first, true));
                         running.push(at);
                     }
-                    reuse::Verdict::Passed(origin, _) if stands(&origin) => {
+                    reuse::Verdict::Passed(origin, _) if !self.affected && stands(&origin) => {
                         self.tested.cases[at].1 = Case::Passed;
                         self.tested.reused.push((at, origin, line.and_then(|line| line.seed)));
                         if let Some(feed) = &self.feed {
@@ -1321,7 +1324,7 @@ impl<'r> Launch<'r> {
                 };
                 Ok((answer.map(|traced| (traced, first, given.or(seed))), Some(verifying)))
             }
-            Some(reuse::Verdict::Passed(origin, _)) if stood(&origin) => {
+            Some(reuse::Verdict::Passed(origin, _)) if !self.affected && stood(&origin) => {
                 if self.tested.cases.is_empty() {
                     self.tested.cases = names.into_iter().map(|name| (name, Case::Filtered)).collect();
                     chosen.chosen = (0..self.tested.cases.len()).collect();

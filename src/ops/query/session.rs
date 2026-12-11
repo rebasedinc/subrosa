@@ -387,7 +387,7 @@ impl Session {
         runtime: &rt::Context,
         root: &Root,
         (plan, mode): (&crate::plan::Request, crate::toolchain::Mode),
-        (since, tests): (Option<&str>, bool),
+        (since, work): (Option<&str>, crate::ops::since::Work),
     ) -> Result<(crate::plan::Request, Option<crate::ops::since::Selection>), Vec<Diagnostic>> {
         let plan = self.scoped(runtime, root, plan.clone()).await?;
         let Some(base) = since else { return Ok((plan, None)) };
@@ -397,7 +397,7 @@ impl Session {
             runtime,
             root,
             (&plan, mode, &store),
-            (base, &mut None, tests),
+            (base, &mut None, work),
         )
         .await?;
         Ok((plan, Some(selection)))
@@ -412,7 +412,9 @@ impl Session {
         (plan, mode): (&crate::plan::Request, crate::toolchain::Mode),
         since: Option<&str>,
     ) -> Result<Planned, Vec<Diagnostic>> {
-        let (plan, selection) = self.affected(runtime, root, (plan, mode), (since, false)).await?;
+        let (plan, selection) = self
+            .affected(runtime, root, (plan, mode), (since, crate::ops::since::Work::Build))
+            .await?;
         let units = (self.engine)
             .get::<crate::plan::Plan>(runtime, &crate::plan::Plan::key(root, &plan))
             .await?;

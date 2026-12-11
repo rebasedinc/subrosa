@@ -1546,64 +1546,81 @@ fn since_through_a_junction_selects_as_at_the_real_path() {
     );
 }
 
-/// Contract: `sr test --since` runs each test run for any change. A
-/// test run can read each file at run time, and no record holds what it read. With no change, it runs none, also with
-/// words: the run keeps the roots of both selections, and passes as with no word. A term that can take no root of the
-/// request, such as `package:nope`, is still SR5047. The stated limit: a part of a test name takes each libtest binary
-/// and the doctests of each library. A plan knows no name of their tests. So the word `nope`, which is in no test name,
-/// passes with no change too. Catches a test run that only its compile inputs select. The test of `app` reads
-/// `data/words.txt` at run time, and no compile of `app` reads it. Also catches SR5047 for a word whose test `--since`
-/// leaves out, and a `--since` that hides a term that takes no root. Oracle: the test asserts the bytes of the base
-/// commit, so the edit fails it. By hand, the word `words` takes the test `words` of `app`, and the fixture has no
-/// package `nope` and no test name with `nope`.
+/// A Git comparison can miss a runtime input. Both cases must execute when their records lack coverage evidence.
+/// The ignored file and the tracked file each change the verdict of one case in the same binary.
 #[test]
-fn since_runs_each_test_run_for_a_change_that_a_test_can_read() {
+fn since_runs_cases_without_coverage_even_when_git_sees_no_change() {
     let scratch = since_fixture("since-test");
-    let test = "\n#[test]\nfn words() {\n    assert_eq!(std::fs::read_to_string(\"../data/words.txt\").unwrap(), \"one two\\n\");\n}\n";
-    let main = fs::read_to_string(scratch.0.join("app/src/main.rs")).unwrap();
-    scratch.write("app/src/main.rs", &format!("{main}{test}"));
-    git::run(&scratch.0, &["commit", "-q", "-a", "-m", "test"]);
-    assert_eq!(scratch.sr(&["test"]).status.code(), Some(0));
-    let output = scratch.sr(&["test", "--since", "HEAD", "--format", "json"]);
-    assert_eq!(output.status.code(), Some(0));
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    // Each harness, and each library in the dev scope, which the doctests and the harnesses of the binaries link.
-    assert_eq!(
-        selections(&stdout),
-        [
-            "app bin test omitted unchanged -",
-            "solo lib omitted unchanged -",
-            "solo lib test omitted unchanged -",
-            "tool bin test omitted unchanged -",
-            "util lib omitted unchanged -",
-            "util lib test omitted unchanged -",
-        ]
+    scratch.write(
+        "app/src/main.rs",
+        r#"fn main() {}
+
+#[test]
+fn words() {
+    assert_eq!(std::fs::read_to_string("../data/words.txt").unwrap(), "one two\n");
+}
+
+#[test]
+fn settings() {
+    assert_eq!(std::fs::read_to_string("../data/settings.log").unwrap(), "ready");
+}
+"#,
     );
-    assert_eq!(records(&stdout, "test"), Vec::<&str>::new());
-    // The exit code, each `test` record, and the code of each diagnostic of `sr test --since HEAD <word>`.
-    let with = |word: &str| {
-        let output = scratch.sr(&["test", "--since", "HEAD", word, "--format", "json"]);
-        let stdout = String::from_utf8(output.stdout).unwrap();
-        let tests: Vec<String> = records(&stdout, "test").into_iter().map(str::to_owned).collect();
-        let codes: Vec<String> = (records(&stdout, "diagnostic").into_iter().map(Json::parse))
-            .map(|record| record.get("code").text().to_owned())
-            .collect();
-        (output.status.code(), tests, codes)
+    scratch.write("data/settings.log", "ready");
+    git::run(&scratch.0, &["commit", "-q", "-a", "-m", "test"]);
+    let run = |args: &[&str]| {
+        let output = scratch.sr(&[&["test", "-p", "app", "--format", "json"], args].concat());
+        (output.status.code(), String::from_utf8(output.stdout).unwrap())
     };
-    assert_eq!(with("words"), (Some(0), Vec::new(), Vec::new()));
-    assert_eq!(with("nope"), (Some(0), Vec::new(), Vec::new()));
-    assert_eq!(with("package:nope"), (Some(1), Vec::new(), vec!["SR5047".to_owned()]));
-    scratch.write("data/words.txt", "one two three\n");
-    let output = scratch.sr(&["test", "--since", "HEAD", "--format", "json"]);
-    assert_eq!(output.status.code(), Some(1));
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    let comparison = Json::parse(records(&stdout, "comparison")[0]);
-    assert_eq!(comparison.get("widened").text(), "runtime");
-    let failed: Vec<String> = (records(&stdout, "test").into_iter().map(Json::parse))
-        .filter(|test| test.get("status").text() != "exit 0")
-        .map(|test| format!("{} {}", test.get("crate").text(), test.get("status").text()))
-        .collect();
-    assert_eq!(failed, ["app exit 101"]);
+    let (status, base) = run(&[]);
+    assert_eq!(status, Some(0), "{base}");
+    assert_eq!(super::case_outcomes(&base), ["app settings passed", "app words passed"]);
+
+    let affected = ["--since", "HEAD"];
+    for (store, path, contents, expected) in [
+        (
+            "ignored-store",
+            "data/settings.log",
+            "changed",
+            ["app settings failed", "app words passed"],
+        ),
+        (
+            "tracked-store",
+            "data/words.txt",
+            "three\n",
+            ["app settings passed", "app words failed"],
+        ),
+    ] {
+        scratch.write("data/settings.log", "ready");
+        scratch.write(path, contents);
+        let (status, stdout) = run(&affected);
+        let (full_status, full) = scratch.sr_in(store, &["test", "-p", "app", "--format", "json"]);
+        assert_eq!(full_status, Some(1), "{full}");
+        assert_eq!(super::case_outcomes(&full), expected);
+        assert_eq!(status, full_status, "{stdout}");
+        assert_eq!(super::case_outcomes(&stdout), expected);
+        for case in records(&stdout, "case").into_iter().map(Json::parse) {
+            assert_eq!(*case.get("reused"), Json::Null, "{stdout}");
+        }
+        let comparison = Json::parse(records(&stdout, "comparison")[0]);
+        assert_eq!(comparison.get("widened").text(), "runtime");
+    }
+
+    let (status, filtered) = run(&["--since", "HEAD", "settings"]);
+    assert_eq!(status, Some(0), "{filtered}");
+    assert_eq!(
+        super::case_outcomes(&filtered),
+        ["app settings passed", "app words filtered"]
+    );
+    for word in ["nope", "package:nope"] {
+        let (status, stdout) = run(&["--since", "HEAD", word]);
+        assert_eq!(status, Some(1), "{stdout}");
+        let codes: Vec<_> = records(&stdout, "diagnostic").into_iter().map(Json::parse).collect();
+        assert_eq!(
+            codes.iter().map(|record| record.get("code").text()).collect::<Vec<_>>(),
+            ["SR5047"]
+        );
+    }
 }
 
 /// Contract: a check of `--since` keeps its selection where it leaves out a crate for a nightly compiler.

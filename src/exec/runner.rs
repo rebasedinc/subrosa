@@ -80,6 +80,8 @@ pub struct Tests {
     pub seed: Option<u64>,
     /// `--verify-reuse`: each case whose pass the store would reuse runs fresh, and its outcome compares with that pass.
     pub verify_reuse: bool,
+    /// An affected test run requires evidence that the observer covered the inputs of each omitted case.
+    pub affected: bool,
     /// `--fail-fast`: whether a case failed, so no case starts after it.
     pub fail_fast: Option<Arc<AtomicBool>>,
     /// Whether a libtest binary whose case failed in a process of its own runs once more in one process (SR5072): a full

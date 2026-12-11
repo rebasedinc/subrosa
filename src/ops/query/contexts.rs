@@ -263,7 +263,7 @@ impl Contexts {
         let mut selection = None;
         if let Some(since) = since {
             let engine = &mut self.session.engine;
-            let selected = (since, &mut self.compared, false);
+            let selected = (since, &mut self.compared, crate::ops::since::Work::Build);
             let (chosen, request) =
                 crate::ops::since::select(engine, runtime, &self.root, (&plan, mode, store), selected).await?;
             (selection, plan) = (Some(chosen), request);

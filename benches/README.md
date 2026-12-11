@@ -168,7 +168,8 @@ The plan-only comparison has these limits:
 - A plan holds nothing that a build script prints: no cfg, no variable, and no link argument of a build script.
 - A plan holds no jobserver, so the comparison leaves out `CARGO_MAKEFLAGS`.
 - The profile settings are `opt-level`, `debuginfo`, `debug-assertions`, `overflow-checks`, `panic`, and `strip`. The
-  options of build speed and file layout stay out: `codegen-units`, `lto`, `incremental`, `embed-bitcode`, and
+  comparison also checks explicit `-C lto=off` on optimized units. Named profiles check each LTO option. Other
+  options of build speed and file layout stay out: `codegen-units`, `incremental`, `embed-bitcode`, and
   `split-debuginfo`.
 - rust is its root workspace as Cargo plans it. Bootstrap (`x.py`) gives the compiler flags, features, and cfgs of its
   own, and it builds `library/` as a workspace of its own. The comparison takes neither.

@@ -60,7 +60,7 @@ const PLAN_ONLY: &str = "SUBROSA_ORACLE_PLAN_ONLY";
 
 /// The codegen options of a profile that the program or its debugger observes, as `-C` names them. The comparison
 /// leaves out the options of build speed and file layout: `codegen-units`, `lto`, `incremental`, `embed-bitcode`, and
-/// `split-debuginfo`.
+/// `split-debuginfo`. The caller checks explicit LTO-off for optimized units and all LTO options for named profiles.
 const PROFILE: [&str; 6] = [
     "opt-level",
     "debuginfo",
@@ -2380,6 +2380,10 @@ fn compare(
                 if a.lto != b.lto {
                     explain("lto", &format!("{:?}", b.lto), Side::Sr, None, false);
                 }
+            } else if a.profile.iter().any(|flag| flag.starts_with("opt-level=") && flag != "opt-level=0")
+                && a.lto.iter().any(|flag| flag == "lto=off") != b.lto.iter().any(|flag| flag == "lto=off")
+            {
+                explain("lto", &format!("{:?}", b.lto), Side::Sr, None, false);
             }
             let manifest = b.manifest();
             let member = manifest.as_deref();

@@ -620,7 +620,7 @@ async fn boundary(runtime: &rt::Context, command: &[&str], parsed: &Parsed) -> R
         ["check" | "build" | "test" | "run" | "doc" | "clean"]
         | [
             "init" | "import" | "new" | "help" | "explain" | "report" | "completions" | "yank" | "why" | "editor"
-            | "cargo",
+            | "cargo" | "tool",
         ]
         | ["self" | "skill" | "store" | "debug", ..]
         | ["query", "config"]

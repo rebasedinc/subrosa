@@ -589,6 +589,12 @@ pub(super) async fn install_tools(
     } else {
         parsed.args.clone()
     };
+    if tools.is_empty() {
+        match format {
+            Format::Human => writeln!(stderr, "No project tools to install.").unwrap_or_default(),
+            Format::Json => super::emit(stdout, b"{\"type\":\"installed-tools\",\"count\":0}\n"),
+        }
+    }
     for tool in &tools {
         let run = executable(
             runtime,

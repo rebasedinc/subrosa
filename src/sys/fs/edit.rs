@@ -82,7 +82,7 @@ pub(crate) fn below<'p>(root: &Path, real: &Path, path: &'p Path) -> Option<&'p 
 /// # Errors
 ///
 /// `InvalidInput` with the cause, or the error of a stat.
-pub(crate) fn confined(root: &Path, real: &Path, path: &Path) -> io::Result<PathBuf> {
+pub fn confined(root: &Path, real: &Path, path: &Path) -> io::Result<PathBuf> {
     let refused = |cause: String| io::Error::new(io::ErrorKind::InvalidInput, cause);
     let rest = match path.is_absolute() {
         true => below(root, real, path).ok_or_else(|| refused("it is outside the root".to_owned()))?,

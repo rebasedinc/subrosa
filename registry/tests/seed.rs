@@ -8,18 +8,18 @@ use std::{
 };
 
 fn run(output: &Path, seed: &[u8], entries: &Path) -> std::process::Output {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_registry"))
-            .arg("log")
-            .arg(output)
-            .arg("example.com/log")
-            .arg(entries)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(seed).unwrap();
-        child.wait_with_output().unwrap()
+    let mut child = Command::new(env!("CARGO_BIN_EXE_registry"))
+        .arg("log")
+        .arg(output)
+        .arg("example.com/log")
+        .arg(entries)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(seed).unwrap();
+    child.wait_with_output().unwrap()
 }
 
 /// Contract: redirected seed input preserves the key and checkpoint formats.
@@ -143,6 +143,58 @@ fn redirected_seed_keeps_the_log_bytes() {
         assert!(String::from_utf8(result.stderr).unwrap().contains("is a link"));
         assert!(!root.join("ph").exists());
         assert!(!output.join("checkpoint").exists());
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// An interrupted extension resumes from the published checkpoint. A conflicting prefix preserves the first history.
+/// The independent checkpoint and lookup fixtures fix the expected output after recovery.
+#[test]
+fn a_writer_resumes_and_preserves_each_first_observation() {
+    let root = std::env::temp_dir().join(format!("sr-log-resume-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/log");
+    let all = fixture.join("base.entries");
+    let prefix = root.join("prefix");
+    let seed = "01".repeat(32);
+    let log = root.join("log");
+    let entries = fs::read_to_string(&all).unwrap();
+    fs::write(&prefix, entries.split_inclusive('\n').take(3).collect::<String>()).unwrap();
+    assert_eq!(run(&log, seed.as_bytes(), &prefix).status.code(), Some(0));
+    let kept = fs::read(log.join("checkpoint")).unwrap();
+    // A directory at the next lookup interrupts publication after the new tiles reach disk.
+    fs::create_dir_all(log.join("ga/mm/gamma")).unwrap();
+    let interrupted = run(&log, seed.as_bytes(), &all);
+    assert_eq!(interrupted.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&interrupted.stderr).contains("ga/mm/gamma"));
+    assert_eq!(fs::read(log.join("checkpoint")).unwrap(), kept);
+    fs::remove_dir(log.join("ga/mm/gamma")).unwrap();
+    assert_eq!(run(&log, seed.as_bytes(), &all).status.code(), Some(0));
+    let checkpoint = fs::read(fixture.join("base.cosigned")).unwrap();
+    fs::write(log.join("checkpoint"), &checkpoint).unwrap();
+    for input in [
+        &all,
+        &prefix,
+        &fixture.join("fork.entries"),
+        &fixture.join("repub.entries"),
+    ] {
+        let result = run(&log, seed.as_bytes(), input);
+        if input == &all {
+            assert_eq!(result.status.code(), Some(0));
+        } else {
+            assert_eq!(result.status.code(), Some(1));
+            assert_eq!(
+                result.stderr,
+                b"registry: the input conflicts with the first 6 published entries\n"
+            );
+        }
+        assert_eq!(fs::read(log.join("checkpoint")).unwrap(), checkpoint);
+        for path in ["tile/0/000.p/6", "al/ph/alpha", "be/ta/beta", "ga/mm/gamma"] {
+            assert_eq!(
+                fs::read(log.join(path)).unwrap(),
+                fs::read(fixture.join("base").join(path)).unwrap()
+            );
+        }
     }
     fs::remove_dir_all(root).unwrap();
 }

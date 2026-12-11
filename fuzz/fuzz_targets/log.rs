@@ -32,6 +32,15 @@ fn run(data: &[u8]) {
         }
         return;
     }
+    if choice == b'W' {
+        if let Some(at) = rest.iter().position(|byte| *byte == b'\n')
+            && let Ok(policy) = std::str::from_utf8(&rest[..at])
+            && let Ok(log) = subrosa::source::Log::parse(policy)
+        {
+            let _ = log.verify_checkpoint(&rest[at + 1..]);
+        }
+        return;
+    }
     if choice == b'O' {
         if let Some((size, manifest)) = rest.split_first_chunk::<8>() {
             let _ = subrosa::format::team::oci_layer(manifest, u64::from_le_bytes(*size));

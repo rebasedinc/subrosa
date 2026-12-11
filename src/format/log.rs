@@ -28,6 +28,7 @@ pub struct Broken(pub &'static str);
 pub struct Key {
     name: String,
     id: [u8; 4],
+    algorithm: u8,
     key: Ed25519,
 }
 
@@ -39,6 +40,10 @@ impl Key {
     ///
     /// Another form or algorithm, or a key ID that is not the hash of the name and the data.
     pub fn parse(text: &str) -> Result<Self, Broken> {
+        Self::parse_as(text, 1)
+    }
+
+    fn parse_as(text: &str, algorithm: u8) -> Result<Self, Broken> {
         // The data is base64, which can hold `+`.
         let mut parts = text.splitn(3, '+');
         let (Some(name), Some(id), Some(data)) = (parts.next(), parts.next(), parts.next()) else {
@@ -51,8 +56,11 @@ impl Key {
         }
         let id = hex(id).ok_or(Broken("the key ID of a key is not 8 lowercase hex digits"))?;
         let data = base64::decode(data).ok_or(Broken("the data of a key is not base64"))?;
-        let Some((&1, key)) = data.split_first() else {
-            return Err(Broken("a key is not of Ed25519, the algorithm 1"));
+        let Some((_, key)) = data.split_first().filter(|(kind, _)| **kind == algorithm) else {
+            return Err(Broken(match algorithm {
+                1 => "a key is not of Ed25519, the algorithm 1",
+                _ => "a witness key must use Ed25519 cosignature algorithm 4",
+            }));
         };
         let key: [u8; 32] = key.try_into().map_err(|_| Broken("an Ed25519 key is not 32 bytes"))?;
         if id != key_id(name, &data) {
@@ -61,6 +69,7 @@ impl Key {
         Ok(Self {
             name: name.to_owned(),
             id,
+            algorithm,
             key: Ed25519::from_bytes(key),
         })
     }
@@ -81,6 +90,7 @@ impl Key {
         Ok(Self {
             name: name.to_owned(),
             id: key_id(name, &data),
+            algorithm: 1,
             key,
         })
     }
@@ -107,23 +117,7 @@ impl Key {
     /// A note that breaks the form, a note with no signature of this key, or a signature of this key that does not
     /// verify.
     pub fn open<'n>(&self, note: &'n str) -> Result<&'n str, Broken> {
-        let mut signed = false;
-        let text = signatures(note, |text, name, id, signature| {
-            if name != self.name || *id != self.id {
-                return Ok(());
-            }
-            let signature: &[u8; 64] =
-                (signature.try_into()).map_err(|_| Broken("an Ed25519 signature is not 64 bytes"))?;
-            if !self.key.verifies(text.as_bytes(), signature) {
-                return Err(Broken("the signature of the key of the log does not verify"));
-            }
-            signed = true;
-            Ok(())
-        })?;
-        match signed {
-            true => Ok(text),
-            false => Err(Broken("the key of the log did not sign the note")),
-        }
+        Witnesses::default().open(note, self)
     }
 }
 
@@ -162,12 +156,110 @@ fn signatures<'n>(
 }
 
 impl std::fmt::Display for Key {
-    /// The text of the verifier key: `<name>+<key ID>+<base64 of the byte 1 and the key>`.
+    /// The verifier key includes its name, ID, algorithm byte, and public key.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut data = vec![1];
+        let mut data = vec![self.algorithm];
         data.extend_from_slice(self.key.as_bytes());
         let id = u32::from_be_bytes(self.id);
         write!(f, "{}+{id:08x}+{}", self.name, base64::encode(&data))
+    }
+}
+
+/// The independent Ed25519 witnesses required by machine policy for a checkpoint.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Witnesses {
+    required: usize,
+    keys: Vec<Key>,
+}
+
+impl Witnesses {
+    /// A quorum and its verifier keys. One of the 100 signature slots belongs to the log.
+    pub(crate) fn parse<'a>(log: &Key, mut fields: impl Iterator<Item = &'a str>) -> Result<Self, Broken> {
+        let Some(count) = fields.next() else {
+            return Ok(Self::default());
+        };
+        let required = decimal(count)
+            .and_then(|count| usize::try_from(count).ok())
+            .filter(|count| (1..SIGNATURES).contains(count))
+            .ok_or(Broken("the witness quorum must be between 1 and 99"))?;
+        let mut keys = Vec::<Key>::new();
+        for field in fields {
+            if keys.len() == SIGNATURES - 1 {
+                return Err(Broken("a log can have at most 99 witness keys"));
+            }
+            let key = Key::parse_as(field, 4)?;
+            if key.name.len() > 255 {
+                return Err(Broken("a witness name exceeds 255 bytes"));
+            }
+            if std::iter::once(log)
+                .chain(&keys)
+                .any(|other| other.name == key.name || other.key == key.key)
+            {
+                return Err(Broken(
+                    "each witness needs a distinct name and public key independent of the log",
+                ));
+            }
+            keys.push(key);
+        }
+        if keys.len() < required {
+            return Err(Broken("the witness quorum exceeds the number of keys"));
+        }
+        keys.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+        Ok(Self { required, keys })
+    }
+
+    /// Appends the configured quorum and full keys in signer order to the identity of a proof.
+    pub(crate) fn policy(&self, key: &Key) -> String {
+        let mut policy = key.to_string();
+        if self.required > 0 {
+            write!(policy, " {}", self.required).expect("writing to a String is infallible");
+            for witness in &self.keys {
+                write!(policy, " {witness}").expect("writing to a String is infallible");
+            }
+        }
+        policy
+    }
+
+    fn open<'n>(&self, note: &'n str, log: &Key) -> Result<&'n str, Broken> {
+        let mut origin = false;
+        let mut witnessed = 0;
+        let mut seen = FastSet::default();
+        let text = signatures(note, |text, name, id, bytes| {
+            if !seen.insert((name, *id)) {
+                return Err(Broken("a signer and key ID occur twice in a note"));
+            }
+            if name == log.name && *id == log.id {
+                let signature = bytes
+                    .try_into()
+                    .map_err(|_| Broken("an Ed25519 signature is not 64 bytes"))?;
+                if !log.key.verifies(text.as_bytes(), signature) {
+                    return Err(Broken("the signature of the key of the log does not verify"));
+                }
+                origin = true;
+            } else if let Ok(at) = self.keys.binary_search_by(|key| key.name.as_str().cmp(name))
+                && self.keys[at].id == *id
+            {
+                let (time, signature) = bytes
+                    .split_first_chunk::<8>()
+                    .and_then(|(time, tail)| Some((u64::from_be_bytes(*time), tail.try_into().ok()?)))
+                    .ok_or(Broken(
+                        "an Ed25519 cosignature must contain a timestamp and a 64-byte signature",
+                    ))?;
+                let message = format!("cosignature/v1\ntime {time}\n{text}");
+                if !self.keys[at].key.verifies(message.as_bytes(), signature) {
+                    return Err(Broken("a witness cosignature does not verify"));
+                }
+                witnessed += 1;
+            }
+            Ok(())
+        })?;
+        if !origin {
+            return Err(Broken("the key of the log did not sign the note"));
+        }
+        if witnessed < self.required {
+            return Err(Broken("the checkpoint lacks the required witness cosignatures"));
+        }
+        Ok(text)
     }
 }
 
@@ -223,7 +315,14 @@ impl Checkpoint {
     ///
     /// A note that `key` does not open, another origin, or a body that breaks the form.
     pub fn read(note: &str, key: &Key) -> Result<Self, Broken> {
-        let text = key.open(note)?;
+        Self::body(key.open(note)?, key)
+    }
+
+    pub(crate) fn witnessed(note: &str, key: &Key, witnesses: &Witnesses) -> Result<Self, Broken> {
+        Self::body(witnesses.open(note, key)?, key)
+    }
+
+    fn body(text: &str, key: &Key) -> Result<Self, Broken> {
         let mut lines = text.split_terminator('\n');
         let origin = lines.next().unwrap_or_default();
         if origin != key.name() {

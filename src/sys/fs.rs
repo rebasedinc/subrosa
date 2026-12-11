@@ -21,10 +21,8 @@ mod sharing;
 mod tree;
 #[cfg(windows)]
 pub(crate) use acl::{dir_sid, grant, grant_as, keep, store_sid};
-pub use edit::write_below;
-pub(crate) use edit::{
-    Edit, Unreplaced, apply, apply_ordered, below, confined, renew, replace, withdraw, write_private,
-};
+pub(crate) use edit::{Edit, Unreplaced, apply, apply_ordered, below, renew, replace, withdraw, write_private};
+pub use edit::{confined, write_below};
 pub(crate) use flush::flush_behind;
 #[cfg(windows)]
 use flush::flush_file;

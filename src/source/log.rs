@@ -9,7 +9,7 @@ use crate::{
     diagnostic::Diagnostic,
     digest::{B3, Sha256},
     format::{
-        log::{self as format, Checkpoint, Key, Publisher, Tile, Tree},
+        log::{self as format, Checkpoint, Key, Publisher, Tile, Tree, Witnesses},
         semver::Version,
     },
     model::hash::FastMap,
@@ -25,31 +25,54 @@ use crate::{
 const LARGEST: usize = 1 << 20;
 
 /// The log of a registry: the URL of its files, with no `/` at its end, and the key of its checkpoints.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Log {
     /// The URL of the log.
     pub url: String,
     /// The verifier key of its checkpoints, whose name is the origin of the log.
     pub key: Key,
+    witnesses: Witnesses,
 }
 
 impl Log {
     /// The log that the value of the machine key `registries.<name>.log` names: the URL of the log, one space, and its
-    /// verifier key.
+    /// verifier key. An optional quorum and witness keys follow.
     ///
     /// # Errors
     ///
     /// A value of another form, a URL that is not of `https` or `http`, or a key that does not read.
     pub fn parse(value: &str) -> Result<Self, String> {
-        let (url, key) = value.split_once(' ').ok_or("a log is `<url> <verifier key>`")?;
+        let mut fields = value.split_ascii_whitespace();
+        let (Some(url), Some(key)) = (fields.next(), fields.next()) else {
+            return Err("a log is `<url> <verifier key> [<quorum> <witness key>...]`".to_owned());
+        };
         if !(url.starts_with("https://") || url.starts_with("http://")) {
             return Err(format!("the URL of a log is of `https` or `http`, not `{url}`"));
         }
         let key = Key::parse(key).map_err(|broken| broken.0.to_owned())?;
+        let witnesses = Witnesses::parse(&key, fields).map_err(|rule| rule.0.to_owned())?;
         Ok(Self {
+            witnesses,
             url: url.trim_end_matches('/').to_owned(),
             key,
         })
+    }
+    /// The signers and quorum required for a local resolution proof.
+    pub(crate) fn policy(&self) -> String {
+        self.witnesses.policy(&self.key)
+    }
+
+    /// Verifies the checkpoint origin and the configured witness quorum.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first invalid field, missing signer, or invalid signature.
+    pub fn verify_checkpoint(&self, bytes: &[u8]) -> Result<Checkpoint, format::Broken> {
+        if bytes.len() > LARGEST {
+            return Err(format::Broken("a checkpoint is larger than 1 MiB"));
+        }
+        let text = std::str::from_utf8(bytes).map_err(|_| format::Broken("the checkpoint is not UTF-8"))?;
+        Checkpoint::witnessed(text, &self.key, &self.witnesses)
     }
 }
 
@@ -205,10 +228,14 @@ pub(super) async fn prove(
         |error: std::io::Error| broken(&log.url, &format!("cannot retain the checkpoint history: {error}"));
     let todo = if let Some(store) = store.cloned() {
         let key = key.clone();
+        let log = log.clone();
         runtime
             .blocking(0, move || {
                 let mut marks = marks;
-                if store.checkpoint(&key, LARGEST)?.is_some() {
+                if store
+                    .checkpoint(&key, LARGEST)?
+                    .is_some_and(|bytes| log.verify_checkpoint(&bytes).is_ok())
+                {
                     marks.retain(|(key, ..)| store.note(Notes::Log, key).is_none());
                 }
                 Ok(marks)
@@ -237,7 +264,9 @@ pub(super) async fn prove(
         Fetched::File(..) => return Err(broken(&url, "a checkpoint is larger than 1 MiB")),
         Fetched::Absent | Fetched::Same(_) => return Err(sparse::answered(&url, 404)),
     };
-    let fetched = Checkpoint::read(&text, &log.key).map_err(|rule| broken(&url, rule.0))?;
+    let fetched = log
+        .verify_checkpoint(text.as_bytes())
+        .map_err(|rule| broken(&url, rule.0))?;
     // Only cold proofs take the per-log lock. The checkpoint and lookups can arrive concurrently.
     let (claim, kept) = if let Some(store) = store {
         let id = B3::of(key.as_bytes());
@@ -266,7 +295,11 @@ pub(super) async fn prove(
         .transpose()?;
     // The tree of the larger checkpoint proves each entry, and gives the root of the smaller.
     let (large, small, text) = match kept {
-        Some((kept, kept_text)) if kept.size > fetched.size => (kept, Some(fetched), kept_text),
+        Some((kept, kept_text)) if kept.size > fetched.size => {
+            log.verify_checkpoint(kept_text.as_bytes())
+                .map_err(|rule| broken(&url, rule.0))?;
+            (kept, Some(fetched), kept_text)
+        }
         Some((kept, _)) => (fetched, Some(kept), text),
         None => (fetched, None, text),
     };

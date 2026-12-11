@@ -24,7 +24,7 @@ use subrosa::{
     digest::{Ed25519, Sha256},
     format::{
         base64, index,
-        log::{Entry, Key, Tile, Tree, WIDTH, leaf},
+        log::{Checkpoint, Entry, Key, Tile, Tree, WIDTH, leaf},
     },
 };
 
@@ -74,9 +74,9 @@ fn write(dir: &Path, origin: &str, seed: &str, entries: &Path) -> Result<Key, St
     let mut lookups = BTreeMap::new();
     for (index, line) in text.lines().enumerate() {
         let entry = Entry::read(line).map_err(|broken| format!("line {}: {}", index + 1, broken.0))?;
-        let (name, lookup, versions) = lookups
+        let (name, lookup, versions, last) = lookups
             .entry(index::path(entry.name))
-            .or_insert_with(|| (entry.name, String::new(), HashSet::new()));
+            .or_insert_with(|| (entry.name, String::new(), HashSet::new(), index));
         if *name != entry.name {
             return Err(format!(
                 "line {}: {} shares a lookup with {name}",
@@ -92,20 +92,68 @@ fn write(dir: &Path, origin: &str, seed: &str, entries: &Path) -> Result<Key, St
                 entry.name
             ));
         }
+        *last = index;
         leaves.push(leaf(&entry));
         writeln!(lookup, "{index} {line}").expect("writing to a String is infallible");
     }
     let size = u64::try_from(leaves.len()).map_err(|_| "too many entries")?;
+    let tiles = tiles(leaves);
     let mut tree = Tree::new(size);
-    for (tile, hashes) in tiles(leaves) {
+    // A root needs only the tiles on its right boundary.
+    let mut root_at = |count| {
+        let missing = match tree.root_of(count) {
+            Ok(root) => return Ok::<_, String>(root),
+            Err(missing) => missing,
+        };
+        for wanted in missing {
+            let at = tiles
+                .binary_search_by_key(&(wanted.level, wanted.index), |(tile, _)| (tile.level, tile.index))
+                .map_err(|_| "a tile of the tree is missing")?;
+            tree.put(wanted, tiles[at].1.clone());
+        }
+        tree.root_of(count)
+            .map_err(|_| "a tile of the tree is incomplete".to_owned())
+    };
+    fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let local = |name: &str| {
+        subrosa::sys::fs::confined(dir, dir, Path::new(name))
+            .map(|path| dir.join(path))
+            .map_err(|error| format!("{name}: {error}"))
+    };
+    let _writer =
+        subrosa::sys::fs::lock_file(&local(".writer")?).map_err(|error| format!("cannot claim the log: {error}"))?;
+    let old = match fs::read_to_string(local("checkpoint")?) {
+        Ok(note) => Some(Checkpoint::read(&note, &key).map_err(|broken| format!("existing checkpoint: {}", broken.0))?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("existing checkpoint: {error}")),
+    };
+    if let Some(old) = &old {
+        if old.size > size || root_at(old.size)? != old.root {
+            return Err(format!(
+                "the input conflicts with the first {} published entries",
+                old.size
+            ));
+        }
+        if old.size == size {
+            // Preserve the signatures that witnesses added to this checkpoint.
+            return Ok(key);
+        }
+    }
+    let root = root_at(size)?;
+    for (tile, hashes) in tiles {
+        let end = (tile.index + 1) * u64::from(WIDTH);
+        if tile.width == WIDTH && old.as_ref().is_some_and(|old| end <= (old.size >> (8 * tile.level))) {
+            continue;
+        }
         let bytes: Vec<u8> = hashes.iter().flat_map(|hash| *hash.as_bytes()).collect();
         put(dir, &tile.path(), &bytes)?;
-        tree.put(tile, hashes);
     }
-    for (path, (_, lookup, _)) in lookups {
+    for (path, (_, lookup, _, last)) in lookups {
+        if old.as_ref().is_some_and(|old| (last as u64) < old.size) {
+            continue;
+        }
         put(dir, &path, lookup.as_bytes())?;
     }
-    let root = tree.root_of(size).map_err(|_| "a tile of the tree is missing")?;
     let body = format!("{origin}\n{size}\n{}\n", base64::encode(root.as_bytes()));
     let signature = secret.sign(body.as_bytes()).to_bytes();
     put(

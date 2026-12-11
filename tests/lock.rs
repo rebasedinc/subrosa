@@ -4989,6 +4989,57 @@ fn a_lock_that_does_not_read_keeps_its_versions() {
 /// The verifier key of the logs of `tests/fixtures/log`, which `registry log` writes from the seed of 32 bytes of 1.
 const LOG_KEY: &str = "example.com/log+9be5d3c6+AYqI4910CfGV/VLbLTy6XXLKZwm/HZQSG/N0iAG0D29c";
 
+const FIRST_WITNESS: &str = "witness.example+3176bd45+BIE5dw6ofRdfVqNUZsNMfszLjYqRtO43ol32D1uPybOU";
+const SECOND_WITNESS: &str = "witness.two+6c2d4a58+BO1JKMYo0cLG6ukDOJBZlWEpWSc6XGP5NjbBRhSshzfR";
+
+/// A new lock entry needs the configured witness quorum, including after a weaker resolve warmed the store.
+/// The independent Go fixture signs the exact checkpoint with two keys. One witness cannot vote twice.
+#[test]
+fn a_new_lock_entry_requires_the_configured_witnesses() {
+    let scratch = Scratch::new("witness-quorum", "beta = \"0.3\"\n");
+    let (url, origin, requests) = logged(&scratch, "base");
+    let policy = format!("{origin} 2 {FIRST_WITNESS} {SECOND_WITNESS}");
+    let run = |policy: &str, args: &[&str]| scratch.sr(&url, &[&["--set", policy], args].concat());
+    let first = run(&origin, &["lock"]);
+    assert_eq!(first.status.code(), Some(0), "{}", text(&first.stderr));
+    let previous = scratch.read("project/subrosa.lock");
+    let checkpoint = include_str!("fixtures/log/base.cosigned");
+    let (first_two, last) = checkpoint.trim_end().rsplit_once('\n').unwrap();
+    let first_witness = first_two.lines().next_back().unwrap();
+    for (note, reason) in [
+        (
+            format!("{first_two}\n"),
+            "the checkpoint lacks the required witness cosignatures",
+        ),
+        (
+            format!("{first_two}\n{first_witness}\n"),
+            "a signer and key ID occur twice in a note",
+        ),
+        (
+            format!("{first_two}\n{}\n", last.replacen("U/EB", "U/EA", 1)),
+            "a witness cosignature does not verify",
+        ),
+    ] {
+        scratch.write("registry/log/checkpoint", &note);
+        let refused = run(&policy, &["update", "beta"]);
+        let stderr = text(&refused.stderr);
+        assert_eq!(refused.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("SR7006") && stderr.contains(reason), "{stderr}");
+        assert_eq!(scratch.read("project/subrosa.lock"), previous);
+    }
+    scratch.write("registry/log/checkpoint", checkpoint);
+    let accepted = run(&policy, &["update", "beta"]);
+    assert_eq!(accepted.status.code(), Some(0), "{}", text(&accepted.stderr));
+    assert_eq!(scratch.read("project/subrosa.lock"), previous);
+    origin::taken(&requests);
+    scratch.forget();
+    fs::remove_file(scratch.0.join("project/subrosa.lock")).unwrap();
+    let offline = run(&policy, &["lock", "--offline"]);
+    assert_eq!(offline.status.code(), Some(0), "{}", text(&offline.stderr));
+    assert_eq!(scratch.read("project/subrosa.lock"), previous);
+    assert_eq!(origin::taken(&requests), Vec::<String>::new());
+}
+
 /// Local sparse fixture-registry origin with `tests/fixtures/log` log at `<origin>/log`. Gives origin URL, machine
 /// `registries.crates-io.log` setting, and request log.
 fn logged(scratch: &Scratch, log: &str) -> (String, String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {

@@ -473,7 +473,7 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
             for (registry, log) in &origins.logs {
                 key.str("signed package identity");
                 key.str(registry);
-                key.str(&log.key.to_string());
+                key.str(&log.policy());
             }
         }
         let mut timed = false;

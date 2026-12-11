@@ -12,6 +12,12 @@
 
 The key of `sum.golang.org` comes from Go 1.27.3, `src/cmd/go/internal/modfetch/key.go`.
 
+`base.cosigned` extends `base/checkpoint` with two Ed25519 cosignatures from Go's standard library.
+The test seeds contain 32 bytes of 2 for `witness.example` and 32 bytes of 3 for `witness.two`.
+Their Unix timestamps are 1700000000 and 1700000001. Both witnesses sign the same checkpoint text.
+The key algorithm byte is 4. Each signature includes its eight-byte big-endian timestamp.
+See the [C2SP cosignature specification](https://c2sp.org/tlog-cosignature@v1.1.0).
+
 The signed notes of `src/format/log/tests.rs` come from Go's `golang.org/x/mod/sumdb/note`, vendored in Go 1.27.3
 (`src/cmd/vendor/golang.org/x/mod/sumdb/note`). `note.GenerateKey` takes 32 bytes of 1 for `example.com/log` and 32
 bytes of 2 for `witness.example`, and `note.Sign` signs the text with both keys.

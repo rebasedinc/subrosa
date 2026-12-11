@@ -74,9 +74,8 @@ pub(super) const KEYS: &[ConfigKey] = &[
     },
     ConfigKey {
         name: "registries.<name>.log",
-        summary: "The checksum log of the registry `<name>`, also `crates-io`: its URL, one space, and its verifier \
-                  key. Each version that enters a lock is proven against it, and a version that it lacks is no \
-                  candidate",
+        summary: "The checksum log URL and verifier key for this registry. Append a quorum and witness keys to require \
+                  independent signatures for each version that enters the lock",
         env: None,
     },
     ConfigKey {

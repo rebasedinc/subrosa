@@ -130,6 +130,20 @@ Keep an external check for these settings when your policy uses them.
 For `.cargo/audit.toml`, import converts `advisories.ignore`. Review other cargo-audit settings when the importer reports them.
 CI treats a newly imported waiver as expired until you set its expiry.
 
+### Verify new packages against a witnessed checksum log
+
+Obtain the log URL, its verifier key, and the witness keys from your organization.
+A witness signs a checkpoint that states the size and root hash of the log.
+The quorum is the number of different witness signatures your policy requires.
+
+1. Set `registries.crates-io.log` to `<url> <log-key> <quorum> <witness-key> ...` in the machine configuration.
+2. Run `sr lock` to verify each new package version against the configured history.
+3. Run `sr lock --locked --offline` to replay the accepted lock from the populated store.
+
+SR7006 reports a missing witness signature, an invalid signature, or inconsistent history. A refusal preserves the previous lock.
+If a witness is unavailable, keep the accepted lock and restore access to a checkpoint with the required signatures.
+Then run `sr lock` again. [Diagnostic SR7006](reference/codes.md#sr7006-checksum-log-check-failed)
+
 ## Incremental state
 
 A build for CI writes no incremental state, because no edit follows it. This applies to each command while the

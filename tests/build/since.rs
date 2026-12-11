@@ -1547,6 +1547,7 @@ fn since_through_a_junction_selects_as_at_the_real_path() {
 }
 
 /// A Git comparison can miss a runtime input. Both cases must execute when their records lack coverage evidence.
+/// The affected run, a full run, and stock Cargo must agree on the failing ordinary Rust test.
 /// The ignored file and the tracked file each change one verdict. A renamed case cannot inherit a deleted case’s pass.
 #[test]
 fn since_runs_cases_without_coverage_even_when_git_sees_no_change() {
@@ -1567,7 +1568,10 @@ fn settings() {
 "#,
     );
     scratch.write("data/settings.log", "ready");
-    git::run(&scratch.0, &["commit", "-q", "-a", "-m", "test"]);
+    let export = scratch.sr(&["export"]);
+    assert!(export.status.success(), "{}", String::from_utf8_lossy(&export.stderr));
+    git::run(&scratch.0, &["add", "-A"]);
+    git::run(&scratch.0, &["commit", "-qm", "test"]);
     let run = |args: &[&str]| {
         let output = scratch.sr(&[&["test", "-p", "app", "--format", "json"], args].concat());
         (output.status.code(), String::from_utf8(output.stdout).unwrap())
@@ -1597,6 +1601,36 @@ fn settings() {
         let (full_status, full) = scratch.sr_in(store, &["test", "-p", "app", "--format", "json"]);
         assert_eq!(full_status, Some(1), "{full}");
         assert_eq!(super::case_outcomes(&full), expected);
+        let target = scratch.0.join("target");
+        let cargo = super::cargo::consumer(&scratch.0, &target.join("cargo-home"))
+            .args([
+                "test",
+                "--offline",
+                "--locked",
+                "-p",
+                "app",
+                "--bin",
+                "app",
+                "--target-dir",
+            ])
+            .arg(target.join("cargo-oracle"))
+            .output()
+            .unwrap();
+        assert_eq!(
+            cargo.status.code(),
+            Some(101),
+            "{}",
+            String::from_utf8_lossy(&cargo.stderr)
+        );
+        let cargo = String::from_utf8(cargo.stdout).unwrap();
+        for case in expected {
+            let (name, outcome) = case.strip_prefix("app ").unwrap().split_once(' ').unwrap();
+            let verdict = if outcome == "passed" { "ok" } else { "FAILED" };
+            assert!(
+                cargo.lines().any(|line| line == format!("test {name} ... {verdict}")),
+                "{cargo}"
+            );
+        }
         assert_eq!(status, full_status, "{stdout}");
         assert_eq!(super::case_outcomes(&stdout), expected);
         for case in records(&stdout, "case").into_iter().map(Json::parse) {

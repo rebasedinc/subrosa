@@ -3882,7 +3882,15 @@ pub(super) fn await_until(done: impl Fn() -> bool, child: &mut std::process::Chi
 
 /// A changed expectation must run its case. Its sibling in the same test binary needs no runner slot.
 /// The expected diagnostics come from Cargo with trybuild. Removing coverage must restore both runs.
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(any(
+    all(target_os = "macos", target_arch = "aarch64"),
+    all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(target_os = "windows", target_env = "msvc", target_arch = "x86_64"),
+))]
 #[test]
 fn an_affected_compile_fail_case_enters_the_runner_only_when_its_inputs_change() {
     let scratch = Scratch::new("affected-compile-fail");

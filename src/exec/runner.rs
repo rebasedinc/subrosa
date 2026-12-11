@@ -119,7 +119,15 @@ impl Tests {
             || self.no_capture
             || !self.coverage.is_empty()
             || !self.args.is_empty();
-        cfg!(all(target_os = "macos", target_arch = "aarch64")) && self.affected && !fresh
+        self.affected
+            && !fresh
+            && matches!(
+                super::trace::SERVED,
+                "aarch64-apple-darwin"
+                    | "x86_64-unknown-linux-gnu"
+                    | "aarch64-unknown-linux-gnu"
+                    | "x86_64-pc-windows-msvc"
+            )
     }
 }
 

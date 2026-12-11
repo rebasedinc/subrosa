@@ -442,7 +442,8 @@ Preview the affected units with `sr check --since HEAD --plan`. The preview prin
 
 When a revision names no commit, the command selects each unit and reports the cause.
 
-On Apple silicon, Subrosa can omit a compile-fail case that replaces a tracked `trybuild` test.
+Subrosa can omit a compile-fail case that replaces a tracked `trybuild` test on four hosts.
+These hosts are macOS ARM64, Linux x64 and ARM64 with glibc, and Windows x64 with MSVC.
 The case must have passed with the same test binary, compiler diagnostics, path mappings, and expected file.
 
 1. Run `sr test` once on the base commit.
@@ -458,7 +459,7 @@ The JSON `comparison` record gives `"widened":"runtime"` when incomplete case co
 
 For example, the `settings` case reads an ignored settings file. The `words` case reads a tracked dictionary.
 Changing the settings makes `settings` fail and leaves `words` passing. A full run in a fresh store gives the same results.
-Changing the dictionary instead makes only `words` fail.
+Changing the dictionary instead makes only `words` fail. Stock Cargo finds the same failure for each edit.
 
 ## Verify reuse on a schedule
 

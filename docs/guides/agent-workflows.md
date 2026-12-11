@@ -24,6 +24,10 @@ Use the process exit code for the job result. A lockfile error can end CI before
 
 ## Import a project
 
+Run `sr skill install` to register the release's migration skill in the project's agent instructions.
+Ask the agent to assess the repository or migrate the entire project.
+A full migration compares the Cargo build and test results with the native results after import. [Migration skill and Claude Code instructions](migrate.md#use-the-migration-skill)
+
 1. Run `sr import --check` in the Cargo workspace.
 2. Read the report. Check each unsupported setting against the way the project uses it.
 3. Run `sr import` in a clean worktree. Review the manifest and lockfile changes.

@@ -6,11 +6,11 @@ _sr() {
         word="${COMP_WORDS[i]}"
         if ((skip)); then skip=0; continue; fi
         case "$word" in
-            --format|--color|--set|--jobs|-j|--trace|--name|--package|-p|--kind|--target|--profile|--features|-F|--since|--sanitize|--message-format|--edits|--bin|--example|--junit|--seed|--shards|--weights|--partition|--plan-file|--record|--coverage|--bundle|--run-bundle|--runs|--seconds|--input|--stdin|--output|--crate|--field|--view|--out|--advisory|--precise|--when|--registry|--path|--git|--rev|--tag|--branch|--token|--base|--mode|--fact|--lock|--verifier|--site|--format-version|--manifest-path) skip=1 ;;
+            --format|--color|--set|--jobs|-j|--trace|--name|--package|-p|--kind|--target|--profile|--features|-F|--since|--sanitize|--message-format|--edits|--bin|--example|--junit|--seed|--shards|--weights|--partition|--plan-file|--record|--coverage|--bundle|--run-bundle|--runs|--seconds|--input|--stdin|--output|--crate|--field|--view|--out|--advisory|--precise|--when|--registry|--path|--git|--rev|--tag|--branch|--token|--base|--mode|--fact|--lock|--agent|--verifier|--site|--format-version|--manifest-path) skip=1 ;;
             -*) ;;
             *)
                 case "$path $word" in
-                    "sr init"|"sr new"|"sr import"|"sr export"|"sr build"|"sr check"|"sr run"|"sr test"|"sr bench"|"sr fuzz"|"sr doc"|"sr fmt"|"sr fix"|"sr ci"|"sr ci verify"|"sr preinstantiate"|"sr self"|"sr self update"|"sr self rollback"|"sr query"|"sr query evidence"|"sr query invariants"|"sr query config"|"sr query toolchain"|"sr query inventory"|"sr query timings"|"sr why"|"sr why feature"|"sr why lock"|"sr why package"|"sr why rebuild"|"sr editor"|"sr editor project"|"sr editor check"|"sr lock"|"sr update"|"sr add"|"sr remove"|"sr fetch"|"sr vendor"|"sr package"|"sr publish"|"sr yank"|"sr help"|"sr explain"|"sr report"|"sr completions"|"sr clean"|"sr store"|"sr store gc"|"sr store stats"|"sr store publish"|"sr store verify"|"sr cargo"|"sr cargo metadata"|"sr cargo locate-project"|"sr cargo version"|"sr cargo build"|"sr cargo rustc") path="$path $word" ;;
+                    "sr init"|"sr new"|"sr import"|"sr export"|"sr build"|"sr check"|"sr run"|"sr test"|"sr bench"|"sr fuzz"|"sr doc"|"sr fmt"|"sr fix"|"sr ci"|"sr ci verify"|"sr preinstantiate"|"sr self"|"sr self update"|"sr self rollback"|"sr query"|"sr query evidence"|"sr query invariants"|"sr query config"|"sr query toolchain"|"sr query inventory"|"sr query timings"|"sr why"|"sr why feature"|"sr why lock"|"sr why package"|"sr why rebuild"|"sr editor"|"sr editor project"|"sr editor check"|"sr lock"|"sr update"|"sr add"|"sr remove"|"sr fetch"|"sr vendor"|"sr package"|"sr publish"|"sr yank"|"sr help"|"sr explain"|"sr report"|"sr skill"|"sr skill install"|"sr completions"|"sr clean"|"sr store"|"sr store gc"|"sr store stats"|"sr store publish"|"sr store verify"|"sr cargo"|"sr cargo metadata"|"sr cargo locate-project"|"sr cargo version"|"sr cargo build"|"sr cargo rustc") path="$path $word" ;;
                 esac ;;
         esac
     done
@@ -65,6 +65,7 @@ _sr() {
         --mode) COMPREPLY=($(compgen -W "check build" -- "$cur")); return ;;
         --fact) COMPREPLY=($(compgen -W "unused-externs check-cfg unreachable-pub dead-code env-reads unsafe-sites loaded-externs items references retentions macro-provenance" -- "$cur")); return ;;
         --lock) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
+        --agent) COMPREPLY=($(compgen -W "codex claude-code" -- "$cur")); return ;;
         --verifier) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
         --site) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
         --format-version) COMPREPLY=($(compgen -W "1" -- "$cur")); return ;;
@@ -72,7 +73,7 @@ _sr() {
     esac
     local words=
     case "$path" in
-        "sr") words="init new import export build check run test bench fuzz doc fmt fix ci preinstantiate self query why editor lock update add remove fetch vendor package publish yank help explain report completions clean store cargo --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr") words="init new import export build check run test bench fuzz doc fmt fix ci preinstantiate self query why editor lock update add remove fetch vendor package publish yank help explain report skill completions clean store cargo --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr init") words="--lib --name --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr new") words="--lib --name --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr import") words="--check --trial --apply-fixes --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
@@ -119,6 +120,8 @@ _sr() {
         "sr help") words="--help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr explain") words="--help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr report") words="--help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr skill") words="install --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr skill install") words="--agent --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr completions") words="bash zsh fish powershell --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr clean") words="--help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr store") words="gc stats publish verify --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;

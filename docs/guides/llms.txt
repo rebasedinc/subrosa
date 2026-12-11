@@ -14,7 +14,7 @@ Read [the Markdown index](https://subrosa.sh/llms.txt) for individual website pa
 
 ## Guides
 
-- [Migrate from Cargo](migrate.md) — Preview the import and review settings that need a decision.
+- [Migrate from Cargo](migrate.md) — Install and register the migration skill, preview the import, and verify whole-project builds and tests.
 - [Return to Cargo](export.md) — Export the project and check it with stock Cargo.
 - [Parallel work](parallel-work.md) — Use the same store from multiple worktrees.
 - [Editors](editors.md) — Connect rust-analyzer to a native workspace.

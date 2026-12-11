@@ -5,6 +5,48 @@ Move a Cargo project to Subrosa, and read the import report.
 Bun's Rust workspace provides a larger example. The guide builds `bun_hpack`, compares its 57 codec tests, and identifies the settings that changed on export.
 [Bun migration example](../../benchmarks/bun/README.md)
 
+## Use the migration skill
+
+The `sr` executable includes the migration instructions, tool and CI references, and a template for your project's agent instructions.
+
+1. Open the Cargo checkout you want to assess. Use a build of `sr` that lists `skill` in `sr --help`.
+2. Install the skill in the shared project directory.
+
+   ```console
+   $ sr skill install
+   Installed `.agents/skills/subrosa-migrate`
+   Registered in AGENTS.md
+   ```
+
+   The command installs at the Git checkout root. Outside Git, it uses the current directory.
+   It works offline with the files from the running executable.
+   It registers the skill in every existing root `AGENTS.md` and `CLAUDE.md`.
+   When neither file exists, the shared install creates `AGENTS.md`. The Claude Code install creates `CLAUDE.md`.
+   The installer preserves existing text and updates a shared link target once. An instruction link must stay inside the checkout.
+3. Open your agent in the project. Codex discovers skills in `.agents/skills/`.
+   If Claude Code does not list `/subrosa-migrate`, install the skill in its project directory.
+
+   ```console
+   $ sr skill install --agent claude-code
+   Installed `.claude/skills/subrosa-migrate`
+   Registered in AGENTS.md
+   ```
+
+4. Ask for the scope you want. For an assessment, enter `Use the migration skill to assess this repository before import.`
+   For a whole migration, enter `Use the migration skill to migrate this entire repository from Cargo to Subrosa.`
+   You can also select `$subrosa-migrate` in Codex or `/subrosa-migrate` in Claude Code.
+5. For a whole migration, review every workspace and the project's build products in the inventory.
+   Compare the original Cargo build and named tests with the native build and tests after import.
+   Verify required Cargo exports and record any workflow that still needs Cargo.
+
+Running the installer again checks the bundle and restores a missing registration. Matching registrations stay in place.
+SR0020 identifies a conflicting skill file or instruction file. Correct the reported cause and run the installer again.
+To change releases, move the old directory aside, run the new installer, and review any local edits.
+
+From a Subrosa source checkout, an agent can also open `skills/subrosa-migrate/SKILL.md` directly.
+Give the agent the path to that file and the checkout to assess. Use the Subrosa revision that matches your executable.
+Run `sr skill install` in the project to register a matching copy installed from source.
+
 ## Try the project first
 
 1. Open the root of your Cargo workspace.
@@ -22,6 +64,8 @@ Bun's Rust workspace provides a larger example. The guide builds `bun_hpack`, co
    Each warning above the status is an unsupported line of the import report: a Cargo behavior that the trial does
    not keep. `sr check`, `sr test`, `sr run`, and `sr doc` run as a trial too.
    Commands that require native manifests stop with `SR1010`. With `--locked`, a missing or stale `Cargo.lock` gives `SR6008`.
+   If the project ignores `Cargo.lock`, keep the lockfile from the Cargo baseline for the Subrosa trial.
+   Record its digest with the test results so both runs identify the same dependencies.
 
 3. To evaluate CI before import, run `sr ci --locked` in an optional job with a committed `Cargo.lock`.
    Compare its workspace checks and test results with your required Cargo job. [Try CI on a Cargo workspace](ci.md#try-ci-on-a-cargo-workspace)

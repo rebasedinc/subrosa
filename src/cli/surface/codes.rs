@@ -133,7 +133,9 @@ pub(super) const CODES: &[Code] = &[
                       of `sr query --view skeleton --out <dir>`. The message names the file and gives the reason. \
                       Name a directory that subrosa can write. In a trial, the skeleton also fails when the target \
                       directory of Cargo is outside the root, because no path below `--out` can name its native \
-                      files. Keep that directory below the root.",
+                      files. Keep that directory below the root. For `sr skill install`, review any existing skill \
+                      that differs. Move its directory aside before installing another copy. Keep instruction links \
+                      inside the checkout. Correct the reported file and run the installer again to finish registration.",
     },
     Code {
         code: "SR1001",

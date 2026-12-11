@@ -30,6 +30,7 @@ mod release;
 pub mod render;
 mod report;
 pub use report::report_panics;
+mod skill;
 mod store;
 pub(crate) mod surface;
 pub mod term;
@@ -483,7 +484,7 @@ async fn respond(
         return Err(fail(error, EXIT_USAGE));
     }
     boundary(runtime, &command, parsed).await?;
-    if !surface_only && !matches!(command.as_slice(), ["self", ..]) {
+    if !surface_only && !matches!(command.as_slice(), ["self" | "skill", ..]) {
         runtime.admit(environment.live, &named).await.map_err(|error| {
             fail(
                 Diagnostic::error("SR5023", format!("cannot start machine admission: {error}")),
@@ -503,6 +504,7 @@ async fn respond(
     let response: Pin<Box<dyn Future<Output = Result<(), Failed>> + '_>> = match command.as_slice() {
         ["self", "update"] => return release::update(runtime, parsed, format).await,
         ["self", "rollback"] => return release::rollback(format),
+        ["skill", "install"] => return skill::install(parsed, format),
         ["help"] => return help_for(surface, parsed, &help),
         // `explain` and `completions` require their argument, so `missing_argument`
         // guarantees the `parsed.args[0]` reads below.
@@ -619,7 +621,7 @@ async fn boundary(runtime: &rt::Context, command: &[&str], parsed: &Parsed) -> R
             "init" | "import" | "new" | "help" | "explain" | "report" | "completions" | "yank" | "why" | "editor"
             | "cargo",
         ]
-        | ["self" | "store" | "debug", ..]
+        | ["self" | "skill" | "store" | "debug", ..]
         | ["query", "config"]
         | ["ci", "verify"]
         | ["editor", _] => Ok(()),

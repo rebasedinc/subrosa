@@ -1712,6 +1712,114 @@ fn ended([unsupported, boundary, facility]: [usize; 3], files: &str) -> (String,
     )
 }
 
+/// Installation before import registers every release asset at the checkout root and preserves a team's instructions.
+/// Catches a missing reference, a duplicate registration, a lost line ending, or an overwrite of an edited skill.
+#[test]
+fn the_migration_skill_installs_before_import_and_preserves_edits() {
+    let dir = scratch::Scratch::new("migration-skill").unwrap();
+    crate::support::git::run(&dir, &["init", "-q"]);
+    let member = dir.join("member");
+    fs::create_dir(&member).unwrap();
+    fs::write(dir.join("Cargo.toml"), "[workspace]\nmembers = ['member']\n").unwrap();
+    let install = |args: &[&str]| {
+        crate::support::sr(&member)
+            .args(["--offline", "--format", "json", "skill", "install"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let expected = tree(&Path::new(env!("CARGO_MANIFEST_DIR")).join("skills/subrosa-migrate"));
+    let line =
+        "For Cargo migrations to Subrosa, follow `subrosa-migrate/SKILL.md` in `.agents/skills/` or `.claude/skills/`.";
+    for (args, base) in [(&[][..], ".agents"), (&["--agent", "claude-code"][..], ".claude")] {
+        let names = if args.is_empty() {
+            r#"["AGENTS.md"]"#
+        } else {
+            fs::write(dir.join("CLAUDE.md"), "Team rules\r\nLast rule").unwrap();
+            r#"["AGENTS.md","CLAUDE.md"]"#
+        };
+        let path = format!("{base}/skills/subrosa-migrate");
+        for status in ["installed", "unchanged"] {
+            let output = install(args);
+            assert_eq!(output.status.code(), Some(0), "{output:?}");
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap(),
+                format!(
+                    "{{\"type\":\"skill\",\"path\":\"{path}\",\"instructions\":{names},\"status\":\"{status}\"}}\n"
+                )
+            );
+            assert_eq!(tree(&dir.join(&path)), expected);
+            assert_eq!(fs::read_to_string(dir.join("AGENTS.md")).unwrap(), format!("{line}\n"));
+            if !args.is_empty() {
+                assert_eq!(
+                    fs::read_to_string(dir.join("CLAUDE.md")).unwrap(),
+                    format!("Team rules\r\nLast rule\r\n{line}\r\n")
+                );
+            }
+        }
+    }
+    let path = dir.join(".agents/skills/subrosa-migrate/references/tools.md");
+    fs::write(&path, "Team commands\n").unwrap();
+    let refused = install(&[]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(String::from_utf8(refused.stdout).unwrap().contains("SR0020"));
+    assert_eq!(fs::read_to_string(path).unwrap(), "Team commands\n");
+    assert!(!dir.join("subrosa.toml").exists());
+}
+
+/// Zed links both instruction names to one rules file. Registration must retain those links and append exactly once.
+/// An instruction link outside the checkout must stop installation before either the external file or the bundle changes.
+#[cfg(unix)]
+#[test]
+fn migration_skill_registration_preserves_instruction_links_and_the_checkout_boundary() {
+    use std::os::unix::fs::symlink;
+
+    let dir = scratch::Scratch::new("migration-instruction-links").unwrap();
+    let ws = dir.join("project");
+    fs::create_dir(&ws).unwrap();
+    crate::support::git::run(&ws, &["init", "-q"]);
+    fs::write(ws.join(".rules"), "# Team rules\n").unwrap();
+    symlink(".rules", ws.join("AGENTS.md")).unwrap();
+    symlink(".rules", ws.join("CLAUDE.md")).unwrap();
+    let install = |extra: &[&str]| {
+        crate::support::sr(&ws)
+            .args(["--offline", "--format", "json", "skill", "install"])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    for status in ["installed", "unchanged"] {
+        let output = install(&[]);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert_eq!(
+            json::Json::parse(std::str::from_utf8(&output.stdout).unwrap())
+                .get("status")
+                .text(),
+            status
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(ws.join(".rules")).unwrap(),
+        "# Team rules\nFor Cargo migrations to Subrosa, follow `subrosa-migrate/SKILL.md` in `.agents/skills/` or `.claude/skills/`.\n"
+    );
+    for name in ["AGENTS.md", "CLAUDE.md"] {
+        assert_eq!(fs::read_link(ws.join(name)).unwrap(), Path::new(".rules"));
+    }
+    fs::write(dir.join("outside"), "Other project\n").unwrap();
+    fs::remove_file(ws.join("CLAUDE.md")).unwrap();
+    symlink("../outside", ws.join("CLAUDE.md")).unwrap();
+    let refused = install(&["--agent", "claude-code"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(
+        json::Json::parse(std::str::from_utf8(&refused.stdout).unwrap())
+            .get("code")
+            .text(),
+        "SR0020"
+    );
+    assert_eq!(fs::read_to_string(dir.join("outside")).unwrap(), "Other project\n");
+    assert!(!ws.join(".claude").exists());
+}
+
 /// Each entry below `dir`, by its path relative to `dir` with `/`, with the text of each file.
 fn tree(dir: &Path) -> Vec<(String, Option<String>)> {
     let mut entries = Vec::new();
@@ -4953,6 +5061,8 @@ fn each_project_command_of_a_cargo_checkout_stops_before_any_effect() {
         ("self", Class::Free(&["self"])),
         ("self update", Class::Replaces),
         ("self rollback", Class::Replaces),
+        ("skill", Class::Free(&["skill"])),
+        ("skill install", Class::Free(&["skill", "install"])),
         ("query", Class::Refused(&["query"])),
         ("query evidence", Class::Refused(&["query", "evidence"])),
         ("query invariants", Class::Refused(&["query", "invariants"])),

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Migrate to Subrosa"
+  short_description: "Move a Rust workspace from Cargo to Subrosa"
+  default_prompt: "Use $subrosa-migrate to assess this Rust repository for migration to Subrosa."

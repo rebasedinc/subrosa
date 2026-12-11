@@ -35,6 +35,9 @@ sr --version
 
 The installer stops on Intel Macs, Windows on Arm, and other hosts without a release.
 
+To install the bundled migration skill, run `sr skill install` in your project.
+The command registers the skill in the project's agent instructions. [Use the migration skill](migrate.md#use-the-migration-skill)
+
 To install in another directory, set `SUBROSA_INSTALL`. If `sr` is already installed, the installer updates it and
 keeps the old executable as `sr-previous`.
 

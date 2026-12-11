@@ -54,6 +54,7 @@ Help
 
 Setup
   self            Manage the installed sr executable
+  skill           Manage the bundled migration skill
   completions     Print a shell completion script
   clean           Remove the build state of this workspace
   store           Manage the store of this machine
@@ -1558,6 +1559,58 @@ Arguments
   <code>  The diagnostic code of the problem, such as SR9001
 
 Options
+  -h, --help             Show help
+  -V, --version          Show version
+      --format <format>  human or json
+      --color <when>     auto, always, or never
+      --set <key=value>  Override a configuration key for this run
+      --offline          Use no network, and name what the store lacks
+  -j, --jobs <n>         Run at most this many actions and tool threads at once
+                         (the machine key `jobs`)
+      --trace <file>     Write a Chrome trace of the command to this file
+
+Everything is experimental in 0.x.
+```
+
+## `sr skill`
+
+```text
+sr skill — Manage the bundled migration skill
+
+Usage: sr skill <command> [options]
+
+Commands
+  install  Install the migration skill in this project
+
+Options
+  -h, --help             Show help
+  -V, --version          Show version
+      --format <format>  human or json
+      --color <when>     auto, always, or never
+      --set <key=value>  Override a configuration key for this run
+      --offline          Use no network, and name what the store lacks
+  -j, --jobs <n>         Run at most this many actions and tool threads at once
+                         (the machine key `jobs`)
+      --trace <file>     Write a Chrome trace of the command to this file
+
+Run `sr skill <command> --help` for details.
+```
+
+## `sr skill install`
+
+```text
+sr skill install — Install the migration skill in this project
+
+Install the bundled skill and register it in each existing root AGENTS.md and
+CLAUDE.md. When both are absent, create AGENTS.md for the shared install or
+CLAUDE.md for Claude Code. Run in a Git checkout or the intended project
+directory. Existing skill files must match the bundle.
+
+Usage: sr skill install [options]
+
+Options
+      --agent <agent>    Use .agents/skills for codex (default) or
+                         .claude/skills for claude-code
   -h, --help             Show help
   -V, --version          Show version
       --format <format>  human or json

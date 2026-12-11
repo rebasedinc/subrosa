@@ -47,6 +47,7 @@ Help
 
 Setup
   self            Manage the installed sr executable
+  skill           Manage the bundled migration skill
   completions     Print a shell completion script
   clean           Remove the build state of this workspace
   store           Manage the store of this machine

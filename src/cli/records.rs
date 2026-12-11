@@ -36,6 +36,24 @@ pub(super) fn version() -> String {
     })
 }
 
+/// The installed skill directory, registered instruction files, and installation status.
+pub(super) fn skill(path: &str, instructions: &[&str], status: &str) -> String {
+    record(|w| {
+        w.key("type");
+        w.string("skill");
+        w.key("path");
+        w.string(path);
+        w.key("instructions");
+        w.array_start();
+        for name in instructions {
+            w.string(name);
+        }
+        w.array_end();
+        w.key("status");
+        w.string(status);
+    })
+}
+
 /// `sr self update`: the place of `sr`, the archive, its SHA-256, its version, and its revision, and the place of the
 /// replaced version, or null when nothing changed.
 pub(super) fn updated(updated: &crate::ops::release::Updated) -> String {

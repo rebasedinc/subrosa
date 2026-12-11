@@ -79,9 +79,14 @@ Each tool ran once. The first edit took the same time to three decimal places. [
 
 ## Adopt it one workspace at a time
 
+Run `sr skill install` to add the migration skill to your project's `.agents/skills/` directory.
+The installer registers it in the project's agent instructions. Ask for an assessment or a whole-project migration.
+Select `$subrosa-migrate` in Codex or `/subrosa-migrate` in Claude Code.
+If Claude Code does not list the skill, run `sr skill install --agent claude-code`. [Install and use the migration skill](docs/guides/migrate.md#use-the-migration-skill)
+
 Import a workspace when your team wants native CI policy or sharding.
 
-1. Run `sr import --check` to preview migration and time builds in a private copy.
+1. Run `sr import --check` to preview migration and build a private copy.
 2. Run `sr import` in a clean worktree. Review the diagnostics and generated files before committing.
 
 `sr import` translates supported rules from `deny.toml` and `.cargo/audit.toml` into `[policy.supply-chain]`. It reports settings that need review.

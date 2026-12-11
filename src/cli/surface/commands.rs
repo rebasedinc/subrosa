@@ -1950,6 +1950,34 @@ pub(super) const COMMANDS: &[Command] = &[
         subcommands: &[],
     },
     Command {
+        name: "skill",
+        summary: "Manage the bundled migration skill",
+        detail: "",
+        group: Group::Setup,
+        hidden: false,
+        options: &[],
+        args: &[],
+        subcommands: &[Command {
+            name: "install",
+            summary: "Install the migration skill in this project",
+            detail: "Install the bundled skill and register it in each existing root AGENTS.md and CLAUDE.md. \
+                     When both are absent, create AGENTS.md for the shared install or CLAUDE.md for Claude Code. \
+                     Run in a Git checkout or the intended project directory. Existing skill files must match the bundle.",
+            group: Group::Setup,
+            hidden: false,
+            options: &[Opt {
+                long: "agent",
+                short: None,
+                value: Some("agent"),
+                values: &["codex", "claude-code"],
+                repeatable: false,
+                summary: "Use .agents/skills for codex (default) or .claude/skills for claude-code",
+            }],
+            args: &[],
+            subcommands: &[],
+        }],
+    },
+    Command {
         name: "completions",
         summary: "Print a shell completion script",
         detail: "",

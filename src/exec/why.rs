@@ -92,10 +92,8 @@ impl Exec<'_> {
         if self.lowering.unit(index).1 {
             text.push(SCRIPT_ENV.to_owned());
             text.extend(
-                self.host
-                    .iter()
-                    .chain(&self.entries)
-                    .map(|(name, _)| format!("${}={{supplied}}", name.to_string_lossy())),
+                self.script_variables()
+                    .map(|name| format!("${}={{supplied}}", name.to_string_lossy())),
             );
         }
         text

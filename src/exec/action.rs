@@ -1168,6 +1168,15 @@ impl Exec<'_> {
         self.encode(index, None)
     }
 
+    /// The names a build script inherits. Each action supplies its own temporary directory.
+    pub(super) fn script_variables(&self) -> impl Iterator<Item = &OsStr> {
+        self.host
+            .iter()
+            .chain(&self.entries)
+            .map(|(name, _)| name.as_os_str())
+            .filter(|name| name.to_str().is_none_or(|name| !trace::temporary(name)))
+    }
+
     /// Each output read by action `index`, with its producer, in invocation order. The run record holds these values.
     /// Only an action that must run needs it.
     pub(super) fn consumed(&self, index: usize) -> Vec<(u32, B3)> {
@@ -1195,7 +1204,7 @@ impl Exec<'_> {
         let mut key = (self.lowering).invocation(self.units, &names, Some(&outputs), Some(&found), closures);
         let (unit, run) = self.lowering.unit(index);
         if run {
-            for (name, _) in self.host.iter().chain(&self.entries) {
+            for name in self.script_variables() {
                 key.script_variable(name);
             }
         }

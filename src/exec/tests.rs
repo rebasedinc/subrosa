@@ -7305,7 +7305,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (400, "54bcaf7369acf6054de6e745c2860075707bd415c5e5777395d557ac21d3a5ef");
+    const PINNED: (u32, &str) = (401, "253917db4944592b7bd845e2670e79dc61ad4b711b40d440660bc20ffb1d66d2");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),
@@ -7530,6 +7530,8 @@ const SEARCH: &[(&str, &str)] = &[
 fn a_search_keys_where_a_name_leads_and_not_the_value_of_path() {
     use events::Why;
     let mut scratch = Scratch::new();
+    let variable = if cfg!(windows) { "TMP" } else { "TMPDIR" };
+    scratch.env.vars.remove(variable);
     let temporary = scratch.dir.join("tmp");
     fs::create_dir(&temporary).unwrap();
     let first = |scratch: &mut Scratch, dir: PathBuf| {
@@ -7547,7 +7549,7 @@ fn a_search_keys_where_a_name_leads_and_not_the_value_of_path() {
     scratch
         .env
         .vars
-        .insert("TMPDIR".to_owned(), temporary.display().to_string());
+        .insert(variable.to_owned(), temporary.display().to_string());
     let (_, processes) = scratch.build(&root);
     assert_eq!(processes, Vec::<String>::new());
     let (source, rustc) = (scratch.dir.join("maybe.rs"), scratch.toolchain().rustc);

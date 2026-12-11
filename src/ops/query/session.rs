@@ -358,7 +358,7 @@ impl Session {
         root: &Root,
         mut plan: crate::plan::Request,
     ) -> Result<crate::plan::Request, Vec<Diagnostic>> {
-        if !plan.project_defaults && plan.target.is_some() {
+        if plan.tool.is_some() || (!plan.project_defaults && plan.target.is_some()) {
             return Ok(plan);
         }
         let defaults = self.engine.get::<project::CommandDefaults>(runtime, root).await?;
@@ -1026,12 +1026,17 @@ impl Session {
         (plan, named, store): (&crate::plan::Request, &Named, PathBuf),
         (fail_fast, feed): (bool, Option<Arc<crate::exec::Feed>>),
     ) -> Result<(Build, Option<crate::exec::Run>), Vec<Diagnostic>> {
-        let (project, _) = project::load_in(runtime, &mut self.engine, root).await?;
-        let packages = members(&project, &plan.packages)?;
-        let (kind, name) = selected(&packages, &project.names.read(), named).map_err(|error| vec![error])?;
+        let (kind, name) = if plan.tool.is_some() {
+            (CrateKind::Bin, named.bin.clone())
+        } else {
+            let (project, _) = project::load_in(runtime, &mut self.engine, root).await?;
+            let packages = members(&project, &plan.packages)?;
+            let (kind, name) = selected(&packages, &project.names.read(), named).map_err(|error| vec![error])?;
+            (kind, Some(name))
+        };
         let plan = crate::plan::Request {
             kinds: vec![kind],
-            crates: vec![name.clone()],
+            crates: name.iter().cloned().collect(),
             ..plan.clone()
         };
         let mode = crate::toolchain::Mode::Build;
@@ -1047,10 +1052,32 @@ impl Session {
         if build.placed.is_none() {
             return Ok((build, None));
         }
+        let destination = named.install.then(|| store.join("bin"));
         let key = (root.clone(), plan, (mode, store));
         match (*self.engine.get::<crate::exec::Program>(runtime, &key).await?).clone() {
-            Some(program) => Ok((build, Some(program))),
+            Some(mut program) => {
+                if let Some(dir) = destination {
+                    let placed =
+                        build.placed.as_ref().and_then(|placed| placed.first()).ok_or_else(|| {
+                            vec![Diagnostic::error("SR4006", "the tool has no executable to install")]
+                        })?;
+                    let target = dir.join(format!("{}{}", placed.krate, std::env::consts::EXE_SUFFIX));
+                    let (from, to) = (program.path, target.clone());
+                    runtime
+                        .blocking(0, move || crate::sys::fs::install_link(&from, &to))
+                        .await
+                        .map_err(|error| {
+                            vec![Diagnostic::error(
+                                "SR5013",
+                                format!("cannot install `{}`: {error}", target.display()),
+                            )]
+                        })?;
+                    program.path = target;
+                }
+                Ok((build, Some(program)))
+            }
             None => {
+                let name = name.as_deref().unwrap_or("the selected tool");
                 let message =
                     format!("`{name}` is in no plan: its package does not enable each feature that it requires");
                 Err(vec![

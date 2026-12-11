@@ -19,6 +19,7 @@ Build
   build           Build the project
   check           Check the project
   run             Build a binary and run it
+  tool            Run or install a project tool
   test            Build the tests and run them
   bench           Build the benches and run each one alone
   fuzz            Fuzz each fuzz crate
@@ -338,6 +339,88 @@ Options
   -j, --jobs <n>             Run at most this many actions and tool threads at
                              once (the machine key `jobs`)
       --trace <file>         Write a Chrome trace of the command to this file
+
+Everything is experimental in 0.x.
+```
+
+## `sr tool`
+
+```text
+sr tool — Run or install a project tool
+
+Each tool builds for the host with its own locked dependencies.
+
+Usage: sr tool <command> [options]
+
+Commands
+  run      Run a project tool
+  install  Link verified project tools into the store's bin directory
+
+Options
+  -h, --help             Show help
+  -V, --version          Show version
+      --format <format>  human or json
+      --color <when>     auto, always, or never
+      --set <key=value>  Override a configuration key for this run
+      --offline          Use no network, and name what the store lacks
+  -j, --jobs <n>         Run at most this many actions and tool threads at once
+                         (the machine key `jobs`)
+      --trace <file>     Write a Chrome trace of the command to this file
+
+Run `sr tool <command> --help` for details.
+```
+
+## `sr tool run`
+
+```text
+sr tool run — Run a project tool
+
+Usage: sr tool run [options] <package> [-- <args>...]
+
+Arguments
+  <package>  The tool package, optionally followed by @ and an exact version
+  <args>     Arguments to pass after `--`
+
+Options
+      --locked           Fail when a lock needs a change
+      --bin <name>       The binary to run
+  -h, --help             Show help
+  -V, --version          Show version
+      --format <format>  human or json
+      --color <when>     auto, always, or never
+      --set <key=value>  Override a configuration key for this run
+      --offline          Use no network, and name what the store lacks
+  -j, --jobs <n>         Run at most this many actions and tool threads at once
+                         (the machine key `jobs`)
+      --trace <file>     Write a Chrome trace of the command to this file
+
+Everything is experimental in 0.x.
+```
+
+## `sr tool install`
+
+```text
+sr tool install — Link verified project tools into the store's bin directory
+
+With no package, install all declared tools.
+
+Usage: sr tool install [options] [package]
+
+Arguments
+  <package>  The tool package, optionally followed by @ and an exact version
+
+Options
+      --locked           Fail when a lock needs a change
+      --bin <name>       The binary to run
+  -h, --help             Show help
+  -V, --version          Show version
+      --format <format>  human or json
+      --color <when>     auto, always, or never
+      --set <key=value>  Override a configuration key for this run
+      --offline          Use no network, and name what the store lacks
+  -j, --jobs <n>         Run at most this many actions and tool threads at once
+                         (the machine key `jobs`)
+      --trace <file>     Write a Chrome trace of the command to this file
 
 Everything is experimental in 0.x.
 ```

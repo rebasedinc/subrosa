@@ -885,6 +885,10 @@ async fn scope<'p>(
     dylibs.sort_unstable_by_key(|id| units.units[id.index()].id);
     let mut exec = Exec {
         units,
+        tool: request
+            .tool
+            .as_ref()
+            .and_then(|_| units.roots.first().map(|unit| unit.index())),
         dylibs,
         team: None,
         lowering,

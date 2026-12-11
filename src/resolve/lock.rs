@@ -4,6 +4,9 @@
 //! The inputs of a lock are text: each value in the canonical TOML that [`lock::write()`] keeps. So a replay
 //! compares text, and reads no index file.
 
+mod tools;
+pub(crate) use tools::{ToolBindings, ToolSolution};
+
 use std::{
     borrow::Cow,
     collections::BTreeMap,
@@ -389,6 +392,7 @@ fn doubles(solution: &Solution, addition: &Addition, names: &Names) -> bool {
 #[must_use]
 pub fn holds(lock: &Lock, name: &str) -> bool {
     lock.records().any(|record| lock::name_of(&record.identity) == name)
+        || lock.tools.iter().any(|tool| tool.name == name)
 }
 
 /// The lowest version that a solution of `lock` binds to the record `identity` of its `default` solution:
@@ -485,6 +489,17 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
     let (mut read, seen) = read_bound(cx, &path, &file, &request).await?;
     let order = order(cx, root, (&outline, domain), &request).await?;
     let mut inputs = inputs(&request, &cx.names().read(), &order);
+    let mut tools = Vec::new();
+    if domain == 0 {
+        let declared = cx.get::<project::ProjectTools>(root).await?;
+        let names = cx.names().read();
+        tools.extend(
+            declared
+                .iter()
+                .map(|(spec, library)| tools::Declaration::new(spec, *library, &names)),
+        );
+        tools.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+    }
     let reached = reach(cx, root, &outline).await?;
     let held = match &read {
         Some(Read::One(lock)) => Some(lock),
@@ -504,7 +519,13 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
     // git can merge two locks cleanly into records that no resolve chose together. So only a lock whose bytes this
     // store checked replays, and a plan checks what it reads instead.
     let current = match &read {
-        Some(Read::One(lock)) if update.is_none() && lock.build == inputs.build && same_inputs(lock, &inputs) => {
+        Some(Read::One(lock))
+            if update.is_none()
+                && lock.build == inputs.build
+                && same_inputs(lock, &inputs)
+                && tools.len() == lock.tools.len()
+                && tools.iter().zip(&lock.tools).all(|(decl, held)| decl.matches(held)) =>
+        {
             paths_current(cx, root, &outline.packages, lock).await?
         }
         _ => false,
@@ -546,6 +567,7 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
     let mut prefer = Arc::new(prefer);
     let (mut metadata, now) = service(cx, root, &outline.packages, &outline.settings.registries);
     let completion = if matches!(how, Settle::Lock | Settle::Plan)
+        && tools.is_empty()
         && outline.domains.len() == 1
         && request.patches.is_empty()
         && request.policy.allow.is_empty()
@@ -621,6 +643,23 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
         &cx.names().read(),
     )?;
     let mut entering = self::entering(&solution);
+    for declaration in tools {
+        let tool_request = declaration.request(cx.intern("<tool>")?, &default, &new.packages)?;
+        let (tool, more, said, entries) = tools::solve_tool(
+            cx,
+            &mut metadata,
+            (root, &file),
+            &tool_request,
+            &declaration,
+            read.as_ref(),
+            (update, now),
+        )
+        .await?;
+        new.tools.push(tool);
+        stats += more;
+        warnings.extend(said);
+        entering.extend(entries);
+    }
     new.bindings.clear();
     new.binds.clear();
     let (more, said) = proofs(
@@ -831,15 +870,15 @@ fn precise_update(update: Option<&Update>, file: &str, lock: &Lock) -> Result<()
     }) = update
     {
         let named = names.join(" ");
+        let packages = || {
+            lock.packages
+                .iter()
+                .chain(lock.tools.iter().flat_map(|tool| &tool.packages))
+        };
         let refused = match precise {
-            Precise::Version(version) => (!lock
-                .packages
-                .iter()
-                .any(|p| holds_one(p, names) && p.version == *version))
-            .then(|| format!("the requirements of `{file}` take no `{named} {version}`")),
-            Precise::Revision(revision) => (!lock
-                .packages
-                .iter()
+            Precise::Version(version) => (!packages().any(|p| holds_one(p, names) && p.version == *version))
+                .then(|| format!("the requirements of `{file}` take no `{named} {version}`")),
+            Precise::Revision(revision) => (!packages()
                 .any(|p| holds_one(p, names) && p.revision.as_deref().and_then(Revision::parse) == Some(*revision)))
             .then(|| {
                 format!(
@@ -1534,6 +1573,7 @@ fn replays(cx: &mut Cx<'_>, draft: bool, file: &str) {
 
 fn same_records(lock: &Lock, new: &Lock) -> bool {
     lock.packages == new.packages
+        && lock.tools == new.tools
         && lock.solutions == new.solutions
         && lock.bindings == new.bindings
         && lock.binds == new.binds
@@ -3059,7 +3099,11 @@ fn reaches(lock: &Lock) -> Vec<(&str, &str)> {
 
 /// Whether each path package of `lock` still has its locked version and requirements.
 async fn paths_current(cx: &mut Cx<'_>, root: &Root, members: &Paths, lock: &Lock) -> Result<bool, Failure> {
-    for package in &lock.packages {
+    for package in lock
+        .packages
+        .iter()
+        .chain(lock.tools.iter().flat_map(|tool| &tool.packages))
+    {
         let Some((_, _, Source::Path(dir))) = identity_of(&package.identity) else {
             continue;
         };
@@ -3856,7 +3900,15 @@ persist!(Lock {
     packages,
     solutions,
     bindings,
-    binds
+    binds,
+    tools
+});
+
+persist!(lock::Tool {
+    name,
+    requirement,
+    root,
+    packages
 });
 
 persist!(Options {

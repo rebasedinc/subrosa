@@ -910,6 +910,7 @@ persist!(Draft {
     workspace,
     settings,
     test,
+    tools,
     requirements
 });
 

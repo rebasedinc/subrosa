@@ -47,7 +47,7 @@ pub(crate) use lock::{
 };
 #[cfg(windows)]
 use lock::{TRY_EXCLUSIVE, lock_byte};
-pub(crate) use materialize::{Holder, materialize, materialize_directory, publish_directory, share};
+pub(crate) use materialize::{Holder, install_link, materialize, materialize_directory, publish_directory, share};
 use metadata::kind;
 use metadata::tuple;
 pub use metadata::{EntryKind, Metadata, Stat, Tuple};

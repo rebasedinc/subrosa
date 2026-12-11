@@ -697,8 +697,20 @@ pub async fn draft(runtime: &rt::Context, request: &Request<'_>) -> Answer<Vec<c
 }
 
 /// What `sr run` names: `--bin`, `--example`, or neither.
+pub async fn tool_names(runtime: &rt::Context, request: &Request<'_>) -> Answer<Vec<String>> {
+    Session::found(runtime, request, async |session, root| {
+        let tools = session.engine.get::<project::ProjectTools>(runtime, root).await?;
+        let names = session.engine.names().read();
+        Ok(tools.iter().map(|(spec, _)| names.text(spec.name).to_owned()).collect())
+    })
+    .await
+}
+
+/// The binary or example that a run selects.
 #[derive(Debug, Default)]
 pub struct Named {
+    /// Publishes a hard link to the selected tool in the store's bin directory.
+    pub install: bool,
     /// The binary to run.
     pub bin: Option<String>,
     /// The example to run.

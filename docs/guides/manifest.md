@@ -126,6 +126,29 @@ subrosa.lock: removed zmij 1 1.0.23
 Finished remove in 298ms · 2 keys changed, 1 lock written
 ```
 
+## Project tools
+
+Declare host tools in the root manifest. Each tool has its own records in `subrosa.lock`.
+
+```toml
+[tools]
+probe = "=1.2.3"
+wasm-bindgen-cli = { version-from = "wasm-bindgen" }
+```
+
+The version-matched declaration requires one locked version of the named library.
+To change one tool, edit its requirement and run `sr lock`. The application and other tools keep their compatible selections.
+
+1. Run `sr lock` to record the tools.
+2. Run `sr tool run probe --locked -- "two words" --flag` to pass both arguments to the selected binary.
+3. Run `sr tool install --locked` to place links to the declared binaries in the store's `bin` directory.
+4. Run `sr tool run probe --locked --offline` to use a populated store.
+
+With two arguments, the fixture tool prints `1.2.3 ["two words", "--flag"]`.
+Use `--bin <name>` for a package with several binaries and no default.
+An undeclared package, such as `probe@1.2.3`, uses the project dependency policy.
+If an offline input is missing, run the command once online with access to the configured registry.
+
 ## Crates
 
 The directory conventions find the crates of a package: `src/lib.rs`, `src/main.rs`, `src/bin/`, `tests/`,

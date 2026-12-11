@@ -70,6 +70,7 @@ pub(super) fn request(parsed: &Parsed, mode: Mode) -> Result<plan::Request, Fail
     let kinds = if kinds.is_empty() { defaults.kinds } else { kinds };
     let each_kind = mode == Mode::Build && kinds.contains(&CrateKind::Lib);
     let request = plan::Request {
+        tool: None,
         project_defaults: packages.is_empty()
             && !parsed.flag("workspace")
             && match parsed.commands.as_slice() {
@@ -502,15 +503,11 @@ pub(super) async fn run(
     environment: Environment,
     (stdout, stderr): (&mut impl Write, &mut String),
 ) -> Result<Command, Failed> {
-    let named = Named {
-        bin: parsed.value("bin").map(str::to_owned),
-        example: parsed.value("example").map(str::to_owned),
-    };
-    let what = (Mode::Build, self::request(parsed, Mode::Build)?, After::Program(&named));
-    let Some(program) = build(runtime, (parsed, None), what, format, environment, (stdout, stderr)).await? else {
-        let error = Diagnostic::error("SR9001", "internal error: `sr run` built no program");
-        return Err((vec![error], EXIT_FAILED));
-    };
+    let tool = parsed
+        .args
+        .first()
+        .filter(|_| parsed.commands.first().is_some_and(|command| command.name == "tool"));
+    let program = executable(runtime, parsed, (tool, false), format, environment, (stdout, stderr)).await?;
     // The first argument of the program is its path below the working directory, as `cargo run` gives it. The path of
     // the program is real, so the base is the real path of the directory: a Windows directory can have a short name. A
     // bare name takes `./`, so no search of `PATH` finds another program.
@@ -536,6 +533,89 @@ pub(super) async fn run(
         .args(&parsed.rest)
         .envs(program.vars(|name| std::env::var_os(name)));
     Ok(command)
+}
+
+/// Builds the selected binary. A project tool always builds for the host in the release profile.
+async fn executable(
+    runtime: &rt::Context,
+    parsed: &Parsed,
+    (tool, install): (Option<&String>, bool),
+    format: Format,
+    environment: Environment,
+    out: (&mut impl Write, &mut String),
+) -> Result<Run, Failed> {
+    let named = Named {
+        bin: parsed.value("bin").map(str::to_owned),
+        example: parsed.value("example").map(str::to_owned),
+        install,
+    };
+    let mut plan = self::request(parsed, Mode::Build)?;
+    if let Some(tool) = tool {
+        plan.tool = Some(tool.clone());
+        plan.profile = "release".to_owned();
+        plan.isolated = true;
+        plan.once = true;
+    }
+    build(
+        runtime,
+        (parsed, None),
+        (Mode::Build, plan, After::Program(&named)),
+        format,
+        environment,
+        out,
+    )
+    .await?
+    .ok_or_else(|| {
+        fail(
+            Diagnostic::error("SR4006", "the selected package produced no executable"),
+            EXIT_FAILED,
+        )
+    })
+}
+
+/// Installs one selected tool or each tool in the root declaration.
+pub(super) async fn install_tools(
+    runtime: &rt::Context,
+    parsed: &Parsed,
+    format: Format,
+    environment: Environment,
+    (stdout, stderr): (&mut impl Write, &mut String),
+) -> Result<(), Failed> {
+    let tools = if parsed.args.is_empty() {
+        let input = inputs(parsed)?;
+        let answer = query::tool_names(runtime, &input.request()).await;
+        super::reports(&answer.warnings, format, environment, (stdout, stderr));
+        answer.result.map_err(|errors| (errors, EXIT_FAILED))?
+    } else {
+        parsed.args.clone()
+    };
+    for tool in &tools {
+        let run = executable(
+            runtime,
+            parsed,
+            (Some(tool), true),
+            format,
+            environment,
+            (stdout, stderr),
+        )
+        .await?;
+        match format {
+            Format::Human => writeln!(stderr, "Installed `{tool}` at `{}`", run.path.display()).unwrap_or_default(),
+            Format::Json => {
+                let mut record = Writer::new();
+                record.object_start();
+                record.key("type");
+                record.string("installed-tool");
+                record.key("package");
+                record.string(tool);
+                record.key("path");
+                record.string(&run.path.to_string_lossy());
+                record.object_end();
+                super::emit_line(stdout, format_args!("{}", record.finish()));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `sr test` and `sr bench`. `sr test` builds the tests and the examples of the request in the `test`

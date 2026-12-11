@@ -1593,6 +1593,9 @@ pub const QUERIES: &[Kind] = &[
     Kind::of::<Unstable>(),
     Kind::of::<CommandDefaults>(),
     Kind::of::<TestTable>(),
+    Kind::of::<ProjectTools>(),
+    Kind::of::<crate::resolve::ToolSolution>(),
+    Kind::of::<crate::resolve::ToolBindings>(),
     Kind::of::<MemberIndex>(),
     Kind::of::<MemberDir>(),
     Kind::of::<OffersOf>(),
@@ -1738,6 +1741,22 @@ impl Query for TestTable {
         let key = (root.native(), PathBuf::new(), role(root, Path::new("")));
         let draft = cx.get::<Manifest>(&key).await?;
         Ok((*draft).as_ref().map(|draft| draft.test.clone()).unwrap_or_default())
+    }
+}
+
+/// The root tool requirements. A tool change does not change application build inputs.
+#[derive(Debug)]
+pub(crate) struct ProjectTools;
+
+impl Query for ProjectTools {
+    const NAME: &'static str = "ProjectTools";
+    type Key = Root;
+    type Value = Vec<(Requirement, Option<Sym>)>;
+
+    async fn compute(cx: &mut Cx<'_>, root: &Root) -> Result<Self::Value, Failure> {
+        let key = (root.native(), PathBuf::new(), role(root, Path::new("")));
+        let draft = cx.get::<Manifest>(&key).await?;
+        Ok((*draft).as_ref().map(|draft| draft.tools.clone()).unwrap_or_default())
     }
 }
 

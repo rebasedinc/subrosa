@@ -50,6 +50,8 @@ const LINE: usize = 128 * 1024;
 /// What a computation of `Built` knows of the plan and the machine, and the result of each action so far.
 pub(super) struct Exec<'p> {
     pub(super) units: &'p Units,
+    /// The root executable whose cached bytes must verify before any repair or launch.
+    pub(super) tool: Option<usize>,
     pub(super) team: Option<super::team::Policy>,
     /// Rust dynamic libraries in this plan, in stable unit ID order.
     pub(super) dylibs: Vec<Id<Unit>>,
@@ -738,7 +740,7 @@ impl Exec<'_> {
                 prediction = key;
             }
             for key in [key, store::local(&key, &self.workspace)] {
-                let Some(reused) = self.reuse(cx, index, (invocation, observed), key, access).await else {
+                let Some(reused) = self.reuse(cx, index, (invocation, observed), key, access).await? else {
                     continue;
                 };
                 let now = if let Some(view) = &self.candidate {
@@ -1636,30 +1638,39 @@ impl Exec<'_> {
         (invocation, observed): (B3, B3),
         key: B3,
         access: Access,
-    ) -> Option<Reused> {
+    ) -> Result<Option<Reused>, Failure> {
         if access == Access::Read {
-            cx.get::<Digest>(&self.store.result_path(&key)).await.ok()?;
+            cx.get::<Digest>(&self.store.result_path(&key)).await?;
         }
         let store = self.store.clone();
-        let recorded = cx
+        let Some(recorded) = cx
             .runtime()
             .blocking(0, move || match access {
                 Access::Build => store.result(&key),
                 Access::Read | Access::Cached => store.read_result(&key).ok().flatten(),
             })
-            .await?;
-        if !self.kept(cx, &key, &recorded, false).await.ok()? {
+            .await
+        else {
+            return Ok(None);
+        };
+        if self.tool == Some(index)
+            && let Some((name, digest)) = recorded.artifacts.first()
+        {
+            let path = self.store.path(&recorded.dir).join(name);
+            super::materialize::verified_tool(cx, &path, *digest).await?;
+        }
+        if !self.kept(cx, &key, &recorded, false).await? {
             if access == Access::Build {
                 let store = self.store.clone();
                 cx.runtime().blocking(0, move || store.forget(&key)).await;
             }
-            return None;
+            return Ok(None);
         }
         // A final file can be a hard link in `target/` (`sys::fs::share`). A write through the link changed the file of
         // the store, so its output goes, and the action runs again.
-        if access != Access::Read && self.rewritten(cx, &recorded, false).await.ok()? {
+        if access != Access::Read && self.rewritten(cx, &recorded, false).await? {
             if access == Access::Cached {
-                return None;
+                return Ok(None);
             }
             let (store, dir) = (self.store.clone(), recorded.dir);
             let dropped = move || {
@@ -1668,17 +1679,17 @@ impl Exec<'_> {
             };
             // A directory that does not go names the record that goes, so the next build makes it again.
             drop(cx.runtime().blocking(0, dropped).await);
-            return None;
+            return Ok(None);
         }
         if access != Access::Read {
             self.rendered(cx, index, &recorded.diagnostics, Some(&recorded.observed));
         }
         let tree = recorded.tree;
-        Some(Reused {
+        Ok(Some(Reused {
             done: self.done(index, (invocation, observed), recorded),
             key,
             tree,
-        })
+        }))
     }
 
     /// The result of action `index` that `recorded` holds, for its invocation and its observed digests. A record in the

@@ -12,7 +12,10 @@ use super::{Built, executor, target_dir};
 use crate::{
     diagnostic::Diagnostic,
     digest::B3,
-    engine::{Cx, Failure, Query, inputs::Written},
+    engine::{
+        Cx, Failure, Query,
+        inputs::{Digest, Written},
+    },
     format::state::persist,
     model::{
         Id,
@@ -92,6 +95,37 @@ impl Query for Materialized {
         let (root, request, (_, store)) = key;
         let outcome = cx.get::<Built>(key).await?;
         let units = cx.get::<Plan>(&Plan::key(root, request)).await?;
+        if request.tool.is_some() {
+            let Some(unit) = units.roots.first().map(|unit| unit.index()) else {
+                return Ok(Vec::new());
+            };
+            let u = &units.units[unit];
+            let (name, (file, digest)) = outcome.actions[unit]
+                .as_ref()
+                .and_then(|done| Some((&done.dir, done.artifacts.first()?)))
+                .ok_or_else(|| vec![Diagnostic::error("SR4006", "the selected tool produced no executable")])?;
+            let source = format!("{name}/{file}");
+            let path = store.join(&source);
+            if !verified_tool(cx, &path, *digest).await? {
+                return Err(vec![Diagnostic::error(
+                    "SR7007",
+                    format!("the store lacks tool executable `{}`", path.display()),
+                )]);
+            }
+            let names = cx.names().read();
+            return Ok(vec![Placed {
+                krate: names.text(u.krate).to_owned(),
+                kind: u.kind,
+                triple: names.text(u.triple).to_owned(),
+                package: names.text(u.package).to_owned(),
+                shared: Vec::new(),
+                files: vec![Final {
+                    path,
+                    source,
+                    written: Some(*digest),
+                }],
+            }]);
+        }
         let real = project::real(cx, root).await?;
         let previous = cx.previous::<Self>().await;
         let kept: FastMap<&PathBuf, &Final> = (previous.iter())
@@ -275,6 +309,18 @@ impl Query for Materialized {
     }
 }
 
+/// Checks the stored bytes before repair or execution. A missing file can be acquired again.
+pub(super) async fn verified_tool(cx: &mut Cx<'_>, path: &PathBuf, expected: B3) -> Result<bool, Failure> {
+    match *cx.get::<Digest>(path).await? {
+        None => Ok(false),
+        Some(actual) if actual == expected => Ok(true),
+        Some(_) => Err(vec![Diagnostic::error(
+            "SR5081",
+            format!("the stored tool executable `{}` fails its digest check", path.display()),
+        )]),
+    }
+}
+
 impl Materialized {
     /// SR5053 for each final file that two crates give. It names the crate
     /// that placed the file, and the crate whose file stays in the store.
@@ -388,7 +434,7 @@ impl Query for Program {
         let (env, libraries) = exec.program(unit, None);
         let triple = units.units[unit].triple;
         let runner = (exec.runners.iter())
-            .find(|runner| runner.triple == triple)
+            .find(|runner| request.tool.is_none() && runner.triple == triple)
             .map(|runner| (runner.program.clone(), runner.args.clone()));
         Ok(Some(Run {
             path: file.path.clone(),

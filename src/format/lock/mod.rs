@@ -12,14 +12,16 @@ use super::{
     semver::Version,
     toml::{self, Document, Node, Table, Value},
 };
-use crate::{digest::Sha256, model::hash::FastMap};
+use crate::{
+    digest::Sha256,
+    model::hash::{FastMap, FastSet},
+};
 
 /// The format of the lock.
 pub const FORMAT: u32 = 1;
 
-/// The additive revision of [`FORMAT`] that this reader knows. Revision 1 adds `binds`, which a lock writes alone where it
-/// holds one, so a lock that holds none stays at revision 0.
-pub const REVISION: u32 = 1;
+/// Revision 1 adds `binds`. Revision 2 adds independent project tool solutions.
+pub const REVISION: u32 = 2;
 
 /// A lock file: the inputs of the resolve that wrote it, and its records.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -51,6 +53,21 @@ pub struct Lock {
     pub bindings: Vec<(String, Bindings)>,
     /// `[binds."<name>"]`: for each named solution by name, the `binds` of each member that has one.
     pub binds: Vec<(String, Binds)>,
+    /// Each project tool and its complete host solution.
+    pub tools: Vec<Tool>,
+}
+
+/// One named tool solution. Each dependency names a package in this solution.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tool {
+    /// The name in the root `[tools]` table.
+    pub name: String,
+    /// The requirement that selected this tool.
+    pub requirement: String,
+    /// The package identity that supplies the binary.
+    pub root: String,
+    /// The tool package and its dependencies, in identity order.
+    pub packages: Vec<Package>,
 }
 
 impl Lock {
@@ -214,7 +231,11 @@ pub fn write(lock: &Lock) -> String {
                 .iter()
                 .flat_map(|(_, packages)| packages.iter().map(|package| &package.binds)),
         );
-    let revision = u32::from(binds.into_iter().any(|binds| !binds.is_empty()) || !lock.binds.is_empty());
+    let revision = if lock.tools.is_empty() {
+        u32::from(binds.into_iter().any(|binds| !binds.is_empty()) || !lock.binds.is_empty())
+    } else {
+        2
+    };
     let mut out = format!("version = \"{FORMAT}.{revision}\"\n\n[options]\n");
     let options = &lock.options;
     line(&mut out, "duplicates", &toml::quote(&options.duplicates));
@@ -286,6 +307,17 @@ pub fn write(lock: &Lock) -> String {
         for (member, binds) in members {
             list(&mut out, &toml::key(member), &bound(binds));
         }
+    }
+    for tool in &lock.tools {
+        let table = format!("tool.{}", toml::key(&tool.name));
+        writeln!(out, "\n[{table}]").unwrap_or_default();
+        line(&mut out, "requirement", &toml::quote(&tool.requirement));
+        line(&mut out, "root", &toml::quote(&tool.root));
+        records(
+            &mut out,
+            (&format!("{table}.package"), &self::single(tool.packages.iter())),
+            &tool.packages,
+        );
     }
     out
 }
@@ -530,6 +562,7 @@ fn document(bytes: &[u8], whole: bool) -> Result<Lock, Error> {
             "solution",
             "bindings",
             "binds",
+            "tool",
         ],
     )?;
     let mut lock = Lock::default();
@@ -620,6 +653,48 @@ fn document(bytes: &[u8], whole: bool) -> Result<Lock, Error> {
         for (key, node) in document.entries(solutions) {
             lock.solutions
                 .push((key.name.to_string(), reader.records(reader.of(node)?)?));
+        }
+    }
+    if let Some(tools) = reader.table(root, "tool")? {
+        for (key, node) in document.entries(tools) {
+            let table = reader.of(node)?;
+            reader.known(table, &["requirement", "root", "package"])?;
+            let missing = |field: &str| Error {
+                message: format!("tool `{}` has no `{field}`", key.name),
+                span: node.span.range(),
+            };
+            let root = reader.string(table, "root")?.ok_or_else(|| missing("root"))?;
+            let requirement = reader
+                .string(table, "requirement")?
+                .ok_or_else(|| missing("requirement"))?;
+            let packages = reader
+                .table(table, "package")?
+                .map(|table| reader.records(table))
+                .transpose()?
+                .unwrap_or_default();
+            let mut scope = Lock {
+                packages,
+                ..Lock::default()
+            };
+            full_edges(&mut scope, whole)?;
+            if whole {
+                bound_edges(&scope)?;
+                let ids: FastSet<_> = scope.packages.iter().map(|package| &package.identity).collect();
+                for edge in std::iter::once(&root).chain(scope.packages.iter().flat_map(|package| &package.deps)) {
+                    if !ids.contains(edge) {
+                        return Err(Error {
+                            message: format!("tool `{}` names missing package `{edge}`", key.name),
+                            span: node.span.range(),
+                        });
+                    }
+                }
+            }
+            lock.tools.push(Tool {
+                name: key.name.to_string(),
+                requirement,
+                root,
+                packages: scope.packages,
+            });
         }
     }
     if let Some(bindings) = reader.table(root, "bindings")? {

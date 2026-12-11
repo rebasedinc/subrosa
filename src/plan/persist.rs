@@ -11,6 +11,7 @@ use crate::{
 };
 
 persist!(Request {
+    tool,
     packages,
     project_defaults,
     kinds,

@@ -1,4 +1,4 @@
-use super::{Bind, Lock, Member, Options, Package, Read, Toolchain, read, write};
+use super::{Bind, Lock, Member, Options, Package, Read, Tool, Toolchain, read, write};
 use crate::format::semver::Version;
 
 /// A lock with each key of the grammar, in the canonical form of the lock.
@@ -238,9 +238,85 @@ fn a_lock_reads_its_canonical_text_and_writes_it_back() {
             ],
         )],
         binds: Vec::new(),
+        tools: Vec::new(),
     };
     assert_eq!(read(CANONICAL.as_bytes()), Ok(Read::One(expected.clone())));
     assert_eq!(write(&expected), CANONICAL);
+}
+
+/// Updating a tool cannot change how the application or another tool names its dependencies.
+/// A second major version of `common` exposes abbreviation that depends on unrelated solutions.
+#[test]
+fn tool_dependencies_keep_their_names_within_their_solution() {
+    let application = r#"[package."app-dep 1"]
+version = "1.0.0"
+deps = [
+ "common",
+]
+
+[package."common 1"]
+version = "1.0.0"
+"#;
+    let other_tool = r#"[tool.lint]
+requirement = "1"
+root = "lint 1"
+
+[tool.lint.package."common 1"]
+version = "1.0.0"
+
+[tool.lint.package."lint 1"]
+version = "1.0.0"
+deps = [
+ "common",
+]
+"#;
+    let depends = |mut package: Package, dependency: &str| {
+        package.deps = strings(&[dependency]);
+        package
+    };
+    let mut lock = Lock {
+        options: Options {
+            duplicates: "deny-public".to_owned(),
+            min_publish_age: "1 week".to_owned(),
+            ..Options::default()
+        },
+        packages: vec![
+            depends(record("app-dep 1", "1.0.0"), "common 1"),
+            record("common 1", "1.0.0"),
+        ],
+        tools: vec![
+            Tool {
+                name: "fmt".into(),
+                requirement: "1".into(),
+                root: "fmt 1".into(),
+                packages: Vec::new(),
+            },
+            Tool {
+                name: "lint".into(),
+                requirement: "1".into(),
+                root: "lint 1".into(),
+                packages: vec![
+                    record("common 1", "1.0.0"),
+                    depends(record("lint 1", "1.0.0"), "common 1"),
+                ],
+            },
+        ],
+        ..Lock::default()
+    };
+    for (major, version) in [("1", "1.0.0"), ("2", "2.0.0")] {
+        let common = format!("common {major}");
+        lock.tools[0].packages = vec![record(&common, version), depends(record("fmt 1", "1.0.0"), &common)];
+        let text = write(&lock);
+        assert!(text.starts_with("version = \"1.2\"\n"), "{text}");
+        assert!(text.contains(application), "{text}");
+        let dangling = text.replacen("root = \"fmt 1\"", "root = \"app-dep 1\"", 1);
+        assert_eq!(
+            read(dangling.as_bytes()).unwrap_err().message,
+            "tool `fmt` names missing package `app-dep 1`"
+        );
+        assert!(text.contains(other_tool), "{text}");
+        assert_eq!(read(text.as_bytes()), Ok(Read::One(lock.clone())));
+    }
 }
 
 /// A lock with each place of `binds`: a member, a record, and a member of a named solution.
@@ -449,7 +525,7 @@ fn a_lock_rejects_what_its_revision_does_not_know_and_splits_a_merge() {
         Err("unknown key `new-key`".to_owned())
     );
     assert_eq!(
-        message("version = \"1.2\"\nnew-key = 1\n"),
+        message("version = \"1.3\"\nnew-key = 1\n"),
         Ok(Read::One(Lock::default()))
     );
     let side = |version: &str| Lock {
@@ -552,7 +628,7 @@ fn a_lock_rejects_what_its_revision_does_not_know_and_splits_a_merge() {
     );
     // A later revision can add a role, which this revision skips.
     assert_eq!(
-        message("version = \"1.2\"\n\n[toolchain.later]\nchannel = \"stable\"\n"),
+        message("version = \"1.3\"\n\n[toolchain.later]\nchannel = \"stable\"\n"),
         Ok(Read::One(Lock::default()))
     );
     assert_eq!(

@@ -10,7 +10,7 @@ _sr() {
             -*) ;;
             *)
                 case "$path $word" in
-                    "sr init"|"sr new"|"sr import"|"sr export"|"sr build"|"sr check"|"sr run"|"sr test"|"sr bench"|"sr fuzz"|"sr doc"|"sr fmt"|"sr fix"|"sr ci"|"sr ci verify"|"sr preinstantiate"|"sr self"|"sr self update"|"sr self rollback"|"sr query"|"sr query evidence"|"sr query invariants"|"sr query config"|"sr query toolchain"|"sr query inventory"|"sr query timings"|"sr why"|"sr why feature"|"sr why lock"|"sr why package"|"sr why rebuild"|"sr editor"|"sr editor project"|"sr editor check"|"sr lock"|"sr update"|"sr add"|"sr remove"|"sr fetch"|"sr vendor"|"sr package"|"sr publish"|"sr yank"|"sr help"|"sr explain"|"sr report"|"sr skill"|"sr skill install"|"sr completions"|"sr clean"|"sr store"|"sr store gc"|"sr store stats"|"sr store publish"|"sr store verify"|"sr cargo"|"sr cargo metadata"|"sr cargo locate-project"|"sr cargo version"|"sr cargo build"|"sr cargo rustc") path="$path $word" ;;
+                    "sr init"|"sr new"|"sr import"|"sr export"|"sr build"|"sr check"|"sr run"|"sr tool"|"sr tool run"|"sr tool install"|"sr test"|"sr bench"|"sr fuzz"|"sr doc"|"sr fmt"|"sr fix"|"sr ci"|"sr ci verify"|"sr preinstantiate"|"sr self"|"sr self update"|"sr self rollback"|"sr query"|"sr query evidence"|"sr query invariants"|"sr query config"|"sr query toolchain"|"sr query inventory"|"sr query timings"|"sr why"|"sr why feature"|"sr why lock"|"sr why package"|"sr why rebuild"|"sr editor"|"sr editor project"|"sr editor check"|"sr lock"|"sr update"|"sr add"|"sr remove"|"sr fetch"|"sr vendor"|"sr package"|"sr publish"|"sr yank"|"sr help"|"sr explain"|"sr report"|"sr skill"|"sr skill install"|"sr completions"|"sr clean"|"sr store"|"sr store gc"|"sr store stats"|"sr store publish"|"sr store verify"|"sr cargo"|"sr cargo metadata"|"sr cargo locate-project"|"sr cargo version"|"sr cargo build"|"sr cargo rustc") path="$path $word" ;;
                 esac ;;
         esac
     done
@@ -73,7 +73,7 @@ _sr() {
     esac
     local words=
     case "$path" in
-        "sr") words="init new import export build check run test bench fuzz doc fmt fix ci preinstantiate self query why editor lock update add remove fetch vendor package publish yank help explain report skill completions clean store cargo --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr") words="init new import export build check run tool test bench fuzz doc fmt fix ci preinstantiate self query why editor lock update add remove fetch vendor package publish yank help explain report skill completions clean store cargo --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr init") words="--lib --name --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr new") words="--lib --name --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr import") words="--check --trial --apply-fixes --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
@@ -81,6 +81,9 @@ _sr() {
         "sr build") words="--package -p --workspace --kind --target --profile --release -r --features -F --all-features --no-default-features --isolated --plan --explain --fail-fast --locked --since --sanitize --deps --message-format --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr check") words="--package -p --workspace --kind --target --profile --release -r --features -F --all-features --no-default-features --isolated --plan --explain --fail-fast --locked --since --sanitize --all-contexts --msrv --edits --accept --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr run") words="--package -p --target --profile --release -r --features -F --all-features --no-default-features --isolated --fail-fast --locked --bin --example --sanitize --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr tool") words="run install --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr tool run") words="--locked --bin --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr tool install") words="--locked --bin --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr test") words="--package -p --workspace --target --profile --release -r --features -F --all-features --no-default-features --isolated --fail-fast --locked --no-capture --no-run --since --junit --failed --seed --verify-reuse --edits --accept --bless --plan --shards --weights --partition --plan-file --record --coverage --sanitize --bundle --run-bundle --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr bench") words="--package -p --workspace --target --profile --release -r --features -F --all-features --no-default-features --isolated --fail-fast --locked --sanitize --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr fuzz") words="--package -p --target --profile --features -F --all-features --no-default-features --fail-fast --locked --sanitize --runs --seconds --seed --input --minimize --no-capture --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;

@@ -86,6 +86,14 @@ fn replace_directory(next: &Path, target: &Path, old: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Publishes a tool executable in one rename. The install directory holds only links to verified files.
+pub(crate) fn install_link(source: &Path, target: &Path) -> io::Result<()> {
+    if same(source, target) {
+        return Ok(());
+    }
+    place_final(source, target, None, |temporary| fs::hard_link(source, temporary))
+}
+
 /// Who uses a file of the store that [`share`] places.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Holder {

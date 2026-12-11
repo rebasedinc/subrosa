@@ -548,7 +548,8 @@ async fn respond(
         ["test"] => boxed!(plan::test, (parsed, None), Class::Shared),
         ["bench"] => boxed!(plan::test, (parsed, None), Class::Exclusive),
         ["fuzz"] => boxed!(plan::fuzz, parsed),
-        ["run"] => Box::pin(async move {
+        ["tool", "install"] => boxed!(plan::install_tools, parsed),
+        ["run"] | ["tool", "run"] => Box::pin(async move {
             *program = Some(plan::run(runtime, parsed, format, environment, (stdout, stderr)).await?);
             Ok(())
         }),

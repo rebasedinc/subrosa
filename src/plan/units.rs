@@ -36,6 +36,8 @@ use crate::{
 /// What a plan builds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
+    /// The independently locked host tool requested by `sr tool`.
+    pub tool: Option<String>,
     /// Explicit root packages, by name. An empty list uses the scope of `project_defaults`.
     pub packages: Vec<String>,
     /// Whether an empty package list selects the root manifest's default members.
@@ -353,6 +355,7 @@ async fn served(
 impl Default for Request {
     fn default() -> Self {
         Self {
+            tool: None,
             packages: Vec::new(),
             project_defaults: false,
             kinds: vec![CrateKind::Lib, CrateKind::Bin],
@@ -930,12 +933,21 @@ impl Query for Plan {
         let selection = request.selection(cx, root).await?;
         let (target, msrv) = (request.target.as_deref(), request.msrv.as_ref());
         let mut walk = match installing {
-            true => Walk::first(cx, root, (&selection, None)).await?,
-            false => Walk::new(cx, root, (&selection, (target, request.sanitizer), msrv)).await?,
+            true => Walk::first(cx, root, (&selection, None), request.tool.is_none()).await?,
+            false => {
+                Walk::new(
+                    cx,
+                    root,
+                    (&selection, (target, request.sanitizer), msrv),
+                    request.tool.is_none(),
+                )
+                .await?
+            }
         };
         // A plan holds a current solution: the lock of each domain of its root packages, which replays with no index
         // read.
         let mut domains: Vec<usize> = match root_packages.is_empty() {
+            _ if request.tool.is_some() => Vec::new(),
             true => (0..outline.domains.len()).collect(),
             false => (root_packages.iter())
                 .filter_map(|name| walk.members.get(&cx.names().read().get(name.as_bytes())?))
@@ -959,13 +971,23 @@ impl Query for Plan {
             if !request.isolated && outline.settings.domain_features() {
                 walk.floor = Some(FastMap::default());
             }
-            let roots = walk
-                .request(cx, (request, &root_packages), (named, runs_doctests, base == "fuzz"))
-                .await?;
+            let roots = match &request.tool {
+                Some(selector) => walk.tool(cx, selector, request.crates.first(), trees.as_mut()).await?,
+                None => {
+                    walk.request(cx, (request, &root_packages), (named, runs_doctests, base == "fuzz"))
+                        .await?
+                }
+            };
             walk.fetch(cx, trees.as_mut()).await?;
             // Toolchain installation supplies facts that the initial walk did not have.
             if walk.facts.is_empty() {
-                walk = Walk::new(cx, root, (&selection, (target, request.sanitizer), msrv)).await?;
+                walk = Walk::new(
+                    cx,
+                    root,
+                    (&selection, (target, request.sanitizer), msrv),
+                    request.tool.is_none(),
+                )
+                .await?;
                 continue;
             }
             let errors = match walk.finish() {
@@ -996,7 +1018,13 @@ impl Query for Plan {
             if !moved {
                 return Err(errors.into_iter().map(disagree).collect());
             }
-            walk = Walk::new(cx, root, (&selection, (target, request.sanitizer), msrv)).await?;
+            walk = Walk::new(
+                cx,
+                root,
+                (&selection, (target, request.sanitizer), msrv),
+                request.tool.is_none(),
+            )
+            .await?;
         }
     }
 }
@@ -1031,7 +1059,7 @@ impl Query for DomainFeatures {
         // No edge leaves the scope of its node, so the sets of a scope come from its roots alone. A build reads no
         // tree of a test, an example, or a bench. The walk downloads each tree that the store lacks.
         let selection = selected(cx, root, Some(triple)).await?;
-        let mut walk = Walk::new(cx, root, (&selection, (Some(triple), None), None)).await?;
+        let mut walk = Walk::new(cx, root, (&selection, (Some(triple), None), None), true).await?;
         let mut trees = Trees::new(cx, root).await;
         walk.domain(*domain, *dev);
         walk.fetch(cx, trees.as_mut()).await?;
@@ -1336,12 +1364,15 @@ impl Walk {
         cx: &mut Cx<'_>,
         root: &Root,
         (selection, target, msrv): (&Selection, (Option<&str>, Option<Sanitizer>), Option<&Version>),
+        members: bool,
     ) -> Result<Self, Failure> {
         let outline = cx.get::<Load>(root).await?;
         let platform = toolchain::platform(cx, selection.clone(), target).await?;
         let targets = (outline.settings.toolchain.as_ref()).map_or(&[][..], |toolchain| &toolchain.targets);
-        declared(targets, &platform.target.target)?;
-        let mut walk = Self::first(cx, root, (selection, msrv)).await?;
+        if members {
+            declared(targets, &platform.target.target)?;
+        }
+        let mut walk = Self::first(cx, root, (selection, msrv), members).await?;
         let linux = platform.host.has("target_os", Some("linux"));
         walk.rustix = match linux {
             true => Some((cx.intern("rustix")?, cx.intern("rustix_use_libc")?)),
@@ -1367,6 +1398,7 @@ impl Walk {
         cx: &mut Cx<'_>,
         root: &Root,
         (selection, msrv): (&Selection, Option<&Version>),
+        members: bool,
     ) -> Result<Self, Failure> {
         let outline = cx.get::<Load>(root).await?;
         let mut walk = Self {
@@ -1412,6 +1444,9 @@ impl Walk {
             replaced: Vec::new(),
             errors: Vec::new(),
         };
+        if !members {
+            return Ok(walk);
+        }
         for (dir, &domain) in outline.packages.iter().zip(&outline.package_domains) {
             cx.cooperate().await;
             let package = cx.get::<Resolve>(&(root.clone(), dir.to_path_buf())).await?;
@@ -1419,6 +1454,136 @@ impl Walk {
             walk.pkgs.push(Pkg::new(cx, package, Place::Member, Some(domain))?);
         }
         Ok(walk)
+    }
+
+    /// Loads the tool root from its verified source and follows only the dependencies of its own solution.
+    async fn tool<'e>(
+        &mut self,
+        cx: &mut Cx<'e>,
+        selector: &str,
+        binary: Option<&String>,
+        trees: Option<&mut Trees<'e>>,
+    ) -> Result<Roots, Failure> {
+        let root = self.root.clone();
+        let lock = cx
+            .get::<resolve::ToolSolution>(&(root.clone(), selector.to_owned()))
+            .await?;
+        let malformed = || {
+            vec![Diagnostic::error(
+                "SR6007",
+                format!("tool `{selector}` has no valid root package"),
+            )]
+        };
+        let record = lock
+            .members
+            .first()
+            .and_then(|member| member.deps.first())
+            .and_then(|id| lock.packages.iter().find(|package| &package.identity == id))
+            .ok_or_else(malformed)?;
+        let (name, _, source) = resolve::identity_of(&record.identity).ok_or_else(malformed)?;
+        let registry_tree = |registry: &str| -> Result<Tree, Failure> {
+            let checksum = record.checksum.ok_or_else(malformed)?;
+            Ok(Tree {
+                registry: registry.to_owned(),
+                dir: crate::store::source_dir(&name, &record.version, &checksum),
+                name: name.clone(),
+                version: record.version.clone(),
+                checksum,
+            })
+        };
+        let source_dir = match &source {
+            Source::Registry(registry) => Some(registry_tree(registry)?.dir),
+            Source::Git { .. } => {
+                let tree = crate::store::git_dir(record.revision.as_deref().ok_or_else(malformed)?);
+                Some(
+                    record
+                        .dir
+                        .as_ref()
+                        .map_or_else(|| tree.clone(), |dir| format!("{tree}/{dir}")),
+                )
+            }
+            Source::Path(_) => None,
+        };
+        if let (Some(dir), Some(trees)) = (&source_dir, trees)
+            && let Err(errors) = cx.get::<Acquired>(dir).await
+        {
+            if errors.iter().any(|error| error.code != "SR4001") {
+                return Err(errors);
+            }
+            match &source {
+                Source::Registry(registry) => trees.want(registry_tree(registry)?),
+                Source::Git { url, .. } => {
+                    let revision = record
+                        .revision
+                        .as_deref()
+                        .and_then(crate::vcs::Revision::parse)
+                        .ok_or_else(malformed)?;
+                    trees.want_git(crate::store::git_dir(&revision.to_string()), url, revision);
+                }
+                Source::Path(_) => {}
+            }
+            let (_, result) = trees.next().await.ok_or(errors)?;
+            result.map_err(|error| vec![error])?;
+            let manifest = cx.store().ok_or_else(malformed)?.join(dir).join("Cargo.toml");
+            cx.renew::<FileDigest>(&manifest).await?;
+        }
+        let package = match &source {
+            Source::Path(dir) => Some(self.external(cx, dir).await?),
+            Source::Registry(registry) => {
+                self.tree(
+                    cx,
+                    None,
+                    registry,
+                    &name,
+                    (&record.version, &record.checksum.ok_or_else(malformed)?),
+                )
+                .await?
+            }
+            Source::Git { .. } => {
+                self.git_tree(
+                    cx,
+                    None,
+                    &source,
+                    (record.revision.as_deref().ok_or_else(malformed)?, record.dir.as_deref()),
+                    &record.identity,
+                )
+                .await?
+            }
+        };
+        let Some(at) = package else {
+            return Err(std::mem::take(&mut self.errors));
+        };
+        let request = cx.get::<resolve::ToolBindings>(&root).await?;
+        let pkg = &self.pkgs[at];
+        let names = cx.names().read();
+        if names.text(pkg.package.name) != name || pkg.package.version.as_deref() != Some(&record.version) {
+            return Err(vec![Diagnostic::error(
+                "SR4007",
+                format!("the source of tool `{name}` disagrees with its locked name or version"),
+            )]);
+        }
+        let bins = pkg.roots(|kind| kind == CrateKind::Bin, false);
+        let wanted = binary
+            .map(String::as_str)
+            .or_else(|| pkg.package.default_run.map(|id| names.text(id)));
+        let mut matching = bins
+            .iter()
+            .filter(|(index, _)| wanted.is_none_or(|name| names.text(pkg.package.crates[*index].name) == name));
+        let selected = matching
+            .next()
+            .copied()
+            .filter(|_| matching.next().is_none())
+            .ok_or_else(|| {
+                vec![
+                    Diagnostic::error("SR4006", format!("tool `{name}` needs one executable"))
+                        .help("select a tool executable with `--bin <name>`"),
+                ]
+            })?;
+        self.solved.insert(0, Solved::new(lock, request));
+        Ok((
+            self.start(at, &[selected], &[(self.default, Cause::Request)]),
+            Vec::new(),
+        ))
     }
 
     /// The domain context roots of one scope. Includes each `domain` member at its `default`. Each crate uses dev

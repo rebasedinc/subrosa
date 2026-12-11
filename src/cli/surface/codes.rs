@@ -1580,6 +1580,11 @@ pub(super) const CODES: &[Code] = &[
                       An unavailable store falls back to local compilation unless `remote-required` is true. Check the endpoint and the verifier in `remote`, and run the command again.",
     },
     Code {
+        code: "SR5081",
+        summary: "stored tool executable failed verification",
+        explanation: "The executable differs from the digest recorded when its build completed. Subrosa stops before launch or installation. Restore the store from a trusted copy or rebuild the tool in a fresh store.",
+    },
+    Code {
         code: "SR6001",
         summary: "a registry serves no publish time",
         explanation: "`[policy] min-publish-age` holds back each version that is newer than its span. \

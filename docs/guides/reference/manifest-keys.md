@@ -20,6 +20,7 @@ subrosa writes this page from the key tables of `subrosa.toml` (`sr debug refere
 | `crates` | Each crate of the package, by name. Use `kind:name` when targets of different kinds share a name. |
 | `lints` | The level of each lint of rustc, Clippy, and rustdoc. The root sets each first-party crate, and a member overrides a lint by its name. |
 | `profile` | Each profile, by name: the codegen settings of a build. Only the root manifest takes it. |
+| `tools` | The host executables that the project locks independently. Only the root manifest takes it. |
 | `target` | The rustc flags and the test runner of each platform, by a condition such as `cfg(windows)`. Only the root manifest takes it. |
 | `toolchain` | The Rust toolchain of the project: its channel, its targets, and its components. Only the root manifest takes it. |
 | `patch` | Each package that another source replaces in each lock, by name. Only the root manifest takes it. |
@@ -203,6 +204,19 @@ subrosa writes this page from the key tables of `subrosa.toml` (`sr debug refere
 | `linker` | The linker for rustc and doctests. A relative path starts at the workspace root. A program name uses PATH. |
 | `rustflags` | The rustc flags of each unit whose target holds the condition, after the flags of the profile. |
 | `runner` | The program that starts each test of the target, by its path, and then its arguments. |
+
+## An entry of `[tools]`
+
+| Key | What it sets |
+| --- | --- |
+| `version` | The version requirement of the package. |
+| `registry` | The registry of the package, by its name in `[registries]`. The default is `crates-io`. |
+| `git` | The URL of the git repository of the package. |
+| `rev` | The commit of the git repository. |
+| `tag` | The tag of the git repository. |
+| `branch` | The branch of the git repository. |
+| `path` | The directory of the package, relative to the manifest. |
+| `version-from` | The locked library whose exact version the tool takes. |
 
 ## `[toolchain]`
 

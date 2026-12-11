@@ -56,6 +56,8 @@ pub(super) struct Draft {
     pub(super) settings: Settings,
     /// `[test]`, apart from `settings`, because only the runs of `sr test` read it.
     pub(super) test: TestSettings,
+    /// Each root tool requirement and the optional library that supplies its exact version.
+    pub(super) tools: Vec<(Requirement, Option<Sym>)>,
     /// The default domain's requirements: `[workspace.deps]`, or a lone
     /// package's deps tables.
     pub(super) requirements: Vec<Requirement>,
@@ -331,6 +333,7 @@ pub(crate) const TOP: &[ManifestKey] = &[
          overrides a lint by its name.",
     ),
     key("profile", "Each profile, by name: the codegen settings of a build."),
+    key("tools", "The host executables that the project locks independently."),
     key(
         "target",
         "The rustc flags and the test runner of each platform, by a condition such as `cfg(windows)`.",
@@ -367,6 +370,7 @@ pub(crate) const TOP: &[ManifestKey] = &[
 ];
 /// The keys of `TOP` that only the root manifest takes.
 pub(crate) const ROOT_ONLY: &[&str] = &[
+    "tools",
     "default-target",
     "subrosa-version",
     "workspace",
@@ -484,6 +488,8 @@ const BRANCH: ManifestKey = key("branch", "The branch of the git repository.");
 const PATH: ManifestKey = key("path", "The directory of the package, relative to the manifest.");
 /// The keys of a source: a version and a registry, a git repository with one reference, or a path.
 const REQUIREMENT: &[ManifestKey] = &[VERSION, REGISTRY_NAME, GIT, REV, TAG, BRANCH, PATH];
+const VERSION_FROM: ManifestKey = key("version-from", "The locked library whose exact version the tool takes.");
+const TOOL_REQUIREMENT: &[ManifestKey] = &[VERSION, REGISTRY_NAME, GIT, REV, TAG, BRANCH, PATH, VERSION_FROM];
 /// Each key of an entry of a shared table: a requirement, and the use keys that each use takes.
 const SHARED: &[ManifestKey] = &[
     VERSION,
@@ -934,6 +940,7 @@ pub(crate) const TABLES: &[(&str, &[ManifestKey])] = &[
         CLASS,
     ),
     ("`[target.\"<platform>\"]`", TARGET),
+    ("An entry of `[tools]`", TOOL_REQUIREMENT),
     ("`[toolchain]`", TOOLCHAIN),
     ("`[patch.<name>]`", REQUIREMENT),
     ("`[registries.<name>]`", REGISTRY),
@@ -1169,6 +1176,7 @@ impl<'d, 'a> Cx<'d, 'a> {
                 "vendor" => draft.settings.vendor = self.vendor(node),
                 "env" => draft.settings.env = self.env(node),
                 "test" => draft.test = self.test(node),
+                "tools" => draft.tools = self.tools(node),
                 _ => self.policy(node, &mut draft.settings, &mut parts),
             }
         }
@@ -1506,6 +1514,31 @@ impl<'d, 'a> Cx<'d, 'a> {
         requirements
     }
 
+    /// Reads the source of each project tool. A registry tool can take its version from a locked library.
+    fn tools(&mut self, node: &'d Node<'a>) -> Vec<(Requirement, Option<Sym>)> {
+        let Some(table) = self.read.table(node, "tools") else {
+            return Vec::new();
+        };
+        let mut tools = Vec::new();
+        for (key, node) in self.read.document.entries(table) {
+            if !self.read.name(&key.name, key.span) {
+                continue;
+            }
+            let from = match &node.value {
+                Value::Table(table) => self.read.document.get(table, "version-from"),
+                _ => None,
+            };
+            let library = from.and_then(|from| {
+                let name = self.read.string(from, "version-from")?;
+                self.read.name(name, from.span).then(|| self.sym(name)).flatten()
+            });
+            if let Some(requirement) = self.requirement(&key.name, node, TOOL_REQUIREMENT) {
+                tools.push((requirement, library));
+            }
+        }
+        tools
+    }
+
     /// A requirement entry. A table can also hold the keys in `allowed` that
     /// are not requirement keys (the use keys of a dependency).
     fn requirement(&mut self, name: &str, node: &'d Node<'a>, allowed: &[ManifestKey]) -> Option<Requirement> {
@@ -1561,7 +1594,17 @@ impl<'d, 'a> Cx<'d, 'a> {
                         _ => {}
                     }
                 }
-                let source = match (version.is_some(), git, path) {
+                let from = has(allowed, "version-from") && self.read.document.get(table, "version-from").is_some();
+                if from && (version.is_some() || git.is_some() || path.is_some()) {
+                    self.read.push(self.read.error(
+                        "SR1003",
+                        node.span,
+                        format!("tool `{name}` combines `version-from` with another source"),
+                        "choose one source",
+                    ));
+                    return None;
+                }
+                let source = match (version.is_some() || from, git, path) {
                     (_, Some(url), None) if reference.len() == 1 && registry_name.is_none() => Source::Git {
                         url: url.to_owned(),
                         reference: reference.remove(0),
@@ -3558,6 +3601,16 @@ pub(crate) fn schema() -> String {
         "package" => object(w, PACKAGE, |_, _| false),
         "workspace" => object(w, WORKSPACE, |w, key| deps(w, key, "shared")),
         "domains" => map(w, |w| object(w, DOMAIN, |w, key| deps(w, key, "shared"))),
+        "tools" => map(w, |w| {
+            w.object_start();
+            w.key("anyOf");
+            w.array_start();
+            w.raw(r#"{"type":"string"}"#);
+            object(w, TOOL_REQUIREMENT, |_, _| false);
+            w.array_end();
+            w.object_end();
+            true
+        }),
         "deps" | "test-deps" | "build-deps" => reference(w, "deps"),
         "crates" => map(w, |w| object(w, CRATE, |w, key| deps(w, key, "deps"))),
         "profile" => map(w, |w| {

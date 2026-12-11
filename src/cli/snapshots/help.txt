@@ -12,6 +12,7 @@ Build
   build           Build the project
   check           Check the project
   run             Build a binary and run it
+  tool            Run or install a project tool
   test            Build the tests and run them
   bench           Build the benches and run each one alone
   fuzz            Fuzz each fuzz crate

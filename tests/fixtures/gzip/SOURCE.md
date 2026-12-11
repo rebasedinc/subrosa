@@ -35,3 +35,8 @@ Its license is `Apache-2.0 OR MIT`. Its SHA-256 is
 C zlib 1.3 inflates it to 437,248 bytes, with SHA-256
 `b6a7ef53913273644d60dd8ed22bf1abfae45d1eec3ef208425e0d601005a320`.
 The ratio test covers its tar and PNG. Its original archive has 180,201 bytes.
+
+The two `probe` archives contain a Cargo binary with its version set to the version in the filename.
+Python's `tarfile` wrote each USTAR archive with zero timestamps. Python's `gzip` compressed it with a zero timestamp.
+The binary prints `env!("CARGO_PKG_VERSION")` and the debug representation of its argument vector after the program name.
+The project-tool test compares both values with literals.

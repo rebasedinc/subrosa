@@ -722,6 +722,10 @@ A build script of a dependency and a compile that loads a proc macro run the cod
 
 subrosa reports the reason a unit stays local or a team exchange fails. Team builds run on macOS Arm64 only, so each unit stays local on Linux and Windows. A consumer verifies the producer, the namespace, the action key, and every output. A rejected signature or digest fails the build. An unavailable store falls back to local compilation unless `remote-required` is true. Check the endpoint and the verifier in `remote`, and run the command again.
 
+## SR5081: stored tool executable failed verification
+
+The executable differs from the digest recorded when its build completed. Subrosa stops before launch or installation. Restore the store from a trusted copy or rebuild the tool in a fresh store.
+
 ## SR6001: a registry serves no publish time
 
 `[policy] min-publish-age` holds back each version that is newer than its span. A registry that serves no publish time cannot show that a version is old, so a fresh resolve fails. Exempt the registry with an entry of `[policy.allow] publish-age`, or set `min-publish-age = "0"`.

@@ -42,7 +42,7 @@ DAILY = "check build edit test doc worktree since coverage lock replay release a
 PRODUCT_BENCHES = {"micro", "runtime-micro", "engine"}
 
 
-def workloads(selection, system, arch, candidate, same, previous):
+def workloads(selection, system, candidate, same, previous):
     """Select commands before building archives or starting a measurement."""
     lab = ["cargo", "xtask", "lab"]
     bench = ["cargo", "xtask", "bench"]
@@ -61,9 +61,6 @@ def workloads(selection, system, arch, candidate, same, previous):
     cold = {"cold-" + name: [*lab, "build", "--runs", "1", "--profile", "dev", name] for name in projects}
     cargo = {}
     for name in [*projects, "ws-100-f4-k3", "ws-1000-f4-k3", "ws-10000-f4-k3"]:
-        if system == "Linux" and arch == "aarch64" and name in ("uv", "iggy", "zed"):
-            # The large-memory cohort owns these stock Cargo commands.
-            continue
         command = [*bench, "cargo", "--trials", "1", "--project", name]
         if system == "Windows" and name == "tokio":
             cargo["cargo-tokio"] = [*command, "--scenario", "metadata", "--scenario", "locked-resolve"]
@@ -79,11 +76,11 @@ def workloads(selection, system, arch, candidate, same, previous):
         return commands
     if selection in commands:
         return {selection: commands[selection]}
-    raise ValueError(f"Unknown workload for {system} {arch}: {selection}. Choose from {', '.join([*groups, *commands])}")
+    raise ValueError(f"Unknown workload for {system}: {selection}. Choose from {', '.join([*groups, *commands])}")
 
 
 def run_host(args):
-    source = Path(args.source).resolve()
+    source = Path.cwd()
     if not all(re.fullmatch("[0-9a-f]{40}", sha) for sha in (args.sha, args.baseline)):
         raise ValueError("The candidate and baseline need full commit IDs")
     subprocess.run(["git", "merge-base", "--is-ancestor", args.sha, "HEAD"], cwd=source, check=True)
@@ -95,12 +92,9 @@ def run_host(args):
     scratch_dir = tempfile.TemporaryDirectory(prefix="sb1-", dir=Path.home() if platform.system()=="Linux" else None)
     scratch = Path(scratch_dir.name)
     started = time.monotonic()
-    available = args.minutes * 60
-    if args.expires_at:
-        available = min(available, args.expires_at - time.time() - 300)
-    deadline = started + available
+    deadline = started + args.minutes * 60
     env = dict(os.environ)
-    # The uploaded worktree identifies the driver. Each measured checkout has its own Git revision.
+    # Each archive must report the revision of its own checkout.
     for inherited in ("DM_SOURCE_REVISION", "DM_SOURCE_STATE", "RUSTC_WRAPPER", "CARGO_TARGET_DIR"):
         env.pop(inherited, None)
     windows = os.name == "nt"
@@ -116,7 +110,7 @@ def run_host(args):
     same = out / ("aa-sr" + suffix)
     assets = Path(args.assets).resolve() if args.assets else out
     previous = assets / ("baseline-sr" + suffix)
-    commands = workloads(args.workload, platform.system(), platform.machine(), candidate, same, previous)
+    commands = workloads(args.workload, platform.system(), candidate, same, previous)
     needs_baseline = args.prepare or any(label.startswith("fresh-") for label in commands)
     copies = {}
     boundaries = {}
@@ -337,7 +331,6 @@ def run_host(args):
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser()
-    parser.add_argument("--source", default=".")
     parser.add_argument("--sha", required=True)
     # The Windows supervisor assigns each client a PDB endpoint. Older archives key that endpoint as a test input.
     baseline = "3a6f697aafd87111a5b295fc9bf4e6773a893db4" if os.name == "nt" else "d64127b8a8ad73afdd31c8eba1d75076dc450fdc"
@@ -348,5 +341,4 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--prepare", action="store_true", help="Build and verify both release archives")
     mode.add_argument("--assets", help="Directory of previously verified native executables and their receipt")
-    parser.add_argument("--expires-at", type=int, default=0)
     run_host(parser.parse_args())

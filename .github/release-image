@@ -49,4 +49,4 @@ docker buildx build --platform linux/amd64,linux/arm64 --file .github/release.Do
     --metadata-file "$dir/metadata.json" --output "$output,oci-mediatypes=true,rewrite-timestamp=true" "$dir"
 digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' "$dir/metadata.json")
 printf 'image=%s\ndigest=%s\n' "$image" "$digest" >> "$GITHUB_OUTPUT"
-printf '`COPY --from=%s@%s /sr /usr/local/bin/sr`\n' "$image" "$digest" >> "$GITHUB_STEP_SUMMARY"
+printf '    COPY --from=%s@%s /sr /usr/local/bin/sr\n' "$image" "$digest" >> "$GITHUB_STEP_SUMMARY"

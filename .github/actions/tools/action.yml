@@ -1,9 +1,5 @@
 name: Install the tools
-description: >-
-  cargo-nextest and cargo-deny at the versions pinned in xtask/src/toolchain.rs,
-  built with the pinned nightly and --locked. A cache keeps the binaries for
-  each host and pin. `cargo xtask tools` rebuilds each one whose version does
-  not match.
+description: Install the pinned cargo-nextest, cargo-deny, and compiler for compatibility tests.
 inputs:
   host-triple:
     description: The host of the tools, which keys their cache

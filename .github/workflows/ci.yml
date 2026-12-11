@@ -41,17 +41,18 @@ jobs:
               if (path.name in private_files or {".agents", ".claude"}.intersection(path.parts)
                       or (len(path.parts) > 1 and path.parts[0] == "docs" and path.parts[1] in private_docs)):
                   raise SystemExit(f"Private file in Git: {path}")
-      - id: passed
-        if: github.event_name == 'push'
-        uses: ./.github/actions/passed
-        with:
-          workflow: ci.yml
       - id: select
         name: Select platform checks
         shell: bash
         env:
-          BASE: ${{ github.event.pull_request.base.sha || steps.passed.outputs.sha }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
         run: |
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            BASE=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&status=success&per_page=1" \
+              --jq '.workflow_runs[0].head_sha // empty')
+            if [[ -n "$BASE" ]] && ! git merge-base --is-ancestor "$BASE" HEAD; then BASE=""; fi
+          fi
           run=true
           if [[ -n "$BASE" ]] && git diff --quiet --no-renames "$BASE" HEAD -- . \
             ':(exclude)assets/*.cast.gz' ':(exclude)assets/subrosa-demo.*' \
@@ -67,7 +68,6 @@ jobs:
     strategy:
       fail-fast: false
       max-parallel: 3
-      # The supported lanes. deny.toml checks the graph of each target here.
       matrix:
         include:
           - lane: linux-x64-gnu
@@ -98,7 +98,6 @@ jobs:
         shell: bash
         timeout-minutes: 150
         env:
-          # Native CI replays the committed corpus. The manual fuzz job runs the live campaign.
           SUBROSA_FUZZ_RUNS: "0"
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then set -- .github/run-with-memory; fi
@@ -117,8 +116,6 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  # subrosa formats, checks, builds, and tests this repository, then Cargo runs the same steps, each one timed.
-  # Reuse the warm store across pushes. A local self-host run can start with an empty store.
   self-host:
     name: self-host
     needs: plan
@@ -134,8 +131,6 @@ jobs:
         with:
           host-triple: x86_64-unknown-linux-gnu
 
-      # `sr test` runs the tests of an older toolchain, which need the old compiler `OLD_RUSTC` of
-      # xtask/src/toolchain.rs.
       - uses: ./.github/actions/tools
         with:
           host-triple: x86_64-unknown-linux-gnu
@@ -143,7 +138,6 @@ jobs:
       - uses: "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" # v6.1.0
         with:
           path: ~/.cache/sr-self-host
-          # The native lock pins the compiler and dependencies. The trace version controls which results subrosa can reuse.
           key: self-host-${{ hashFiles('subrosa.lock', 'subrosa.toml', 'src/format/trace.rs') }}
 
       - name: Start the native self-host command

@@ -1,7 +1,5 @@
 name: Install Rust
-description: >-
-  rustup-init pinned by version and SHA-256, then the toolchain pinned by
-  rust-toolchain.toml.
+description: Install the pinned Rust toolchain with a verified rustup-init binary.
 inputs:
   host-triple:
     description: The host rustup-init is built for
@@ -17,12 +15,8 @@ runs:
       if: runner.environment == 'github-hosted' && runner.os == 'Linux'
       shell: bash
       run: |
-        df -h "$GITHUB_WORKSPACE"
-        # These SDKs ship in the runner image. The Rust gate uses none of them.
         sudo rm -rf -- /usr/local/lib/android /usr/local/.ghcup /usr/share/dotnet /usr/share/swift /opt/hostedtoolcache/CodeQL
-        df -h "$GITHUB_WORKSPACE"
 
-    # The rustup-init release, and the SHA-256 of its build for each host.
     - name: Pin rustup-init
       id: rustup
       shell: bash
@@ -39,7 +33,6 @@ runs:
         echo "version=1.29.3" >> "$GITHUB_OUTPUT"
         echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
 
-    # The release workflow builds the macOS release on a GitHub-hosted runner. No lane runs on macOS.
     - name: Install Rust (Linux and macOS)
       if: runner.os != 'Windows'
       shell: bash
@@ -54,7 +47,7 @@ runs:
           sum="shasum -a 256"
         else
           sudo apt-get update -qq
-          # zsh and fish: `cargo xtask gate` checks every completion script with its shell.
+          # The gate checks completion scripts with each shell.
           sudo apt-get install -y -qq --no-install-recommends build-essential curl ca-certificates zsh fish
         fi
         curl --disable --proto '=https' --proto-redir '=https' -sSfL -o rustup-init \
@@ -74,9 +67,7 @@ runs:
         SHA256: ${{ steps.rustup.outputs.sha256 }}
       run: |
         $ErrorActionPreference = 'Stop'
-        # The image preinstalls Rust under C:\Rust and points CARGO_HOME and
-        # RUSTUP_HOME there. Own both homes, for this step and every later one,
-        # so none of that installation leaks in.
+        # The runner image points both homes at C:\Rust.
         $env:CARGO_HOME = "$env:USERPROFILE\.cargo"
         $env:RUSTUP_HOME = "$env:USERPROFILE\.rustup"
         "CARGO_HOME=$env:CARGO_HOME", "RUSTUP_HOME=$env:RUSTUP_HOME" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV

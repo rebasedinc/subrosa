@@ -42,11 +42,8 @@ jobs:
         with:
           host-triple: ${{ env.HOST_TRIPLE }}
       - name: Build and verify both native archives
-        shell: python
-        run: |
-          import os, pathlib, subprocess, sys
-          subprocess.run([sys.executable, '.github/benchmark-host.py', '--sha', os.environ['CANDIDATE_SHA'],
-                          '--prepare', '--out', str(pathlib.Path(os.environ['RUNNER_TEMP']) / 'archives'), '--minutes', '50'], check=True)
+        shell: bash
+        run: python3 .github/benchmark-host.py --sha "$CANDIDATE_SHA" --prepare --out "$RUNNER_TEMP/archives" --minutes 50
       - name: Retain archive receipts and binaries
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -127,15 +124,13 @@ jobs:
           ARTIFACT: ${{ inputs.platform }}-benchmark-archives
         run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$ARTIFACT" --dir "$RUNNER_TEMP/archives"
       - name: Run the selected native measurements
-        shell: python
+        shell: bash
         timeout-minutes: 114
         run: |
-          import os, pathlib, subprocess, sys
-          root = pathlib.Path(os.environ['RUNNER_TEMP'])
-          assets = root / 'archives'
-          subprocess.run([sys.executable, '.github/benchmark-host.py', '--sha', os.environ['CANDIDATE_SHA'],
-                          '--workload', os.environ['WORKLOAD'], '--out', str(root / 'benchmarks'), '--minutes', '110',
-                          *(['--assets', str(assets)] if assets.is_dir() else [])], check=True)
+          assets=()
+          if [[ -d "$RUNNER_TEMP/archives" ]]; then assets=(--assets "$RUNNER_TEMP/archives"); fi
+          python3 .github/benchmark-host.py --sha "$CANDIDATE_SHA" --workload "$WORKLOAD" \
+            --out "$RUNNER_TEMP/benchmarks" --minutes 110 "${assets[@]}"
       - name: Retain every completed measurement
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

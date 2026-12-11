@@ -6,17 +6,16 @@ body:
   - type: markdown
     attributes:
       value: |
-        Run `sr report` and open the link that it prints. The link fills in the report below.
         For a suspected vulnerability, use the [private reporting instructions](https://github.com/rebasedinc/subrosa/blob/main/SECURITY.md).
   - type: textarea
     id: problem
     attributes:
       label: What did you run, and what happened?
-      description: Give the command, what you expected, and what happened. Add the output of `rustc -V`. Read each pasted line for private paths and names first.
+      description: Include the expected result and the output of `rustc -V`. Remove private paths and names.
     validations:
       required: true
   - type: textarea
     id: report
     attributes:
       label: Report
-      description: The output of `sr report`.
+      description: If this field is empty, paste the output of `sr report`.

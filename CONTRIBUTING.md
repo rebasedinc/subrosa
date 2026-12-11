@@ -203,4 +203,24 @@ human entry point. `llms.txt` directs coding agents to structured output and the
 9. Do not edit a generated page. Change its source, then write the page again with its command.
 10. Use the same reference for both audiences. Lead the human guide with an outcome and the agent guide with the command contract.
 
-Use the repository [Subrosa documentation skill](.agents/skills/subrosa-docs/SKILL.md) when a change affects a public workflow.
+Use the [Subrosa documentation skill](skills/subrosa-docs/SKILL.md) when a change affects a public workflow.
+Codex and Claude Code can share the versioned skill through local directory links.
+
+To install the skill in a fresh checkout on macOS or Linux, run these commands from the repository root.
+
+```sh
+mkdir -p .agents/skills .claude/skills
+ln -s ../../skills/subrosa-docs .agents/skills/subrosa-docs
+ln -s ../../skills/subrosa-docs .claude/skills/subrosa-docs
+```
+
+On Windows, create directory junctions from PowerShell at the repository root.
+
+```powershell
+New-Item -ItemType Directory -Force .agents/skills, .claude/skills | Out-Null
+$skill = (Resolve-Path skills/subrosa-docs).Path
+New-Item -ItemType Junction -Path .agents/skills/subrosa-docs -Target $skill
+New-Item -ItemType Junction -Path .claude/skills/subrosa-docs -Target $skill
+```
+
+Git tracks the skill under `skills/`. The public file check rejects tracked files under `.agents/` and `.claude/`.

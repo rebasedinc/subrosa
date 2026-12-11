@@ -10,18 +10,12 @@ CLAUDE.md
 # The private specs and tasks. The public guides stay tracked.
 /docs/*
 !/docs/guides/
-/.claude/*
-!/.claude/skills/
-/.claude/skills/*
-!/.claude/skills/subrosa-docs
+.claude/
 .zed/
 README_newideas.md
 README_og.md
 ARCHITECTURE.md
-/.agents/*
-!/.agents/skills/
-/.agents/skills/*
-!/.agents/skills/subrosa-docs/
+.agents/
 justfile
 /scripts/remote/
 /scripts/tooling/

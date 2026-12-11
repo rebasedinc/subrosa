@@ -7,16 +7,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-/// Contract: redirected seed input preserves the key and checkpoint formats.
-/// Catches seed parsing that changes signatures, accepts extra bytes, or exposes input in errors.
-/// Oracle: the committed log fixture and verifier key agree with the Go signed-note implementation.
-#[test]
-fn redirected_seed_keeps_the_log_bytes() {
-    let root = std::env::temp_dir().join(format!("sr-registry-seed-{}", std::process::id()));
-    fs::create_dir(&root).unwrap();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/log");
-    let entries = fixture.join("base.entries");
-    let run = |output: &Path, seed: &[u8], entries: &Path| {
+fn run(output: &Path, seed: &[u8], entries: &Path) -> std::process::Output {
         let mut child = Command::new(env!("CARGO_BIN_EXE_registry"))
             .arg("log")
             .arg(output)
@@ -29,7 +20,17 @@ fn redirected_seed_keeps_the_log_bytes() {
             .unwrap();
         child.stdin.take().unwrap().write_all(seed).unwrap();
         child.wait_with_output().unwrap()
-    };
+}
+
+/// Contract: redirected seed input preserves the key and checkpoint formats.
+/// Catches seed parsing that changes signatures, accepts extra bytes, or exposes input in errors.
+/// Oracle: the committed log fixture and verifier key agree with the Go signed-note implementation.
+#[test]
+fn redirected_seed_keeps_the_log_bytes() {
+    let root = std::env::temp_dir().join(format!("sr-registry-seed-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/log");
+    let entries = fixture.join("base.entries");
     for (case, ending) in ["", "\n", "\r\n"].iter().enumerate() {
         let output = root.join(case.to_string());
         let result = run(&output, format!("{}{ending}", "01".repeat(32)).as_bytes(), &entries);

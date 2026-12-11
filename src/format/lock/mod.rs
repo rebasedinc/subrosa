@@ -205,7 +205,7 @@ pub fn read(bytes: &[u8]) -> Result<Read, Error> {
 /// The text of `lock` in the canonical form: tables and keys in a fixed order, LF line ends, and a final newline.
 #[must_use]
 pub fn write(lock: &Lock) -> String {
-    let single = single(lock);
+    let single = single(lock.records());
     // The oldest revision that holds each key of the lock.
     let binds = (lock.members.iter().map(|member| &member.binds))
         .chain(lock.packages.iter().map(|package| &package.binds))
@@ -324,10 +324,9 @@ fn table_of(line: &str) -> &str {
 /// another bucket changes its record, not the lines of the records that take it.
 type Single<'l> = FastMap<&'l str, Option<&'l str>>;
 
-/// The [`Single`] identities of the records of `lock` and of its named solutions.
-fn single(lock: &Lock) -> Single<'_> {
+/// Maps each package name to its sole identity in these records.
+fn single<'a>(records: impl Iterator<Item = &'a Package>) -> Single<'a> {
     let mut single = Single::default();
-    let records = lock.records();
     for identity in records.map(|package| package.identity.as_str()) {
         let held = single.entry(name_of(identity)).or_insert(Some(identity));
         if *held != Some(identity) {
@@ -692,7 +691,7 @@ fn bound_edges(lock: &Lock) -> Result<(), Error> {
 fn full_edges(lock: &mut Lock, whole: bool) -> Result<(), Error> {
     // The edges leave the lock while the map borrows its identities.
     let mut edges: Vec<Vec<String>> = deps(lock).map(std::mem::take).collect();
-    let single = single(lock);
+    let single = single(lock.records());
     for edge in edges.iter_mut().flatten().filter(|edge| !edge.contains(' ')) {
         match single.get(edge.as_str()) {
             Some(&Some(identity)) => identity.clone_into(edge),

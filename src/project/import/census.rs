@@ -286,7 +286,7 @@ jobs:
       actions: read
       contents: write
       pull-requests: write
-    uses: rebasedinc/subrosa/.github/workflows/dependency-updates.yml@{revision}
+    uses: rebasedinc/subrosa-action/.github/workflows/dependency-updates.yml@f0e5fdc2479449a82ad43b9ba23770af3e0c933f # v0.1.0
 "
     );
     Some((job, remaining))

@@ -139,7 +139,7 @@ Use `sr why rebuild <crate>` after a build to see why its actions ran.
 
 ## GitHub Actions
 
-The action of the Subrosa repository runs `sr ci` in one step after `actions/checkout`.
+The action installs Subrosa and runs `sr ci` after `actions/checkout`. [GitHub Marketplace](https://github.com/marketplace/actions/subrosa-action) · [Action repository](https://github.com/rebasedinc/subrosa-action)
 
 ```yaml
 name: subrosa shadow
@@ -156,20 +156,19 @@ jobs:
       - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
         with:
           persist-credentials: false
-      - uses: "rebasedinc/subrosa@subrosa-v0.1.0"
+      - uses: "rebasedinc/subrosa-action@f0e5fdc2479449a82ad43b9ba23770af3e0c933f" # v0.1.0
         with:
-          version: "0.1.0"
           run: ci --locked
 ```
 
-The example selects the v0.1 release tag. Set the action input `version: "0.1.0"` when using that tag.
-The installer checks the signed archive checksum and the binary version. A full release commit also supports installation without the version input.
+The example pins version 0.1.0 of the action to its full commit. Marketplace also supports `rebasedinc/subrosa-action@v0.1.0`.
+The action verifies the signed CLI archive, version, and source revision before installation.
 
 | Input | Default | Value |
 | --- | --- | --- |
 | `run` | `ci` | The arguments of `sr`, as words separated by spaces. No word is a glob, and a quote groups no words. |
-| `version` | The release of the commit of the action | The version of the release of `sr`, such as `0.1.0`. |
-| `remote` | Repository variable `SUBROSA_REMOTE` | The record endpoint and public verifier for signed team builds. [Team store setup](#share-a-protected-branchs-builds) |
+| `version` | `0.1.0` | The version of the release of `sr`, such as `0.1.0`. |
+| `remote` | Environment variable `SUBROSA_REMOTE` | The record endpoint and public verifier for signed team builds. [Team store setup](#share-a-protected-branchs-builds) |
 | `submit-dependencies` | `false` | When `true`, a push to the default branch submits the dependencies to GitHub. See [Dependency submission](#dependency-submission). |
 
 The action runs `sr` in the root of the checkout, so the root of the project is the root of the repository. It runs
@@ -180,7 +179,7 @@ With the default repository cache, the action runs these steps.
 
 | Step | What it does |
 | --- | --- |
-| Install sr | Runs the installer of the commit of the action, which verifies the signed SHA-256 digest and the version. With no input `version`, it also verifies the revision. Prints one line. |
+| Install sr | Runs the installer of the commit of the action, which verifies the signed SHA-256 digest and the version. For its default CLI release, it also verifies the source revision. Prints one line. |
 | Restore the store | Restores the newest store of the same OS and architecture, of the same `run` when one exists. A failed restore warns, and `sr` starts with an empty store. |
 | Run sr | Runs `sr` with the words of `run`. |
 | Submit the dependencies | With `submit-dependencies: true`, on a push to the default branch only: submits the snapshot of the locks to GitHub. |
@@ -229,18 +228,20 @@ The shared filesystem must support atomic hard links. Cloud and registry clients
 2. On the signing machine, run `sr store publish --verifier acme-ci` with that secret in the environment. Copy the public output.
 3. Set the repository variable `SUBROSA_REMOTE` to your record endpoint, a space, and the public verifier. Use the same setting on developer machines.
 4. Give readers permission to get objects and detect missing keys. Give the signing job permission to create objects under `team-v1/acme-ci/`.
-5. Run one macOS Arm64 build job and a separate signing job. Pin both uses of the Subrosa action to the same release commit.
+5. Run one macOS Arm64 build job and a separate signing job. Pin both uses of the action to the same action commit.
 
 ```yaml
 on: [push, pull_request]
 permissions:
   contents: read
+env:
+  SUBROSA_REMOTE: ${{ vars.SUBROSA_REMOTE }}
 jobs:
   build:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: rebasedinc/subrosa@<release-commit>
+      - uses: rebasedinc/subrosa-action@f0e5fdc2479449a82ad43b9ba23770af3e0c933f # v0.1.0
         with:
           run: build --release
         env:
@@ -256,7 +257,7 @@ jobs:
       contents: read
     environment: team-signing
     steps:
-      - uses: rebasedinc/subrosa@<release-commit>
+      - uses: rebasedinc/subrosa-action@f0e5fdc2479449a82ad43b9ba23770af3e0c933f # v0.1.0
         with:
           run: store publish
         env:
@@ -383,9 +384,8 @@ jobs:
         with:
           name: plan
           path: ${{ runner.temp }}
-      - uses: "rebasedinc/subrosa@subrosa-v0.1.0"
+      - uses: "rebasedinc/subrosa-action@f0e5fdc2479449a82ad43b9ba23770af3e0c933f" # v0.1.0
         with:
-          version: "0.1.0"
           run: ci --partition ${{ matrix.shard }}/2 --plan-file ${{ runner.temp }}/plan.json --record ${{ runner.temp }}/record-${{ matrix.shard }}.json
       - if: ${{ !cancelled() }}
         uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
@@ -467,11 +467,11 @@ It reads the native locks and the same verified advisory snapshot as CI.
 It runs `sr ci --locked --since` against the scheduled commit before it opens a pull request.
 CI applies the required project policy. A failed group leaves other groups free to finish.
 
-A release can migrate a plain root Cargo entry with `sr import --apply-fixes`. The generated workflow pins the release revision.
+A release can migrate a plain root Cargo entry with `sr import --apply-fixes`. The generated workflow pins the reusable workflow to a full commit. If an older CLI generates a call to `rebasedinc/subrosa`, replace its `uses` line with the example below.
 For a custom schedule or group policy, follow these steps.
 
 1. Allow GitHub Actions to create pull requests in the repository's Actions settings.
-2. Add this workflow to the default branch. Pin the reusable workflow to the full commit of the v0.1 release.
+2. Add this workflow to the default branch. Pin the reusable workflow to the full commit of the action release.
 3. Remove the Cargo entries from `.github/dependabot.yml`. Keep the entries for other ecosystems.
 
 ```yaml
@@ -486,7 +486,7 @@ jobs:
       actions: read
       contents: write
       pull-requests: write
-    uses: rebasedinc/subrosa/.github/workflows/dependency-updates.yml@FULL_COMMIT_OF_A_RELEASE
+    uses: rebasedinc/subrosa-action/.github/workflows/dependency-updates.yml@f0e5fdc2479449a82ad43b9ba23770af3e0c933f # v0.1.0
     with:
       groups: '{"serde":["serde","serde_json"]}'
 ```
@@ -520,7 +520,7 @@ jobs:
       - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
         with:
           persist-credentials: false
-      - uses: "rebasedinc/subrosa@FULL_COMMIT_OF_A_RELEASE"
+      - uses: "rebasedinc/subrosa-action@f0e5fdc2479449a82ad43b9ba23770af3e0c933f" # v0.1.0
         with:
           submit-dependencies: true
 ```

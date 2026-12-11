@@ -46,8 +46,8 @@ A shadow job runs alongside the required job until the team accepts its results.
 
 1. Match the CI cache to the host OS and architecture. Restore the default branch's store for reads.
    Save it from trusted default-branch jobs. Preserve other caches while jobs still need them.
-2. On GitHub Actions, select the Subrosa release action and binary together. A full release commit identifies both.
-   A release tag also needs the matching `version` input. Start with `contents: read` and `persist-credentials: false` on checkout.
+2. On GitHub Actions, pin Subrosa Action to its full release commit. The action installs its default signed CLI release.
+   Use `contents: read` for the job and `persist-credentials: false` for checkout. [Action and workflow example](https://github.com/rebasedinc/subrosa-action)
 3. For other CI hosts, use the matching installer and the host's cache. Label a recipe unverified until it passes there.
    Compare the shadow job's named cases, reports, artifacts, and exit status with the existing job.
    For a GitLab cache, set `SUBROSA_STORE` below `CI_PROJECT_DIR` and exclude that directory from version control and workspace globs.

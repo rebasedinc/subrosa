@@ -41,6 +41,8 @@ sr ci --locked
 Subrosa checks and tests every workspace member using your Cargo manifests. Keep your Cargo job required and add Subrosa as an optional job.
 For a required Subrosa job, `sr ci --locked --verify-reuse` reruns each test whose cached pass would count. [CI setup and test policy](docs/guides/ci.md#try-ci-on-a-cargo-workspace)
 
+On GitHub, add `uses: rebasedinc/subrosa-action@v0.1.0` after `actions/checkout`. [Subrosa Action](https://github.com/marketplace/actions/subrosa-action) · [Workflow example](https://github.com/rebasedinc/subrosa-action#subrosa-action)
+
 On macOS, Cargo and Subrosa passed the same 14 scopeguard tests. A fresh checkout reused all four compiled units from the restored Subrosa store.
 [Scopeguard comparison](docs/guides/ci.md#example-from-scopeguard)
 
@@ -68,7 +70,7 @@ Each tool ran once. The first edit took the same time to three decimal places. [
 - **Agents.** `sr --format json test` reports results as JSON records. After a build, `sr why rebuild <crate>` explains why a crate ran. [Agent guide](docs/guides/agent-workflows.md)
 - **Compiler backends.** LLVM is the default. With a matching nightly Cranelift component, Subrosa verifies the backend and its loaded libraries before reusing a local build.
   An unchanged macOS Arm64 Cranelift build started zero compilers. A changed library or incomplete evidence triggers another compile. [Choose a backend](docs/guides/manifest.md#profiles)
-- **CI.** Select the v0.1 GitHub Action and its matching binary version. By default, it restores the repository cache and saves it on default-branch pushes.
+- **CI.** The GitHub Action installs the signed CLI release. By default, it restores the repository cache and saves it on default-branch pushes.
   Native projects can select required checks, split them across jobs, and verify that the jobs covered the plan. [CI guide](docs/guides/ci.md)
 - **Team builds.** A separate CI job signs protected-branch builds and publishes eligible release libraries to your team's storage. A fresh Mac verifies each result before reuse.
   The v0.1 team store supports native macOS Arm64 libraries with a locked compiler and its default backend.

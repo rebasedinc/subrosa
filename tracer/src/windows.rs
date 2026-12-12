@@ -2200,11 +2200,7 @@ fn forget(handle: Handle) {
             slot.store(0, Release);
         }
     }
-    let _ = place(handle)
-        .explicit
-        .compare_exchange(handle as usize, 0, AcqRel, Relaxed)
-        .ok();
-    first_scan(handle);
+    forget_private(handle);
     let opened = &place(handle).handle;
     if opened.load(Relaxed) == handle as usize {
         opened.store(0, Release);
@@ -2250,13 +2246,16 @@ fn place(handle: Handle) -> &'static Opened {
     &OPENED[(handle as usize >> 2) % OPENED.len()]
 }
 
-/// Takes the first query before it enters Windows. A later page on a shared handle cannot start a complete scan.
-fn first_scan(handle: Handle) -> bool {
-    !handle.is_null()
-        && place(handle)
-            .first
-            .compare_exchange(handle as usize, 0, AcqRel, Relaxed)
-            .is_ok()
+/// A mismatch leaves the slot empty or owned by another handle. Neither case needs a retry.
+fn take_handle(slot: &AtomicUsize, handle: usize) -> bool {
+    handle != 0 && slot.compare_exchange(handle, 0, AcqRel, Relaxed).is_ok()
+}
+
+/// A closed or shared handle no longer has private access rights or a private directory cursor.
+fn forget_private(handle: Handle) {
+    let slot = place(handle);
+    take_handle(&slot.explicit, handle as usize);
+    take_handle(&slot.first, handle as usize);
 }
 
 /// A directory handle has one cursor. Concurrent calls can enter the kernel in a different order from their hooks.
@@ -2265,13 +2264,13 @@ fn scanning(file: Handle, call: impl FnOnce(bool) -> i32) -> i32 {
         return call(false);
     }
     let handle = file as usize;
-    let active = &place(file).querying;
-    let claim = active.compare_exchange(0, handle, AcqRel, Relaxed);
-    let first = first_scan(file);
+    let slot = place(file);
+    let claim = slot.querying.compare_exchange(0, handle, AcqRel, Relaxed);
+    let first = take_handle(&slot.first, handle);
     match claim {
         Ok(_) => {
             let result = call(first);
-            active.store(0, Release);
+            slot.querying.store(0, Release);
             result
         }
         Err(other) => {
@@ -2431,11 +2430,6 @@ unsafe extern "system" fn duplicate(
     if draft::unsupported(source) {
         return 0xc000_0022u32.cast_signed();
     }
-    // Both handles can advance the same directory cursor.
-    let _ = place(source)
-        .explicit
-        .compare_exchange(source as usize, 0, AcqRel, Relaxed);
-    first_scan(source);
     listing::forget(source as usize);
     if options & 1 != 0 {
         forget(source);
@@ -2443,6 +2437,8 @@ unsafe extern "system" fn duplicate(
         if removing(source) {
             record::mark(record::UNSAMPLED);
         }
+    } else {
+        forget_private(source);
     }
     // SAFETY: forward the original ABI and arguments.
     unsafe {

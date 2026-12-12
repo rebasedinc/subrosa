@@ -95,7 +95,7 @@ pub use metadata::{Call, FileApi, FileQuery, LATER, Validation};
 /// that reads records into observed sets. It enters the invocation of each action, so a result that an older version
 /// recorded never answers a newer one. Raise it with each change that can add an input to an observed set. A test pins
 /// the digest of those sources to it (`exec::tests::the_observation_version_pins_its_sources`).
-pub const OBSERVATION: u32 = 404;
+pub const OBSERVATION: u32 = 405;
 
 /// Private CPU-delegation capability. It is never an observed project input.
 pub(crate) const JOBSERVER_VARIABLE: &str = "SUBROSA_JOBSERVER";

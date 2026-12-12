@@ -172,16 +172,22 @@ def follow(db, index, head, api, agent):
                         raise ValueError(f"{crate} {version}: first checksum {old[0]}, index checksum {expected}")
                     continue
                 wait = db.execute("SELECT value FROM state WHERE name='next_request'").fetchone()
-                delay = float(wait[0]) - time.time() if wait else 0
+                delay = 0
+                if wait:
+                    # Zero marks an interrupted request. Its arrival time is unknown.
+                    deadline = float(wait[0])
+                    delay = deadline - time.time() if deadline else 1
                 if delay > 2:
                     raise ValueError("the system clock moved backward")
                 if delay > 0:
                     time.sleep(delay)
                 with db:
-                    db.execute("INSERT OR REPLACE INTO state VALUES('next_request',?)", (time.time() + 1,))
+                    db.execute("INSERT OR REPLACE INTO state VALUES('next_request',0)")
                 url = f"{api.rstrip('/')}/api/v1/crates/{urllib.parse.quote(crate, safe='')}/{urllib.parse.quote(version, safe='')}"
                 request = urllib.request.Request(url, headers={"User-Agent": agent})
                 with client.open(request, timeout=30) as response:
+                    # The server has received the request when it sends the headers.
+                    deadline = time.time() + 1
                     body = response.read((2 << 20) + 1)
                 if len(body) > 2 << 20:
                     raise ValueError("oversize crates.io version response")
@@ -192,6 +198,7 @@ def follow(db, index, head, api, agent):
                 who = publisher(account["id"] if account is not None else None, v.get("trustpub_data"))
                 with db:
                     observe(db, crate, version, expected, published(v["created_at"]), who)
+                    db.execute("UPDATE state SET value=? WHERE name='next_request'", (deadline,))
         with db:
             db.execute("UPDATE state SET value=? WHERE name='index'", (commit,))
 

@@ -96,7 +96,7 @@ def check(root):
             run(db, *words)
             run(db, *words)
             assert [p for p, _, _ in calls] == [f"/api/v1/crates/demo/1.0.{i}" for i in [1, 2, 2]]
-            assert all(b[1] - a[1] > 0.95 for a, b in zip(calls, calls[1:]))
+            assert all(b[1] - a[1] >= 1 for a, b in zip(calls, calls[1:]))
             assert all(agent == "fixture/1" for _, _, agent in calls)
             expected = baseline + row(1) + row(2)
             assert run(db, "export") == expected

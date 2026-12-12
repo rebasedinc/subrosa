@@ -14,7 +14,7 @@ on:
         default: windows
         options: [windows, linux-x64, linux-arm64]
       workload:
-        description: All commands, a group (workflows, cold, cargo), or one command such as cold-iggy
+        description: One round, a group (workflows or cold), or one command such as hd-lang
         type: string
         default: all
       baseline:
@@ -27,74 +27,26 @@ env:
   CANDIDATE_SHA: ${{ inputs.sha }}
   SUBROSA_BENCH_BASELINE: ${{ inputs.baseline }}
 jobs:
-  archives:
-    if: inputs.workload == 'all'
-    runs-on: &native runs-on=${{ github.run_id }}/runner=subrosa-bench-${{ inputs.platform }}/env=rebased-ci
-    timeout-minutes: 60
+  measure:
+    runs-on: runs-on=${{ github.run_id }}/runner=subrosa-bench-${{ inputs.platform }}/env=rebased-ci
+    timeout-minutes: ${{ inputs.platform == 'windows' && 135 || 120 }}
+    env:
+      WORKLOAD: ${{ inputs.workload }}
     steps:
-      - &checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - &rust
-        uses: ./.github/actions/rust
-        with:
-          host-triple: ${{ env.HOST_TRIPLE }}
-      - name: Build and verify both native archives
-        shell: bash
-        run: python3 .github/benchmark-host.py --sha "$CANDIDATE_SHA" --prepare --out "$RUNNER_TEMP/archives" --minutes 50
-      - name: Retain archive receipts and binaries
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: ${{ inputs.platform }}-benchmark-archives
-          path: ${{ runner.temp }}/archives/
-          retention-days: 14
-  measure:
-    needs: archives
-    if: ${{ !cancelled() }}
-    strategy:
-      fail-fast: false
-      matrix:
-        group: ${{ fromJSON(inputs.workload == 'all' && '["workflows","cold","cargo"]' || '["selected"]') }}
-    runs-on: *native
-    timeout-minutes: ${{ inputs.platform == 'windows' && 135 || 120 }}
-    permissions:
-      contents: read
-      actions: read
-    env:
-      WORKLOAD: ${{ matrix.group == 'selected' && inputs.workload || matrix.group }}
-    steps:
-      - *checkout
-      - *rust
-      - uses: ./.github/actions/tools
-        if: env.WORKLOAD == 'workflows' || startsWith(env.WORKLOAD, 'daily-')
+      - uses: ./.github/actions/rust
         with:
           host-triple: ${{ env.HOST_TRIPLE }}
       - name: Prepare the Rust targets for the Wasmtime workspace
-        if: env.WORKLOAD == 'cold' || env.WORKLOAD == 'cargo' || endsWith(env.WORKLOAD, '-wasmtime')
+        if: env.WORKLOAD == 'all' || env.WORKLOAD == 'cold' || env.WORKLOAD == 'cold-wasmtime'
         run: rustup target add wasm32-wasip2 wasm32-wasip1 wasm32-unknown-unknown
       - name: Prepare hwloc for the native Windows Iggy build
-        if: runner.os == 'Windows' && (env.WORKLOAD == 'cold' || env.WORKLOAD == 'cold-iggy')
+        if: runner.os == 'Windows' && (env.WORKLOAD == 'all' || env.WORKLOAD == 'cold' || env.WORKLOAD == 'cold-iggy')
         run: python .github/benchmark-hwloc.py
-      - name: Install the pinned Cargo coverage tool
-        if: runner.os == 'Windows' && (env.WORKLOAD == 'workflows' || env.WORKLOAD == 'daily-coverage')
-        shell: pwsh
-        run: |
-          $archive = Join-Path $env:RUNNER_TEMP 'cargo-llvm-cov.zip'
-          $tools = Join-Path $env:RUNNER_TEMP 'cargo-llvm-cov'
-          Invoke-WebRequest 'https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.2/cargo-llvm-cov-x86_64-pc-windows-msvc.zip' -OutFile $archive
-          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne 'cba914b8099201f4133706856fb155926b1dbbb54fb4e309c7af85cd3a3ef8b6') {
-            throw 'The coverage archive has the wrong checksum.'
-          }
-          Expand-Archive -Path $archive -DestinationPath $tools
-          $program = @(Get-ChildItem $tools -Filter cargo-llvm-cov.exe -Recurse)
-          if ($program.Count -ne 1) { throw 'Expected one Cargo coverage executable.' }
-          $program[0].DirectoryName >> $env:GITHUB_PATH
-          & $program[0].FullName llvm-cov --version
-          exit $LASTEXITCODE
-      - name: Prepare the Linux build dependencies and pinned coverage tool
+      - name: Prepare the Linux build dependencies
         if: runner.os == 'Linux'
         shell: bash
         run: |
@@ -102,40 +54,16 @@ jobs:
           sudo apt-get install --no-install-recommends -y libasound2-dev libudev-dev libfontconfig-dev libgit2-dev libhwloc-dev \
             libglib2.0-dev libssl-dev libva-dev libvulkan1 libwayland-dev libx11-dev libx11-xcb-dev \
             libxkbcommon-x11-dev libzstd-dev libsqlite3-dev cmake clang lld llvm gettext-base elfutils musl-tools pkg-config
-          if [[ "$WORKLOAD" != workflows && "$WORKLOAD" != daily-coverage ]]; then exit 0; fi
-          case "$HOST_TRIPLE" in
-            x86_64-unknown-linux-gnu) sha=1e0ed5c64f11e9217f7b9d7c776b3125eab26f27d49313919c909881a2fc7cff ;;
-            aarch64-unknown-linux-gnu) sha=150331cd34177e52ec9aed2e32dfe624714030752b5436595281af15c778e38e ;;
-          esac
-          dir="$RUNNER_TEMP/pinned-coverage"
-          mkdir "$dir"
-          archive="$dir/coverage.tar.gz"
-          curl --proto '=https' --tlsv1.2 -fsSL -o "$archive" \
-            "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.2/cargo-llvm-cov-$HOST_TRIPLE.tar.gz"
-          echo "$sha  $archive" | sha256sum -c -
-          tar -xf "$archive" -C "$dir" cargo-llvm-cov
-          "$dir/cargo-llvm-cov" llvm-cov --version
-          echo "$dir" >> "$GITHUB_PATH"
-      - name: Restore verified archives for paired measurements
-        if: inputs.workload == 'all' && matrix.group != 'cargo'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ARTIFACT: ${{ inputs.platform }}-benchmark-archives
-        run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$ARTIFACT" --dir "$RUNNER_TEMP/archives"
       - name: Run the selected native measurements
         shell: bash
-        timeout-minutes: 114
         run: |
-          assets=()
-          if [[ -d "$RUNNER_TEMP/archives" ]]; then assets=(--assets "$RUNNER_TEMP/archives"); fi
           python3 .github/benchmark-host.py --sha "$CANDIDATE_SHA" --workload "$WORKLOAD" \
-            --out "$RUNNER_TEMP/benchmarks" --minutes 110 "${assets[@]}"
+            --out "$RUNNER_TEMP/benchmarks" --minutes ${{ inputs.platform == 'windows' && 120 || 105 }}
       - name: Retain every completed measurement
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ${{ inputs.platform }}-native-benchmarks-${{ matrix.group }}
+          name: ${{ inputs.platform }}-native-benchmarks
           path: ${{ runner.temp }}/benchmarks/
           if-no-files-found: warn
           retention-days: 14

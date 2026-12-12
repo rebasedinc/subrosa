@@ -721,7 +721,7 @@ fn correctness_record(
 /// The outcome of each case of a test run, by its name, and the counts of the cases that ran and of the passes that
 /// subrosa reused. It reads the records of `sr --format json test`, the lines of libtest that Cargo prints, and the
 /// lines of Nextest. A name can repeat across targets, so each name maps to its outcomes in order.
-fn cases(text: &str) -> (BTreeMap<String, Vec<String>>, u64, u64) {
+pub(super) fn cases(text: &str) -> (BTreeMap<String, Vec<String>>, u64, u64) {
     let (mut all, mut ran, mut reused) = (BTreeMap::<String, Vec<String>>::new(), 0, 0);
     for line in text.lines() {
         if let Ok(record) = Json::parse(line)

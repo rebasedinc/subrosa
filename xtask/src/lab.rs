@@ -5,8 +5,7 @@
 //! A measure runs a base tool and subrosa in turns, `--runs` times each (once by default). The tool that goes first
 //! alternates. The base tool is Cargo, or the tool at `TOOL`, which the first line of its `--version` names:
 //!
-//! - Another `sr`. Two copies of one binary give an A/A run, whose range of ratios is the noise floor of
-//!   `benches/README.md`. An older build gives a before-and-after measure.
+//! - Another `sr`. Two copies of one binary give a control. An older build gives a before-and-after measure.
 //! - Mr. Boxington (`mbx`), with the arguments of Cargo, its cache in the trial, and no remote cache.
 //! - Blaze compiles with its own toolchain. Each trial starts with a private home and copies of its toolchain records.
 //!   Its CPU time includes the compiler. subrosa uses the matching stock nightly. Both tools take clones, not
@@ -23,17 +22,9 @@
 //!
 //! `--own-defaults` gives the base tool its own defaults. Then each measure is a published number and no gate.
 //!
-//! A line gives the median and the range of the wall time and of the CPU time of the process tree of each tool. One
-//! more line gives the median and the range of the ratio of the base tool to subrosa in each turn, for the wall time
-//! and the CPU time. A ratio above 1 means that subrosa took less. Each gate compares this median with the floor of its
-//! row of overview §16.2: 10 for a warm no-op, a second worktree, and a branch switch against Cargo, 2 for the bytes of
-//! the state of subrosa against those of Cargo, and 1 (no slower) for each other gate. The last lines of a run give the
-//! geometric mean of the median ratios of its gates, and each gate below its floor. Each run appends one record of each
-//! measure to `benchmarks/raw/<host>/lab.jsonl`, and `cargo xtask bench report` writes their tables. Linux and Windows
-//! also report median received bytes, opened TCP connections, and retransmitted segments. These counters cover the
-//! whole host, so run the lab on a quiet host. On Linux the first line gives the CPU set of the run, which `taskset`
-//! sets for each tool. Cargo is the binary of its toolchain with an empty `CARGO_HOME`, so it runs with its own
-//! defaults: the sparse index, and curl with HTTP/2.
+//! Release workflows run one pair each. The raw records keep each time and native counter. The report shows
+//! individual observations and separates the 10% timing band from each performance target.
+//! Cargo uses its own toolchain and a private package home. Linux prints the CPU set of the run.
 //!
 //! - `fetch`: compares cold `cargo fetch --locked` with `sr fetch --locked` for corpus locks.
 //!   A second pair uses Cargo's warm archive cache and a fresh subrosa store.
@@ -79,7 +70,6 @@
 //!   The line gives the wall time of each. On a host where each new file is slow, this is the floor of
 //!   a fetch. `unpack --archives DIR` reads a fixture Cargo.lock and its archives from DIR, with no fetch.
 use std::{
-    cell::Cell,
     collections::{BTreeMap, BTreeSet},
     ffi::{OsStr, OsString},
     fmt::Write as _,
@@ -118,6 +108,7 @@ use crate::{
 };
 
 mod fresh;
+mod hd;
 mod hero;
 mod replay;
 mod stale;
@@ -201,8 +192,7 @@ const EDITS: &[(&str, [Edit; 2])] = &[(
 /// One kind of edit of [`EDITS`].
 type Edit = (&'static str, &'static str, Option<&'static str>, &'static str);
 
-/// The runs of each tool in a measure with no `--runs`: one (CONTRIBUTING.md, Long gates). The readiness campaign of
-/// v0.1 repeats a measure with `--runs`.
+/// Each release workload takes one pair. Only a separate diagnostic command accepts `--runs`.
 const RUNS: usize = 1;
 
 /// The bound of one run that fetches or locks a corpus project with empty caches, so it downloads the whole graph. No
@@ -243,20 +233,16 @@ const ORIGINS: &[&str] = &[
     "https://api.github.com/repos/rust-lang/cargo/commits/master",
 ];
 
-/// A quick workflow takes one pair on one pinned project.
+/// Each release workflow runs once. The worktree workflow supplies the cold and warm ripgrep builds.
 const QUICK: &[(&str, &[&str])] = &[
-    ("check", &["check", "ripgrep"]),
-    ("build", &["build", "ripgrep"]),
-    ("edit", &["edit", "ripgrep"]),
-    ("test", &["test", "semver"]),
-    ("doc", &["doc", "ripgrep"]),
+    ("observer", &["observer", "ripgrep"]),
     ("worktree", &["worktree", "ripgrep"]),
-    ("since", &["since", "ripgrep"]),
-    ("coverage", &["coverage", "semver"]),
-    ("lock", &["lock", "ripgrep"]),
-    ("replay", &["replay", "ripgrep"]),
-    ("release", &["build", "--profile", "release", "ripgrep"]),
+    ("hd-lang", &["edit", "hd-lang"]),
+    ("check", &["check", "ripgrep"]),
+    ("test", &["test", "semver"]),
     ("agents", &["agents", "--clients", "5", "ripgrep"]),
+    ("doc", &["doc", "ripgrep"]),
+    ("release", &["build", "--profile", "release", "ripgrep"]),
 ];
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
@@ -265,17 +251,22 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         let [_, name] = args else {
             return Err("usage: cargo xtask lab quick --list|WORKFLOW".to_owned());
         };
+        let daily = QUICK.iter().map(|&(key, args)| (key.to_owned(), args.to_vec()));
+        let cold = bench::CORPUS
+            .iter()
+            .filter(|p| p.bench && p.name != "ripgrep")
+            .map(|p| (format!("cold-{}", p.name), vec!["build", "--profile", "dev", p.name]));
+        let mut workflows = daily.chain(cold);
         if name == "--list" {
-            for (name, workflow) in QUICK {
+            for (name, workflow) in workflows {
                 println!("{name}: {}", workflow.join(" "));
             }
             return Ok(());
         }
-        let (_, workflow) = QUICK
-            .iter()
-            .find(|(case, _)| *case == name)
+        let (_, workflow) = workflows
+            .find(|(case, _)| case == name)
             .ok_or_else(|| format!("unknown quick workflow `{name}`. Run cargo xtask lab quick --list."))?;
-        let args: Vec<_> = workflow.iter().map(|&arg| arg.to_owned()).collect();
+        let args: Vec<_> = workflow.into_iter().map(str::to_owned).collect();
         return run_lab(&args, &command, true);
     }
     run_lab(args, &command, false)
@@ -432,10 +423,8 @@ fn run_lab(args: &[String], command: &[&str], quick: bool) -> Result<(), String>
             profile,
             &mut summary,
         );
-        summary.print();
-        // The records of the measures that ended are true samples, also when a later measure failed.
-        let written = summary.write(&command.join(" "));
-        measured.and(written)
+        measured?;
+        summary.write(&command.join(" "))
     })
 }
 
@@ -453,6 +442,11 @@ fn measure(
         && let Some(cpus) = status.lines().find_map(|line| line.strip_prefix("Cpus_allowed_list:"))
     {
         println!("cpus {}", cpus.trim());
+    }
+    if let [name] = names
+        && let Some(pin) = bench::CORPUS.iter().find(|p| p.name == *name)
+    {
+        summary.versions.insert("project", format!("{name} {}", pin.rev));
     }
     let mut projects = names.iter().copied();
     match verb {
@@ -479,6 +473,12 @@ fn measure(
         "build" | "check" | "test" | "bench" | "doc" | "coverage" => {
             let sr = sr(summary)?;
             projects.try_for_each(|name| workflow(name, runs, (&sr, base), (verb, profile), summary))
+        }
+        "edit" if names == ["hd-lang"] => {
+            if runs != 1 || !matches!(base, Base::Cargo) {
+                return Err("hd-lang requires one pair against Cargo".to_owned());
+            }
+            hd::run(&sr(summary)?, summary)
         }
         "edit" => {
             let sr = sr(summary)?;
@@ -548,23 +548,8 @@ pub(crate) struct Cost {
     cpu: Option<f64>,
     /// The native source for CPU seconds.
     cpu_counter: &'static str,
-    /// The network counters of the host over the run, where the lab reads them.
-    host: Option<Counters>,
-    /// Bytes written to the device during the run ([`Writes`]).
-    device_written: Option<u64>,
     /// The workload peak in the native memory measure of this host.
     pub(crate) memory: process::Memory,
-}
-
-/// The network counters of the host.
-#[derive(Clone, Copy, Debug)]
-struct Counters {
-    /// The bytes received, on each interface but loopback and the tunnels of the lab host.
-    received: u64,
-    /// The TCP connections that the host opened.
-    opens: u64,
-    /// The TCP segments that the host sent again.
-    retransmits: u64,
 }
 
 /// The device counter before a timed run: the count of the bytes that reached the device. It counts the whole device,
@@ -640,87 +625,6 @@ impl Writes {
             .output()
             .ok()?;
         String::from_utf8_lossy(&output.stdout).trim().parse().ok()
-    }
-}
-
-impl Counters {
-    /// The counts from `self` to `later`.
-    fn until(self, later: Self) -> Self {
-        Self {
-            received: later.received.saturating_sub(self.received),
-            opens: later.opens.saturating_sub(self.opens),
-            retransmits: later.retransmits.saturating_sub(self.retransmits),
-        }
-    }
-}
-
-/// The network counters of this host: `/proc/net` on Linux, and physical adapters with `netstat` on Windows.
-/// macOS shares its counters with other work, so it gives `None`.
-fn counters() -> Option<Counters> {
-    if cfg!(target_os = "linux") {
-        // Each line after the two lines of the header: `<interface>: <received bytes> ...`. An ifb device and a
-        // tunnel carry bytes that a real interface counts too.
-        let dev = fs::read_to_string("/proc/net/dev").ok()?;
-        let received = (dev.lines().skip(2))
-            .filter_map(|line| line.split_once(':'))
-            .filter(|(name, _)| {
-                !["lo", "ifb", "tailscale"]
-                    .iter()
-                    .any(|skip| name.trim().starts_with(skip))
-            })
-            .filter_map(|(_, fields)| fields.split_whitespace().next()?.parse::<u64>().ok())
-            .sum();
-        // Two lines start with `Tcp:`: the names, then the values.
-        let snmp = fs::read_to_string("/proc/net/snmp").ok()?;
-        let mut tcp = snmp.lines().filter_map(|line| line.strip_prefix("Tcp:"));
-        let (names, values) = (tcp.next()?, tcp.next()?);
-        let field = |wanted: &str| {
-            (names.split_whitespace().zip(values.split_whitespace()))
-                .find(|(name, _)| *name == wanted)
-                .and_then(|(_, value)| value.parse().ok())
-        };
-        Some(Counters {
-            received,
-            opens: field("ActiveOpens")?,
-            retransmits: field("RetransSegs")?,
-        })
-    } else if cfg!(windows) {
-        // `netstat -e` overcounts bytes on the lab host. Read each physical adapter once.
-        let interfaces = Command::new("pwsh")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "(Get-NetAdapter -Physical | Get-NetAdapterStatistics | Measure-Object ReceivedBytes -Sum).Sum",
-            ])
-            .output()
-            .ok()?;
-        if !interfaces.status.success() {
-            return None;
-        }
-        let received = String::from_utf8(interfaces.stdout).ok()?.trim().parse().ok()?;
-        // A line of each TCP section of `-s`: `Active Opens   = <count>`.
-        let statistics = String::from_utf8(Command::new("netstat").arg("-s").output().ok()?.stdout).ok()?;
-        let sum = |wanted: &str| -> u64 {
-            (statistics.lines())
-                .filter_map(|line| {
-                    line.trim()
-                        .strip_prefix(wanted)?
-                        .trim()
-                        .strip_prefix('=')?
-                        .trim()
-                        .parse::<u64>()
-                        .ok()
-                })
-                .sum()
-        };
-        Some(Counters {
-            received,
-            opens: sum("Active Opens"),
-            retransmits: sum("Segments Retransmitted"),
-        })
-    } else {
-        None
     }
 }
 
@@ -822,20 +726,23 @@ fn capture(file: &Path, dir: &Path, program: &str, args: &[String]) -> Result<()
     write(file, record.finish())
 }
 
-/// Host counters bracket the whole trial. Output decoding and reporting run after its last client exits.
+/// Output decoding and reporting start after the last client exits.
 fn measured(specs: &[ProcessSpec], collect: bool) -> Result<(Cost, Vec<process::ProcessResult>), String> {
     let first = specs.first().ok_or("a workload needs a client")?;
-    let before = collect.then(counters).flatten();
-    let writes = collect.then(|| Writes::start(&first.dir)).flatten();
     let trial = process::measure(specs, collect).map_err(named(&first.program))?;
     Ok((
         Cost {
             wall: trial.wall.as_secs_f64(),
             cpu: trial.cpu.map(|cpu| cpu.as_secs_f64()),
             cpu_counter: trial.cpu_counter,
-            memory: trial.memory,
-            host: before.and_then(|before| counters().map(|after| before.until(after))),
-            device_written: writes.and_then(Writes::bytes),
+            // A single startup sample cannot establish the peak of a command shorter than one interval.
+            memory: if trial.memory.measure == subrosa::format::admission::Measure::ResidentSample
+                && trial.wall < process::SAMPLING
+            {
+                process::Memory::default()
+            } else {
+                trial.memory
+            },
         },
         trial.results,
     ))
@@ -893,7 +800,9 @@ fn mbx_command(mbx: &Path, (cargo, toolchain): (&Path, &str), (tree, trial): (&P
 /// A command of `sr` in `dir` with the store, its private Cargo home, and the arguments of [`sr_toolchain`].
 pub(crate) fn sr_command(sr: &Path, dir: &Path, (store, toolchain): (&Path, &[String]), args: &[&str]) -> Command {
     let mut command = Command::new(sr);
-    command
+    bench::plain(&mut command)
+        .env_remove("RUSTUP_TOOLCHAIN")
+        .env_remove("SUBROSA_JOBS")
         .env("CARGO_HOME", store.with_added_extension("cargo-home"))
         .arg("--set")
         .arg(format!("store={}", store.display()))
@@ -1251,56 +1160,12 @@ impl Turns {
         self.base.push(base);
         self.sr.push(sr);
     }
-
-    /// Prints each sample and a line for each tool of the measure `what`. Then it prints the median and the range of the
-    /// ratio of the cost of the base tool to the cost of subrosa in each turn, which it returns. A ratio above 1 means
-    /// that subrosa took less. Each floor of overview §16.2 is such a ratio.
-    fn report(&self, what: &str) -> Ratio {
-        for (tool, costs) in [(self.name, &self.base), ("sr", &self.sr)] {
-            for (turn, cost) in costs.iter().enumerate() {
-                println!("sample {what} {tool} {turn} {cost:?}");
-            }
-            println!("{what}: {tool} {}", summary(costs));
-        }
-        let pairs = || self.base.iter().zip(&self.sr);
-        let wall: Vec<f64> = pairs().map(|(base, sr)| base.wall / sr.wall).collect();
-        let source = |costs: &[Cost]| same_counter(costs.iter().map(|cost| cost.cpu_counter));
-        let comparable = source(&self.base)
-            .zip(source(&self.sr))
-            .is_some_and(|(base, sr)| self.name == "collector off" || base == sr);
-        let cpu: Vec<f64> = pairs()
-            .filter(|_| comparable)
-            .filter_map(|(base, sr)| {
-                let (base, sr) = (base.cpu?, sr.cpu?);
-                (base > 0.0 && sr > 0.0).then_some(base / sr)
-            })
-            .collect();
-        let mut line = format!(
-            "{what}: {} / sr in each turn, wall {}",
-            self.name,
-            spread(wall.clone(), "")
-        );
-        if cpu.len() == self.base.len() && !cpu.is_empty() {
-            write!(line, ", cpu {}", spread(cpu.clone(), "")).unwrap_or_default();
-        }
-        println!("{line}");
-        Ratio {
-            wall: median(wall),
-            cpu: (cpu.len() == self.base.len() && !cpu.is_empty()).then(|| median(cpu)),
-        }
-    }
 }
 
-/// The medians of the ratios of one measure ([`Turns::report`]).
-struct Ratio {
-    wall: f64,
-    cpu: Option<f64>,
-}
-
-/// Each measure of a run, for the last lines of the run and for its records.
+/// Completed observations of one lab command.
 #[derive(Default)]
 struct Summary {
-    /// One early measurement uses the default build settings and the workflow's primary comparison tool.
+    /// A release workflow uses one pair with the project settings and its primary comparison tool.
     quick: bool,
     /// The base tool runs with its own defaults (`--own-defaults`), so each measure is a published number.
     own: bool,
@@ -1314,13 +1179,12 @@ struct Summary {
     disks: Vec<Disk>,
 }
 
-/// One measure: its name, its base tool, the floor of its gate (none: a published number), its turns, and their medians.
+/// One comparison and its optional target.
 struct Measure {
     what: String,
     base: &'static str,
     floor: Option<u32>,
     turns: Vec<(Cost, Cost)>,
-    ratio: Ratio,
 }
 
 /// The bytes of the state of a base tool and of subrosa after a workload: the logical and the allocated bytes of each.
@@ -1350,82 +1214,54 @@ impl Summary {
         Ok(line)
     }
 
-    /// Prints and keeps the measure `what` of `turns`: a gate with `floor`, or a published number with `--own-defaults`.
+    /// Keeps the measure `what` of `turns`: a gate with `floor`, or a published number with `--own-defaults`.
     fn gate(&mut self, turns: &Turns, what: String, floor: u32) {
         self.keep(turns, what, (!self.own && self.special_mode.is_none()).then_some(floor));
     }
 
-    /// Prints and keeps the measure `what` of `turns`, a published number and no gate.
+    /// Keeps the measure `what` of `turns`, a published number and no gate.
     fn publish(&mut self, turns: &Turns, what: String) {
         self.keep(turns, what, None);
     }
 
     fn keep(&mut self, turns: &Turns, what: String, floor: Option<u32>) {
-        let ratio = turns.report(&what);
+        for (base, sr) in turns.base.iter().zip(&turns.sr) {
+            println!("{what}, {} {:.6} s, sr {:.6} s", turns.name, base.wall, sr.wall);
+        }
         let pairs = turns.base.iter().copied().zip(turns.sr.iter().copied()).collect();
         self.measures.push(Measure {
             what,
             base: turns.name,
             floor,
             turns: pairs,
-            ratio,
         });
     }
 
-    /// Prints and keeps the logical and the allocated bytes of the state of the base tool `base` and of subrosa after
+    /// Scan the private outputs after the final command. Count hard links and shared APFS extents once.
+    fn retained(&mut self, what: String, base: &'static str, paths: [&[PathBuf]; 2]) -> Result<(), String> {
+        let [theirs, ours] = paths.map(|paths| {
+            for path in paths {
+                crate::scratch::wait_for_flushes(path, false).map_err(named(path))?;
+            }
+            let size = subrosa::store::footprint(paths).map_err(|e| e.to_string())?;
+            if size.logical == 0 {
+                return Err(format!("no retained files for {what}"));
+            }
+            Ok((size.logical, size.physical))
+        });
+        self.disk(what, (base, None), [theirs?, ours?]);
+        Ok(())
+    }
+
+    /// Keeps the logical and the allocated bytes of the state of the base tool `base` and of subrosa after
     /// the workload `what` ([`subrosa::store::footprint`]): a gate of the ratio of their allocated bytes with `floor`, or a published number.
     fn disk(&mut self, what: String, (base, floor): (&'static str, Option<u32>), [theirs, ours]: [(u64, u64); 2]) {
-        println!(
-            "{what}: {base} / sr, logical {:.3}, allocated {:.3}",
-            theirs.0 as f64 / ours.0 as f64,
-            theirs.1 as f64 / ours.1 as f64
-        );
         self.disks.push(Disk {
             what,
             base,
             floor: floor.filter(|_| !self.own),
             bytes: [theirs.0, theirs.1, ours.0, ours.1],
         });
-    }
-
-    /// Prints the geometric mean of the median ratios of the gates, then each gate below its floor. The mean never
-    /// replaces the gate of a measure, because it can hide a measure that loses.
-    fn print(&self) {
-        let gates: Vec<(&Measure, u32)> = (self.measures.iter())
-            .filter_map(|measure| Some((measure, measure.floor?)))
-            .collect();
-        if !gates.is_empty() {
-            let mean =
-                |values: Vec<f64>| (values.iter().map(|value| value.ln()).sum::<f64>() / values.len() as f64).exp();
-            let wall = mean(gates.iter().map(|(measure, _)| measure.ratio.wall).collect());
-            let mut line = format!(
-                "summary: geometric mean of the median ratios, wall {wall:.3} of {} gates",
-                gates.len()
-            );
-            let cpu: Vec<f64> = gates.iter().filter_map(|(measure, _)| measure.ratio.cpu).collect();
-            if !cpu.is_empty() {
-                let count = cpu.len();
-                write!(line, ", cpu {:.3} of {count}", mean(cpu)).unwrap_or_default();
-            }
-            println!("{line}");
-        }
-        for (measure, floor) in gates
-            .iter()
-            .filter(|(measure, floor)| measure.ratio.wall < f64::from(*floor))
-        {
-            println!(
-                "summary: sr misses {} against {}: wall {:.3}, floor {floor}",
-                measure.what, measure.base, measure.ratio.wall
-            );
-        }
-        for disk in &self.disks {
-            let [_, theirs, _, ours] = disk.bytes;
-            if let Some(floor) = disk.floor
-                && (theirs as f64 / ours as f64) < f64::from(floor)
-            {
-                println!("summary: sr misses {} against {}: floor {floor}", disk.what, disk.base);
-            }
-        }
     }
 
     /// Appends a record of each measure to `benchmarks/raw/<host>/lab.jsonl`, which `cargo xtask bench report` reads.
@@ -1542,51 +1378,8 @@ fn nanoseconds(seconds: f64) -> u64 {
     Duration::try_from_secs_f64(seconds).map_or(u64::MAX, |time| u64::try_from(time.as_nanos()).unwrap_or(u64::MAX))
 }
 
-/// The median and the range of the times of `costs`, and the median of each counter.
-fn summary(costs: &[Cost]) -> String {
-    let mut line = format!("wall {}", spread(costs.iter().map(|cost| cost.wall).collect(), " s"));
-    if let Some(cpu) = costs.iter().map(|cost| cost.cpu).collect::<Option<Vec<_>>>()
-        && !cpu.is_empty()
-    {
-        write!(line, ", cpu {}", spread(cpu, " s")).unwrap_or_default();
-    }
-    if let Some(written) = costs
-        .iter()
-        .map(|cost| cost.device_written.map(|bytes| bytes as f64))
-        .collect::<Option<Vec<_>>>()
-    {
-        write!(line, ", device writes {}", spread(written, " bytes")).unwrap_or_default();
-    }
-    let host: Vec<Counters> = costs.iter().filter_map(|cost| cost.host).collect();
-    if !host.is_empty() {
-        let median = |field: fn(&Counters) -> u64| median(host.iter().map(|counters| field(counters) as f64).collect());
-        write!(
-            line,
-            ", received {:.1} MB, {} connections, {} retransmits",
-            median(|counters| counters.received) / 1e6,
-            median(|counters| counters.opens),
-            median(|counters| counters.retransmits)
-        )
-        .unwrap_or_default();
-    }
-    line
-}
-
-/// One counter must supply every turn of a tool before the lab reports an aggregate.
-pub(crate) fn same_counter<'a>(mut counters: impl Iterator<Item = &'a str>) -> Option<&'a str> {
-    let first = counters.next()?;
-    (!first.is_empty() && counters.all(|counter| counter == first)).then_some(first)
-}
-
-/// `<median><unit> (<least> to <most>)`.
-pub(crate) fn spread(mut values: Vec<f64>, unit: &str) -> String {
-    values.sort_by(f64::total_cmp);
-    let (least, most) = (values[0], values[values.len() - 1]);
-    format!("{:.3}{unit} ({least:.3} to {most:.3})", median(values))
-}
-
 /// The median of `values`: the middle value, or the mean of the two middle values.
-pub(crate) fn median(mut values: Vec<f64>) -> f64 {
+fn median(mut values: Vec<f64>) -> f64 {
     values.sort_by(f64::total_cmp);
     let middle = values.len() / 2;
     match values.len() % 2 {
@@ -1816,6 +1609,50 @@ fn lock(name: &str, runs: usize, sr: &Path, tracing: bool, summary: &mut Summary
     Ok(())
 }
 
+/// Prepare private source caches outside both timers. Neither tool has built a workspace target yet.
+fn prefetch(
+    (cargo, channel): (&Path, &str),
+    (sr, compiler): (&Path, &[String]),
+    trees: [&Path; 2],
+    trial: &Path,
+) -> Result<(), String> {
+    let args = ["fetch", "--locked"];
+    step(
+        "Cargo sources",
+        &mut cargo_command(cargo, channel, trees[0], &trial.join("home"), &args),
+    )?;
+    step(
+        "Subrosa sources",
+        &mut sr_command(sr, trees[1], (&trial.join("store"), compiler), &args),
+    )
+}
+
+/// Check the ten cases of the pinned semver test harness, including the edited display assertion.
+fn version_tests(command: &Command) -> Result<Cost, String> {
+    let (cost, stdout, _) = ran(command, BUILD, true)?;
+    let (cases, ..) = hero::cases(&stdout);
+    let names = [
+        "test_align",
+        "test_display",
+        "test_eq",
+        "test_ge",
+        "test_gt",
+        "test_le",
+        "test_lt",
+        "test_ne",
+        "test_parse",
+        "test_spec_order",
+    ];
+    if !cases.keys().map(String::as_str).eq(names)
+        || cases
+            .values()
+            .any(|results| !matches!(results.as_slice(), [pass] if matches!(pass.as_str(), "ok" | "passed" | "reused")))
+    {
+        return Err(format!("unexpected semver test_version results {cases:?}"));
+    }
+    Ok(cost)
+}
+
 /// The workflow `verb` of corpus project `name`: cold, warm, a clean rebuild (`build`), and a one-line edit of its leaf
 /// file ([`edit_file`]), in each mode that the verb and the base tool take ([`MODES`]). `test` adds Nextest and a warm
 /// run with no result reuse.
@@ -1830,15 +1667,22 @@ fn workflow(
     if verb == "coverage" && !against_cargo {
         return Err("lab coverage compares with cargo llvm-cov alone".to_owned());
     }
-    // Wasmtime's workspace also contains a WebAssembly-only adapter. Its documented native build selects the CLI.
-    let scope: &[&str] = if name == "wasmtime" && verb == "build" {
-        &["-p", "wasmtime-cli"]
-    } else {
-        &["--workspace"]
+    // Explicit native products exclude the Wasm adapter, Bevy dynamic library and Iggy Kafka gateway.
+    let scope: &[&str] = match name {
+        "wasmtime" if verb == "build" => &["-p", "wasmtime-cli"],
+        "bevy" | "uv" | "zed" if summary.quick => &["-p", name],
+        "iggy" if summary.quick => &["-p", "server"],
+        _ => &["--workspace"],
     };
     let dir = bench::checkout(name)?;
     let channel = bench::project_toolchain(&dir)?;
-    let edit = edit_file(name);
+    let selected_tests = summary.quick && verb == "test";
+    let measure: fn(&Command) -> Result<Cost, String> = if selected_tests {
+        version_tests
+    } else {
+        |command: &Command| timed(command, BUILD)
+    };
+    let edit = edit_file(name).filter(|_| !summary.quick || profile.is_none() && verb != "doc");
     // The tools that join a measure against Cargo: sccache for a clean rebuild, Nextest for tests, and cargo-llvm-cov,
     // which `cargo llvm-cov` runs.
     let companions = against_cargo && !summary.quick;
@@ -1919,6 +1763,14 @@ fn workflow(
                     vec![verb, "--locked"]
                 };
                 sr_args.extend_from_slice(scope);
+                if summary.quick && scope.starts_with(&["-p"]) {
+                    sr_args.push("--isolated");
+                }
+                if selected_tests {
+                    args.extend(["--test", "test_version"]);
+                    sr_args.splice(0..0, ["--format", "json"]);
+                    sr_args.push("crate:test_version");
+                }
                 let (mut base_run, base_target) =
                     base.command((&cargo, &toolchain, &compiler), (base_tree, &trial), (&args, &sr_args));
                 let (mut sr_run, sr_target) = (
@@ -1929,21 +1781,43 @@ fn workflow(
                     base_run.args(["--profile", profile]);
                     sr_run.args(["--profile", profile]);
                 }
+                if summary.quick {
+                    prefetch((&cargo, &toolchain), (sr, &compiler), [base_tree, sr_tree], &trial)?;
+                    base_run.arg("--offline");
+                    sr_run.arg("--offline");
+                }
                 base.prepare(&trial, base_tree)?;
-                let base_timed = || timed(&base_run, BUILD);
-                let sr_timed = || timed(&sr_run, BUILD);
+                let base_timed = || measure(&base_run);
+                let sr_timed = || measure(&sr_run);
                 if let Some(target) = &base_target {
                     remove_tree(target)?;
                 }
                 remove_tree(&sr_target)?;
-                cold.turn(index, base_timed, sr_timed)?;
+                // Alternate which tool starts across projects and phases without repeating a pair.
+                let order = index + bench::CORPUS.iter().position(|p| p.name == name).unwrap_or_default();
+                cold.turn(order, base_timed, sr_timed)?;
+                let retained = |summary: &mut Summary| {
+                    if summary.quick {
+                        let profile = profile.unwrap_or("dev");
+                        summary.retained(
+                            format!("{name} {verb}, {profile}, including home"),
+                            "cargo",
+                            [
+                                &[trial.join("target"), trial.join("home")][..],
+                                &[sr_target.clone(), trial.join("store"), trial.join("store.cargo-home")][..],
+                            ],
+                        )?;
+                    }
+                    Ok::<_, String>(())
+                };
                 base.held(&trial)?;
                 if profile.is_some() {
+                    retained(summary)?;
                     base.release(base_tree, &trial)?;
                     trial.keep = false;
                     continue;
                 }
-                warm.turn(index, base_timed, sr_timed)?;
+                warm.turn(order + 1, base_timed, sr_timed)?;
                 if let Some(nextest) = &nextest {
                     let nextest = || run_nextest(nextest, (&cargo, &toolchain), (base_tree, &trial), config);
                     // A cold run of Nextest pairs with the cold run of subrosa of this turn.
@@ -1960,13 +1834,14 @@ fn workflow(
                     )?;
                 }
                 if verb == "test" {
-                    // A warm run of each test: subrosa reuses no result, as each base tool does. Its first run after the
-                    // change of the manifest is outside the measure.
+                    // Cargo already ran the warm tests without reuse. Only Subrosa changes its settings.
                     for (manifest, text) in &texts {
                         write(manifest, without_reuse(text))?;
                     }
-                    sr_timed()?;
-                    again.turn(index, base_timed, sr_timed)?;
+                    if !summary.quick {
+                        sr_timed()?;
+                    }
+                    again.push(warm.base[index], sr_timed()?);
                     if let Some(nextest) = &nextest {
                         let nextest = || run_nextest(nextest, (&cargo, &toolchain), (base_tree, &trial), config);
                         tested[2].turn(index, || nextest().map(|(cost, _)| cost), sr_timed)?;
@@ -1976,6 +1851,7 @@ fn workflow(
                     }
                 }
                 if verb == "build"
+                    && !summary.quick
                     && let Some(base_target) = &base_target
                 {
                     // A clean rebuild: `target/` goes, and the store or the cache stays warm.
@@ -2007,6 +1883,17 @@ fn workflow(
                 }
                 if let Some(file) = &edit {
                     let after_edit = |tree: &Path, command: &Command| {
+                        if summary.quick {
+                            let patches: &[&str] = if name == "semver" {
+                                &["semver-display.patch", "semver-test.patch"]
+                            } else {
+                                &["ripgrep-leaf.patch"]
+                            };
+                            for patch in patches {
+                                worktree_patch(tree, patch, false)?;
+                            }
+                            return measure(command);
+                        }
                         let path = tree.join(file);
                         let text = fs::read(&path).map_err(named(&path))?;
                         let mut changed = text.clone();
@@ -2022,14 +1909,21 @@ fn workflow(
                         || after_edit(sr_tree, &sr_run),
                     )?;
                 }
+                retained(summary)?;
                 base.release(base_tree, &trial)?;
                 trial.keep = false;
             }
             if let Some(profile) = profile {
-                let package = scope.get(1).copied().unwrap_or(name);
-                summary.publish(&cold, format!("{package} cold build, {profile}"));
+                let scope = scope.join(" ");
+                let what = format!("{name} cold build {scope}, {profile}");
+                if summary.quick {
+                    summary.gate(&cold, what, 1);
+                } else {
+                    summary.publish(&cold, what);
+                }
                 continue;
             }
+            let mode = if selected_tests { "test_version" } else { mode };
             summary.gate(&cold, format!("{name} cold {verb}, {mode}"), 1);
             match verb {
                 "build" | "check" => summary.gate(&warm, format!("{name} warm no-op {verb}, {mode}"), base.floor(10)),
@@ -2205,17 +2099,6 @@ impl Cost {
                 None
             },
             cpu_counter: self.cpu_counter,
-            host: self.host.zip(next.host).and_then(|(a, b)| {
-                Some(Counters {
-                    received: a.received.checked_add(b.received)?,
-                    opens: a.opens.checked_add(b.opens)?,
-                    retransmits: a.retransmits.checked_add(b.retransmits)?,
-                })
-            }),
-            device_written: self
-                .device_written
-                .zip(next.device_written)
-                .and_then(|(a, b)| a.checked_add(b)),
             memory: if self.memory.measure != next.memory.measure {
                 process::Memory::default()
             } else if next.memory.peak > self.memory.peak {
@@ -2338,9 +2221,8 @@ fn worktree_patch(tree: &Path, edit: &str, reverse: bool) -> Result<(), String> 
 /// 4. The first worktree builds again from an empty `target/`.
 ///
 /// Against Cargo, Cargo with sccache joins each turn when sccache is on the `PATH`. The bytes of a tool are those of
-/// its `target/` directories and of its state: their logical bytes, their allocated blocks with each hard link once,
-/// and the bytes that the volume lost over the runs of the tool. Only the last counts a clone once, and each other
-/// writer of the host moves it. The allocated bytes of plain Cargo against those of subrosa are a gate with the floor 2
+/// its targets and store. Count each hard link once. On APFS also count distinct physical extents.
+/// The allocated bytes of plain Cargo against those of subrosa have a floor of 2
 /// (the v0.1 spec: at most half the bytes of the combined `target/` directories).
 fn worktree(
     names: &[&str],
@@ -2379,13 +2261,16 @@ fn worktree(
     tools.push("sr");
     let ours = tools.len() - 1;
     let trees_per_tool = if observed || summary.quick { 2 } else { TREES };
-    // Each step of a project, with the floor of its gate against plain Cargo and against each other tool. Equal work
-    // needs equal cache state, so a first build and a build from an empty `target/` of plain Cargo are published numbers.
+    // Only the release pair has two prepared source caches. The clean rebuild retains different caches.
     let mut steps: Vec<(String, Option<u32>, Option<u32>)> = (1..=trees_per_tool)
         .map(|n| {
             (
                 format!("worktree {n} build"),
-                (n == 2).then_some(10),
+                match n {
+                    1 if summary.quick => Some(1),
+                    2 => Some(10),
+                    _ => None,
+                },
                 (n == 2).then_some(1),
             )
         })
@@ -2398,6 +2283,9 @@ fn worktree(
             Some(1),
         ));
         steps.push(("worktree 1, build from an empty target/".to_owned(), None, Some(1)));
+        if summary.quick {
+            steps.push(("warm no-op build".to_owned(), Some(10), None));
+        }
     }
     let mut turns: Vec<Vec<Vec<Turns>>> = (projects.iter())
         .map(|_| {
@@ -2414,13 +2302,22 @@ fn worktree(
             .as_ref()
             .map(|sccache| Sccache::start(sccache, &trial))
             .transpose()?;
-        // The bytes that the volume lost over the runs of each tool.
-        let lost: Vec<Cell<i128>> = tools.iter().map(|_| Cell::new(0)).collect();
-        let available = || subrosa::sys::fs::free(&trial).map(|(_, available)| i128::from(available));
         let measured = |tool: usize, command: &Command, label: &str| {
-            let before = available().map_err(|error| error.to_string())?;
-            let cost = if observed {
-                let (cost, stdout, _) = ran(command, BUILD, true)?;
+            let cost = if observed || summary.quick {
+                let (cost, stdout) = if observed {
+                    let (cost, out, _) = ran(command, BUILD, true)?;
+                    (cost, out)
+                } else {
+                    let cost = timed(command, BUILD)?;
+                    let tree = command.get_current_dir().ok_or("missing worktree")?;
+                    let mut rg = Command::new(
+                        tree.join("target/debug")
+                            .join(format!("rg{}", std::env::consts::EXE_SUFFIX)),
+                    );
+                    rg.current_dir(tree).args(&WORKTREE_RUN[5..]);
+                    let (_, out, _) = ran(&rg, Duration::from_secs(30), true)?;
+                    (cost, out)
+                };
                 let expected = [
                     "needle lower",
                     "",
@@ -2448,8 +2345,6 @@ fn worktree(
             } else {
                 timed(command, BUILD)?
             };
-            let after = available().map_err(|error| error.to_string())?;
-            lost[tool].set(lost[tool].get() + before - after);
             // The server of sccache runs each compile outside the tree of Cargo, so the combined CPU time and peak are unavailable.
             Ok::<_, String>(if tools[tool] == "cargo+sccache" {
                 Cost {
@@ -2461,7 +2356,10 @@ fn worktree(
                 cost
             })
         };
-        let args = ["build", "--locked", "--workspace"];
+        let mut args = vec!["build", "--locked", "--workspace"];
+        if summary.quick {
+            args.push("--offline");
+        }
         let observed_sr = |binary: &Path, tree: &Path, compiler: &[String], (store, admission): (&str, &str)| {
             let mut command = sr_command(
                 binary,
@@ -2514,6 +2412,10 @@ fn worktree(
                             manifest
                                 .write_all(b"\n[profile.dev]\ndebug = 2\n")
                                 .map_err(named(&cargo_manifest))?;
+                        }
+                    }
+                    if observed || summary.quick {
+                        for tree in of(tool) {
                             write(tree.join("upgrade-input.txt"), b"needle lower\n")?;
                         }
                     }
@@ -2555,12 +2457,15 @@ fn worktree(
                         )?;
                     }
                 }
+                if summary.quick {
+                    prefetch((&cargo, &toolchain), (sr, compiler), [&of(0)[0], &of(ours)[0]], &trial)?;
+                }
                 // Runs `change` then the build of `tree` of each tool, in the order of this trial, and keeps the turn as
                 // step `at` of this project.
                 let mut round = |at: usize, change: &dyn Fn(&Path) -> Result<(), String>, tree: usize| {
                     let mut costs = Vec::new();
                     for offset in 0..tools.len() {
-                        let tool = (index + offset) % tools.len();
+                        let tool = (index + at + offset) % tools.len();
                         let tree = &of(tool)[tree];
                         change(tree)?;
                         let label = at
@@ -2577,9 +2482,12 @@ fn worktree(
                 };
                 for tree in 0..trees_per_tool {
                     round(tree, &|_| Ok(()), tree)?;
+                    if summary.quick && tree == 0 {
+                        round(steps.len() - 1, &|_| Ok(()), tree)?;
+                    }
                 }
                 base.held(&trial)?;
-                if observed {
+                if observed || summary.quick {
                     for (at, patch) in WORKTREE_EDITS.iter().enumerate() {
                         round(trees_per_tool + at, &|tree| worktree_patch(tree, patch, false), 1)?;
                     }
@@ -2593,14 +2501,18 @@ fn worktree(
                         },
                         1,
                     )?;
-                } else {
+                }
+                if !observed {
                     let path = dirs[project].join(edit);
                     let original = read(&path)?;
                     let edited = |n: usize| format!("{original}\nconst _: u32 = {n};\n");
-                    for (at, text) in [edited(1), edited(2), original.clone()].iter().enumerate() {
-                        let write =
-                            |tree: &Path| fs::write(tree.join(edit), text).map_err(|error| format!("{edit}: {error}"));
-                        round(trees_per_tool + at, &write, 1)?;
+                    if !summary.quick {
+                        for (at, text) in [edited(1), edited(2), original.clone()].iter().enumerate() {
+                            let write = |tree: &Path| {
+                                fs::write(tree.join(edit), text).map_err(|error| format!("{edit}: {error}"))
+                            };
+                            round(trees_per_tool + at, &write, 1)?;
+                        }
                     }
                     // A commit of the first worktree of each tool, built outside the measure, then the switch back.
                     for tool in 0..tools.len() {
@@ -2620,7 +2532,8 @@ fn worktree(
             }
             // The bytes of the `target/` of each worktree of each tool, and of its state.
             held.clear();
-            for (tool, lost) in lost.iter().enumerate() {
+            crate::scratch::wait_for_flushes(&trial.join("store"), true).map_err(named(&trial))?;
+            for (tool, _) in tools.iter().enumerate() {
                 let mut paths: Vec<PathBuf> = (trees.iter())
                     .flat_map(|trees| {
                         trees[tool * trees_per_tool..(tool + 1) * trees_per_tool]
@@ -2647,16 +2560,6 @@ fn worktree(
                 };
                 paths.push(trial.join(home));
                 let complete = measure(&paths)?;
-                let mb = |bytes: f64| format!("{:.1} MB", bytes / 1e6);
-                println!(
-                    "{} worktree, trial {index}: {} {} logical, {} allocated, {} physical, {} lost by the volume",
-                    names.join(" "),
-                    tools[tool],
-                    mb(size.logical as f64),
-                    mb(size.allocated as f64),
-                    mb(size.physical as f64),
-                    mb(lost.get() as f64)
-                );
                 held.push((size, complete));
             }
             if !observed {
@@ -2700,7 +2603,7 @@ fn worktree(
     for (tool, theirs) in held.iter().enumerate().take(ours) {
         let floor = (!observed && tools[tool] == "cargo").then_some(2);
         let suffix = if observed { ", observed edit" } else { "" };
-        let what = format!("{} worktree workload, bytes{suffix}", names.join(" "));
+        let what = format!("{} {trees_per_tool} worktrees, excluding home{suffix}", names.join(" "));
         let sizes = [*theirs, held[ours]];
         summary.disk(
             what.clone(),
@@ -2714,7 +2617,7 @@ fn worktree(
             sizes.map(|(size, _)| (size.logical, size.physical)),
         );
         summary.disk(
-            format!("{what}, physical bytes including home"),
+            format!("{} {trees_per_tool} worktrees, including home{suffix}", names.join(" ")),
             (tools[tool], None),
             sizes.map(|(_, size)| (size.logical, size.physical)),
         );
@@ -2853,14 +2756,9 @@ fn since_scope(edit: &str, expected: &BTreeSet<String>, sr: &str) -> Result<(), 
     Ok(())
 }
 
-/// Concurrent clients of the projects `names`: `clients` clients of each project start at once, cold, and the
-/// measure takes them all ([`together`]). subrosa runs the clients of a project in one worktree, with one store for all
-/// of them. Cargo runs them in one worktree with one target directory (shared target), then each in a worktree of its
-/// own (separate targets). Another base tool runs each in a worktree of its own, with one state for all, as it serves
-/// agents. One more cold build of one client of subrosa in each trial gives the ratio of all its clients to it (at
-/// most 1.1 of the wall time and 1.05 of the CPU time, for the clients of one workspace). A check of a warning follows
-/// each trial ([`check_warnings`]). `sr` must pass it. A control that fails it, as Cargo with one target directory for
-/// all worktrees does, gives a published row with that fault in place of a gate.
+/// Start each cold client in its own worktree. Each tool shares its package home and cache across clients.
+/// Check that a warning in one tree stays there. The optional shared-target control can expose stale warnings.
+/// The observer control measures one and five clients of the same workspace.
 fn agents(
     names: &[&str],
     (runs, clients): (usize, usize),
@@ -2905,11 +2803,13 @@ fn agents(
                 }
             }
         }
-        let args = ["build", "--locked", "--workspace"];
+        let mut args = vec!["build", "--locked", "--workspace"];
+        if summary.quick {
+            args.push("--offline");
+        }
         let mut costs: Vec<Vec<Cost>> = vec![Vec::new(); tools.len()];
         // Each control that failed the check of a warning in a trial ([`check_warnings`]).
         let mut faulty = vec![false; tools.len()];
-        let mut single = Vec::new();
         for index in 0..runs {
             let mut trial = scratch(&format!("agents-{index}"))?;
             let clean = || {
@@ -2918,18 +2818,15 @@ fn agents(
                     .flatten()
                     .try_for_each(|tree| remove_tree(&tree.join("target")))
             };
-            // One client of subrosa, in the worktree of the first project, with a store of its own.
             clean()?;
-            let (_, _, compiler) = &projects[0];
-            single.push(timed(
-                &sr_command(
-                    sr,
-                    &trees[0][group(tools.len() - 1).start],
-                    (&trial.join("single"), compiler),
-                    &args,
-                ),
-                BUILD,
-            )?);
+            if summary.quick {
+                prefetch(
+                    (&cargo, &toolchain),
+                    (sr, &projects[0].2),
+                    [&trees[0][0], &trees[0][per_tool]],
+                    &trial,
+                )?;
+            }
             let command = |label: &str, name: &str, tree: &Path, compiler: &[String]| match label {
                 "sr" => sr_command(sr, tree, (&trial.join("store"), compiler), &args),
                 "cargo (shared target)" => {
@@ -2937,9 +2834,7 @@ fn agents(
                     command.env("CARGO_TARGET_DIR", trial.join(format!("target-{name}")));
                     command
                 }
-                "cargo (separate targets)" => {
-                    cargo_command(&cargo, &toolchain, tree, &trial.join("home-separate"), &args)
-                }
+                "cargo (separate targets)" => cargo_command(&cargo, &toolchain, tree, &trial.join("home"), &args),
                 _ => {
                     let paths = (cargo.as_path(), toolchain.as_str(), compiler);
                     let (mut command, _) = base.command(paths, (tree, &trial), (&args, &args));
@@ -2949,12 +2844,9 @@ fn agents(
             };
             for offset in 0..tools.len() {
                 let tool = (index + offset) % tools.len();
-                clean()?;
                 let mut commands = Vec::new();
                 for ((name, _, compiler), trees) in projects.iter().zip(trees) {
                     for client in 0..clients {
-                        let same = matches!(tools[tool], "sr" | "cargo (shared target)");
-                        let client = if same { 0 } else { client };
                         commands.push(command(tools[tool], name, &trees[group(tool).start + client], compiler));
                     }
                 }
@@ -2962,6 +2854,21 @@ fn agents(
                 if tools[tool] != "sr" {
                     base.held(&trial)?;
                 }
+            }
+            if summary.quick {
+                let [mut stock, mut candidate] = [0, 1].map(|tool| {
+                    trees[0][group(tool)]
+                        .iter()
+                        .map(|tree| tree.join("target"))
+                        .collect::<Vec<_>>()
+                });
+                stock.push(trial.join("home"));
+                candidate.extend([trial.join("store"), trial.join("store.cargo-home")]);
+                summary.retained(
+                    format!("{} {clients} worktrees, including home", names[0]),
+                    tools[0],
+                    [&stock, &candidate],
+                )?;
             }
             for ((name, _, compiler), trees) in projects.iter().zip(trees) {
                 let verdicts = check_warnings(
@@ -2972,7 +2879,7 @@ fn agents(
                 )?;
                 for (tool, fault) in verdicts.into_iter().enumerate() {
                     match (tools[tool], fault) {
-                        ("sr", Some(fault)) => return Err(fault),
+                        (_, Some(fault)) if summary.quick || tools[tool] == "sr" => return Err(fault),
                         (_, Some(fault)) => {
                             println!("summary: {fault}");
                             faulty[tool] = true;
@@ -2984,7 +2891,7 @@ fn agents(
             trial.keep = false;
         }
         let ours = tools.len() - 1;
-        let what = format!("{} cold, {clients} clients of each", names.join(" "));
+        let what = format!("{} cold, {clients} distinct worktrees per project", names.join(" "));
         for (tool, name) in tools.iter().enumerate().take(ours) {
             let mut turns = Turns::of(name);
             for (theirs, sr) in costs[tool].iter().zip(&costs[ours]) {
@@ -2996,11 +2903,6 @@ fn agents(
                 false => summary.gate(&turns, what.clone(), 1),
             }
         }
-        let mut turns = Turns::of("sr (one client)");
-        for (one, all) in single.iter().zip(&costs[ours]) {
-            turns.push(*one, *all);
-        }
-        summary.publish(&turns, format!("{what}, against one client of subrosa"));
         Ok(())
     })?;
     work.keep = false;
@@ -3506,11 +3408,22 @@ fn observer(name: &str, runs: usize, sr: &Path, summary: &mut Summary) -> Result
     bench::with_trees(&project, 1, bench::Checkout::Worktree, |trees| {
         let tree = &trees[0];
         let mut work = scratch("observer")?;
-        let build = |store: &Path| sr_command(sr, tree, (store, &compiler), &["build", "--locked", "--workspace"]);
+        let build = |store: &Path| {
+            sr_command(
+                sr,
+                tree,
+                (store, &compiler),
+                &["build", "--locked", "--offline", "--workspace"],
+            )
+        };
         let shared = work.join("warm");
         step(
             "import the observer workspace",
             &mut sr_command(sr, tree, (&shared, &compiler), &["import"]),
+        )?;
+        step(
+            "prepare the observer sources",
+            &mut sr_command(sr, tree, (&shared, &compiler), &["fetch", "--locked"]),
         )?;
         let mut warm = Turns::of("collector off");
         let mut single = Turns::of("collector off");
@@ -3535,6 +3448,11 @@ fn observer(name: &str, runs: usize, sr: &Path, summary: &mut Summary) -> Result
             single.turn(turn, || clients(1, false), || clients(1, true))?;
             cold.turn(turn, || clients(5, false), || clients(5, true))?;
         }
+        let mut scaling = Turns::of("sr (one client)");
+        for (&one, &five) in single.sr.iter().zip(&cold.sr) {
+            scaling.push(one, five);
+        }
+        summary.publish(&scaling, format!("{name} cold, one / five clients in one worktree"));
         summary.publish(&warm, format!("{name} warm no-op, collector off / on"));
         summary.publish(&single, format!("{name} cold, one client, collector off / on"));
         summary.publish(&cold, format!("{name} cold, five clients, collector off / on"));
@@ -3972,7 +3890,7 @@ fn unpack_one(
     unpack.finish().map_err(|error| failed(&error))
 }
 
-/// Checks file names, contents, and link targets against the host tar after timing ends.
+/// Compare names, contents and link targets with a reference tree outside the timer.
 fn check_tree(expected: &Path, actual: &Path) -> std::io::Result<()> {
     let names = |dir| -> std::io::Result<BTreeSet<OsString>> {
         fs::read_dir(dir)?
@@ -3981,22 +3899,22 @@ fn check_tree(expected: &Path, actual: &Path) -> std::io::Result<()> {
     };
     let expected_names = names(expected)?;
     if expected_names != names(actual)? {
-        return Err(std::io::Error::other("the entry names differ from tar"));
+        return Err(std::io::Error::other("the entry names differ from the reference"));
     }
     for name in expected_names {
         let (expected, actual) = (expected.join(&name), actual.join(name));
         let kind = fs::symlink_metadata(&expected)?.file_type();
         if kind != fs::symlink_metadata(&actual)?.file_type() {
-            return Err(std::io::Error::other("the entry kind differs from tar"));
+            return Err(std::io::Error::other("the entry kind differs from the reference"));
         }
         if kind.is_dir() {
             check_tree(&expected, &actual)?;
         } else if kind.is_symlink() {
             if fs::read_link(&expected)? != fs::read_link(&actual)? {
-                return Err(std::io::Error::other("the link target differs from tar"));
+                return Err(std::io::Error::other("the link target differs from the reference"));
             }
         } else if fs::read(&expected)? != fs::read(&actual)? {
-            return Err(std::io::Error::other("the file contents differ from tar"));
+            return Err(std::io::Error::other("the file contents differ from the reference"));
         }
     }
     Ok(())

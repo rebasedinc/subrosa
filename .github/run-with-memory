@@ -11,6 +11,11 @@ group="/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)"
 mkdir "$group/work"
 echo "$$" > "$group/work/cgroup.procs"
 echo +memory > "$group/cgroup.subtree_control"
+if [[ ${1-} == --benchmark ]]; then
+  shift
+  # The populated work group cannot delegate memory. Make trials its siblings under the same limits.
+  export SUBROSA_BENCH_CGROUP="$group"
+fi
 
 # Only a recovery test that passed records its kernel victim count. Each invocation gets its own file.
 SUBROSA_CI_OOM_REPORT=$(mktemp)

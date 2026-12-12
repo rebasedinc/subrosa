@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 import platform
-import plistlib
 import re
 import shlex
 import signal
@@ -19,68 +18,36 @@ import zipfile
 from pathlib import Path
 
 
-def known_tokio_failure(status, log):
-    """Match stock Cargo's complete Windows diagnostic for the two Unix-only benchmarks."""
-    if status != 1:
-        return False
-    header = "error: `cargo check --workspace --all-targets --locked --offline --quiet` failed in "
-    errors = [line.strip() for line in log.splitlines() if line.lstrip().startswith(("error", "fatal error"))]
-    if not errors or not (errors[0].startswith(header) and errors[0].endswith(" (101):")):
-        return False
-    expected = [line for name in ("fs", "signal") for line in (
-        f"error[E0601]: `main` function not found in crate `{name}`",
-        f'error: could not compile `benches` (bench "{name}") due to 1 previous error',
-    )]
-    # The release harness can report its failure after the resource collector reports the Cargo exit.
-    footer = errors[-2:] if errors[-1] == "error: lab capture failed" else errors[-1:]
-    if re.fullmatch(r"error: (?:.*[\\/])?cargo(?:\.exe)?: it exited with code 1", footer[0], re.IGNORECASE):
-        del errors[-len(footer):]
-    return sorted(errors[1:]) == sorted(expected)
-
-
-DAILY = "check build edit test doc worktree since coverage lock replay release agents".split()
-PRODUCT_BENCHES = {"micro", "runtime-micro", "engine"}
-
-
-def workloads(selection, system, candidate, same, previous):
-    """Select commands before building archives or starting a measurement."""
+def workloads(selection, listing, previous):
+    """Use the release driver's inventory. Each command owns one distinct observation per phase."""
     lab = ["cargo", "xtask", "lab"]
-    bench = ["cargo", "xtask", "bench"]
-    workflows = {
-        "aa": [*lab, "build", "--runs", "1", "--against", same, "ripgrep"],
-        "observer": [*lab, "observer", "--runs", "1", "ripgrep"],
-        **{"daily-" + name: [*lab, "quick", name] for name in DAILY},
-        **{"fresh-" + name: [*lab, "fresh-tests", "--runs", "1", "--against", previous, name]
-           for name in ("semver", "ripgrep", "tokio", "uv", "zed")},
-        "worktree-disk": [*lab, "disk"],
-        "micro": [*bench, "micro"],
-        "runtime-micro": [*bench, "rt"],
-        "engine": [*bench, "engine", candidate],
-    }
-    projects = "semver image serde_json ripgrep tokio uv bevy wasmtime zed iggy".split()
-    cold = {"cold-" + name: [*lab, "build", "--runs", "1", "--profile", "dev", name] for name in projects}
-    cargo = {}
-    for name in [*projects, "ws-100-f4-k3", "ws-1000-f4-k3", "ws-10000-f4-k3"]:
-        command = [*bench, "cargo", "--trials", "1", "--project", name]
-        if system == "Windows" and name == "tokio":
-            cargo["cargo-tokio"] = [*command, "--scenario", "metadata", "--scenario", "locked-resolve"]
-            cargo["cargo-tokio-build"] = [*command, "--scenario", "check-cold", "--scenario", "check-noop",
-                                         "--scenario", "check-edit"]
-        else:
-            cargo["cargo-" + name] = command
-    groups = {"workflows": workflows, "cold": cold, "cargo": cargo}
-    if selection in groups:
-        return groups[selection]
-    commands = workflows | cold | cargo
+    workflows = {}
+    cold = {}
+    for line in listing.splitlines():
+        name, separator, _ = line.partition(": ")
+        if not separator or not re.fullmatch("[a-z0-9_-]+", name):
+            raise ValueError(f"Invalid quick workflow: {line}")
+        group = cold if name.startswith("cold-") else workflows
+        if name in group or name in {"fresh-uv", "all", "workflows", "cold", "report"}:
+            raise ValueError(f"Duplicate quick workflow: {name}")
+        group[name] = [*lab, "quick", name]
+    if not cold or not workflows:
+        raise ValueError("Incomplete release inventory")
+    workflows["fresh-uv"] = [*lab, "fresh-tests", "--against", previous, "uv"]
+    commands = workflows | cold
     if selection == "all":
         return commands
+    if selection in ("workflows", "cold"):
+        return workflows if selection == "workflows" else cold
     if selection in commands:
         return {selection: commands[selection]}
-    raise ValueError(f"Unknown workload for {system}: {selection}. Choose from {', '.join([*groups, *commands])}")
+    raise ValueError(f"Unknown workload {selection}. Choose all, workflows, cold or {', '.join(commands)}")
 
 
 def run_host(args):
     source = Path.cwd()
+    if args.minutes < 2:
+        raise ValueError("Reserve at least two minutes for the run and report")
     if not all(re.fullmatch("[0-9a-f]{40}", sha) for sha in (args.sha, args.baseline)):
         raise ValueError("The candidate and baseline need full commit IDs")
     subprocess.run(["git", "merge-base", "--is-ancestor", args.sha, "HEAD"], cwd=source, check=True)
@@ -88,14 +55,17 @@ def run_host(args):
     if subprocess.check_output(["git", "status", "--porcelain"], cwd=source):
         raise ValueError("The benchmark driver checkout contains local changes")
     out = Path(args.out).resolve()
+    if out.is_relative_to(source):
+        raise ValueError("Keep the results outside the driver checkout")
     out.mkdir(parents=True, exist_ok=False)
-    scratch_dir = tempfile.TemporaryDirectory(prefix="sb1-", dir=Path.home() if platform.system()=="Linux" else None)
+    scratch_dir = tempfile.TemporaryDirectory(prefix="sb1-", dir=Path.home() if platform.system() == "Linux" else None)
     scratch = Path(scratch_dir.name)
     started = time.monotonic()
     deadline = started + args.minutes * 60
-    env = dict(os.environ)
+    env = {key: value for key, value in os.environ.items() if not key.startswith("SUBROSA_")}
     # Each archive must report the revision of its own checkout.
-    for inherited in ("DM_SOURCE_REVISION", "DM_SOURCE_STATE", "RUSTC_WRAPPER", "CARGO_TARGET_DIR"):
+    for inherited in ("DM_SOURCE_REVISION", "DM_SOURCE_STATE", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER",
+                      "CARGO_TARGET_DIR", "CARGO_BUILD_JOBS"):
         env.pop(inherited, None)
     windows = os.name == "nt"
     linux = platform.system() == "Linux"
@@ -106,57 +76,34 @@ def run_host(args):
         temporary.symlink_to(scratch, target_is_directory=True)
         env["TMPDIR"] = str(temporary)
     suffix = ".exe" if windows else ""
-    candidate = scratch / "candidate"
-    same = out / ("aa-sr" + suffix)
-    assets = Path(args.assets).resolve() if args.assets else out
+    assets = Path(args.assets).resolve() if args.assets else (out if args.prepare else scratch)
     previous = assets / ("baseline-sr" + suffix)
-    commands = workloads(args.workload, platform.system(), candidate, same, previous)
-    needs_baseline = args.prepare or any(label.startswith("fresh-") for label in commands)
+    commands = {}
     copies = {}
-    boundaries = {}
     failures = []
     finished = set()
-
-    def written(cwd):
-        if linux:
-            device = os.stat(cwd).st_dev
-            block = Path(f"/sys/dev/block/{os.major(device)}:{os.minor(device)}").resolve()
-            if (block/"partition").is_file():
-                block = block.parent
-            return int((block/"stat").read_text().split()[6])*512
-        if windows:
-            query = "(Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -Filter " + chr(34) + "Name='_Total'" + chr(34) + ").DiskWriteBytesPersec"
-            return int(subprocess.check_output(["powershell.exe","-NoLogo","-NoProfile","-NonInteractive","-Command",query],timeout=20).strip())
-        sample = plistlib.loads(subprocess.check_output(["/usr/sbin/ioreg","-a","-r","-c","IOBlockStorageDriver"],timeout=10))
-        counts = [node["Statistics"]["Bytes (Write)"] for node in sample if "Bytes (Write)" in node.get("Statistics",{})]
-        if not counts:
-            raise RuntimeError("The Mac returned no storage device counter")
-        return sum(counts)
+    accepted = 0
 
     def run(label, command, cwd, *, measured=False):
-        remaining = int(deadline - time.monotonic())
-        if remaining < 60:
+        remaining = int(deadline - time.monotonic()) - (45 if measured else 0)
+        if remaining < (60 if measured else 1):
             raise RuntimeError("The host measurement deadline expired")
         command = list(map(str, command))
         settings = env.copy()
         if measured:
             settings["SUBROSA_BENCH_BASELINES"] = str(out / "raw" / label)
-        if measured and (label.startswith("cargo-") or label in ("worktree-disk","micro","runtime-micro","engine")):
-            capture = out / (label + ".resources.json")
-            command = ["cargo", "xtask", "lab", "capture", str(capture), str(cwd), "--", *command]
-            cwd = source
         if measured and linux:
             # sudo-rs clears these paths when it starts the memory scope.
             paths = ("SUBROSA_BENCH_SR", "SUBROSA_BENCH_BASELINES", "TMPDIR")
-            command = [str(source / ".github/run-with-memory"), "taskset", "-c", "2-7", "env",
+            command = [str(source / ".github/run-with-memory"), "--benchmark", "taskset", "-c", "2-7", "env",
                        *(f"{key}={settings[key]}" for key in paths if key in settings), *command]
         print(f"{label}: {shlex.join(command)}", flush=True)
-        writes_before = written(cwd) if measured else None
         mark = time.monotonic()
         free_before = shutil.disk_usage(cwd).free
-        log_path = out / (label + ".log")
+        log_path = out / ("raw/report.md" if label == "report" else label + ".log")
         with log_path.open("w", encoding="utf-8") as log:
-            proc = subprocess.Popen(command, cwd=cwd, stdout=log, stderr=subprocess.STDOUT, env=settings,
+            stderr = None if label in ("workloads", "report") else subprocess.STDOUT
+            proc = subprocess.Popen(command, cwd=cwd, stdout=log, stderr=stderr, env=settings,
                                     start_new_session=not windows)
             try:
                 status = proc.wait(timeout=remaining)
@@ -173,32 +120,28 @@ def run_host(args):
                 proc.wait(timeout=15)
                 status = 124
         elapsed = time.monotonic() - mark
-        written_bytes = written(cwd) - writes_before if writes_before is not None else None
-        receipt = {"host_device_writes_bytes": written_bytes, "step": label, "argv": command, "status": status,
+        # This receipt covers setup and cleanup. Only the lab measures the retained files of each tool.
+        receipt = {"host_device_writes_bytes": None, "step": label, "argv": command, "status": status,
                    "host_allocated_delta_bytes": free_before - shutil.disk_usage(cwd).free,
-                   "wall_seconds": round(elapsed, 3), "log": log_path.name,
+                   "wall_seconds": round(elapsed, 3), "log": log_path.relative_to(out).as_posix(),
                    "finished_utc": datetime.datetime.now(datetime.timezone.utc).isoformat()}
         with (out / "steps.jsonl").open("a") as stream:
             stream.write(json.dumps(receipt) + "\n")
         if measured:
             finished.add(label)
         if status:
-            log_text = log_path.read_text(encoding="utf-8", errors="replace")
-            print(log_text[-2500:], flush=True)
-            if windows and label == "cargo-tokio-build" and known_tokio_failure(status, log_text):
-                boundaries[label] = {"exit": status, "upstream_benchmarks": ["fs", "signal"],
-                                     "diagnostic": "E0601", "log": log_path.name}
-                (out / "platform-boundaries.json").write_text(json.dumps(boundaries, indent=2) + "\n")
-                return log_path
+            with log_path.open("rb") as log:
+                log.seek(max(0, log_path.stat().st_size - 2500))
+                print(log.read().decode(errors="replace"), flush=True)
             if measured:
                 failures.append(f"{label} exited {status}")
-                return log_path
+                return None
             raise RuntimeError(f"{label} exited {status}")
         return log_path
 
     def checkout(role, revision):
         tree = scratch / role
-        run(role + "-clone", ["git", "clone", "--local", "--no-checkout", str(source), str(tree)], source)
+        run(role + "-clone", ["git", "clone", "--shared", "--no-checkout", str(source), str(tree)], source)
         run(role + "-checkout", ["git", "checkout", "--detach", revision], tree)
         head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tree, text=True).strip()
         if head != revision or subprocess.check_output(["git", "status", "--porcelain"], cwd=tree):
@@ -210,7 +153,7 @@ def run_host(args):
         if args.assets:
             record = json.loads((assets / "binaries.json").read_text())[role]
         else:
-            tree = candidate if role == "candidate" else checkout(role, revision)
+            tree = checkout(role, revision)
             run(role + "-archive", ["cargo", "xtask", "dist", "build"], tree)
             directory = tree / "target/dist/release"
             archive, = [p for p in directory.iterdir() if p.name.endswith((".tar.gz", ".zip"))]
@@ -242,14 +185,14 @@ def run_host(args):
         return file
 
     try:
+        if not args.prepare:
+            listing = run("workloads", ["cargo", "xtask", "lab", "quick", "--list"], source)
+            commands = workloads(args.workload, listing.read_text(), previous)
+        needs_baseline = args.prepare or "fresh-uv" in commands
         if needs_baseline and args.sha == args.baseline:
             raise ValueError("Test scheduling needs two different product commits")
-        checkout("candidate", args.sha)
-        if linux and platform.machine()=="x86_64":
-            run("shell-prerequisites", ["dpkg-query","-W","bash","zsh","fish"], candidate)
-            shutil.copy2("/etc/os-release",out/"os-release")
         run("host", ["cargo", "xtask", "bench", "host"], source)
-        run("compiler", ["rustc", "-vV"], candidate)
+        run("compiler", ["rustc", "-vV"], source)
         if windows:
             run("hardware", ["powershell", "-NoProfile", "-Command",
                 "$ErrorActionPreference = 'Stop'; "
@@ -258,34 +201,16 @@ def run_host(args):
                 "Get-Volume -DriveLetter C | Format-List FileSystem,Size,SizeRemaining; "
                 "if (Get-CimInstance Win32_Service -Filter \"Name='WinDefend'\") { "
                 "Get-MpComputerStatus | Format-List RealTimeProtectionEnabled "
-                "} else { 'Microsoft Defender service: not installed' }"], candidate)
+                "} else { 'Microsoft Defender service: not installed' }"], source)
         elif linux:
-            run("hardware", ["lscpu"], candidate)
-            run("storage", ["lsblk", "-o", "NAME,TYPE,SIZE,FSTYPE,MOUNTPOINTS"], candidate)
+            run("hardware", ["lscpu"], source)
+            run("storage", ["lsblk", "-o", "NAME,TYPE,SIZE,FSTYPE,MOUNTPOINTS"], source)
         else:
-            power = run("power", ["pmset", "-g", "batt"], candidate).read_text()
+            power = run("power", ["pmset", "-g", "batt"], source).read_text()
             if "AC Power" not in power:
                 raise RuntimeError("The Mac needs AC power for the benchmark")
-            run("hardware", ["sysctl", "hw.model", "hw.ncpu", "hw.memsize", "machdep.cpu.brand_string"], candidate)
-        if args.prepare or any(not label.startswith("cargo-") and label not in PRODUCT_BENCHES for label in commands):
-            program = executable("candidate", args.sha)
-            env["SUBROSA_BENCH_SR"] = str(program)
-            if not args.assets:
-                if linux and platform.machine() == "x86_64":
-                    for shell, check in [("bash", "-n"), ("zsh", "-n"), ("fish", "--no-execute")]:
-                        script = run("completion-" + shell, [program, "completions", shell], candidate)
-                        run("parse-" + shell, [shell, check, script], candidate)
-                cargo_file = Path(subprocess.check_output(["rustup", "which", "cargo"], cwd=candidate, text=True).strip())
-                stock_version = subprocess.check_output([str(cargo_file), "--version"], text=True).strip()
-                with cargo_file.open("rb") as stream:
-                    stock_hash = hashlib.file_digest(stream, "sha256").hexdigest()
-                empty_path = subprocess.check_output([str(program), "--version"], env={**env, "PATH":""}, text=True).strip()
-                if empty_path != copies["candidate"]["version"]:
-                    raise ValueError(f"The executable reports {empty_path} with an empty PATH")
-                (out / "distribution.json").write_text(json.dumps({**copies["candidate"], "cargo_version":stock_version,
-                    "cargo_bytes":cargo_file.stat().st_size,"cargo_sha256":stock_hash,"starts_with_empty_path":True}, indent=2) + "\n")
-            if "aa" in commands and not args.prepare:
-                shutil.copy2(program, same)
+            run("hardware", ["sysctl", "hw.model", "hw.ncpu", "hw.memsize", "machdep.cpu.brand_string"], source)
+        env["SUBROSA_BENCH_SR"] = str(executable("candidate", args.sha))
         if needs_baseline:
             executable("baseline", args.baseline)
             if copies["candidate"]["exe_sha256"] == copies["baseline"]["exe_sha256"]:
@@ -294,27 +219,39 @@ def run_host(args):
             return
         # The lab and its resource collector execute the release driver.
         run("driver-release-harness", ["cargo", "build", "--locked", "--release", "-p", "xtask"], source)
-        if any(label.startswith("daily-") for label in commands):
-            listing = run("daily-list", ["cargo", "xtask", "lab", "quick", "--list"], source)
-            names = [line.split(": ", 1)[0] for line in listing.read_text().splitlines() if ": " in line]
-            if names != DAILY:
-                raise ValueError(f"The harness lists unexpected daily workflows: {names}")
-        # Build the product's benchmark tools before the resource collector starts.
-        unavailable = set()
-        for label, uses, prepare in (
-            ("product-harness", PRODUCT_BENCHES, ["cargo", "xtask", "bench", "host"]),
-            ("product-release-harness", {"runtime-micro", "engine"}, ["cargo", "build", "--release", "--locked", "-p", "xtask"]),
-            ("product-model", {"micro"}, ["cargo", "bench", "--locked", "--bench", "model", "--no-run"]),
-        ):
-            if (commands.keys() & uses) - unavailable:
-                try:
-                    run(label, prepare, candidate)
-                except RuntimeError as error:
-                    failures.append(str(error))
-                    unavailable.update(uses)
+        raw = out / "raw"
         for label, command in commands.items():
-            if label not in unavailable:
-                run(label, command, candidate if label in PRODUCT_BENCHES else source, measured=True)
+            if deadline - time.monotonic() < 105:
+                failures.append("out of time for another workflow")
+                break
+            if run(label, command, source, measured=True) is None:
+                continue
+            # Only successful commands enter the report. Preserve any partial files beside the command log.
+            folder = raw / label
+            records = list(folder.glob("*/lab.jsonl"))
+            if len(records) != 1 or not records[0].stat().st_size:
+                failures.append(f"{label} produced no unique lab record")
+                continue
+            record = records[0]
+            host = raw / record.parent.name
+            host.mkdir(exist_ok=True)
+            with (host / "lab.jsonl").open("ab") as stream:
+                stream.write(record.read_bytes())
+            (record.parent / "host.json").replace(host / "host.json")
+            record.unlink()
+            record.parent.rmdir()
+            folder.rmdir()
+            accepted += 1
+        raw.mkdir(exist_ok=True)
+        if accepted:
+            env["SUBROSA_BENCH_BASELINES"] = str(raw)
+            run("report", ["cargo", "xtask", "bench", "report"], source)
+        with (raw / "report.md").open("a", encoding="utf-8") as stream:
+            stream.write(f"Completed {accepted} of {len(commands)} commands.\n\n")
+            for message in failures:
+                stream.write(f"- {message}\n")
+            for name in sorted(commands.keys() - finished):
+                stream.write(f"- {name} did not start\n")
         if failures:
             raise RuntimeError(", ".join(failures))
     finally:
@@ -332,8 +269,7 @@ if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser()
     parser.add_argument("--sha", required=True)
-    # The Windows supervisor assigns each client a PDB endpoint. Older archives key that endpoint as a test input.
-    baseline = "3a6f697aafd87111a5b295fc9bf4e6773a893db4" if os.name == "nt" else "d64127b8a8ad73afdd31c8eba1d75076dc450fdc"
+    baseline = "c2aeb142d5381054eb7516235b3125552165c550"  # subrosa-v0.1.0
     parser.add_argument("--baseline", default=os.environ.get("SUBROSA_BENCH_BASELINE") or baseline)
     parser.add_argument("--out", required=True)
     parser.add_argument("--minutes", type=int, required=True)

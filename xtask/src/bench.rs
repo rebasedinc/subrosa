@@ -62,8 +62,7 @@ pub(crate) enum Oracle {
     Plan(&'static [&'static str]),
 }
 
-/// The corpus (overview §16.2): well-known third-party projects at upstream
-/// releases. It holds none of the owner's projects, so no result can favor them.
+/// The corpus (overview §16.2) pins third-party releases and the revision of the hd-lang regression.
 /// The oracle corpus is 24 projects and sqlx, which reads files
 /// that rustc does not report. uv, bevy, wasmtime, and zed join the projects of
 /// [`LARGE`] in the plan-only oracle.
@@ -146,6 +145,14 @@ pub(crate) const CORPUS: &[Project] = &[
         rev: "71f29618ba04917fded0ef5cd085c206fef0ee49",
         edit: None,
         bench: true,
+        oracle: Oracle::Out,
+    },
+    Project {
+        name: "hd-lang",
+        url: "https://github.com/HerringtonDarkholme/hd-lang.git",
+        rev: "19b08b83dfe66303f7273a8d84056feb1f771183",
+        edit: None,
+        bench: false,
         oracle: Oracle::Out,
     },
     Project {
@@ -477,7 +484,12 @@ fn host_json() -> String {
     };
     field(&mut w, "os", std::env::consts::OS);
     field(&mut w, "arch", std::env::consts::ARCH);
-    field(&mut w, "kernel", &capture("uname", &["-sr"]));
+    let kernel = if cfg!(windows) {
+        capture("cmd", &["/c", "ver"])
+    } else {
+        capture("uname", &["-sr"])
+    };
+    field(&mut w, "kernel", &kernel);
     if cfg!(target_os = "macos") {
         field(&mut w, "cpu", &capture("sysctl", &["-n", "machdep.cpu.brand_string"]));
         field(&mut w, "model", &capture("sysctl", &["-n", "hw.model"]));
@@ -489,11 +501,31 @@ fn host_json() -> String {
             "power",
             capture("pmset", &["-g", "batt"]).lines().next().unwrap_or_default(),
         );
+    } else if cfg!(windows) {
+        field(
+            &mut w,
+            "cpu",
+            &std::env::var("PROCESSOR_IDENTIFIER").unwrap_or_default(),
+        );
+        field(
+            &mut w,
+            "cores",
+            &std::env::var("NUMBER_OF_PROCESSORS").unwrap_or_default(),
+        );
+        let memory = capture(
+            "powershell",
+            &[
+                "-NoProfile",
+                "-Command",
+                "(Get-CimInstance Win32_OperatingSystem).TotalVisibleMemorySize",
+            ],
+        );
+        field(&mut w, "memory", &format!("{memory} KiB"));
     } else {
         let cpuinfo = fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
         let model = cpuinfo
             .lines()
-            .find(|line| line.starts_with("model name"))
+            .find(|line| line.starts_with("model name") || line.starts_with("CPU part"))
             .and_then(|line| line.split(':').nth(1));
         field(&mut w, "cpu", model.unwrap_or_default().trim());
         field(&mut w, "cores", &capture("nproc", &[]));
@@ -559,8 +591,13 @@ fn host_id() -> String {
 /// Selects the project toolchain and lets Cargo read the project's compiler flags.
 /// An empty wrapper disables compiler caches. The benchmark inherits no target directory.
 pub(crate) fn plain_cargo<'c>(command: &'c mut Command, toolchain: &str) -> &'c mut Command {
+    plain(command).env("RUSTUP_TOOLCHAIN", toolchain)
+}
+
+/// Both tools read project flags and choose jobs without ambient overrides.
+pub(crate) fn plain(command: &mut Command) -> &mut Command {
     run::qualified(command)
-        .env("RUSTUP_TOOLCHAIN", toolchain)
+        .env_remove("CARGO_BUILD_JOBS")
         .env_remove("RUSTFLAGS")
         .env_remove("RUSTDOCFLAGS")
         .env_remove("CARGO_BUILD_RUSTFLAGS")
@@ -712,8 +749,7 @@ struct Options {
 
 impl Options {
     /// Reads `[--trials N] [--project NAME]... [--scenario NAME]...`. No
-    /// project means all projects. One trial by default (CONTRIBUTING.md, Long
-    /// gates). The readiness campaign of v0.1 repeats the bench with `--trials`.
+    /// project means all projects. One trial by default.
     fn parse(args: &[String]) -> Result<Self, String> {
         let mut options = Options {
             trials: 1,
@@ -724,7 +760,13 @@ impl Options {
         while let Some(arg) = args.next() {
             let mut value = || args.next().cloned().ok_or_else(|| format!("{arg} needs a value"));
             match arg.as_str() {
-                "--trials" => options.trials = value()?.parse().map_err(|_| "--trials takes a number".to_owned())?,
+                "--trials" => {
+                    options.trials = value()?
+                        .parse()
+                        .ok()
+                        .filter(|n| *n > 0)
+                        .ok_or("--trials takes a positive number")?
+                }
                 "--project" => options.projects.push(value()?),
                 "--scenario" => options.scenarios.push(value()?),
                 other => return Err(format!("unknown bench argument `{other}`")),
@@ -1334,11 +1376,11 @@ fn a_benchmark_preserves_a_neighboring_dirty_worktree() {
     assert_eq!(fs::read(earlier).unwrap(), b"interrupted measurement");
 }
 
-/// The report marks a wall ratio inside the A/A range and a CPU control with changing counters as inconclusive.
-/// The A/A ratios are 0.95 and 1.05. The comparison gives 1.01. Both CPU pairs give 1 with different sources.
+/// A single pair uses the comparison time for the inclusive 10% band. Missing usage and mismatched counters
+/// must not turn into measured zeroes or CPU ratios. An identical binary cannot compete with itself.
 #[test]
-fn a_report_marks_variation_and_a_change_of_cpu_counter_inconclusive() {
-    const NAME: &str = "bench::a_report_marks_variation_and_a_change_of_cpu_counter_inconclusive";
+fn a_report_keeps_single_pairs_and_separates_controls_from_targets() {
+    const NAME: &str = "bench::a_report_keeps_single_pairs_and_separates_controls_from_targets";
     const ROLE: &str = "SR_TEST_LAB_REPORT";
     if std::env::var_os(ROLE).is_some() {
         run(&["report".into(), "fixture".into()]).unwrap();
@@ -1347,7 +1389,7 @@ fn a_report_marks_variation_and_a_change_of_cpu_counter_inconclusive() {
     let dir = crate::scratch::Scratch::new("lab-report").unwrap();
     let turn = |wall, cpu: &str| {
         format!(
-            r#"{{"base":{{"wall_ns":{wall},"cpu_ns":10,"cpu_counter":"waited-children"}},"sr":{{"wall_ns":100,"cpu_ns":10,"cpu_counter":"{cpu}"}}}}"#
+            r#"{{"base":{{"wall_ns":{wall}0000000,"cpu_ns":20000000,"cpu_counter":"waited-children"}},"sr":{{"wall_ns":1000000000,"cpu_ns":30000000,"cpu_counter":"{cpu}"}}}}"#
         )
     };
     let a = turn(95, "waited-children");
@@ -1365,6 +1407,22 @@ fn a_report_marks_variation_and_a_change_of_cpu_counter_inconclusive() {
             r#"{{{fields},{binary},"mode":"observer control","base":"collector off","floor":null,"turns":[{c},{d}]}}"#
         ),
     ];
+    let one = |name: &str, sr: u64| {
+        let turn = format!(
+            r#"{{"base":{{"wall_ns":1000000000,"cpu_ns":2000000000,"cpu_counter":"job-accounting","peak_bytes":1048576,"memory":"job-committed-kernel"}},"sr":{{"wall_ns":{sr},"cpu_ns":null,"peak_bytes":null}}}}"#
+        );
+        format!(r#"{{{fields},{binary},"mode":"equal work","base":"{name}","floor":1,"turns":[{turn}]}}"#)
+    };
+    let mut rows = rows.to_vec();
+    rows.extend([
+        one("gain", 899_999_999),
+        one("lower", 900_000_000),
+        one("upper", 1_100_000_000),
+        one("loss", 1_100_000_001),
+    ]);
+    let sample = r#""memory":"darwin-physical-footprint-sample","peak_bytes":2097152,"sample_interval_ns":25000000"#;
+    rows.push(format!(r#"{{"type":"measure","revision":"candidate",{binary},"measure":"sample","mode":"equal work","base":"cargo","resource_scope":"workload","turns":[{{"base":{{"wall_ns":24000000,{sample}}},"sr":{{"wall_ns":25000000,{sample}}}}}]}}"#));
+    rows.push(format!(r#"{{"type":"disk","revision":"candidate",{binary},"measure":"storage","mode":"equal work","base":"cargo","base_allocated":4194304,"sr_allocated":2097152,"floor":2}}"#));
     write(dir.join("fixture/lab.jsonl"), rows.join("\n")).unwrap();
     let printed = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", NAME, "--nocapture"])
@@ -1374,38 +1432,53 @@ fn a_report_marks_variation_and_a_change_of_cpu_counter_inconclusive() {
         .unwrap();
     assert!(printed.status.success(), "{}", String::from_utf8_lossy(&printed.stderr));
     let table = String::from_utf8(printed.stdout).unwrap();
-    assert!(
-        table
+    for (name, result) in [
+        ("gain", "faster | 1× pass"),
+        ("lower", "tie | 1× pass"),
+        ("upper", "tie | 1× miss"),
+        ("loss", "slower | 1× miss"),
+    ] {
+        let row = table
             .lines()
-            .any(|line| line
-                == "| build | cargo | 2 | 1.010 (1.010 to 1.010) | 1.000 (1.000 to 1.000) | 1 | inconclusive |"),
+            .find(|line| line.starts_with(&format!("| build | {name} |")))
+            .unwrap();
+        assert!(row.contains(&format!("| {result} |")), "{row}");
+        assert!(row.contains("2.000 / —") && row.contains("1.00 / —"), "{row}");
+    }
+    assert!(
+        table.contains("job-accounting") && table.contains("job-committed-kernel"),
+        "{table}"
+    );
+    assert!(table.contains("| storage | cargo | 4.00 / 2.00 | 2× pass |"), "{table}");
+    assert!(
+        table.contains("| sample | cargo | 0.024000 / 0.025000 | — / — | — / 2.00 | tie | — |"),
         "{table}"
     );
     assert!(
-        table
-            .lines()
-            .any(|line| line
-                == "| build | collector off | 2 | 1.010 (1.010 to 1.010) | - | - | inconclusive at 1% CPU |"),
+        table.contains("| build | cargo | 1.010000 / 1.000000 | 0.020 / 0.030 | — / — | tie | 1× pass |"),
         "{table}"
     );
+    assert!(table.contains("| build | collector off | 1.010000 / 1.000000 | 0.020 (waited-children) / 0.030 (cgroup-cpu-stat) | — / — | control | — |"), "{table}");
+    assert!(
+        table.contains("| build | same binary | 0.950000 / 1.000000 | 0.020 / 0.030 | — / — | control | — |"),
+        "{table}"
+    );
+    assert!(
+        table.contains("cgroup-cpu-stat") && table.contains("waited-children"),
+        "{table}"
+    );
+    assert!(!table.contains("median") && !table.contains("NaN"), "{table}");
 }
 
-/// `cargo xtask bench report [HOST...]`: the tables of the daily workflows from the records of `cargo xtask lab` in
-/// `benchmarks/raw/<host>/lab.jsonl`, for each named host, or else for each host with records. For each host it keeps
-/// the last record of each measure, base tool, and mode, and prints a Markdown table of each mode: equal work, with the
-/// floor and the verdict of each gate, then the own defaults of the base tools, then the bytes of each workload.
-///
-/// A verdict compares the median of the ratios of the wall times of the turns with the floor. `pass`: the median
-/// reaches the floor. `inconclusive`: the floor is 1, and the median lies inside the range of the ratios of the A/A
-/// run of that measure on that host. The BLAKE3 digests of both binaries identify each A/A comparison.
-/// `miss`: each other gate below its floor. A number with no floor is `published`. The geometric mean of the median
-/// ratios of the gates of each base tool closes each table. It never replaces the gate of a measure.
+/// Keep every observation, including repeated labels in older files. Separate drivers and candidate binaries.
 fn report(hosts: &[String]) -> Result<(), String> {
     use crate::oracle::Json;
     let baselines = baselines();
     let hosts: Vec<String> = if hosts.is_empty() {
         let mut found: Vec<String> = (fs::read_dir(&baselines).map_err(named(&baselines))?)
-            .flatten()
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(named(&baselines))?
+            .into_iter()
             .filter(|entry| entry.path().join("lab.jsonl").is_file())
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
             .collect();
@@ -1414,6 +1487,9 @@ fn report(hosts: &[String]) -> Result<(), String> {
     } else {
         hosts.to_vec()
     };
+    if hosts.is_empty() {
+        return Err(format!("no lab records in {}", baselines.display()));
+    }
     for host in &hosts {
         let path = baselines.join(host).join("lab.jsonl");
         let text = read(&path)?;
@@ -1430,280 +1506,192 @@ fn report(hosts: &[String]) -> Result<(), String> {
                 continue;
             }
             let binaries = record.get("binaries_blake3");
-            let comparator = binaries.get("against").text();
-            let key = [
-                record.get("mode").text(),
-                record.get("type").text(),
-                record.get("measure").text(),
-                record.get("base").text(),
-                comparator,
-            ]
-            .map(str::to_owned);
             candidates
                 .entry((
                     record.get("revision").text().to_owned(),
                     binaries.get("sr").text().to_owned(),
                 ))
-                .or_insert_with(std::collections::BTreeMap::new)
-                .insert(key, record);
+                .or_insert_with(Vec::new)
+                .push(record);
+        }
+        if candidates.is_empty() {
+            return Err(format!("no reportable measurements in {}", path.display()));
         }
         for ((revision, binary), records) in candidates {
             if revision.len() == 40 && revision.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                println!("## {host} at [{revision}](https://github.com/rebasedinc/subrosa/commit/{revision})\n");
+                println!(
+                    "## {host} with driver [{revision}](https://github.com/rebasedinc/subrosa/commit/{revision})\n"
+                );
             } else {
-                println!("## {host} at `{revision}`\n");
+                println!("## {host} with driver `{revision}`\n");
             }
             if !binary.is_empty() {
                 println!("Candidate binary (BLAKE3) `{binary}`\n");
             }
             println!("[Raw trials](<./{host}/lab.jsonl>)\n");
-            report_candidate(&records);
+            report_candidate(&records)?;
         }
     }
     Ok(())
 }
 
-fn report_candidate(last: &std::collections::BTreeMap<[String; 5], crate::oracle::Json>) {
-    use crate::{lab, oracle::Json};
-    let ratios = |record: &Json, key: &str| -> Vec<f64> {
-        let turns = record.get("turns").items();
-        if key == "cpu_ns" && record.get("resource_scope").text() == "workload" {
-            let sources = cpu_counter(turns, "base").zip(cpu_counter(turns, "sr"));
-            if !sources.is_some_and(|(base, sr)| base == sr || record.get("mode").text() == "observer control") {
-                return Vec::new();
-            }
-        }
-        turns
-            .iter()
-            .filter_map(|turn| {
-                let (base, sr) = (turn.get("base").get(key), turn.get("sr").get(key));
-                match (base, sr) {
-                    (Json::Number(a), Json::Number(b)) if *a > 0 && *b > 0 => Some(*a as f64 / *b as f64),
-                    _ => None,
-                }
-            })
-            .collect()
+fn report_candidate(records: &[crate::oracle::Json]) -> Result<(), String> {
+    use crate::oracle::Json;
+    use std::collections::BTreeSet;
+    let mut notes = BTreeSet::new();
+    // The JSON reader uses u64::MAX for an invalid number.
+    let number = |value: &Json| match value {
+        Json::Number(n) if *n != u64::MAX => Some(*n),
+        _ => None,
     };
-    let label = |record: &Json| {
-        let base = record.get("base").text();
-        match record.get("binaries_blake3").get("against").text().get(..12) {
-            Some(digest) if base == "base" => format!("base `{digest}`"),
-            _ => base.to_owned(),
+    let mib = |bytes: Option<u64>| bytes.map_or_else(|| "—".to_owned(), |n| format!("{:.2}", n as f64 / 1048576.0));
+    let floor = |record: &Json, a: u64, b: u64| match number(record.get("floor")) {
+        Some(n) if b > 0 => {
+            let verdict = if u128::from(a) >= u128::from(b) * u128::from(n) {
+                "pass"
+            } else {
+                "miss"
+            };
+            format!("{n}× {verdict}")
         }
+        _ => "—".to_owned(),
     };
-    let mut versions: Vec<&str> = (last.values())
-        .flat_map(|record| match record.get("versions") {
-            Json::Object(members) => members.iter().map(|(_, line)| line.text()).collect(),
-            _ => Vec::new(),
-        })
-        .collect();
-    versions.sort_unstable();
-    versions.dedup();
-    for line in versions {
-        println!("- {line}");
-    }
-    println!();
+    println!(
+        "Each pair lists the comparison tool first and Subrosa second. A dash marks an unavailable or inapplicable value.\n"
+    );
+    println!("A tie means at most 10% of the comparison time in either direction. Targets use the exact times.\n");
     for mode in ["equal work", "own defaults", "observer control"] {
-        let measures: Vec<&Json> = (last.iter())
-            .filter(|(key, _)| key[0] == mode && key[1] == "measure")
-            .map(|(_, record)| record)
-            .collect();
-        if measures.is_empty() {
-            continue;
-        }
-        // The range of the ratios of the A/A run of each measure.
-        let noise: std::collections::BTreeMap<&str, (f64, f64)> = (measures.iter())
-            .filter(|record| {
-                let binaries = record.get("binaries_blake3");
-                let sr = binaries.get("sr").text();
-                record.get("base").text() == "base" && !sr.is_empty() && binaries.get("against").text() == sr
-            })
-            .filter_map(|record| {
-                let wall = ratios(record, "wall_ns");
-                let least = wall.iter().copied().reduce(f64::min)?;
-                Some((
-                    record.get("measure").text(),
-                    (least, wall.iter().copied().fold(least, f64::max)),
-                ))
-            })
-            .collect();
-        println!("### {mode}\n");
-        println!("| Measure | Against | Turns | Wall ratio | CPU ratio | Floor | Verdict |");
-        println!("| --- | --- | --- | --- | --- | --- | --- |");
-        let mut gates: std::collections::BTreeMap<String, Vec<f64>> = std::collections::BTreeMap::new();
-        for &record in &measures {
-            let (what, base) = (record.get("measure").text(), label(record));
-            let (wall, cpu) = (ratios(record, "wall_ns"), ratios(record, "cpu_ns"));
-            if wall.is_empty() {
-                continue;
-            }
-            let median = lab::median(wall.clone());
-            let floor = record.get("floor");
-            let verdict = if mode == "observer control" {
-                if cpu.len() == record.get("turns").items().len()
-                    && cpu.len() >= 2
-                    && cpu.iter().all(|ratio| (1.0 / 1.01..=1.01).contains(ratio))
-                {
-                    "within 1% CPU in these trials"
-                } else {
-                    "inconclusive at 1% CPU"
-                }
-            } else if floor.is_null() {
-                "published"
-            } else {
-                let floor = floor.number() as f64;
-                gates.entry(base.clone()).or_default().push(median);
-                if floor <= 1.0
-                    && noise
-                        .get(what)
-                        .is_some_and(|&(least, most)| (least..=most).contains(&median))
-                {
-                    "inconclusive"
-                } else if median >= floor {
-                    "pass"
-                } else {
-                    "miss"
-                }
-            };
-            let cpu = if cpu.is_empty() || cpu.len() != wall.len() {
-                "-".to_owned()
-            } else {
-                lab::spread(cpu, "")
-            };
-            let floor = if floor.is_null() {
-                "-".to_owned()
-            } else {
-                floor.number().to_string()
-            };
-            println!(
-                "| {what} | {base} | {} | {} | {cpu} | {floor} | {verdict} |",
-                wall.len(),
-                lab::spread(wall, "")
-            );
-        }
-        println!();
-        for (base, medians) in gates {
-            let mean = (medians.iter().map(|median| median.ln()).sum::<f64>() / medians.len() as f64).exp();
-            println!(
-                "Geometric mean of the median wall ratios of the gates against {base}: {mean:.3} ({} gates)",
-                medians.len()
-            );
-        }
-        println!();
-        let measured: Vec<_> = measures
+        let mut header = false;
+        for record in records
             .iter()
-            .filter(|record| record.get("resource_scope").text() == "workload")
-            .collect();
-        if !measured.is_empty() {
-            println!(
-                "| Measure | Against | Tool | Trials | CPU seconds, median (range) | Peak MiB, median (range) | Memory measure |"
-            );
-            println!("| --- | --- | --- | --- | --- | --- | --- |");
-            for record in measured {
-                let base = label(record);
-                let turns = record.get("turns").items();
-                for (arm, label) in [
-                    ("base", base.as_str()),
-                    (
-                        "sr",
-                        if mode == "observer control" {
-                            "collector on"
-                        } else {
-                            "sr"
-                        },
-                    ),
-                ] {
-                    let (cpu, peak, method) = resource_cells(turns, arm);
-                    println!(
-                        "| {} | {base} | {label} | {} | {cpu} | {peak} | {method} |",
-                        record.get("measure").text(),
-                        turns.len()
-                    );
-                }
+            .filter(|r| r.get("mode").text() == mode && r.get("type").text() == "measure")
+        {
+            if !header {
+                println!("### {mode}\n");
+                println!("| Measure | Against | Wall (s) | CPU (s) | Peak (MiB) | Wall change | Target |");
+                println!("| --- | --- | --- | --- | --- | --- | --- |");
+                header = true;
             }
+            let what = record.get("measure").text();
+            let base = record.get("base").text();
+            let binaries = record.get("binaries_blake3");
+            let against = binaries.get("against").text();
+            let same = !against.is_empty() && binaries.get("sr").text() == against;
+            let control = same || mode == "observer control" || what.contains("with the output of another worktree");
+            let label = if same {
+                "same binary".to_owned()
+            } else if base == "base" && !against.is_empty() {
+                notes.insert(format!("Comparison binary (BLAKE3) `{against}`"));
+                format!("sr `{:.12}`", against)
+            } else {
+                base.to_owned()
+            };
+            if let Json::Object(versions) = record.get("versions") {
+                notes.extend(
+                    versions
+                        .iter()
+                        .filter(|(key, _)| key != "project")
+                        .map(|(_, value)| value.text().to_owned()),
+                );
+            }
+            let turns = record.get("turns").items();
+            if turns.is_empty() {
+                return Err(format!("no pair for {what}"));
+            }
+            for turn in turns {
+                let [a, b] = ["base", "sr"].map(|arm| turn.get(arm));
+                let wall = |cost: &Json| {
+                    number(cost.get("wall_ns"))
+                        .filter(|n| *n > 0)
+                        .ok_or_else(|| format!("invalid elapsed time for {what}"))
+                };
+                let (x, y) = (wall(a)?, wall(b)?);
+                let workload = record.get("resource_scope").text() == "workload";
+                let [cpu, sr_cpu] = [a, b].map(|cost| {
+                    let counter = cost.get("cpu_counter").text();
+                    if workload
+                        && !counter.is_empty()
+                        && let Some(n) = number(cost.get("cpu_ns"))
+                    {
+                        notes.insert(format!("CPU `{counter}`"));
+                        let seconds = format!("{:.3}", n as f64 / 1e9);
+                        if a.get("cpu_counter").text() != b.get("cpu_counter").text()
+                            && [a, b].iter().all(|arm| number(arm.get("cpu_ns")).is_some())
+                        {
+                            return format!("{seconds} ({counter})");
+                        }
+                        return seconds;
+                    }
+                    "—".to_owned()
+                });
+                let [peak, sr_peak] = [a, b].map(|cost| {
+                    if !workload || number(cost.get("peak_bytes")).is_none_or(|n| n == 0) {
+                        return "—".to_owned();
+                    }
+                    let method = cost.get("memory").text();
+                    let interval = number(cost.get("sample_interval_ns"));
+                    let source = match (method, interval) {
+                        ("darwin-physical-footprint-sample" | "linux-anonymous-shared-swap-sample", Some(ns))
+                            if ns > 0 && number(cost.get("wall_ns")).is_some_and(|wall| wall >= ns) =>
+                        {
+                            format!("{method}, {} ms", ns as f64 / 1e6)
+                        }
+                        ("cgroup-charged-kernel" | "job-committed-kernel", _) => method.to_owned(),
+                        _ => return "—".to_owned(),
+                    };
+                    notes.insert(format!("Memory `{source}`"));
+                    let bytes = mib(number(cost.get("peak_bytes")));
+                    if a.get("memory").text() != b.get("memory").text()
+                        && [a, b].iter().all(|arm| number(arm.get("peak_bytes")).is_some())
+                    {
+                        return format!("{bytes} ({source})");
+                    }
+                    bytes
+                });
+                let change = if control {
+                    "control"
+                } else if x.abs_diff(y) <= x / 10 {
+                    "tie"
+                } else if x > y {
+                    "faster"
+                } else {
+                    "slower"
+                };
+                let target = if control { "—".to_owned() } else { floor(record, x, y) };
+                println!(
+                    "| {what} | {label} | {:.6} / {:.6} | {cpu} / {sr_cpu} | {peak} / {sr_peak} | {change} | {target} |",
+                    x as f64 / 1e9,
+                    y as f64 / 1e9
+                );
+            }
+        }
+        if header {
             println!();
         }
     }
-    let disks: Vec<&Json> = (last.iter())
-        .filter(|(key, _)| key[1] == "disk")
-        .map(|(_, record)| record)
-        .collect();
-    if !disks.is_empty() {
-        println!("### Bytes\n");
-        println!("| Workload | Mode | Against | Logical, against / sr | Allocated, against / sr | Floor | Verdict |");
-        println!("| --- | --- | --- | --- | --- | --- | --- |");
+    let mut disks = records.iter().filter(|r| r.get("type").text() == "disk").peekable();
+    if disks.peek().is_some() {
+        println!("### Retained files\n");
+        println!("| Workload | Against | Allocated (MiB) | Target |");
+        println!("| --- | --- | --- | --- |");
         for record in disks {
-            let bytes = |key: &str| record.get(key).number() as f64;
-            let (logical, allocated) = (
-                bytes("base_logical") / bytes("sr_logical"),
-                bytes("base_allocated") / bytes("sr_allocated"),
-            );
-            let floor = record.get("floor");
-            let (floor, verdict) = if floor.is_null() {
-                ("-".to_owned(), "published")
-            } else {
-                let verdict = if allocated >= floor.number() as f64 {
-                    "pass"
-                } else {
-                    "miss"
-                };
-                (floor.number().to_string(), verdict)
-            };
+            let [x, y] = ["base_allocated", "sr_allocated"].map(|key| number(record.get(key)));
+            let target = x.zip(y).map_or_else(|| "—".to_owned(), |(a, b)| floor(record, a, b));
             println!(
-                "| {} | {} | {} | {logical:.3} | {allocated:.3} | {floor} | {verdict} |",
+                "| {} | {} | {} / {} | {target} |",
                 record.get("measure").text(),
-                record.get("mode").text(),
-                record.get("base").text()
+                record.get("base").text(),
+                mib(x),
+                mib(y)
             );
         }
         println!();
     }
-}
-
-fn cpu_counter<'a>(turns: &'a [crate::oracle::Json], arm: &str) -> Option<&'a str> {
-    crate::lab::same_counter(turns.iter().map(|turn| turn.get(arm).get("cpu_counter").text()))
-}
-
-/// Absolute costs of one tool. A missing turn or a change of memory method gives no aggregate.
-fn resource_cells(turns: &[crate::oracle::Json], arm: &str) -> (String, String, String) {
-    use crate::oracle::Json;
-    let spread = |key: &str, divisor: f64| {
-        let values: Option<Vec<_>> = turns
-            .iter()
-            .map(|turn| match turn.get(arm).get(key) {
-                Json::Number(value) if *value != u64::MAX => Some(*value as f64 / divisor),
-                _ => None,
-            })
-            .collect();
-        values
-            .filter(|v| !v.is_empty())
-            .map_or_else(|| "unavailable".to_owned(), |values| crate::lab::spread(values, ""))
-    };
-    let cpu = match cpu_counter(turns, arm) {
-        Some(counter) => format!("{} ({counter})", spread("cpu_ns", 1e9)),
-        None => "unavailable".to_owned(),
-    };
-    let method = |turn: &Json| {
-        let cost = turn.get(arm);
-        let name = cost.get("memory").text();
-        match (name, cost.get("sample_interval_ns")) {
-            ("darwin-physical-footprint-sample" | "linux-anonymous-shared-swap-sample", Json::Number(ns))
-                if *ns > 0 =>
-            {
-                Some(format!("{name}, {} ms", *ns as f64 / 1e6))
-            }
-            ("cgroup-charged-kernel" | "job-committed-kernel", _) => Some(name.to_owned()),
-            _ => None,
-        }
-    };
-    let measure = turns
-        .first()
-        .and_then(method)
-        .filter(|first| turns.iter().all(|turn| method(turn).as_ref() == Some(first)));
-    match measure {
-        Some(measure) => (cpu, spread("peak_bytes", 1024.0 * 1024.0), measure),
-        None => (cpu, "unavailable".to_owned(), "—".to_owned()),
+    for note in notes {
+        println!("- {note}");
     }
+    println!();
+    Ok(())
 }
 
 /// Compresses each archive of a pinned path list, with file reads, inflate, and hashes outside timing.

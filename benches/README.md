@@ -1,110 +1,53 @@
 # Benchmarks
 
-This page explains the Cargo baselines and the micro-benchmarks. `xtask/src/bench.rs` is the only definition
-of the corpus and the scenarios.
-
-```sh
-cargo xtask bench host                                   # print this machine's fingerprint
-cargo xtask bench cargo                                  # every project, its own scenarios, one trial
-cargo xtask bench cargo --project ripgrep --trials 3     # a subset
-cargo xtask bench micro                                  # model/ micro-benchmarks
-cargo xtask bench build <workspace> <store> <trace>       # one release build and its process trace
-```
-
-New runs write to `benchmarks/raw/<host>/`. The [v0.1 benchmark report](../benchmarks/README.md) lists each completed phase and its resource use.
-
-- `host.json`: the machine.
-- `<project>.jsonl`: one `run` record for each measured command, then one `summary` for each scenario.
-- `micro.jsonl`: the micro-benchmarks.
-
-Set `SUBROSA_BENCH_BASELINES` to select the parent directory of the host records for both measurements and reports.
-
-### Run one native benchmark in CI
-
-1. Select a product commit from the history of the workflow branch.
-2. Dispatch the native benchmark with one platform and one workload.
-
-   ```sh
-   gh workflow run benchmarks.yml --ref main -f sha="$(git rev-parse 'subrosa-v0.1.0^{commit}')" -f platform=linux-x64 -f workload=cold-iggy
-   ```
-
-3. Open the native benchmark run and download its measurement artifact. Read `steps.jsonl` for exit codes and `host-run.json` for unreached commands.
-
-Select `workflows`, `cold`, or `cargo` to run one group. A full run builds both archives once and measures the three groups on separate hosts.
-Each host retains its completed measurements when a command fails. A single command uses the same inputs as its group.
-The workflow branch supplies the harness. The selected product commit supplies the native executable and the model, runtime, and engine benchmarks.
-
-Paired builds use each project's pinned compiler and committed compiler flags. The Wasmtime native build selects `wasmtime-cli`. Its workspace also contains a WebAssembly-only adapter.
-The Linux Iggy build requires the development files for hwloc 2.x.
-The Windows Iggy build uses the static MSVC library and pkgconf from the runner's pinned vcpkg ports.
-
-Stock Cargo reports a linker limit in the full Windows Bevy workspace and a compiler error in Iggy's Kafka gateway.
-The earlier driver suppressed Zed's static runtime flag on Windows. The cold-build counts exclude runs that suppressed applicable project flags. [Windows diagnostics and cold-build coverage](../benchmarks/raw/2026-12-10/additional/follow-up.md#cold-builds-against-cargo)
-
-### Compare test scheduling on five projects
-
-Run `cargo xtask lab fresh-tests --runs 2 --against /path/to/previous/sr zed`.
-Use `uv`, `ripgrep`, `tokio`, or `semver` to select another pinned project.
-Set `SUBROSA_BENCH_SR` to the candidate release binary.
-
-The native workflow uses `3a6f697` as its Windows scheduling baseline. Earlier binaries include a temporary compiler-service endpoint in whole-environment test keys.
-The Linux baseline is `d64127b8`. Set the workflow input `baseline` to a full commit ID to reproduce another comparison.
-
-Each revision gets five worktrees, a private store, and its own admission service.
-Setup builds the selected packages and saves their test results before timing starts.
-The lab times unchanged tests, test verification with one job, and five concurrent commands.
-The concurrent commands run two builds, two checks, and one test verification.
-One build and one check receive the same source edit before each trial. All five commands use their default job counts.
-The two trials reverse the order of the binaries. Both binaries must report the same named outcomes.
-The lab records the native memory counter for each workload and the scope of the CPU counter.
-The concurrent trial starts the admission service inside the measured workload.
-
-Run the comparison on each native host. Record both source revisions, executable digests, raw pairs, and command logs.
-Run `cargo xtask explore` separately to check the subrosa admission model with Loom.
-Relative paths start at the repository root.
-On a retained host, select a directory under `benchmark_results/` so that the next source sync preserves each turn.
-
-The paired lab builds the release `sr` by default. Set `SUBROSA_BENCH_SR` to a prebuilt executable to measure that binary.
-Each record includes its version and BLAKE3 digest.
+Run one comparison per phase on each native host. Keep the raw observations and publish the results with their limits.
+The [v0.1 report](../benchmarks/README.md) uses the previous protocol. Use its driver revision to reproduce those measurements.
+The release comparisons cover the workflows below. A new feature also needs a real example and an independent check of its result.
 
 ## Quick daily benchmarks
 
-[Current wall time, CPU, memory, and disk measurements](../benchmarks/README.md)
+The full release suite has 18 commands. Each command can measure several different phases.
+Use one host each for Linux x64, Linux ARM64, Windows x64 and macOS ARM64.
 
-Run one pair per missing daily workflow and host during development. Use one machine for each supported platform.
-Run the platforms concurrently. Run the workflows in sequence on each machine.
+| Command | Question | Check |
+| --- | --- | --- |
+| `observer` | What does collection cost on a warm no-op and on one or five cold ripgrep clients? | Compare the same binary with collection off and on. The two collected cold runs also show scaling in one worktree. |
+| `worktree` | How fast does ripgrep build cold, unchanged, in a second worktree, after edits, after a branch switch and after deleting the target? | Run each executable. Check the statistics after each edit and undo. Check warning isolation. |
+| `hd-lang` | Does an unchanged build, a command edit or a syntax edit cause a regression? | Check the diagnostic and generated files against a clean Cargo build. |
+| `check` | What does ripgrep cost to check cold, unchanged and after a source edit? | Apply the same statistics patch to both checkouts. |
+| `test` | What does semver cost to test cold, unchanged, without reuse and after an edit? | Check all ten named cases of `test_version`. Change both the display code and its assertion. Use the warm Cargo time once. |
+| `agents` | What do five simultaneous cold builds cost? | Give each tool five separate ripgrep worktrees. A warning in one must stay there. |
+| `doc`, `release` | What do cold and warm documentation builds and an optimized build cost? | Build the locked ripgrep workspace. |
+| `fresh-uv` | Did test scheduling regress since the last release? | Compare cached and verified `uv-pep440` cases and a mixed five-worktree run. Require identical named outcomes. |
+| Nine `cold-*` commands | Does cold development build time depend on project size or workload? | Build the [same native products](#corpus) on each host. The first worktree supplies the tenth cold build. |
 
-1. Read the saved host records and the outcome of each command. Match the project, workflow, build settings, and tools.
-   Keep the candidate and machine with each result. Reuse a completed comparison when its measured inputs still apply.
-2. Run `cargo xtask lab quick --list` to list the twelve workflows and their projects.
-3. Run `cargo xtask lab quick WORKFLOW` once for each missing workflow. For example, `cargo xtask lab quick test` measures semver.
-   The lab uses the primary comparison tool and the default dependency settings. The release case selects the release profile.
-4. Set `DEV_MACHINE_MAX_LEASE_MINUTES` to `120` for a Linux lease or `135` for Windows.
-   Allow 120 minutes on macOS. Include setup and collection in each limit.
-   Save each completed command and its raw records as it finishes.
-   After a source correction on a retained DevMachine host, check that `git status --porcelain` gives no output.
-   For the next command, set `DM_SOURCE_REVISION` to the output of `git rev-parse HEAD`.
-5. Reserve five minutes for collection and teardown. At the deadline, stop the queue, retain the current log, and release the machine.
-   Record the unfinished workflow and its cause.
-6. Report wall seconds, workload CPU seconds, peak MiB, device writes where available, and the memory counter.
-   A single pair gives an observation. Repeated trials and separate profiles belong to a specific later investigation.
+### Run one native benchmark in CI
 
-When all twelve workflows need measurements, run this Bash block once on each prepared host.
-On Windows, use Git Bash. The loop stops at the first failed command.
+1. Select a clean driver revision and a qualified candidate commit. Use the same pair on all hosts.
+2. Read `cargo xtask lab quick --list` for the Cargo comparisons and the observer control.
+3. Choose `all`, `workflows`, `cold` or one exact command name. The driver adds `fresh-uv` to `workflows`.
+4. Dispatch [Native benchmarks](../.github/workflows/benchmarks.yml) once per Linux and Windows platform.
+   The platform names are `linux-x64`, `linux-arm64` and `windows`. Each dispatch uses one machine.
+   The job limits are 120 minutes for Linux and 135 minutes for Windows. Setup and collection share these limits.
+5. Run the same [driver](../.github/benchmark-host.py) once on a quiet Mac on AC power. Keep the output outside the checkout.
 
-```bash
-set -e -o pipefail
-logs=$(mktemp -d)
-cargo xtask lab quick --list | while IFS=: read -r workflow recipe; do
-    cargo xtask lab quick "$workflow" </dev/null 2>&1 | tee "$logs/$workflow.log"
-done
-cargo xtask bench report
-echo "Command logs: $logs"
+```sh
+python3 .github/benchmark-host.py --sha "$(git rev-parse HEAD)" --workload all \
+  --minutes 120 --out "$HOME/.local/state/subrosa/qualification/bench-$(git rev-parse HEAD)-macos"
 ```
 
-Save the command logs with the host records. The sample lines contain the device-write counter for each tool and trial.
+6. Read `raw/report.md` and `host-run.json`. Keep the command logs, `steps.jsonl`, `binaries.json`, host settings and raw measurements together.
+7. Report each failed or unfinished command. Run only a missing command when its blocker clears. Keep all valid results.
 
-Use AC power on macOS. On Linux, use CPUs 2 through 7 in the delegated memory cgroup.
+The driver checks each release archive, executable digest and revision. The scheduling baseline defaults to `subrosa-v0.1.0`.
+Use a full commit ID for the optional `baseline` input. Only `fresh-uv` needs the earlier archive.
+Its mixed phase runs two builds, two checks and one test verification. One build and one check receive the same change.
+The two single-client test phases use one job. The mixed phase uses the default job count.
+
+To investigate one case locally, use `cargo xtask lab quick hd-lang` or another listed name.
+Use `cargo xtask lab fresh-tests --against /path/to/previous/sr uv` for scheduling.
+Set `SUBROSA_BENCH_SR` to select the release binary. Set `SUBROSA_BENCH_BASELINES` to a new output directory.
+Generate a local report with `cargo xtask bench report [HOST...]`. Keep it beside the host directories.
 
 ## Reference hardware
 
@@ -114,23 +57,34 @@ The December 7 run used macOS 27.2.1. The current report gives the operating sys
 
 ## Corpus
 
-The corpus holds well-known third-party projects at upstream releases. It holds none of the owner's projects,
-so no result can favor them.
+The release suite covers small libraries, services, command-line programs, a game engine, a compiler and a desktop application.
+The sample supports claims about these projects and configurations. It gives no Rust-wide average.
+[`xtask/src/bench.rs`](../xtask/src/bench.rs) pins the sources. [`xtask/src/lab.rs`](../xtask/src/lab.rs) selects the phases.
 
-| Project | Release | Revision | Shape | Scenarios |
+| Project | Release | Revision | Reason | Scope |
 | --- | --- | --- | --- | --- |
-| `semver` | 1.0.28 | `7625c7aa3f0e8ba21e099d1765bcebcb72aa8816` | Small single crate | Planning, build |
-| `image` | 0.25.10 | `76e57184f22772dad1138e96954e57945406b15e` | Large single crate with many dependencies | Planning, build |
-| `serde_json` | 1.0.151 | `de8500740cdcabffb9734f503e4889def823cf10` | Single crate with dependencies | Planning, build |
-| ripgrep | 15.2.0 | `e89fff89ac9af12e8d4ce9d5fd07beb408ca730f` | Mid-size workspace, binary | Planning, build |
-| tokio | 1.53.1 | `75fef53d0a8590c2d1dbb63672aa7b7d1ef51155` | Mid-size library workspace | Planning, build |
-| uv | 0.12.23 | `46b84fd0bfec23b72f29e8e2185ba68a65052f48` | Large application workspace | Planning |
-| bevy | 0.19.1 | `b56fc29d3016e641754765244b5ba3f9cc504671` | Large workspace, many dependencies | Planning |
-| wasmtime | 49.0.2 | `3c8a3e79aa3188a1a12b3aebbaa097abccceac92` | Very large workspace | Planning |
-| zed | 1.22.0 | `76659a55a8c10ed355a070f8764a0b1733e3c115` | Very large application workspace | Planning |
-| iggy | server-0.9.0 | `71f29618ba04917fded0ef5cd085c206fef0ee49` | Large service workspace | Planning |
-| Generated | `ws-100`, `ws-1000` | — | Synthetic monorepos (`cargo xtask fixtures generate`) | Planning, build |
-| Generated | `ws-10000` | — | Synthetic monorepo | Planning |
+| semver | 1.0.28 | `7625c7aa3f0e8ba21e099d1765bcebcb72aa8816` | Small crate and named tests | Workspace build |
+| serde_json | 1.0.151 | `de8500740cdcabffb9734f503e4889def823cf10` | Common library with dependencies | Workspace |
+| image | 0.25.10 | `76e57184f22772dad1138e96954e57945406b15e` | Many codecs and dependencies | Workspace |
+| ripgrep | 15.2.0 | `e89fff89ac9af12e8d4ce9d5fd07beb408ca730f` | Command-line program with observable edits | Workspace |
+| Tokio | 1.53.1 | `75fef53d0a8590c2d1dbb63672aa7b7d1ef51155` | Async library workspace | Workspace |
+| uv | 0.12.23 | `46b84fd0bfec23b72f29e8e2185ba68a65052f48` | Package manager | `-p uv` |
+| Bevy | 0.19.1 | `b56fc29d3016e641754765244b5ba3f9cc504671` | Game engine | `-p bevy` |
+| Wasmtime | 49.0.2 | `3c8a3e79aa3188a1a12b3aebbaa097abccceac92` | Compiler and WebAssembly runtime | `-p wasmtime-cli` |
+| Zed | 1.22.0 | `76659a55a8c10ed355a070f8764a0b1733e3c115` | Desktop application | `-p zed` |
+| Iggy | server-0.9.0 | `71f29618ba04917fded0ef5cd085c206fef0ee49` | Streaming server | `-p server` |
+| [hd-lang](https://github.com/HerringtonDarkholme/hd-lang/tree/19b08b83dfe66303f7273a8d84056feb1f771183) | Regression revision | `19b08b83dfe66303f7273a8d84056feb1f771183` | Incremental compilation | Default members, two jobs |
+
+The named packages exclude Bevy’s dynamic library, Iggy’s Kafka gateway and Wasmtime’s WebAssembly adapter.
+The [Windows investigation](../benchmarks/raw/2026-12-10/additional/follow-up.md#cold-builds-against-cargo) explains the upstream failures.
+Use hwloc 2.x on Linux. Windows uses the pinned vcpkg ports for hwloc and pkgconf.
+
+The [hd-lang comparison](../xtask/src/lab/hd.rs) starts in ordinary Cargo checkouts. It uses Rust 1.100.1 and the default members.
+Both Windows builds enable `tokio/fs` because this revision uses that feature without enabling it.
+Each tool builds once before timing. A leaf edit changes the error from `hd fix`. A deeper edit changes syntax highlighting.
+The lab checks 18 changed keyword markers and compares the generated tree byte for byte with a clean Cargo result.
+
+### Separate compatibility checks
 
 The oracle corpus (`cargo xtask oracle --corpus`) is the 24 projects of task 4.13 and sqlx 0.9.0, each at a release
 tag that `bench.rs` pins: `serde_json`, ripgrep, tokio, serde, clap, hyper (`full`), reqwest, axum, rustix, nix,
@@ -181,109 +135,65 @@ The generated workspaces have fan-out 4 and 3 features. Checkouts are in `~/.cac
 (`SUBROSA_BENCH_DIR` overrides it). This location is outside this repository, so Cargo never reads its workspace,
 configuration, or toolchain file. A project's `target/` is removed when its run ends.
 
-Each project checks with the same command, with no flags or components for one project. `syn` left the corpus
-for this reason: its test suite compiles only with `--all-features` and the `rustc-dev` component.
-
 ## Conditions
 
-Measure a concrete cost risk or performance claim. Unrelated changes need no benchmark.
-Before measuring, state the practical effect size, trial budget, and stopping rule.
-Use a quiet host with no competing builds, tests, fuzzing, or profiling.
-Retain raw results and uncertainty. Report an inconclusive result when noise hides the effect (Paired measures,
-noise floor). Do not rerun until a preferred result wins.
+1. State the question, budget and deadline before starting. Stop competing builds, tests and profilers.
+2. Give both tools the same source revision, lock, compiler, project flags, features and CPU allocation.
+3. Start with private package homes and build outputs. Disable inherited wrappers, compiler overrides and target directories.
+4. Prepare sources before timing. Run the measured commands with `--locked --offline`.
+5. Rotate the starting tool across phases or projects. Run each phase once. Validate the result outside its timer.
 
-- **Plain Cargo.** Every measured command sets `RUSTC_WRAPPER` and `RUSTC_WORKSPACE_WRAPPER` to empty. This
-  overrides a compiler cache in `~/.cargo/config.toml`. No `CARGO_TARGET_DIR` is inherited.
-  The benchmark removes ambient compiler flag variables so Cargo reads the flags in the project's configuration.
-- **Toolchain.** A project's own `rust-toolchain.toml` (or legacy `rust-toolchain`) if it has one. Otherwise,
-  the nightly this repository pins. Every record names the toolchain. Micro-benchmarks always use the pinned
-  nightly, in the same environment as `cargo xtask ci`.
-- **Network.** Dependencies are fetched before the first timed run. Every command runs `--offline --locked`.
-- **Check.** `cargo check --workspace --all-targets --locked --offline`.
+A cold build starts with sources available and no compiled targets. A warm build keeps the preceding outputs.
+A clean rebuild removes the first target directory and keeps each tool’s cache. These caches differ.
+The second worktree starts without a target and shares the first worktree’s package home and store.
+The host file cache can stay warm across phases. A single observation cannot estimate run-to-run variation.
 
 ## Paired measures
 
-`cargo xtask lab` runs a base tool and subrosa in turns. The base tool is Cargo, or the tool of `--against TOOL`.
-Each turn gives the ratio of the wall times and of the CPU times of the two tools. A ratio above 1 means that subrosa
-took less. A measure reports the median and the range of these ratios. Each gate compares the median with the floor
-of its row of overview §16.2: 10 for a warm no-op, a second worktree, and a branch switch against Cargo, 2 for bytes
-against Cargo, and 1 (no slower) for each other gate. The last lines of a run give the geometric mean of the median
-ratios of its gates, and each gate below its floor. The mean is for the public summary. It never replaces the gate of a
-measure.
+The report lists the comparison tool first. Divide the elapsed time difference by the comparison time.
+Treat an absolute change of 10% or less as a tie. Check each target separately against the unrounded times.
+For example, 1.05 seconds against 1.00 second gives a tie and misses a 1× target.
+Keep misses and unavailable measurements visible. Compare only rows with the same scope, host and counter.
+Use the raw JSON Lines records for exact nanoseconds, bytes, project pins, tool versions and executable identities.
 
-- **Noise floor.** An A/A run measures two copies of one binary in the same turns. The range of its ratios is the
-  noise floor of that measure on that host. A ratio inside the noise floor is inconclusive. On 2026-11-21, two
-  identical binaries differed by 1 to 2% on the Mac.
-- **Before and after.** `--against` with the `sr` of another revision measures a change. Build that `sr` in a worktree
-  of the revision.
-- **CPU set (Linux).** `taskset -c <set> cargo xtask lab ...` runs each tool on one fixed set of CPUs, and the first
-  line of the run records the set. Use a set only where an A/A run with it shows a lower noise floor than without it.
-  On aws-linux-x64 (8 vCPU), `taskset -c 2-7` narrowed the A/A range of the edits of ripgrep from 0.805 to 1.140 to
-  0.967 to 1.095 (2026-11-22), so a Linux measure there runs under it.
-
-Build the control binary in the same environment that the lab uses.
-
-```sh
-bench_dir=$(mktemp -d)
-cargo xtask lab capture "$bench_dir/prepare.json" "$PWD" -- "$(rustup which cargo)" build --release --locked --bin sr
-cp target/release/sr "$bench_dir/sr-copy"
-SUBROSA_BENCH_SR="$bench_dir/sr-copy" cargo xtask lab build --runs 10 --against "$bench_dir/sr-copy" ripgrep
-```
+The observer control runs the same binary with collection off and on. It can expose a large measurement cost.
+One pair cannot establish its distribution or remove that cost from another result.
+Do not claim a gain that the control could explain. Keep traces and profiles separate.
 
 ## Workflow CPU and memory
 
-A lab trial starts its clock at the first client launch and stops it at the last client exit.
-The lab reads host disk and network counters once around the trial.
-The clock excludes these probes, output decoding, and report generation.
-The process counters cover the clients and their workers. Five clients share one measurement window.
-CPU seconds add across cores, so a parallel build can use more CPU seconds than elapsed seconds.
-Services that already run outside that workload have separate resource use.
+The clock starts at the first client launch and stops at the last client exit.
+All five concurrent clients share one window. CPU seconds add across cores.
+The counters exclude the driver and services that already run outside the workload.
 
-| Host | Total CPU | Peak memory |
+| Host | CPU time | Peak memory |
 | --- | --- | --- |
-| Linux with delegated cgroup v2 | User and system CPU in `cpu.stat` | `memory.peak` of the trial, including charged file cache |
-| Linux without delegation | CPU of clients and descendants that they waited for | Sampled sum of anonymous resident memory, shared resident memory, and swap |
-| Windows | User and kernel CPU of the outer Job Object | Peak committed bytes of that job |
-| macOS | CPU of clients and descendants that they waited for | Sampled sum of physical footprints |
+| Linux x64 and ARM64 | `cpu.stat` of one cgroup v2 per workload | `memory.peak` includes file cache charged to the group |
+| Windows x64 | User and kernel time in the outer Job Object | Peak committed bytes in that job |
+| macOS ARM64 | CPU of clients and children they waited for | Sampled sum of physical footprints |
 
-On Linux the lab first tries the current cgroup. On a delegated host, `SUBROSA_BENCH_CGROUP` can name the delegated directory for trials.
-Use the same CPU and memory limits for the driver and each trial. The lab creates one private group per trial.
-An explicit group that cannot start kernel accounting fails the trial.
-The lab reads the counters when the last client exits. It waits until the latest client deadline for the kernel to report an empty group.
-A cached page keeps its original cgroup charge until the kernel releases it. Record the cache state for each comparison.
-[Linux memory ownership](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory-ownership)
+The Linux runner pins the commands to CPUs 2–7. It creates each trial beside the driver under the same delegated parent.
+An explicit group must support kernel accounting. A standalone run without delegation can use waited-child CPU and sampled anonymous, shared and swap bytes.
+A cached page retains its original [Linux memory charge](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory-ownership).
+Windows [job commit](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_extended_limit_information) can include memory outside physical RAM.
+The Unix sampler checks process identities every 25 ms. It can miss short peaks.
+A failed sample or a run shorter than one interval gives no peak. A dash means unavailable or inapplicable.
 
-The Unix sampler follows children across process groups. It checks process birth times before reusing a PID.
-The nominal interval is 25 ms. Each scan reads the processes in sequence. Short peaks can fall between scans.
-The peak of a sample is an estimate. A failed footprint reading for a live worker makes the peak unavailable.
-Compare memory only on the same host with the same method.
-The separate sccache server does the compilation. Its CPU and memory totals are unavailable in the client trial.
+### Retained disk space
 
-Run the controls on each host before its daily measures.
-
-1. Run the identical-binary A/A comparison to measure ordinary variation.
-2. Run `cargo xtask lab observer --runs 5 ripgrep` with the same host settings.
-3. Compare the paired wall and CPU ratios with the smallest change that the row claims.
-4. Record an inconclusive result when the controls cannot resolve that change.
-5. Run diagnostic profiles separately from the published trials.
-
-The observer control alternates collection off and on for the same release binary.
-It measures a warm no-op and cold builds with one and five clients.
-The off setting uses passive CPU accounting from waits on Unix and each client job on Windows.
-It skips the trial group, memory collection, and host probes.
-The report prints the median and range of the off/on ratios. It marks a CPU control inconclusive if the range exceeds 1% in either direction.
-A control needs at least two complete pairs for that check. A ratio below one means the collector increased the cost.
-
-For a prepared corpus build, run `cargo xtask lab capture FILE DIR -- PROGRAM [ARG...]`.
-It runs the command in `DIR` and writes the same raw workload counters to `FILE` after a successful exit.
-Keep this file with the candidate, corpus revision, and host settings.
+After timing, the lab counts allocated files in each tool’s target directories, store and private package home.
+It counts hard links once. On APFS it also counts shared extents once.
+The worktree target compares per-file allocations without the package home. Its APFS row also shows distinct physical extents.
+These values describe retained space. They cannot establish peak temporary space or bytes written.
+Host free-space changes in `steps.jsonl` include unrelated activity. Never attribute them to a tool.
 
 ## Daily workflows and competitors
 
-Each row of 11.14 is one command. A tool on the `PATH` joins the measures against Cargo (sccache, Nextest, and cargo-llvm-cov). Each other tool is the path of `--against`, and the first word of its `--version` names it. `~/machine`
-installs each tool at the version that the owner approves, and each record names the version of each tool.
+Use these diagnostics for a specific question outside the release round.
+Prefix each command with `cargo xtask`. Optional tools on `PATH` join standalone comparisons.
+Use `--against PATH` to select another executable. Its first version line identifies the tool.
 
-| Daily workflow (11.14) | Command | Base tools |
+| Daily workflow | Command | Base tools |
 | --- | --- | --- |
 | Warm no-op, edit, cold, and clean rebuild | `lab check NAME`, `lab build NAME`, `lab edit` | Cargo, sccache, `--against` mbx, Blaze, huacnlee/cargo, Mitts |
 | Cold workspace build with a named profile | `lab build --profile PROFILE NAME` | Cargo or another `sr` |
@@ -308,7 +218,7 @@ subrosa generates both locks in one command. Each turn starts with empty caches 
   The lab reports Blaze under its own defaults. It gives each trial a private home with the released toolchain records.
   subrosa uses the corresponding stock nightly. Use `--own-defaults` to measure another tool with its defaults.
 - **Trials.** `lab stale` and `lab study` run subrosa as a trial: `sr` in a Cargo checkout with no `subrosa.toml`
-  and no import. A new user meets the trial first. Each other measure imports the project outside the timer.
+  and no import. The hd-lang and fresh-test cases also use Cargo checkouts.
 - **Stale reuse.** Each case of `lab stale` is a generated project whose build script or proc macro reads a file, a
   variable, or the commit without a declaration. Each tool runs the case, the input changes, and the tool runs it
   again. A run of Cargo with an empty target directory gives the expected output. The record counts the wrong results
@@ -338,32 +248,15 @@ subrosa generates both locks in one command. Each turn starts with empty caches 
   An unavailable compiler stops the replay and identifies the affected commit.
   When a commit lacks a lock, Cargo updates the workspace entries of the corpus lock before import.
   The lab publishes each build time and their sum. Setup and import run outside the timer.
-  A build failure keeps both worktrees. Use `--against` with the same `sr` to measure the noise floor.
+  A build failure keeps both worktrees. Use `--against` with the same `sr` for a control.
   The Linux record includes ten commits each for ripgrep and Tokio, with two identical-binary trials per project.
   The Mac record compares the same commits with Mitts 0.5.10 on macOS 27.2.1.
 - **Archive reuse.** The cold fetch starts each tool with an empty Cargo home. Project Cargo configuration still applies.
   Cargo finds the workspace of each imported manifest and fetches each workspace with `--locked`. The workspaces share one Cargo home.
   The next pair uses the Cargo home from the successful fetch. subrosa starts with an empty store.
   Both tools can reach the origin for a missing archive. The lab publishes the warm pair without a speed requirement.
-- **Device writes.** The sample output records the bytes written to the whole device during the command.
-  Linux reads the block device of the trial. macOS reads each block storage driver, and Windows each physical disk.
-  On Linux, put `TMPDIR` and `SUBROSA_BENCH_DIR` on the same block device. Keep the host quiet.
-  Other processes can write during the sample. Buffered writes can finish later.
-  Concurrent clients share one measurement window. A missing counter gives no measurement.
-- **Records.** Each run appends one record of each measure to `benchmarks/raw/<host>/lab.jsonl`. A record holds the
-  command, the revision, the version of each tool, the mode, the floor, and the raw costs of each turn. Times are in
-  nanoseconds, and sizes in bytes.
-- **Tables.** `cargo xtask bench report [HOST...]` prints tables by host and candidate with a link to the raw trials.
-  Save the report beside the host directories and share them together. For the default location, use
-  `cargo xtask bench report > benchmarks/raw/report.md`.
-  Each workload row gives the trial count, CPU seconds, and peak MiB for each tool.
-  It names the counters and gives the median and range for each value.
-  A missing reading or a change of memory method within one tool gives no aggregate for that metric.
-  Older records retain their timing tables. Only records with workload accounting supply the resource tables.
-  The report excludes diagnostic traces. Put external profiler runs in a separate results directory.
-- **Limits.** A clone shares its blocks, and the allocated bytes count it twice, so the line of a workload also gives the bytes that
-  the volume lost. Mr. Boxington's own six-job workload (Aube) stays outside the lab: it needs CMake and its own
-  checkout.
+The separate `lab study` diagnostic records whole-device writes. Other processes and delayed writeback can change this counter.
+Use `cargo xtask lab capture FILE DIR -- PROGRAM [ARG...]` for one prepared command with the workload counters.
 
 ## Resolver against PubGrub
 
@@ -379,6 +272,9 @@ cargo run --release --locked -- pubgrub <campaign output> <out_with_solana_index
 ```
 
 ## Scenarios
+
+The separate `cargo xtask bench cargo` diagnostic measures Cargo alone.
+It also supports generated workspaces of 100, 1,000 and 10,000 members.
 
 | Scenario | Group | Start state (not timed) | Timed |
 | --- | --- | --- | --- |

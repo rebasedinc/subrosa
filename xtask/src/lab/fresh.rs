@@ -82,16 +82,28 @@ pub(super) fn project(name: &str, runs: usize, binaries: [&Path; 2], summary: &m
                     }
                 }
                 turns.turn(
-                    turn,
+                    turn + usize::from(mode == Mode::Verify),
                     || base.run(&packages, filter, mode, Some(&seed)).map(|r| r.0),
                     || candidate.run(&packages, filter, mode, Some(&seed)).map(|r| r.0),
                 )?;
             }
             summary.publish(
                 &turns,
-                format!("{name} {rev} {} ({}, {} cases)", mode.label(), packages[2], seed.len()),
+                format!("{name} {} ({}, {} cases)", mode.label(), packages[2], seed.len()),
             );
         }
+        let [theirs, ours] = [&base, &candidate].map(|arm| {
+            arm.trees
+                .iter()
+                .map(|tree| tree.join("target"))
+                .chain([arm.store.clone(), arm.store.with_added_extension("cargo-home")])
+                .collect::<Vec<_>>()
+        });
+        summary.retained(
+            format!("{name} five worktrees after verification, including home"),
+            "base",
+            [&theirs, &ours],
+        )?;
         for arm in [&base, &candidate] {
             crate::scratch::end_services(&arm.admission).map_err(named(&arm.admission))?;
         }
@@ -128,10 +140,7 @@ impl Arm<'_> {
         mode: Mode,
         expected: Option<&Cases>,
     ) -> Result<(Cost, Cases), String> {
-        if mode == Mode::Mixed {
-            // Start the private service inside the measured workload. Preserve its learned memory estimates on disk.
-            crate::scratch::end_services(&self.admission).map_err(named(&self.admission))?;
-        }
+        // Both revisions keep their private admission service warm outside the client measurement group.
         let mut specs = Vec::new();
         for (i, verb) in ["build", "check", "test", "build", "check"].into_iter().enumerate() {
             if verb != "test" && matches!(mode, Mode::Cached | Mode::Verify) {
@@ -140,7 +149,6 @@ impl Arm<'_> {
             let args = ["--format", "json", verb, "--locked", "-p", packages[i]];
             let mut cmd = sr_command(self.sr, &self.trees[i], (&self.store, self.compiler), &args);
             cmd.env("SUBROSA_ADMISSION", &self.admission);
-            cmd.env_remove("SUBROSA_JOBS").env_remove("CARGO_BUILD_JOBS");
             if matches!(mode, Mode::Cached | Mode::Verify) {
                 cmd.args(["-j", "1"]);
             }
@@ -159,7 +167,7 @@ impl Arm<'_> {
                 ..spec(&cmd)
             });
         }
-        let (cost, results) = measured(&specs, true)?;
+        let (cost, results) = measured(&specs, mode != Mode::Seed)?;
         let mut suite = None;
         for (spec, result) in specs.iter().zip(results) {
             if result.status != Status::Exited(0) {

@@ -33,6 +33,7 @@ const TOOLS: [&str; 3] = ["cargo", "mitts", "subrosa"];
 
 struct Sample {
     cost: Cost,
+    device_written: Option<u64>,
     units: Result<u64, String>,
     writes: Option<(u64, u64)>,
 }
@@ -153,8 +154,10 @@ pub(super) fn run(count: usize, summary: &mut Summary) -> Result<(), String> {
                 };
                 step(&format!("{name}: {} fetch", TOOLS[tool]), &mut prefetch)?;
                 let commands: Vec<Command> = group.iter().map(|tree| command(tree, build)).collect();
+                let device = super::Writes::start(&group[0]);
                 let before = process_writes();
                 let (cost, outputs) = clients(&commands)?;
+                let device_written = device.and_then(super::Writes::bytes);
                 let writes = before
                     .zip(process_writes())
                     .and_then(|((wb, cb), (wa, ca))| Some((wa.checked_sub(wb)?, ca.checked_sub(cb)?)));
@@ -211,6 +214,7 @@ pub(super) fn run(count: usize, summary: &mut Summary) -> Result<(), String> {
                     };
                 costs[tool] = Some(Sample {
                     cost,
+                    device_written,
                     units: starts,
                     writes,
                 });
@@ -250,6 +254,7 @@ pub(super) fn run(count: usize, summary: &mut Summary) -> Result<(), String> {
             w.object_start();
             if let Some(Sample {
                 cost,
+                device_written,
                 units: starts,
                 writes,
             }) = cost
@@ -261,7 +266,7 @@ pub(super) fn run(count: usize, summary: &mut Summary) -> Result<(), String> {
                     Err(_) => w.null(),
                 }
                 w.key("device_written_bytes");
-                match cost.device_written {
+                match *device_written {
                     Some(bytes) => w.u64(bytes),
                     None => w.null(),
                 }

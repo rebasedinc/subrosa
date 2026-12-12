@@ -97,25 +97,43 @@ fn rights(path: &Path, entries: &[(i32, &[u8], u32)]) -> io::Result<()> {
     access(file.as_raw_handle(), SE_FILE_OBJECT, entries)
 }
 
+/// The restricting SID for synchronization objects of a team compiler.
+#[cfg(windows)]
+pub(crate) fn compiler_sid() -> Vec<u8> {
+    rule_sid(b"subrosa team compiler")
+}
+
 /// A detached rustc still loads USER32. Let the restricting SID use the existing session and jobserver.
 /// The ordinary user must pass the same checks. No account has this SID.
 #[cfg(windows)]
 #[expect(unsafe_code, reason = "Windows calls")]
-pub(crate) fn compiler_sid(flags: Option<&str>) -> io::Result<Vec<u8>> {
+pub(crate) fn grant_compiler(
+    sid: &[u8],
+    token: &std::os::windows::io::OwnedHandle,
+    flags: Option<&str>,
+) -> io::Result<()> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::{
-        Security::Authorization::{GRANT_ACCESS, SE_KERNEL_OBJECT, SE_WINDOW_OBJECT},
+        Security::{
+            Authorization::{GRANT_ACCESS, SE_KERNEL_OBJECT, SE_WINDOW_OBJECT},
+            TOKEN_QUERY,
+        },
         System::{
             StationsAndDesktops::{GetProcessWindowStation, GetThreadDesktop},
             Threading::{GetCurrentThreadId, OpenSemaphoreW},
         },
     };
-    let sid = rule_sid(b"subrosa team compiler");
+    // Windows queries the process token to open named objects. A shell such as Git Bash can omit this grant.
+    access(
+        token.as_raw_handle(),
+        SE_KERNEL_OBJECT,
+        &[(GRANT_ACCESS, sid, TOKEN_QUERY)],
+    )?;
     // SAFETY: the current process and thread own these borrowed handles.
     let (station, desktop) = unsafe { (GetProcessWindowStation(), GetThreadDesktop(GetCurrentThreadId())) };
     // WINSTA_READATTRIBUTES | WINSTA_ACCESSGLOBALATOMS and DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS.
-    access(station, SE_WINDOW_OBJECT, &[(GRANT_ACCESS, &sid, 0x22)])?;
-    access(desktop, SE_WINDOW_OBJECT, &[(GRANT_ACCESS, &sid, 0x81)])?;
+    access(station, SE_WINDOW_OBJECT, &[(GRANT_ACCESS, sid, 0x22)])?;
+    access(desktop, SE_WINDOW_OBJECT, &[(GRANT_ACCESS, sid, 0x81)])?;
     if let Some(name) = flags
         .and_then(|flags| flags.strip_prefix("-j --jobserver-auth="))
         .filter(|name| name.starts_with(r"Global\sr-jobserver-"))
@@ -131,10 +149,10 @@ pub(crate) fn compiler_sid(flags: Option<&str>) -> io::Result<Vec<u8>> {
         access(
             handle.as_raw_handle(),
             SE_KERNEL_OBJECT,
-            &[(GRANT_ACCESS, &sid, 0x0010_0002)],
+            &[(GRANT_ACCESS, sid, 0x0010_0002)],
         )?;
     }
-    Ok(sid)
+    Ok(())
 }
 
 /// Adds each access rule unless the first SID already has its entry.

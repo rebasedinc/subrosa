@@ -977,6 +977,7 @@ fn contain(process: HANDLE, spec: &super::ProcessSpec, flags: Option<&str>) -> i
             CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, GetTokenInformation, SID_AND_ATTRIBUTES,
             TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_QUERY, TOKEN_USER, TokenGroups, TokenUser,
         },
+        Storage::FileSystem::{READ_CONTROL, WRITE_DAC},
         System::Threading::OpenProcessToken,
     };
     #[link(name = "ntdll", kind = "raw-dylib")]
@@ -993,16 +994,15 @@ fn contain(process: HANDLE, spec: &super::ProcessSpec, flags: Option<&str>) -> i
     const INTEGRITY: u32 = 32;
     // SE_GROUP_LOGON_ID. A restricted compiler needs its logon session for named synchronization objects.
     const LOGON: u32 = 0xc000_0000;
+    let compiler = spec.read_policy.as_ref().map(|_| crate::sys::fs::compiler_sid());
+    let mut rights = TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY;
+    if compiler.is_some() {
+        // CreateRestrictedToken gives the new handle the same rights. Only the new token needs a grant.
+        rights |= READ_CONTROL | WRITE_DAC;
+    }
     let mut own = ptr::null_mut();
     // SAFETY: the pseudo-handle names this process, and the call writes a new handle of its token.
-    if unsafe {
-        OpenProcessToken(
-            GetCurrentProcess(),
-            TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY,
-            &raw mut own,
-        )
-    } == 0
-    {
+    if unsafe { OpenProcessToken(GetCurrentProcess(), rights, &raw mut own) } == 0 {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: the call gave a new handle that nothing else owns.
@@ -1046,20 +1046,19 @@ fn contain(process: HANDLE, spec: &super::ProcessSpec, flags: Option<&str>) -> i
     if let Some(inputs) = &spec.read_policy {
         // Restricted Code (S-1-5-12) can open the system DLL sections.
         rule.push(vec![1, 1, 0, 0, 0, 0, 0, 5, 12, 0, 0, 0]);
-        rule.push(crate::sys::fs::compiler_sid(flags)?);
         for path in inputs {
             rule.push(crate::sys::fs::grant_read(path)?);
         }
     }
     let sids: Vec<SID_AND_ATTRIBUTES> = std::iter::once(user.Sid)
-        .filter(|_| spec.read_policy.is_none())
+        .filter(|_| compiler.is_none())
         .chain(
             (groups.iter())
                 .filter(|group| group.Attributes & ENABLED != 0 && group.Attributes & (DENY_ONLY | INTEGRITY) == 0)
-                .filter(|group| spec.read_policy.is_none() || group.Attributes & LOGON == LOGON)
+                .filter(|group| compiler.is_none() || group.Attributes & LOGON == LOGON)
                 .map(|group| group.Sid),
         )
-        .chain(rule.iter().map(|sid| sid.as_ptr().cast_mut().cast()))
+        .chain(rule.iter().chain(&compiler).map(|sid| sid.as_ptr().cast_mut().cast()))
         .map(|sid| SID_AND_ATTRIBUTES {
             Sid: sid,
             Attributes: 0,
@@ -1086,6 +1085,9 @@ fn contain(process: HANDLE, spec: &super::ProcessSpec, flags: Option<&str>) -> i
     }
     // SAFETY: the call gave a new handle that nothing else owns.
     let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    if let Some(sid) = compiler {
+        crate::sys::fs::grant_compiler(&sid, &token, flags)?;
+    }
     let access = [token.as_raw_handle(), ptr::null_mut()];
     // SAFETY: the process has not run, and its token is a restricted copy of the token of this process, which it may
     // take with no privilege. The information is the size of `PROCESS_ACCESS_TOKEN`.

@@ -807,8 +807,11 @@ impl Build {
         }
         spec.writes.clear();
         spec.keeps.clear();
-        spec.observation = None;
-        // Keep SUBROSA_TRACE itself. Its distinct prefix stops an outer tracer from injecting its library into rustc.
+        // An outer Windows tracer can enter even when the caller cleared the environment. A distinct prefix
+        // keeps it from starting a thread in rustc before Windows applies the restricted token.
+        if spec.observation.take().is_none() && cfg!(windows) {
+            spec.env.push(("SUBROSA_TRACE".into(), op.report("").into_os_string()));
+        }
         spec.env.retain(|(k, _)| {
             !k.to_str().is_some_and(|k| {
                 crate::exec::trace::temporary(k)

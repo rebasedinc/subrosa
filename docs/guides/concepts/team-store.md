@@ -1,6 +1,7 @@
 # Team store
 
 The team store lets developers and CI jobs reuse signed libraries from a protected branch.
+Only GitHub Actions can publish them on a push to that branch.
 
 ## How it works
 
@@ -20,3 +21,4 @@ The team store lets developers and CI jobs reuse signed libraries from a protect
 ## Next
 
 - [Set up the team store](../ci.md#share-a-protected-branchs-builds)
+- [Check a remote hit](../ci.md#check-a-remote-hit)

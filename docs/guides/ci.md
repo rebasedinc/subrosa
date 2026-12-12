@@ -247,6 +247,7 @@ The shared filesystem must support atomic hard links. Cloud and registry clients
 5. Run a protected build and a separate signing job. Pin both to the same action commit and CLI version.
 
 The example pins the published 0.1.0 release. Its team builds require macOS Arm64.
+For Linux or Windows, follow the [source build instructions](#share-libraries-from-a-source-build).
 
 ```yaml
 on: [push, pull_request]
@@ -289,15 +290,33 @@ For a public bucket, omit the two reader credentials. Give a private bucket's bu
 Keep write credentials and the signing seed in the protected `team-signing` environment.
 Restrict that environment to the protected branches. The signing job receives the build's files and runs no project command.
 
-This checkout also supports GNU/Linux x64 and Arm64 and Windows x64 with MSVC.
-Use these steps with a CLI that you build from source.
+### Share libraries from a source build
 
-1. Use the same revision for producers, signers, and consumers.
-2. On the protected producer, set `SUBROSA_REMOTE_STAGE` to an empty directory outside the checkout.
-3. Run `sr build --release`. Transfer that directory to the signing job as a private artifact.
-4. On the signer, set `SUBROSA_REMOTE_STAGE` to the downloaded directory. Run `sr store publish` with the signing key.
-5. On a matching host, use an empty `SUBROSA_STORE` and the public verifier. Run `sr build --release --format json`.
-   Check for a positive `hits` value in the `remote-cache` record.
+GitHub Actions can stage and publish libraries only on a push to a protected branch.
+Other jobs and developer machines can read signed results.
+Use a [source build](../../README.md#try-it-on-your-cargo-workspace) on GNU/Linux x64 or Arm64, Windows x64 with MSVC, or macOS Arm64.
+The pinned action above installs the signed release.
+
+1. Build `sr` from the same revision for each job and reader. Configure `SUBROSA_REMOTE` on each machine.
+2. Give the build job read access. Set `SUBROSA_REMOTE_STAGE` to an empty directory outside the checkout.
+3. Run `sr build --release`. Transfer the directory to a separate signing job as a private artifact.
+4. Give only the signing job the signing key and write access. Set `SUBROSA_REMOTE_STAGE` to its downloaded directory.
+5. Run `sr store publish` in the signing job without checking out the project.
+6. On a matching host, point `SUBROSA_STORE` at a new empty directory. Run `sr build --release --format json`.
+
+In a matrix, give each build and its signer the same artifact name. Use a distinct name for each build.
+The [current action source](https://github.com/rebasedinc/subrosa-action#readme) calls this input `handoff`. The pinned v0.1.0 action lacks this input.
+
+### Check a remote hit
+
+Look for a positive `hits` value in `remote-cache`. The `reused` count also includes local results.
+This macOS Arm64 example uses an empty local store and one eligible library. The final two records show the result.
+
+```console
+$ sr build --release --format json
+{"type":"remote-cache","hits":1,"bytes":3659,"lookup_us":491,"transfer_us":4963,"verify_us":558}
+{"type":"build","profile":"release","compiled":0,"reused":1,"failed":[]}
+```
 
 Each producer restricts compiler reads to the package snapshot, dependencies, compiler, and system runtime.
 Linux producers need Landlock ABI 3 or later. Windows producers use a restricted process token.
@@ -316,9 +335,8 @@ An unavailable store gives a warning and the build continues locally. Set `SUBRO
 The GitHub action requires the remote store by default. Set `SUBROSA_REMOTE_REQUIRED=false` to permit local fallback in that job.
 Protected producers rebuild one in 64 remote hits and compare output trees. Set `SUBROSA_VERIFY_SAMPLE=1/1` to rebuild every remote hit on the producer.
 
-Use `sr build --release --format json` to collect the `remote-cache` record.
-It gives the number of hits, retained bytes, and microseconds spent on lookup, transfer, and verification.
-The `build` record counts compiled and reused units. Run `sr store verify` to verify the local store.
+The `remote-cache` record gives retained bytes and microseconds spent on lookup, transfer, and verification.
+The next unchanged build uses the local store and sends no request. Run `sr store verify` to check the local store.
 
 ## Keep the store in the CI cache
 

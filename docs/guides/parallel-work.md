@@ -131,6 +131,14 @@ own directory. A registry or git package gets no such path, so it builds once fo
 The first edit of a crate in a new worktree can need a full compile. A supported nightly toolchain can reuse unchanged compiler work from another worktree.
 On Linux, the store keeps the original debug files for reused objects. A stable toolchain starts the first edit with an empty compiler cache.
 
+In an idle native worktree, `sr clean` removes its build state and `target/`.
+In a Cargo trial, it removes only the trial outputs.
+When a build or test holds the target, cleanup leaves it in place and reports `SR5022`.
+Use the updated executable for both commands when they use different stores.
+Other worktrees keep their state, and the store keeps each shared output.
+
+## Debug generated source
+
 Local incremental builds use versioned filenames when a build script writes generated sources.
 Subrosa gives rustc one path prefix across edits. Each generated source name includes its output directory.
 The name can appear in `file!()`, diagnostics, and debug information. Each executable keeps access to its own generated files.
@@ -141,15 +149,10 @@ In LLDB, map the generated source prefix once per store. Replace `<store>` with 
 settings append target.source-map sr-generated "<store>/out"
 ```
 
-Set `generated-paths = "canonical"` for repeatable generated source names. A change of output directory can then discard the compiler session.
-Release builds, CI builds, and crates with explicit path remapping use canonical names.
+If a test compares generated filenames, set `generated-paths = "canonical"` in the machine configuration. [Configuration](reference/configuration.md)
+For one test run, use `sr --set generated-paths=canonical test`. A change of output directory can then discard the compiler session.
+Release builds and builds with `CI=true` use canonical names. Crates with explicit path remapping keep their mapping.
 Documentation builds and doctests also keep canonical names on toolchains whose rustdoc lacks stable source remapping.
-
-In an idle native worktree, `sr clean` removes its build state and `target/`.
-In a Cargo trial, it removes only the trial outputs.
-When a build or test holds the target, cleanup leaves it in place and reports `SR5022`.
-Use the updated executable for both commands when they use different stores.
-Other worktrees keep their state, and the store keeps each shared output.
 
 ## Next
 

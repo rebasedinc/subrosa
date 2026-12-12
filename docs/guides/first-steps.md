@@ -45,6 +45,9 @@ $ sr --format json why rebuild demo
 {"type":"rebuild","crate":"demo","action":0,"end":"ran","reason":"file","input":"src/lib.rs"}
 ```
 
+A unit counted as `compiled` can still reuse work inside rustc. [Generated Rust sources](concepts/reuse.md#generated-rust-sources)
+To compare edit times, apply the same new edit to each tool's warm checkout. A revert can restore a complete result from the store.
+
 ## Run the tests
 
 1. Run your project's tests.

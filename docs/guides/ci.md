@@ -246,8 +246,8 @@ The shared filesystem must support atomic hard links. Cloud and registry clients
 4. Give readers permission to get objects and detect missing keys. Give the signing job permission to create objects under `team-v1/acme-ci/`.
 5. Run a protected build and a separate signing job. Pin both to the same action commit and CLI version.
 
-The example pins the published 0.1.0 release. Its team builds require macOS Arm64.
-For Linux or Windows, follow the [source build instructions](#share-libraries-from-a-source-build).
+The action in this example defaults to Subrosa 0.1.0. Its team builds require macOS Arm64.
+For GNU/Linux or Windows, use Subrosa 0.2.0 on each producer and reader. [Manual setup](#share-libraries-from-a-source-build)
 
 ```yaml
 on: [push, pull_request]
@@ -294,10 +294,9 @@ Restrict that environment to the protected branches. The signing job receives th
 
 GitHub Actions can stage and publish libraries only on a push to a protected branch.
 Other jobs and developer machines can read signed results.
-Use a [source build](../../README.md#try-it-on-your-cargo-workspace) on GNU/Linux x64 or Arm64, Windows x64 with MSVC, or macOS Arm64.
-The pinned action above installs the signed release.
+Use the same 0.2.0 release or [source build](../../README.md#try-it-on-your-cargo-workspace) for each job and reader.
 
-1. Build `sr` from the same revision for each job and reader. Configure `SUBROSA_REMOTE` on each machine.
+1. Configure `SUBROSA_REMOTE` on each machine.
 2. Give the build job read access. Set `SUBROSA_REMOTE_STAGE` to an empty directory outside the checkout.
 3. Run `sr build --release`. Transfer the directory to a separate signing job as a private artifact.
 4. Give only the signing job the signing key and write access. Set `SUBROSA_REMOTE_STAGE` to its downloaded directory.

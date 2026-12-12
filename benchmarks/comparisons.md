@@ -1,4 +1,8 @@
-# Subrosa v0.1 compared with Cargo
+# Subrosa compared with Cargo
+
+[Read the v0.2 phase comparisons](raw/v0.2/comparisons.md) for Linux x64, Linux Arm64, and Windows x64 at `04f0ce2`.
+
+## Subrosa v0.1 compared with Cargo
 
 A win takes over 10% less elapsed time than Cargo. A loss takes over 10% more. A tie falls within that band.
 Each daily phase ran once. The ranking counts the ten-checkpoint replay once, using its total. It excludes comparisons between two Subrosa configurations.

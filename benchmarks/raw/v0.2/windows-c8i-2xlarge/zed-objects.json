@@ -1,0 +1,24 @@
+{
+  "https://github.com/KillTheMule/nvim-rs": {
+    "revision": "764dd270c642f77f10f3e19d05cc178a6cbe69f3",
+    "cache_directory": "7f121235d67404119b6c91d17b5e9eeb",
+    "exit": 0,
+    "commits": 1,
+    "blobs": 61,
+    "output_bytes": 214887,
+    "sha256": "cc82fe9bb0878c621a8c80f560942b359841e9450ce781d3060d303e3c7b2dd9",
+    "missing": 0,
+    "unparsed_bytes": 0
+  },
+  "https://github.com/zed-industries/wasm_thread": {
+    "revision": "0cf96c7708dfb97ccf3da50347e25edcf75d6937",
+    "cache_directory": "7fd3a3c8a582254b7e3ea487f94784fa",
+    "exit": 0,
+    "commits": 1,
+    "blobs": 33,
+    "output_bytes": 68701,
+    "sha256": "7dfb8fea68567e0dfba88f1c563c2c49a938c0a8ebc86e783d141525e634aaa5",
+    "missing": 0,
+    "unparsed_bytes": 0
+  }
+}

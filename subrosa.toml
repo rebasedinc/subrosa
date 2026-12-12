@@ -158,7 +158,7 @@ components = ["clippy", "llvm-tools", "rustfmt", "rust-analyzer", "rust-src"]
 
 [package]
 name = "subrosa"
-version = "0.1.0"
+version = "0.2.0"
 
 # Approved in the dependency ledger (overview §13.5). Runtime dependencies stay in `sys/`.
 [deps]

@@ -1,4 +1,4 @@
-subrosa 0.1.0
+subrosa 0.2.0
 
 Start a project
   sr init            Create a package in this directory

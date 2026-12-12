@@ -1,7 +1,7 @@
 # sr export writes this file from subrosa.toml. Edit subrosa.toml, then run sr export.
 [package]
 name = "subrosa"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "Apache-2.0"
 readme = "README.md"

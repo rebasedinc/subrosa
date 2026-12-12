@@ -1,0 +1,20 @@
+{
+  "candidate": {
+    "revision": "04f0ce2e76efcfd96709e2a202fbfe6ba9185adc",
+    "archive": "subrosa-aarch64-unknown-linux-gnu.tar.gz",
+    "archive_bytes": 12096234,
+    "archive_sha256": "e916d7fb5280c4237c4f1242c6ac7c6c32dd7f29a0570dd92d74791005ba0ab5",
+    "version": "subrosa 0.1.0 (04f0ce2e76efcfd96709e2a202fbfe6ba9185adc)",
+    "exe_sha256": "feedde0966d199c7f0080931bc2ef8974f3a1d0c60c65f4cf641e9c1edd70be2",
+    "exe_bytes": 24799880
+  },
+  "baseline": {
+    "archive": "subrosa-aarch64-unknown-linux-gnu.tar.gz",
+    "archive_bytes": 11909539,
+    "archive_sha256": "5621aae822bb7c1ffd73616bd9ca34617f98f9c48be1a5614d0b7fb87a466366",
+    "exe_bytes": 24410208,
+    "exe_sha256": "79848ff8dfcfbc58143a006866a2557f9918827c3135fd98f0355768ba64906c",
+    "revision": "c2aeb142d5381054eb7516235b3125552165c550",
+    "version": "subrosa 0.1.0 (c2aeb142d5381054eb7516235b3125552165c550)"
+  }
+}

@@ -5,7 +5,7 @@ subrosa writes this page from its surface table (`sr debug reference commands`).
 ## `sr`
 
 ```text
-subrosa 0.1.0 — build and manage Rust projects
+subrosa 0.2.0 — build and manage Rust projects
 
 Usage: sr <command> [options]
 

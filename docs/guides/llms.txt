@@ -1,4 +1,4 @@
-# Subrosa v0.1
+# Subrosa v0.2
 
 > Subrosa builds Rust workspaces with stock rustc. The command, configuration, and diagnostic surfaces are experimental in 0.x.
 
@@ -39,7 +39,7 @@ Read [the Markdown index](https://subrosa.sh/llms.txt) for individual website pa
 
 ## Reference
 
-- [Cargo command equivalents](reference/cargo-commands.md) — Look up a Cargo command and its v0.1 limits.
+- [Cargo command equivalents](reference/cargo-commands.md) — Look up a Cargo command and its limits.
 - [CLI commands](reference/commands.md) — Look up syntax and flags.
 - [Diagnostic codes](reference/codes.md) — Find the cause and correction for an SR code.
 - [Manifest keys](reference/manifest-keys.md) — Look up project settings and legacy forms.
@@ -49,3 +49,8 @@ Read [the Markdown index](https://subrosa.sh/llms.txt) for individual website pa
 - [Nested builds](reference/nested-builds.md) — Look up tools that run Cargo during a build.
 - [External tools](reference/tools.md) — Check integrations and export requirements.
 - [Support and limits](reference/support.md) — Check hosts, toolchains, and observation limits.
+
+## Benchmarks
+
+- [v0.2 candidate](../../benchmarks/raw/v0.2/README.md) — Check coverage and limits at `04f0ce2`.
+- [Report data](../../benchmarks/raw/v0.2/report.json) — Read the timing pairs and retained file sizes.

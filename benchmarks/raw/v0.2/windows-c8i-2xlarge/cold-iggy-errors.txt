@@ -1,0 +1,143 @@
+error[E0432]: unresolved import `std::os::fd`
+  --> core\journal\src\file_storage.rs:24:14
+   |
+24 | use std::os::fd::AsFd;
+   |              ^^ could not find `fd` in `os`
+   |
+note: found an item that was configured out
+  --> /rustc/88d9e12ae178fab0fb5cc050a94da85685d449ea/library\std\src\os\mod.rs:70:9
+  ::: /rustc/88d9e12ae178fab0fb5cc050a94da85685d449ea/library\std\src\os\mod.rs:77:1
+   |
+   = note: the item is gated here
+
+error[E0433]: cannot find `fd` in `os`
+   --> core\journal\src\durable_storage.rs:328:35
+    |
+328 |         let descriptor = std::os::fd::AsFd::as_fd(self).try_clone_to_owned()?;
+    |                                   ^^ could not find `fd` in `os`
+    |
+note: found an item that was configured out
+   --> /rustc/88d9e12ae178fab0fb5cc050a94da85685d449ea/library\std\src\os\mod.rs:70:9
+   ::: /rustc/88d9e12ae178fab0fb5cc050a94da85685d449ea/library\std\src\os\mod.rs:77:1
+    |
+    = note: the item is gated here
+
+error[E0599]: no method named `as_fd` found for reference `&compio::compio_fs::File` in the current scope
+  --> core\journal\src\file_storage.rs:82:40
+   |
+82 |         let file = fs::File::from(file.as_fd().try_clone_to_owned()?);
+   |                                        ^^^^^
+   |
+help: there is a method `as_raw_fd` with a similar name
+   |
+82 |         let file = fs::File::from(file.as_raw_fd().try_clone_to_owned()?);
+   |                                           ++++
+
+Some errors have detailed explanations: E0432, E0433, E0599.
+For more information about an error, try `rustc --explain E0432`.
+error[E0433]: cannot find `unix` in `os`
+  --> core\message_bus\src\fd_transfer.rs:37:14
+   |
+37 | use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
+   |              ^^^^ could not find `unix` in `os`
+
+error[E0432]: unresolved import `std::os::fd`
+  --> core\message_bus\src\transports\tcp.rs:43:14
+   |
+43 | use std::os::fd::AsRawFd;
+   |              ^^ could not find `fd` in `os`
+   |
+note: found an item that was configured out
+  --> /rustc/88d9e12ae178fab0fb5cc050a94da85685d449ea/library\std\src\os\mod.rs:70:9
+  ::: /rustc/88d9e12ae178fab0fb5cc050a94da85685d449ea/library\std\src\os\mod.rs:77:1
+   |
+   = note: the item is gated here
+
+error[E0425]: cannot find function `fcntl` in crate `libc`
+  --> core\message_bus\src\fd_transfer.rs:99:32
+   |
+99 |     let duped = unsafe { libc::fcntl(original, libc::F_DUPFD_CLOEXEC, 0) };
+   |                                ^^^^^ not found in `libc`
+
+error[E0425]: cannot find value `F_DUPFD_CLOEXEC` in crate `libc`
+  --> core\message_bus\src\fd_transfer.rs:99:54
+   |
+99 |     let duped = unsafe { libc::fcntl(original, libc::F_DUPFD_CLOEXEC, 0) };
+   |                                                      ^^^^^^^^^^^^^^^ not found in `libc`
+
+error[E0425]: cannot find value `SOMAXCONN` in crate `libc`
+  --> core\message_bus\src\socket_opts.rs:63:25
+   |
+63 |     socket.listen(libc::SOMAXCONN)?;
+   |                         ^^^^^^^^^ not found in `libc`
+
+error[E0425]: cannot find function `shutdown` in crate `libc`
+   --> core\message_bus\src\transports\tcp.rs:178:33
+    |
+178 |         let rc = unsafe { libc::shutdown(raw_fd, libc::SHUT_RD) };
+    |                                 ^^^^^^^^ not found in `libc`
+
+error[E0425]: cannot find value `SHUT_RD` in crate `libc`
+   --> core\message_bus\src\transports\tcp.rs:178:56
+    |
+178 |         let rc = unsafe { libc::shutdown(raw_fd, libc::SHUT_RD) };
+    |                                                        ^^^^^^^ not found in `libc`
+
+error[E0599]: no method named `as_raw_fd` found for reference `&compio::compio_net::TcpStream` in the current scope
+  --> core\message_bus\src\fd_transfer.rs:95:27
+   |
+95 |     let original = stream.as_raw_fd();
+   |                           ^^^^^^^^^
+   |
+   = help: items from traits can only be used if the trait is in scope
+help: the following traits which provide `as_raw_fd` are implemented but not in scope; perhaps you want to import one of them
+   |
+35 + use compio::compio_driver::AsRawFd;
+   |
+35 + use rustix::backend::fd::AsRawFd;
+   |
+help: there is a method `as_fd` with a similar name
+   |
+95 -     let original = stream.as_raw_fd();
+95 +     let original = stream.as_fd();
+   |
+
+error[E0599]: no associated function or constant named `from_raw_fd` found for struct `compio::compio_net::TcpStream` in the current scope
+   --> core\message_bus\src\fd_transfer.rs:119:25
+    |
+119 |     unsafe { TcpStream::from_raw_fd(raw) }
+    |                         ^^^^^^^^^^^ associated function or constant not found in `compio::compio_net::TcpStream`
+    |
+note: if you're trying to build a new `compio::compio_net::TcpStream`, consider using `compio::compio_net::TcpStream::from_std` which returns `Result<compio::compio_net::TcpStream, std::io::Error>`
+   --> compio-net-0.12.5\src\tcp.rs:277:4
+    = help: items from traits can only be used if the trait is in scope
+help: trait `FromRawFd` which provides `from_raw_fd` is implemented but not in scope; perhaps you want to import it
+    |
+ 35 + use rustix::backend::fd::FromRawFd;
+    |
+
+error[E0599]: no method named `as_raw_fd` found for struct `PollFd<socket2::Socket>` in the current scope
+   --> core\message_bus\src\transports\tcp.rs:177:30
+    |
+177 |         let raw_fd = poll_fd.as_raw_fd();
+    |                              ^^^^^^^^^
+    |
+    = help: items from traits can only be used if the trait is in scope
+help: the following traits which provide `as_raw_fd` are implemented but not in scope; perhaps you want to import one of them
+    |
+ 31 + use compio::compio_driver::AsRawFd;
+    |
+ 31 + use rustix::backend::fd::AsRawFd;
+    |
+help: there is a method `as_fd` with a similar name
+    |
+177 -         let raw_fd = poll_fd.as_raw_fd();
+177 +         let raw_fd = poll_fd.as_fd();
+    |
+
+Some errors have detailed explanations: E0425, E0432, E0433, E0599.
+For more information about an error, try `rustc --explain E0425`.
+error[SR5003]: build failed · 2 crates had errors (journal, message_bus)
+Run `sr explain SR5003` for the explanation.
+
+error: lab quick failed

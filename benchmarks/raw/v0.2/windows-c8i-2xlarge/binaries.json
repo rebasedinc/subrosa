@@ -1,0 +1,20 @@
+{
+  "candidate": {
+    "revision": "04f0ce2e76efcfd96709e2a202fbfe6ba9185adc",
+    "archive": "subrosa-x86_64-pc-windows-msvc.zip",
+    "archive_bytes": 15366933,
+    "archive_sha256": "25d1f4aea450d9ce46be8aa83c77005238b0d25b7b6812085de511c4ff9093df",
+    "version": "subrosa 0.1.0 (04f0ce2e76efcfd96709e2a202fbfe6ba9185adc)",
+    "exe_sha256": "3ac1e198e432f70dc3eba49567eed96c4f0444c7735adf79566e591f3977d496",
+    "exe_bytes": 42893312
+  },
+  "baseline": {
+    "archive": "subrosa-x86_64-pc-windows-msvc.zip",
+    "archive_bytes": 15120548,
+    "archive_sha256": "360bdd74d366aa9b546710248cc9dd284495b8335a508afc677d6f3a01f1677f",
+    "exe_bytes": 42142720,
+    "exe_sha256": "bffea6ee97aed60cf3d3a1e0e0e4bb187cffa2be8cb7733a85300e6c15a9440c",
+    "revision": "c2aeb142d5381054eb7516235b3125552165c550",
+    "version": "subrosa 0.1.0 (c2aeb142d5381054eb7516235b3125552165c550)"
+  }
+}

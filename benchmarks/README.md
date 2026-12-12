@@ -1,8 +1,19 @@
-# Subrosa v0.1 benchmarks
+# Subrosa benchmarks
+
+## Subrosa v0.2 candidate
+
+The three hosts completed 52 of 54 commands at [`04f0ce2`](https://github.com/rebasedinc/subrosa/commit/04f0ce2e76efcfd96709e2a202fbfe6ba9185adc).
+Across 91 Cargo comparisons, Subrosa finished faster in 48 phases, tied in 41, and took longer in two.
+Each phase ran once. Differences within 10% of Cargo count as ties.
+[Windows exclusions](raw/v0.2/windows.md) explain the two missing commands.
+
+[Report and chart](raw/v0.2/README.md) · [All phases](raw/v0.2/comparisons.md) · [Machine-readable report](raw/v0.2/report.json) · [Reproduce a workflow](../benches/README.md#quick-daily-benchmarks)
+
+## Subrosa v0.1 benchmarks
 
 One tool pair ran for each completed phase on December 10, 2026. The measured executable came from the v0.1 release rehearsal.
 
-[Wins, ties, and losses](comparisons.md) · [Raw measurements](raw/v0.1/measurements.jsonl) · [Run coverage](raw/v0.1/coverage.json) · [Machine-readable report](raw/v0.1/report.json) · [Archive sizes](release/README.md)
+[Wins, ties, and losses](comparisons.md) · [Raw measurements](raw/v0.1/measurements.jsonl) · [Run coverage](raw/v0.1/coverage.json) · [v0.1 report data](raw/v0.1/report.json) · [Archive sizes](release/README.md)
 
 ![Elapsed time for an unchanged ripgrep build on three platforms](workflows.svg)
 

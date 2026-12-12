@@ -3,7 +3,6 @@
 Install the native `sr` executable for your host. The installer needs neither Cargo nor a GitHub account.
 
 The [download page](https://subrosa.sh/download) shows the published version and its installation command.
-The commands below require a public release. Before the first release, the download page shows its status.
 
 `sr` runs on Apple Silicon Macs, Linux x64 and ARM64, and Windows x64. On macOS and Linux, the installer needs
 `curl`, `tar`, and OpenSSH with signature support. On Windows, it uses PowerShell, Windows `tar.exe`, and OpenSSH

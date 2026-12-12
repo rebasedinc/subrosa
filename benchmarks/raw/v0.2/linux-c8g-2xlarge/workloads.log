@@ -1,0 +1,17 @@
+observer: observer ripgrep
+worktree: worktree ripgrep
+hd-lang: edit hd-lang
+check: check ripgrep
+test: test semver
+agents: agents --clients 5 ripgrep
+doc: doc ripgrep
+release: build --profile release ripgrep
+cold-semver: build --profile dev semver
+cold-image: build --profile dev image
+cold-serde_json: build --profile dev serde_json
+cold-tokio: build --profile dev tokio
+cold-uv: build --profile dev uv
+cold-bevy: build --profile dev bevy
+cold-wasmtime: build --profile dev wasmtime
+cold-zed: build --profile dev zed
+cold-iggy: build --profile dev iggy

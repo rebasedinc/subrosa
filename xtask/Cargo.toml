@@ -18,7 +18,7 @@ path = "src/main.rs"
 bench = false
 
 [dependencies]
-subrosa = { version = "0.1.0", path = ".." }
+subrosa = { version = "0.2.0", path = ".." }
 
 [lints.rust]
 warnings = "deny"

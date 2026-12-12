@@ -19,7 +19,7 @@ skeleton then holds the native files of the trial at that place.
 
 ## Get the release image
 
-Starting with the first published release, GitHub Container Registry will serve the static Linux executable for AMD64 and Arm64.
+GitHub Container Registry serves the static Linux executable for AMD64 and Arm64.
 The version tag names an image index. A version with build metadata uses `_` for its `+` in the image tag. Its digest identifies both platform images. The release job prints the complete `COPY` instruction.
 
 1. Read the index digest for the release version.
@@ -103,7 +103,7 @@ the project. After a change of a dependency, the skeleton changes, and the depen
 Give `sr build --deps` the options of the final build: the same profile, target, features, and packages. Other options
 plan other third-party units, and the final build compiles them.
 
-## Use an archive before the first release
+## Use an archive
 
 1. Verify the archive checksum and signer. [Installation guide](install.md)
 2. Replace the release image `COPY` instruction with these instructions.

@@ -1,0 +1,1586 @@
+{
+  "version": "v0.2",
+  "tag": "subrosa-v0.2.0",
+  "revision": "04f0ce2e76efcfd96709e2a202fbfe6ba9185adc",
+  "date": "December 12, 2026",
+  "machines": [
+    [
+      "Linux x64",
+      "Intel Xeon 6975P-C",
+      "8",
+      "16 GiB",
+      "CPUs 2 to 7"
+    ],
+    [
+      "Linux Arm64",
+      "AWS Graviton4",
+      "8",
+      "16 GiB",
+      "CPUs 2 to 7"
+    ],
+    [
+      "Windows x64",
+      "Intel Xeon 6975P-C",
+      "8",
+      "16 GiB",
+      "Host scheduler"
+    ]
+  ],
+  "platforms": [
+    {
+      "name": "Linux x64",
+      "samples": [
+        [
+          "observer",
+          "ripgrep cold, one / five clients in one worktree",
+          "sr (one client)",
+          "1",
+          "5.507200 / 5.432281",
+          "23.070135 / 23.361968",
+          "597.48 / 606.13",
+          "control"
+        ],
+        [
+          "observer",
+          "ripgrep warm no-op, collector off / on",
+          "collector off",
+          "1",
+          "0.006963 / 0.011559",
+          "0.007187 / 0.004884",
+          "— / 3.50",
+          "control"
+        ],
+        [
+          "observer",
+          "ripgrep cold, one client, collector off / on",
+          "collector off",
+          "1",
+          "5.406347 / 5.507200",
+          "22.904186 / 23.070135",
+          "— / 597.48",
+          "control"
+        ],
+        [
+          "observer",
+          "ripgrep cold, five clients, collector off / on",
+          "collector off",
+          "1",
+          "5.461841 / 5.432281",
+          "23.300310 / 23.361968",
+          "— / 606.13",
+          "control"
+        ],
+        [
+          "worktree",
+          "ripgrep worktree 1 build",
+          "cargo",
+          "1",
+          "5.434983 / 5.283305",
+          "22.544551 / 23.067200",
+          "643.82 / 573.62",
+          "tie"
+        ],
+        [
+          "worktree",
+          "ripgrep worktree 2 build",
+          "cargo",
+          "1",
+          "5.277334 / 0.069436",
+          "22.585166 / 0.044370",
+          "677.90 / 34.84",
+          "faster"
+        ],
+        [
+          "worktree",
+          "ripgrep worktree 2, first edit in a new worktree",
+          "cargo",
+          "1",
+          "0.396729 / 0.402777",
+          "0.537583 / 0.597789",
+          "191.21 / 204.36",
+          "tie"
+        ],
+        [
+          "worktree",
+          "ripgrep worktree 2, edit again",
+          "cargo",
+          "1",
+          "0.374763 / 0.370838",
+          "0.536777 / 0.519768",
+          "190.73 / 185.93",
+          "tie"
+        ],
+        [
+          "worktree",
+          "ripgrep worktree 2, undo",
+          "cargo",
+          "1",
+          "0.374503 / 0.015746",
+          "0.536655 / 0.015878",
+          "191.22 / 27.65",
+          "faster"
+        ],
+        [
+          "worktree",
+          "ripgrep worktree 1, branch switch to a built commit",
+          "cargo",
+          "1",
+          "0.364719 / 0.008279",
+          "0.517744 / 0.008498",
+          "187.79 / 4.76",
+          "faster"
+        ],
+        [
+          "worktree",
+          "ripgrep worktree 1, build from an empty target/",
+          "cargo",
+          "1",
+          "5.457255 / 0.008337",
+          "22.746082 / 0.008663",
+          "675.08 / 4.52",
+          "faster"
+        ],
+        [
+          "worktree",
+          "ripgrep warm no-op build",
+          "cargo",
+          "1",
+          "0.058588 / 0.007544",
+          "0.056667 / 0.005565",
+          "20.24 / 3.50",
+          "faster"
+        ],
+        [
+          "hd-lang",
+          "hd-lang build --locked -j 2, warm no-op",
+          "cargo",
+          "1",
+          "2.285348 / 0.064406",
+          "0.346201 / 0.053199",
+          "134.45 / 19.35",
+          "faster"
+        ],
+        [
+          "hd-lang",
+          "hd-lang build --locked -j 2, leaf edit",
+          "cargo",
+          "1",
+          "9.466932 / 10.052884",
+          "12.865036 / 12.880904",
+          "912.18 / 1024.74",
+          "tie"
+        ],
+        [
+          "hd-lang",
+          "hd-lang build --locked -j 2, deep edit",
+          "cargo",
+          "1",
+          "12.053245 / 13.003264",
+          "13.509268 / 13.756937",
+          "1411.03 / 1440.89",
+          "tie"
+        ],
+        [
+          "check",
+          "ripgrep cold check, defaults",
+          "cargo",
+          "1",
+          "2.896437 / 2.929053",
+          "12.948418 / 13.125927",
+          "596.79 / 441.02",
+          "tie"
+        ],
+        [
+          "check",
+          "ripgrep warm no-op check, defaults",
+          "cargo",
+          "1",
+          "0.054972 / 0.015725",
+          "0.051909 / 0.008798",
+          "20.54 / 4.53",
+          "faster"
+        ],
+        [
+          "check",
+          "ripgrep edit, check, defaults",
+          "cargo",
+          "1",
+          "0.183358 / 0.141004",
+          "0.190021 / 0.144177",
+          "74.07 / 70.78",
+          "faster"
+        ],
+        [
+          "test",
+          "semver cold test, test_version",
+          "cargo",
+          "1",
+          "6.992408 / 6.803778",
+          "26.972278 / 26.716371",
+          "716.95 / 663.64",
+          "tie"
+        ],
+        [
+          "test",
+          "semver warm test, test_version",
+          "cargo",
+          "1",
+          "0.064833 / 0.024343",
+          "0.059219 / 0.013011",
+          "20.67 / 7.47",
+          "faster"
+        ],
+        [
+          "test",
+          "semver warm test with no reuse, test_version",
+          "cargo",
+          "1",
+          "0.064833 / 0.027979",
+          "0.059219 / 0.033687",
+          "20.67 / 13.77",
+          "faster"
+        ],
+        [
+          "test",
+          "semver edit, test, test_version",
+          "cargo",
+          "1",
+          "0.218367 / 0.223572",
+          "0.319732 / 0.308691",
+          "62.99 / 58.95",
+          "tie"
+        ],
+        [
+          "agents",
+          "ripgrep cold, 5 distinct worktrees per project",
+          "cargo (separate targets)",
+          "1",
+          "21.876520 / 5.470828",
+          "128.742113 / 23.160075",
+          "2810.69 / 653.14",
+          "faster"
+        ],
+        [
+          "doc",
+          "ripgrep cold doc, defaults",
+          "cargo",
+          "1",
+          "10.030890 / 6.001478",
+          "27.543136 / 21.984988",
+          "817.79 / 785.65",
+          "faster"
+        ],
+        [
+          "doc",
+          "ripgrep warm doc, defaults",
+          "cargo",
+          "1",
+          "0.067125 / 0.016578",
+          "0.063301 / 0.009178",
+          "21.01 / 4.71",
+          "faster"
+        ],
+        [
+          "release",
+          "ripgrep cold build --workspace, release",
+          "cargo",
+          "1",
+          "13.812349 / 13.896755",
+          "68.252860 / 68.147552",
+          "815.96 / 923.33",
+          "tie"
+        ],
+        [
+          "fresh-uv",
+          "uv unchanged tests (uv-pep440, 63 cases)",
+          "Subrosa v0.1.0",
+          "1",
+          "0.342590 / 0.336668",
+          "0.331132 / 0.327984",
+          "165.92 / 165.32",
+          "tie"
+        ],
+        [
+          "fresh-uv",
+          "uv verify saved tests (uv-pep440, 63 cases)",
+          "Subrosa v0.1.0",
+          "1",
+          "0.722738 / 0.722328",
+          "0.736776 / 0.742794",
+          "163.51 / 163.34",
+          "tie"
+        ],
+        [
+          "fresh-uv",
+          "uv five worktrees, two builds, two checks, one test verification (uv-pep440, 63 cases)",
+          "Subrosa v0.1.0",
+          "1",
+          "0.625911 / 0.606222",
+          "1.285553 / 1.158384",
+          "219.25 / 193.23",
+          "tie"
+        ],
+        [
+          "cold-semver",
+          "semver cold build --workspace, dev",
+          "cargo",
+          "1",
+          "0.276902 / 0.283851",
+          "0.485971 / 0.402273",
+          "54.24 / 52.59",
+          "tie"
+        ],
+        [
+          "cold-image",
+          "image cold build --workspace, dev",
+          "cargo",
+          "1",
+          "12.431382 / 12.439161",
+          "58.197374 / 57.186561",
+          "1021.62 / 944.70",
+          "tie"
+        ],
+        [
+          "cold-serde_json",
+          "serde_json cold build --workspace, dev",
+          "cargo",
+          "1",
+          "1.394039 / 1.381916",
+          "3.227409 / 3.236841",
+          "191.41 / 190.12",
+          "tie"
+        ],
+        [
+          "cold-tokio",
+          "tokio cold build --workspace, dev",
+          "cargo",
+          "1",
+          "5.392133 / 3.387380",
+          "18.233697 / 12.680570",
+          "604.31 / 660.14",
+          "faster"
+        ],
+        [
+          "cold-uv",
+          "uv cold build -p uv, dev",
+          "cargo",
+          "1",
+          "95.997689 / 94.790611",
+          "401.059384 / 410.085061",
+          "5647.40 / 4395.74",
+          "tie"
+        ],
+        [
+          "cold-bevy",
+          "bevy cold build -p bevy, dev",
+          "cargo",
+          "1",
+          "107.866456 / 109.663457",
+          "509.086530 / 515.735137",
+          "9740.73 / 7451.43",
+          "tie"
+        ],
+        [
+          "cold-wasmtime",
+          "wasmtime cold build -p wasmtime-cli, dev",
+          "cargo",
+          "1",
+          "87.826107 / 94.490433",
+          "350.639742 / 348.207933",
+          "5938.77 / 6054.70",
+          "tie"
+        ],
+        [
+          "cold-zed",
+          "zed cold build -p zed, dev",
+          "cargo",
+          "1",
+          "419.825494 / 458.269806",
+          "1998.301603 / 2006.564970",
+          "13011.36 / 13020.07",
+          "tie"
+        ],
+        [
+          "cold-iggy",
+          "iggy cold build -p server, dev",
+          "cargo",
+          "1",
+          "88.222199 / 90.475877",
+          "342.742325 / 342.109371",
+          "5478.94 / 5162.31",
+          "tie"
+        ]
+      ],
+      "disk": [
+        [
+          "ripgrep 2 worktrees, excluding home",
+          "cargo",
+          "375.49 / 369.07",
+          "382.20 / 384.79"
+        ],
+        [
+          "ripgrep 2 worktrees, including home",
+          "cargo",
+          "440.34 / 369.07",
+          "454.34 / 384.79"
+        ],
+        [
+          "hd-lang build --locked -j 2, after both edits, including home",
+          "cargo",
+          "2299.27 / 2480.46",
+          "2320.37 / 2508.63"
+        ],
+        [
+          "ripgrep check, dev, including home",
+          "cargo",
+          "127.43 / 123.53",
+          "136.39 / 132.72"
+        ],
+        [
+          "semver test, dev, including home",
+          "cargo",
+          "279.00 / 276.26",
+          "294.48 / 293.88"
+        ],
+        [
+          "ripgrep 5 worktrees, including home",
+          "cargo (separate targets)",
+          "1006.00 / 363.38",
+          "1030.05 / 377.31"
+        ],
+        [
+          "ripgrep doc, dev, including home",
+          "cargo",
+          "276.43 / 432.37",
+          "330.21 / 529.14"
+        ],
+        [
+          "ripgrep build, release, including home",
+          "cargo",
+          "182.30 / 173.02",
+          "191.12 / 182.38"
+        ],
+        [
+          "uv five worktrees after verification, including home",
+          "Subrosa v0.1.0",
+          "338.51 / 338.81",
+          "353.00 / 353.14"
+        ],
+        [
+          "semver build, dev, including home",
+          "cargo",
+          "172.84 / 160.12",
+          "186.75 / 175.95"
+        ],
+        [
+          "image build, dev, including home",
+          "cargo",
+          "440.04 / 420.28",
+          "466.86 / 447.14"
+        ],
+        [
+          "serde_json build, dev, including home",
+          "cargo",
+          "70.79 / 68.70",
+          "77.13 / 77.21"
+        ],
+        [
+          "tokio build, dev, including home",
+          "cargo",
+          "310.51 / 205.05",
+          "337.28 / 231.21"
+        ],
+        [
+          "uv build, dev, including home",
+          "cargo",
+          "5268.39 / 4916.70",
+          "5372.35 / 5037.89"
+        ],
+        [
+          "bevy build, dev, including home",
+          "cargo",
+          "6582.30 / 6447.42",
+          "6712.41 / 6599.87"
+        ],
+        [
+          "wasmtime build, dev, including home",
+          "cargo",
+          "5340.69 / 5129.22",
+          "5471.84 / 5261.05"
+        ],
+        [
+          "zed build, dev, including home",
+          "cargo",
+          "26232.04 / 25485.39",
+          "26611.61 / 25839.92"
+        ],
+        [
+          "iggy build, dev, including home",
+          "cargo",
+          "6280.30 / 4951.33",
+          "6490.87 / 5156.89"
+        ]
+      ]
+    },
+    {
+      "name": "Linux Arm64",
+      "samples": [
+        [
+          "observer",
+          "ripgrep cold, one / five clients in one worktree",
+          "sr (one client)",
+          "1",
+          "6.487164 / 6.603589",
+          "27.553900 / 27.703055",
+          "596.54 / 641.97",
+          "control"
+        ],
+        [
+          "observer",
+          "ripgrep warm no-op, collector off / on",
+          "collector off",
+          "1",
+          "0.007460 / 0.018479",
+          "0.007840 / 0.006050",
+          "— / 3.25",
+          "control"
+        ],
+        [
+          "observer",
+          "ripgrep cold, one client, collector off / on",
+          "collector off",
+          "1",
+          "6.648502 / 6.487164",
+          "27.224995 / 27.553900",
+          "— / 596.54",
+          "control"
+        ],
+        [
+          "observer",
+          "ripgrep cold, five clients, collector off / on",
+          "collector off",
+          "1",
+          "6.773671 / 6.603589",
+          "27.634328 / 27.703055",
+          "— / 641.97",
+          "control"
+        ],
+        [
+          "worktree",
+          "ripgrep worktree 1 build",
+          "cargo",
+          "1",
+          "7.406347 / 6.476988",
+          "27.965142 / 27.510107",
+          "700.32 / 590.79",
+          "faster"
+        ],
+        [
+          "worktree",
+          "ripgrep worktree 2 build",
+          "cargo",
+          "1",
+          "7.397693 / 0.049012",
+          "28.035262 / 0.050645",
+          "722.59 / 33.95",
+          "faster"
+        ],
+        [
+          "worktree",
+          "ripgrep worktree 2, first edit in a new worktree",
+          "cargo",
+          "1",
+          "1.162995 / 0.531996",
+          "1.214967 / 0.747088",
+          "392.51 / 224.96",
+          "faster"
+        ],
+        [
+          "worktree",
+          "ripgrep worktree 2, edit again",
+          "cargo",
+          "1",
+          "1.139911 / 0.503188",
+          "1.202444 / 0.643407",
+          "388.88 / 207.54",
+          "faster"
+        ],
+        [
+          "worktree",
+          "ripgrep worktree 2, undo",
+          "cargo",
+          "1",
+          "1.152061 / 0.014152",
+          "1.216971 / 0.014491",
+          "388.39 / 27.93",
+          "faster"
+        ],
+        [
+          "worktree",
+          "ripgrep worktree 1, branch switch to a built commit",
+          "cargo",
+          "1",
+          "1.130346 / 0.009462",
+          "1.188048 / 0.009876",
+          "387.46 / 4.81",
+          "faster"
+        ],
+        [
+          "worktree",
+          "ripgrep worktree 1, build from an empty target/",
+          "cargo",
+          "1",
+          "7.353514 / 0.009209",
+          "27.878727 / 0.009693",
+          "729.99 / 4.50",
+          "faster"
+        ],
+        [
+          "worktree",
+          "ripgrep warm no-op build",
+          "cargo",
+          "1",
+          "0.060228 / 0.005797",
+          "0.063262 / 0.006155",
+          "18.59 / 3.50",
+          "faster"
+        ],
+        [
+          "hd-lang",
+          "hd-lang build --locked -j 2, warm no-op",
+          "cargo",
+          "1",
+          "0.640070 / 0.079434",
+          "0.384031 / 0.066037",
+          "140.67 / 19.11",
+          "faster"
+        ],
+        [
+          "hd-lang",
+          "hd-lang build --locked -j 2, leaf edit",
+          "cargo",
+          "1",
+          "13.236294 / 12.110231",
+          "19.375253 / 16.551143",
+          "1733.74 / 1148.29",
+          "tie"
+        ],
+        [
+          "hd-lang",
+          "hd-lang build --locked -j 2, deep edit",
+          "cargo",
+          "1",
+          "14.658950 / 14.303016",
+          "20.600377 / 18.159569",
+          "2170.97 / 1556.35",
+          "tie"
+        ],
+        [
+          "check",
+          "ripgrep cold check, defaults",
+          "cargo",
+          "1",
+          "3.371572 / 3.323772",
+          "15.510444 / 15.431694",
+          "625.33 / 499.34",
+          "tie"
+        ],
+        [
+          "check",
+          "ripgrep warm no-op check, defaults",
+          "cargo",
+          "1",
+          "0.064139 / 0.015091",
+          "0.060268 / 0.010740",
+          "18.47 / 4.39",
+          "faster"
+        ],
+        [
+          "check",
+          "ripgrep edit, check, defaults",
+          "cargo",
+          "1",
+          "0.236322 / 0.196633",
+          "0.242505 / 0.200558",
+          "79.38 / 75.07",
+          "faster"
+        ],
+        [
+          "test",
+          "semver cold test, test_version",
+          "cargo",
+          "1",
+          "8.600687 / 8.131212",
+          "32.350381 / 31.874302",
+          "743.48 / 718.45",
+          "tie"
+        ],
+        [
+          "test",
+          "semver warm test, test_version",
+          "cargo",
+          "1",
+          "0.070121 / 0.026402",
+          "0.064178 / 0.019166",
+          "22.52 / 6.84",
+          "faster"
+        ],
+        [
+          "test",
+          "semver warm test with no reuse, test_version",
+          "cargo",
+          "1",
+          "0.070121 / 0.037592",
+          "0.064178 / 0.044315",
+          "22.52 / 13.16",
+          "faster"
+        ],
+        [
+          "test",
+          "semver edit, test, test_version",
+          "cargo",
+          "1",
+          "0.384642 / 0.291919",
+          "0.467981 / 0.397117",
+          "147.80 / 66.27",
+          "faster"
+        ],
+        [
+          "agents",
+          "ripgrep cold, 5 distinct worktrees per project",
+          "cargo (separate targets)",
+          "1",
+          "26.313901 / 6.709815",
+          "154.098406 / 27.816779",
+          "3269.16 / 650.40",
+          "faster"
+        ],
+        [
+          "doc",
+          "ripgrep cold doc, defaults",
+          "cargo",
+          "1",
+          "11.477180 / 6.843348",
+          "32.927167 / 25.370920",
+          "879.30 / 955.35",
+          "faster"
+        ],
+        [
+          "doc",
+          "ripgrep warm doc, defaults",
+          "cargo",
+          "1",
+          "0.070477 / 0.022218",
+          "0.069091 / 0.011309",
+          "18.74 / 5.08",
+          "faster"
+        ],
+        [
+          "release",
+          "ripgrep cold build --workspace, release",
+          "cargo",
+          "1",
+          "15.129023 / 14.728246",
+          "73.180333 / 72.825931",
+          "824.83 / 857.45",
+          "tie"
+        ],
+        [
+          "fresh-uv",
+          "uv unchanged tests (uv-pep440, 63 cases)",
+          "Subrosa v0.1.0",
+          "1",
+          "0.466135 / 0.454729",
+          "0.456522 / 0.446944",
+          "177.43 / 176.25",
+          "tie"
+        ],
+        [
+          "fresh-uv",
+          "uv verify saved tests (uv-pep440, 63 cases)",
+          "Subrosa v0.1.0",
+          "1",
+          "0.998491 / 0.999540",
+          "1.027382 / 1.024080",
+          "174.76 / 174.50",
+          "tie"
+        ],
+        [
+          "fresh-uv",
+          "uv five worktrees, two builds, two checks, one test verification (uv-pep440, 63 cases)",
+          "Subrosa v0.1.0",
+          "1",
+          "0.836336 / 0.818752",
+          "2.207416 / 1.458478",
+          "288.51 / 204.96",
+          "tie"
+        ],
+        [
+          "cold-semver",
+          "semver cold build --workspace, dev",
+          "cargo",
+          "1",
+          "0.379975 / 0.352170",
+          "0.626079 / 0.520156",
+          "66.44 / 61.34",
+          "tie"
+        ],
+        [
+          "cold-image",
+          "image cold build --workspace, dev",
+          "cargo",
+          "1",
+          "13.977901 / 13.857762",
+          "65.710192 / 64.809148",
+          "1214.86 / 1049.22",
+          "tie"
+        ],
+        [
+          "cold-serde_json",
+          "serde_json cold build --workspace, dev",
+          "cargo",
+          "1",
+          "1.824442 / 1.838588",
+          "4.038303 / 3.998682",
+          "215.11 / 219.30",
+          "tie"
+        ],
+        [
+          "cold-tokio",
+          "tokio cold build --workspace, dev",
+          "cargo",
+          "1",
+          "6.845361 / 4.056608",
+          "22.013182 / 14.972883",
+          "649.48 / 734.34",
+          "faster"
+        ],
+        [
+          "cold-uv",
+          "uv cold build -p uv, dev",
+          "cargo",
+          "1",
+          "126.431937 / 111.189379",
+          "472.509676 / 459.823771",
+          "7322.57 / 5024.21",
+          "faster"
+        ],
+        [
+          "cold-bevy",
+          "bevy cold build -p bevy, dev",
+          "cargo",
+          "1",
+          "130.026108 / 130.044332",
+          "607.712804 / 608.127685",
+          "10043.75 / 6899.90",
+          "tie"
+        ],
+        [
+          "cold-wasmtime",
+          "wasmtime cold build -p wasmtime-cli, dev",
+          "cargo",
+          "1",
+          "117.418645 / 111.681074",
+          "414.786630 / 404.083946",
+          "6658.16 / 5700.43",
+          "tie"
+        ],
+        [
+          "cold-zed",
+          "zed cold build -p zed, dev",
+          "cargo",
+          "1",
+          "434.871100 / 467.521259",
+          "2136.482620 / 2162.790867",
+          "13012.71 / 13689.55",
+          "tie"
+        ],
+        [
+          "cold-iggy",
+          "iggy cold build -p server, dev",
+          "cargo",
+          "1",
+          "114.923113 / 104.970453",
+          "426.009220 / 405.482821",
+          "7204.31 / 5103.00",
+          "tie"
+        ]
+      ],
+      "disk": [
+        [
+          "ripgrep 2 worktrees, excluding home",
+          "cargo",
+          "376.48 / 370.42",
+          "382.75 / 386.55"
+        ],
+        [
+          "ripgrep 2 worktrees, including home",
+          "cargo",
+          "441.33 / 370.42",
+          "454.88 / 386.55"
+        ],
+        [
+          "hd-lang build --locked -j 2, after both edits, including home",
+          "cargo",
+          "2327.18 / 2523.08",
+          "2347.81 / 2552.40"
+        ],
+        [
+          "ripgrep check, dev, including home",
+          "cargo",
+          "127.60 / 123.73",
+          "136.21 / 132.93"
+        ],
+        [
+          "semver test, dev, including home",
+          "cargo",
+          "280.39 / 278.10",
+          "295.54 / 295.80"
+        ],
+        [
+          "ripgrep 5 worktrees, including home",
+          "cargo (separate targets)",
+          "1008.49 / 363.92",
+          "1031.43 / 378.29"
+        ],
+        [
+          "ripgrep doc, dev, including home",
+          "cargo",
+          "274.99 / 429.16",
+          "327.97 / 525.03"
+        ],
+        [
+          "ripgrep build, release, including home",
+          "cargo",
+          "184.40 / 175.67",
+          "193.03 / 185.05"
+        ],
+        [
+          "uv five worktrees after verification, including home",
+          "Subrosa v0.1.0",
+          "340.93 / 340.20",
+          "355.67 / 354.75"
+        ],
+        [
+          "semver build, dev, including home",
+          "cargo",
+          "172.93 / 160.20",
+          "186.82 / 176.04"
+        ],
+        [
+          "image build, dev, including home",
+          "cargo",
+          "428.76 / 409.00",
+          "455.05 / 436.03"
+        ],
+        [
+          "serde_json build, dev, including home",
+          "cargo",
+          "70.45 / 68.34",
+          "76.75 / 76.87"
+        ],
+        [
+          "tokio build, dev, including home",
+          "cargo",
+          "311.51 / 205.55",
+          "338.14 / 231.79"
+        ],
+        [
+          "uv build, dev, including home",
+          "cargo",
+          "5284.81 / 4940.85",
+          "5389.40 / 5065.16"
+        ],
+        [
+          "bevy build, dev, including home",
+          "cargo",
+          "6619.27 / 6487.99",
+          "6747.74 / 6641.38"
+        ],
+        [
+          "wasmtime build, dev, including home",
+          "cargo",
+          "5202.71 / 4998.00",
+          "5335.05 / 5133.23"
+        ],
+        [
+          "zed build, dev, including home",
+          "cargo",
+          "26328.41 / 25581.52",
+          "26733.93 / 25961.37"
+        ],
+        [
+          "iggy build, dev, including home",
+          "cargo",
+          "6253.58 / 4940.74",
+          "6463.96 / 5148.40"
+        ]
+      ]
+    },
+    {
+      "name": "Windows x64",
+      "samples": [
+        [
+          "observer",
+          "ripgrep cold, one / five clients in one worktree",
+          "sr (one client)",
+          "1",
+          "11.301148 / 11.632409",
+          "49.390625 / 51.000000",
+          "1189.16 / 1169.00",
+          "control"
+        ],
+        [
+          "observer",
+          "ripgrep warm no-op, collector off / on",
+          "collector off",
+          "1",
+          "0.060608 / 0.056066",
+          "0.093750 / 0.078125",
+          "— / 6.82",
+          "control"
+        ],
+        [
+          "observer",
+          "ripgrep cold, one client, collector off / on",
+          "collector off",
+          "1",
+          "11.725575 / 11.301148",
+          "51.031250 / 49.390625",
+          "— / 1189.16",
+          "control"
+        ],
+        [
+          "observer",
+          "ripgrep cold, five clients, collector off / on",
+          "collector off",
+          "1",
+          "11.620011 / 11.632409",
+          "50.750000 / 51.000000",
+          "— / 1169.00",
+          "control"
+        ],
+        [
+          "worktree",
+          "ripgrep worktree 1 build",
+          "cargo",
+          "1",
+          "12.469485 / 11.661589",
+          "49.312500 / 49.546875",
+          "1426.83 / 1139.41",
+          "tie"
+        ],
+        [
+          "worktree",
+          "ripgrep worktree 2 build",
+          "cargo",
+          "1",
+          "12.245571 / 0.522675",
+          "49.187500 / 0.203125",
+          "1393.71 / 15.96",
+          "faster"
+        ],
+        [
+          "worktree",
+          "ripgrep worktree 2, first edit in a new worktree",
+          "cargo",
+          "1",
+          "1.465027 / 1.436577",
+          "1.781250 / 1.968750",
+          "298.09 / 207.38",
+          "tie"
+        ],
+        [
+          "worktree",
+          "ripgrep worktree 2, edit again",
+          "cargo",
+          "1",
+          "1.459461 / 1.203001",
+          "1.625000 / 1.656250",
+          "306.34 / 204.49",
+          "faster"
+        ],
+        [
+          "worktree",
+          "ripgrep worktree 2, undo",
+          "cargo",
+          "1",
+          "1.442818 / 0.076603",
+          "1.843750 / 0.093750",
+          "309.02 / 7.89",
+          "faster"
+        ],
+        [
+          "worktree",
+          "ripgrep worktree 1, branch switch to a built commit",
+          "cargo",
+          "1",
+          "1.430791 / 0.069281",
+          "1.671875 / 0.078125",
+          "304.79 / 7.92",
+          "faster"
+        ],
+        [
+          "worktree",
+          "ripgrep worktree 1, build from an empty target/",
+          "cargo",
+          "1",
+          "11.865555 / 0.185504",
+          "49.687500 / 0.203125",
+          "1369.77 / 7.54",
+          "faster"
+        ],
+        [
+          "worktree",
+          "ripgrep warm no-op build",
+          "cargo",
+          "1",
+          "0.125741 / 0.051145",
+          "0.125000 / 0.078125",
+          "13.05 / 6.66",
+          "faster"
+        ],
+        [
+          "hd-lang",
+          "hd-lang build --locked -j 2 --features tokio/fs, warm no-op",
+          "cargo",
+          "1",
+          "0.776319 / 0.472660",
+          "0.781250 / 0.468750",
+          "290.55 / 30.29",
+          "faster"
+        ],
+        [
+          "hd-lang",
+          "hd-lang build --locked -j 2 --features tokio/fs, leaf edit",
+          "cargo",
+          "1",
+          "13.793484 / 14.958650",
+          "21.812500 / 21.921875",
+          "1134.04 / 1141.26",
+          "tie"
+        ],
+        [
+          "hd-lang",
+          "hd-lang build --locked -j 2 --features tokio/fs, deep edit",
+          "cargo",
+          "1",
+          "16.209262 / 16.395810",
+          "23.937500 / 24.890625",
+          "1055.46 / 1071.72",
+          "tie"
+        ],
+        [
+          "check",
+          "ripgrep cold check, defaults",
+          "cargo",
+          "1",
+          "6.359674 / 7.093089",
+          "30.765625 / 31.015625",
+          "1189.42 / 934.02",
+          "slower"
+        ],
+        [
+          "check",
+          "ripgrep warm no-op check, defaults",
+          "cargo",
+          "1",
+          "0.126146 / 0.052741",
+          "0.109375 / 0.078125",
+          "12.83 / 7.91",
+          "faster"
+        ],
+        [
+          "check",
+          "ripgrep edit, check, defaults",
+          "cargo",
+          "1",
+          "0.362211 / 0.311476",
+          "0.343750 / 0.375000",
+          "162.14 / 157.13",
+          "faster"
+        ],
+        [
+          "test",
+          "semver cold test, test_version",
+          "cargo",
+          "1",
+          "11.510780 / 11.746552",
+          "47.906250 / 49.390625",
+          "1475.56 / 1260.41",
+          "tie"
+        ],
+        [
+          "test",
+          "semver warm test, test_version",
+          "cargo",
+          "1",
+          "0.138342 / 0.046427",
+          "0.109375 / 0.046875",
+          "14.92 / 6.05",
+          "faster"
+        ],
+        [
+          "test",
+          "semver warm test with no reuse, test_version",
+          "cargo",
+          "1",
+          "0.138342 / 0.088591",
+          "0.109375 / 0.125000",
+          "14.92 / 7.90",
+          "faster"
+        ],
+        [
+          "test",
+          "semver edit, test, test_version",
+          "cargo",
+          "1",
+          "0.820772 / 0.989357",
+          "0.718750 / 1.031250",
+          "210.22 / 145.23",
+          "slower"
+        ],
+        [
+          "agents",
+          "ripgrep cold, 5 distinct worktrees per project",
+          "cargo (separate targets)",
+          "1",
+          "45.763112 / 12.604316",
+          "261.234375 / 51.687500",
+          "5837.73 / 1116.00",
+          "faster"
+        ],
+        [
+          "doc",
+          "ripgrep cold doc, defaults",
+          "cargo",
+          "1",
+          "42.235766 / 30.234031",
+          "48.843750 / 50.484375",
+          "1386.31 / 1107.12",
+          "faster"
+        ],
+        [
+          "doc",
+          "ripgrep warm doc, defaults",
+          "cargo",
+          "1",
+          "0.203638 / 0.055345",
+          "0.218750 / 0.062500",
+          "14.45 / 7.91",
+          "faster"
+        ],
+        [
+          "release",
+          "ripgrep cold build --workspace, release",
+          "cargo",
+          "1",
+          "25.769821 / 26.093365",
+          "141.109375 / 140.656250",
+          "1507.58 / 1157.40",
+          "tie"
+        ],
+        [
+          "fresh-uv",
+          "uv unchanged tests (uv-pep440, 63 cases)",
+          "Subrosa v0.1.0",
+          "1",
+          "0.613216 / 0.602505",
+          "0.562500 / 0.500000",
+          "177.18 / 177.52",
+          "tie"
+        ],
+        [
+          "fresh-uv",
+          "uv verify saved tests (uv-pep440, 63 cases)",
+          "Subrosa v0.1.0",
+          "1",
+          "1.812017 / 1.837626",
+          "1.578125 / 1.531250",
+          "176.94 / 176.87",
+          "tie"
+        ],
+        [
+          "fresh-uv",
+          "uv five worktrees, two builds, two checks, one test verification (uv-pep440, 63 cases)",
+          "Subrosa v0.1.0",
+          "1",
+          "1.348736 / 1.297990",
+          "2.953125 / 3.171875",
+          "505.83 / 503.32",
+          "tie"
+        ],
+        [
+          "cold-semver",
+          "semver cold build --workspace, dev",
+          "cargo",
+          "1",
+          "1.143560 / 1.064510",
+          "1.046875 / 0.890625",
+          "184.79 / 143.33",
+          "tie"
+        ],
+        [
+          "cold-image",
+          "image cold build --workspace, dev",
+          "cargo",
+          "1",
+          "19.921816 / 20.980889",
+          "98.546875 / 98.875000",
+          "1492.95 / 1325.21",
+          "tie"
+        ],
+        [
+          "cold-serde_json",
+          "serde_json cold build --workspace, dev",
+          "cargo",
+          "1",
+          "2.771975 / 2.845741",
+          "5.343750 / 5.218750",
+          "609.70 / 493.03",
+          "tie"
+        ],
+        [
+          "cold-tokio",
+          "tokio cold build --workspace, dev",
+          "cargo",
+          "1",
+          "10.898651 / 6.024996",
+          "30.609375 / 21.343750",
+          "1088.58 / 1037.47",
+          "faster"
+        ],
+        [
+          "cold-uv",
+          "uv cold build -p uv, dev",
+          "cargo",
+          "1",
+          "149.795299 / 156.621028",
+          "674.453125 / 685.078125",
+          "4296.79 / 3778.53",
+          "tie"
+        ],
+        [
+          "cold-bevy",
+          "bevy cold build -p bevy, dev",
+          "cargo",
+          "1",
+          "170.376029 / 176.859218",
+          "849.531250 / 870.187500",
+          "7051.99 / 7030.41",
+          "tie"
+        ],
+        [
+          "cold-wasmtime",
+          "wasmtime cold build -p wasmtime-cli, dev",
+          "cargo",
+          "1",
+          "134.445734 / 143.064954",
+          "586.390625 / 583.250000",
+          "3869.04 / 3784.89",
+          "tie"
+        ]
+      ],
+      "disk": [
+        [
+          "ripgrep 2 worktrees, excluding home",
+          "cargo",
+          "514.01 / 492.28",
+          "518.76 / 500.37"
+        ],
+        [
+          "ripgrep 2 worktrees, including home",
+          "cargo",
+          "578.86 / 492.28",
+          "588.24 / 500.37"
+        ],
+        [
+          "hd-lang build --locked -j 2 --features tokio/fs, after both edits, including home",
+          "cargo",
+          "2112.63 / 2651.26",
+          "2128.17 / 2666.86"
+        ],
+        [
+          "ripgrep check, dev, including home",
+          "cargo",
+          "183.00 / 180.57",
+          "188.19 / 186.15"
+        ],
+        [
+          "semver test, dev, including home",
+          "cargo",
+          "305.95 / 301.30",
+          "317.16 / 313.40"
+        ],
+        [
+          "ripgrep 5 worktrees, including home",
+          "cargo (separate targets)",
+          "1352.22 / 489.70",
+          "1368.74 / 497.42"
+        ],
+        [
+          "ripgrep doc, dev, including home",
+          "cargo",
+          "297.55 / 416.11",
+          "307.72 / 430.97"
+        ],
+        [
+          "ripgrep build, release, including home",
+          "cargo",
+          "216.02 / 213.23",
+          "221.12 / 218.89"
+        ],
+        [
+          "uv five worktrees after verification, including home",
+          "Subrosa v0.1.0",
+          "467.90 / 467.68",
+          "475.11 / 474.88"
+        ],
+        [
+          "semver build, dev, including home",
+          "cargo",
+          "174.02 / 161.42",
+          "184.79 / 172.97"
+        ],
+        [
+          "image build, dev, including home",
+          "cargo",
+          "484.14 / 460.59",
+          "501.76 / 477.94"
+        ],
+        [
+          "serde_json build, dev, including home",
+          "cargo",
+          "74.51 / 73.16",
+          "78.40 / 77.99"
+        ],
+        [
+          "tokio build, dev, including home",
+          "cargo",
+          "320.74 / 213.74",
+          "339.17 / 230.97"
+        ],
+        [
+          "uv build, dev, including home",
+          "cargo",
+          "5210.50 / 5172.80",
+          "5283.10 / 5242.05"
+        ],
+        [
+          "bevy build, dev, including home",
+          "cargo",
+          "7210.17 / 7100.84",
+          "7304.15 / 7190.27"
+        ],
+        [
+          "wasmtime build, dev, including home",
+          "cargo",
+          "5949.38 / 5944.66",
+          "6034.08 / 6025.46"
+        ]
+      ]
+    }
+  ],
+  "coverage": [
+    [
+      "Linux x64",
+      "18/18",
+      "14",
+      "17",
+      "0"
+    ],
+    [
+      "Linux Arm64",
+      "18/18",
+      "19",
+      "12",
+      "0"
+    ],
+    [
+      "Windows x64",
+      "16/18",
+      "15",
+      "12",
+      "2"
+    ]
+  ],
+  "hero": [],
+  "retainedWorktrees": [],
+  "resolution": {
+    "revision": "3530ef3a32b8cc5a63eb60fef1498a561a46b0d8",
+    "index": "fe6b83c18e59e99352af20e4160fd7779fb577f7",
+    "completed": {
+      "count": 391462,
+      "total": 391462
+    },
+    "subrosa": {
+      "count": 387555,
+      "total": 391462
+    },
+    "cargo": {
+      "count": 387545,
+      "total": 391462
+    },
+    "joint": {
+      "count": 387507,
+      "total": 387545
+    },
+    "exact": {
+      "count": 310330,
+      "total": 387507
+    }
+  },
+  "compatibility": {
+    "revision": "3530ef3a32b8cc5a63eb60fef1498a561a46b0d8",
+    "matched": 854,
+    "judged": 867,
+    "selected": 1000
+  },
+  "distribution": {
+    "revision": "c2aeb142d5381054eb7516235b3125552165c550",
+    "sizes": [
+      {
+        "name": "macOS Arm64",
+        "subrosa": 22.65,
+        "download": 10.87
+      },
+      {
+        "name": "Linux Arm64 GNU",
+        "subrosa": 23.28,
+        "download": 11.36
+      },
+      {
+        "name": "Linux Arm64 musl",
+        "subrosa": 23.44,
+        "download": 11.44
+      },
+      {
+        "name": "Windows x64",
+        "subrosa": 40.19,
+        "download": 14.42
+      },
+      {
+        "name": "Linux x64 GNU",
+        "subrosa": 28.16,
+        "download": 12.4
+      },
+      {
+        "name": "Linux x64 musl",
+        "subrosa": 28.27,
+        "download": 12.48
+      }
+    ]
+  },
+  "summary": {
+    "en": [
+      "The three hosts completed 52 of 54 commands. Each phase ran once. A difference within 10% of Cargo’s elapsed time counts as a tie.",
+      "Five concurrent ripgrep builds in separate worktrees used 72–75% less elapsed time and 80–82% less CPU time than Cargo. All nine scheduling comparisons tied v0.1.0. The remaining 12 pairs measured collection costs and other controls.",
+      "On Windows, a cold ripgrep check took 11.5% longer. Testing semver after an edit took 20.5% longer. Zed stopped with incomplete Git output. Iggy requires Unix APIs. Neither failure supplied a timing pair. This run excludes macOS."
+    ],
+    "zh": [
+      "三台主机完成了 54 条命令中的 52 条。每个阶段只运行一次。与 Cargo 相比，耗时相差不超过 10% 记为持平。",
+      "在五个独立工作树中并发构建 ripgrep 时，Subrosa 的耗时减少了 72–75%，CPU 时间减少了 80–82%。与 v0.1.0 比较的九项调度测试全部持平。另有 12 项对照测量。",
+      "在 Windows 上，ripgrep 冷检查慢了 11.5%，修改后测试 semver 慢了 20.5%。Zed 的 Git 输出不完整，Iggy 依赖 Unix 接口。这两个项目没有计时结果。此次未测 macOS。"
+    ]
+  }
+}

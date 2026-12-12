@@ -36,7 +36,7 @@ Try it in an existing Cargo workspace to see which work a second build or test r
 
 ## Reference
 
-- [Cargo command equivalents](reference/cargo-commands.md) — Look up a Cargo command and its v0.1 limits.
+- [Cargo command equivalents](reference/cargo-commands.md) — Look up a Cargo command and its limits.
 - [CLI commands](reference/commands.md) — Look up syntax and flags.
 - [Diagnostic codes](reference/codes.md) — Find the cause and correction for an SR code.
 - [Manifest keys](reference/manifest-keys.md) — Look up project settings and legacy forms.
@@ -49,7 +49,7 @@ Try it in an existing Cargo workspace to see which work a second build or test r
 
 ## Performance
 
-Compare elapsed time, CPU, peak memory, and disk use for your workload. Each measured row identifies the comparison tool. [Frozen v0.1 results](../../benchmarks/README.md) · [Coverage and comparisons](../../benchmarks/comparisons.md)
+Compare elapsed time, CPU, peak memory, and disk use for your workload. Each measured row identifies the comparison tool. [v0.2 candidate results](../../benchmarks/raw/v0.2/README.md) · [Phase comparisons](../../benchmarks/raw/v0.2/comparisons.md)
 
 ## Coding agents
 

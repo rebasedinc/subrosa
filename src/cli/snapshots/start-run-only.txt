@@ -1,4 +1,4 @@
-subrosa 0.1.0
+subrosa 0.2.0
 
 Test bundles
   sr test --run-bundle <file>   Run the tests in a bundle

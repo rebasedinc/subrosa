@@ -130,7 +130,7 @@ path of the store. For each dependency that you step into, map its name to that 
 | gdb | `set substitute-path serde-1.0.219 <store>/src-v1/serde-1.0.219-<hash>` |
 | lldb | `settings set target.source-map serde-1.0.219 <store>/src-v1/serde-1.0.219-<hash>` |
 
-## Limits of v0.1
+## Limits
 
 | Limit | Code | Page |
 | --- | --- | --- |
@@ -156,11 +156,11 @@ path of the store. For each dependency that you step into, map its name to that 
 | After a change of `subrosa.lock`, the packages that only Cargo locks can be stale in the export. Cargo then refuses `--locked` until one run of Cargo completes `Cargo.lock`, which `sr export` keeps. | | [Return to Cargo](../export.md#limits) |
 | SQLx needs the preparation of its database. | | [Other tools](tools.md) |
 | The supply-chain check needs a verified RustSec snapshot. Restore access to its HTTPS source or configure a local archive and its SHA-256. | SR6019 | [Dependency policy](../ci.md#check-dependency-policy) |
-| Release 0.1.0 shares native release libraries on macOS Arm64. Source builds also support GNU/Linux x64 and Arm64 and Windows x64 with MSVC. Linux producers need Landlock ABI 3 or later. Custom backends stay local. | SR5080 | [Team store](../ci.md#share-a-protected-branchs-builds) |
+| Version 0.2.0 shares native release libraries on macOS Arm64, GNU/Linux x64 and Arm64, and Windows x64 with MSVC. Linux producers need Landlock ABI 3 or later. Custom backends stay local. | SR5080 | [Team store](../ci.md#share-a-protected-branchs-builds) |
 | A linked package violates the root policy. Review the package, rule, and fix in the diagnostic. | SR6020 | [Dependency policy](../ci.md#check-dependency-policy) |
 | `sr test --since` runs ordinary Rust tests when runtime input coverage is incomplete. It can omit a verified, unchanged compile-fail case on supported hosts. | | [Affected tests](../ci.md#affected-work) |
 | A Cargo workspace supports unsharded `sr ci`. Import the workspace to create a CI shard plan. | SR1010 | [Cargo CI trial](../ci.md#try-ci-on-a-cargo-workspace) |
-| A shard of `sr ci` holds each test binary whole. A partition of the tests of one binary, as `hash:k/n` of nextest gives, waits for v0.2. | | [CI](../ci.md#shards) |
+| `sr ci` assigns each test binary to one shard. It cannot split the tests of one binary across shards. | | [CI](../ci.md#shards) |
 | A test that passes only in one process with the other tests of its binary needs a `[test.groups]` group with `process = "shared"`. Only a full run names the group to add. `sr fix` then writes it into the root `subrosa.toml`. | SR5072 | [Manifest keys](manifest-keys.md#testgroupsname) |
 | SR5077 shows the last panic that the output of a failed test names for its thread. The output names no process. So the line can be that of a process that the test started: for a crate with `harness = false`, and for a test that runs its own binary again. | SR5077 | [CI](../ci.md#github-actions) |
 | A doctest, a test with a custom harness, and `sr bench` keep one process and one private temporary directory for each run. | | |

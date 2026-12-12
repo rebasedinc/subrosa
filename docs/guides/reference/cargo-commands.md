@@ -40,15 +40,15 @@ A command that requires native manifests reports `SR1010`. Project-independent c
 | Clean | `cargo clean` | [`sr clean`](commands.md#sr-clean) | `sr clean` keeps each output that the store shares. |
 | Show help | `cargo help` | [`sr help`](commands.md#sr-help) | |
 | Show the version | `cargo version` | [`sr --version`](commands.md#sr) | |
-| Compile one crate with more flags | `cargo rustc` | Not in v0.1 | Set the flags in `rustflags` of a profile or of a `[target]` entry. |
-| Document one crate with more flags | `cargo rustdoc` | Not in v0.1 | `sr doc` takes `--no-deps`, `--document-private-items`, and `--open`. |
+| Compile one crate with more flags | `cargo rustc` | Unsupported | Set the flags in `rustflags` of a profile or of a `[target]` entry. |
+| Document one crate with more flags | `cargo rustdoc` | Unsupported | `sr doc` takes `--no-deps`, `--document-private-items`, and `--open`. |
 | Find the manifest | `cargo locate-project` | `sr cargo locate-project` | Add `--message-format plain` to print the path. [External tools](tools.md) |
-| Show the ID of a package | `cargo pkgid` | Not in v0.1 | `sr query --field version` gives the version of each package. |
-| Show a future incompatibility report | `cargo report` | Not in v0.1 | |
-| Install a project tool | `cargo install` | [`sr tool install --locked`](commands.md#sr-tool-install) | On `main`, declare the tool in the root manifest. For v0.1.0, use Cargo. [Project tools](../manifest.md#project-tools) |
-| Remove a tool | `cargo uninstall` | Not in v0.1 | Cargo manages installed tools. |
-| Log in to a registry | `cargo login` | Not in v0.1 | Subrosa does not read plaintext token files. Set `CARGO_REGISTRY_TOKEN`, or name a credential provider in the machine key `registries.<name>.credential-provider`. |
-| Log out of a registry | `cargo logout` | Not in v0.1 | Subrosa does not store registry tokens. |
-| Manage the owners of a crate | `cargo owner` | Not in v0.1 | Use the web page of the registry. |
-| Search a registry | `cargo search` | Not in v0.1 | Use the web page of the registry. |
-| Show a package of a registry | `cargo info` | Not in v0.1 | Use the web page of the registry. |
+| Show the ID of a package | `cargo pkgid` | Unsupported | `sr query --field version` gives the version of each package. |
+| Show a future incompatibility report | `cargo report` | Unsupported | |
+| Install a project tool | `cargo install` | [`sr tool install --locked`](commands.md#sr-tool-install) | In v0.2.0, declare the tool in the root manifest. [Project tools](../manifest.md#project-tools) |
+| Remove a tool | `cargo uninstall` | Unsupported | Cargo manages installed tools. |
+| Log in to a registry | `cargo login` | Unsupported | Subrosa does not read plaintext token files. Set `CARGO_REGISTRY_TOKEN`, or name a credential provider in the machine key `registries.<name>.credential-provider`. |
+| Log out of a registry | `cargo logout` | Unsupported | Subrosa does not store registry tokens. |
+| Manage the owners of a crate | `cargo owner` | Unsupported | Use the web page of the registry. |
+| Search a registry | `cargo search` | Unsupported | Use the web page of the registry. |
+| Show a package of a registry | `cargo info` | Unsupported | Use the web page of the registry. |

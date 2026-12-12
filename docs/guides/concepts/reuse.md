@@ -35,13 +35,13 @@ Tests with unverified inputs can run on every invocation.
 | Fresh test execution by default in a native project | Set `reuse = false` under `[test]` in the root manifest. |
 
 Verification reports how many passes it reran. A different outcome produces `SR5076`.
-Some native operations fall outside the tracer's coverage. Use the support table to decide which checks need fresh execution. [Observation limits](../reference/support.md#limits-of-v01)
+Some native operations fall outside the tracer's coverage. Use the support table to decide which checks need fresh execution. [Observation limits](../reference/support.md#limits)
 
 ## Across worktrees
 
 Subrosa checks paths that a build can observe. A workspace build script that sees a different path can run again in a second worktree.
 On one M1 Pro, a second ripgrep worktree took 5.328 s with Cargo and 0.109 s with Subrosa.
-The first edit took 0.681 s with each tool. Each figure comes from one run per tool. [Release measurements](../../../benchmarks/README.md)
+The first edit took 0.681 s with each tool. Each figure comes from one run per tool. [v0.1 measurements](../../../benchmarks/README.md#macos-arm64)
 
 ## Next
 

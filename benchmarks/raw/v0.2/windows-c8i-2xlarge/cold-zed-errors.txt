@@ -1,0 +1,13 @@
+error[SR8005]: `git cat-file` failed for `https://github.com/KillTheMule/nvim-rs`
+  = note: git: the process output is incomplete
+  = help: give git access to the origin: a credential helper for `https`, the ssh agent for `ssh` (`ssh-add`)
+  = help: a new ssh host needs its key once: `ssh <host>`
+error[SR8005]: `git cat-file` failed for `https://github.com/zed-industries/wasm_thread`
+  = note: git: the process output is incomplete
+  = help: give git access to the origin: a credential helper for `https`, the ssh agent for `ssh` (`ssh-add`)
+  = help: a new ssh host needs its key once: `ssh <host>`
+Run `sr explain SR8005` for the explanation.
+kept fixture: C:\b02\t\sr-tests\e9428d60\617ecd76\0
+kept fixture: C:\b02\t\sr-tests\e9428d60\76b5a2db\0
+error: Subrosa sources failed (exit code: 1)
+error: lab quick failed

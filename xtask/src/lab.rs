@@ -2587,11 +2587,11 @@ fn worktree(
         crate::scratch::end_services(&trial).map_err(named(&trial))?;
         trial.keep = false;
     }
+    let suffix = if observed { ", observed edit" } else { "" };
     for ((name, ..), turns) in projects.iter().zip(&turns) {
         for ((step, cargo, other), turns) in steps.iter().zip(turns) {
             for turns in turns {
                 let floor = if turns.name == "cargo" { *cargo } else { *other };
-                let suffix = if observed { ", observed edit" } else { "" };
                 let what = format!("{name} {step}{suffix}");
                 match floor {
                     Some(floor) => summary.gate(turns, what, floor),
@@ -2600,24 +2600,23 @@ fn worktree(
             }
         }
     }
+    let worktrees = format!("{} {trees_per_tool} worktrees", names.join(" "));
     for (tool, theirs) in held.iter().enumerate().take(ours) {
         let floor = (!observed && tools[tool] == "cargo").then_some(2);
-        let suffix = if observed { ", observed edit" } else { "" };
-        let what = format!("{} {trees_per_tool} worktrees, excluding home{suffix}", names.join(" "));
         let sizes = [*theirs, held[ours]];
         summary.disk(
-            what.clone(),
+            format!("{worktrees}, excluding home{suffix}"),
             (tools[tool], floor),
             sizes.map(|(size, _)| (size.logical, size.allocated)),
         );
         #[cfg(target_os = "macos")]
         summary.disk(
-            format!("{what}, physical extents"),
+            format!("{worktrees}, excluding home{suffix}, physical extents"),
             (tools[tool], floor),
             sizes.map(|(size, _)| (size.logical, size.physical)),
         );
         summary.disk(
-            format!("{} {trees_per_tool} worktrees, including home{suffix}", names.join(" ")),
+            format!("{worktrees}, including home{suffix}"),
             (tools[tool], None),
             sizes.map(|(_, size)| (size.logical, size.physical)),
         );

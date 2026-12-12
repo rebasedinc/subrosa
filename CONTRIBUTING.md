@@ -51,6 +51,15 @@ For example, `cargo xtask test -p subrosa --test cli -E 'test(/^lock::/)'` runs 
 
 `fix`, `test`, and `gate` share one implementation. Doctests run in the gate.
 
+`cargo check` does not run Clippy. A `#[cfg]` condition can remove the last use of a value on another target.
+With both targets installed, use this command to lint `xtask` for Linux and Windows from macOS.
+
+```sh
+cargo xtask fix -p xtask --target x86_64-unknown-linux-gnu --target x86_64-pc-windows-msvc
+```
+
+Review the automatic fixes before the local gate. A fix for one target can break another.
+
 Rehearse the release from the pushed commit under review. Set `BRANCH` to its branch and `CAND` to its full Git commit.
 
 ```sh

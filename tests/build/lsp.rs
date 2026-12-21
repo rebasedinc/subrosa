@@ -152,7 +152,7 @@ impl Server {
         let capabilities = if encoding == "utf-8" {
             r#"{"general":{"positionEncodings":["utf-8","utf-16"]},"textDocument":{"diagnostic":{}},"window":{"workDoneProgress":true}}"#
         } else {
-            r#"{"textDocument":{"diagnostic":{}},"window":{"workDoneProgress":true}}"#
+            r#"{"textDocument":{"diagnostic":{}},"window":{"workDoneProgress":true},"workspace":{"workspaceEdit":{"documentChanges":true}}}"#
         };
         let response = self.call(
             "initialize",
@@ -343,7 +343,7 @@ fn rejects_invalid_messages_and_expired_documents() {
     server.send(r#"{"jsonrpc":"2.0","method":"textDocument/diagnostic","id":3}"#);
     assert!(server.receive().contains(r#""code":-32002"#));
     server.initialize("utf-16");
-    server.send(r#"{"jsonrpc":"2.0","method":"textDocument/rename","id":7}"#);
+    server.send(r#"{"jsonrpc":"2.0","method":"sr/unknown","id":7}"#);
     assert!(server.receive().contains(r#""code":-32601"#));
     server.send(r#"{"jsonrpc":"2.0","method":"textDocument/diagnostic","params":{"textDocument":{"uri":"file:///closed.rs"}},"id":9}"#);
     assert!(server.receive().contains(r#""code":-32801"#));
@@ -1395,6 +1395,109 @@ fn a_saved_check_answers_navigation_and_hover() {
         at(&main, 3, 17),
         "an edit of a glob import can change each name of the document",
     );
+    server.close();
+}
+
+/// Contract: a rename gives the client its edit only after the compiler checked that edit in a copy of the project
+/// (task 14a, V6). The edit has the new name at each place that names the target, also in a member that depends on its
+/// package and has no open document, and each open document has its version. A rename declines with its reason when
+/// a name gets another target, when the renamed code does not compile, when the new name is no identifier, and when an
+/// open document has unsaved bytes. `textDocument/prepareRename` gives the range of the name.
+/// Catches an edit that misses the place in the member with no open document, an edit with no document version, a
+/// rename that lets a `let` take the use of a parameter, a rename that gives two functions one name, and an edit of
+/// bytes that are not saved.
+/// Oracle: the line and the column of each name, counted by hand in the two sources. In `sum`, `second + second` names
+/// the `let` two times under the scope rules of Rust, so the use of the parameter gets another target. rustc gives
+/// E0428 at the second of two functions with one name, which is line 5.
+#[test]
+fn a_rename_gives_its_checked_edit_or_its_reason() {
+    let root = Scratch::new("lsp-rename");
+    let util = "pub fn area(side: u32) -> u32 {\n    side * side\n}\n\n\
+                pub fn twice(side: u32) -> u32 {\n    area(side) + area(side)\n}\n\n\
+                pub fn sum(first: u32) -> u32 {\n    let second = 1;\n    first + second\n}\n";
+    root.write("util/src/lib.rs", util);
+    root.write(
+        "app/src/main.rs",
+        "fn main() {\n    println!(\"{}\", util::area(2));\n}\n",
+    );
+    let (lib, main) = (uri(&root, "util/src/lib.rs"), uri(&root, "app/src/main.rs"));
+    let mut server = Server::new(&root);
+    server.initialize("utf-16");
+    server.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{lib}","languageId":"rust","version":1,"text":"{}"}}}}"#,
+            util.replace('\n', "\\n")
+        ),
+    );
+    server.notify(
+        "textDocument/didSave",
+        &format!(r#"{{"textDocument":{{"uri":"{lib}"}}}}"#),
+    );
+    let clean = server.pushed(PUBLISH);
+    assert_eq!(
+        (clean.get("uri").text(), clean.get("diagnostics")),
+        (lib.as_str(), &Json::Array(vec![]))
+    );
+    server.checked();
+    let at = |line: u8, column: u8| {
+        format!(r#""textDocument":{{"uri":"{lib}"}},"position":{{"line":{line},"character":{column}}}"#)
+    };
+    let range = |line: u8, (start, end): (u8, u8)| {
+        format!(r#"{{"start":{{"line":{line},"character":{start}}},"end":{{"line":{line},"character":{end}}}}}"#)
+    };
+    let prepared = server.call("textDocument/prepareRename", &format!("{{{}}}", at(5, 5)));
+    assert_eq!(prepared.get("result"), &Json::parse(&range(5, (4, 8))));
+    // A rename waits for a compiler check, which can outlast the five seconds of `Server::call`.
+    let rename = |server: &mut Server, line: u8, column: u8, new: &str| {
+        let params = format!(r#"{{{},"newName":"{new}"}}"#, at(line, column));
+        server.send(&format!(
+            r#"{{"jsonrpc":"2.0","method":"textDocument/rename","id":"rename","params":{params}}}"#
+        ));
+        loop {
+            if let Some(body) = server.message(120)
+                && body.contains(r#""id":"rename""#)
+            {
+                break body;
+            }
+        }
+    };
+    // `app` has no open document, so only the rename checks it.
+    let renamed = rename(&mut server, 0, 8, "square");
+    let edit = |line: u8, columns: (u8, u8)| format!(r#"{{"range":{},"newText":"square"}}"#, range(line, columns));
+    let expected = format!(
+        r#"{{"documentChanges":[{{"textDocument":{{"uri":"{main}","version":null}},"edits":[{}]}},{{"textDocument":{{"uri":"{lib}","version":1}},"edits":[{},{},{}]}}]}}"#,
+        edit(1, (25, 29)),
+        edit(0, (7, 11)),
+        edit(5, (4, 8)),
+        edit(5, (17, 21))
+    );
+    assert_eq!(
+        Json::parse(&renamed).get("result"),
+        &Json::parse(&expected),
+        "{renamed}"
+    );
+    let declined = |server: &mut Server, (line, column): (u8, u8), new: &str, reason: &str| {
+        let body = rename(server, line, column, new);
+        let message = format!(r#""message":"SR8302: {reason}""#);
+        assert!(body.contains(r#""code":-32803"#) && body.contains(&message), "{body}");
+    };
+    let capture = "the new name gives another meaning to a name of the crate `util`";
+    declined(&mut server, (8, 12), "second", capture);
+    let file = ["util", "src", "lib.rs"]
+        .join(std::path::MAIN_SEPARATOR_STR)
+        .replace('\\', "\\\\");
+    let twice = format!("the renamed code does not compile: {file}:5: the name `twice` is defined multiple times");
+    declined(&mut server, (0, 8), "twice", &twice);
+    declined(&mut server, (0, 8), "fn", "the new name is no identifier");
+    server.notify(
+        "textDocument/didChange",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{lib}","version":2}},"contentChanges":[{{"range":{},"text":"\n"}}]}}"#,
+            range(0, (0, 0))
+        ),
+    );
+    declined(&mut server, (1, 8), "square", &format!("{file} has unsaved bytes"));
     server.close();
 }
 

@@ -458,6 +458,58 @@ pub(super) fn coded(answer: &Answer, encoding: Encoding) -> Result<String, Fault
     Ok(out.finish())
 }
 
+/// The reply to `textDocument/prepareRename`: the range of `name`.
+pub(super) fn renamable(name: &Located, encoding: Encoding) -> String {
+    let mut out = Writer::new();
+    range(&mut out, name, encoding);
+    out.finish()
+}
+
+/// The reply to `textDocument/rename`: `new` at each of `places`, which are in the order of their files. Each document
+/// has the version that `version` gives for its file, and a file that is not open has none.
+pub(super) fn renamed(
+    places: &[Located],
+    new: &str,
+    encoding: Encoding,
+    version: impl Fn(&Path) -> Option<i32>,
+) -> Result<String, Fault> {
+    let mut out = Writer::new();
+    out.object_start();
+    out.key("documentChanges");
+    out.array_start();
+    for group in places.chunk_by(|a, b| a.file == b.file) {
+        let file = &group[0].file;
+        let uri = message::uri(file).ok_or_else(|| Fault::failed("SR8302: a file of this name has no URI"))?;
+        out.object_start();
+        out.key("textDocument");
+        out.object_start();
+        out.key("uri");
+        out.string(&uri);
+        out.key("version");
+        match version(file) {
+            Some(version) => out.i64(i64::from(version)),
+            None => out.null(),
+        }
+        out.object_end();
+        out.key("edits");
+        out.array_start();
+        for place in group {
+            out.object_start();
+            out.key("range");
+            range(&mut out, place, encoding);
+            out.key("newText");
+            out.string(new);
+            out.object_end();
+        }
+        out.array_end();
+        out.object_end();
+        fits(&out)?;
+    }
+    out.array_end();
+    out.object_end();
+    Ok(out.finish())
+}
+
 /// An LSP location: the URI of a file, and the range of `place` in it.
 fn location(out: &mut Writer, uri: String, place: &Located, encoding: Encoding) {
     out.object_start();

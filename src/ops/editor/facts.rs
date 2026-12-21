@@ -3,7 +3,8 @@
 //! no answer starts a compile. Before each answer, one engine verifies the inputs of those results again. The editor
 //! keeps that engine and the decoded results between requests, and decodes only a new result.
 //! In a document whose bytes differ from its saved file, the alignment of rsc maps each position to its saved name, and
-//! a name that an edit of an open document can change gets a declined answer ([`edit`]).
+//! a name that an edit of an open document can change gets a declined answer ([`edit`]). A rename gives its edit after
+//! a compiler check of it ([`rename`]).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -35,6 +36,7 @@ use crate::{
 
 mod edit;
 mod members;
+mod rename;
 
 use edit::{Change, Edit, Position, Reach};
 
@@ -81,7 +83,7 @@ pub(crate) enum Asked {
 pub(crate) type Open<'a> = (&'a Path, u64, &'a str);
 
 /// A range of bytes of a file on disk.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Located {
     /// The absolute path of the file.
     pub(crate) file: PathBuf,

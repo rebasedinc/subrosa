@@ -134,7 +134,8 @@ impl Inbox {
     }
 }
 
-fn initialize(encoding: Encoding) -> String {
+/// The reply to `initialize`. Only a client that takes `versioned` document edits gets renames.
+fn initialize(encoding: Encoding, versioned: bool) -> String {
     let mut out = Writer::new();
     out.object_start();
     out.key("capabilities");
@@ -161,6 +162,10 @@ fn initialize(encoding: Encoding) -> String {
     ] {
         out.key(name);
         out.bool(true);
+    }
+    if versioned {
+        out.key("renameProvider");
+        out.raw(r#"{"prepareProvider":true}"#);
     }
     out.key("semanticTokensProvider");
     out.raw(r#"{"legend":{"tokenTypes":["keyword","comment","string","number","typeParameter"],"tokenModifiers":[]},"full":true}"#);
@@ -355,7 +360,8 @@ async fn run(client: &mut Client<'_>) -> io::Result<()> {
                     watches =
                         call.capability(&["workspace", "didChangeWatchedFiles", "dynamicRegistration"]) == Some("true");
                     phase = Phase::Ready;
-                    Ok(initialize(encoding))
+                    let versioned = call.capability(&["workspace", "workspaceEdit", "documentChanges"]);
+                    Ok(initialize(encoding, versioned == Some("true")))
                 }
                 None => Err(Fault::PARAMS),
             },

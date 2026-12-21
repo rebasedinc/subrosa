@@ -41,7 +41,10 @@ To use rustfmt, set `engine = "rustfmt"` under `[format]` in the root `subrosa.t
   file can change declines and gives its reason. An edit of a macro, a module, a glob import or an attribute such as
   `derive` declines each name of the open files.
 - Type errors appear when you save.
-- Rename, auto-import, signature help and inlay hints are not available yet.
+- A rename needs each open file saved. The compiler checks the renamed code in a copy of the project before your
+  editor gets the edit, so a rename can take as long as a save check. A rename that does not compile, or that
+  gives a name another meaning, declines and gives its reason.
+- Auto-import, signature help and inlay hints are not available yet.
 - RustRover and the JetBrains Rust plugin are not supported. Their own analysis shows each finding and completion a
   second time.
 

@@ -760,9 +760,57 @@ impl<'s> Client<'s> {
         render::coded(&answer, self.encoding)
     }
 
+    /// `textDocument/prepareRename`: the range of the name that a rename can change. `textDocument/rename`: the edit
+    /// that gives that name its new spelling, after the compiler checked the edit in a copy of the project. Each edit
+    /// names the version of its open document, so the client declines the edit of a document that changed.
+    async fn rename(&mut self, call: &Call) -> Result<String, Fault> {
+        let declined = |error: Diagnostic| failed(std::slice::from_ref(&error));
+        let uri = call.uri().ok_or(Fault::PARAMS)?;
+        let buffer = self.open.get(uri.as_ref()).ok_or(Fault::STALE)?;
+        let [position, new] = object(&call.params, ["position", "newName"]).ok_or(Fault::PARAMS)?;
+        let (line, column) = position.and_then(text::position).ok_or(Fault::PARAMS)?;
+        let at = Lines::new(&buffer.text, self.encoding).offset(line, column);
+        let document = (buffer.path.as_path(), at.ok_or(Fault::PARAMS)?);
+        // The result of a pending check replaces the facts, and a rename reads the facts of the saved bytes.
+        if !self.saved.is_empty() {
+            return Err(Fault::failed("SR8302: a saved check runs, so rename after its result"));
+        }
+        let others = dirs(&self.open);
+        let open: Vec<_> = (self.open.values())
+            .map(|buffer| (buffer.path.as_path(), buffer.number, buffer.text.as_str()))
+            .collect();
+        let read = Facts::read(self.facts.take(), self.runtime, &self.request, (&buffer.path, &others)).await;
+        let facts = self.facts.insert(read.map_err(|errors| failed(&errors))?);
+        let mut target = (facts.renamable(self.runtime, &open, document).await).map_err(declined)?;
+        if call.method == "textDocument/prepareRename" {
+            return Ok(render::renamable(&target.name, self.encoding));
+        }
+        let new = new.and_then(string).ok_or(Fault::PARAMS)?;
+        // An item needs the facts of each crate that can name it.
+        if let Some(definition) = target.definition.take()
+            && let Some(held) = self.facts.take()
+        {
+            let plan = (buffer.path.as_path(), others.as_slice());
+            let wide = held.widened(self.runtime, &self.request, plan, &definition).await;
+            let facts = self.facts.insert(wide.map_err(|errors| failed(&errors))?);
+            target = (facts.renamable(self.runtime, &open, document).await).map_err(declined)?;
+        }
+        let facts = self.facts.as_ref().ok_or(Fault::STALE)?;
+        let places = (facts.rename(self.runtime, &self.request, target, &new).await).map_err(declined)?;
+        let version = |file: &Path| (self.open.values().find(|doc| doc.path == file)).map(|doc| doc.version);
+        render::renamed(&places, &new, self.encoding, version)
+    }
+
     async fn answer(&mut self, call: &Call, deadline: Instant) -> Result<String, Fault> {
         if call.method == "textDocument/codeAction" {
             return self.fixes(call);
+        }
+        if matches!(
+            call.method.as_str(),
+            "textDocument/prepareRename" | "textDocument/rename"
+        ) {
+            // A rename reads the facts up to three times. Its future stays out of the future of each other request.
+            return Box::pin(self.rename(call)).await;
         }
         if let Some(coded) = Coded::of(call)? {
             return self.coded(call, coded).await;

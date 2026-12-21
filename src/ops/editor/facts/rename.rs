@@ -1,0 +1,291 @@
+//! Rename with a candidate check (task 14a, V6). The edit gives the new name to each saved place that names the target
+//! with its spelling. The compiler then checks the edit in a copy of the project (`ops::edit::candidate`), and the
+//! facts of that check must hold each saved reference at its moved place with its moved target. So a rename that the
+//! client gets compiles, and no name of the project takes another meaning. A place that the facts miss, such as a field
+//! of a struct pattern, fails that compile, and the rename declines with the error of rustc.
+
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+
+use rsc_syntax::Kind;
+
+use super::{Answer, Asked, Changes, Facts, Located, Open, declined, edit::Change, path};
+use crate::{
+    diagnostic::Diagnostic,
+    digest::Sha256,
+    engine::Failure,
+    evidence::collected::{Collected, Place, Target},
+    format::edits,
+    ops::{edit::candidate, query::Request},
+    project,
+    store::Store,
+    sys::rt,
+    toolchain::Mode,
+};
+
+/// A name that a rename can change.
+pub(crate) struct Renamable {
+    /// The place of the name at the position.
+    pub(crate) name: Located,
+    /// The file of its definition. A local has none, because no other crate can name it.
+    pub(crate) definition: Option<PathBuf>,
+    /// Each saved place that names the target, with its definition.
+    places: Vec<Located>,
+}
+
+/// The end of each renamed place of a file, in order.
+type Moved = BTreeMap<PathBuf, Vec<usize>>;
+
+/// A place: the name of its file in the facts, and its bytes.
+type Spot<'a> = (&'a str, usize, usize);
+
+/// A reference and its target. A definition with no place has its kind and its name.
+type Named<'a> = (Spot<'a>, Result<Spot<'a>, (&'a str, &'a str)>);
+
+impl Facts {
+    /// The name at byte `at` of `file` that a rename can change, among the documents `open`.
+    ///
+    /// # Errors
+    ///
+    /// SR8302 for an open document with unsaved bytes, a position with no name, a name that another crate defines, and
+    /// each decline of a reference request.
+    pub(crate) async fn renamable(
+        &mut self,
+        runtime: &rt::Context,
+        open: &[Open<'_>],
+        (file, at): (&Path, usize),
+    ) -> Result<Renamable, Diagnostic> {
+        let named: Vec<&Path> = open.iter().map(|&(path, ..)| path).collect();
+        let mut changes = Changes::new();
+        self.changes(runtime, open, &named, &mut changes).await;
+        if let Some((edited, _)) = (changes.iter()).find(|(_, change)| !matches!(change, Change::Same)) {
+            let shown = edited.strip_prefix(&self.root).unwrap_or(edited).display();
+            return Err(declined(&format!("{shown} has unsaved bytes")).help("save each open document, then rename"));
+        }
+        let references = Asked::References(true);
+        let Answer::Places(places) = self.saved(runtime, (file, at), references, false, None).await? else {
+            return Err(declined("no name is at this position"));
+        };
+        let found = u32::try_from(at).map_or_else(|_| Vec::new(), |at| self.found(file, at));
+        let Some(&(collected, place, target)) = found.first() else {
+            return Err(declined("no name is at this position"));
+        };
+        let definition = match target {
+            Target::Binding(_) => None,
+            Target::Definition(index) => {
+                let (holder, definition) = self.best(collected, &collected.definitions[index as usize]);
+                let place = definition.name_place.filter(|_| definition.local);
+                let place = place.ok_or_else(|| declined("another crate defines this name"))?;
+                Some(self.located(holder, place).file)
+            }
+        };
+        Ok(Renamable {
+            name: self.located(collected, place),
+            definition,
+            places,
+        })
+    }
+
+    /// These facts for the plan of `file` and of the directories `others`, with each member that can name an item of
+    /// the package of the file `definition`. Runs the saved check of that plan one time when a unit of it has no result.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::read`].
+    pub(crate) async fn widened(
+        mut self,
+        runtime: &rt::Context,
+        request: &Request<'_>,
+        (file, others): (&Path, &[PathBuf]),
+        definition: &Path,
+    ) -> Result<Self, Failure> {
+        let Some(root) = self.key.as_ref().map(|key| key.0.clone()) else {
+            return Ok(self);
+        };
+        let start = definition.parent().unwrap_or(definition);
+        let mut wide = super::super::dependents(runtime, &mut self.engine, &root, start).await?;
+        wide.push(start.to_owned());
+        wide.extend_from_slice(others);
+        wide.sort_unstable();
+        wide.dedup();
+        let mut facts = Self::read(Some(self), runtime, request, (file, &wide)).await?;
+        if facts.known.iter().any(|known| known.record.producer.is_none()) {
+            let saved = Request {
+                start: file.parent().unwrap_or(file),
+                ..*request
+            };
+            // The future of a build is large, so the heap holds it, and the request future stays small. The next read
+            // tells a check that failed: a unit of it still has no result.
+            drop(Box::pin(super::super::checked(runtime, &saved, &wide, None, None)).await);
+            facts.checked();
+            facts = Self::read(Some(facts), runtime, request, (file, &wide)).await?;
+        }
+        Ok(facts)
+    }
+
+    /// The places of `target` that take the name `new`, after the candidate check of that edit. A place with another
+    /// spelling, such as `Self` or the name of an import with `as`, keeps its text.
+    ///
+    /// # Errors
+    ///
+    /// SR8302 when a crate that can name the target has no passed check, when `new` is no identifier, when the renamed
+    /// code does not compile, and when a name of the project has another target after the rename. Also the errors of
+    /// [`candidate`].
+    pub(crate) async fn rename(
+        &self,
+        runtime: &rt::Context,
+        request: &Request<'_>,
+        target: Renamable,
+        new: &str,
+    ) -> Result<Vec<Located>, Diagnostic> {
+        let Some((_, plan, _)) = &self.key else {
+            return Err(declined("no current check result holds this file"));
+        };
+        if self.partial() || self.known.iter().any(|known| known.record.producer.is_none()) {
+            return Err(declined("no passed check covers each crate that can name this item")
+                .help("run `sr check`, correct its errors, then rename"));
+        }
+        let file = &target.name.file;
+        let mut tokens = rsc_syntax::lex(new.as_bytes(), project::syntax(self.edition(file)));
+        let identifier = |token: rsc_syntax::Token| {
+            matches!(token.kind, Kind::Ident | Kind::RawIdent)
+                && token.error.is_none()
+                && token.range.len() == new.len()
+        };
+        if !tokens.next().is_some_and(identifier) {
+            return Err(declined("the new name is no identifier"));
+        }
+        let read = async |file: &Path| {
+            let (_, read) = runtime.read(file.to_owned()).await;
+            (read.ok().and_then(|(_, bytes)| bytes)).ok_or_else(|| declined("cannot read a file of this name"))
+        };
+        let unreadable = || declined("the facts do not hold the bytes of a file of this name");
+        let old = (read(file).await?.get(target.name.range.clone()))
+            .ok_or_else(unreadable)?
+            .to_vec();
+        let (mut kept, mut edits, mut moved) = (Vec::new(), Vec::new(), Moved::new());
+        for group in target.places.chunk_by(|a, b| a.file == b.file) {
+            let file = &group[0].file;
+            let saved = read(file).await?;
+            let named: Vec<&Located> = (group.iter())
+                .filter(|place| saved.get(place.range.clone()) == Some(&old[..]))
+                .collect();
+            if named.is_empty() || old == new.as_bytes() {
+                continue;
+            }
+            if !file.starts_with(&self.root) || file.starts_with(&self.store) {
+                return Err(declined("a place of this name is outside the project"));
+            }
+            let (mut text, mut copied) = (Vec::with_capacity(saved.len()), 0);
+            for place in &named {
+                text.extend_from_slice(saved.get(copied..place.range.start).ok_or_else(unreadable)?);
+                text.extend_from_slice(new.as_bytes());
+                copied = place.range.end;
+            }
+            text.extend_from_slice(saved.get(copied..).ok_or_else(unreadable)?);
+            let (Some(path), Ok(content)) = (file.to_str(), String::from_utf8(text)) else {
+                return Err(declined("a file of this name has a path or a text that is not UTF-8"));
+            };
+            edits.push(edits::Edit {
+                path: path.to_owned(),
+                base: Some(Sha256::of(&saved)),
+                content: Some(content),
+            });
+            moved.insert(file.clone(), named.iter().map(|place| place.range.end).collect());
+            kept.extend(named.into_iter().cloned());
+        }
+        if edits.is_empty() {
+            return Ok(kept);
+        }
+        let copy = Request {
+            start: file.parent().unwrap_or(file),
+            ..*request
+        };
+        // The heap holds the future of this build too.
+        let build = candidate(runtime, &copy, (plan, Mode::Check, None), (edits, false), (false, None));
+        let answer = Box::pin(build).await;
+        let (build, checked) = (answer.result)
+            .map_err(|errors| (errors.into_iter().next()).unwrap_or_else(|| declined("the candidate check failed")))?;
+        let outcome = match &build.outcome {
+            Ok(outcome) if checked.passed => outcome,
+            _ => {
+                let error = (build.report.rendered.iter()).find(|given| given.reported.is_error());
+                let reason = error.map_or_else(String::new, |given| {
+                    let at = given.reported.primary();
+                    let at = at.map_or_else(String::new, |span| format!("{}:{}: ", span.file, span.line));
+                    format!(": {at}{}", given.reported.message())
+                });
+                return Err(declined(&format!("the renamed code does not compile{reason}"))
+                    .help("this rename needs an edit that the saved check does not give"));
+            }
+        };
+        // The facts that the check of the copy wrote for each unit with saved facts.
+        let store = Store::new(self.store.clone());
+        let units: Vec<(usize, Option<PathBuf>)> = (self.known.iter().enumerate())
+            .filter(|(_, known)| known.collected().is_some())
+            .map(|(unit, known)| {
+                let done = (outcome.actions.iter().flatten()).find(|done| done.unit == known.record.unit && !done.run);
+                (unit, done.map(|done| store.path(&done.dir)))
+            })
+            .collect();
+        let decode = move || {
+            let facts = |dir: PathBuf| Collected::file(&Collected::find(&dir)?);
+            (units.into_iter())
+                .map(|(unit, dir)| (unit, dir.and_then(facts)))
+                .collect::<Vec<_>>()
+        };
+        let sizes = (new.len().saturating_sub(old.len()), old.len().saturating_sub(new.len()));
+        for (unit, renamed) in runtime.blocking(0, decode).await {
+            let known = &self.known[unit];
+            let same = (known.collected().zip(renamed.as_ref())).is_some_and(|(saved, renamed)| {
+                self.targets(saved, Some(&moved), sizes) == self.targets(renamed, None, sizes)
+            });
+            if !same {
+                let reason = match renamed {
+                    Some(_) => "the new name gives another meaning to a name of the crate",
+                    None => "the check of the renamed code gave no facts for the crate",
+                };
+                return Err(declined(&format!("{reason} `{}`", known.record.krate)).help("select another name"));
+            }
+        }
+        Ok(kept)
+    }
+
+    /// Each reference of `collected` with its target, in order: each place by the name of its file and its bytes after
+    /// the renamed places `moved`, each of which adds `sizes.0` bytes and removes `sizes.1`.
+    fn targets<'a>(
+        &self,
+        collected: &'a Collected,
+        moved: Option<&Moved>,
+        (added, removed): (usize, usize),
+    ) -> Vec<Named<'a>> {
+        let ends: Vec<Option<&Vec<usize>>> = (collected.files.iter())
+            .map(|file| moved?.get(&path(&self.root, &self.packages, &file.name)))
+            .collect();
+        let spot = |place: Place| {
+            let at = |byte: u32| {
+                let byte = byte as usize;
+                let before = ends[place.file as usize].map_or(0, |ends| ends.partition_point(|&end| end <= byte));
+                (byte + before * added).saturating_sub(before * removed)
+            };
+            let file = &collected.files[place.file as usize];
+            (file.name.as_str(), at(place.start), at(place.end))
+        };
+        let mut named: Vec<_> = (collected.references.iter())
+            .map(|reference| {
+                let target = match reference.target {
+                    Target::Binding(index) => Ok(spot(collected.bindings[index as usize].place)),
+                    Target::Definition(index) => {
+                        let definition = &collected.definitions[index as usize];
+                        (definition.name_place.map(spot)).ok_or((definition.kind, definition.name.as_str()))
+                    }
+                };
+                (spot(reference.place), target)
+            })
+            .collect();
+        named.sort_unstable();
+        named
+    }
+}

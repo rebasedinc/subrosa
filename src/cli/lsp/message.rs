@@ -69,7 +69,7 @@ pub(super) struct Call {
 
 impl Call {
     pub(super) fn read(bytes: &[u8]) -> Result<Self, Fault> {
-        let deadline = std::time::Instant::now() + super::LIMIT;
+        let now = std::time::Instant::now();
         let mut reader = Reader::new(bytes).map_err(|_| Fault::PARSE)?;
         reader.skip_value().map_err(|_| Fault::PARSE)?;
         if reader.next_event().is_err() {
@@ -84,7 +84,7 @@ impl Call {
         // server reads none of its content, so the reply goes the way of an unknown notification.
         if matches!((method, id, result.or(error)), (None, Some(_), Some(_))) {
             return Ok(Self {
-                deadline,
+                deadline: now + super::LIMIT,
                 method: String::new(),
                 params: "null".to_owned(),
                 id: None,
@@ -98,8 +98,13 @@ impl Call {
             Some(value) => Some(Id::parse(value).ok_or(Fault::REQUEST)?),
             None => None,
         };
+        // A rename waits for the compiler check of its edit.
+        let limit = match &*method {
+            "textDocument/rename" => crate::sys::rt::coordinator::LIMIT,
+            _ => super::LIMIT,
+        };
         Ok(Self {
-            deadline,
+            deadline: now + limit,
             method: method.into_owned(),
             params: params.unwrap_or("null").to_owned(),
             id,

@@ -43,7 +43,9 @@ of Subrosa.
   file can change declines and gives its reason. An edit of a macro, a module, a glob import or an attribute such as
   `derive` declines each name of the open files.
 - Type errors show on save, not while you type.
-- There is no rename, auto-import, signature help or inlay hint yet.
+- A rename needs each open file saved, and the compiler checks it before the editor gets the edit. It can take as long
+  as a save check.
+- There is no auto-import, signature help or inlay hint yet.
 - Formatting declines when `rustfmt.toml` sets `max_width`.
 - The extension and the rust-analyzer extension do not run together. Disable one of them.
 

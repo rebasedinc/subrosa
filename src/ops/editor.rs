@@ -272,5 +272,39 @@ async fn request(
     Ok((request, dir, editions))
 }
 
+/// The directory of each member that a dependency entry leads to the package of the directory `start`, in any table
+/// and through any count of members: each package of the project that can name an item of that package.
+#[cfg(feature = "editor")]
+async fn dependents(
+    runtime: &rt::Context,
+    engine: &mut Engine,
+    root: &Root,
+    start: &Path,
+) -> Result<Vec<PathBuf>, Vec<Diagnostic>> {
+    let (project, _) = project::load_in(runtime, engine, root).await?;
+    let dir = start.strip_prefix(&root.dir).unwrap_or_else(|_| Path::new(""));
+    let mut packages = Vec::with_capacity(project.packages.len());
+    for package in &project.packages {
+        packages.push(package.decode()?);
+    }
+    let mut found: Vec<usize> = project.member_of(dir)?.into_iter().collect();
+    let mut next = 0;
+    while let Some(&held) = found.get(next) {
+        next += 1;
+        let name = packages[held].name;
+        let naming = |index: &usize| {
+            let deps = &packages[*index].deps;
+            !found.contains(index)
+                && deps
+                    .iter()
+                    .any(|dep| matches!(dep.target, Target::Member(member) if member == name))
+        };
+        let naming: Vec<usize> = (0..packages.len()).filter(naming).collect();
+        found.extend(naming);
+    }
+    let dirs = found.iter().skip(1).map(|&index| root.dir.join(&packages[index].dir));
+    Ok(dirs.collect())
+}
+
 /// The directory and the edition of each package of a project.
 type Editions = Vec<(PathBuf, project::Edition)>;

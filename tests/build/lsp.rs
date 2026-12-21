@@ -1039,14 +1039,19 @@ fn refused(server: &mut Server, method: &str, params: String, reason: &str) {
 /// encoding, also in a file with CRLF line ends and characters of two and four bytes (V4.1). An unsaved edit inside one
 /// function body keeps each answer outside that body, at its place in the edited bytes (D1). In the edited function,
 /// rsc answers each local name, a path name after the changed bytes keeps its saved answer, and a field after them or
-/// a name in them declines (D1 step 2).
+/// a name in them declines (D1 step 2). Edits in several bodies and outside the bodies keep each answer that they
+/// cannot change, at its edited place. A name that an edit can change declines with its reason: a name in a changed
+/// item, a field after `.` and the type of a local after an edit outside the bodies, and each name after an edit of a
+/// glob import or of an attribute that adds impls (14a step 2).
 /// Catches a place in a wrong file or range, a column in the wrong encoding, a line or column that counts the bytes of rustc's
 /// normalized text and not those on disk, a reference in another member or in a `use` item that the answer loses, a
 /// `Self` that names no type, a field of a `Self` literal with no definition, a parameter of an `async fn` with no use, a hover with no signature, parent or documentation above a plain comment, a symbol that the lib and the
 /// test compile give two times, an agent answer that differs from the editor answer, an answer that starts a compile, and an answer for bytes
 /// that are not saved, a place that an edit of a body does not move, an answer for an edit outside a body, a local of
 /// the buffer with no answer or a wrong one, a hover with a type that the edit can change, and a saved answer for a
-/// field whose receiver the edit can change.
+/// field whose receiver the edit can change. Catches a document with edits in two bodies or a new item that declines
+/// each name, a place that an edit before it does not move, an answer in an item whose signature changed, and an
+/// answer after a new glob import or a new derive.
 /// Oracle: the line and column of each name, counted by hand in the two sources, and the definition that each name
 /// resolves to under the rules of the language.
 #[test]
@@ -1279,13 +1284,96 @@ fn a_saved_check_answers_navigation_and_hover() {
         at(&lib, 11, 23),
         "the type of this receiver can change after the edit",
     );
-    // An edit outside a function body declines.
-    server.notify("textDocument/didChange", &change(&main, 2, "\\n"));
+    // Edits in the bodies of `double` and `make`: each name outside the changed bytes keeps its answer.
+    let edited = (util.replacen("self.x * 2", "self.x * 3", 1)).replacen("x: x + 1 }", "x: x + 2 }", 1);
+    server.notify("textDocument/didChange", &change(&lib, 4, &text(&edited)));
+    let point = server.call("textDocument/definition", &at(&lib, 17, 4));
+    assert_eq!(
+        point.get("result"),
+        &Json::parse(&format!("[{}]", place(&lib, 0, (11, 16))))
+    );
+    let parameter = server.call("textDocument/definition", &at(&lib, 17, 15));
+    assert_eq!(
+        parameter.get("result"),
+        &Json::parse(&format!("[{}]", place(&lib, 16, (12, 13))))
+    );
+    // A new function after the last item. Its names are new, and a field after `.` and the type of a local can change,
+    // because a new item can add an impl or change a type. The other names keep their answers.
+    let edited = format!("{util}pub fn triple(p: &Point) -> u8 {{\r\n    p.x * 3\r\n}}\r\n");
+    server.notify("textDocument/didChange", &change(&lib, 5, &text(&edited)));
+    let point = server.call("textDocument/definition", &at(&lib, 17, 4));
+    assert_eq!(
+        point.get("result"),
+        &Json::parse(&format!("[{}]", place(&lib, 0, (11, 16))))
+    );
+    let parameter = server.call("textDocument/definition", &at(&lib, 17, 15));
+    assert_eq!(
+        parameter.get("result"),
+        &Json::parse(&format!("[{}]", place(&lib, 16, (12, 13))))
+    );
     refused(
         &mut server,
         "textDocument/definition",
-        at(&main, 1, 23),
-        "the document differs from its saved file outside one function body",
+        at(&lib, 23, 8),
+        "this name is new since the save",
+    );
+    refused(
+        &mut server,
+        "textDocument/definition",
+        at(&lib, 6, 13),
+        "the type of this receiver can change after the edit",
+    );
+    refused(
+        &mut server,
+        "textDocument/hover",
+        at(&lib, 17, 15),
+        "the type of this local can change after the edit",
+    );
+    // An import before the first item and an edit in a body. Each place moves one line down, also the place that a
+    // request from `main.rs` gets.
+    let edited = format!("use std::fmt;\r\n{}", util.replacen("self.x * 2", "self.x * 4", 1));
+    server.notify("textDocument/didChange", &change(&lib, 6, &text(&edited)));
+    let point = server.call("textDocument/definition", &at(&lib, 18, 4));
+    assert_eq!(
+        point.get("result"),
+        &Json::parse(&format!("[{}]", place(&lib, 1, (11, 16))))
+    );
+    let made = server.call("textDocument/definition", &at(&main, 3, 17));
+    assert_eq!(
+        made.get("result"),
+        &Json::parse(&format!("[{}]", place(&lib, 17, (7, 11))))
+    );
+    // A changed signature: the names in `make` decline, and a name in another item keeps its answer.
+    let edited = util.replacen("pub fn make(x: u8)", "pub fn make(x: u16)", 1);
+    server.notify("textDocument/didChange", &change(&lib, 7, &text(&edited)));
+    refused(
+        &mut server,
+        "textDocument/definition",
+        at(&lib, 17, 4),
+        "the edit changes the item that holds this name",
+    );
+    let named_type = server.call("textDocument/definition", &at(&lib, 10, 9));
+    assert_eq!(
+        named_type.get("result"),
+        &Json::parse(&format!("[{}]", place(&lib, 0, (11, 16))))
+    );
+    // A derive on an existing struct adds impls, so each name of the document declines.
+    let edited = format!("#[derive(Clone)]\r\n{util}");
+    server.notify("textDocument/didChange", &change(&lib, 8, &text(&edited)));
+    refused(
+        &mut server,
+        "textDocument/definition",
+        at(&lib, 18, 4),
+        "an edit of an attribute can change each name of the document",
+    );
+    // A glob import can bring any name.
+    let edited = app.replacen("use util::make;", "use util::*;", 1);
+    server.notify("textDocument/didChange", &change(&main, 2, &text(&edited)));
+    refused(
+        &mut server,
+        "textDocument/definition",
+        at(&main, 3, 17),
+        "an edit of a glob import can change each name of the document",
     );
     server.close();
 }

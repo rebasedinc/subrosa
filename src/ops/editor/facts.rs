@@ -2,7 +2,8 @@
 //! of a name, and the symbols of a project. They come from the results of the saved check (`evidence::collected`), so
 //! no answer starts a compile. Before each answer, one engine verifies the inputs of those results again. The editor
 //! keeps that engine and the decoded results between requests, and decodes only a new result.
-//! A document whose bytes differ from its saved file gets a declined answer, until rsc maps its positions to saved names.
+//! In a document whose bytes differ from its saved file, the alignment of rsc maps each position to its saved name, and
+//! a name that the edit can change gets a declined answer ([`edit`]).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -20,7 +21,7 @@ use crate::{
     engine::{Engine, Failure, Query, inputs::FileDigest},
     evidence::{
         Coverage, Known,
-        collected::{Collected, Definition, File, Place, Target},
+        collected::{Collected, Definition, Place, Target},
     },
     exec::Retained,
     model::hash::FastMap,
@@ -32,7 +33,10 @@ use crate::{
     toolchain::Mode,
 };
 
+mod edit;
 mod members;
+
+use edit::{Change, Edit, Position};
 
 /// A symbol search gives at most this number of definitions, as rust-analyzer does.
 const SYMBOLS: usize = 128;
@@ -150,6 +154,14 @@ pub(crate) struct Facts {
     key: Option<<Retained as Query>::Key>,
     /// The charge of the decoded facts to the buffers of the runtime.
     charge: rt::Reservation,
+}
+
+/// The answer when no name holds the position.
+fn empty(asked: Asked) -> Answer {
+    match asked {
+        Asked::Hover => Answer::Hover(None),
+        Asked::Definition | Asked::References(_) => Answer::Places(Vec::new()),
+    }
 }
 
 fn declined(reason: &str) -> Diagnostic {
@@ -396,31 +408,35 @@ impl Facts {
     ) -> Result<Answer, Diagnostic> {
         let mut changes = Changes::new();
         self.changes(runtime, open, &[file], &mut changes).await;
-        let (at, inside) = match changes.get(file) {
-            None | Some(Change::Same) => (at, false),
-            Some(Change::Body(edit)) => match edit.request(at)? {
-                Position::Saved { at, inside } => (at, inside),
-                Position::Local(local) => return self.local(runtime, (file, &**edit), local, at, asked).await,
+        let text = open
+            .iter()
+            .find(|(path, _)| *path == file)
+            .map_or("", |(_, text)| *text);
+        let (at, inside, edit) = match changes.get(file) {
+            None | Some(Change::Same) => (at, false, None),
+            Some(Change::Edited(edit)) => match edit.request(text, at)? {
+                Position::Saved { at, inside } => (at, inside, Some(&**edit)),
+                Position::Local { function, local } => {
+                    return self.local(runtime, (file, &**edit), (function, local), at, asked).await;
+                }
+                Position::Nothing => return Ok(empty(asked)),
             },
-            Some(Change::Other) => {
-                return Err(
-                    declined("the document differs from its saved file outside one function body")
-                        .help("save it, then ask again"),
-                );
-            }
+            Some(Change::Other(reason)) => return Err(declined(reason).help("save it, then ask again")),
         };
-        let answer = self.saved(runtime, (file, at), asked, inside).await?;
+        let answer = self.saved(runtime, (file, at), asked, inside, edit).await?;
         Ok(self.edited(runtime, open, changes, answer).await)
     }
 
     /// The answer of `asked` from the facts, for the name at byte `at` of the saved `file`, in the saved files. A local of
-    /// the facts declines `inside` an edited function, where rsc has no local for it.
+    /// the facts declines `inside` an edited function, where rsc has no local for it. `edit` of the open `file` declines
+    /// a target that it can change.
     async fn saved(
         &self,
         runtime: &rt::Context,
         (file, at): (&Path, usize),
         asked: Asked,
         inside: bool,
+        edit: Option<&Edit>,
     ) -> Result<Answer, Diagnostic> {
         let at = u32::try_from(at).map_err(|_| declined("the file is larger than its facts"))?;
         // Each result that holds the file, and the name at the position in it.
@@ -446,15 +462,27 @@ impl Facts {
             });
         }
         let Some(&(collected, place, target)) = found.first() else {
-            return Ok(match asked {
-                Asked::Hover => Answer::Hover(None),
-                Asked::Definition | Asked::References(_) => Answer::Places(Vec::new()),
-            });
+            return Ok(empty(asked));
         };
         if inside && matches!(target, Target::Binding(_)) {
             return Err(
                 declined("this local name has no scope in the edited function").help("save the file, then ask again")
             );
+        }
+        if let Some(edit) = edit {
+            let hover = matches!(asked, Asked::Hover);
+            match target {
+                Target::Binding(_) => edit.target(None, true, hover)?,
+                Target::Definition(index) => {
+                    let definition = &collected.definitions[index as usize];
+                    edit.target(Some(&definition.name), false, hover)?;
+                    // The hover of a definition of this document that the edit changes shows its saved text.
+                    let place = definition.name_place.map(|place| self.located(collected, place));
+                    if hover && place.is_some_and(|place| place.file == file && edit.place(place).is_none()) {
+                        return Err(declined("the edit changes this definition").help("save the file, then ask again"));
+                    }
+                }
+            }
         }
         let mut answer = match (asked, target) {
             (Asked::Hover, _) => Answer::Hover(Some((
@@ -484,26 +512,32 @@ impl Facts {
         &self,
         runtime: &rt::Context,
         (file, edit): (&Path, &Edit),
-        local: usize,
+        (function, local): (usize, usize),
         at: usize,
         asked: Asked,
     ) -> Result<Answer, Diagnostic> {
-        let Some(declared) = edit.locals.get(local) else {
+        let Some(locals) = edit.function(function).map(|function| &function.locals) else {
+            return Ok(Answer::Places(Vec::new()));
+        };
+        let Some(declared) = locals.get(local) else {
             return Ok(Answer::Places(Vec::new()));
         };
         let place = |range: Range<usize>| edit.located(range, file.to_owned());
         Ok(match asked {
             Asked::Definition => Answer::Places(place(declared.name.clone()).into_iter().collect()),
             Asked::References(declaration) => Answer::Places(
-                (edit.locals.names(local))
+                (locals.names(local))
                     .filter(|name| declaration || *name != declared.name)
                     .filter_map(place)
                     .collect(),
             ),
             Asked::Hover if matches!(declared.kind, LocalKind::Parameter | LocalKind::Generic) => {
-                let hovered = (edit.locals.names(local)).find(|name| name.start <= at && at <= name.end);
+                let hovered = (locals.names(local)).find(|name| name.start <= at && at <= name.end);
+                let Some(saved) = edit.saved(declared.name.start) else {
+                    return Ok(Answer::Hover(None));
+                };
                 match self
-                    .saved(runtime, (file, declared.name.start), Asked::Hover, false)
+                    .saved(runtime, (file, saved), Asked::Hover, false, Some(edit))
                     .await?
                 {
                     Answer::Hover(Some((_, text))) => Answer::Hover(hovered.and_then(place).map(|place| (place, text))),
@@ -527,9 +561,8 @@ impl Facts {
             let saved = read.ok().and_then(|(_, bytes)| bytes);
             let change = match saved {
                 Some(saved) if *saved == *text.as_bytes() => Change::Same,
-                Some(saved) => Edit::of(&saved, text, project::syntax(self.edition(path)))
-                    .map_or(Change::Other, |edit| Change::Body(Box::new(edit))),
-                None => Change::Other,
+                Some(saved) => Edit::of(&saved, text, project::syntax(self.edition(path))),
+                None => Change::Other("the document has no saved file"),
             };
             changes.insert(path.to_owned(), change);
         }
@@ -561,8 +594,8 @@ impl Facts {
         self.changes(runtime, open, &named, &mut changes).await;
         let edited = |place: Located| match changes.get(&place.file) {
             None | Some(Change::Same) => Some(place),
-            Some(Change::Body(edit)) => edit.place(place),
-            Some(Change::Other) => None,
+            Some(Change::Edited(edit)) => edit.place(place),
+            Some(Change::Other(_)) => None,
         };
         match answer {
             Answer::Places(places) => Answer::Places(places.into_iter().filter_map(edited).collect()),
@@ -1403,6 +1436,12 @@ fn root<'a>(api: &'a Collected, name: &str) -> Option<&'a Definition> {
     }
 }
 
+/// The names of the path before the name at byte `at` of `text`.
+fn segments(text: &str, at: usize) -> Vec<&str> {
+    let end = at.min(text.len());
+    qualified(text, name_start(text.as_bytes(), end)..end).map_or_else(Vec::new, |(segments, _)| segments)
+}
+
 /// The path before the current name and its typed prefix, separated by `::`.
 fn qualified(text: &str, Range { start, end }: Range<usize>) -> Option<(Vec<&str>, &str)> {
     let bytes = text.as_bytes();
@@ -1420,6 +1459,11 @@ fn qualified(text: &str, Range { start, end }: Range<usize>) -> Option<(Vec<&str
     (!segments.is_empty())
         .then(|| Some((segments, text.get(start..end)?)))
         .flatten()
+}
+
+/// A byte of an identifier.
+fn identifier(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_' || !byte.is_ascii()
 }
 
 /// The start of the identifier that ends at byte `end` of `bytes`.
@@ -1459,187 +1503,8 @@ fn path(root: &Path, packages: &BTreeMap<String, Option<PathBuf>>, name: &str) -
     }
 }
 
-/// How an open document differs from its saved file.
-enum Change {
-    Same,
-    Body(Box<Edit>),
-    Other,
-}
-
 /// The change of each open document that an answer names.
 type Changes = BTreeMap<PathBuf, Change>;
-
-/// An edit of a saved file inside the body of one function, when that body holds no item in either version. A name
-/// outside that body resolves as in the saved file, because an edit of a body changes no name outside it. A macro call
-/// in that body that adds an `impl` is the one exception, and the facts cannot see it.
-///
-/// In the edited function, rsc resolves each local name of the buffer ([`Locals`]). A name before the changed bytes
-/// resolves as in the saved file, because rustc checks a body in source order. After them, a path name that no local
-/// takes resolves as saved. A field or method name there can change with the type of its receiver.
-struct Edit {
-    /// The changed bytes, widened to whole identifiers: their start, and their end in the saved file and in the edited
-    /// text.
-    start: usize,
-    saved_end: usize,
-    edited_end: usize,
-    /// The edited function and its body, in the edited text.
-    item: Range<usize>,
-    body: Range<usize>,
-    /// The function has no syntax error, so its locals hold.
-    clean: bool,
-    /// The local names of the edited function.
-    locals: Locals,
-    /// Each name after a `.` in the edited body: a field or a method.
-    members: Vec<Range<usize>>,
-    /// The lines of the edited text.
-    lines: File,
-}
-
-/// How a position of an edited document answers.
-enum Position {
-    /// From the saved facts at this byte of the saved file. `inside` the edited function, a local of the facts has no
-    /// local of rsc, so it declines.
-    Saved { at: usize, inside: bool },
-    /// From the local of rsc with this index.
-    Local(usize),
-}
-
-/// A byte of an identifier.
-fn identifier(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_' || !byte.is_ascii()
-}
-
-impl Edit {
-    /// The edit from `saved` to `text`, when it stays inside one such body.
-    fn of(saved: &[u8], text: &str, edition: rsc_syntax::Edition) -> Option<Self> {
-        let bytes = text.as_bytes();
-        let (head, tail) = common(saved, bytes);
-        let (mut saved_end, mut edited_end) = (saved.len() - tail, bytes.len() - tail);
-        // A change at the edge of an identifier changes the whole identifier.
-        let mut start = head;
-        let split = |at: usize| {
-            bytes.get(at).copied().is_some_and(identifier) || saved.get(at).copied().is_some_and(identifier)
-        };
-        if start > 0 && identifier(bytes[start - 1]) && split(start) {
-            while start > 0 && identifier(bytes[start - 1]) {
-                start -= 1;
-            }
-        }
-        let before = |source: &[u8], end: usize| {
-            end.checked_sub(1)
-                .and_then(|at| source.get(at))
-                .copied()
-                .is_some_and(identifier)
-        };
-        if bytes.get(edited_end).copied().is_some_and(identifier)
-            && (before(bytes, edited_end) || before(saved, saved_end))
-        {
-            while bytes.get(edited_end).copied().is_some_and(identifier) {
-                (edited_end, saved_end) = (edited_end + 1, saved_end + 1);
-            }
-        }
-        // The innermost function whose body holds the change, when that body holds no item.
-        let function = |tree: &rsc_syntax::SyntaxTree<'_>, end: usize| {
-            let (item, block) = bodies(tree)
-                .filter(|(_, block)| block.range().start < start && end < block.range().end)
-                .max_by_key(|(_, block)| block.range().start)?;
-            (!block.descendants().any(|node| node.kind() == NodeKind::Item)).then(|| (item.range(), block.range()))
-        };
-        let (old, new) = (rsc_syntax::parse(saved, edition), rsc_syntax::parse(bytes, edition));
-        let ((_, body), (item, edited)) = (function(&old, saved_end)?, function(&new, edited_end)?);
-        if body.start != edited.start || saved.len() - body.end != bytes.len() - edited.end {
-            return None;
-        }
-        let node = (new.root().descendants()).find(|node| node.kind() == NodeKind::Item && node.range() == item)?;
-        let clean = !(new.diagnostics().iter())
-            .any(|error| error.rejects_parse() && error.range.start < item.end && item.start <= error.range.end);
-        // A name after one `.`, not after `..`.
-        let tokens: Vec<_> = (node.tokens())
-            .filter(|(kind, range)| {
-                !matches!(kind, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_))
-                    && range.start >= edited.start
-            })
-            .collect();
-        let members = (tokens.windows(3))
-            .filter(|window| matches!(window, [(before, _), (Kind::Punct(b'.'), _), (Kind::Ident | Kind::RawIdent, _)] if *before != Kind::Punct(b'.')))
-            .map(|window| window[2].1.clone())
-            .collect();
-        Some(Self {
-            start,
-            saved_end,
-            edited_end,
-            item,
-            body: edited,
-            clean,
-            locals: Locals::of(node),
-            members,
-            lines: File::of(text)?,
-        })
-    }
-
-    /// How the name at byte `at` of the edited text answers.
-    fn request(&self, at: usize) -> Result<Position, Diagnostic> {
-        let inside = self.item.start <= at && at <= self.item.end;
-        if inside && !self.clean {
-            return Err(
-                declined("the edited function has a syntax error").help("fix it or save the file, then ask again")
-            );
-        }
-        if let Some(local) = self.locals.at(at).filter(|_| inside) {
-            return Ok(Position::Local(local));
-        }
-        let saved = if at <= self.start {
-            at
-        } else if at >= self.edited_end {
-            at - self.edited_end + self.saved_end
-        } else {
-            return Err(declined("this name is new since the save").help("save the file, then ask again"));
-        };
-        if at > self.edited_end && self.members.iter().any(|member| member.start <= at && at <= member.end) {
-            return Err(
-                declined("the type of this receiver can change after the edit").help("save the file, then ask again")
-            );
-        }
-        Ok(Position::Saved { at: saved, inside })
-    }
-
-    /// The edited bytes of a place of the saved file, when the edit keeps its meaning.
-    fn range(&self, place: &Range<usize>) -> Option<Range<usize>> {
-        let range = if place.end <= self.start {
-            return Some(place.clone());
-        } else if place.start >= self.saved_end {
-            place.start - self.saved_end + self.edited_end..place.end - self.saved_end + self.edited_end
-        } else {
-            return None;
-        };
-        if range.end > self.body.end {
-            return Some(range);
-        }
-        // In the body after the change: a path name that no local takes.
-        let local = self
-            .locals
-            .at(range.start)
-            .is_some_and(|local| self.locals.names(local).any(|name| name == range));
-        let member = self.members.contains(&range);
-        (self.clean && !local && !member).then_some(range)
-    }
-
-    /// `range` of the edited text, with its lines and columns there.
-    fn located(&self, range: Range<usize>, file: PathBuf) -> Option<Located> {
-        let point = |at: usize| Some(self.lines.point(u32::try_from(at).ok()?));
-        Some(Located {
-            points: [point(range.start)?, point(range.end)?],
-            range,
-            file,
-        })
-    }
-
-    /// `place` of the saved file in the edited text, with its lines and columns there. `None` for a place that the edit
-    /// can change.
-    fn place(&self, place: Located) -> Option<Located> {
-        self.located(self.range(&place.range)?, place.file)
-    }
-}
 
 /// The length of the equal start and of the equal end of `saved` and `text`, which do not overlap.
 fn common(saved: &[u8], text: &[u8]) -> (usize, usize) {

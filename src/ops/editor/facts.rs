@@ -501,16 +501,8 @@ impl Facts {
         edit: Option<&Edit>,
     ) -> Result<Answer, Diagnostic> {
         let at = u32::try_from(at).map_err(|_| declined("the file is larger than its facts"))?;
-        // Each result that holds the file, and the name at the position in it.
-        let holders = self.files.get(file).map_or(&[][..], Vec::as_slice);
-        let found: Vec<_> = (holders.iter())
-            .filter_map(|&(unit, index)| {
-                let collected = &**self.known.get(unit)?.collected()?;
-                let (place, target) = collected.at(index, at)?;
-                Some((collected, place, target))
-            })
-            .collect();
-        if holders.is_empty() {
+        let found = self.found(file, at);
+        if !self.files.contains_key(file) {
             // A failed check gives no result to a unit that needs it.
             let blocked = |known: &Known| known.record.missing.as_deref() == Some("dependency");
             return Err(if self.partial() && self.known.iter().any(blocked) {
@@ -570,6 +562,18 @@ impl Facts {
             places.retain(|place| self.files.contains_key(&place.file));
         }
         Ok(answer)
+    }
+
+    /// Each result that holds `file`, with the name at byte `at` in it and the target of that name.
+    fn found(&self, file: &Path, at: u32) -> Vec<(&Collected, Place, Target)> {
+        let holders = self.files.get(file).map_or(&[][..], Vec::as_slice);
+        (holders.iter())
+            .filter_map(|&(unit, index)| {
+                let collected = &**self.known.get(unit)?.collected()?;
+                let (place, target) = collected.at(index, at)?;
+                Some((collected, place, target))
+            })
+            .collect()
     }
 
     /// Why the check of a file gave no facts: the collector did not build for its toolchain, with the first error of

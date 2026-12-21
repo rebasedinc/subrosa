@@ -3,7 +3,7 @@
 //! no answer starts a compile. Before each answer, one engine verifies the inputs of those results again. The editor
 //! keeps that engine and the decoded results between requests, and decodes only a new result.
 //! In a document whose bytes differ from its saved file, the alignment of rsc maps each position to its saved name, and
-//! a name that the edit can change gets a declined answer ([`edit`]).
+//! a name that an edit of an open document can change gets a declined answer ([`edit`]).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -36,7 +36,7 @@ use crate::{
 mod edit;
 mod members;
 
-use edit::{Change, Edit, Position};
+use edit::{Change, Edit, Position, Reach};
 
 /// A symbol search gives at most this number of definitions, as rust-analyzer does.
 const SYMBOLS: usize = 128;
@@ -74,6 +74,9 @@ pub(crate) enum Asked {
     /// Its signature or type, and its documentation.
     Hover,
 }
+
+/// An open document: its path, the number of its text among the texts of its connection, and that text.
+pub(crate) type Open<'a> = (&'a Path, u64, &'a str);
 
 /// A range of bytes of a file on disk.
 #[derive(Debug, PartialEq, Eq)]
@@ -154,6 +157,10 @@ pub(crate) struct Facts {
     key: Option<<Retained as Query>::Key>,
     /// The charge of the decoded facts to the buffers of the runtime.
     charge: rt::Reservation,
+    /// What the edits of each open document of `files` can change in the other documents, with the number of its text.
+    /// The engine verifies the saved file of each one, so they hold until the next read of the results. They hold at
+    /// most the names of the open documents of one connection.
+    reach: BTreeMap<PathBuf, (u64, Reach)>,
 }
 
 /// The answer when no name holds the position.
@@ -267,6 +274,7 @@ impl Facts {
         facts.jobs = (jobs, library.map(|library| (rustc, library)));
         facts.root = root.dir.to_path_buf();
         facts.files.clear();
+        facts.reach.clear();
         for (unit, known) in facts.known.iter().enumerate() {
             let Some(collected) = known.collected() else { continue };
             for (index, file) in (0..).zip(&collected.files) {
@@ -336,6 +344,7 @@ impl Facts {
             editions: Vec::new(),
             key: None,
             charge,
+            reach: BTreeMap::new(),
         })
     }
 
@@ -391,45 +400,80 @@ impl Facts {
         }
     }
 
-    /// The answer of `asked` for the name that holds byte `at` of `file`, among the documents `open` with their bytes. An
-    /// edit inside one function body keeps each answer outside that body, and rsc answers the local names of that
-    /// function ([`Edit`]).
+    /// The answer of `asked` for the name that holds byte `at` of `file`, among the documents `open`. An edit inside one
+    /// function body keeps each answer outside that body, and rsc answers the local names of that function ([`Edit`]).
     ///
     /// # Errors
     ///
-    /// SR8302 declines a name that an edit can change, an edit outside one function body, and a file that no current
-    /// result holds.
+    /// SR8302 declines a name that an edit of an open document can change, and a file that no current result holds.
     pub(crate) async fn answer(
-        &self,
+        &mut self,
         runtime: &rt::Context,
-        open: &[(&Path, &str)],
+        open: &[Open<'_>],
         (file, at): (&Path, usize),
         asked: Asked,
     ) -> Result<Answer, Diagnostic> {
+        // Each open document with a new text, and the document of the request.
+        (self.reach).retain(|path, _| open.iter().any(|&(held, ..)| held == path));
+        let new: Vec<&Path> = (open.iter())
+            .filter(|(path, number, _)| self.reach.get(*path).is_none_or(|(held, _)| held != number))
+            .map(|&(path, ..)| path)
+            .chain([file])
+            .collect();
         let mut changes = Changes::new();
-        self.changes(runtime, open, &[file], &mut changes).await;
-        let text = open
-            .iter()
-            .find(|(path, _)| *path == file)
-            .map_or("", |(_, text)| *text);
-        let (at, inside, edit) = match changes.get(file) {
-            None | Some(Change::Same) => (at, false, None),
-            Some(Change::Edited(edit)) => match edit.request(text, at)? {
-                Position::Saved { at, inside } => (at, inside, Some(&**edit)),
-                Position::Local { function, local } => {
-                    return self.local(runtime, (file, &**edit), (function, local), at, asked).await;
-                }
-                Position::Nothing => return Ok(empty(asked)),
-            },
+        self.changes(runtime, open, &new, &mut changes).await;
+        let text = (open.iter())
+            .find(|(path, ..)| *path == file)
+            .map_or("", |&(.., text)| text);
+        let edit = match changes.get(file) {
+            None | Some(Change::Same) => None,
+            Some(Change::Edited(edit)) => Some(&**edit),
             Some(Change::Other(reason)) => return Err(declined(reason).help("save it, then ask again")),
+        };
+        let position = match edit {
+            Some(edit) => edit.request(text, at)?,
+            None => Position::Saved { at, inside: false },
+        };
+        if (self.reach.iter()).any(|(path, (_, reach))| path != file && matches!(reach, Reach::Names(_) | Reach::All)) {
+            let (name, dotted) = edit::named(text, at, project::syntax(self.edition(file))).unzip();
+            let path = segments(text, at);
+            let names: Vec<&[u8]> = (name.into_iter())
+                .chain(path.iter().map(|segment| segment.as_bytes()))
+                .collect();
+            self.others(file, dotted == Some(true), &names)?;
+        }
+        let (at, inside) = match (position, edit) {
+            (Position::Saved { at, inside }, _) => (at, inside),
+            (Position::Local { function, local }, Some(edit)) => {
+                return self.local(runtime, (file, edit), (function, local), at, asked).await;
+            }
+            (Position::Local { .. } | Position::Nothing, _) => return Ok(empty(asked)),
         };
         let answer = self.saved(runtime, (file, at), asked, inside, edit).await?;
         Ok(self.edited(runtime, open, changes, answer).await)
     }
 
+    /// Declines a name of `file` that the edits of another open document can change: each name with a spelling of
+    /// `names`, and each name when `all`.
+    fn others(&self, file: &Path, all: bool, names: &[&[u8]]) -> Result<(), Diagnostic> {
+        let reaches = |reach: &Reach| match reach {
+            Reach::Same | Reach::Bodies => false,
+            Reach::Names(changed) => all || names.iter().any(|name| changed.contains(*name)),
+            Reach::All => true,
+        };
+        match (self.reach.iter()).find(|(path, (_, reach))| *path != file && reaches(reach)) {
+            Some((path, _)) => {
+                let shown = path.strip_prefix(&self.root).unwrap_or(path).display();
+                Err(declined(&format!("an edit of {shown} can change this name"))
+                    .help("save that document, then ask again"))
+            }
+            None => Ok(()),
+        }
+    }
+
     /// The answer of `asked` from the facts, for the name at byte `at` of the saved `file`, in the saved files. A local of
-    /// the facts declines `inside` an edited function, where rsc has no local for it. `edit` of the open `file` declines
-    /// a target that it can change.
+    /// the facts declines `inside` an edited function, where rsc has no local for it. `edit` of the open `file` and the
+    /// edits of the other open documents decline a target that they can change.
     async fn saved(
         &self,
         runtime: &rt::Context,
@@ -468,8 +512,8 @@ impl Facts {
                 declined("this local name has no scope in the edited function").help("save the file, then ask again")
             );
         }
+        let hover = matches!(asked, Asked::Hover);
         if let Some(edit) = edit {
-            let hover = matches!(asked, Asked::Hover);
             match target {
                 Target::Binding(_) => edit.target(None, true, hover)?,
                 Target::Definition(index) => {
@@ -483,6 +527,12 @@ impl Facts {
                 }
             }
         }
+        // A signature of another open document can change the type of a local.
+        let name = match target {
+            Target::Binding(_) => None,
+            Target::Definition(index) => Some(collected.definitions[index as usize].name.as_bytes()),
+        };
+        self.others(file, hover && name.is_none(), name.as_slice())?;
         let mut answer = match (asked, target) {
             (Asked::Hover, _) => Answer::Hover(Some((
                 self.located(collected, place),
@@ -569,18 +619,26 @@ impl Facts {
         })
     }
 
-    /// How each document of `open` that `named` holds differs from its saved file, for each one that `changes` lacks.
-    async fn changes(&self, runtime: &rt::Context, open: &[(&Path, &str)], named: &[&Path], changes: &mut Changes) {
-        for &(path, text) in open {
-            if !named.contains(&path) || changes.contains_key(path) {
+    /// How each document of `open` that `named` holds differs from its saved file, for each one that `changes` lacks and
+    /// that a result holds. Keeps what its edits can change in the other documents, so a text that equals its saved
+    /// file reads that file one time.
+    async fn changes(&mut self, runtime: &rt::Context, open: &[Open<'_>], named: &[&Path], changes: &mut Changes) {
+        for &(path, number, text) in open {
+            if !named.contains(&path) || changes.contains_key(path) || !self.files.contains_key(path) {
                 continue;
             }
-            let (_, read) = runtime.read(path.to_owned()).await;
-            let saved = read.ok().and_then(|(_, bytes)| bytes);
-            let change = match saved {
-                Some(saved) if *saved == *text.as_bytes() => Change::Same,
-                Some(saved) => Edit::of(&saved, text, project::syntax(self.edition(path))),
-                None => Change::Other("the document has no saved file"),
+            let same = matches!(self.reach.get(path), Some(&(held, Reach::Same)) if held == number);
+            let change = if same {
+                Change::Same
+            } else {
+                let (_, read) = runtime.read(path.to_owned()).await;
+                let change = match read.ok().and_then(|(_, bytes)| bytes) {
+                    Some(saved) if *saved == *text.as_bytes() => Change::Same,
+                    Some(saved) => Edit::of(&saved, text, project::syntax(self.edition(path))),
+                    None => Change::Other("the document has no saved file"),
+                };
+                self.reach.insert(path.to_owned(), (number, change.reach()));
+                change
             };
             changes.insert(path.to_owned(), change);
         }
@@ -597,9 +655,9 @@ impl Facts {
     /// `answer` in the bytes of the open documents: each place in an edited document moves to its edited bytes, and a
     /// place that an edit can change goes.
     async fn edited(
-        &self,
+        &mut self,
         runtime: &rt::Context,
-        open: &[(&Path, &str)],
+        open: &[Open<'_>],
         mut changes: Changes,
         answer: Answer,
     ) -> Answer {
@@ -1214,7 +1272,7 @@ impl Facts {
     /// The local definitions whose names hold the letters of `query` in order, in any case: an equal name first, then a
     /// name that starts with it, then the others, each group by name. Each place of a name comes once. The places are in
     /// the bytes of the documents `open`.
-    pub(crate) async fn symbols(&self, runtime: &rt::Context, open: &[(&Path, &str)], query: &str) -> Answer {
+    pub(crate) async fn symbols(&mut self, runtime: &rt::Context, open: &[Open<'_>], query: &str) -> Answer {
         let query = query.to_lowercase();
         let mut found = Vec::new();
         for collected in self.collected() {
@@ -1251,8 +1309,8 @@ impl Facts {
             place,
             container: (definition.path.rsplit_once("::")).map_or_else(String::new, |(parent, _)| parent.to_owned()),
         });
-        self.edited(runtime, open, Changes::new(), Answer::Symbols(symbols.collect()))
-            .await
+        let symbols = Answer::Symbols(symbols.collect());
+        self.edited(runtime, open, Changes::new(), symbols).await
     }
 }
 

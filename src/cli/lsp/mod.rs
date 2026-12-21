@@ -144,12 +144,12 @@ impl Coded {
         }
     }
 
-    /// The answer of `facts` for the document `file` with the text `text`, among the documents `open` with their texts.
+    /// The answer of `facts` for the document `file` with the text `text`, among the documents `open`.
     async fn answer(
         self,
         runtime: &rt::Context,
-        facts: &Facts,
-        open: &[(&Path, &str)],
+        facts: &mut Facts,
+        open: &[facts::Open<'_>],
         (file, text, document): (&Path, &str, Option<&Document<'_>>),
         encoding: Encoding,
     ) -> Result<facts::Answer, Diagnostic> {
@@ -176,6 +176,9 @@ struct Buffer<'s> {
     path: PathBuf,
     text: String,
     version: i32,
+    /// The number of the text among the texts of the connection. A document that opens again can give other bytes to
+    /// a version.
+    number: u64,
     document: Document<'s>,
     prior: Option<(String, ResultId)>,
     /// One charged rustfmt output. A policy change invalidates delivery but can keep this layout.
@@ -304,6 +307,8 @@ struct Client<'s> {
     shown: BTreeMap<PathBuf, Shown>,
     /// The compiler facts of the last request for them.
     facts: Option<Facts>,
+    /// The number of texts that the documents of the connection had.
+    texts: u64,
 }
 
 impl<'s> Client<'s> {
@@ -320,6 +325,7 @@ impl<'s> Client<'s> {
             saved: Vec::new(),
             shown: BTreeMap::new(),
             facts: None,
+            texts: 0,
         }
     }
 
@@ -337,6 +343,7 @@ impl<'s> Client<'s> {
             path,
             text,
             version,
+            number: 0,
             document,
             prior: None,
             layout: None,
@@ -701,7 +708,7 @@ impl<'s> Client<'s> {
             return Ok(());
         }
         let version: i32 = version.and_then(|v| v.parse().ok()).ok_or(Fault::PARAMS)?;
-        let next = if call.method == "textDocument/didOpen" {
+        let mut next = if call.method == "textDocument/didOpen" {
             drop(previous);
             let path = message::path(&uri).ok_or(Fault::PARAMS)?;
             let text = contents.and_then(string).ok_or(Fault::PARAMS)?;
@@ -726,6 +733,8 @@ impl<'s> Client<'s> {
             buffer.pushed = None;
             buffer
         };
+        self.texts += 1;
+        next.number = self.texts;
         self.open.insert(uri.into_owned(), next);
         Ok(())
     }
@@ -743,7 +752,7 @@ impl<'s> Client<'s> {
         let read = Facts::read(self.facts.take(), self.runtime, &self.request, (&buffer.path, &others)).await;
         let facts = self.facts.insert(read.map_err(|errors| failed(&errors))?);
         let open: Vec<_> = (self.open.values())
-            .map(|buffer| (buffer.path.as_path(), buffer.text.as_str()))
+            .map(|buffer| (buffer.path.as_path(), buffer.number, buffer.text.as_str()))
             .collect();
         let document = (buffer.path.as_path(), buffer.text.as_str(), Some(&buffer.document));
         let answer = coded.answer(self.runtime, facts, &open, document, self.encoding).await;
@@ -978,9 +987,9 @@ pub(super) async fn code(
             &saved
         };
         let text = str::from_utf8(bytes).map_err(|_| vec![Diagnostic::error("SR8301", "Rust source must be UTF-8")])?;
-        let facts = Facts::read(None, runtime, &request, (&path, &[])).await?;
+        let mut facts = Facts::read(None, runtime, &request, (&path, &[])).await?;
         let answer = coded
-            .answer(runtime, &facts, &[(&path, text)], (&path, text, None), encoding)
+            .answer(runtime, &mut facts, &[(&path, 0, text)], (&path, text, None), encoding)
             .await
             .map_err(|error| vec![error])?;
         let rendered = render::coded(&answer, encoding).map_err(|error| vec![Diagnostic::error("SR8301", error.1)])?;

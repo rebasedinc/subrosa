@@ -1042,7 +1042,8 @@ fn refused(server: &mut Server, method: &str, params: String, reason: &str) {
 /// a name in them declines (D1 step 2). Edits in several bodies and outside the bodies keep each answer that they
 /// cannot change, at its edited place. A name that an edit can change declines with its reason: a name in a changed
 /// item, a field after `.` and the type of a local after an edit outside the bodies, and each name after an edit of a
-/// glob import or of an attribute that adds impls (14a step 2).
+/// glob import or of an attribute that adds impls (14a step 2). Each other open document declines the same names, and
+/// the reason names the edited document.
 /// Catches a place in a wrong file or range, a column in the wrong encoding, a line or column that counts the bytes of rustc's
 /// normalized text and not those on disk, a reference in another member or in a `use` item that the answer loses, a
 /// `Self` that names no type, a field of a `Self` literal with no definition, a parameter of an `async fn` with no use, a hover with no signature, parent or documentation above a plain comment, a symbol that the lib and the
@@ -1051,7 +1052,9 @@ fn refused(server: &mut Server, method: &str, params: String, reason: &str) {
 /// the buffer with no answer or a wrong one, a hover with a type that the edit can change, and a saved answer for a
 /// field whose receiver the edit can change. Catches a document with edits in two bodies or a new item that declines
 /// each name, a place that an edit before it does not move, an answer in an item whose signature changed, and an
-/// answer after a new glob import or a new derive.
+/// answer after a new glob import or a new derive. Catches an empty definition, a saved type of a local and a saved
+/// method in a document while another open document has an unsaved signature, and a decline of a name that this
+/// signature cannot change.
 /// Oracle: the line and column of each name, counted by hand in the two sources, and the definition that each name
 /// resolves to under the rules of the language.
 #[test]
@@ -1357,6 +1360,22 @@ fn a_saved_check_answers_navigation_and_hover() {
     assert_eq!(
         named_type.get("result"),
         &Json::parse(&format!("[{}]", place(&lib, 0, (11, 16))))
+    );
+    // The saved `main.rs` names `make`, whose unsaved signature gives `point` its type and `double` its receiver.
+    // `wide` has no part of that signature.
+    let other = ["util", "src", "lib.rs"].join(std::path::MAIN_SEPARATOR_STR);
+    let reason = format!("an edit of {other} can change this name").replace('\\', "\\\\");
+    for (method, line, column) in [
+        ("textDocument/definition", 3, 17),
+        ("textDocument/hover", 3, 10),
+        ("textDocument/definition", 4, 27),
+    ] {
+        refused(&mut server, method, at(&main, line, column), &reason);
+    }
+    let wide = server.call("textDocument/definition", &at(&main, 5, 11));
+    assert_eq!(
+        wide.get("result"),
+        &Json::parse(&format!("[{}]", place(&lib, 19, (17, 21))))
     );
     // A derive on an existing struct adds impls, so each name of the document declines.
     let edited = format!("#[derive(Clone)]\r\n{util}");

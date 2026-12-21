@@ -55,6 +55,30 @@ pub(super) enum Change {
     Other(&'static str),
 }
 
+/// What the edits of an open document can change in the other documents of its project.
+pub(super) enum Reach {
+    /// Nothing: the document is its saved file.
+    Same,
+    /// Nothing: each edit is inside a function body.
+    Bodies,
+    /// Each name with one of these spellings, each field or method after `.`, and the type of each local.
+    Names(BTreeSet<Vec<u8>>),
+    /// Each name.
+    All,
+}
+
+impl Change {
+    /// What this change can change in the other documents.
+    pub(super) fn reach(&self) -> Reach {
+        match self {
+            Self::Same => Reach::Same,
+            Self::Edited(edit) if edit.outside => Reach::Names(edit.names.clone()),
+            Self::Edited(_) => Reach::Bodies,
+            Self::Other(_) => Reach::All,
+        }
+    }
+}
+
 /// The edits of a saved file: the alignment of its significant tokens with those of the open document.
 ///
 /// An edit inside the body of one function, when that body holds no item in either version, changes no name outside
@@ -66,7 +90,8 @@ pub(super) enum Change {
 /// Another edit can change a name of the whole crate. A name declines when an edit adds, removes or changes a name
 /// with its spelling, and in an item whose signature or fields an edit changes. A field or method after `.` and the
 /// type of a local decline too, because a signature, a field or an impl can change them. An edit of a macro, a module,
-/// a glob import or an attribute that can write items declines the document.
+/// a glob import or an attribute that can write items declines the document. Each other open document declines the
+/// same names ([`Reach`]).
 pub(super) struct Edit {
     alignment: Alignment,
     /// Each function with changes only inside its body.
@@ -258,6 +283,25 @@ fn after_dots(tokens: &[(Kind, Range<usize>)]) -> Vec<Range<usize>> {
         })
         .map(|window| window[2].1.clone())
         .collect()
+}
+
+/// The name that holds byte `at` of `text` or ends at it, and whether it comes after one `.`: a field or a method.
+pub(super) fn named(text: &str, at: usize, edition: rsc_syntax::Edition) -> Option<(&[u8], bool)> {
+    let mut before = [Kind::Whitespace; 2];
+    for token in rsc_syntax::lex(text.as_bytes(), edition).take_while(|token| token.range.start <= at) {
+        if matches!(
+            token.kind,
+            Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)
+        ) {
+            continue;
+        }
+        if matches!(token.kind, Kind::Ident | Kind::RawIdent) && at <= token.range.end {
+            let dotted = before[1] == Kind::Punct(b'.') && before[0] != Kind::Punct(b'.');
+            return Some((text.as_bytes().get(token.range)?, dotted));
+        }
+        before = [before[1], token.kind];
+    }
+    None
 }
 
 /// The innermost function of `tree` whose body holds `range`, with that body.

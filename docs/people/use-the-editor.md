@@ -37,9 +37,9 @@ To use rustfmt, set `engine = "rustfmt"` under `[format]` in the root `subrosa.t
 
 ## Limits of the preview
 
-- Navigation and hover come from the last saved check. Until the next save, a name that an unsaved edit can change
-  declines and gives its reason. An edit of a macro, a module, a glob import or an attribute such as `derive` declines
-  each name of the file. A new item or import completes after its save.
+- Navigation and hover come from the last saved check. Until the next save, a name that an unsaved edit of an open
+  file can change declines and gives its reason. An edit of a macro, a module, a glob import or an attribute such as
+  `derive` declines each name of the open files. A new item or import completes after its save.
 - Type errors appear when you save.
 - Rename, auto-import, signature help and inlay hints are not available yet.
 - RustRover and the JetBrains Rust plugin are not supported. Their own analysis shows each finding and completion a

@@ -46,6 +46,8 @@ const COMPLETIONS: usize = 256;
 const FIELDS: usize = 4096;
 /// A hover shows at most this number of lines of documentation.
 const DOCS: usize = 256;
+/// One list takes the kind of at most this number of imports of the open text from the facts.
+const IMPORTS: usize = 32;
 /// An engine with this number of computed facts starts again, as the engine of the syntax requests does.
 const COMPUTED: usize = 65_536;
 /// The primitive types other than the integers (the Rust reference, Types).
@@ -840,9 +842,10 @@ impl Facts {
     /// The names that complete the path before byte `at` of `file`, whose open text is `text`: the public names of a
     /// crate, a module, an enum, a trait or a type, or each name of a module of the crate of `file` after `crate::`. The
     /// path starts with `crate`, `self` or `super` (the module of the cursor or its parent), `Self` (the self type of the
-    /// `impl` of the cursor), a crate that the file can name, or a name that the saved file resolves. A name after
-    /// one `.` completes from the members of its receiver ([`Self::members`]), and a name with no path before it
-    /// completes from its scope ([`Self::unqualified`]).
+    /// `impl` of the cursor), a crate that the file can name, or a name that the saved file resolves. A first name that
+    /// a `use` of the open text binds has the path of that import, also before its save. A name after one `.`
+    /// completes from the members of its receiver ([`Self::members`]), and a name with no path before it completes
+    /// from its scope ([`Self::unqualified`]).
     ///
     /// # Errors
     ///
@@ -874,10 +877,27 @@ impl Facts {
         if holders.is_empty() {
             return Err(declined("no current check result holds this file").help("save the file, or run `sr check`"));
         }
-        let (first, rest) = segments.split_first().ok_or_else(|| declined("the path has no name"))?;
-        let mut enclosing = None;
+        // A name that a `use` of the open text binds gives the path of that import, one time for each import. That
+        // path comes first. Then the path of the text, whose first name the saved file can resolve.
+        let typed = segments;
+        let mut imports = rsc_analysis::written(tree.root(), start);
+        let mut segments = typed.clone();
+        while let Some(index) = (imports.iter()).position(|written| Some(&written.name) == segments.first())
+            && imports[index].keyword == "use"
+        {
+            segments.splice(..1, imports.remove(index).path);
+        }
+        let (mut found, mut missing, mut enclosing) = (None, false, None);
         let place = (file, text, start);
-        let (holder, missing) = self.first(runtime, holders, place, &tree, &mut enclosing, first).await;
+        for path in [&segments, &typed].into_iter().take(1 + usize::from(segments != typed)) {
+            let Some((first, rest)) = path.split_first() else { break };
+            let (holder, lacks) = self.first(runtime, holders, place, &tree, &mut enclosing, first).await;
+            (found, missing) = (self.descend(holder, rest), missing | lacks);
+            if found.is_some() {
+                break;
+            }
+        }
+        let (first, rest) = typed.split_first().ok_or_else(|| declined("the path has no name"))?;
         // A primitive type, such as `u32::`, is no definition.
         let primitive = match (*first, rest) {
             ("str", []) => Some(members::Ty::Str),
@@ -887,7 +907,7 @@ impl Facts {
                 .map(members::Ty::Primitive),
             _ => None,
         };
-        let (ty, children) = match (self.descend(holder, rest), primitive) {
+        let (ty, children) = match (found, primitive) {
             (Some((id, path)), _) => {
                 let kind = self.definition(&id).map(|definition| definition.kind);
                 let ty = matches!(kind, Some("struct" | "enum" | "union")).then(|| members::Ty::Adt(id, Vec::new()));
@@ -927,7 +947,7 @@ impl Facts {
         let mut seen = BTreeSet::new();
         named.retain(|(_, completion)| seen.insert((completion.name.clone(), completion.kind)));
         // A name that equals the `let` or the struct field that the path fills comes first.
-        let path_start = (segments.first())
+        let path_start = (typed.first())
             .and_then(|first| text.get(..start).and_then(|before| before.rfind(first)))
             .unwrap_or(start);
         let before: Vec<(Kind, Range<usize>)> = (tree.root().tokens())
@@ -1021,7 +1041,7 @@ impl Facts {
     /// Complete the name at `start..end`. List locals first, then `Self`, module names and macros of ancestor modules.
     /// Next come the extern and edition preludes, primitive types and keywords. The first name in each namespace wins.
     /// [`Spot`] selects the names for this position. Missing saved facts or standard library names limit the list.
-    /// New items and imports need a save.
+    /// The items and imports of the open text that the saved facts lack come before the module names ([`Self::written`]).
     async fn unqualified(
         &self,
         runtime: &rt::Context,
@@ -1072,7 +1092,14 @@ impl Facts {
         let holding =
             move || (holders.iter()).filter_map(move |&(unit, _)| Some(&**self.known.get(unit)?.collected()?));
         let mut missing = holders.is_empty();
-        let (module, _) = self.cursor(runtime, holders, (file, text), start).await;
+        let saved = match holders.is_empty() {
+            true => None,
+            false => self.saved_at(runtime, (file, text), start).await,
+        };
+        let saved = saved.as_ref().map(|(bytes, at, _)| (&**bytes, *at));
+        let module = saved.and_then(|(_, at)| self.module(holders, at));
+        let written = self.written(runtime, holders, (file, text, start), tree, saved, module);
+        groups.push(written.await);
         if let Some(module) = module {
             let names = (self.children(&module.id, &module.path).into_iter())
                 .map(|(name, definition)| named(name, definition.kind, &definition.path));
@@ -1143,6 +1170,74 @@ impl Facts {
                 .collect(),
             incomplete,
         )
+    }
+
+    /// The names that the items and the imports of the open text `text` of `file` bind at byte `start`, when the saved
+    /// facts lack them: each name of a block, and each name of the module that the saved file does not write at byte
+    /// `saved.1` of its bytes `saved.0`. An import has the kind and the path of the definition that its path names, and
+    /// a glob import gives each name below its path. `module` is the saved module of the cursor.
+    async fn written<'a>(
+        &'a self,
+        runtime: &rt::Context,
+        holders: &[(usize, u32)],
+        place: (&Path, &str, usize),
+        tree: &rsc_syntax::SyntaxTree<'_>,
+        saved: Option<(&[u8], usize)>,
+        mut module: Option<&'a Definition>,
+    ) -> Vec<Completion> {
+        let (_, text, start) = place;
+        // Equal bytes write no new name in the module.
+        let old = (saved.filter(|(bytes, _)| *bytes != text.as_bytes()))
+            .map(|(bytes, at)| (rsc_syntax::parse(bytes, tree.edition()), at));
+        let old = old.as_ref().map(|(tree, at)| rsc_analysis::written(tree.root(), *at));
+        let new = |written: &rsc_analysis::Written<'_>| match &old {
+            Some(old) => !old.contains(written),
+            None => saved.is_none(),
+        };
+        let (mut found, mut imports) = (Vec::new(), 0);
+        for written in rsc_analysis::written(tree.root(), start) {
+            if !(written.block || new(&written)) {
+                continue;
+            }
+            let kind = match written.keyword {
+                "fn" => "function",
+                "struct" => "struct",
+                "enum" => "enum",
+                "union" => "union",
+                "trait" => "trait",
+                "type" => "type",
+                "const" => "constant",
+                "static" => "static",
+                "mod" => "module",
+                "macro_rules" | "macro" => "macro",
+                _ => "other",
+            };
+            let Some((first, rest)) = written.path.split_first() else {
+                found.push(Completion::named(written.name, kind, ""));
+                continue;
+            };
+            let named = match imports < IMPORTS {
+                true => {
+                    imports += 1;
+                    let (holder, _) = self.first(runtime, holders, place, tree, &mut module, first).await;
+                    self.descend(holder, rest)
+                }
+                false => None,
+            };
+            match (written.name, named) {
+                ("*", Some((id, path))) => found.extend(
+                    (self.children(&id, &path).into_iter())
+                        .map(|(name, definition)| Completion::named(name, definition.kind, &definition.path)),
+                ),
+                ("*", None) => {}
+                (name, Some((id, path))) => {
+                    let kind = self.definition(&id).map_or(kind, |definition| definition.kind);
+                    found.push(Completion::named(name, kind, &path));
+                }
+                (name, None) => found.push(Completion::named(name, kind, &written.path.join("::"))),
+            }
+        }
+        found
     }
 
     /// The saved bytes of `file`, the byte of them at the place of byte `at` of its open text `text`, and the lengths of

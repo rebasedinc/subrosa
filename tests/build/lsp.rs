@@ -1582,12 +1582,17 @@ fn completion_lists_the_public_names_of_a_path() {
 /// order: the locals, `Self` in an `impl`, the names that its module binds and the macros of its ancestors, the
 /// crates of the extern prelude, the prelude of the edition with the macros of `std`, the primitive types, then keywords (task 14a, V5 step
 /// 1). A name that matches the typed letters better comes first. The start of an item lists keywords and macros. A
-/// comment and a new name list nothing. A member after `.` lists the members of its receiver.
+/// comment and a new name list nothing. A member after `.` lists the members of its receiver. An item or an import
+/// that only the open text has completes before its save, also in a function body, and a path through such an import
+/// lists the names of its target (rsc `written`).
 /// Catches a missing local, generic parameter, `Self`, private import, glob import, local macro, extern crate, prelude name,
 /// `std` macro, primitive type or keyword, a name of another module, a name that two results list twice, a wrong
-/// kind or order, a list in a comment or for a new name, and names in scope after `.`.
+/// kind or order, a list in a comment or for a new name, and names in scope after `.`. Catches an unsaved import, glob
+/// import, alias or item with no name or with a wrong kind, and a path after an unsaved import with no names.
 /// Oracle: the scope rules of the Rust reference (names, preludes, `macro_rules!` scope) applied by hand to the
 /// fixture, `Vec` and `vec!` of the 2024 prelude, and the first names of each list by the typed letters.
+/// `std::collections::BTreeSet` is a struct with the function `new`, which lists with the kind of a method, as each
+/// function of a type does.
 #[test]
 fn completion_lists_the_names_in_scope() {
     let root = Scratch::new("lsp-scope");
@@ -1627,6 +1632,15 @@ fn completion_lists_the_names_in_scope() {
         (body, "map.le", &[("len", 2)]),
         (body, "let to", &[]),
         (item, "fn he", &[]),
+        (body, "use std::collections::BTreeSet; BTreeS", &[("BTreeSet", 22)]),
+        (body, "use std::collections::*; BTreeS", &[("BTreeSet", 22)]),
+        (body, "use std::collections::BTreeSet; BTreeSet::new", &[("new", 2)]),
+        (item, "fn fresh() {} const C: u8 = fres", &[("fresh", 3)]),
+        (
+            item,
+            "use leaf as twig; const C: u8 = twi",
+            &[("twig", 9), ("twice!", 3)],
+        ),
     ];
     for (version, &(anchor, typed, expected)) in (2..).zip(cases) {
         // The name goes on a new line before `anchor`, with its indent, which the saved check never saw.

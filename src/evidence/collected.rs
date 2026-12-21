@@ -62,6 +62,10 @@ pub(crate) fn file(key: &B3) -> String {
     format!("drivers/{}/{prefix}sr_facts{suffix}", key.hex().digits(32))
 }
 
+/// The record of a collector that did not build, beside the path of its library. It holds the start of the errors of
+/// rustc, and no later check builds that collector again.
+pub(crate) const FAILED: &str = "failed";
+
 /// Whether the places are in the order of their file and their start.
 fn ordered(mut places: impl Iterator<Item = Place>) -> bool {
     let mut last = None;

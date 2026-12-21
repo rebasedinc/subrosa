@@ -21,7 +21,7 @@ use crate::{
     engine::{Engine, Failure, Query, inputs::FileDigest},
     evidence::{
         Coverage, Known,
-        collected::{Collected, Definition, Place, Target},
+        collected::{self, Collected, Definition, Place, Target},
     },
     exec::Retained,
     model::hash::FastMap,
@@ -457,8 +457,7 @@ impl Facts {
             } else if self.known.iter().any(|known| known.record.producer.is_none()) {
                 declined("no current check result holds this file").help("save the file, or run `sr check`")
             } else {
-                declined("the check of this file gave no compiler facts")
-                    .help("facts need rustc 1.100 or later with `rustc-dev`")
+                self.factless(runtime).await
             });
         }
         let Some(&(collected, place, target)) = found.first() else {
@@ -503,6 +502,25 @@ impl Facts {
             places.retain(|place| self.files.contains_key(&place.file));
         }
         Ok(answer)
+    }
+
+    /// Why the check of a file gave no facts: the collector did not build for its toolchain, with the first error of
+    /// rustc from the record of that build, or the toolchain lacks `rustc-dev`.
+    async fn factless(&self, runtime: &rt::Context) -> Diagnostic {
+        let record = (self.jobs.1.as_ref()).and_then(|(_, library)| Some(library.parent()?.join(collected::FAILED)));
+        if let Some(record) = record
+            && let (_, Ok((_, Some(bytes)))) = runtime.read(record.clone()).await
+        {
+            let text = String::from_utf8_lossy(&bytes);
+            let first = (text.lines())
+                .find(|line| line.starts_with("error"))
+                .or_else(|| text.lines().next());
+            return declined("the fact collector did not build for this toolchain")
+                .note(first.unwrap_or_default().to_owned())
+                .help(format!("read {}", record.display()));
+        }
+        declined("the check of this file gave no compiler facts")
+            .help("facts need rustc 1.100 or later with `rustc-dev`")
     }
 
     /// The answer of `asked` for local number `local` of the edited function of `file`, whose name holds byte `at` of

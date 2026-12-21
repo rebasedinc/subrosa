@@ -20,9 +20,6 @@ use crate::{
 /// The longest build of the collector.
 const DEADLINE: Duration = Duration::from_secs(300);
 
-/// The record of a failed build, beside the library. It holds the end of the output of rustc.
-const FAILED: &str = "failed";
-
 /// The collector of `key`, which the `rustc` of `sysroot` builds with the variables `host` when the store lacks it.
 /// `None` when it does not build. The record of the failure stays beside the library, so no later check builds it again. Each check then
 /// collects no facts, and its other outputs stay the same.
@@ -45,7 +42,7 @@ pub(super) async fn library(
             // The loader can resolve a symlink or expand a short Windows path before it reports the image.
             #[cfg(any(target_os = "macos", windows))]
             let library = crate::sys::fs::real(dir).ok()?.join(library.file_name()?);
-            let known = (library.exists(), dir.join(FAILED).exists());
+            let known = (library.exists(), dir.join(collected::FAILED).exists());
             Some((library, known))
         })
         .await?;
@@ -100,7 +97,7 @@ pub(super) async fn library(
                 // The record keeps the start of the errors of rustc. An unreadable capture leaves only the first line.
                 drop((result.stderr.reader()).and_then(|errors| errors.take(64 << 10).read_to_end(&mut record)));
                 // Without the record, the next check builds it again, which costs only time.
-                drop(std::fs::write(dir.join(FAILED), record));
+                drop(std::fs::write(dir.join(collected::FAILED), record));
                 None
             }
             // The process did not start or end, so a later check tries again.

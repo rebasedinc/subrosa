@@ -124,6 +124,22 @@ pub(crate) struct Completion {
     pub(crate) detail: String,
 }
 
+impl Completion {
+    /// `name` with its kind and detail. A macro has its `!`.
+    fn named(name: &str, kind: &'static str, detail: &str) -> Self {
+        let name = if kind == "macro" {
+            format!("{name}!")
+        } else {
+            name.to_owned()
+        };
+        Self {
+            name,
+            kind,
+            detail: detail.to_owned(),
+        }
+    }
+}
+
 /// The facts of the saved check of one project, and the engine that verifies their inputs.
 pub(crate) struct Facts {
     engine: Engine,
@@ -855,61 +871,13 @@ impl Facts {
                 .await);
         };
         let holders = self.files.get(file).map_or(&[][..], Vec::as_slice);
-        let Some(&(unit, index)) = holders.first() else {
+        if holders.is_empty() {
             return Err(declined("no current check result holds this file").help("save the file, or run `sr check`"));
-        };
-        // The lib and the test compile of a crate can hold one file. The test compile also links the dev-dependencies.
-        let externs: Vec<_> = (holders.iter())
-            .filter_map(|(unit, _)| self.externs.get(*unit))
-            .flatten()
-            .collect();
-        let local = self
-            .known
-            .get(unit)
-            .and_then(Known::collected)
-            .map(|collected| &**collected);
+        }
         let (first, rest) = segments.split_first().ok_or_else(|| declined("the path has no name"))?;
-        let mut missing = false;
         let mut enclosing = None;
-        let cursor = || self.cursor(runtime, holders, (file, text), start);
-        let holder = match *first {
-            "crate" => local.and_then(|local| {
-                let root = (local.definitions.iter())
-                    .find(|definition| definition.local && !definition.path.contains("::"))?;
-                Some((root.id, root.path.clone()))
-            }),
-            "self" | "super" => {
-                (enclosing, _) = cursor().await;
-                let module = enclosing.and_then(|module| match *first {
-                    "self" => Some(module),
-                    _ => {
-                        let (parent, _) = module.path.rsplit_once("::")?;
-                        (holders.iter())
-                            .filter_map(|&(unit, _)| self.known.get(unit)?.collected())
-                            .flat_map(|collected| &collected.definitions)
-                            .find(|definition| {
-                                definition.local && definition.kind == "module" && definition.path == parent
-                            })
-                    }
-                });
-                module.map(|module| (module.id, module.path.clone()))
-            }
-            // The name of the self type, which the head of the `impl` names in the saved file.
-            "Self" => match members::implemented(&tree, text, start) {
-                Some(name) => self.resolved(runtime, local, (file, index), &name).await,
-                None => None,
-            },
-            name => match externs.iter().find(|(extern_name, _)| extern_name == name) {
-                Some((_, file)) => match self.api.get(file) {
-                    Some(api) => root(api, name).map(|root| (root.id, root.path.clone())),
-                    None => {
-                        missing = true;
-                        None
-                    }
-                },
-                None => self.resolved(runtime, local, (file, index), name).await,
-            },
-        };
+        let place = (file, text, start);
+        let (holder, missing) = self.first(runtime, holders, place, &tree, &mut enclosing, first).await;
         // A primitive type, such as `u32::`, is no definition.
         let primitive = match (*first, rest) {
             ("str", []) => Some(members::Ty::Str),
@@ -921,10 +889,7 @@ impl Facts {
         };
         let (ty, children) = match (self.descend(holder, rest), primitive) {
             (Some((id, path)), _) => {
-                let kind = (self.api.values().map(|api| &**api).chain(self.collected()))
-                    .flat_map(|collected| &collected.definitions)
-                    .find(|definition| definition.id == id)
-                    .map(|definition| definition.kind);
+                let kind = self.definition(&id).map(|definition| definition.kind);
                 let ty = matches!(kind, Some("struct" | "enum" | "union")).then(|| members::Ty::Adt(id, Vec::new()));
                 (ty, self.children(&id, &path))
             }
@@ -937,7 +902,7 @@ impl Facts {
         let mut named = match &ty {
             Some(ty) => {
                 if enclosing.is_none() {
-                    (enclosing, _) = cursor().await;
+                    (enclosing, _) = self.cursor(runtime, holders, (file, text), start).await;
                 }
                 self.type_items(holders, edition, enclosing, ty)
             }
@@ -983,6 +948,76 @@ impl Facts {
         Ok(Answer::Completions(found.collect(), incomplete))
     }
 
+    /// The definition that the first name `first` of a path names at byte `start` of `file`, whose open text is `text`:
+    /// the root of the crate, the module of the cursor or its parent, the self type of the `impl` of the cursor, the
+    /// root of a crate that the file can name, or a name that the saved file resolves. Also whether the store lacks the
+    /// public names of that crate. `enclosing` keeps the module of the cursor after its first read.
+    async fn first<'a>(
+        &'a self,
+        runtime: &rt::Context,
+        holders: &[(usize, u32)],
+        (file, text, start): (&Path, &str, usize),
+        tree: &rsc_syntax::SyntaxTree<'_>,
+        enclosing: &mut Option<&'a Definition>,
+        first: &str,
+    ) -> (Option<([u8; 16], String)>, bool) {
+        let Some(&(unit, index)) = holders.first() else {
+            return (None, false);
+        };
+        // The lib and the test compile of a crate can hold one file. The test compile also links the dev-dependencies.
+        let externs: Vec<_> = (holders.iter())
+            .filter_map(|(unit, _)| self.externs.get(*unit))
+            .flatten()
+            .collect();
+        let local = self
+            .known
+            .get(unit)
+            .and_then(Known::collected)
+            .map(|collected| &**collected);
+        let mut missing = false;
+        let holder = match first {
+            "crate" => local.and_then(|local| {
+                let root = (local.definitions.iter())
+                    .find(|definition| definition.local && !definition.path.contains("::"))?;
+                Some((root.id, root.path.clone()))
+            }),
+            "self" | "super" => {
+                if enclosing.is_none() {
+                    (*enclosing, _) = self.cursor(runtime, holders, (file, text), start).await;
+                }
+                let module = enclosing.and_then(|module| match first {
+                    "self" => Some(module),
+                    _ => {
+                        let (parent, _) = module.path.rsplit_once("::")?;
+                        (holders.iter())
+                            .filter_map(|&(unit, _)| self.known.get(unit)?.collected())
+                            .flat_map(|collected| &collected.definitions)
+                            .find(|definition| {
+                                definition.local && definition.kind == "module" && definition.path == parent
+                            })
+                    }
+                });
+                module.map(|module| (module.id, module.path.clone()))
+            }
+            // The name of the self type, which the head of the `impl` names in the saved file.
+            "Self" => match members::implemented(tree, text, start) {
+                Some(name) => self.resolved(runtime, local, (file, index), &name).await,
+                None => None,
+            },
+            name => match externs.iter().find(|(extern_name, _)| extern_name == name) {
+                Some((_, file)) => match self.api.get(file) {
+                    Some(api) => root(api, name).map(|root| (root.id, root.path.clone())),
+                    None => {
+                        missing = true;
+                        None
+                    }
+                },
+                None => self.resolved(runtime, local, (file, index), name).await,
+            },
+        };
+        (holder, missing)
+    }
+
     /// Complete the name at `start..end`. List locals first, then `Self`, module names and macros of ancestor modules.
     /// Next come the extern and edition preludes, primitive types and keywords. The first name in each namespace wins.
     /// [`Spot`] selects the names for this position. Missing saved facts or standard library names limit the list.
@@ -1002,15 +1037,7 @@ impl Facts {
         if spot == Spot::Nothing {
             return Answer::Completions(Vec::new(), false);
         }
-        let named = |name: &str, kind: &'static str, detail: &str| Completion {
-            name: if kind == "macro" {
-                format!("{name}!")
-            } else {
-                name.to_owned()
-            },
-            kind,
-            detail: detail.to_owned(),
-        };
+        let named = Completion::named;
         let sorted = |mut names: Vec<Completion>| {
             names.sort_by(|a, b| a.name.cmp(&b.name));
             names
@@ -1118,6 +1145,28 @@ impl Facts {
         )
     }
 
+    /// The saved bytes of `file`, the byte of them at the place of byte `at` of its open text `text`, and the lengths of
+    /// the equal ends of both texts.
+    async fn saved_at(
+        &self,
+        runtime: &rt::Context,
+        (file, text): (&Path, &str),
+        at: usize,
+    ) -> Option<(rt::Bytes, usize, (usize, usize))> {
+        let (_, read) = runtime.read(file.to_owned()).await;
+        let saved = read.ok().and_then(|(_, bytes)| bytes)?;
+        let (head, tail) = common(&saved, text.as_bytes());
+        // New bytes belong to the module of the first changed byte.
+        let at = if at <= head {
+            at
+        } else if at >= text.len() - tail {
+            at + saved.len() - text.len()
+        } else {
+            head
+        };
+        Some((saved, at, (head, tail)))
+    }
+
     /// Map the cursor to its saved module. Member lookup also needs the lengths of the saved file and equal ends.
     async fn cursor(
         &self,
@@ -1129,20 +1178,17 @@ impl Facts {
         if holders.is_empty() {
             return (None, None);
         }
-        let (_, read) = runtime.read(file.to_owned()).await;
-        let Ok((_, Some(saved))) = read else {
+        let Some((saved, at, (head, tail))) = self.saved_at(runtime, (file, text), at).await else {
             return (None, None);
         };
-        let (head, tail) = common(&saved, text.as_bytes());
-        // New bytes belong to the module of the first changed byte.
-        let at = if at <= head {
-            at
-        } else if at >= text.len() - tail {
-            at + saved.len() - text.len()
-        } else {
-            head
-        };
         (self.module(holders, at), Some((saved.len(), head, tail)))
+    }
+
+    /// The definition with the `DefPathHash` `id`.
+    fn definition(&self, id: &[u8; 16]) -> Option<&Definition> {
+        (self.api.values().map(|api| &**api).chain(self.collected()))
+            .flat_map(|collected| &collected.definitions)
+            .find(|definition| definition.id == *id)
     }
 
     /// Whether the crate of the results `holders` has the `std` that rustc injects, and the root of that crate or of

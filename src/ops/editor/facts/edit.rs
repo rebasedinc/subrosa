@@ -456,22 +456,15 @@ impl Edit {
                 declined("the edited function has a syntax error").help("fix it or save the file, then ask again")
             );
         }
-        if self.outside {
-            let path = segments(text, at);
-            if find(&self.blocked, at).is_some() || path.iter().any(|segment| self.names.contains(segment.as_bytes())) {
-                return Err(again("the edit can change what this name means"));
-            }
-            if find(&self.dotted, at).is_some() {
-                return Err(again("the type of this receiver can change after the edit"));
-            }
-            if self.items.iter().any(|item| item.start <= at && at <= item.end) {
-                return Err(again("the edit changes the item that holds this name"));
-            }
-        }
+        let blocked = self.outside && find(&self.blocked, at).is_some();
         if let (Some(function), Some(index)) = (function, index)
             && let Some(local) = function.locals.at(at)
         {
-            return Ok(Position::Local { function: index, local });
+            return if blocked {
+                Err(again("the edit can change what this name means"))
+            } else {
+                Ok(Position::Local { function: index, local })
+            };
         }
         let Some(saved) = self.alignment.old_byte(at) else {
             let changed =
@@ -482,6 +475,18 @@ impl Edit {
                 Ok(Position::Nothing)
             };
         };
+        if self.outside {
+            let path = segments(text, at);
+            if blocked || path.iter().any(|segment| self.names.contains(segment.as_bytes())) {
+                return Err(again("the edit can change what this name means"));
+            }
+            if find(&self.dotted, at).is_some() {
+                return Err(again("the type of this receiver can change after the edit"));
+            }
+            if self.items.iter().any(|item| item.start <= at && at <= item.end) {
+                return Err(again("the edit changes the item that holds this name"));
+            }
+        }
         if let Some(function) = function
             && at > function.start
             && find(&function.members, at).is_some()

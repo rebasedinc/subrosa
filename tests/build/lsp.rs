@@ -1253,11 +1253,12 @@ fn a_saved_check_answers_navigation_and_hover() {
         at(&lib, 7, 8),
         "the type of a local of an edited function needs a save",
     );
+    // `self.x` moved into the new `let`, and the type of its receiver can change after the first changed byte.
     refused(
         &mut server,
         "textDocument/definition",
         at(&lib, 6, 21),
-        "this name is new since the save",
+        "the type of this receiver can change after the edit",
     );
     // A line before the body of `next`: its path names keep their saved answers, and the field after `self.` declines,
     // because the type of its receiver can change.

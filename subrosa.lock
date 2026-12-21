@@ -151,7 +151,7 @@ deps = [
 
 [package."rsc-analysis 0.1 (git https://github.com/rebasedinc/rsc branch main)"]
 version = "0.1.0"
-revision = "sha1:3bfea8b653922be71ddd5785e91a3bb295be5d54"
+revision = "sha1:bc1c4fc5e53d5af2b40241d9118e9073e3010344"
 dir = "crates/rsc-analysis"
 deps = [
  "rsc-resolve",
@@ -160,7 +160,7 @@ deps = [
 
 [package."rsc-fmt 0.1 (git https://github.com/rebasedinc/rsc branch main)"]
 version = "0.1.0"
-revision = "sha1:3bfea8b653922be71ddd5785e91a3bb295be5d54"
+revision = "sha1:bc1c4fc5e53d5af2b40241d9118e9073e3010344"
 dir = "crates/rsc-fmt"
 deps = [
  "rsc-syntax",
@@ -168,7 +168,7 @@ deps = [
 
 [package."rsc-lint 0.1 (git https://github.com/rebasedinc/rsc branch main)"]
 version = "0.1.0"
-revision = "sha1:3bfea8b653922be71ddd5785e91a3bb295be5d54"
+revision = "sha1:bc1c4fc5e53d5af2b40241d9118e9073e3010344"
 dir = "crates/rsc-lint"
 deps = [
  "rsc-analysis",
@@ -178,7 +178,7 @@ deps = [
 
 [package."rsc-resolve 0.1 (git https://github.com/rebasedinc/rsc branch main)"]
 version = "0.1.0"
-revision = "sha1:3bfea8b653922be71ddd5785e91a3bb295be5d54"
+revision = "sha1:bc1c4fc5e53d5af2b40241d9118e9073e3010344"
 dir = "crates/rsc-resolve"
 deps = [
  "rsc-syntax",
@@ -186,7 +186,7 @@ deps = [
 
 [package."rsc-syntax 0.1 (git https://github.com/rebasedinc/rsc branch main)"]
 version = "0.1.0"
-revision = "sha1:3bfea8b653922be71ddd5785e91a3bb295be5d54"
+revision = "sha1:bc1c4fc5e53d5af2b40241d9118e9073e3010344"
 dir = "crates/rsc-syntax"
 
 [package."rscrypto 0.15 (git https://github.com/loadingalias/rscrypto branch main)"]

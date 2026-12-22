@@ -21,7 +21,10 @@ use crate::{
     project::{self, Edition, config, lint},
     store::Store,
     sys::rt,
-    toolchain::{RUSTC, inventory::Borrowed},
+    toolchain::{
+        RUSTC, Selection,
+        inventory::{Borrowed, Installed},
+    },
 };
 
 pub(crate) struct Workspace {
@@ -112,7 +115,7 @@ impl Workspace {
         };
         let formatter = match holder {
             Ok((_, format)) if root.trial.is_none() && *cx.get::<project::SelectsRustfmt>(&root).await? => {
-                Rustfmt::open(cx, &root, sysroot.as_deref(), format)
+                Rustfmt::open(cx, &root, &selection, format)
                     .await
                     .map(Formatter::Rustfmt)
             }
@@ -189,20 +192,23 @@ impl Rustfmt {
     async fn open(
         cx: &mut At<'_>,
         root: &project::Root,
-        sysroot: Option<&Path>,
+        selection: &Selection,
         mut format: Format,
     ) -> Result<Box<Self>, Failure> {
-        let missing = || {
-            vec![Diagnostic::error(
-                "SR2005",
-                "the selected toolchain has no installed rustfmt",
-            )]
+        let sysroot = cx.get::<Installed>(selection).await?;
+        // The reply of the server holds the message alone, so each message gives its remedy.
+        let Some(sysroot) = sysroot.as_ref() else {
+            let message = "the toolchain of the project is not installed, and `sr check` installs it";
+            return Err(vec![Diagnostic::error("SR2001", message)]);
         };
         let binary = sysroot
-            .ok_or_else(missing)?
             .join("bin")
             .join(format!("rustfmt{}", std::env::consts::EXE_SUFFIX));
-        let digest = (*cx.get::<Digest>(&binary).await?).ok_or_else(missing)?;
+        let digest = (*cx.get::<Digest>(&binary).await?).ok_or_else(|| {
+            let sysroot = sysroot.display();
+            let message = format!("the toolchain `{sysroot}` has no `rustfmt`: install its `rustfmt` component");
+            vec![Diagnostic::error("SR2005", message)]
+        })?;
         let real = project::real(cx, root).await?;
         format.configure(cx, &real).await?;
         let mut key = Encoder::new(Domain::Fingerprint);

@@ -38,6 +38,7 @@ use crate::{
         },
         query::{Build, Request},
     },
+    project,
     sys::{fs, rt},
 };
 use message::{Call, Fault, object, string};
@@ -906,7 +907,16 @@ impl Buffer<'_> {
         if let Some(tool) = reference {
             let key = tool.key(&report.digest);
             if self.layout.as_ref().is_none_or(|(id, _)| *id != key) {
-                let bytes = tool.format(runtime, snapshot.bytes).await.map_err(|e| failed(&e))?;
+                let bytes = tool.format(runtime, snapshot.bytes).await.map_err(|errors| {
+                    // The error gives the reason of a syntax error only in a note, which a reply does not hold.
+                    match report.tree.diagnostics().iter().find(|found| found.rejects_parse()) {
+                        Some(found) => {
+                            let reason = project::syntax_reason(found.reason);
+                            Fault::failed(format!("SR5019: rustfmt cannot format the file: {reason}"))
+                        }
+                        None => failed(&errors),
+                    }
+                })?;
                 inputs.verify(runtime, source.project, deadline).await?;
                 self.layout = Some((key, bytes));
             }

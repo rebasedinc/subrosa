@@ -304,6 +304,28 @@ pub(super) async fn toolchain(
     Ok(Some((located, set)))
 }
 
+/// The view that [`toolchain`] gives for the lock record `pin`, when an earlier command made it. It reads the store
+/// alone. `None` when the store lacks the channel manifest or the view.
+///
+/// # Errors
+///
+/// The errors of [`base`].
+#[cfg(feature = "editor")]
+pub(super) async fn installed(cx: &mut Cx<'_>, pin: &lock::Toolchain) -> Result<Option<PathBuf>, Failure> {
+    let Some(store) = cx.store().map(|store| Store::new(store.to_path_buf())) else {
+        return Ok(None);
+    };
+    // Without the manifest, `base` reads the dist.
+    if super::channel::held(cx, pin.manifest).await.is_none() {
+        return Ok(None);
+    }
+    let set = base(cx, pin).await?;
+    let view = held(&store, pin.manifest, &set);
+    let rustc = view.join("bin").join(discover::RUSTC);
+    let kind = cx.get::<crate::engine::inputs::PathKind>(&rustc).await?;
+    Ok(kind.is_some().then_some(view))
+}
+
 /// SR2001 for a component that the channel manifest of the toolchain `name` lacks for `target`, or SR2003 for a
 /// standard library that it lacks.
 pub(super) fn lacks(name: &str, component: &str, target: &str) -> Diagnostic {

@@ -32,6 +32,26 @@ impl Query for Borrowed {
     }
 }
 
+/// The sysroot of the compiler a build would use, when this host already holds it: the borrowed one, else the view of
+/// the lock record in the store. It installs nothing.
+#[cfg(feature = "editor")]
+pub(crate) struct Installed;
+
+#[cfg(feature = "editor")]
+impl Query for Installed {
+    const NAME: &'static str = "InstalledSysroot";
+    type Key = Selection;
+    type Value = Option<PathBuf>;
+
+    async fn compute(cx: &mut Cx<'_>, selection: &Selection) -> Result<Self::Value, Failure> {
+        let borrowed = cx.get::<Borrowed>(selection).await?;
+        match (&*borrowed, &selection.pin) {
+            (None, Some(pin)) => super::install::installed(cx, pin).await,
+            (sysroot, _) => Ok(sysroot.clone()),
+        }
+    }
+}
+
 /// The default directory contains one compiler record named by its managed view ID.
 /// Reading the directory and the record invalidates a warm selection after a switch.
 pub(crate) struct User;

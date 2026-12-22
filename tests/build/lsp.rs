@@ -1,7 +1,7 @@
 //! Exchange literal LSP 3.17 messages with sr. Parse the reply header independently.
 
 use super::{
-    Scratch, exit_of,
+    RUSTFMT, Scratch, exit_of,
     json::Json,
     pinned,
     reaped::Reaped,
@@ -11,14 +11,15 @@ use std::{
     collections::VecDeque,
     fs,
     io::{BufRead, BufReader, Read, Write},
-    process::Stdio,
+    path::Path,
+    process::{Command, Stdio},
     sync::mpsc,
     time::Duration,
 };
 
 const PUBLISH: &str = "textDocument/publishDiagnostics";
 
-struct Server {
+pub(super) struct Server {
     child: Reaped,
     replies: mpsc::Receiver<String>,
     pushed: VecDeque<String>,
@@ -38,12 +39,12 @@ impl Server {
 
     /// The server of the arguments `args` of `sr`.
     fn spawned(root: &Scratch, args: &[&str]) -> Self {
-        let mut child = root
-            .command(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
+        Self::of(root.command(args))
+    }
+
+    /// The server that `command` starts.
+    pub(super) fn of(mut command: Command) -> Self {
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let mut output = BufReader::new(child.stdout.take().unwrap());
         let (sender, replies) = mpsc::sync_channel(8);
         std::thread::spawn(move || {
@@ -148,7 +149,7 @@ impl Server {
         self.send(&format!(r#"{{"jsonrpc":"2.0","method":"{method}","params":{params}}}"#));
     }
 
-    fn initialize(&mut self, encoding: &str) {
+    pub(super) fn initialize(&mut self, encoding: &str) {
         let capabilities = if encoding == "utf-8" {
             r#"{"general":{"positionEncodings":["utf-8","utf-16"]},"textDocument":{"diagnostic":{}},"window":{"workDoneProgress":true}}"#
         } else {
@@ -168,6 +169,29 @@ impl Server {
             &Json::parse(r#"{"triggerCharacters":[":","."]}"#)
         );
         self.notify("initialized", "{}");
+    }
+
+    /// The reply to a format request for `text`, a draft of the Rust file `uri`.
+    pub(super) fn formats(&mut self, uri: &str, text: &str) -> String {
+        let doc = format!(r#""uri":"{uri}""#);
+        let text = text.replace('\n', "\\n");
+        self.notify(
+            "textDocument/didOpen",
+            &format!(r#"{{"textDocument":{{{doc},"languageId":"rust","version":1,"text":"{text}"}}}}"#),
+        );
+        let options = r#"{"tabSize":4,"insertSpaces":true}"#;
+        self.send(&format!(
+            r#"{{"jsonrpc":"2.0","method":"textDocument/formatting","id":"format","params":{{"textDocument":{{{doc}}},"options":{options}}}}}"#
+        ));
+        let reply = loop {
+            if let Some(body) = self.message(120)
+                && body.contains(r#""id":"format""#)
+            {
+                break body;
+            }
+        };
+        self.notify("textDocument/didClose", &format!(r#"{{"textDocument":{{{doc}}}}}"#));
+        reply
     }
 
     /// The reply to a rename of the name at `at` to `new`. A rename can wait for a compiler check, which can outlast the
@@ -207,7 +231,7 @@ impl Server {
         assert_eq!(Json::parse(&body).get("result"), &Json::parse(&expected), "{body}");
     }
 
-    fn close(mut self) {
+    pub(super) fn close(mut self) {
         assert_eq!(self.call("shutdown", "null").get("result"), &Json::Null);
         self.notify("exit", "null");
         assert_eq!(exit_of(self.child.0.take().unwrap(), "sr lsp").code(), Some(0));
@@ -257,13 +281,11 @@ fn saved_util(root: &Scratch, util: &str) -> Server {
 }
 
 fn uri(root: &Scratch, file: &str) -> String {
-    let path = root
-        .0
-        .join(file)
-        .display()
-        .to_string()
-        .replace('\\', "/")
-        .replace(' ', "%20");
+    uri_of(&root.0.join(file))
+}
+
+pub(super) fn uri_of(path: &Path) -> String {
+    let path = path.display().to_string().replace('\\', "/").replace(' ', "%20");
     format!("file:///{}", path.trim_start_matches('/'))
 }
 
@@ -365,6 +387,28 @@ fn draft_and_saved_bytes_follow_the_negotiated_encoding() {
         server.close();
         assert_eq!(fs::read_to_string(root.0.join(file)).unwrap(), saved);
     }
+}
+
+/// Contract: where `[format] engine` selects rustfmt, the editor formats a draft with the rustfmt of the toolchain and
+/// the configuration of its crate root, as `sr fmt` writes the file. A draft that does not parse gets the reason and no
+/// edit. Catches a draft that the native formatter takes, a configuration that the editor drops, and a reply that says
+/// only that rustfmt failed. Oracle: rustfmt indents with a tab under `hard_tabs`, which the native formatter refuses
+/// (SR8202). The Rust reference requires an identifier after `fn`.
+#[test]
+fn a_draft_takes_the_format_that_sr_fmt_writes() {
+    let root = Scratch::new("lsp-format");
+    root.root(&["util", "app"], RUSTFMT);
+    root.write("util/rustfmt.toml", "hard_tabs = true\n");
+    let uri = uri(&root, "util/src/lib.rs");
+    let mut server = Server::new(&root);
+    server.initialize("utf-16");
+    let reply = server.formats(&uri, "pub fn f() {\nlet _x = 1;\n}\n");
+    let edits = r#"[{"range":{"start":{"line":0,"character":0},"end":{"line":3,"character":0}},"newText":"pub fn f() {\n\tlet _x = 1;\n}\n"}]"#;
+    assert_eq!(Json::parse(&reply).get("result"), &Json::parse(edits), "{reply}");
+    let reply = server.formats(&uri, "fn () {}\n");
+    let failed = r#""message":"SR5019: rustfmt cannot format the file: expected identifier""#;
+    assert!(reply.contains(failed), "{reply}");
+    server.close();
 }
 
 /// Contract: each document reads the settings of its own package, also when the server reuses the verified engine of

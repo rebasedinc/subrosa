@@ -332,10 +332,12 @@ fn installing(scratch: &Path, project: &Path, word: &str) -> Command {
 /// manifest. A build script and a test that run the `cargo` of `PATH` run that cargo, and `RUSTUP_TOOLCHAIN` names a
 /// sysroot that holds it. A test gets that cargo as `CARGO` too, as `cargo test` gives it. So `cargo metadata` gives a
 /// test the root of its workspace, as insta asks it. A test that runs `rustfmt` or `cargo clippy` runs those of that
-/// sysroot, as under the default profile of rustup. Catches a sysroot with no `cargo`: rustup then fails on Linux and
-/// Windows, and takes another toolchain on macOS. Catches a sysroot with no `rustfmt`. Catches a test with no `CARGO`,
-/// which panics where it reads `CARGO`. Oracle: a dist that the test writes from the files of the pinned toolchain, by
-/// the file list of each rustup component, so each tool below the store comes from that dist.
+/// sysroot, as under the default profile of rustup. The editor formats a draft with the rustfmt of that sysroot.
+/// Catches a sysroot with no `cargo`: rustup then fails on Linux and Windows, and takes another toolchain on macOS.
+/// Catches a sysroot with no `rustfmt`. Catches a test with no `CARGO`, which panics where it reads `CARGO`. Catches an
+/// editor that knows only the toolchains of rustup and of the machine keys. Oracle: a dist that the test writes from
+/// the files of the pinned toolchain, by the file list of each rustup component, so each tool below the store comes
+/// from that dist.
 #[cfg(unix)]
 #[test]
 fn a_build_script_and_a_test_run_the_tools_of_the_locked_toolchain() {
@@ -347,9 +349,10 @@ fn a_build_script_and_a_test_run_the_tools_of_the_locked_toolchain() {
         fs::write(project.join(path), text).unwrap();
     };
     let pin = pinned::channel();
+    let rustfmt = super::RUSTFMT;
     write(
         "subrosa.toml",
-        &format!("[package]\nname = \"probe\"\n\n[toolchain]\nchannel = \"{pin}\"\n"),
+        &format!("[package]\nname = \"probe\"\n\n[toolchain]\nchannel = \"{pin}\"\n{rustfmt}"),
     );
     // The Cargo manifest that `cargo metadata` reads, as an imported project keeps it.
     write(
@@ -423,6 +426,14 @@ fn a_build_script_and_a_test_run_the_tools_of_the_locked_toolchain() {
         ),
         "{stdout}{stderr}"
     );
+    #[cfg(feature = "toolchain")]
+    {
+        let mut server = super::lsp::Server::of(installing(&scratch, &project, "lsp"));
+        server.initialize("utf-16");
+        let reply = server.formats(&super::lsp::uri_of(&project.join("src/lib.rs")), "fn  f() {}\n");
+        assert!(reply.contains(r#""newText":"fn f() {}\n""#), "{reply}");
+        server.close();
+    }
 }
 
 /// Contract: each view of a toolchain that subrosa installs holds each component that the root

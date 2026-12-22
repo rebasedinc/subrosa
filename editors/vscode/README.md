@@ -9,14 +9,15 @@ of Subrosa.
 - The compiler check of each save: rustc and Clippy diagnostics, with the fixes that they suggest as quick fixes.
 - Go to definition, find references, workspace symbols and hover, from the compiler facts of the saved check.
 - Completion of paths, names in scope and members after `.`.
+- Rename of a name at each of its uses in the project, with a check before the edit.
 
 ## Requirements
 
 1. Install `sr` from the [Subrosa releases](https://github.com/rebasedinc/subrosa/releases), version 0.4.0 or later.
    An earlier `sr` has no editor. Run `sr self update` to update it.
 2. Open a project that `sr` can read: a Subrosa project or a Cargo project.
-3. Navigation, hover and completion need the compiler facts of a saved check. These need rustc 1.100 or later with the
-   `rustc-dev` component:
+3. Navigation, hover, completion and rename need the compiler facts of a saved check. These need rustc 1.100 or later
+   with the `rustc-dev` component:
    - With rustup: run `rustup component add rustc-dev` for the toolchain of the project.
    - With a toolchain that Subrosa installs: add `rustc-dev` to `components` in the `[toolchain]` table of `subrosa.toml`.
 
@@ -43,8 +44,10 @@ of Subrosa.
   file can change declines and gives its reason. An edit of a macro, a module, a glob import or an attribute such as
   `derive` declines each name of the open files.
 - Type errors show on save, not while you type.
-- A rename needs each open file saved, and the compiler checks it before the editor gets the edit. It can take as long
-  as a save check.
+- A rename needs each open file saved. A name that is new to the project usually needs no compile. For another name,
+  the compiler first checks the renamed code in a copy of the project, which can take as long as a save check.
+- On Linux and Windows, that copy starts no build script, procedural macro or Clippy. A rename that needs the copy
+  declines in a project with one of them.
 - There is no auto-import, signature help or inlay hint yet.
 - Formatting declines when `rustfmt.toml` sets `max_width`.
 - The extension and the rust-analyzer extension do not run together. Disable one of them.

@@ -13,7 +13,7 @@ use crate::{diagnostic::Diagnostic, evidence::collected::File};
 const ALIGNED: usize = 1024;
 
 /// The attributes that change no name and no type, so an edit can add or remove them on any item.
-const INERT: &[&[u8]] = &[
+pub(super) const INERT: &[&[u8]] = &[
     b"allow",
     b"cold",
     b"deny",

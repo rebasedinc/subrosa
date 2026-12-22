@@ -1068,6 +1068,12 @@ impl<'tcx> Visitor<'tcx> for Facts<'tcx> {
             }
             self.binding.insert(id, index);
         }
+        // A later alternative of an or-pattern names the binding of the first one.
+        if let hir::PatKind::Binding(_, id, ident, _) = pat.kind
+            && id != pat.hir_id
+        {
+            self.reference(ident, Target::Local(id), pat.hir_id.owner);
+        }
         if let hir::PatKind::Struct(qpath, fields, _) = &pat.kind
             && let Some(typeck) = self.typeck
         {

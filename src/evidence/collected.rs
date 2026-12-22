@@ -576,18 +576,41 @@ impl Collected {
     /// name of its value or of its binding.
     #[cfg(feature = "editor")]
     pub(crate) fn shorthand(&self, place: Place) -> bool {
-        let key = |held: &Place| (held.file, held.start);
-        let from = self
-            .references
-            .partition_point(|reference| key(&reference.place) < key(&place));
-        let named = || (self.references[from..].iter()).take_while(|reference| reference.place == place);
-        let bound = || {
-            (self.bindings)
-                .binary_search_by_key(&key(&place), |binding| key(&binding.place))
-                .is_ok()
-        };
-        named().any(|reference| self.field(reference.target))
-            && (named().any(|reference| !self.field(reference.target)) || bound())
+        let named = self.named(place);
+        named.iter().any(|&target| self.field(target)) && named.iter().any(|&target| !self.field(target))
+    }
+
+    /// The references that start at or after `place`, in the order of their places.
+    #[cfg(feature = "editor")]
+    fn from(&self, place: Place) -> &[Reference] {
+        let start = |held: &Place| (held.file, held.start);
+        let from = (self.references).partition_point(|reference| start(&reference.place) < start(&place));
+        &self.references[from..]
+    }
+
+    /// What the name with the bytes `place` names: the target of each reference and the binding there, else the local
+    /// definition of that name. A name that the compiler did not resolve, or did not compile, names nothing.
+    #[cfg(feature = "editor")]
+    pub(crate) fn named(&self, place: Place) -> Vec<Target> {
+        let referenced = (self.from(place).iter()).take_while(|reference| reference.place == place);
+        let mut named: Vec<Target> = referenced.map(|reference| reference.target).collect();
+        let bound = (self.bindings).binary_search_by_key(&(place.file, place.start), |binding| {
+            (binding.place.file, binding.place.start)
+        });
+        named.extend((bound.ok()).and_then(|index| Some(Target::Binding(u32::try_from(index).ok()?))));
+        if named.is_empty() {
+            let defined = (self.definitions.iter())
+                .position(|definition| definition.local && definition.name_place == Some(place));
+            named.extend(defined.and_then(|index| Some(Target::Definition(u32::try_from(index).ok()?))));
+        }
+        named
+    }
+
+    /// Whether a reference is inside the bytes `place`, as an inline argument is inside its format string.
+    #[cfg(feature = "editor")]
+    pub(crate) fn inside(&self, place: Place) -> bool {
+        (self.from(place).first())
+            .is_some_and(|reference| reference.place.file == place.file && reference.place.end <= place.end)
     }
 
     /// The local definitions and bindings, as the JSON array `items` of `sr query evidence`.

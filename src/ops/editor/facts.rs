@@ -36,6 +36,7 @@ use crate::{
 
 mod edit;
 mod members;
+mod proof;
 mod rename;
 
 pub(crate) use rename::Rename;

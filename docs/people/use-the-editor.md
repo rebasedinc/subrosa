@@ -5,7 +5,7 @@ Pending saves in the same directory can share one check.
 
 1. Use a [Subrosa installation](install.md) with the editor preview (0.4.0 or later).
    Run `sr lsp --help` in your editor's terminal to check availability.
-2. For navigation, hover and completion, use rustc 1.100 or later with `rustc-dev`.
+2. For navigation, hover, completion and rename, use rustc 1.100 or later with `rustc-dev`.
    - With rustup, run `rustup component add rustc-dev` for the project toolchain.
    - With Subrosa, add `rustc-dev` to `components` under `[toolchain]` in `subrosa.toml`.
 
@@ -41,9 +41,12 @@ To use rustfmt, set `engine = "rustfmt"` under `[format]` in the root `subrosa.t
   file can change declines and gives its reason. An edit of a macro, a module, a glob import or an attribute such as
   `derive` declines each name of the open files.
 - Type errors appear when you save.
-- A rename needs each open file saved. The compiler checks the renamed code in a copy of the project before your
-  editor gets the edit, so a rename can take as long as a save check. A rename that does not compile, or that
-  gives a name another meaning, declines and gives its reason. The rename of a module also moves its files.
+- A rename needs each open file saved. A name that is new to the project usually needs no compile. For another name,
+  the compiler first checks the renamed code in a copy of the project, which can take as long as a save check.
+- On Linux and Windows, that copy starts no build script, procedural macro or Clippy. A rename that needs the copy
+  declines in a project with one of them.
+- A rename that does not compile, or that gives a name another meaning, declines and gives its reason. The rename of a
+  module also moves its files. Code that the save check does not compile keeps the old name.
 - Auto-import, signature help and inlay hints are not available yet.
 - RustRover and the JetBrains Rust plugin are not supported. Their own analysis shows each finding and completion a
   second time.

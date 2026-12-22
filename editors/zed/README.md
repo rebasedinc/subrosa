@@ -10,8 +10,8 @@ This extension starts `sr lsp`, the editor preview of Subrosa, for Rust files. I
    { "languages": { "Rust": { "language_servers": ["subrosa", "!rust-analyzer", "..."] } } }
    ```
 
-4. Save a Rust file once. Navigation, hover and completion need `rustc-dev`: run `rustup component add rustc-dev`, or add
-   `rustc-dev` to `components` in the `[toolchain]` table of `subrosa.toml`.
+4. Save a Rust file once. Navigation, hover, completion and rename need `rustc-dev`: run
+   `rustup component add rustc-dev`, or add `rustc-dev` to `components` in the `[toolchain]` table of `subrosa.toml`.
 
 To use another `sr`, set `lsp.subrosa.binary.path` in `settings.json`. A missing `sr` shows where to get it.
 Zed updates the extension. Run `sr self update` to update `sr`, which gives most of the improvements.

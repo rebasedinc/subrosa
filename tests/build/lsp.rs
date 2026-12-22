@@ -1477,8 +1477,8 @@ fn a_saved_check_answers_navigation_and_hover() {
     server.close();
 }
 
-/// Contract: a rename gives the client its edit only after the compiler checked that edit in a copy of the project
-/// (task 14a, V6). The edit has the new name at each place that names the target, also in a member that depends on its
+/// Contract: a rename gives the client its edit only when the facts prove it, or when the compiler checked it in a copy
+/// of the project (task 14a, V6). The edit has the new name at each place that names the target, also in a member that depends on its
 /// package and has no open document, and each open document has its version. A rename declines with its reason when
 /// a name gets another target, when the renamed code does not compile, when the new name is no identifier, and when an
 /// open document has unsaved bytes. `textDocument/prepareRename` gives the range of the name.
@@ -1542,7 +1542,8 @@ fn a_rename_keeps_the_other_name_of_a_field_shorthand() {
     let root = Scratch::new("lsp-rename-shorthand");
     let util = "pub struct Point {\n    pub x: u32,\n    pub y: u32,\n}\n\n\
                 pub fn point(x: u32, y: u32) -> Point {\n    Point { x, y }\n}\n\n\
-                pub fn sum(point: &Point) -> u32 {\n    let Point { ref x, y } = *point;\n    *x + y\n}\n";
+                pub fn sum(point: &Point) -> u32 {\n    let Point { ref x, y } = *point;\n    \
+                let base = { let other = 1; other };\n    *x + y + base\n}\n";
     root.write(
         "app/src/main.rs",
         "fn main() {\n    let util::Point { x: left, .. } = util::point(1, 2);\n    println!(\"{left}\");\n}\n",
@@ -1571,11 +1572,12 @@ fn a_rename_keeps_the_other_name_of_a_field_shorthand() {
         ],
         &[],
     );
-    // The binding `x` of `sum`, from its use.
+    // The binding `x` of `sum`, from its use. The block before that use has an `other` too, whose scope ends there, so
+    // only the compiler shows that this rename is right.
     server.renames(
-        &at(&lib, 11, 5),
+        &at(&lib, 12, 5),
         "other",
-        &[(&lib, "1", &[(10, (16, 21), "x: ref other"), (11, (5, 6), "other")])],
+        &[(&lib, "1", &[(10, (16, 21), "x: ref other"), (12, (5, 6), "other")])],
         &[],
     );
     // The parameter `y` of `point`, from its declaration.
@@ -1675,6 +1677,79 @@ fn a_rename_of_a_module_moves_its_files() {
             &moved("util/src/shape", "util/src/form"),
         ],
     );
+    server.close();
+}
+
+/// Contract: a rename that the facts prove starts no compile (task 14a, V6), so it also serves a host that starts no
+/// build script of a draft. The proof covers an item with its uses in another member, a method whose new name only a
+/// parameter has, and a binding of two alternatives with its use in a format string. A name that an item has already,
+/// and a use that no compile resolved, still need the compiler. A host that cannot run that check declines, and gives
+/// the place that needs it.
+/// Catches a rename that declines in each project with a build script on Linux and Windows. Also catches an edit that
+/// gives two functions one name, one that misses a use behind a `cfg` in silence, one that leaves the inline argument
+/// of a format string, and one that leaves the second alternative of a pattern.
+/// Oracle: the line and the columns of each name, counted by hand in the two sources. The host rule is that of
+/// `edit::assert_refused`: only macOS starts the build script of a draft. There, rustc gives E0428 at line 14, and the
+/// rename of `hidden` changes the two names that rustc compiles.
+#[test]
+fn a_rename_that_the_facts_prove_starts_no_compile() {
+    let root = Scratch::new("lsp-rename-proof");
+    let util = "pub struct Unit(pub u32);\n\nimpl Unit {\n    pub fn grow(&self) -> u32 {\n        self.0 + 1\n    }\n}\n\n\
+                pub fn area(side: u32) -> u32 {\n    side * Unit(side).grow()\n}\n\n\
+                /// The text of either value.\n\
+                pub fn text(value: Result<u32, u32>) -> String {\n    match value {\n        \
+                Ok(held) | Err(held) => format!(\"{held}\"),\n    }\n}\n\n\
+                pub fn hidden() -> u32 {\n    1\n}\n\n\
+                #[cfg(any())]\npub fn gated() -> u32 {\n    hidden()\n}\n";
+    root.write("util/build.rs", "fn main() {}\n");
+    root.write(
+        "app/src/main.rs",
+        "fn main() {\n    println!(\"{} {}\", util::area(2), util::hidden());\n}\n",
+    );
+    let (lib, main) = (uri(&root, "util/src/lib.rs"), uri(&root, "app/src/main.rs"));
+    let mut server = saved_util(&root, util);
+    server.renames(
+        &at(&lib, 8, 8),
+        "square",
+        &[
+            (&main, "null", &[(1, (28, 32), "square")]),
+            (&lib, "1", &[(8, (7, 11), "square")]),
+        ],
+        &[],
+    );
+    server.renames(
+        &at(&lib, 9, 25),
+        "side",
+        &[(&lib, "1", &[(3, (11, 15), "side"), (9, (22, 26), "side")])],
+        &[],
+    );
+    let edits: &[Edit<'_>] = &[(15, (11, 15), "kept"), (15, (23, 27), "kept"), (15, (42, 46), "kept")];
+    server.renames(&at(&lib, 15, 24), "kept", &[(&lib, "1", edits)], &[]);
+    let file = ["util", "src", "lib.rs"]
+        .join(std::path::MAIN_SEPARATOR_STR)
+        .replace('\\', "\\\\");
+    let refused =
+        "The compiler must check this rename, and this host cannot isolate writes for the draft of package `util`";
+    let twice = match cfg!(target_os = "macos") {
+        true => format!("the renamed code does not compile: {file}:14: the name `text` is defined multiple times"),
+        false => format!("{file}:14: `text` is already a name. {refused}"),
+    };
+    server.declines(&at(&lib, 8, 8), "text", &twice);
+    match cfg!(target_os = "macos") {
+        true => server.renames(
+            &at(&lib, 19, 8),
+            "shown",
+            &[
+                (&main, "null", &[(1, (43, 49), "shown")]),
+                (&lib, "1", &[(19, (7, 13), "shown")]),
+            ],
+            &[],
+        ),
+        false => {
+            let gated = format!("{file}:26: the facts do not know this use of `hidden`. {refused}");
+            server.declines(&at(&lib, 19, 8), "shown", &gated);
+        }
+    }
     server.close();
 }
 

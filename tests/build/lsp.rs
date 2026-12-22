@@ -1602,6 +1602,48 @@ fn a_rename_keeps_the_other_name_of_a_field_shorthand() {
     server.close();
 }
 
+/// Contract: the item of a trait and the item of each impl of it are one name for a rename, also from the impl and in a
+/// member with no open document (task 14a, V6). The definition of the name in an impl is the item of the trait, and its
+/// hover is the item of the impl.
+/// Catches a rename that leaves the name in an impl, which rustc rejects with E0407, and a hover that shows the
+/// documentation of the trait for the item of an impl.
+/// Oracle: the line and the columns of each `area`, counted by hand in the two sources. A call through a trait names the
+/// item of that trait.
+#[test]
+fn a_rename_of_a_trait_item_changes_each_impl() {
+    let root = Scratch::new("lsp-rename-trait");
+    let util = "pub trait Shape {\n    /// The area of the shape.\n    fn area(&self) -> u32;\n}\n\n\
+                pub struct Square(pub u32);\n\n\
+                impl Shape for Square {\n    /// The side times the side.\n    fn area(&self) -> u32 {\n        \
+                self.0 * self.0\n    }\n}\n\n\
+                pub fn twice(shape: &impl Shape) -> u32 {\n    shape.area() * 2\n}\n";
+    root.write(
+        "app/src/main.rs",
+        "use util::Shape;\n\nstruct Unit;\n\nimpl Shape for Unit {\n    fn area(&self) -> u32 {\n        1\n    }\n}\n\n\
+         fn main() {\n    println!(\"{}\", util::twice(&Unit) + util::Square(2).area());\n}\n",
+    );
+    let (lib, main) = (uri(&root, "util/src/lib.rs"), uri(&root, "app/src/main.rs"));
+    let mut server = saved_util(&root, util);
+    let defined = server.call("textDocument/definition", &format!("{{{}}}", at(&lib, 9, 7)));
+    let item = format!(r#"[{{"uri":"{lib}","range":{}}}]"#, range(2, (7, 11)));
+    assert_eq!(defined.get("result"), &Json::parse(&item));
+    let hover = server.call("textDocument/hover", &format!("{{{}}}", at(&lib, 9, 7)));
+    let text = hover.get("result").get("contents").get("value").text();
+    assert!(
+        text.ends_with("```rust\nfn area(&self) -> u32\n```\n\n---\n\nThe side times the side."),
+        "{text}"
+    );
+    let app: &[Edit<'_>] = &[(5, (7, 11), "size"), (11, (56, 60), "size")];
+    let edits: &[Edit<'_>] = &[(2, (7, 11), "size"), (9, (7, 11), "size"), (15, (10, 14), "size")];
+    server.renames(
+        &at(&lib, 9, 7),
+        "size",
+        &[(&main, "null", app), (&lib, "1", edits)],
+        &[],
+    );
+    server.close();
+}
+
 /// Contract: definition, references and hover reach an item of a package of the store, and an agent gets the same
 /// definition (task 14a, D2 step 1). rustc names each file of such a package `<name>-<version>/<path>`, which is no path.
 /// Catches an answer that drops the place of the item, a place in the wrong file or line, and a hover with no parent,

@@ -526,9 +526,10 @@ impl Collected {
 
     /// The name that holds byte `at` of the file `file`, and what it names: the target of a reference, else the binding
     /// or the local definition of that name. A name also holds the byte after it, where a cursor stops after a word.
-    /// A field shorthand names its value or its binding there, and not its field.
+    /// A field shorthand names its value or its binding there, and not its field. The name of an item of the impl of a
+    /// trait names the item of the trait, or with `own` the item itself.
     #[cfg(feature = "editor")]
-    pub(crate) fn at(&self, file: u32, at: u32) -> Option<(Place, Target)> {
+    pub(crate) fn at(&self, file: u32, at: u32, own: bool) -> Option<(Place, Target)> {
         let holds = |place: &Place| place.file == file && place.start <= at && at <= place.end;
         let last = |count: usize| count.checked_sub(1);
         let before = |place: &Place| (place.file, place.start) <= (file, at);
@@ -538,7 +539,14 @@ impl Collected {
             (self.references[..end].iter().rev())
                 .take_while(|reference| Some(reference.place) == place)
                 .find(|reference| self.field(reference.target) == field)
-                .map(|reference| (reference.place, reference.target))
+                .map(|reference| {
+                    let named = self.definitions[reference.owner as usize].name_place == Some(reference.place);
+                    let target = match own && named {
+                        true => Target::Definition(reference.owner),
+                        false => reference.target,
+                    };
+                    (reference.place, target)
+                })
         };
         let bound = || {
             let index = last(self.bindings.partition_point(|binding| before(&binding.place)))?;

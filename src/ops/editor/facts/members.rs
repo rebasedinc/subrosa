@@ -1130,7 +1130,7 @@ impl Facts {
                 let Some(collected) = self.known.get(unit).and_then(|known| known.collected()) else {
                     continue;
                 };
-                if let Some((_, Target::Binding(binding))) = collected.at(file, at) {
+                if let Some((_, Target::Binding(binding))) = collected.at(file, at, false) {
                     let ty = Ty::of(collected, collected.bindings[binding as usize].typed, 0);
                     if ty != Ty::Unknown {
                         return ty;

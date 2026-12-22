@@ -503,7 +503,8 @@ impl Facts {
         edit: Option<&Edit>,
     ) -> Result<Answer, Diagnostic> {
         let at = u32::try_from(at).map_err(|_| declined("the file is larger than its facts"))?;
-        let found = self.found(file, at);
+        let hover = matches!(asked, Asked::Hover);
+        let found = self.found(file, at, hover);
         if !self.files.contains_key(file) {
             // A failed check gives no result to a unit that needs it.
             let blocked = |known: &Known| known.record.missing.as_deref() == Some("dependency");
@@ -524,7 +525,6 @@ impl Facts {
                 declined("this local name has no scope in the edited function").help("save the file, then ask again")
             );
         }
-        let hover = matches!(asked, Asked::Hover);
         if let Some(edit) = edit {
             match target {
                 Target::Binding(_) => edit.target(None, true, hover)?,
@@ -566,13 +566,13 @@ impl Facts {
         Ok(answer)
     }
 
-    /// Each result that holds `file`, with the name at byte `at` in it and the target of that name.
-    fn found(&self, file: &Path, at: u32) -> Vec<(&Collected, Place, Target)> {
+    /// Each result that holds `file`, with the name at byte `at` in it and the target of that name ([`Collected::at`]).
+    fn found(&self, file: &Path, at: u32, own: bool) -> Vec<(&Collected, Place, Target)> {
         let holders = self.files.get(file).map_or(&[][..], Vec::as_slice);
         (holders.iter())
             .filter_map(|&(unit, index)| {
                 let collected = &**self.known.get(unit)?.collected()?;
-                let (place, target) = collected.at(index, at)?;
+                let (place, target) = collected.at(index, at, own)?;
                 Some((collected, place, target))
             })
             .collect()

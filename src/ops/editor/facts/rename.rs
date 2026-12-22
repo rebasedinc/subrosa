@@ -91,7 +91,7 @@ impl Facts {
         let Answer::Places(places) = self.saved(runtime, (file, at), references, false, None).await? else {
             return Err(declined("no name is at this position"));
         };
-        let found = u32::try_from(at).map_or_else(|_| Vec::new(), |at| self.found(file, at));
+        let found = u32::try_from(at).map_or_else(|_| Vec::new(), |at| self.found(file, at, false));
         let Some(&(collected, place, target)) = found.first() else {
             return Err(declined("no name is at this position"));
         };

@@ -1040,6 +1040,15 @@ impl<'tcx> Visitor<'tcx> for Facts<'tcx> {
         intravisit::walk_qpath(self, qpath, id);
     }
 
+    fn visit_impl_item(&mut self, item: &'tcx hir::ImplItem<'tcx>) {
+        // The name of an item of the impl of a trait also names the item of the trait, so a rename changes both.
+        if let hir::ImplItemImplKind::Trait { trait_item_def_id: Ok(id), .. } = item.impl_kind {
+            let target = Target::Def(self.def(id));
+            self.reference(item.ident, target, item.owner_id);
+        }
+        intravisit::walk_impl_item(self, item);
+    }
+
     fn visit_pat(&mut self, pat: &'tcx hir::Pat<'tcx>) {
         if let hir::PatKind::Binding(_, id, ident, _) = pat.kind
             && let Some(ty) = self.typeck.and_then(|typeck| typeck.node_type_opt(id))

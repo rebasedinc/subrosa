@@ -40,11 +40,37 @@ impl Class {
     }
 }
 
-/// Where a token is: in the group of a macro call, which can include a file, in an attribute, which can be inert, or in
-/// other code.
+/// The macros of the standard library that take expressions and patterns, so their input reads as other code.
+const PLAIN: [&str; 21] = [
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "dbg",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "eprint",
+    "eprintln",
+    "format",
+    "format_args",
+    "matches",
+    "panic",
+    "print",
+    "println",
+    "todo",
+    "unimplemented",
+    "unreachable",
+    "vec",
+    "write",
+    "writeln",
+];
+
+/// Where a token is: in the group of a macro call, which can be one of [`PLAIN`] or include a file, in an attribute,
+/// which can be inert, or in other code.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Site {
     Code,
+    Plain,
     Call,
     Include,
     Attribute,
@@ -59,7 +85,7 @@ impl Facts {
     /// item of a local, or in each file of the project that the facts hold,
     ///
     /// 1. The facts know each token `old`, or that token cannot name the target. No place of the target names
-    ///    something else too.
+    ///    something else too, and no macro of the project takes a field shorthand of it, whose edit adds tokens.
     /// 2. No token `new` is a name of the class of the target.
     /// 3. No macro, glob import or other crate gives a name `new` of that class.
     ///
@@ -163,7 +189,7 @@ impl Facts {
             let [before, first] = [1, 2].map(|count| near(index.checked_sub(count)));
             let [after, last] = [1, 2].map(|count| near(index.checked_add(count)));
             let is = |kind: Option<Kind>, byte: u8| kind == Some(Kind::Punct(byte));
-            let site = sites[index];
+            let (site, group) = sites[index];
             let attribute = matches!(site, Site::Attribute | Site::Inert);
             if range.start < scope.start || scope.end < range.end {
                 continue;
@@ -179,13 +205,25 @@ impl Facts {
                         || match class {
                             Class::Method => !is(before, b'.') && !is(before, b':'),
                             // A field comes after `.`, or in the braces of a struct, also after `ref` or `mut`.
-                            Class::Field => !matches!(before, Some(Kind::Punct(b'.' | b'{' | b',') | Kind::Keyword)),
+                            Class::Field => {
+                                let first = matches!(before, Some(Kind::Punct(b'{' | b',') | Kind::Keyword));
+                                !is(before, b'.') && !(group == b'{' && first)
+                            }
                             // A name after one `.` is a member, and a name before one `:` is a field or a parameter.
                             Class::Scope => is(before, b'.') && !is(first, b'.') || is(after, b':') && !is(last, b':'),
                         };
                     let unknown = classes.is_empty() && !other;
+                    // A macro can take a field shorthand for a name alone.
+                    let short =
+                        site == Site::Call && classes.contains(&Class::Field) && classes.contains(&Class::Scope);
+                    let taken = short
+                        && (target.places.iter()).any(|place| {
+                            place.range == *range
+                                && place.file == *file
+                                && !(class == Class::Field && self.doubled(place))
+                        });
                     (
-                        unknown && bare(word) == old,
+                        (unknown || taken) && bare(word) == old,
                         bare(word) == new && (unknown || classes.contains(&class)),
                     )
                 }
@@ -202,7 +240,7 @@ impl Facts {
                         before == Some(b'{') && matches!(after, Some(b'}' | b':'))
                             || after == Some(b'$') && !before.is_some_and(identifier)
                     };
-                    let format = class == Class::Scope && site == Site::Call;
+                    let format = class == Class::Scope && matches!(site, Site::Call | Site::Plain);
                     let captured = format && holds(word, old, captures) && !self.inside(file, range);
                     // An attribute of a derive can name an item in a string, such as `#[serde(with = "module")]`. The
                     // text of a reason names none.
@@ -212,7 +250,7 @@ impl Facts {
                     let starts = |before: Option<u8>, _: Option<u8>| !before.is_some_and(identifier);
                     let ends = |_: Option<u8>, after: Option<u8>| !after.is_some_and(identifier);
                     let file = target.module.is_some()
-                        && !matches!(site, Site::Code | Site::Call)
+                        && !matches!(site, Site::Code | Site::Call | Site::Plain)
                         && (holds(word, &format!("{old}/"), starts)
                             || holds(word, &format!("{old}.rs"), starts)
                             || holds(word, &format!("/{old}"), ends));
@@ -240,7 +278,7 @@ impl Facts {
 
     /// The code of `file` that no result compiles: what a `cfg` attribute holds, when no result knows a name in it. A
     /// name outside a macro call shows that, because the compiler resolves each such name of the code that it compiles.
-    fn dead(&self, file: &Path, text: &str, (tokens, sites): (&Tokens, &[Site])) -> Vec<Range<usize>> {
+    fn dead(&self, file: &Path, text: &str, (tokens, sites): (&Tokens, &[(Site, u8)])) -> Vec<Range<usize>> {
         let punct = |index: usize, byte: u8| tokens.get(index).is_some_and(|token| token.0 == Kind::Punct(byte));
         // The token after the group that opens at `index`.
         let after = |index: usize| {
@@ -266,6 +304,7 @@ impl Facts {
                 start = after(start + 1);
             }
             // The code ends with the `;`, the `,` or the group in braces that comes first, or with the group around it.
+            // A pattern in braces has a `=` after it, and more of an expression can follow its braces.
             // An item starts with a keyword, and it can have a `,` in its types. A field can start with a visibility.
             let is = |index: usize, kind: Kind| tokens.get(index).is_some_and(|token| token.0 == kind);
             let shown = if punct(start + 1, b'(') {
@@ -281,7 +320,12 @@ impl Facts {
                     Kind::Punct(b'(' | b'[' | b'{') => end = after(end),
                     _ => end += 1,
                 }
-                if matches!(kind, Kind::Punct(b'{' | b';')) || *kind == Kind::Punct(b',') && !item {
+                let more = b"=.?".iter().any(|&byte| punct(end, byte))
+                    || tokens.get(end).and_then(|(_, range)| text.get(range.clone())) == Some("else");
+                if matches!(kind, Kind::Punct(b';'))
+                    || *kind == Kind::Punct(b'{') && !more
+                    || *kind == Kind::Punct(b',') && !item
+                {
                     break;
                 }
             }
@@ -289,7 +333,9 @@ impl Facts {
                 continue;
             };
             let named = (start..end).any(|at| {
-                matches!(tokens[at].0, Kind::Ident | Kind::RawIdent) && sites[at] == Site::Code && !punct(at + 1, b'!')
+                matches!(tokens[at].0, Kind::Ident | Kind::RawIdent)
+                    && sites[at].0 == Site::Code
+                    && !punct(at + 1, b'!')
             });
             let code = first.start..last.end;
             if named && !self.inside(file, &code) {
@@ -327,40 +373,41 @@ impl Facts {
     }
 }
 
-/// Where each token of `tokens` is, in the source `text`.
-fn sites(text: &str, tokens: &Tokens) -> Vec<Site> {
-    let mut groups: Vec<Site> = Vec::new();
+/// Where each token of `tokens` is in the source `text`, and the bracket that opens the group around it.
+fn sites(text: &str, tokens: &Tokens) -> Vec<(Site, u8)> {
+    let word = |index: usize| {
+        let range = tokens.get(index).map(|(_, range)| range.clone());
+        range.and_then(|range| text.get(range)).unwrap_or_default()
+    };
+    let mut groups: Vec<(Site, u8)> = Vec::new();
     let mut sites = Vec::with_capacity(tokens.len());
     for (index, (kind, _)) in tokens.iter().enumerate() {
         let near = |count: usize| index.checked_sub(count).map(|at| tokens[at].0);
-        let outer = groups.last().copied().unwrap_or(Site::Code);
-        sites.push(outer);
-        match kind {
+        let around = groups.last().copied().unwrap_or((Site::Code, 0));
+        sites.push(around);
+        match *kind {
             Kind::Punct(b')' | b']' | b'}') => drop(groups.pop()),
             Kind::Punct(open @ (b'(' | b'[' | b'{')) => {
                 let [before, first] = [near(1), near(2)];
                 let bang = before == Some(Kind::Punct(b'!'));
                 let hash = before == Some(Kind::Punct(b'#')) || bang && first == Some(Kind::Punct(b'#'));
-                groups.push(if matches!(outer, Site::Attribute | Site::Inert) {
-                    outer
-                } else if *open == b'[' && hash {
-                    let name = tokens
-                        .get(index + 1)
-                        .and_then(|(_, range)| text.as_bytes().get(range.clone()));
+                let called = bang && matches!(first, Some(Kind::Ident | Kind::RawIdent));
+                let site = match around.0 {
+                    Site::Attribute | Site::Inert | Site::Include | Site::Call => around.0,
                     // The strings of `#[path]` and `#[cfg]` name no item.
-                    match name.is_some_and(|name| name == b"path" || name == b"cfg" || INERT.contains(&name)) {
-                        true => Site::Inert,
-                        false => Site::Attribute,
-                    }
-                } else if bang && matches!(first, Some(Kind::Ident | Kind::RawIdent)) {
-                    let name = text.get(tokens[index - 2].1.clone()).unwrap_or_default();
-                    match outer == Site::Include || name.starts_with("include") {
-                        true => Site::Include,
-                        false => Site::Call,
-                    }
-                } else {
-                    outer
-                });
+                    Site::Code | Site::Plain if open == b'[' && hash => match word(index + 1) {
+                        "path" | "cfg" => Site::Inert,
+                        name if INERT.contains(&name.as_bytes()) => Site::Inert,
+                        _ => Site::Attribute,
+                    },
+                    Site::Code | Site::Plain if called => match word(index - 2) {
+                        name if name.starts_with("include") => Site::Include,
+                        name if PLAIN.contains(&name) => Site::Plain,
+                        _ => Site::Call,
+                    },
+                    Site::Code | Site::Plain => around.0,
+                };
+                groups.push((site, open));
             }
             _ => {}
         }

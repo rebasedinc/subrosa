@@ -48,7 +48,7 @@ pub(crate) struct Renamable {
     /// and the method that a derive gives it.
     pub(super) mixed: bool,
     /// Each saved place that names the target, with its definition.
-    places: Vec<Located>,
+    pub(super) places: Vec<Located>,
     /// The file of a module that has its own file with its name. A `#[path]` attribute gives the file its own name.
     pub(super) module: Option<PathBuf>,
 }
@@ -141,7 +141,8 @@ impl Facts {
         if module.is_some() && self.pathed(runtime, &declared).await {
             module = None;
         }
-        // A shorthand names a field and its value, which the edit tells apart.
+        // A shorthand names a field and its value, which the edit tells apart. One token of a macro call gives both to
+        // the field alone.
         let mut mixed = own.iter().any(|(held, own)| {
             (own.iter()).any(
                 |target| matches!(target, Target::Definition(index) if held.definitions[*index as usize].kind != kind),
@@ -151,7 +152,8 @@ impl Facts {
             self.placed(&place.file, &place.range).any(|(held, at)| {
                 let own = own.iter().find(|(owner, _)| std::ptr::eq(*owner, held));
                 let other = |target: &Target| own.is_none_or(|(_, own)| !own.contains(target));
-                held.named(at).iter().any(other) && !held.shorthand(at)
+                let told = held.shorthand(at) && (kind == "field" || !held.doubled(at));
+                held.named(at).iter().any(other) && !told
             })
         });
         Ok(Renamable {
@@ -201,6 +203,11 @@ impl Facts {
     /// Whether a result holds a field shorthand at `place`.
     fn shorthand(&self, place: &Located) -> bool {
         (self.placed(&place.file, &place.range)).any(|(held, at)| held.shorthand(at))
+    }
+
+    /// Whether one token of a macro call gives the field and its value at `place` ([`Collected::doubled`]).
+    pub(super) fn doubled(&self, place: &Located) -> bool {
+        (self.placed(&place.file, &place.range)).any(|(held, at)| held.doubled(at))
     }
 
     /// The line and the columns of byte `at` of `file`, from the lines of a result that holds the file.
@@ -316,7 +323,8 @@ impl Facts {
             for place in named {
                 let Range { start, end } = place.range.clone();
                 // A field shorthand keeps the other of its two names. Its edit starts before the keywords of a binding.
-                let short = self.shorthand(place);
+                // A token of a macro call that gives both names takes the new one alone.
+                let short = self.shorthand(place) && !(target.kind == "field" && self.doubled(place));
                 let from = match short {
                     true => {
                         let bound = bound.get_or_insert_with(|| keywords(&saved, project::syntax(self.edition(file))));

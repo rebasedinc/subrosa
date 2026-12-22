@@ -1533,6 +1533,7 @@ fn a_rename_gives_its_checked_edit_or_its_reason() {
 /// not change (task 14a, V6). The field `x` becomes `across: x` in a struct expression and `across: ref x` in a struct
 /// pattern. A value or a binding becomes `x: ref other` or `y: top`. The rename of a field also changes a struct pattern
 /// in a member with no open document. The references of a field hold each shorthand, and a shorthand goes to its value.
+/// One token of a macro call that is a field and its binding takes the new name alone, because the macro takes no `:`.
 /// Catches a rename that writes only the new name at a shorthand, so the renamed code does not compile and the rename
 /// declines. Also catches an edit after the `ref` of a binding, and a reference list with no field of a pattern.
 /// Oracle: the line and the columns of each name, counted by hand in the two sources. Rust reads `Point { x }` as
@@ -1543,7 +1544,12 @@ fn a_rename_keeps_the_other_name_of_a_field_shorthand() {
     let util = "pub struct Point {\n    pub x: u32,\n    pub y: u32,\n}\n\n\
                 pub fn point(x: u32, y: u32) -> Point {\n    Point { x, y }\n}\n\n\
                 pub fn sum(point: &Point) -> u32 {\n    let Point { ref x, y } = *point;\n    \
-                let base = { let other = 1; other };\n    *x + y + base\n}\n";
+                let base = { let other = 1; other };\n    *x + y + base\n}\n\n\
+                macro_rules! total {\n    ($of:ident { $($field:ident),* }) => {\n        \
+                pub fn total(of: &$of) -> u32 {\n            let $of { $($field),* } = of;\n            \
+                0 $(+ *$field)*\n        }\n    };\n}\n\n\
+                pub struct Pair {\n    pub left: u32,\n    pub right: u32,\n}\n\n\
+                total!(Pair { left, right });\n";
     root.write(
         "app/src/main.rs",
         "fn main() {\n    let util::Point { x: left, .. } = util::point(1, 2);\n    println!(\"{left}\");\n}\n",
@@ -1585,6 +1591,13 @@ fn a_rename_keeps_the_other_name_of_a_field_shorthand() {
         &at(&lib, 5, 21),
         "top",
         &[(&lib, "1", &[(5, (21, 22), "top"), (6, (15, 16), "y: top")])],
+        &[],
+    );
+    // One token of the macro call gives the field and the binding of its pattern.
+    server.renames(
+        &at(&lib, 25, 9),
+        "first",
+        &[(&lib, "1", &[(25, (8, 12), "first"), (29, (14, 18), "first")])],
         &[],
     );
     let named = server.call(

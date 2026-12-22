@@ -580,6 +580,20 @@ impl Collected {
         named.iter().any(|&target| self.field(target)) && named.iter().any(|&target| !self.field(target))
     }
 
+    /// Whether one token of a macro call gives each name at the field shorthand `place`: the field, a binding, and each
+    /// use of that binding. `{ $field }` with `$field` in the body of the macro does so. A new token then renames all.
+    #[cfg(feature = "editor")]
+    pub(crate) fn doubled(&self, place: Place) -> bool {
+        let declares =
+            |target: &Target| matches!(target, Target::Binding(index) if self.bindings[*index as usize].place == place);
+        self.named(place).into_iter().find(declares).is_some_and(|bound| {
+            let mut uses = (self.references.iter())
+                .filter(|reference| reference.target == bound)
+                .peekable();
+            uses.peek().is_some() && uses.all(|reference| reference.place == place)
+        })
+    }
+
     /// The references that start at or after `place`, in the order of their places.
     #[cfg(feature = "editor")]
     fn from(&self, place: Place) -> &[Reference] {

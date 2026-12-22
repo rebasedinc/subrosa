@@ -1529,6 +1529,79 @@ fn a_rename_gives_its_checked_edit_or_its_reason() {
     server.close();
 }
 
+/// Contract: a field shorthand names its field and its value at one place, and a rename keeps the name that it does
+/// not change (task 14a, V6). The field `x` becomes `across: x` in a struct expression and `across: ref x` in a struct
+/// pattern. A value or a binding becomes `x: ref other` or `y: top`. The rename of a field also changes a struct pattern
+/// in a member with no open document. The references of a field hold each shorthand, and a shorthand goes to its value.
+/// Catches a rename that writes only the new name at a shorthand, so the renamed code does not compile and the rename
+/// declines. Also catches an edit after the `ref` of a binding, and a reference list with no field of a pattern.
+/// Oracle: the line and the columns of each name, counted by hand in the two sources. Rust reads `Point { x }` as
+/// `Point { x: x }` in an expression and in a pattern, and `ref` belongs to the binding.
+#[test]
+fn a_rename_keeps_the_other_name_of_a_field_shorthand() {
+    let root = Scratch::new("lsp-rename-shorthand");
+    let util = "pub struct Point {\n    pub x: u32,\n    pub y: u32,\n}\n\n\
+                pub fn point(x: u32, y: u32) -> Point {\n    Point { x, y }\n}\n\n\
+                pub fn sum(point: &Point) -> u32 {\n    let Point { ref x, y } = *point;\n    *x + y\n}\n";
+    root.write(
+        "app/src/main.rs",
+        "fn main() {\n    let util::Point { x: left, .. } = util::point(1, 2);\n    println!(\"{left}\");\n}\n",
+    );
+    let (lib, main) = (uri(&root, "util/src/lib.rs"), uri(&root, "app/src/main.rs"));
+    let mut server = saved_util(&root, util);
+    // The `x` of `Point { x, y }` is the parameter of `point`.
+    let defined = server.call("textDocument/definition", &format!("{{{}}}", at(&lib, 6, 12)));
+    let parameter = format!(r#"[{{"uri":"{lib}","range":{}}}]"#, range(5, (13, 14)));
+    assert_eq!(defined.get("result"), &Json::parse(&parameter));
+    // The field `x`, from its declaration. `app` has no open document.
+    server.renames(
+        &at(&lib, 1, 8),
+        "across",
+        &[
+            (&main, "null", &[(1, (22, 23), "across")]),
+            (
+                &lib,
+                "1",
+                &[
+                    (1, (8, 9), "across"),
+                    (6, (12, 13), "across: x"),
+                    (10, (16, 21), "across: ref x"),
+                ],
+            ),
+        ],
+        &[],
+    );
+    // The binding `x` of `sum`, from its use.
+    server.renames(
+        &at(&lib, 11, 5),
+        "other",
+        &[(&lib, "1", &[(10, (16, 21), "x: ref other"), (11, (5, 6), "other")])],
+        &[],
+    );
+    // The parameter `y` of `point`, from its declaration.
+    server.renames(
+        &at(&lib, 5, 21),
+        "top",
+        &[(&lib, "1", &[(5, (21, 22), "top"), (6, (15, 16), "y: top")])],
+        &[],
+    );
+    let named = server.call(
+        "textDocument/references",
+        &format!(r#"{{{},"context":{{"includeDeclaration":true}}}}"#, at(&lib, 1, 8)),
+    );
+    let place =
+        |uri: &str, line: u8, columns: (u8, u8)| format!(r#"{{"uri":"{uri}","range":{}}}"#, range(line, columns));
+    // The references come from the packages of the open documents, so `app` gives none.
+    let expected = format!(
+        "[{},{},{}]",
+        place(&lib, 1, (8, 9)),
+        place(&lib, 6, (12, 13)),
+        place(&lib, 10, (20, 21))
+    );
+    assert_eq!(named.get("result"), &Json::parse(&expected));
+    server.close();
+}
+
 /// Contract: definition, references and hover reach an item of a package of the store, and an agent gets the same
 /// definition (task 14a, D2 step 1). rustc names each file of such a package `<name>-<version>/<path>`, which is no path.
 /// Catches an answer that drops the place of the item, a place in the wrong file or line, and a hover with no parent,

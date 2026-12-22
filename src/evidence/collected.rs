@@ -526,15 +526,20 @@ impl Collected {
 
     /// The name that holds byte `at` of the file `file`, and what it names: the target of a reference, else the binding
     /// or the local definition of that name. A name also holds the byte after it, where a cursor stops after a word.
+    /// A field shorthand names its value or its binding there, and not its field.
     #[cfg(feature = "editor")]
     pub(crate) fn at(&self, file: u32, at: u32) -> Option<(Place, Target)> {
         let holds = |place: &Place| place.file == file && place.start <= at && at <= place.end;
         let last = |count: usize| count.checked_sub(1);
         let before = |place: &Place| (place.file, place.start) <= (file, at);
-        let referenced = last(self.references.partition_point(|reference| before(&reference.place)))
-            .map(|index| &self.references[index])
-            .filter(|reference| holds(&reference.place))
-            .map(|reference| (reference.place, reference.target));
+        let end = self.references.partition_point(|reference| before(&reference.place));
+        let place = last(end).map(|index| self.references[index].place).filter(holds);
+        let referenced = |field: bool| {
+            (self.references[..end].iter().rev())
+                .take_while(|reference| Some(reference.place) == place)
+                .find(|reference| self.field(reference.target) == field)
+                .map(|reference| (reference.place, reference.target))
+        };
         let bound = || {
             let index = last(self.bindings.partition_point(|binding| before(&binding.place)))?;
             let place = self.bindings[index].place;
@@ -548,7 +553,33 @@ impl Collected {
                 Target::Definition(u32::try_from(index).ok()?),
             ))
         };
-        referenced.or_else(bound).or_else(defined)
+        (referenced(false).or_else(bound))
+            .or_else(|| referenced(true))
+            .or_else(defined)
+    }
+
+    /// Whether `target` is a field of a struct, a union or a variant.
+    #[cfg(feature = "editor")]
+    pub(crate) fn field(&self, target: Target) -> bool {
+        matches!(target, Target::Definition(index) if self.definitions[index as usize].kind == "field")
+    }
+
+    /// Whether `place` is a field shorthand: the name of a field of a struct expression or pattern, which is also the
+    /// name of its value or of its binding.
+    #[cfg(feature = "editor")]
+    pub(crate) fn shorthand(&self, place: Place) -> bool {
+        let key = |held: &Place| (held.file, held.start);
+        let from = self
+            .references
+            .partition_point(|reference| key(&reference.place) < key(&place));
+        let named = || (self.references[from..].iter()).take_while(|reference| reference.place == place);
+        let bound = || {
+            (self.bindings)
+                .binary_search_by_key(&key(&place), |binding| key(&binding.place))
+                .is_ok()
+        };
+        named().any(|reference| self.field(reference.target))
+            && (named().any(|reference| !self.field(reference.target)) || bound())
     }
 
     /// The local definitions and bindings, as the JSON array `items` of `sr query evidence`.

@@ -1,8 +1,9 @@
 //! Rename with a candidate check (task 14a, V6). The edit gives the new name to each saved place that names the target
 //! with its spelling. The compiler then checks the edit in a copy of the project (`ops::edit::candidate`), and the
 //! facts of that check must hold each saved reference at its moved place with its moved target. So a rename that the
-//! client gets compiles, and no name of the project takes another meaning. A place that the facts miss, such as a field
-//! of a struct pattern, fails that compile, and the rename declines with the error of rustc.
+//! client gets compiles, and no name of the project takes another meaning. A field shorthand keeps the other of its two
+//! names: `field` becomes `new: field` for the field, and `field: new` for its value or its binding. A place that the
+//! facts miss fails that compile, and the rename declines with the error of rustc.
 
 use std::{
     collections::BTreeMap,
@@ -34,11 +35,31 @@ pub(crate) struct Renamable {
     pub(crate) definition: Option<PathBuf>,
     /// Each saved place that names the target, with its definition.
     places: Vec<Located>,
+    /// The target is a field. A shorthand then keeps its value, and takes the new name before it.
+    field: bool,
 }
 
-/// The renamed places of each file, in order: the saved bytes of each name, and the length of the name that the edit
-/// writes there.
-type Moved = BTreeMap<PathBuf, Vec<(Range<usize>, usize)>>;
+/// A renamed place. The edit of a field shorthand starts at `from`, before the `ref` and `mut` of a binding, with the
+/// name of the field. Each edit ends with the name of the value.
+struct Edited {
+    /// The saved bytes of the name.
+    name: Range<usize>,
+    from: usize,
+    /// The length of the name of the field, for a shorthand.
+    field: Option<usize>,
+    /// The length of the name of the value.
+    value: usize,
+}
+
+impl Edited {
+    /// The count of bytes that the edit adds: `: ` follows the name of a field.
+    fn grown(&self) -> isize {
+        (self.field.map_or(0, |field| field + 2) + self.value).cast_signed() - self.name.len().cast_signed()
+    }
+}
+
+/// The renamed places of each file, in order.
+type Moved = BTreeMap<PathBuf, Vec<Edited>>;
 
 /// A place: the name of its file in the facts, and its bytes.
 type Spot<'a> = (&'a str, usize, usize);
@@ -87,7 +108,27 @@ impl Facts {
             name: self.located(collected, place),
             definition,
             places,
+            field: collected.field(target),
         })
+    }
+
+    /// Whether a result holds a field shorthand at `place`.
+    fn shorthand(&self, place: &Located) -> bool {
+        let (Ok(start), Ok(end)) = (u32::try_from(place.range.start), u32::try_from(place.range.end)) else {
+            return false;
+        };
+        let holders = self.files.get(&place.file).map_or(&[][..], Vec::as_slice);
+        holders.iter().any(|&(unit, file)| {
+            let collected = self.known.get(unit).and_then(|known| known.collected());
+            collected.is_some_and(|collected| collected.shorthand(Place { file, start, end }))
+        })
+    }
+
+    /// The line and the columns of byte `at` of `file`, from the lines of a result that holds the file.
+    fn point(&self, file: &Path, at: usize) -> Option<(usize, usize, usize)> {
+        let &(unit, index) = self.files.get(file)?.first()?;
+        let lines = self.known.get(unit)?.collected()?.files.get(index as usize)?;
+        Some(lines.point(u32::try_from(at).ok()?))
     }
 
     /// These facts for the plan of `file` and of the directories `others`, with each member that can name an item of
@@ -180,11 +221,46 @@ impl Facts {
             if !file.starts_with(&self.root) || file.starts_with(&self.store) {
                 return Err(declined("a place of this name is outside the project"));
             }
-            let (mut text, mut copied) = (Vec::with_capacity(saved.len()), 0);
-            for place in &named {
-                text.extend_from_slice(saved.get(copied..place.range.start).ok_or_else(unreadable)?);
-                text.extend_from_slice(new.as_bytes());
-                copied = place.range.end;
+            let (mut text, mut copied, mut places) = (Vec::with_capacity(saved.len()), 0, Vec::new());
+            let mut bound = None;
+            for place in named {
+                let Range { start, end } = place.range.clone();
+                // A field shorthand keeps the other of its two names. Its edit starts before the keywords of a binding.
+                let short = self.shorthand(place);
+                let from = match short {
+                    true => {
+                        let bound = bound.get_or_insert_with(|| keywords(&saved, project::syntax(self.edition(file))));
+                        bound.get(&start).copied().unwrap_or(start)
+                    }
+                    false => start,
+                };
+                let (field, value) = match (short, target.field) {
+                    (false, _) => (None, new.as_bytes()),
+                    (true, true) => (Some(new.as_bytes()), &old[..]),
+                    (true, false) => (Some(&old[..]), new.as_bytes()),
+                };
+                let mut written = Vec::new();
+                if let Some(field) = field {
+                    written.extend_from_slice(field);
+                    written.extend_from_slice(b": ");
+                    written.extend_from_slice(saved.get(from..start).ok_or_else(unreadable)?);
+                }
+                written.extend_from_slice(value);
+                text.extend_from_slice(saved.get(copied..from).ok_or_else(unreadable)?);
+                text.extend_from_slice(&written);
+                copied = end;
+                places.push(Edited {
+                    name: start..end,
+                    from,
+                    field: field.map(<[u8]>::len),
+                    value: value.len(),
+                });
+                let mut located = place.clone();
+                if from < start {
+                    located.range.start = from;
+                    located.points[0] = self.point(file, from).ok_or_else(unreadable)?;
+                }
+                kept.push((located, String::from_utf8(written).map_err(|_| unreadable())?));
             }
             text.extend_from_slice(saved.get(copied..).ok_or_else(unreadable)?);
             let (Some(path), Ok(content)) = (file.to_str(), String::from_utf8(text)) else {
@@ -195,9 +271,7 @@ impl Facts {
                 base: Some(Sha256::of(&saved)),
                 content: Some(content),
             });
-            let places = named.iter().map(|place| (place.range.clone(), new.len()));
-            moved.insert(file.clone(), places.collect());
-            kept.extend(named.into_iter().map(|place| (place.clone(), new.to_owned())));
+            moved.insert(file.clone(), places);
         }
         if edits.is_empty() {
             return Ok(kept);
@@ -258,46 +332,75 @@ impl Facts {
     /// the renamed places `moved`.
     fn targets<'a>(&self, collected: &'a Collected, moved: Option<&Moved>) -> Vec<Named<'a>> {
         // The renamed places of each file of the facts, each with the bytes that the edit adds through its end.
-        let moved: Vec<Vec<(&Range<usize>, usize, isize)>> = (collected.files.iter())
+        let moved: Vec<Vec<(&Edited, isize)>> = (collected.files.iter())
             .map(|file| {
                 let places = moved.and_then(|moved| moved.get(&path(&self.root, &self.packages, &file.name)));
                 let mut grown = 0;
                 (places.into_iter().flatten())
-                    .map(|(name, length)| {
-                        grown += length.cast_signed() - name.len().cast_signed();
-                        (name, *length, grown)
+                    .map(|edited| {
+                        grown += edited.grown();
+                        (edited, grown)
                     })
                     .collect()
             })
             .collect();
-        let spot = |place: Place| {
+        // The place of a name, or with `field` of the name of a field.
+        let spot = |place: Place, field: bool| {
             let (start, end) = (place.start as usize, place.end as usize);
-            // The last renamed place that ends at or before this end moves it. A renamed place has its new length.
+            let name = collected.files[place.file as usize].name.as_str();
+            // The last renamed place that ends at or before this end moves it.
             let moved = &moved[place.file as usize];
-            let last = moved.partition_point(|(name, ..)| name.end <= end).checked_sub(1);
+            let last = moved
+                .partition_point(|(edited, _)| edited.name.end <= end)
+                .checked_sub(1);
             let last = last.map(|last| moved[last]);
-            let length = (last.filter(|(name, ..)| **name == (start..end)))
-                .map_or_else(|| end.saturating_sub(start), |held| held.1);
-            let end = end.saturating_add_signed(last.map_or(0, |held| held.2));
-            (
-                collected.files[place.file as usize].name.as_str(),
-                end.saturating_sub(length),
-                end,
-            )
+            let held = last.filter(|(edited, _)| edited.name == (start..end));
+            // The name of the field of a renamed shorthand starts its edit.
+            let first = held.and_then(|(edited, grown)| {
+                let length = edited.field.filter(|_| field)?;
+                Some((edited.from.saturating_add_signed(grown - edited.grown()), length))
+            });
+            if let Some((start, length)) = first {
+                return (name, start, start + length);
+            }
+            // Each other renamed name ends its edit, with its new length.
+            let length = held.map_or_else(|| end.saturating_sub(start), |(edited, _)| edited.value);
+            let end = end.saturating_add_signed(last.map_or(0, |(_, grown)| grown));
+            (name, end.saturating_sub(length), end)
         };
         let mut named: Vec<_> = (collected.references.iter())
             .map(|reference| {
                 let target = match reference.target {
-                    Target::Binding(index) => Ok(spot(collected.bindings[index as usize].place)),
+                    Target::Binding(index) => Ok(spot(collected.bindings[index as usize].place, false)),
                     Target::Definition(index) => {
                         let definition = &collected.definitions[index as usize];
-                        (definition.name_place.map(spot)).ok_or((definition.kind, definition.name.as_str()))
+                        let place = definition.name_place.map(|place| spot(place, false));
+                        place.ok_or((definition.kind, definition.name.as_str()))
                     }
                 };
-                (spot(reference.place), target)
+                (spot(reference.place, collected.field(reference.target)), target)
             })
             .collect();
         named.sort_unstable();
         named
     }
+}
+
+/// The first byte of the `ref` and the `mut` before a binding of `text`, by the first byte of each such binding.
+fn keywords(text: &[u8], edition: rsc_syntax::Edition) -> BTreeMap<usize, usize> {
+    let (mut found, mut first) = (BTreeMap::new(), None);
+    for token in rsc_syntax::lex(text, edition) {
+        match token.kind {
+            Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_) => {}
+            Kind::Keyword if matches!(text.get(token.range.clone()), Some(b"ref" | b"mut")) => {
+                first.get_or_insert(token.range.start);
+            }
+            _ => {
+                if let Some(first) = first.take() {
+                    found.insert(token.range.start, first);
+                }
+            }
+        }
+    }
+    found
 }

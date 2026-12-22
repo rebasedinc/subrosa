@@ -404,8 +404,9 @@ impl<'tcx> Facts<'tcx> {
         }
     }
 
-    /// Records the names `named` of fields in a struct expression of the type `ty` whose path names `res`: each one
-    /// names the field of the struct, of the union or of the variant.
+    /// Records the names `named` of fields in a struct expression or pattern of the type `ty` whose path names `res`:
+    /// each one names the field of the struct, of the union or of the variant. A shorthand shares its place with its
+    /// value or its binding, so a reader finds both names there.
     fn fields(
         &mut self,
         res: Res,
@@ -1058,6 +1059,13 @@ impl<'tcx> Visitor<'tcx> for Facts<'tcx> {
             }
             self.binding.insert(id, index);
         }
+        if let hir::PatKind::Struct(qpath, fields, _) = &pat.kind
+            && let Some(typeck) = self.typeck
+        {
+            let named = fields.iter().map(|field| (field.hir_id, field.ident));
+            let (res, ty) = (typeck.qpath_res(qpath, pat.hir_id), typeck.node_type_opt(pat.hir_id));
+            self.fields(res, ty, named, pat.hir_id.owner);
+        }
         intravisit::walk_pat(self, pat);
     }
 
@@ -1098,8 +1106,7 @@ impl<'tcx> Visitor<'tcx> for Facts<'tcx> {
             }
             hir::ExprKind::Struct(qpath, fields, _) => {
                 if let Some(typeck) = self.typeck {
-                    let named = fields.iter().filter(|field| !field.is_shorthand);
-                    let named = named.map(|field| (field.hir_id, field.ident));
+                    let named = fields.iter().map(|field| (field.hir_id, field.ident));
                     self.fields(typeck.qpath_res(qpath, expr.hir_id), typeck.expr_ty_opt(expr), named, owner);
                 }
             }

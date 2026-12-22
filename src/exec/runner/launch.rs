@@ -90,8 +90,8 @@ impl Exec<'_> {
     pub(in crate::exec) fn test<'r>(
         &self,
         io: (&'r rt::Context, &'r Stop, &'r RefCell<Vec<Ready>>, &'r reuse::Requests),
-        test: usize,
-        (tests, token, feed): (&Tests, Token, Option<(Arc<Feed>, u32)>),
+        (test, token): (usize, Option<Token>),
+        (tests, feed): (&Tests, Option<(Arc<Feed>, u32)>),
         admission: TestAdmission<'r>,
     ) -> impl Future<Output = Tested> + use<'r> {
         let described = match self.bundled.get(test) {
@@ -437,7 +437,7 @@ struct Launch<'r> {
     tested: Tested,
 }
 
-/// The initial CPU slot. The first process needs the full memory reservation of this test unit.
+/// The CPU slot of the list. The first process needs the full memory reservation of this test unit.
 struct TestSlot {
     held: Option<Token>,
     process: bool,
@@ -663,21 +663,21 @@ impl<'r> Launch<'r> {
         }
     }
 
-    /// Runs the run unit on `token`, its list token, and gives what it reported. It owns its data, so the scheduler
-    /// polls it beside the lane.
+    /// Runs the run unit and gives what it reported. It owns its data, so the scheduler polls it beside the lane. Only an
+    /// exclusive run holds a `token` from its start.
     ///
     /// A libtest binary lists its cases first, and so do the doctests of a library when a name can select one. A run
     /// of the shared class asks for its complete thread budget, which the scheduler bounds by the cap of the test
     /// runs. A case of a group with `threads` or `cores` runs on a grant of its own. A list returns its token before
     /// its body waits. An exclusive run asks for each idle token.
-    async fn run(mut self, token: Token) -> Tested {
+    async fn run(mut self, token: Option<Token>) -> Tested {
         if self.tested.status.is_err() {
             return self.tested;
         }
         let started = Instant::now();
         let slot = TestSlot {
-            held: Some(token),
-            process: self.class == Class::Exclusive,
+            process: token.is_some(),
+            held: token,
         };
         if let Some((path, case)) = self.case.take() {
             return self.ui(path, case, started).await;
@@ -811,7 +811,7 @@ impl<'r> Launch<'r> {
         tested
     }
 
-    /// Lists and selects cases. A valid saved pass releases the slot without starting a process.
+    /// Lists and selects cases. A valid saved pass starts no process and takes no slot.
     async fn cases(&mut self, mut slot: TestSlot, started: Instant) -> Result<(), Done> {
         let runner = self.identified.as_ref().is_some_and(|(_, runner)| runner.is_some());
         let identity = self.identity(started).await?;
@@ -905,7 +905,7 @@ impl<'r> Launch<'r> {
             })
     }
 
-    /// Exchanges the inspection slot for a machine grant before a list or a body can start a process.
+    /// Takes a machine grant before a list or a body can start its first process.
     async fn admit(&mut self, slot: &mut TestSlot, listed: bool, started: Instant) -> Result<(), Done> {
         if !slot.process {
             let (send, mut receive) = rt::channel();

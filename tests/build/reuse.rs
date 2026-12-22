@@ -1741,6 +1741,7 @@ fn a_case_that_reads_no_variable_keeps_its_pass_when_another_value_changes() {
 
 /// A JSON client can act on a final pass while a later case of its binary and another binary run. A later failure must
 /// still fail the command. A record that waits for the end of its binary or for the summary leaves both at the barrier.
+/// The failure then goes first and holds the one place of `-j 1`. A saved pass needs no place, so its record still comes.
 #[test]
 fn machine_lease_a_final_case_precedes_an_independent_failure() {
     use std::{
@@ -1769,46 +1770,50 @@ fn machine_lease_a_final_case_precedes_an_independent_failure() {
     );
     scratch.root(&["util"], "\n[test]\ntimeout = 90\n");
     let gate = fs::File::create(scratch.0.join("util/gate")).unwrap();
-    gate.lock().unwrap();
-    let mut child = scratch
-        .command(&["--format", "json", "test", "-j", "2"])
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let output = BufReader::new(child.stdout.take().unwrap());
-    let (pass, first) = mpsc::sync_channel(1);
-    let reader = std::thread::spawn(move || {
-        let mut lines = String::new();
-        for line in output.lines() {
-            let line = line.unwrap();
-            if line.starts_with(r#"{"type":"case","#) && Json::parse(&line).get("name").text() == "ready" {
-                pass.try_send(()).unwrap();
-            }
-            lines.push_str(&line);
-            lines.push('\n');
-        }
-        lines
-    });
-    let mut guard = super::reaped::Reaped(Some(child));
     let waiting = scratch.0.join("util/waiting");
-    super::await_file(&waiting, guard.0.as_mut().unwrap(), &waiting);
-    let ready = first.recv_timeout(Duration::from_secs(15));
-    drop(gate);
-    let status = super::exit_of(guard.0.take().unwrap(), "test feedback");
-    let text = reader.join().unwrap();
-    assert_eq!(ready, Ok(()), "{text}");
-    assert_eq!(status.code(), Some(1), "{text}");
-    assert_eq!(
-        super::case_outcomes(&text),
-        ["cases ready passed", "cases waits passed", "later later failed"]
-    );
-    let [summary] = records(&text, "tests")[..] else {
-        panic!("{text}")
-    };
-    let summary = Json::parse(summary);
-    assert_eq!(summary.get("passed"), &Json::Number(2));
-    assert_eq!(summary.get("failed"), &Json::Number(1));
-    assert!(text.contains("SR5077"), "{text}");
+    for (jobs, saved) in [("2", 0), ("1", 2)] {
+        gate.lock().unwrap();
+        let mut child = scratch
+            .command(&["--format", "json", "test", "-j", jobs])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = BufReader::new(child.stdout.take().unwrap());
+        let (pass, first) = mpsc::sync_channel(1);
+        let reader = std::thread::spawn(move || {
+            let mut lines = String::new();
+            for line in output.lines() {
+                let line = line.unwrap();
+                if line.starts_with(r#"{"type":"case","#) && Json::parse(&line).get("name").text() == "ready" {
+                    pass.try_send(()).unwrap();
+                }
+                lines.push_str(&line);
+                lines.push('\n');
+            }
+            lines
+        });
+        let mut guard = super::reaped::Reaped(Some(child));
+        super::await_file(&waiting, guard.0.as_mut().unwrap(), &waiting);
+        let ready = first.recv_timeout(Duration::from_secs(15));
+        gate.unlock().unwrap();
+        let status = super::exit_of(guard.0.take().unwrap(), "test feedback");
+        let text = reader.join().unwrap();
+        fs::remove_file(&waiting).unwrap();
+        assert_eq!(ready, Ok(()), "{text}");
+        assert_eq!(status.code(), Some(1), "{text}");
+        assert_eq!(
+            super::case_outcomes(&text),
+            ["cases ready passed", "cases waits passed", "later later failed"]
+        );
+        let [summary] = records(&text, "tests")[..] else {
+            panic!("{text}")
+        };
+        let summary = Json::parse(summary);
+        assert_eq!(summary.get("passed"), &Json::Number(2));
+        assert_eq!(summary.get("failed"), &Json::Number(1));
+        assert_eq!(text.matches(r#""origin":"this machine""#).count(), saved, "{text}");
+        assert!(text.contains("SR5077"), "{text}");
+    }
 }
 
 /// The workspace of a test of the cost of reuse: the crate `cases` of the package `util` holds `cases`.

@@ -592,6 +592,14 @@ fn a_leaked_process_warns_and_fail_fast_leaves_later_cases_unstarted() {
             begun.elapsed(),
         )
     };
+    // The failure stops each compile that has not started, so both binaries exist before the run.
+    let built = scratch.sr(&["test", "--no-run", "-p", "app"]);
+    assert_eq!(
+        built.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
     let fail_fast = run(&["--fail-fast", "-p", "app", "--", "a_fails", "b_later", "c_later"]);
     let (code, notes, cases, _, elapsed) = run(&[]);
     let leaked = "SR5039 `leaks` of the test `app` of `app` left a process running after it ended · a process of its \

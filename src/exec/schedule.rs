@@ -504,7 +504,7 @@ struct Schedule<'p> {
     /// Each run unit that waits for the preceding list to assign its threads: each one that failed last, then by
     /// priority, then plan order.
     lists: BinaryHeap<(bool, u64, Reverse<usize>)>,
-    /// The run unit whose list has CPU admission.
+    /// The run unit that lists its cases.
     listing: Option<usize>,
     /// Each action that needs a claim, in the same priority order as the CPU queue.
     claims: BinaryHeap<(u64, bool, Reverse<usize>)>,
@@ -859,16 +859,14 @@ impl<'p> Schedule<'p> {
         }
     }
 
-    /// Admits one list once the lane is empty, so that each run unit that the lane makes ready competes for it. Other
-    /// lists hold no CPU token while this run assigns its threads.
-    fn next_list(&mut self) {
-        if self.listing.is_none()
-            && self.lane.is_empty()
-            && let Some((_, priority, Reverse(index))) = self.lists.pop()
-        {
-            self.listing = Some(index);
-            self.queue.push((priority, self.nodes[index].root, Reverse(index)));
+    /// The next run unit that lists its cases, once the lane is empty, so that each run unit that the lane makes ready
+    /// competes for it. One run unit lists at a time.
+    fn next_list(&mut self) -> Option<usize> {
+        if self.listing.is_none() && self.lane.is_empty() {
+            self.listing = self.lists.pop().map(|(.., Reverse(index))| index);
+            return self.listing;
         }
+        None
     }
 
     /// Starts the process clock once. An entirely reused run reaches this point when its input checks finish.
@@ -883,10 +881,7 @@ impl<'p> Schedule<'p> {
 
     /// Releases the next list after `index` assigns its threads or fails to list.
     fn listed(&mut self, index: usize) {
-        if self.listing == Some(index) {
-            self.listing = None;
-            self.next_list();
-        }
+        self.listing.take_if(|listing| *listing == index);
     }
 
     fn script(&self, index: usize) -> Option<Id<Unit>> {
@@ -1570,8 +1565,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             self.doomed();
             self.claim();
             self.notices();
-            self.schedule.next_list();
-            if self.granted().is_break() || self.serve().is_break() {
+            if self.granted().is_break() || self.serve().is_break() || self.list().is_break() {
                 continue;
             }
             self.request();
@@ -1913,11 +1907,16 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 self.schedule.listed(index);
                 continue;
             }
-            self.grants.push_back(Waiting {
+            let waiting = Waiting {
                 index,
                 slots: ready.slots,
                 send: ready.send,
-            });
+            };
+            // A list process takes milliseconds, and its cases can then start beside each compile that waits.
+            match waiting.slots {
+                Slots::Process => self.grants.push_front(waiting),
+                Slots::Cases { .. } => self.grants.push_back(waiting),
+            }
         }
     }
 
@@ -2471,13 +2470,14 @@ impl<'r> Turn<'_, '_, '_, 'r> {
         }
     }
 
-    /// The node that the next admission request is for: the head of the queue, unless it is a run unit while a listed
-    /// run unit waits for its tokens. Then the first of those.
+    /// The node that the next admission request is for: the run unit whose list needs a process, else the head of the
+    /// queue, else the first listed run unit that waits for its tokens.
     fn head(&self) -> Option<usize> {
-        (self.schedule.queue.peek())
-            .map(|&(_, _, Reverse(index))| index)
-            .filter(|&index| !self.schedule.tests(index) || self.grants.is_empty())
-            .or_else(|| self.grants.front().map(|grant| grant.index))
+        let waiting = self.grants.front();
+        let queued = self.schedule.queue.peek().map(|&(_, _, Reverse(index))| index);
+        queued
+            .filter(|_| !waiting.is_some_and(|grant| matches!(grant.slots, Slots::Process)))
+            .or_else(|| waiting.map(|grant| grant.index))
     }
 
     /// Takes the grant of the admission request. Breaks when the turn ends at once.
@@ -2515,24 +2515,44 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             && self.serving.is_some()
         {
             self.token_for = None;
-            return self.start(index, acquired);
+            let node = &self.schedule.nodes[index];
+            let key = (node.priority, node.root, Reverse(index));
+            if self.schedule.queue.peek() == Some(&key) {
+                self.schedule.queue.pop();
+            } else if matches!(node.phase, Phase::Queued(_)) {
+                self.schedule.queue.retain(|entry| *entry != key);
+            } else {
+                // A failed prerequisite can cancel an action while the machine grants it.
+                return ControlFlow::Break(());
+            }
+            return self.start(index, Some(acquired));
         }
         ControlFlow::Continue(())
     }
 
-    /// Starts node `index` on its token `acquired`, when the filesystem of the store has room. Breaks when the turn
-    /// ends at once.
-    fn start(&mut self, index: usize, acquired: Token) -> ControlFlow<()> {
+    /// Starts the next run unit that lists its cases. One of the shared class reads its inventory and its saved passes
+    /// with no CPU token, and each of its processes asks for one. One of the exclusive class takes its token first.
+    /// Breaks when the turn ends at once.
+    fn list(&mut self) -> ControlFlow<()> {
+        if self.serving.is_none() || self.floor.waiting {
+            return ControlFlow::Continue(());
+        }
+        let Some(index) = self.schedule.next_list() else {
+            return ControlFlow::Continue(());
+        };
+        if self.exclusive {
+            let node = &self.schedule.nodes[index];
+            self.schedule.queue.push((node.priority, node.root, Reverse(index)));
+            return ControlFlow::Continue(());
+        }
+        self.start(index, None)
+    }
+
+    /// Starts node `index`, on its token `acquired` when it needs one, when the filesystem of the store has room. Breaks
+    /// when the turn ends at once.
+    fn start(&mut self, index: usize, acquired: Option<Token>) -> ControlFlow<()> {
         let node = &self.schedule.nodes[index];
         let key = (node.priority, node.root, Reverse(index));
-        if self.schedule.queue.peek() == Some(&key) {
-            self.schedule.queue.pop();
-        } else if matches!(node.phase, Phase::Queued(_)) {
-            self.schedule.queue.retain(|entry| *entry != key);
-        } else {
-            // A failed prerequisite can cancel an action while the machine grants it.
-            return ControlFlow::Break(());
-        }
         // After the floor stopped the build, a run unit can still reach the queue, from a list or from a binary that
         // linked since. It does not start. A stop of `--fail-fast` lets it start, so it lists its cases.
         if self.floor.floored {
@@ -2541,7 +2561,13 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             return ControlFlow::Break(());
         }
         if let Some(error) = self.floor.budget.and_then(|budget| short(&self.exec.store, budget)) {
-            self.schedule.queue.push(key);
+            match acquired {
+                Some(_) => self.schedule.queue.push(key),
+                None => {
+                    self.schedule.listed(index);
+                    self.schedule.ready(index);
+                }
+            }
             match self.floor.room.clone().filter(|_| !self.floor.spent) {
                 Some(room) => {
                     let after = room.ask();
@@ -2575,8 +2601,8 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             let feed = self.schedule.feed.clone().zip(self.schedule.logged[index]);
             let work = self.exec.test(
                 (runtime, &shared.stops[index], &shared.listed, &shared.requests),
-                test,
-                (tests, acquired, feed),
+                (test, acquired),
+                (tests, feed),
                 runner::TestAdmission {
                     dispatch: shared
                         .dispatch
@@ -2592,7 +2618,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 Some(index),
                 Box::pin(async move { Finished::Tested(index, work.await) }),
             );
-        } else if let Some(miss) = self.schedule.run(index) {
+        } else if let Some((miss, acquired)) = self.schedule.run(index).zip(acquired) {
             if let Some(watch) = miss.claim.as_ref().and_then(|claim| claim.held().watch(runtime)) {
                 let stop = &shared.stops[index];
                 self.beside.push(
@@ -2622,11 +2648,11 @@ impl<'r> Turn<'_, '_, '_, 'r> {
         ControlFlow::Continue(())
     }
 
-    /// Serves the pool as the jobserver of the operation, which is in its private directory, once an action is
-    /// queued. Breaks when the turn ends at once.
+    /// Serves the pool as the jobserver of the operation, which is in its private directory, once an action or a run
+    /// unit is queued. Breaks when the turn ends at once.
     fn serve(&mut self) -> ControlFlow<()> {
         if self.serving.is_none()
-            && !self.schedule.queue.is_empty()
+            && !(self.schedule.queue.is_empty() && self.schedule.lists.is_empty())
             && let Some(operation) = self.exec.operation.clone()
         {
             match (self.runtime.serve(operation.dir(), operation.id(), self.exec.jobs)).at(operation.dir()) {

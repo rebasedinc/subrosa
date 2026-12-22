@@ -572,17 +572,21 @@ fn a_sweep_removes_the_private_directory_of_a_dead_check() {
     child.wait().unwrap();
     gate.gone();
     gate.open();
-    // A child of the check can hold a copy of the lock of its operation for a moment after the check dies.
-    let lock = fs::File::open(marks[0].join("operation.lock")).unwrap();
+    // The nested build of the check outlives it for a moment, and removes files of its own operation until it releases
+    // the lock. A child can also hold a copy of a lock. So each operation must end before the test counts `tmp/`.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while lock.try_lock().is_err() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the import operation still holds its lock"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(10));
+    for mark in fs::read_dir(&tmp).unwrap() {
+        let mark = mark.unwrap().path();
+        let lock = fs::File::open(mark.join("operation.lock")).unwrap();
+        while lock.try_lock().is_err() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the operation {} still holds its lock",
+                mark.display()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
-    lock.unlock().unwrap();
     // The length of each file at or below `path`, as a scan of the store counts the logical bytes of an item.
     fn length(path: &Path) -> u64 {
         let metadata = fs::symlink_metadata(path).unwrap();

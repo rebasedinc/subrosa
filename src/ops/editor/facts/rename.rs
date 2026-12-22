@@ -3,9 +3,10 @@
 //! project (`ops::edit::candidate`), and the facts of that check must hold each saved reference at its moved place with
 //! its moved target. So a rename that the client gets compiles, and no name of the project takes another meaning. A
 //! host that starts no build script of a draft (`process::protects_saved_files`) declines a rename that needs such a
-//! check. A field shorthand keeps the other of its two
-//! names: `field` becomes `new: field` for the field, and `field: new` for its value or its binding. The file of a module
-//! moves with its name. A place that the facts miss fails that compile, and the rename declines with the error of rustc.
+//! check. A place that the facts miss fails that compile, and the rename declines with the error of rustc.
+//!
+//! A field shorthand keeps the other of its two names: `field` becomes `new: field` for the field, and `field: new` for
+//! its value or its binding. The file of a module moves with its name.
 
 use std::{
     collections::BTreeMap,
@@ -17,7 +18,7 @@ use rsc_syntax::Kind;
 
 use super::{
     Answer, Asked, Changes, Facts, Located, Open, declined,
-    edit::{Change, attributes, item, spellings},
+    edit::{Change, attributes, foreign, item, spellings},
     path,
     proof::bare,
 };
@@ -138,8 +139,15 @@ impl Facts {
                 (definition.kind, self.located(holder, place), own.collect())
             }
         };
-        if module.is_some() && self.pathed(runtime, &declared).await {
-            module = None;
+        if matches!(kind, "function" | "static" | "module") {
+            let (path, symbol) = self.outside(runtime, &declared).await;
+            if symbol {
+                return Err(
+                    declined("an `extern` block declares this name, and the linker finds it by its spelling")
+                        .help("add `#[link_name]` with the present name, then rename"),
+                );
+            }
+            module = module.filter(|_| !path);
         }
         // A shorthand names a field and its value, which the edit tells apart. One token of a macro call gives both to
         // the field alone.
@@ -167,15 +175,19 @@ impl Facts {
         })
     }
 
-    /// Whether the item that `declared` names has a `#[path]` attribute.
-    async fn pathed(&self, runtime: &rt::Context, declared: &Located) -> bool {
+    /// What the name of the item that `declared` names does outside the code: whether a `#[path]` attribute gives the
+    /// file of that module, and whether the name is the symbol of an item in an `extern` block.
+    async fn outside(&self, runtime: &rt::Context, declared: &Located) -> (bool, bool) {
         let (_, read) = runtime.read(declared.file.clone()).await;
         let Some(bytes) = read.ok().and_then(|(_, bytes)| bytes) else {
-            return false;
+            return (false, false);
         };
         let tree = rsc_syntax::parse(&bytes, project::syntax(self.edition(&declared.file)));
-        let path = |attribute| spellings(attribute).next().is_some_and(|name| name == b"path");
-        item(&tree, &declared.range).is_some_and(|item| attributes(item).any(path))
+        let has = |name: &[u8]| {
+            let named = |attribute| spellings(attribute).next().is_some_and(|word| word == name);
+            item(&tree, &declared.range).is_some_and(|item| attributes(item).any(named))
+        };
+        (has(b"path"), foreign(&tree, &declared.range) && !has(b"link_name"))
     }
 
     /// What moves when the module `old` with the file `body` gets the name `new`: its file, and the directory of its

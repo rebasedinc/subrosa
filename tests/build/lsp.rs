@@ -1480,11 +1480,12 @@ fn a_saved_check_answers_navigation_and_hover() {
 /// Contract: a rename gives the client its edit only when the facts prove it, or when the compiler checked it in a copy
 /// of the project (task 14a, V6). The edit has the new name at each place that names the target, also in a member that depends on its
 /// package and has no open document, and each open document has its version. A rename declines with its reason when
-/// a name gets another target, when the renamed code does not compile, when the new name is no identifier, and when an
-/// open document has unsaved bytes. `textDocument/prepareRename` gives the range of the name.
+/// a name gets another target, when the renamed code does not compile, when the new name is no identifier, when an
+/// `extern` block declares the name, and when an open document has unsaved bytes. `textDocument/prepareRename` gives the
+/// range of the name.
 /// Catches an edit that misses the place in the member with no open document, an edit with no document version, a
-/// rename that lets a `let` take the use of a parameter, a rename that gives two functions one name, and an edit of
-/// bytes that are not saved.
+/// rename that lets a `let` take the use of a parameter, a rename that gives two functions one name, a new name that no
+/// linker finds, and an edit of bytes that are not saved.
 /// Oracle: the line and the column of each name, counted by hand in the two sources. In `sum`, `second + second` names
 /// the `let` two times under the scope rules of Rust, so the use of the parameter gets another target. rustc gives
 /// E0428 at the second of two functions with one name, which is line 5.
@@ -1493,7 +1494,9 @@ fn a_rename_gives_its_checked_edit_or_its_reason() {
     let root = Scratch::new("lsp-rename");
     let util = "pub fn area(side: u32) -> u32 {\n    side * side\n}\n\n\
                 pub fn twice(side: u32) -> u32 {\n    area(side) + area(side)\n}\n\n\
-                pub fn sum(first: u32) -> u32 {\n    let second = 1;\n    first + second\n}\n";
+                pub fn sum(first: u32) -> u32 {\n    let second = 1;\n    first + second\n}\n\n\
+                unsafe extern \"C\" {\n    safe fn abs(value: i32) -> i32;\n}\n\n\
+                pub fn size(value: i32) -> i32 {\n    abs(value)\n}\n";
     root.write(
         "app/src/main.rs",
         "fn main() {\n    println!(\"{}\", util::area(2));\n}\n",
@@ -1518,6 +1521,8 @@ fn a_rename_gives_its_checked_edit_or_its_reason() {
     let twice = format!("the renamed code does not compile: {file}:5: the name `twice` is defined multiple times");
     server.declines(&at(&lib, 0, 8), "twice", &twice);
     server.declines(&at(&lib, 0, 8), "fn", "the new name is no identifier");
+    let symbol = "an `extern` block declares this name, and the linker finds it by its spelling";
+    server.declines(&at(&lib, 18, 5), "absolute", symbol);
     server.notify(
         "textDocument/didChange",
         &format!(

@@ -150,6 +150,11 @@ pub(super) fn item<'t>(tree: &'t SyntaxTree<'_>, range: &Range<usize>) -> Option
         .max_by_key(|item| item.range().start)
 }
 
+/// Whether `range` is in an `extern` block of `tree`.
+pub(super) fn foreign(tree: &SyntaxTree<'_>, range: &Range<usize>) -> bool {
+    (items(tree).into_iter()).any(|item| holds(&item.range(), range) && matches!(head(item), (b"extern", None)))
+}
+
 /// Whether `outer` holds `range`: each byte of a range with bytes, or the place between two bytes of an empty one.
 fn holds(outer: &Range<usize>, range: &Range<usize>) -> bool {
     if range.is_empty() {

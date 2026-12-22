@@ -137,6 +137,12 @@ impl Recorded {
         self.flaky
     }
 
+    /// Whether a run after this one makes the case flaky: it gave another outcome for the same result `key`, or this run
+    /// was flaky for it.
+    pub(super) fn unsteady(&self, key: Option<Key>, outcome: Case) -> bool {
+        matches!(key, Some(Key::Saved(_))) && self.key == key && (self.flaky || self.outcome != outcome)
+    }
+
     /// Only a completed pass with coverage can stand for a case.
     pub(super) fn covered_key(&self) -> Option<B3> {
         match self.key? {
@@ -163,6 +169,16 @@ const UNSAVED: [Reason; 7] = [
     Reason::Drift,
     Reason::Recent,
 ];
+
+/// What a case that ran alone leaves for its next run: the `key` of its result, or why it has none. An untraced pass
+/// keeps the evidence that justified the skip.
+pub(super) fn left(key: Option<B3>, outcome: Case, decision: &Decision, before: Option<&Recorded>) -> Option<Key> {
+    let old = before.filter(|line| line.ran_alone()).and_then(|line| line.key);
+    if outcome == Case::Passed && decision.execution == Reason::Untraced {
+        return old;
+    }
+    evidence(key, decision, old)
+}
 
 /// Keep the last cause even when two consecutive traces failed to save a result for different reasons.
 fn evidence(key: Option<B3>, decision: &Decision, earlier: Option<Key>) -> Option<Key> {
@@ -205,13 +221,15 @@ impl History {
                 };
             }
             let alone = report.alone.filter(|_| each);
-            let old = before.filter(|line| line.ran_alone()).and_then(|line| line.key);
-            let key = if !each {
-                tree
-            } else if report.outcome == Case::Passed && report.decision.execution == Reason::Untraced {
-                old
+            let key = if each {
+                left(
+                    alone.and_then(|alone| alone.key),
+                    report.outcome,
+                    report.decision,
+                    before,
+                )
             } else {
-                evidence(alone.and_then(|alone| alone.key), report.decision, old)
+                tree
             };
             let seed = if each {
                 alone.and_then(|alone| alone.entropy)
@@ -219,11 +237,7 @@ impl History {
                 tested.tree.1
             }
             .map(|entropy| entropy.seed);
-            let twice = before.is_some_and(|before| {
-                matches!(key, Some(Key::Saved(_)))
-                    && before.key == key
-                    && (before.flaky || before.outcome != recorded.outcome)
-            });
+            let twice = before.is_some_and(|before| before.unsteady(key, recorded.outcome));
             Recorded {
                 flaky: twice || tested.flaky.iter().any(|(flaky, ..)| *flaky == recorded.name),
                 micros: alone.map(|alone| alone.duration),

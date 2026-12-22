@@ -2,7 +2,7 @@
 //! compile gives the diagnostics, the Clippy lints and the facts. It gives each method of the backend to the LLVM
 //! backend, so the outputs of the compile stay those of the driver.
 //!
-//! After the analysis of a crate, it writes `<out-dir>/<crate><extra>.facts` in the state encoding of Subrosa
+//! Beside the lints of a crate, it writes `<out-dir>/<crate><extra>.facts` in the state encoding of Subrosa
 //! (`format::state`): each integer and length is an unsigned LEB128 varint. A crate with an error gets the facts that
 //! type checking gives: a name that it could not resolve or type has no reference.
 //!
@@ -73,6 +73,7 @@
 #![feature(rustc_private, cfg_version)]
 extern crate rustc_codegen_llvm;
 extern crate rustc_codegen_ssa;
+extern crate rustc_data_structures;
 extern crate rustc_driver;
 extern crate rustc_hir;
 extern crate rustc_metadata;
@@ -88,15 +89,17 @@ use std::{
 };
 
 use rustc_codegen_ssa::{CompiledModules, CrateInfo, TargetConfig, traits::CodegenBackend};
+use rustc_data_structures::sync::par_fns;
 use rustc_hir::{
     self as hir, HirId,
     def::{DefKind, MacroKinds, Res},
-    def_id::{CrateNum, DefId, LOCAL_CRATE},
+    def_id::{CRATE_DEF_ID, CrateNum, DefId, LOCAL_CRATE, LocalModId},
     intravisit::{self, Visitor},
 };
 use rustc_metadata::{EncodedMetadata, creader::MetadataLoaderDyn};
 #[cfg(version("1.102"))]
 use rustc_middle::dep_graph::IncrCompSession;
+use rustc_middle::dep_graph::{DepKind, DepNode, DepNodeIndex};
 #[cfg(not(version("1.102")))]
 use rustc_middle::dep_graph::WorkProductMap;
 use rustc_middle::{
@@ -129,19 +132,55 @@ const DEPTH: usize = 12;
 /// The required analysis of the compiler, which the collector runs first.
 static ANALYSIS: OnceLock<for<'tcx> fn(TyCtxt<'tcx>, ())> = OnceLock::new();
 
-/// Runs the required analysis. Then writes the facts of the crate, also when it has an error: the compiler stops after
-/// this query. Before 1.102 the query stops the compiler itself with a fatal error, which waits for the facts. A panic of
-/// rustc goes on at once. The query runs in each compile, also an incremental one. Each query of the visitor gives no
-/// answer, and does not stop the compiler, for a node that type checking did not type.
+/// The check of the private types in the public signatures of a module, which the compiler runs beside its lints.
+static PRIVATE: OnceLock<for<'tcx> fn(TyCtxt<'tcx>, LocalModId)> = OnceLock::new();
+
+/// Runs the required analysis. Then writes the facts of a crate that has an error: the compiler stops after this query.
+/// Before 1.102 the query stops the compiler itself with a fatal error, which waits for the facts. A panic of rustc goes
+/// on at once. The query runs in each compile, also an incremental one. Each query of the visitor gives no answer, and
+/// does not stop the compiler, for a node that type checking did not type.
 fn analysis(tcx: TyCtxt<'_>, (): ()) {
     let stop = ANALYSIS.get().and_then(|original| catch_fatal_errors(|| original(tcx, ())).err());
-    facts(tcx);
+    if stop.is_some() || tcx.dcx().has_errors_excluding_lint_errors().is_some() {
+        facts(tcx);
+    }
     if let Some(stop) = stop {
         stop.raise();
     }
 }
 
-/// Writes the facts of the crate of `tcx`, after its analysis.
+/// Writes the facts of a crate with no error beside its lints. The lints are one pass, and the longest part of an
+/// incremental check with Clippy. The first thread of the compiler starts with this check of the root module, and the
+/// second one, which a nightly has, takes the lints at once. So this thread first loads what the lints read. The red
+/// node makes the query run in each incremental compile, and the facts are no input of it.
+fn private(tcx: TyCtxt<'_>, module: LocalModId) {
+    let original = || PRIVATE.get().into_iter().for_each(|original| original(tcx, module));
+    if module.to_local_def_id() != CRATE_DEF_ID {
+        return original();
+    }
+    tcx.dep_graph.read_index(DepNodeIndex::FOREVER_RED_NODE);
+    par_fns(&mut [&mut || original(), &mut || {
+        tcx.dep_graph.with_ignore(|| {
+            load(tcx);
+            facts(tcx);
+        });
+    }]);
+}
+
+/// Loads the types of each body, and its optimized MIR when the last compile read that and it did not change. The lints
+/// take the bodies in the same order, and need more time for each one, so they find both in memory. MIR that no lint
+/// asked for stays unread.
+fn load(tcx: TyCtxt<'_>) {
+    for id in tcx.hir_body_owners() {
+        tcx.typeck(id);
+        let node = DepNode::construct(tcx, DepKind::optimized_mir, &id.to_def_id());
+        if tcx.dep_graph.try_mark_green(tcx, &node).is_some() {
+            let _ = tcx.optimized_mir(id);
+        }
+    }
+}
+
+/// Writes the facts of the crate of `tcx`, after its required analysis.
 fn facts(tcx: TyCtxt<'_>) {
     let api = std::env::var(API).ok();
     let mut facts = Facts {
@@ -1275,6 +1314,9 @@ impl CodegenBackend for Backend {
         let query = &mut providers.queries.analysis;
         ANALYSIS.get_or_init(|| *query);
         *query = analysis;
+        let query = &mut providers.queries.check_private_in_public;
+        PRIVATE.get_or_init(|| *query);
+        *query = private;
     }
     #[cfg(version("1.102"))]
     fn post_codegen_metrics(&self, sess: &Session, outputs: &OutputFilenames) {

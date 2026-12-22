@@ -1761,7 +1761,7 @@ fn machine_lease_a_final_case_precedes_an_independent_failure() {
         "util/later.rs",
         r#"
 #[test] fn later() {
-    let gate = std::fs::File::open("gate").unwrap();
+    let gate = std::fs::File::open("later-gate").unwrap();
     std::fs::write("waiting", "").unwrap();
     gate.lock_shared().unwrap();
     panic!("released");
@@ -1769,10 +1769,11 @@ fn machine_lease_a_final_case_precedes_an_independent_failure() {
 "#,
     );
     scratch.root(&["util"], "\n[test]\ntimeout = 90\n");
-    let gate = fs::File::create(scratch.0.join("util/gate")).unwrap();
+    let [gate, later] = ["util/gate", "util/later-gate"].map(|name| fs::File::create(scratch.0.join(name)).unwrap());
     let waiting = scratch.0.join("util/waiting");
-    for (jobs, saved) in [("2", 0), ("1", 2)] {
-        gate.lock().unwrap();
+    // Windows refuses a read of a locked file. The saved pass of `waits` read `gate`, so the second run leaves it free.
+    for (jobs, saved, held) in [("2", 0, &[&gate, &later][..]), ("1", 2, &[&later])] {
+        held.iter().for_each(|file| file.lock().unwrap());
         let mut child = scratch
             .command(&["--format", "json", "test", "-j", jobs])
             .stdout(Stdio::piped())
@@ -1795,7 +1796,7 @@ fn machine_lease_a_final_case_precedes_an_independent_failure() {
         let mut guard = super::reaped::Reaped(Some(child));
         super::await_file(&waiting, guard.0.as_mut().unwrap(), &waiting);
         let ready = first.recv_timeout(Duration::from_secs(15));
-        gate.unlock().unwrap();
+        held.iter().for_each(|file| file.unlock().unwrap());
         let status = super::exit_of(guard.0.take().unwrap(), "test feedback");
         let text = reader.join().unwrap();
         fs::remove_file(&waiting).unwrap();

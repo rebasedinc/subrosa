@@ -223,9 +223,9 @@ impl Facts {
         target: Renamable,
         new: &str,
     ) -> Result<Rename, Diagnostic> {
-        let Some((_, plan, _)) = &self.key else {
+        if self.key.is_none() {
             return Err(declined("no current check result holds this file"));
-        };
+        }
         if self.partial() || self.known.iter().any(|known| known.record.producer.is_none()) {
             return Err(declined("no passed check covers each crate that can name this item")
                 .help("run `sr check`, correct its errors, then rename"));
@@ -345,12 +345,37 @@ impl Facts {
                 content: Some(content),
             });
         }
-        let copy = Request {
-            start: file.parent().unwrap_or(file),
-            ..*request
+        let start = file.parent().unwrap_or(file);
+        self.compiled(runtime, &Request { start, ..*request }, edits, (&moved, &moves))
+            .await?;
+        Ok(Rename { places: kept, moves })
+    }
+
+    /// Compiles `edits` in a copy of the project. Each saved reference must then be at its moved place with its moved
+    /// target, after the renamed places `moved` and the moved files `moves`.
+    ///
+    /// # Errors
+    ///
+    /// SR8302 when the renamed code does not compile, and when a name has another target. Also the errors of
+    /// [`candidate`].
+    async fn compiled(
+        &self,
+        runtime: &rt::Context,
+        request: &Request<'_>,
+        edits: Vec<edits::Edit>,
+        (moved, moves): (&Moved, &[(PathBuf, PathBuf)]),
+    ) -> Result<(), Diagnostic> {
+        let Some((_, plan, _)) = &self.key else {
+            return Err(declined("no current check result holds this file"));
         };
         // The heap holds the future of this build too.
-        let build = candidate(runtime, &copy, (plan, Mode::Check, None), (edits, false), (false, None));
+        let build = candidate(
+            runtime,
+            request,
+            (plan, Mode::Check, None),
+            (edits, false),
+            (false, None),
+        );
         let answer = Box::pin(build).await;
         let (build, checked) = (answer.result)
             .map_err(|errors| (errors.into_iter().next()).unwrap_or_else(|| declined("the candidate check failed")))?;
@@ -392,8 +417,8 @@ impl Facts {
                         .map(|file| path(&self.root, &self.packages, &file.name));
                     files.map(|file| after(moves, &file)).collect()
                 };
-                let (before, now) = (files(saved, &moves), files(renamed, &[]));
-                self.targets(saved, &before, Some(&moved)) == self.targets(renamed, &now, None)
+                let (before, now) = (files(saved, moves), files(renamed, &[]));
+                self.targets(saved, &before, Some(moved)) == self.targets(renamed, &now, None)
             });
             if !same {
                 let reason = match renamed {
@@ -403,7 +428,7 @@ impl Facts {
                 return Err(declined(&format!("{reason} `{}`", known.record.krate)).help("select another name"));
             }
         }
-        Ok(Rename { places: kept, moves })
+        Ok(())
     }
 
     /// Each reference of `collected` with its target, in order: each place by the path of its file in `files` and its

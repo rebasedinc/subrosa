@@ -478,6 +478,16 @@ struct Node {
     wait: Option<Wait>,
 }
 
+impl Node {
+    /// The action that waits for a token.
+    fn miss(&self) -> Option<&Miss> {
+        match &self.phase {
+            Phase::Queued(miss) => Some(miss),
+            _ => None,
+        }
+    }
+}
+
 /// One build script owns its package directory until its active run ends.
 struct ScriptGroup {
     active: usize,
@@ -2684,7 +2694,8 @@ impl<'r> Turn<'_, '_, '_, 'r> {
         let mut demand = runtime.tokens().demand(self.schedule.nodes[index].memory);
         // The initial shared test slot reads the inventory and pass records. Only a child needs its process estimate.
         if slots.is_some() || self.exclusive || !self.schedule.tests(index) {
-            self.exec.admission(index, &mut demand);
+            self.exec
+                .admission(index, self.schedule.nodes[index].miss(), &mut demand);
         }
         demand.priority = self.schedule.nodes[index].priority;
         if self.exclusive && self.schedule.tests(index) {
@@ -2804,7 +2815,8 @@ impl<'r> Turn<'_, '_, '_, 'r> {
         let mut requests = vec![primary];
         for (priority, _, Reverse(index)) in ready {
             let mut demand = runtime.tokens().demand(self.schedule.nodes[index].memory);
-            self.exec.admission(index, &mut demand);
+            self.exec
+                .admission(index, self.schedule.nodes[index].miss(), &mut demand);
             demand.priority = priority;
             requests.push(Box::pin(async move {
                 let wait = |reason| notices.borrow_mut().push((index, Some(reason)));

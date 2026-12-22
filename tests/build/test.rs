@@ -893,6 +893,39 @@ fn compile_estimates(text: &str) -> Vec<&str> {
         .collect()
 }
 
+/// Contract: a compile that reuses its incremental state is a unit of work of its own, because rustc needs far less
+/// memory to reuse the state than to make it. Catches a compile that reserves the peak of the one that made its state:
+/// the two checks of a large crate then ran one after the other in the first save on a host of 8 GB. Oracle: the first
+/// compile with the state has no sample, so it reserves the default of the design, a peak of 512 MiB plus 25 percent.
+/// The next one reserves its last peak, which is lower for a crate of one function. The package has a name of this run
+/// alone, because a unit ID holds no path.
+#[test]
+fn a_compile_with_its_incremental_state_has_an_estimate_of_its_own() {
+    let scratch = Scratch::new("incremental-estimate");
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    scratch.root(&["util"], "");
+    scratch.write("util/subrosa.toml", &format!("[package]\nname = \"warm{since}\"\n"));
+    let estimates = ["one", "two", "three"].map(|name| {
+        scratch.write("util/src/lib.rs", &format!("pub fn {name}() {{}}\n"));
+        let trace = scratch.0.join(format!("{name}.json"));
+        let built = scratch.sr(&["--trace", trace.to_str().unwrap(), "build"]);
+        assert_eq!(
+            built.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        // The first build also asks the compiler for its version. The compile ends last.
+        let text = fs::read_to_string(&trace).unwrap();
+        compile_estimates(&text).last().unwrap().parse::<u64>().unwrap()
+    });
+    assert_eq!(estimates[..2], [640 << 20; 2]);
+    assert!(estimates[2] < 640 << 20, "{estimates:?}");
+}
+
 /// A check measures metadata work. A first build reserves compiler memory and the library files of each link.
 /// Checks and links used to share a history class. An unseen link also ignored its libraries on Linux.
 /// The library has no inputs. Its 512 MiB estimate plus 25 percent gives 640 MiB.

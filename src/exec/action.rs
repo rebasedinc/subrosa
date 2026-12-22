@@ -2477,8 +2477,9 @@ impl Exec<'_> {
         (self.units.units[unit].id, run)
     }
 
-    /// Sets the memory demand and the unit of work of node `index` before the machine grants it a slot.
-    pub(super) fn admission(&self, index: usize, demand: &mut crate::format::admission::Demand) {
+    /// Sets the memory demand and the unit of work of node `index` before the machine grants it a slot. `miss` is the
+    /// action that waits, not a test.
+    pub(super) fn admission(&self, index: usize, miss: Option<&Miss>, demand: &mut crate::format::admission::Demand) {
         let work = match self.runs(index) {
             Runs::Test(test) => {
                 demand.unit = Some(self.scheduled[test].admission);
@@ -2511,10 +2512,17 @@ impl Exec<'_> {
             bytes
         };
         demand.memory = demand.memory.max(bytes);
-        demand.unit = Some(crate::format::admission::Unit {
-            key: self.units.units[unit].id,
-            work,
-        });
+        let mut key = self.units.units[unit].id;
+        // rustc needs far less memory to reuse its incremental state than to make it, so such a compile is another unit
+        // of work.
+        let place = miss.and_then(|miss| miss.place.as_ref());
+        if place.is_some_and(|(unit, plan)| self.store.has_slot(unit, plan.mode)) {
+            let mut warm = Encoder::new(Domain::Fingerprint);
+            warm.str("incremental");
+            warm.digest(&key);
+            key = warm.finish();
+        }
+        demand.unit = Some(crate::format::admission::Unit { key, work });
     }
 
     /// The process of action `index` in the directory of `miss`, and its argument file, when its arguments fit one.

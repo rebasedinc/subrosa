@@ -117,6 +117,13 @@ pub(super) struct Known<'a> {
 }
 
 impl Store {
+    /// Whether the slot of `unit` in `mode` holds the incremental state of an earlier compile.
+    pub(crate) fn has_slot(&self, unit: &Path, mode: &str) -> bool {
+        let mut dir = self.root.join(AREA).join(unit);
+        dir.as_mut_os_string().push(format!("-{mode}"));
+        dir.is_dir()
+    }
+
     /// A live operation can supply a sealed slot for a private copy under the shared slot lock.
     /// Only a completed operation can supply another operation with a slot by rename.
     /// A free operation lock without an end mark means that the writer stopped before completion.

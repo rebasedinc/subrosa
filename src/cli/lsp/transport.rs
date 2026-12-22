@@ -359,6 +359,8 @@ async fn run(client: &mut Client<'_>) -> io::Result<()> {
                     client.pulls = call.capability(&["textDocument", "diagnostic"]).is_some();
                     watches =
                         call.capability(&["workspace", "didChangeWatchedFiles", "dynamicRegistration"]) == Some("true");
+                    let operations = call.capability(&["workspace", "workspaceEdit", "resourceOperations"]);
+                    client.moves = operations.is_some_and(|operations| operations.contains(r#""rename""#));
                     phase = Phase::Ready;
                     let versioned = call.capability(&["workspace", "workspaceEdit", "documentChanges"]);
                     Ok(initialize(encoding, versioned == Some("true")))

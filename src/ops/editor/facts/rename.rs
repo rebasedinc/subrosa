@@ -2,8 +2,8 @@
 //! with its spelling. The compiler then checks the edit in a copy of the project (`ops::edit::candidate`), and the
 //! facts of that check must hold each saved reference at its moved place with its moved target. So a rename that the
 //! client gets compiles, and no name of the project takes another meaning. A field shorthand keeps the other of its two
-//! names: `field` becomes `new: field` for the field, and `field: new` for its value or its binding. A place that the
-//! facts miss fails that compile, and the rename declines with the error of rustc.
+//! names: `field` becomes `new: field` for the field, and `field: new` for its value or its binding. The file of a module
+//! moves with its name. A place that the facts miss fails that compile, and the rename declines with the error of rustc.
 
 use std::{
     collections::BTreeMap,
@@ -37,6 +37,8 @@ pub(crate) struct Renamable {
     places: Vec<Located>,
     /// The target is a field. A shorthand then keeps its value, and takes the new name before it.
     field: bool,
+    /// The file of a module that has its own file.
+    module: Option<PathBuf>,
 }
 
 /// A renamed place. The edit of a field shorthand starts at `from`, before the `ref` and `mut` of a binding, with the
@@ -58,11 +60,20 @@ impl Edited {
     }
 }
 
+/// The edit of a rename.
+pub(crate) struct Rename {
+    /// Each place that changes, with its new text, in the order of the files.
+    pub(crate) places: Vec<(Located, String)>,
+    /// Each file or directory that moves after those changes, with its new path: the file of a renamed module, and the
+    /// directory of its child modules.
+    pub(crate) moves: Vec<(PathBuf, PathBuf)>,
+}
+
 /// The renamed places of each file, in order.
 type Moved = BTreeMap<PathBuf, Vec<Edited>>;
 
-/// A place: the name of its file in the facts, and its bytes.
-type Spot<'a> = (&'a str, usize, usize);
+/// A place: the path of its file after the rename, and its bytes.
+type Spot<'a> = (&'a Path, usize, usize);
 
 /// A reference and its target. A definition with no place has its kind and its name.
 type Named<'a> = (Spot<'a>, Result<Spot<'a>, (&'a str, &'a str)>);
@@ -95,12 +106,17 @@ impl Facts {
         let Some(&(collected, place, target)) = found.first() else {
             return Err(declined("no name is at this position"));
         };
+        let mut module = None;
         let definition = match target {
             Target::Binding(_) => None,
             Target::Definition(index) => {
                 let (holder, definition) = self.best(collected, &collected.definitions[index as usize]);
                 let place = definition.name_place.filter(|_| definition.local);
                 let place = place.ok_or_else(|| declined("another crate defines this name"))?;
+                let body = definition
+                    .head
+                    .filter(|head| definition.kind == "module" && head.file != place.file);
+                module = body.map(|body| self.located(holder, body).file);
                 Some(self.located(holder, place).file)
             }
         };
@@ -109,7 +125,31 @@ impl Facts {
             definition,
             places,
             field: collected.field(target),
+            module,
         })
+    }
+
+    /// What moves when the module `old` with the file `body` gets the name `new`: its file, and the directory of its
+    /// child modules or of its `mod.rs`. A `#[path]` attribute can give the module another file name, which stays.
+    fn moves(&self, body: &Path, old: &str, new: &str) -> Vec<(PathBuf, PathBuf)> {
+        let bare = |name: &str| name.trim_start_matches("r#").to_owned();
+        let inside = body.file_name().is_some_and(|name| name == "mod.rs");
+        let dir = match inside {
+            true => body.parent().unwrap_or(body).to_owned(),
+            false => body.with_extension(""),
+        };
+        if dir.file_name().is_none_or(|name| *name != *bare(old)) {
+            return Vec::new();
+        }
+        let to = dir.with_file_name(bare(new));
+        let mut moves = Vec::new();
+        if !inside {
+            moves.push((body.to_owned(), to.with_extension("rs")));
+        }
+        if self.files.keys().any(|file| file.starts_with(&dir)) {
+            moves.push((dir, to));
+        }
+        moves
     }
 
     /// Whether a result holds a field shorthand at `place`.
@@ -168,8 +208,8 @@ impl Facts {
         Ok(facts)
     }
 
-    /// The edit that gives `target` the name `new`, after its candidate check: each place that changes, with its new
-    /// text. A place with another spelling, such as `Self` or the name of an import with `as`, keeps its text.
+    /// The edit that gives `target` the name `new`, after its candidate check. A place with another spelling, such as
+    /// `Self` or the name of an import with `as`, keeps its text.
     ///
     /// # Errors
     ///
@@ -182,7 +222,7 @@ impl Facts {
         request: &Request<'_>,
         target: Renamable,
         new: &str,
-    ) -> Result<Vec<(Located, String)>, Diagnostic> {
+    ) -> Result<Rename, Diagnostic> {
         let Some((_, plan, _)) = &self.key else {
             return Err(declined("no current check result holds this file"));
         };
@@ -208,7 +248,7 @@ impl Facts {
         let old = (read(file).await?.get(target.name.range.clone()))
             .ok_or_else(unreadable)?
             .to_vec();
-        let (mut kept, mut edits, mut moved) = (Vec::new(), Vec::new(), Moved::new());
+        let (mut kept, mut texts, mut moved) = (Vec::new(), BTreeMap::new(), Moved::new());
         for group in target.places.chunk_by(|a, b| a.file == b.file) {
             let file = &group[0].file;
             let saved = read(file).await?;
@@ -263,18 +303,47 @@ impl Facts {
                 kept.push((located, String::from_utf8(written).map_err(|_| unreadable())?));
             }
             text.extend_from_slice(saved.get(copied..).ok_or_else(unreadable)?);
-            let (Some(path), Ok(content)) = (file.to_str(), String::from_utf8(text)) else {
-                return Err(declined("a file of this name has a path or a text that is not UTF-8"));
-            };
-            edits.push(edits::Edit {
-                path: path.to_owned(),
-                base: Some(Sha256::of(&saved)),
-                content: Some(content),
-            });
+            texts.insert(file.clone(), (Sha256::of(&saved), text));
             moved.insert(file.clone(), places);
         }
-        if edits.is_empty() {
-            return Ok(kept);
+        if texts.is_empty() {
+            return Ok(Rename {
+                places: kept,
+                moves: Vec::new(),
+            });
+        }
+        let moves = (target.module.as_deref())
+            .map_or_else(Vec::new, |body| self.moves(body, &String::from_utf8_lossy(&old), new));
+        for (from, to) in &moves {
+            if runtime.list(to.clone()).await.1.is_ok() {
+                return Err(declined("a directory has the new name of the module").help("select another name"));
+            }
+            for file in self.files.keys().filter(|file| file.starts_with(from)) {
+                if !texts.contains_key(file) {
+                    let saved = read(file).await?;
+                    texts.insert(file.clone(), (Sha256::of(&saved), saved.to_vec()));
+                }
+            }
+        }
+        let mut edits = Vec::new();
+        for (file, (base, text)) in texts {
+            let to = after(&moves, &file);
+            let (Some(path), Some(new), Ok(content)) = (file.to_str(), to.to_str(), String::from_utf8(text)) else {
+                return Err(declined("a file of this name has a path or a text that is not UTF-8"));
+            };
+            let stays = file == to;
+            if !stays {
+                edits.push(edits::Edit {
+                    path: path.to_owned(),
+                    base: Some(base),
+                    content: None,
+                });
+            }
+            edits.push(edits::Edit {
+                path: new.to_owned(),
+                base: stays.then_some(base),
+                content: Some(content),
+            });
         }
         let copy = Request {
             start: file.parent().unwrap_or(file),
@@ -315,8 +384,17 @@ impl Facts {
         };
         for (unit, renamed) in runtime.blocking(0, decode).await {
             let known = &self.known[unit];
-            let same = (known.collected().zip(renamed.as_ref()))
-                .is_some_and(|(saved, renamed)| self.targets(saved, Some(&moved)) == self.targets(renamed, None));
+            let same = (known.collected().zip(renamed.as_ref())).is_some_and(|(saved, renamed)| {
+                let files = |held: &Collected, moves: &[(PathBuf, PathBuf)]| -> Vec<PathBuf> {
+                    let files = held
+                        .files
+                        .iter()
+                        .map(|file| path(&self.root, &self.packages, &file.name));
+                    files.map(|file| after(moves, &file)).collect()
+                };
+                let (before, now) = (files(saved, &moves), files(renamed, &[]));
+                self.targets(saved, &before, Some(&moved)) == self.targets(renamed, &now, None)
+            });
             if !same {
                 let reason = match renamed {
                     Some(_) => "the new name gives another meaning to a name of the crate",
@@ -325,12 +403,12 @@ impl Facts {
                 return Err(declined(&format!("{reason} `{}`", known.record.krate)).help("select another name"));
             }
         }
-        Ok(kept)
+        Ok(Rename { places: kept, moves })
     }
 
-    /// Each reference of `collected` with its target, in order: each place by the name of its file and its bytes after
-    /// the renamed places `moved`.
-    fn targets<'a>(&self, collected: &'a Collected, moved: Option<&Moved>) -> Vec<Named<'a>> {
+    /// Each reference of `collected` with its target, in order: each place by the path of its file in `files` and its
+    /// bytes after the renamed places `moved`.
+    fn targets<'a>(&self, collected: &'a Collected, files: &'a [PathBuf], moved: Option<&Moved>) -> Vec<Named<'a>> {
         // The renamed places of each file of the facts, each with the bytes that the edit adds through its end.
         let moved: Vec<Vec<(&Edited, isize)>> = (collected.files.iter())
             .map(|file| {
@@ -347,7 +425,7 @@ impl Facts {
         // The place of a name, or with `field` of the name of a field.
         let spot = |place: Place, field: bool| {
             let (start, end) = (place.start as usize, place.end as usize);
-            let name = collected.files[place.file as usize].name.as_str();
+            let name = files[place.file as usize].as_path();
             // The last renamed place that ends at or before this end moves it.
             let moved = &moved[place.file as usize];
             let last = moved
@@ -384,6 +462,20 @@ impl Facts {
         named.sort_unstable();
         named
     }
+}
+
+/// The path of `file` after `moves`.
+fn after(moves: &[(PathBuf, PathBuf)], file: &Path) -> PathBuf {
+    let moved = |(from, to): &(PathBuf, PathBuf)| {
+        let rest = file.strip_prefix(from).ok()?;
+        // A join with no name adds a separator.
+        Some(if rest.as_os_str().is_empty() {
+            to.clone()
+        } else {
+            to.join(rest)
+        })
+    };
+    moves.iter().find_map(moved).unwrap_or_else(|| file.to_owned())
 }
 
 /// The first byte of the `ref` and the `mut` before a binding of `text`, by the first byte of each such binding.

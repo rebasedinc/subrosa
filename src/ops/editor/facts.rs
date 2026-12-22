@@ -38,6 +38,8 @@ mod edit;
 mod members;
 mod rename;
 
+pub(crate) use rename::Rename;
+
 use edit::{Change, Edit, Position, Reach};
 
 /// A symbol search gives at most this number of definitions, as rust-analyzer does.

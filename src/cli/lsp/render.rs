@@ -11,7 +11,7 @@ use crate::{
     exec::Given,
     format::{json::Writer, rustc::Span},
     ops::editor::{
-        facts::{Answer, Located},
+        facts::{Answer, Located, Rename},
         syntax::{Report, ResultKind},
         workspace::Source,
     },
@@ -465,10 +465,10 @@ pub(super) fn renamable(name: &Located, encoding: Encoding) -> String {
     out.finish()
 }
 
-/// The reply to `textDocument/rename`: each of `places` with its new text, in the order of their files. Each document
-/// has the version that `version` gives for its file, and a file that is not open has none.
+/// The reply to `textDocument/rename`: the changes of each document, then each file that moves. Each document has the
+/// version that `version` gives for its file, and a file that is not open has none.
 pub(super) fn renamed(
-    places: &[(Located, String)],
+    edit: &Rename,
     encoding: Encoding,
     version: impl Fn(&Path) -> Option<i32>,
 ) -> Result<String, Fault> {
@@ -476,9 +476,10 @@ pub(super) fn renamed(
     out.object_start();
     out.key("documentChanges");
     out.array_start();
-    for group in places.chunk_by(|a, b| a.0.file == b.0.file) {
+    let uri = |file: &Path| message::uri(file).ok_or_else(|| Fault::failed("SR8302: a file of this name has no URI"));
+    for group in edit.places.chunk_by(|a, b| a.0.file == b.0.file) {
         let file = &group[0].0.file;
-        let uri = message::uri(file).ok_or_else(|| Fault::failed("SR8302: a file of this name has no URI"))?;
+        let uri = uri(file)?;
         out.object_start();
         out.key("textDocument");
         out.object_start();
@@ -504,6 +505,17 @@ pub(super) fn renamed(
         out.object_end();
         fits(&out)?;
     }
+    for (from, to) in &edit.moves {
+        out.object_start();
+        out.key("kind");
+        out.string("rename");
+        for (key, file) in [("oldUri", from), ("newUri", to)] {
+            out.key(key);
+            out.string(&uri(file)?);
+        }
+        out.object_end();
+    }
+    fits(&out)?;
     out.array_end();
     out.object_end();
     Ok(out.finish())

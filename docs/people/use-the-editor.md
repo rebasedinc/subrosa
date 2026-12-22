@@ -43,7 +43,7 @@ To use rustfmt, set `engine = "rustfmt"` under `[format]` in the root `subrosa.t
 - Type errors appear when you save.
 - A rename needs each open file saved. The compiler checks the renamed code in a copy of the project before your
   editor gets the edit, so a rename can take as long as a save check. A rename that does not compile, or that
-  gives a name another meaning, declines and gives its reason.
+  gives a name another meaning, declines and gives its reason. The rename of a module also moves its files.
 - Auto-import, signature help and inlay hints are not available yet.
 - RustRover and the JetBrains Rust plugin are not supported. Their own analysis shows each finding and completion a
   second time.

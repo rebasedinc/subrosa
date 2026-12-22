@@ -152,7 +152,7 @@ impl Server {
         let capabilities = if encoding == "utf-8" {
             r#"{"general":{"positionEncodings":["utf-8","utf-16"]},"textDocument":{"diagnostic":{}},"window":{"workDoneProgress":true}}"#
         } else {
-            r#"{"textDocument":{"diagnostic":{}},"window":{"workDoneProgress":true},"workspace":{"workspaceEdit":{"documentChanges":true}}}"#
+            r#"{"textDocument":{"diagnostic":{}},"window":{"workDoneProgress":true},"workspace":{"workspaceEdit":{"documentChanges":true,"resourceOperations":["rename"]}}}"#
         };
         let response = self.call(
             "initialize",
@@ -1640,6 +1640,40 @@ fn a_rename_of_a_trait_item_changes_each_impl() {
         "size",
         &[(&main, "null", app), (&lib, "1", edits)],
         &[],
+    );
+    server.close();
+}
+
+/// Contract: the rename of a module also moves its file and the directory of its child modules, after the changes of the
+/// documents (task 14a, V6).
+/// Catches an edit that leaves the file at the old name, which rustc rejects with E0583, and an edit that moves the file
+/// and leaves its child modules.
+/// Oracle: the columns of each `shape`, counted by hand, and the two files that the Rust reference gives a module:
+/// `form.rs`, with its child modules below `form/`.
+#[test]
+fn a_rename_of_a_module_moves_its_files() {
+    let root = Scratch::new("lsp-rename-module");
+    let util = "pub mod shape;\n\npub fn area() -> u32 {\n    shape::square::side() * 2\n}\n";
+    root.write("util/src/shape.rs", "pub mod square;\n");
+    root.write("util/src/shape/square.rs", "pub fn side() -> u32 {\n    3\n}\n");
+    root.write(
+        "app/src/main.rs",
+        "fn main() {\n    println!(\"{}\", util::area());\n}\n",
+    );
+    let lib = uri(&root, "util/src/lib.rs");
+    let mut server = saved_util(&root, util);
+    let moved = |from: &str, to: &str| {
+        let (from, to) = (uri(&root, from), uri(&root, to));
+        format!(r#"{{"kind":"rename","oldUri":"{from}","newUri":"{to}"}}"#)
+    };
+    server.renames(
+        &at(&lib, 0, 10),
+        "form",
+        &[(&lib, "1", &[(0, (8, 13), "form"), (3, (4, 9), "form")])],
+        &[
+            &moved("util/src/shape.rs", "util/src/form.rs"),
+            &moved("util/src/shape", "util/src/form"),
+        ],
     );
     server.close();
 }

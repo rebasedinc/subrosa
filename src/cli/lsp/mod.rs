@@ -300,6 +300,8 @@ struct Client<'s> {
     progress: bool,
     /// Whether the client pulls the syntax diagnostics. The server pushes them to another client.
     pulls: bool,
+    /// Whether the client applies an edit that moves a file.
+    moves: bool,
     workspace: Option<Workspace>,
     open: BTreeMap<String, Buffer<'s>>,
     /// The open documents that wait for the result of a save, in the order of their saves.
@@ -320,6 +322,7 @@ impl<'s> Client<'s> {
             encoding,
             progress: false,
             pulls: true,
+            moves: false,
             workspace: None,
             open: BTreeMap::new(),
             saved: Vec::new(),
@@ -796,9 +799,14 @@ impl<'s> Client<'s> {
             target = (facts.renamable(self.runtime, &open, document).await).map_err(declined)?;
         }
         let facts = self.facts.as_ref().ok_or(Fault::STALE)?;
-        let places = (facts.rename(self.runtime, &self.request, target, &new).await).map_err(declined)?;
+        let edit = (facts.rename(self.runtime, &self.request, target, &new).await).map_err(declined)?;
+        if !edit.moves.is_empty() && !self.moves {
+            return Err(Fault::failed(
+                "SR8302: this rename moves the file of a module, which this editor does not support",
+            ));
+        }
         let version = |file: &Path| (self.open.values().find(|doc| doc.path == file)).map(|doc| doc.version);
-        render::renamed(&places, self.encoding, version)
+        render::renamed(&edit, self.encoding, version)
     }
 
     async fn answer(&mut self, call: &Call, deadline: Instant) -> Result<String, Fault> {

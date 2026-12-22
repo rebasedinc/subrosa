@@ -798,7 +798,7 @@ impl<'s> Client<'s> {
         let facts = self.facts.as_ref().ok_or(Fault::STALE)?;
         let places = (facts.rename(self.runtime, &self.request, target, &new).await).map_err(declined)?;
         let version = |file: &Path| (self.open.values().find(|doc| doc.path == file)).map(|doc| doc.version);
-        render::renamed(&places, &new, self.encoding, version)
+        render::renamed(&places, self.encoding, version)
     }
 
     async fn answer(&mut self, call: &Call, deadline: Instant) -> Result<String, Fault> {

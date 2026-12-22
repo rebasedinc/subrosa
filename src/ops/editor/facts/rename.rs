@@ -6,6 +6,7 @@
 
 use std::{
     collections::BTreeMap,
+    ops::Range,
     path::{Path, PathBuf},
 };
 
@@ -35,8 +36,9 @@ pub(crate) struct Renamable {
     places: Vec<Located>,
 }
 
-/// The end of each renamed place of a file, in order.
-type Moved = BTreeMap<PathBuf, Vec<usize>>;
+/// The renamed places of each file, in order: the saved bytes of each name, and the length of the name that the edit
+/// writes there.
+type Moved = BTreeMap<PathBuf, Vec<(Range<usize>, usize)>>;
 
 /// A place: the name of its file in the facts, and its bytes.
 type Spot<'a> = (&'a str, usize, usize);
@@ -125,8 +127,8 @@ impl Facts {
         Ok(facts)
     }
 
-    /// The places of `target` that take the name `new`, after the candidate check of that edit. A place with another
-    /// spelling, such as `Self` or the name of an import with `as`, keeps its text.
+    /// The edit that gives `target` the name `new`, after its candidate check: each place that changes, with its new
+    /// text. A place with another spelling, such as `Self` or the name of an import with `as`, keeps its text.
     ///
     /// # Errors
     ///
@@ -139,7 +141,7 @@ impl Facts {
         request: &Request<'_>,
         target: Renamable,
         new: &str,
-    ) -> Result<Vec<Located>, Diagnostic> {
+    ) -> Result<Vec<(Located, String)>, Diagnostic> {
         let Some((_, plan, _)) = &self.key else {
             return Err(declined("no current check result holds this file"));
         };
@@ -193,8 +195,9 @@ impl Facts {
                 base: Some(Sha256::of(&saved)),
                 content: Some(content),
             });
-            moved.insert(file.clone(), named.iter().map(|place| place.range.end).collect());
-            kept.extend(named.into_iter().cloned());
+            let places = named.iter().map(|place| (place.range.clone(), new.len()));
+            moved.insert(file.clone(), places.collect());
+            kept.extend(named.into_iter().map(|place| (place.clone(), new.to_owned())));
         }
         if edits.is_empty() {
             return Ok(kept);
@@ -236,12 +239,10 @@ impl Facts {
                 .map(|(unit, dir)| (unit, dir.and_then(facts)))
                 .collect::<Vec<_>>()
         };
-        let sizes = (new.len().saturating_sub(old.len()), old.len().saturating_sub(new.len()));
         for (unit, renamed) in runtime.blocking(0, decode).await {
             let known = &self.known[unit];
-            let same = (known.collected().zip(renamed.as_ref())).is_some_and(|(saved, renamed)| {
-                self.targets(saved, Some(&moved), sizes) == self.targets(renamed, None, sizes)
-            });
+            let same = (known.collected().zip(renamed.as_ref()))
+                .is_some_and(|(saved, renamed)| self.targets(saved, Some(&moved)) == self.targets(renamed, None));
             if !same {
                 let reason = match renamed {
                     Some(_) => "the new name gives another meaning to a name of the crate",
@@ -254,24 +255,35 @@ impl Facts {
     }
 
     /// Each reference of `collected` with its target, in order: each place by the name of its file and its bytes after
-    /// the renamed places `moved`, each of which adds `sizes.0` bytes and removes `sizes.1`.
-    fn targets<'a>(
-        &self,
-        collected: &'a Collected,
-        moved: Option<&Moved>,
-        (added, removed): (usize, usize),
-    ) -> Vec<Named<'a>> {
-        let ends: Vec<Option<&Vec<usize>>> = (collected.files.iter())
-            .map(|file| moved?.get(&path(&self.root, &self.packages, &file.name)))
+    /// the renamed places `moved`.
+    fn targets<'a>(&self, collected: &'a Collected, moved: Option<&Moved>) -> Vec<Named<'a>> {
+        // The renamed places of each file of the facts, each with the bytes that the edit adds through its end.
+        let moved: Vec<Vec<(&Range<usize>, usize, isize)>> = (collected.files.iter())
+            .map(|file| {
+                let places = moved.and_then(|moved| moved.get(&path(&self.root, &self.packages, &file.name)));
+                let mut grown = 0;
+                (places.into_iter().flatten())
+                    .map(|(name, length)| {
+                        grown += length.cast_signed() - name.len().cast_signed();
+                        (name, *length, grown)
+                    })
+                    .collect()
+            })
             .collect();
         let spot = |place: Place| {
-            let at = |byte: u32| {
-                let byte = byte as usize;
-                let before = ends[place.file as usize].map_or(0, |ends| ends.partition_point(|&end| end <= byte));
-                (byte + before * added).saturating_sub(before * removed)
-            };
-            let file = &collected.files[place.file as usize];
-            (file.name.as_str(), at(place.start), at(place.end))
+            let (start, end) = (place.start as usize, place.end as usize);
+            // The last renamed place that ends at or before this end moves it. A renamed place has its new length.
+            let moved = &moved[place.file as usize];
+            let last = moved.partition_point(|(name, ..)| name.end <= end).checked_sub(1);
+            let last = last.map(|last| moved[last]);
+            let length = (last.filter(|(name, ..)| **name == (start..end)))
+                .map_or_else(|| end.saturating_sub(start), |held| held.1);
+            let end = end.saturating_add_signed(last.map_or(0, |held| held.2));
+            (
+                collected.files[place.file as usize].name.as_str(),
+                end.saturating_sub(length),
+                end,
+            )
         };
         let mut named: Vec<_> = (collected.references.iter())
             .map(|reference| {

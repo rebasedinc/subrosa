@@ -465,11 +465,10 @@ pub(super) fn renamable(name: &Located, encoding: Encoding) -> String {
     out.finish()
 }
 
-/// The reply to `textDocument/rename`: `new` at each of `places`, which are in the order of their files. Each document
+/// The reply to `textDocument/rename`: each of `places` with its new text, in the order of their files. Each document
 /// has the version that `version` gives for its file, and a file that is not open has none.
 pub(super) fn renamed(
-    places: &[Located],
-    new: &str,
+    places: &[(Located, String)],
     encoding: Encoding,
     version: impl Fn(&Path) -> Option<i32>,
 ) -> Result<String, Fault> {
@@ -477,8 +476,8 @@ pub(super) fn renamed(
     out.object_start();
     out.key("documentChanges");
     out.array_start();
-    for group in places.chunk_by(|a, b| a.file == b.file) {
-        let file = &group[0].file;
+    for group in places.chunk_by(|a, b| a.0.file == b.0.file) {
+        let file = &group[0].0.file;
         let uri = message::uri(file).ok_or_else(|| Fault::failed("SR8302: a file of this name has no URI"))?;
         out.object_start();
         out.key("textDocument");
@@ -493,12 +492,12 @@ pub(super) fn renamed(
         out.object_end();
         out.key("edits");
         out.array_start();
-        for place in group {
+        for (place, text) in group {
             out.object_start();
             out.key("range");
             range(&mut out, place, encoding);
             out.key("newText");
-            out.string(new);
+            out.string(text);
             out.object_end();
         }
         out.array_end();

@@ -236,6 +236,19 @@ fn private_dir(path: &Path, uid: libc::uid_t) -> io::Result<()> {
     Ok(())
 }
 
+/// Returns the private root of this user in the memory filesystem of the host.
+///
+/// # Errors
+///
+/// The host has no such filesystem, or another user owns the root.
+#[cfg(target_os = "linux")]
+pub(crate) fn memory_root() -> io::Result<PathBuf> {
+    let uid = user();
+    let root = PathBuf::from(format!("/dev/shm/sr-{uid}"));
+    private_dir(&root, uid)?;
+    Ok(root)
+}
+
 /// Returns a short, private root on the default macOS temporary volume for paths that hold Unix sockets.
 /// An explicit `TMPDIR` at another path gives `None`.
 ///

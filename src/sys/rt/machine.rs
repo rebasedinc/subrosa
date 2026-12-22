@@ -22,6 +22,8 @@ pub(super) use custody::Exclusive;
 pub(super) use delegation::{Inherited, Scope};
 #[cfg(windows)]
 pub(crate) use host::helper_program;
+#[cfg(target_os = "linux")]
+pub(crate) use host::memory_root;
 #[cfg(unix)]
 pub(crate) use host::private_root;
 #[cfg(target_os = "macos")]

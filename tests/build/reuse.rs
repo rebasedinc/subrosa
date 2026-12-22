@@ -1816,6 +1816,51 @@ fn machine_lease_a_final_case_precedes_an_independent_failure() {
     }
 }
 
+/// Contract: the trace records of a command never stay in the memory of the host. A command that a person kills leaves
+/// them, and the next command removes them. Catches records that take memory until the next boot. Oracle: the memory map
+/// of the case names its record (`proc_pid_maps(5)`), which is below `/dev/shm` on a host with room there.
+#[cfg(target_os = "linux")]
+#[test]
+fn machine_lease_the_next_command_removes_the_records_of_a_killed_one() {
+    let case = r#"
+#[test] fn waits() {
+    let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+    let record = maps.split_whitespace().find(|word| word.contains(".records/")).unwrap();
+    std::fs::write("name", record).unwrap();
+    std::fs::rename("name", "records").unwrap();
+    std::fs::File::open("gate").unwrap().lock_shared().unwrap();
+}
+"#;
+    let scratch = reuse_cases("records-killed", case);
+    let gate = fs::File::create(scratch.0.join("util/gate")).unwrap();
+    gate.lock().unwrap();
+    let name = scratch.0.join("util/records");
+    let records = || {
+        let record = fs::read_to_string(&name).unwrap();
+        fs::remove_file(&name).unwrap();
+        std::path::Path::new(&record).ancestors().nth(2).unwrap().to_owned()
+    };
+    let child = scratch.command(&["test"]).stdout(std::process::Stdio::null()).spawn();
+    let mut child = super::reaped::Reaped(Some(child.unwrap()));
+    super::await_file(&name, child.0.as_mut().unwrap(), &name);
+    let mut killed = child.0.take().unwrap();
+    killed.kill().unwrap();
+    killed.wait().unwrap();
+    let left = records();
+    assert!(left.is_dir(), "{}", left.display());
+    gate.unlock().unwrap();
+    let output = scratch.sr(&["test"]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let own = records();
+    let stays = [left, own].map(|dir| dir.starts_with("/dev/shm") && dir.exists());
+    assert_eq!(stays, [false, false]);
+}
+
 /// The workspace of a test of the cost of reuse: the crate `cases` of the package `util` holds `cases`.
 fn reuse_cases(name: &str, cases: &str) -> Scratch {
     let scratch = Scratch::new(name);

@@ -601,6 +601,7 @@ impl Store {
             id: id.to_owned(),
             dir,
             reports: std::sync::OnceLock::new(),
+            memory: std::sync::OnceLock::new(),
             _lock: lock,
             next: AtomicU64::new(0),
             slots: Mutex::default(),
@@ -1486,6 +1487,43 @@ impl Drop for Private {
     }
 }
 
+/// Makes the directory of the operation `id` in the memory of the host, with its crash-released lock. The directory goes
+/// before its lock. A command that a signal ended leaves its directory, and the next one removes it here.
+#[cfg(target_os = "linux")]
+fn memory(id: &str) -> io::Result<(Private, crate::sys::fs::Lock)> {
+    let root = crate::sys::rt::memory_root()?;
+    for left in fs::read_dir(&root)? {
+        let left = left?.path();
+        if left.extension().is_none() && !crate::sys::fs::held(&left.join("operation")) {
+            // Its command can remove it at the same time. What stays goes with the next command, or with the boot.
+            drop(fs::remove_dir_all(left));
+        }
+    }
+    // The directory takes its name once its lock is held, so a name with no held lock has no owner.
+    let (new, dir) = (root.join(format!("{id}.new")), Private(root.join(id)));
+    fs::create_dir(&new)?;
+    let lock = crate::sys::fs::operation_lock(&new.join("operation.lock"))?;
+    fs::rename(&new, &dir.0)?;
+    Ok((dir, lock))
+}
+
+/// Only Linux has a memory filesystem that each host mounts.
+#[cfg(not(target_os = "linux"))]
+fn memory(_: &str) -> io::Result<(Private, crate::sys::fs::Lock)> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// The directory of the trace records of one test process ([`Operation::records`]). It goes with this value.
+#[derive(Debug)]
+pub(crate) struct Records(Private);
+
+impl Records {
+    /// The prefix that the records take.
+    pub(crate) fn prefix(&self) -> PathBuf {
+        self.0.0.join("r")
+    }
+}
+
 /// The private files of one operation and its crash-released lock.
 #[derive(Debug)]
 pub(crate) struct Operation {
@@ -1493,6 +1531,8 @@ pub(crate) struct Operation {
     dir: PathBuf,
     /// Remove reports before releasing the lock, including on cancellation.
     reports: std::sync::OnceLock<Private>,
+    /// The directory for trace records in the memory of the host, when the host has one ([`memory`]).
+    memory: std::sync::OnceLock<Option<(Private, crate::sys::fs::Lock)>>,
     _lock: crate::sys::fs::Lock,
     next: AtomicU64,
     /// Each incremental slot that the operation took, for its flush.
@@ -1540,6 +1580,20 @@ impl Operation {
     pub(crate) fn report(&self, extension: &str) -> PathBuf {
         let next = self.next.fetch_add(1, Ordering::Relaxed);
         self.reports().join(format!("{next}.{extension}"))
+    }
+
+    /// A new private directory for the trace records of one test process. It is in memory while the host has room there
+    /// for the longest record. A test that syncs its files then never waits for the records of the other tests, which
+    /// would share the journal of its disk.
+    pub(crate) fn records(&self) -> io::Result<Records> {
+        let next = self.next.fetch_add(1, Ordering::Relaxed);
+        let memory = self.memory.get_or_init(|| memory(&self.id).ok()).as_ref();
+        let parent = (memory.map(|(dir, _)| dir.0.clone()))
+            .filter(|dir| crate::sys::fs::free(dir).is_ok_and(|(_, left)| left >= crate::format::trace::BOUND as u64))
+            .unwrap_or_else(|| self.reports());
+        let dir = parent.join(format!("{next}.records"));
+        fs::create_dir(&dir).at(&dir)?;
+        Ok(Records(Private(dir)))
     }
 
     /// Makes each file of `dir` read-only, computes its tree digest, and settles its time ([`walk`]). `run` marks the

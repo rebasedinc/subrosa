@@ -10,6 +10,8 @@ mod mutex;
 pub(crate) use machine::action_limit;
 #[cfg(windows)]
 pub(crate) use machine::helper_program;
+#[cfg(target_os = "linux")]
+pub(crate) use machine::memory_root;
 #[cfg(unix)]
 pub(crate) use machine::private_root;
 #[cfg(target_os = "macos")]

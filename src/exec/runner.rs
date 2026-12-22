@@ -1556,7 +1556,8 @@ async fn executed(
         .await
         .map_err(|error| Err(unstarted(&spec.program, &error)))?;
     let result = run(&spec).await;
-    draft.read(runtime, &spec, records).await;
+    draft.read(runtime, &spec).await;
+    drop(records);
     result
 }
 

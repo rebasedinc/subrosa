@@ -8,10 +8,10 @@ use crate::{
         action::{self, Exec},
         trace,
     },
-    store::Operation,
+    store::{Operation, Records},
     sys::{process::ProcessSpec, rt},
 };
-use std::{cell::RefCell, io, path::PathBuf, sync::Arc};
+use std::{cell::RefCell, io, sync::Arc};
 
 /// The watch of the native test processes of one run unit of a draft.
 ///
@@ -48,33 +48,37 @@ impl Draft {
         }
     }
 
-    /// `spec` as the watch runs it, with the prefix of its records. A process with a trace of its own keeps that
-    /// trace. Each other process gets the tracer, and keeps its temporary directory. Its records take a new
-    /// directory, so their read lists no record of another process.
+    /// `spec` as the watch runs it. A process with a trace of its own keeps that trace. Each other process gets the
+    /// tracer, and keeps its temporary directory. Its records go with the second value.
     ///
     /// # Errors
     ///
     /// The build has no tracer, or the directory cannot be made. The process then does not start.
-    pub(super) async fn traced(&self, runtime: &rt::Context, spec: &ProcessSpec) -> io::Result<(ProcessSpec, PathBuf)> {
+    pub(super) async fn traced(
+        &self,
+        runtime: &rt::Context,
+        spec: &ProcessSpec,
+    ) -> io::Result<(ProcessSpec, Option<Records>)> {
         let Some((tracer, operation)) = &self.traced else {
             return Err(io::Error::other("the build has no tracer for the tests of a draft"));
         };
         let mut run = spec.clone();
-        if let Some(observation) = &spec.observation {
-            return Ok((run, observation.prefix.clone()));
+        if spec.observation.is_some() {
+            return Ok((run, None));
         }
-        let dir = operation.report("draft");
-        let made = dir.clone();
-        runtime.blocking(0, move || std::fs::create_dir(made)).await?;
-        let prefix = dir.join("r");
-        run.observation = Some(tracer.observation(&prefix, (None, None), None));
-        Ok((run, prefix))
+        let operation = Arc::clone(operation);
+        let records = runtime.blocking(0, move || operation.records()).await?;
+        run.observation = Some(tracer.observation(&records.prefix(), (None, None), None));
+        Ok((run, Some(records)))
     }
 
-    /// Reads the records at `prefix` of the process `spec`, which ended. The watch keeps SR5038 for a write that the
-    /// rule of `spec` refused. The read classifies at most [`trace::REFUSED`] paths. With that count, another refused
-    /// write can exist, so the watch keeps SR5038 then too.
-    pub(super) async fn read(&self, runtime: &rt::Context, spec: &ProcessSpec, prefix: PathBuf) {
+    /// Reads the records of the process `spec`, which ended. The watch keeps SR5038 for a write that the rule of `spec`
+    /// refused. The read classifies at most [`trace::REFUSED`] paths. With that count, another refused write can exist,
+    /// so the watch keeps SR5038 then too.
+    pub(super) async fn read(&self, runtime: &rt::Context, spec: &ProcessSpec) {
+        let Some(prefix) = spec.observation.as_ref().map(|observation| observation.prefix.clone()) else {
+            return;
+        };
         let (budget, writes, keeps) = (runtime.buffers().clone(), spec.writes.clone(), spec.keeps.clone());
         let read = move || {
             let paths = trace::refused(&prefix, &budget, |_| {});

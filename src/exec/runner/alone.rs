@@ -15,7 +15,7 @@ use crate::{
         trace,
     },
     project::{CaseSettings, TestSettings},
-    store::{Observed, Operation, Store},
+    store::{Observed, Operation, Records, Store},
     sys::{
         process::{self, ProcessSpec, Status},
         rt::{self, Token},
@@ -683,7 +683,16 @@ async fn attempts_alone(
                 }
             },
         };
-        let run = traced.map(|(traced, _)| trace_case(traced, &mut spec, temporary, (given, &unit)));
+        let run = match traced {
+            Some((traced, _)) => match trace_case(runtime, traced, &mut spec, temporary, (given, &unit)).await {
+                Ok(run) => Some(run),
+                Err(status) => {
+                    ran.status = status;
+                    return ran;
+                }
+            },
+            None => None,
+        };
         let seed = run.as_ref().and_then(|(_, seed)| *seed);
         let (begun, started) = (Instant::now(), crate::sys::fs::changes_from());
         let result = executed((runtime, stop, &child.0), &spec, (true, lone.draft)).await;
@@ -734,12 +743,12 @@ async fn attempts_alone(
             }
         }
         let mut fresh = None;
-        if let (Some((traced, first)), Some((prefix, _)), false) = (traced, &run, stopped) {
+        if let (Some((traced, first)), Some((records, _)), false) = (traced, run, stopped) {
             let passed = ran.case == Case::Passed && ran.flaky.is_none() && matches!(ran.status, Ok(Status::Exited(0)));
             let micros = crate::sys::rt::micros(ran.duration);
             let (keyed, host, reason) = keyed(
                 (runtime, &store, lone.inputs),
-                (traced, first, prefix),
+                (traced, first, records),
                 (passed, micros, ran.leaked, verified.map(|(origin, _)| origin.key)),
                 (started, temporary),
             )
@@ -792,32 +801,35 @@ fn with_temporary(spec: &mut ProcessSpec, temporary: &Path) {
 }
 
 /// The process `spec` under the trace of `traced`, with `temporary` as its temporary directory ([`with_temporary`]),
-/// and its records under a new prefix of the operation. It takes the seed `given`, else a new seed from the entropy of
+/// and its records in a new directory of the operation. It takes the seed `given`, else a new seed from the entropy of
 /// the host. A host that gives none leaves the process with no seed, so the entropy of the host serves it and marks its
-/// trace. Gives the prefix of its records, and its seed.
-fn trace_case(
+/// trace. Gives the directory of its records, and its seed.
+async fn trace_case(
+    runtime: &rt::Context,
     traced: &reuse::Traced,
     spec: &mut ProcessSpec,
     temporary: &Path,
     (given, unit): (Option<u64>, &str),
-) -> (PathBuf, Option<u64>) {
-    let prefix = traced.operation.report("");
+) -> LaunchResult<(Records, Option<u64>)> {
+    let operation = Arc::clone(&traced.operation);
+    let records = (runtime.blocking(0, move || operation.records()).await)
+        .map_err(|error| Err(unstarted(&traced.operation.reports(), &error)))?;
     let mut bytes = [0; 8];
     let seed = given.or_else(|| crate::sys::entropy::fill(&mut bytes).then(|| u64::from_le_bytes(bytes)));
     let entropy = seed.map(|seed| trace::Seed { seed, case: unit });
-    spec.observation = Some(traced.tracer.observation(&prefix, (None, Some(temporary)), entropy));
-    (prefix, seed)
+    spec.observation = Some((traced.tracer).observation(&records.prefix(), (None, Some(temporary)), entropy));
+    Ok((records, seed))
 }
 
 /// A shared process keeps its private environment when a saved exclusion omits the trace.
 /// Its tree holds the optional tracer, the first key, the private temporary
-/// directory, the seed that it is given, and its name in a sentence, which keys its entropy. It keeps the prefix of
+/// directory, the seed that it is given, and its name in a sentence, which keys its entropy. It keeps the directory of
 /// the records, the seed, and the start of its last process.
 pub(super) struct Tree {
     trace: Option<(reuse::Traced, B3, Option<u64>)>,
     temporary: Option<PathBuf>,
     unit: String,
-    last: Option<(PathBuf, Option<u64>, i64)>,
+    last: Option<(Records, Option<u64>, i64)>,
 }
 
 /// The reused pass that a run of one process runs fresh (`--verify-reuse`), traced or not: its record, the inputs that
@@ -914,10 +926,10 @@ impl Tree {
         ran: (bool, u64, bool, Option<B3>),
         ended: bool,
     ) -> (Option<B3>, Option<Entropy>, Reason, Result<Observed, Reason>) {
-        let found = match (&self.trace, &self.last, &self.temporary, ended) {
-            (Some((traced, first, _)), Some((prefix, seed, started)), Some(temporary), true) => {
-                let held = (traced, *first, prefix.as_path());
-                let (keyed, host, reason) = keyed((runtime, store, inputs), held, ran, (*started, temporary)).await;
+        let found = match (&self.trace, self.last, &self.temporary, ended) {
+            (Some((traced, first, _)), Some((records, seed, started)), Some(temporary), true) => {
+                let held = (traced, *first, records);
+                let (keyed, host, reason) = keyed((runtime, store, inputs), held, ran, (started, temporary)).await;
                 let entropy = seed.map(|seed| Entropy {
                     seed,
                     failed: None,
@@ -964,21 +976,21 @@ pub(super) async fn start(
     let Some((traced, _, given)) = &tree.trace else {
         return executed((runtime, stop, token), &run, (true, draft)).await;
     };
-    let (prefix, seed) = trace_case(traced, &mut run, temporary, (*given, &tree.unit));
+    let (records, seed) = trace_case(runtime, traced, &mut run, temporary, (*given, &tree.unit)).await?;
     let started = crate::sys::fs::changes_from();
     let result = executed((runtime, stop, token), &run, (true, draft)).await;
-    tree.last = result.as_ref().ok().map(|_| (prefix, seed, started));
+    tree.last = result.as_ref().ok().map(|_| (records, seed, started));
     result
 }
 
 /// Only a result with complete input evidence can enter the result store.
 async fn keyed(
     (runtime, store, inputs): (&rt::Context, &Store, reuse::Inputs<'_>),
-    (traced, first, prefix): (&reuse::Traced, B3, &Path),
+    (traced, first, records): (&reuse::Traced, B3, Records),
     (passed, micros, leaked, verifying): (bool, u64, bool, Option<B3>),
     (started, temporary): (i64, &Path),
 ) -> (Result<(B3, Observed), Reason>, bool, Reason) {
-    let trace = observed_tree(runtime, traced, prefix, temporary).await;
+    let trace = observed_tree(runtime, traced, records, temporary).await;
     let host = trace.entropy;
     if let Some(policy) = traced.forced {
         return (Err(policy), host, policy);
@@ -1013,13 +1025,18 @@ fn out_of_memory(unit: &str, peak: u64) -> Diagnostic {
 }
 
 /// The same evidence applies to ordinary cases and isolation comparisons.
-async fn observed_tree(runtime: &rt::Context, traced: &reuse::Traced, prefix: &Path, temporary: &Path) -> trace::Trace {
-    let (tracer, prefix) = (Arc::clone(&traced.tracer), prefix.to_path_buf());
+async fn observed_tree(
+    runtime: &rt::Context,
+    traced: &reuse::Traced,
+    records: Records,
+    temporary: &Path,
+) -> trace::Trace {
+    let tracer = Arc::clone(&traced.tracer);
     let (root, top, temporary) = (traced.root.clone(), traced.top.clone(), temporary.to_path_buf());
     let read = move || {
         trace::read(
             &tracer,
-            &prefix,
+            &records.prefix(),
             (&root, top.as_deref()),
             &[],
             (None, Some(&temporary), None),
@@ -1107,10 +1124,12 @@ pub(super) async fn compare(
         spec.deadline = Some(Duration::from_micros(micros) + Duration::from_secs(10));
         let temporary = runtime.blocking(0, private_temporary).await.ok()?;
         with_temporary(&mut spec, &temporary);
-        let (prefix, _) = trace_case(traced, &mut spec, &temporary, (Some(seed), &unit));
+        let (records, _) = trace_case(runtime, traced, &mut spec, &temporary, (Some(seed), &unit))
+            .await
+            .ok()?;
         let result = executed((runtime, stop, &child.0), &spec, (true, lone.draft)).await;
         drop(child);
-        let trace = observed_tree(runtime, traced, &prefix, &temporary).await;
+        let trace = observed_tree(runtime, traced, records, &temporary).await;
         // Failed cleanup leaves only this private directory on disk.
         runtime
             .blocking(0, move || drop(std::fs::remove_dir_all(temporary)))

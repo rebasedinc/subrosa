@@ -1567,8 +1567,9 @@ impl Linked {
             links: (units.units.iter())
                 .map(|unit| linked(unit).map(|(_, library)| library).collect())
                 .collect(),
+            // rustc takes no `-` in the name of a crate.
             crates: (units.units.iter())
-                .map(|unit| names.text(unit.krate).to_owned())
+                .map(|unit| names.text(unit.krate).replace('-', "_"))
                 .collect(),
         }
     }

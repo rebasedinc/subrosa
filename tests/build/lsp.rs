@@ -1833,13 +1833,14 @@ fn navigation_reaches_an_item_of_a_package_of_the_store() {
 }
 
 /// A server whose saved check covers `one/src/main.rs` with the text `app`, in a package `app` that depends on the
-/// package `leaf` of a local index, whose tree the store already holds. Also gives that tree, relative to `root`.
+/// packages `leaf` and `oak-tree` of a local index, whose trees the store already holds. Also gives the tree of `leaf`,
+/// relative to `root`.
 fn saved_with_leaf(root: &Scratch, app: &str) -> (Server, String) {
     fs::remove_file(root.0.join("subrosa.toml")).unwrap();
     root.write(
         "one/subrosa.toml",
         &format!(
-            "[package]\nname = \"app\"\n\n[deps]\nleaf = \"1\"\n\n[toolchain]\nchannel = \"{}\"\n",
+            "[package]\nname = \"app\"\n\n[deps]\nleaf = \"1\"\noak-tree = \"1\"\n\n[toolchain]\nchannel = \"{}\"\n",
             pinned::channel()
         ),
     );
@@ -1859,6 +1860,13 @@ fn saved_with_leaf(root: &Scratch, app: &str) -> (Server, String) {
          \x20       #[allow(dead_code)]\n        fn private(&self) {}\n    }\n}\n\n\
          #[doc(hidden)]\npub fn hidden() {}\n\n#[allow(dead_code)]\nfn private() {}\n",
     );
+    root.write("registry/oa/k-/oak-tree", &registry_line("oak-tree", "", '8'));
+    let oak = registry_tree("oak-tree", '8');
+    root.write(
+        &format!("{oak}/Cargo.toml"),
+        "[package]\nname = \"oak-tree\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+    );
+    root.write(&format!("{oak}/src/lib.rs"), "pub fn rings() -> u32 {\n    8\n}\n");
     let index = format!("index={}", root.0.join("registry").display());
     let mut server = Server::with(root, &["--set", &index]);
     server.initialize("utf-16");
@@ -1884,8 +1892,8 @@ fn saved_with_leaf(root: &Scratch, app: &str) -> (Server, String) {
 /// and V5 step 1). The names come from the metadata of each library, with no second check of its source. After a type,
 /// the list has its variants and `new`, its other constructors, its other functions with the functions of the traits in
 /// scope that it implements, then its methods. After a module in a function body, its functions come first. Catches a
-/// missing crate, a private or `#[doc(hidden)]` name of another crate, a name of another holder, a wrong kind or order,
-/// and a path whose first name the saved file resolves to nothing.
+/// missing crate, also one with a dash in its name, a private or `#[doc(hidden)]` name of another crate, a name of
+/// another holder, a wrong kind or order, and a path whose first name the saved file resolves to nothing.
 /// Oracle: the items that the sources of the fixture declare, `HashMap::with_capacity` of the standard library, and
 /// the rule of the Rust reference that each module of a crate can name a private import of its root.
 #[test]
@@ -1922,6 +1930,7 @@ fn completion_lists_the_public_names_of_a_path() {
             &[("with_capacity", 2), ("with_capacity_and_hasher", 2)],
         ),
         (8, "crate::", &[("helper", 3), ("main", 3), ("HashMap", 22)]),
+        (9, "oak_tree::", &[("rings", 3)]),
     ] {
         // The name goes on a new line of `main`, which the saved check never saw.
         let text = app.replacen("    println!", &format!("    {typed}\n    println!"), 1);

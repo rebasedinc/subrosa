@@ -1719,17 +1719,56 @@ fn a_rename_of_a_module_moves_its_files() {
     server.close();
 }
 
+/// Contract: a rename follows a name into the macros that take it (task 14a, V6). `offset_of!` names a field, and a field of
+/// that field. A macro can also make a longer name of it, such as `with_size`, which no token spells. The rename then needs
+/// the compiler, which shows each use of that name.
+/// Catches an edit that leaves a field in an `offset_of!`, an edit that gives it the name of the other field there, and
+/// an edit that changes the name of a generated method and not its calls.
+/// Oracle: the line and the columns of each name, counted by hand. rustc gives E0599 at line 28 for the method that the
+/// macro no longer makes.
+#[test]
+fn a_rename_follows_a_name_into_a_macro() {
+    let root = Scratch::new("lsp-rename-macro");
+    let util = "#![feature(macro_metavar_expr_concat)]\n\n\
+                pub struct Edge {\n    pub start: u64,\n    pub end: u32,\n}\n\n\
+                pub struct Unit {\n    pub size: u32,\n    pub edge: Edge,\n}\n\n\
+                pub const END: usize = std::mem::offset_of!(Unit, edge.end);\n\n\
+                macro_rules! with {\n    ($of:ident, $name:ident) => {\n        impl $of {\n            \
+                pub fn ${concat(with_, $name)}(self) -> u32 {\n                self.$name\n            }\n        \
+                }\n    };\n}\n\n\
+                with!(Unit, size);\n\n\
+                pub fn made(unit: Unit) -> u32 {\n    let made = unit.with_size();\n    made * 2\n}\n";
+    root.write("app/src/main.rs", "fn main() {\n    println!(\"{}\", util::END);\n}\n");
+    let lib = uri(&root, "util/src/lib.rs");
+    let mut server = saved_util(&root, util);
+    let edits: &[Edit<'_>] = &[(4, (8, 11), "stop"), (12, (55, 58), "stop")];
+    server.renames(&at(&lib, 4, 8), "stop", &[(&lib, "1", edits)], &[]);
+    let edits: &[Edit<'_>] = &[(9, (8, 12), "side"), (12, (50, 54), "side")];
+    server.renames(&at(&lib, 12, 51), "side", &[(&lib, "1", edits)], &[]);
+    let file = ["util", "src", "lib.rs"]
+        .join(std::path::MAIN_SEPARATOR_STR)
+        .replace('\\', "\\\\");
+    let made = "no method named `with_size` found for struct `Unit` in the current scope";
+    server.declines(
+        &at(&lib, 8, 8),
+        "extent",
+        &format!("the renamed code does not compile: {file}:28: {made}"),
+    );
+    server.close();
+}
+
 /// Contract: a rename that the facts prove starts no compile (task 14a, V6), so it also serves a host that starts no
 /// build script of a draft. The proof covers an item with its uses in another member, a method whose new name only a
-/// parameter has, and a binding of two alternatives with its use in a format string. A use behind a `cfg` that the
-/// check does not enable keeps the old name. A name that an item has already, and a use that no compile resolved, still
-/// need the compiler. A host that cannot run that check declines, and gives the place that needs it.
+/// parameter has, a binding of two alternatives with its use in a format string, and a type with the name of its derive.
+/// A use behind a `cfg` that the check does not enable keeps the old name. A name that an item has already, and a use
+/// that no compile resolved, still need the compiler: the input of `stringify!`, the list of an attribute, and a macro
+/// with no call. A host that cannot run that check declines, and gives the place that needs it.
 /// Catches a rename that declines in each project with a build script on Linux and Windows, or with code for another
 /// host. Also catches an edit that gives two functions one name, one that leaves the inline argument of a format
-/// string, and one that leaves the second alternative of a pattern.
+/// string, one that leaves the second alternative of a pattern, and one that leaves a parameter in its attribute.
 /// Oracle: the line and the columns of each name, counted by hand in the two sources. The host rule is that of
-/// `edit::assert_refused`: only macOS starts the build script of a draft. There, rustc gives E0428 at line 14, and
-/// `stringify!` takes any name.
+/// `edit::assert_refused`: only macOS starts the build script of a draft. There, rustc gives E0428 at line 14, and it
+/// compiles none of the three uses.
 #[test]
 fn a_rename_that_the_facts_prove_starts_no_compile() {
     let root = Scratch::new("lsp-rename-proof");
@@ -1741,7 +1780,14 @@ fn a_rename_that_the_facts_prove_starts_no_compile() {
                 pub fn hidden() -> u32 {\n    1\n}\n\n\
                 #[cfg(any())]\npub fn gated() -> Result<u32, u32> {\n    Ok(hidden())\n}\n\n\
                 #[cfg_attr(any(), expect(dead_code, reason = \"hidden from view\"))]\n\
-                pub fn label() -> &'static str {\n    stringify!(label)\n}\n";
+                pub fn label() -> &'static str {\n    stringify!(label)\n}\n\n\
+                #[cfg_attr(any(), skip(count))]\npub fn kept(count: u32) -> u32 {\n    #[cfg(any())]\n    \
+                assert_eq!(count, hidden());\n    count\n}\n\n\
+                pub trait Shrink {\n    fn shrink(&self) -> u32;\n}\n\n\
+                #[macro_export]\nmacro_rules! shrinks {\n    ($of:ty) => {\n        \
+                impl $crate::Shrink for $of {\n            fn shrink(&self) -> u32 {\n                1\n            \
+                }\n        }\n    };\n}\n\n\
+                #[derive(std::fmt::Debug)]\npub struct Debug(pub u32);\n";
     root.write("util/build.rs", "fn main() {}\n");
     root.write(
         "app/src/main.rs",
@@ -1776,13 +1822,30 @@ fn a_rename_that_the_facts_prove_starts_no_compile() {
         false => format!("{file}:14: `text` is already a name. {refused}"),
     };
     server.declines(&at(&lib, 8, 8), "text", &twice);
-    match cfg!(target_os = "macos") {
-        true => server.renames(&at(&lib, 29, 8), "mark", &[(&lib, "1", &[(29, (7, 12), "mark")])], &[]),
-        false => {
-            let unknown = format!("{file}:31: the facts do not know this use of `label`. {refused}");
-            server.declines(&at(&lib, 29, 8), "mark", &unknown);
+    let [label, count, shrink]: [&[Edit<'_>]; 3] = [
+        &[(29, (7, 12), "mark")],
+        &[(34, (12, 17), "total"), (37, (4, 9), "total")],
+        &[(41, (7, 13), "reduce")],
+    ];
+    for (name, new, edits, line, old) in [
+        (at(&lib, 29, 8), "mark", label, 31, "label"),
+        (at(&lib, 34, 13), "total", count, 34, "count"),
+        (at(&lib, 41, 8), "reduce", shrink, 49, "shrink"),
+    ] {
+        match cfg!(target_os = "macos") {
+            true => server.renames(&name, new, &[(&lib, "1", edits)], &[]),
+            false => {
+                let unknown = format!("{file}:{line}: the facts do not know this use of `{old}`. {refused}");
+                server.declines(&name, new, &unknown);
+            }
         }
     }
+    server.renames(
+        &at(&lib, 56, 12),
+        "Shown",
+        &[(&lib, "1", &[(56, (11, 16), "Shown")])],
+        &[],
+    );
     server.renames(
         &at(&lib, 19, 8),
         "shown",

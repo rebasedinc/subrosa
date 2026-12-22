@@ -4,6 +4,7 @@
 //! with the old spelling.
 
 use std::{
+    collections::BTreeMap,
     ops::Range,
     path::{Path, PathBuf},
 };
@@ -88,6 +89,7 @@ impl Facts {
     ///    something else too, and no macro of the project takes a field shorthand of it, whose edit adds tokens.
     /// 2. No token `new` is a name of the class of the target.
     /// 3. No macro, glob import or other crate gives a name `new` of that class.
+    /// 4. The project uses no name that a macro can make from `old`, such as `with_old` of a derive.
     ///
     /// Code that the check does not compile stays out, as it does in the compiler check of a copy.
     pub(super) async fn unproved(
@@ -96,7 +98,7 @@ impl Facts {
         target: &Renamable,
         (old, new): (&str, &str),
     ) -> Option<String> {
-        let names = (bare(old), bare(new));
+        let names = (bare(old), new);
         let project = |file: &&PathBuf| file.starts_with(&self.root) && !file.starts_with(&self.store);
         let files: Vec<&PathBuf> = match target.definition {
             Some(_) => self.files.keys().filter(project).collect(),
@@ -119,12 +121,16 @@ impl Facts {
 
     /// The reason of [`Self::unproved`] that no token shows.
     fn unseen(&self, target: &Renamable, (old, new): (&str, &str)) -> Option<String> {
-        // The facts hold no call of a macro, and the compiler finds `main` by its name. rustc normalizes a name that is
-        // not ASCII, so two spellings can be one name.
-        let hidden = target.mixed || old == "main" || !old.is_ascii() || !new.is_ascii();
+        // The facts hold no call of a macro. The compiler finds `main` by its name, and `write!` finds `write_fmt`.
+        // rustc normalizes a name that is not ASCII, so two spellings can be one name.
+        let hidden = target.mixed || matches!(old, "main" | "write_fmt") || !old.is_ascii() || !new.is_ascii();
         if hidden || matches!(target.kind, "macro" | "attribute" | "crate") {
             return Some(format!("the facts do not show each use of `{old}`"));
         }
+        if let Some(made) = target.definition.as_ref().and_then(|_| self.made(old)) {
+            return Some(format!("a macro can make the name `{made}` from `{old}`"));
+        }
+        let new = bare(new);
         let class = Class::of(target.kind);
         let kind = |held: &Collected, index: u32| held.definitions[index as usize].kind;
         let member = |held: &Collected| {
@@ -167,7 +173,8 @@ impl Facts {
     }
 
     /// The first token of `file`, whose text is `text`, that keeps the facts from the proof, with the reason.
-    fn clash(&self, file: &Path, text: &str, target: &Renamable, (old, new): (&str, &str)) -> Option<(usize, String)> {
+    fn clash(&self, file: &Path, text: &str, target: &Renamable, (old, name): (&str, &str)) -> Option<(usize, String)> {
+        let new = bare(name);
         if !text.contains(old) && !text.contains(new) {
             return None;
         }
@@ -185,33 +192,23 @@ impl Facts {
         let class = Class::of(target.kind);
         let (sites, mut dead) = (sites(text, &tokens), None);
         for (index, (kind, range)) in tokens.iter().enumerate() {
-            let near = |at: Option<usize>| at.and_then(|at| tokens.get(at)).map(|(kind, _)| *kind);
-            let [before, first] = [1, 2].map(|count| near(index.checked_sub(count)));
-            let [after, last] = [1, 2].map(|count| near(index.checked_add(count)));
-            let is = |kind: Option<Kind>, byte: u8| kind == Some(Kind::Punct(byte));
-            let (site, group) = sites[index];
-            let attribute = matches!(site, Site::Attribute | Site::Inert);
             if range.start < scope.start || scope.end < range.end {
                 continue;
             }
-            let word = text.get(range.clone()).unwrap_or_default();
+            let near = |count: isize| {
+                let token = index.checked_add_signed(count).and_then(|at| tokens.get(at));
+                token.and_then(|(_, range)| text.get(range.clone())).unwrap_or_default()
+            };
+            let (word, (site, _)) = (near(0), sites[index]);
             let (unknown, taken) = match kind {
                 Kind::Ident | Kind::RawIdent if bare(word) == old || bare(word) == new => {
                     let classes = self.classes(file, range);
-                    // The words of an attribute, the variables of a macro and the name of its call name no such target.
-                    let other = attribute
-                        || is(before, b'$')
-                        || is(after, b'!') && !is(last, b'=')
-                        || match class {
-                            Class::Method => !is(before, b'.') && !is(before, b':'),
-                            // A field comes after `.`, or in the braces of a struct, also after `ref` or `mut`.
-                            Class::Field => {
-                                let first = matches!(before, Some(Kind::Punct(b'{' | b',') | Kind::Keyword));
-                                !is(before, b'.') && !(group == b'{' && first)
-                            }
-                            // A name after one `.` is a member, and a name before one `:` is a field or a parameter.
-                            Class::Scope => is(before, b'.') && !is(first, b'.') || is(after, b':') && !is(last, b':'),
-                        };
+                    let other = other(
+                        class,
+                        target.definition.is_none(),
+                        sites[index],
+                        [-2, -1, 1, 2].map(near),
+                    );
                     let unknown = classes.is_empty() && !other;
                     // A macro can take a field shorthand for a name alone.
                     let short =
@@ -228,7 +225,7 @@ impl Facts {
                     )
                 }
                 // The calls of a proc macro name the function that gives it.
-                Kind::Ident if attribute && word.starts_with("proc_macro") => {
+                Kind::Ident if site == Site::Attribute && word.starts_with("proc_macro") => {
                     (target.kind == "function" && *file == *target.declared.file, false)
                 }
                 Kind::Literal(Literal::Str | Literal::RawStr) => {
@@ -241,11 +238,11 @@ impl Facts {
                             || after == Some(b'$') && !before.is_some_and(identifier)
                     };
                     let format = class == Class::Scope && matches!(site, Site::Call | Site::Plain);
-                    let captured = format && holds(word, old, captures) && !self.inside(file, range);
+                    // A format string takes no `r#`.
+                    let captured = format && holds(word, old, captures) && (name != new || !self.inside(file, range));
                     // An attribute of a derive can name an item in a string, such as `#[serde(with = "module")]`. The
                     // text of a reason names none.
-                    let key = index.checked_sub(2).and_then(|at| text.get(tokens[at].1.clone()));
-                    let named = site == Site::Attribute && key != Some("reason") && holds(word, old, whole);
+                    let named = site == Site::Attribute && near(-2) != "reason" && holds(word, old, whole);
                     // An attribute, or a macro such as `include_str!`, can name the file or the directory of a module.
                     let starts = |before: Option<u8>, _: Option<u8>| !before.is_some_and(identifier);
                     let ends = |_: Option<u8>, after: Option<u8>| !after.is_some_and(identifier);
@@ -334,7 +331,7 @@ impl Facts {
             };
             let named = (start..end).any(|at| {
                 matches!(tokens[at].0, Kind::Ident | Kind::RawIdent)
-                    && sites[at].0 == Site::Code
+                    && matches!(sites[at].0, Site::Code | Site::Plain)
                     && !punct(at + 1, b'!')
             });
             let code = first.start..last.end;
@@ -343,6 +340,25 @@ impl Facts {
             }
         }
         dead
+    }
+
+    /// A name that the project uses and that a macro can make from the name `old`: it holds the words of `old`, and its
+    /// definition has no place, because no token spells it.
+    fn made(&self, old: &str) -> Option<&str> {
+        let old = words(old);
+        let made: BTreeMap<[u8; 16], &str> = (self.collected())
+            .flat_map(|held| &held.definitions)
+            .filter(|made| made.local && made.name_place.is_none() && words(&made.name).contains(&old))
+            .map(|made| (made.id, made.name.as_str()))
+            .collect();
+        let used = |held: &Collected| {
+            (held.references.iter()).find_map(|reference| match reference.target {
+                Target::Definition(index) => made.get(&held.definitions[index as usize].id).copied(),
+                Target::Binding(_) => None,
+            })
+        };
+        // Most projects have no such definition, so they need no pass over the references.
+        (!made.is_empty()).then(|| self.collected().find_map(used)).flatten()
     }
 
     /// The class of each name that a result has at the bytes `range` of `file`.
@@ -373,6 +389,50 @@ impl Facts {
     }
 }
 
+/// Whether a token that the facts do not know cannot name the target: a `local`, or an item of `class`. `near` has the
+/// two tokens before it and the two after it.
+fn other(class: Class, local: bool, (site, group): (Site, u8), near: [&str; 4]) -> bool {
+    let [first, before, after, last] = near;
+    let key = after == "=" && last != "=" && before != ".";
+    // The variables of a macro and the name of its call name no such target.
+    before == "$"
+        || after == "!" && last != "="
+        || match (site, class) {
+            (Site::Inert, _) => true,
+            // The path, the flags and the keys of an attribute name no item. A list can name a local, as `skip(name)`.
+            (Site::Attribute, _) => {
+                let listed = local && matches!(before, "(" | ",") && !key && after != "(";
+                group == b'[' || !listed && !matches!(before, "=" | "." | ":")
+            }
+            // The key of an argument, as in `info!(name = value)`, names no such target. A macro can take a member at
+            // each other place, as `offset_of!` does.
+            (Site::Call | Site::Include, _) if key => true,
+            (Site::Call | Site::Include, Class::Field | Class::Method) => false,
+            (_, Class::Method) => !matches!(before, "." | ":" | "fn"),
+            // A field comes after `.`, or in the braces of a struct.
+            (_, Class::Field) => {
+                before != "." && !(group == b'{' && matches!(before, "{" | "," | "ref" | "mut" | "pub"))
+            }
+            // A name after one `.` is a member, and a name before one `:` is a field or a parameter.
+            (_, Class::Scope) => before == "." && first != "." || after == ":" && last != ":",
+        }
+}
+
+/// The words of `name` in lowercase, each between two `_`: `_with_size_` for `with_size` and `WithSize`.
+fn words(name: &str) -> String {
+    let bytes = name.as_bytes();
+    let lower = |at: Option<usize>| at.and_then(|at| bytes.get(at)).is_some_and(u8::is_ascii_lowercase);
+    let mut words = String::from("_");
+    for (at, char) in name.char_indices() {
+        let starts = char.is_ascii_uppercase() && (lower(at.checked_sub(1)) || lower(Some(at + 1)));
+        if starts && !words.ends_with('_') {
+            words.push('_');
+        }
+        words.push(char.to_ascii_lowercase());
+    }
+    words + "_"
+}
+
 /// Where each token of `tokens` is in the source `text`, and the bracket that opens the group around it.
 fn sites(text: &str, tokens: &Tokens) -> Vec<(Site, u8)> {
     let word = |index: usize| {
@@ -393,6 +453,8 @@ fn sites(text: &str, tokens: &Tokens) -> Vec<(Site, u8)> {
                 let hash = before == Some(Kind::Punct(b'#')) || bang && first == Some(Kind::Punct(b'#'));
                 let called = bang && matches!(first, Some(Kind::Ident | Kind::RawIdent));
                 let site = match around.0 {
+                    // Each name of a `derive` is a macro.
+                    Site::Attribute if word(index.wrapping_sub(1)) == "derive" => Site::Inert,
                     Site::Attribute | Site::Inert | Site::Include | Site::Call => around.0,
                     // The strings of `#[path]` and `#[cfg]` name no item.
                     Site::Code | Site::Plain if open == b'[' && hash => match word(index + 1) {

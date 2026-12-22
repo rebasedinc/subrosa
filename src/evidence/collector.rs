@@ -1127,6 +1127,24 @@ impl<'tcx> Visitor<'tcx> for Facts<'tcx> {
                     self.fields(typeck.qpath_res(qpath, expr.hir_id), typeck.expr_ty_opt(expr), named, owner);
                 }
             }
+            // `offset_of!` names a field, then a field of that field. The field of an enum has its variant before it.
+            hir::ExprKind::OffsetOf(_, named) => {
+                let data = self.typeck.and_then(|typeck| typeck.offset_of_data().get(expr.hir_id));
+                let mut named = named.iter();
+                for (ty, variant, field) in data.into_iter().flatten() {
+                    let ty::Adt(adt, _) = ty.kind() else {
+                        // The number of a tuple field names no definition.
+                        named.next();
+                        continue;
+                    };
+                    let variant = adt.variant(*variant);
+                    let defs = [adt.is_enum().then_some(variant.def_id), Some(variant.fields[*field].did)];
+                    for (def, &ident) in defs.into_iter().flatten().zip(named.by_ref()) {
+                        let target = Target::Def(self.def(def));
+                        self.reference(ident, target, owner);
+                    }
+                }
+            }
             _ => {}
         }
         intravisit::walk_expr(self, expr);

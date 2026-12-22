@@ -1121,7 +1121,9 @@ impl<'tcx> Visitor<'tcx> for Facts<'tcx> {
             }
             hir::ExprKind::Struct(qpath, fields, _) => {
                 if let Some(typeck) = self.typeck {
-                    let named = fields.iter().map(|field| (field.hir_id, field.ident));
+                    // rustc writes the range `start..end` as a struct whose fields have the places of its bounds.
+                    let written = fields.iter().filter(|field| field.ident.span.desugaring_kind().is_none());
+                    let named = written.map(|field| (field.hir_id, field.ident));
                     self.fields(typeck.qpath_res(qpath, expr.hir_id), typeck.expr_ty_opt(expr), named, owner);
                 }
             }

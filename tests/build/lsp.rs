@@ -1549,7 +1549,8 @@ fn a_rename_keeps_the_other_name_of_a_field_shorthand() {
                 pub fn total(of: &$of) -> u32 {\n            let $of { $($field),* } = of;\n            \
                 0 $(+ *$field)*\n        }\n    };\n}\n\n\
                 pub struct Pair {\n    pub left: u32,\n    pub right: u32,\n}\n\n\
-                total!(Pair { left, right });\n";
+                total!(Pair { left, right });\n\n\
+                pub fn tail(start: usize, text: &str) -> &str {\n    &text[start..]\n}\n";
     root.write(
         "app/src/main.rs",
         "fn main() {\n    let util::Point { x: left, .. } = util::point(1, 2);\n    println!(\"{left}\");\n}\n",
@@ -1598,6 +1599,13 @@ fn a_rename_keeps_the_other_name_of_a_field_shorthand() {
         &at(&lib, 25, 9),
         "first",
         &[(&lib, "1", &[(25, (8, 12), "first"), (29, (14, 18), "first")])],
+        &[],
+    );
+    // A range is no shorthand, although rustc reads it as `RangeFrom { start: start }`.
+    server.renames(
+        &at(&lib, 31, 13),
+        "begin",
+        &[(&lib, "1", &[(31, (12, 17), "begin"), (32, (10, 15), "begin")])],
         &[],
     );
     let named = server.call(

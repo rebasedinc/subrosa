@@ -404,6 +404,31 @@ impl<'tcx> Facts<'tcx> {
         }
     }
 
+    /// Records the names `named` of fields in a struct expression of the type `ty` whose path names `res`: each one
+    /// names the field of the struct, of the union or of the variant.
+    fn fields(
+        &mut self,
+        res: Res,
+        ty: Option<Ty<'tcx>>,
+        named: impl Iterator<Item = (HirId, Ident)>,
+        owner: hir::OwnerId,
+    ) {
+        // A struct or a union has one variant, also through `Self` or a type alias. `variant_of_res` stops the
+        // compiler for a resolution other than a variant.
+        let variant = match (ty.map(|ty| ty.kind()), res) {
+            (Some(ty::Adt(adt, _)), _) if adt.is_struct() || adt.is_union() => adt.non_enum_variant(),
+            (Some(ty::Adt(adt, _)), Res::Def(DefKind::Variant, _)) => adt.variant_of_res(res),
+            _ => return,
+        };
+        let Some(typeck) = self.typeck else { return };
+        for (id, ident) in named {
+            if let Some(def) = typeck.opt_field_index(id).and_then(|index| variant.fields.get(index)) {
+                let target = Target::Def(self.def(def.did));
+                self.reference(ident, target, owner);
+            }
+        }
+    }
+
     fn resolved(&mut self, ident: Ident, res: Res, owner: hir::OwnerId) {
         match res {
             Res::Def(kind, id) if !matches!(kind, DefKind::Use | DefKind::Impl { .. }) => {
@@ -1072,26 +1097,10 @@ impl<'tcx> Visitor<'tcx> for Facts<'tcx> {
                 }
             }
             hir::ExprKind::Struct(qpath, fields, _) => {
-                // A struct or a union has one variant, also through `Self` or a type alias. `variant_of_res` stops the
-                // compiler for a resolution other than a variant.
-                let res = self.typeck.map(|typeck| typeck.qpath_res(qpath, expr.hir_id));
-                if let Some(typeck) = self.typeck
-                    && let Some(ty) = typeck.expr_ty_opt(expr)
-                    && let ty::Adt(adt, _) = ty.kind()
-                    && let Some(variant) = match res {
-                        _ if adt.is_struct() || adt.is_union() => Some(adt.non_enum_variant()),
-                        Some(res @ Res::Def(DefKind::Variant, _)) => Some(adt.variant_of_res(res)),
-                        _ => None,
-                    }
-                {
-                    for field in fields.iter().filter(|field| !field.is_shorthand) {
-                        if let Some(index) = typeck.opt_field_index(field.hir_id)
-                            && let Some(def) = variant.fields.get(index)
-                        {
-                            let target = Target::Def(self.def(def.did));
-                            self.reference(field.ident, target, owner);
-                        }
-                    }
+                if let Some(typeck) = self.typeck {
+                    let named = fields.iter().filter(|field| !field.is_shorthand);
+                    let named = named.map(|field| (field.hir_id, field.ident));
+                    self.fields(typeck.qpath_res(qpath, expr.hir_id), typeck.expr_ty_opt(expr), named, owner);
                 }
             }
             _ => {}

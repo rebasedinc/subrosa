@@ -170,11 +170,90 @@ impl Server {
         self.notify("initialized", "{}");
     }
 
+    /// The reply to a rename of the name at `at` to `new`. A rename can wait for a compiler check, which can outlast the
+    /// five seconds of [`Self::call`].
+    fn rename(&mut self, at: &str, new: &str) -> String {
+        self.send(&format!(
+            r#"{{"jsonrpc":"2.0","method":"textDocument/rename","id":"rename","params":{{{at},"newName":"{new}"}}}}"#
+        ));
+        loop {
+            if let Some(body) = self.message(120)
+                && body.contains(r#""id":"rename""#)
+            {
+                break body;
+            }
+        }
+    }
+
+    /// The rename of the name at `at` to `new` must decline with `reason`.
+    fn declines(&mut self, at: &str, new: &str, reason: &str) {
+        let body = self.rename(at, new);
+        let message = format!(r#""message":"SR8302: {reason}""#);
+        assert!(body.contains(r#""code":-32803"#) && body.contains(&message), "{body}");
+    }
+
+    /// The rename of the name at `at` to `new` must give the edits of each document of `documents`, then `moves`.
+    fn renames(&mut self, at: &str, new: &str, documents: &[Document<'_>], moves: &[&str]) {
+        let body = self.rename(at, new);
+        let documents = documents.iter().map(|(uri, version, edits)| {
+            let edits: Vec<String> = (edits.iter())
+                .map(|&(line, columns, text)| format!(r#"{{"range":{},"newText":"{text}"}}"#, range(line, columns)))
+                .collect();
+            let edits = edits.join(",");
+            format!(r#"{{"textDocument":{{"uri":"{uri}","version":{version}}},"edits":[{edits}]}}"#)
+        });
+        let changes: Vec<String> = documents.chain(moves.iter().map(|&moved| moved.to_owned())).collect();
+        let expected = format!(r#"{{"documentChanges":[{}]}}"#, changes.join(","));
+        assert_eq!(Json::parse(&body).get("result"), &Json::parse(&expected), "{body}");
+    }
+
     fn close(mut self) {
         assert_eq!(self.call("shutdown", "null").get("result"), &Json::Null);
         self.notify("exit", "null");
         assert_eq!(exit_of(self.child.0.take().unwrap(), "sr lsp").code(), Some(0));
     }
+}
+
+/// An edit: its line, its columns and its text.
+type Edit<'a> = (u8, (u8, u8), &'a str);
+
+/// The edits of a document: its URI, its version and each edit.
+type Document<'a> = (&'a str, &'a str, &'a [Edit<'a>]);
+
+/// The members of a request at a position of the document `uri`.
+fn at(uri: &str, line: u8, column: u8) -> String {
+    format!(r#""textDocument":{{"uri":"{uri}"}},"position":{{"line":{line},"character":{column}}}"#)
+}
+
+/// The columns `start` to `end` of `line`.
+fn range(line: u8, (start, end): (u8, u8)) -> String {
+    format!(r#"{{"start":{{"line":{line},"character":{start}}},"end":{{"line":{line},"character":{end}}}}}"#)
+}
+
+/// A server with the open document `util/src/lib.rs`, whose text is `util`, after a clean saved check.
+fn saved_util(root: &Scratch, util: &str) -> Server {
+    root.write("util/src/lib.rs", util);
+    let lib = uri(root, "util/src/lib.rs");
+    let mut server = Server::new(root);
+    server.initialize("utf-16");
+    server.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{lib}","languageId":"rust","version":1,"text":"{}"}}}}"#,
+            util.replace('"', "\\\"").replace('\n', "\\n")
+        ),
+    );
+    server.notify(
+        "textDocument/didSave",
+        &format!(r#"{{"textDocument":{{"uri":"{lib}"}}}}"#),
+    );
+    let clean = server.pushed(PUBLISH);
+    assert_eq!(
+        (clean.get("uri").text(), clean.get("diagnostics")),
+        (lib.as_str(), &Json::Array(vec![]))
+    );
+    server.checked();
+    server
 }
 
 fn uri(root: &Scratch, file: &str) -> String {
@@ -1415,81 +1494,30 @@ fn a_rename_gives_its_checked_edit_or_its_reason() {
     let util = "pub fn area(side: u32) -> u32 {\n    side * side\n}\n\n\
                 pub fn twice(side: u32) -> u32 {\n    area(side) + area(side)\n}\n\n\
                 pub fn sum(first: u32) -> u32 {\n    let second = 1;\n    first + second\n}\n";
-    root.write("util/src/lib.rs", util);
     root.write(
         "app/src/main.rs",
         "fn main() {\n    println!(\"{}\", util::area(2));\n}\n",
     );
     let (lib, main) = (uri(&root, "util/src/lib.rs"), uri(&root, "app/src/main.rs"));
-    let mut server = Server::new(&root);
-    server.initialize("utf-16");
-    server.notify(
-        "textDocument/didOpen",
-        &format!(
-            r#"{{"textDocument":{{"uri":"{lib}","languageId":"rust","version":1,"text":"{}"}}}}"#,
-            util.replace('\n', "\\n")
-        ),
-    );
-    server.notify(
-        "textDocument/didSave",
-        &format!(r#"{{"textDocument":{{"uri":"{lib}"}}}}"#),
-    );
-    let clean = server.pushed(PUBLISH);
-    assert_eq!(
-        (clean.get("uri").text(), clean.get("diagnostics")),
-        (lib.as_str(), &Json::Array(vec![]))
-    );
-    server.checked();
-    let at = |line: u8, column: u8| {
-        format!(r#""textDocument":{{"uri":"{lib}"}},"position":{{"line":{line},"character":{column}}}"#)
-    };
-    let range = |line: u8, (start, end): (u8, u8)| {
-        format!(r#"{{"start":{{"line":{line},"character":{start}}},"end":{{"line":{line},"character":{end}}}}}"#)
-    };
-    let prepared = server.call("textDocument/prepareRename", &format!("{{{}}}", at(5, 5)));
+    let mut server = saved_util(&root, util);
+    let prepared = server.call("textDocument/prepareRename", &format!("{{{}}}", at(&lib, 5, 5)));
     assert_eq!(prepared.get("result"), &Json::parse(&range(5, (4, 8))));
-    // A rename waits for a compiler check, which can outlast the five seconds of `Server::call`.
-    let rename = |server: &mut Server, line: u8, column: u8, new: &str| {
-        let params = format!(r#"{{{},"newName":"{new}"}}"#, at(line, column));
-        server.send(&format!(
-            r#"{{"jsonrpc":"2.0","method":"textDocument/rename","id":"rename","params":{params}}}"#
-        ));
-        loop {
-            if let Some(body) = server.message(120)
-                && body.contains(r#""id":"rename""#)
-            {
-                break body;
-            }
-        }
-    };
     // `app` has no open document, so only the rename checks it.
-    let renamed = rename(&mut server, 0, 8, "square");
-    let edit = |line: u8, columns: (u8, u8)| format!(r#"{{"range":{},"newText":"square"}}"#, range(line, columns));
-    let expected = format!(
-        r#"{{"documentChanges":[{{"textDocument":{{"uri":"{main}","version":null}},"edits":[{}]}},{{"textDocument":{{"uri":"{lib}","version":1}},"edits":[{},{},{}]}}]}}"#,
-        edit(1, (25, 29)),
-        edit(0, (7, 11)),
-        edit(5, (4, 8)),
-        edit(5, (17, 21))
+    let edits: &[Edit<'_>] = &[(0, (7, 11), "square"), (5, (4, 8), "square"), (5, (17, 21), "square")];
+    server.renames(
+        &at(&lib, 0, 8),
+        "square",
+        &[(&main, "null", &[(1, (25, 29), "square")]), (&lib, "1", edits)],
+        &[],
     );
-    assert_eq!(
-        Json::parse(&renamed).get("result"),
-        &Json::parse(&expected),
-        "{renamed}"
-    );
-    let declined = |server: &mut Server, (line, column): (u8, u8), new: &str, reason: &str| {
-        let body = rename(server, line, column, new);
-        let message = format!(r#""message":"SR8302: {reason}""#);
-        assert!(body.contains(r#""code":-32803"#) && body.contains(&message), "{body}");
-    };
     let capture = "the new name gives another meaning to a name of the crate `util`";
-    declined(&mut server, (8, 12), "second", capture);
+    server.declines(&at(&lib, 8, 12), "second", capture);
     let file = ["util", "src", "lib.rs"]
         .join(std::path::MAIN_SEPARATOR_STR)
         .replace('\\', "\\\\");
     let twice = format!("the renamed code does not compile: {file}:5: the name `twice` is defined multiple times");
-    declined(&mut server, (0, 8), "twice", &twice);
-    declined(&mut server, (0, 8), "fn", "the new name is no identifier");
+    server.declines(&at(&lib, 0, 8), "twice", &twice);
+    server.declines(&at(&lib, 0, 8), "fn", "the new name is no identifier");
     server.notify(
         "textDocument/didChange",
         &format!(
@@ -1497,7 +1525,7 @@ fn a_rename_gives_its_checked_edit_or_its_reason() {
             range(0, (0, 0))
         ),
     );
-    declined(&mut server, (1, 8), "square", &format!("{file} has unsaved bytes"));
+    server.declines(&at(&lib, 1, 8), "square", &format!("{file} has unsaved bytes"));
     server.close();
 }
 

@@ -418,7 +418,7 @@ struct Launch<'r> {
     seed: Option<u64>,
     halt: Option<Arc<AtomicBool>>,
     selector: Option<Selector>,
-    /// The feed of human output, and the action of the run unit, which names its progress in the live line.
+    /// The feed of the output, and the action of the run unit, which names its progress in the live line.
     feed: Option<Arc<Feed>>,
     action: Option<u32>,
     /// The case of a `ui` crate, with its path.
@@ -1680,6 +1680,7 @@ impl<'r> Launch<'r> {
             shown: self.shown,
             halt: self.halt.clone(),
             feed: self.feed.clone(),
+            verifying: self.verifying,
             places: &self.group_places,
             room: &self.room,
             ready: (self.ready, self.test),

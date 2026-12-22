@@ -1739,8 +1739,8 @@ fn a_case_that_reads_no_variable_keeps_its_pass_when_another_value_changes() {
     }
 }
 
-/// A JSON client can act on a final pass while another binary runs. A later failure must still fail the command.
-/// Waiting for the final summary before writing cases leaves the second binary at the barrier.
+/// A JSON client can act on a final pass while a later case of its binary and another binary run. A later failure must
+/// still fail the command. A record that waits for the end of its binary or for the summary leaves both at the barrier.
 #[test]
 fn machine_lease_a_final_case_precedes_an_independent_failure() {
     use std::{
@@ -1749,7 +1749,8 @@ fn machine_lease_a_final_case_precedes_an_independent_failure() {
         sync::mpsc,
         time::Duration,
     };
-    let scratch = reuse_cases("case-stream", "#[test] fn ready() {}\n");
+    let waits = r#"#[test] fn waits() { std::fs::File::open("gate").unwrap().lock_shared().unwrap(); }"#;
+    let scratch = reuse_cases("case-stream", &format!("#[test] fn ready() {{}}\n{waits}\n"));
     let manifest = fs::read_to_string(scratch.0.join("util/subrosa.toml")).unwrap();
     scratch.write(
         "util/subrosa.toml",
@@ -1799,13 +1800,13 @@ fn machine_lease_a_final_case_precedes_an_independent_failure() {
     assert_eq!(status.code(), Some(1), "{text}");
     assert_eq!(
         super::case_outcomes(&text),
-        ["cases ready passed", "later later failed"]
+        ["cases ready passed", "cases waits passed", "later later failed"]
     );
     let [summary] = records(&text, "tests")[..] else {
         panic!("{text}")
     };
     let summary = Json::parse(summary);
-    assert_eq!(summary.get("passed"), &Json::Number(1));
+    assert_eq!(summary.get("passed"), &Json::Number(2));
     assert_eq!(summary.get("failed"), &Json::Number(1));
     assert!(text.contains("SR5077"), "{text}");
 }

@@ -492,7 +492,7 @@ pub struct Entropy {
 
 /// What one case gave in a process of its own. An input of a replay holds the process that
 /// ended with it.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Alone {
     /// The case, by its place among the cases of its run unit.
     pub case: usize,
@@ -522,7 +522,7 @@ pub struct Alone {
 }
 
 /// A pass that `sr test --verify-reuse` ran fresh in place of its reuse, and how the fresh run compares with it.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Verified {
     /// The case, by its place among the cases of its run unit.
     pub case: usize,

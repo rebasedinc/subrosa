@@ -59,6 +59,8 @@ pub(super) struct Lone<'s> {
     pub(super) shown: bool,
     pub(super) halt: Option<Arc<AtomicBool>>,
     pub(super) feed: Option<Arc<Feed>>,
+    /// Whether the run verifies the passes that it could reuse, which each JSON record of a case names.
+    pub(super) verifying: bool,
     pub(super) places: &'s Places,
     pub(super) ready: (&'s RefCell<Vec<Ready>>, usize),
     pub(super) jobs: usize,
@@ -154,6 +156,40 @@ struct One {
     alone: Alone,
 }
 
+/// The case at `at` of the running unit `tested`, with its result `one` when it ran, alone in a report.
+fn record(tested: &Tested, at: usize, one: Option<&One>) -> Tested {
+    let of = |text: &String| text.clone();
+    let unit = (
+        of(&tested.package),
+        of(&tested.krate),
+        tested.kind,
+        tested.set.clone(),
+        tested.harness,
+    );
+    let mut record = Tested::new(unit, tested.class);
+    let (name, outcome) = &tested.cases[at];
+    record.cases = vec![(name.clone(), one.map_or(*outcome, |one| one.outcome))];
+    let decision = tested.decisions.get(at).unwrap_or(&tested.decision);
+    record.decision = one.and_then(|one| one.decision.as_ref()).unwrap_or(decision).clone();
+    if let Ok(reused) = tested.reused.binary_search_by_key(&at, |(case, ..)| *case) {
+        let (_, origin, seed) = tested.reused[reused];
+        record.reused = vec![(0, origin, seed)];
+    }
+    if let Some(one) = one {
+        record.alone = vec![Alone {
+            case: 0,
+            ..one.alone.clone()
+        }];
+        record.verified = (one.verified.iter())
+            .map(|verified| Verified {
+                case: 0,
+                ..verified.clone()
+            })
+            .collect();
+    }
+    record
+}
+
 /// Runs the case `name` of a group on a grant of its own. It waits for a place of the group of
 /// its `threads`, then asks for a grant of its `cores`, else of one token. So it holds no token while it waits. It
 /// returns its grant, then its place. `None` when no case may start by then, or when the scheduler gives no grant.
@@ -212,6 +248,20 @@ pub(super) async fn each(
     let (named, suite) = (tested.named(), tested.suite());
     let cases = &tested.cases;
     let mut results: Vec<Option<One>> = cases.iter().map(|_| None).collect();
+    // The JSON records take the cases in inventory order, so each case goes out once each earlier one is final.
+    let mut due = vec![false; cases.len()];
+    for &at in &chosen {
+        due[at] = true;
+    }
+    let mut next = 0;
+    let mut stream = |results: &[Option<One>]| {
+        if let Some(feed) = lone.feed.as_ref().filter(|feed| feed.heads(lone.ready.1)) {
+            while next < due.len() && (!due[next] || results[next].is_some()) {
+                feed.case(record(tested, next, results[next].as_ref()), lone.verifying);
+                next += 1;
+            }
+        }
+    };
     let (groups, mut own): (Vec<usize>, Vec<usize>) = chosen.into_iter().partition(|&at| lone.of(at).grouped());
     // Give the first places to previous failures and then to cases with a changed input.
     // Start the longest remaining work first. Equal keys keep inventory order.
@@ -377,6 +427,7 @@ pub(super) async fn each(
                 break;
             }
         }
+        stream(&results);
         if running.is_empty() && choosing.is_none() {
             Poll::Ready(())
         } else {

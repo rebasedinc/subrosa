@@ -54,7 +54,7 @@ For a single run, repeat `--fixture NAME=PACKAGE/BIN` to add programs for all se
 1. Keep each `case` by `package`, `crate`, `kind`, `name`, `outcome` and `reused`. Preserve duplicates.
    For passes, null `reused` means fresh. An object gives `origin`, Unix `time` in seconds and duration in `micros`.
    Case `status`, `duration` and `seed` can be null.
-   Cases follow plan order across run units and inventory order within each unit. Later units can still run.
+   Cases follow plan order across run units and inventory order within each unit. Later cases and units can still run.
 2. Each `test` run unit has zero or more cases. Keep `harness`, `class`, `status` and `counters`.
    The `test` records follow plan order. Both records use microseconds for `duration`. Non-null `stdout` and `stderr` are output digests.
 3. For ordinary execution, require one `tests` summary. Match `runs` to units and counts to cases.

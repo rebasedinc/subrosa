@@ -471,8 +471,8 @@ fn write(feed: &Feed) {
             }
             super::emit(&mut out, events(header, batch.drain(..), starts).as_bytes());
         }
-        for (tested, verifying) in suites.drain(..) {
-            for case in tested.reports() {
+        for (tested, verifying, streamed) in suites.drain(..) {
+            for case in tested.reports().skip(streamed) {
                 // The summary assigns environment group IDs in the same plan order.
                 if case.decision.changes.is_some() {
                     groups.add(&case);

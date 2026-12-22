@@ -2571,10 +2571,8 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             }
             let empty = Tests::default();
             let tests = (self.cx.lent::<Report>().and_then(|report| report.tests.as_ref())).unwrap_or(&empty);
-            // A test that ends gives its line to human output, and a campaign its progress under its action.
-            let feed = (self.schedule.feed.clone())
-                .filter(|feed| !feed.json)
-                .zip(self.schedule.logged[index]);
+            // A test that ends gives its line or its record to the output, and a campaign its progress under its action.
+            let feed = self.schedule.feed.clone().zip(self.schedule.logged[index]);
             let work = self.exec.test(
                 (runtime, &shared.stops[index], &shared.listed, &shared.requests),
                 test,

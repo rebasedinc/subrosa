@@ -91,6 +91,10 @@ struct Queue {
     /// JSON reports by plan position. An empty suite also releases the next position.
     suites: Vec<Option<(Arc<super::Tested>, bool)>>,
     next_suite: usize,
+    /// The final cases of the run unit at `next_suite`, which can still run others: each one in a report of its own, in
+    /// the order of its inventory. `streamed` counts them, so the report of the whole unit gives only the others.
+    head: Vec<(Arc<super::Tested>, bool)>,
+    streamed: usize,
     /// Only JSON and `--no-capture` need names. Ordinary progress needs a count.
     cases: bool,
     completed: usize,
@@ -232,25 +236,48 @@ impl Feed {
         }
     }
 
-    pub(crate) fn suites(&self, into: &mut Vec<(Arc<super::Tested>, bool)>) {
+    /// Whether the cases of the run unit at `at` come next in the JSON records, because each earlier unit ended.
+    pub(super) fn heads(&self, at: usize) -> bool {
+        self.json && {
+            let queue = self.queue.lock();
+            queue.cases && queue.next_suite == at
+        }
+    }
+
+    /// Gives the next case of the run unit that heads the JSON records ([`Feed::heads`]), alone in its report.
+    pub(super) fn case(&self, alone: super::Tested, verifying: bool) {
+        let mut queue = self.queue.lock();
+        queue.head.push((Arc::new(alone), verifying));
+        queue.streamed += 1;
+        self.records.notify_one();
+    }
+
+    /// Moves each report that comes next into `into`, with whether the run verifies its passes and the count of its
+    /// first cases that came before it.
+    pub(crate) fn suites(&self, into: &mut Vec<(Arc<super::Tested>, bool, usize)>) {
         let mut queue = self.queue.lock();
         if self.pending_candidate(&queue) {
             return;
         }
+        into.extend(queue.head.drain(..).map(|(alone, verifying)| (alone, verifying, 0)));
         // A failed build can leave gaps. Only the end proves that a missing run will never start.
         while queue.next_suite < queue.suites.len() {
             let at = queue.next_suite;
-            if let Some(suite) = queue.suites[at].take() {
-                into.push(suite);
+            if let Some((suite, verifying)) = queue.suites[at].take() {
+                into.push((suite, verifying, queue.streamed));
             } else if !queue.ended {
                 break;
             }
             queue.next_suite += 1;
+            queue.streamed = 0;
         }
     }
 
-    /// Count each completion. Build the line only for a reader that shows it.
+    /// Counts each completion for human output. Builds the line only for a reader that shows it.
     pub(crate) fn ended(&self, suite: impl FnOnce() -> String, name: &str, outcome: &'static str, micros: Option<u64>) {
+        if self.json {
+            return;
+        }
         let mut queue = self.queue.lock();
         if matches!(outcome, "passed" | "failed" | "flaky" | "reused") {
             queue.completed += 1;
@@ -295,6 +322,7 @@ impl Feed {
             queue.rendered.clear();
             queue.tests.clear();
             queue.suites.clear();
+            queue.head.clear();
             queue.completed = 0;
         }
         queue.candidate_ready = true;
@@ -315,12 +343,14 @@ impl Feed {
     }
 
     /// Moves each record in the queue into `into`, with its sequence. With `wait`, it first waits until a record or a
-    /// diagnostic or a completed suite comes, or the feed ends. Returns whether the feed ended.
+    /// diagnostic or the next case comes, or the feed ends. Returns whether the feed ended.
     pub fn take(&self, into: &mut Vec<(u64, Event)>, wait: bool) -> bool {
         let mut queue = self.queue.lock();
         while wait
             && queue.records.is_empty()
-            && ((queue.rendered.is_empty() && queue.suites.get(queue.next_suite).is_none_or(Option::is_none))
+            && ((queue.rendered.is_empty()
+                && queue.head.is_empty()
+                && queue.suites.get(queue.next_suite).is_none_or(Option::is_none))
                 || self.pending_candidate(&queue))
             && !queue.ended
         {

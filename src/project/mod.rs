@@ -1812,7 +1812,7 @@ pub const QUERIES: &[Kind] = &[
     Kind::of::<Named>(),
     Kind::of::<CommandDefaults>(),
     Kind::of::<TestTable>(),
-    Kind::of::<SelectsRustfmt>(),
+    Kind::of::<SelectsNative>(),
     Kind::of::<fmt::Natively>(),
     Kind::of::<fmt::Checked>(),
     Kind::of::<ProjectTools>(),
@@ -1969,20 +1969,23 @@ impl Query for TestTable {
     }
 }
 
-/// Whether the root `[format] engine` selects rustfmt for `sr fmt`. A Cargo checkout and a root without the key use the
-/// native formatter.
+/// Whether the root `[format] engine` selects the native formatter. A root without the key and a Cargo checkout use the
+/// rustfmt of the toolchain.
 #[derive(Debug)]
-pub(crate) struct SelectsRustfmt;
+pub(crate) struct SelectsNative;
 
-impl Query for SelectsRustfmt {
-    const NAME: &'static str = "SelectsRustfmt";
+impl Query for SelectsNative {
+    const NAME: &'static str = "SelectsNative";
     type Key = Root;
     type Value = bool;
 
     async fn compute(cx: &mut Cx<'_>, root: &Root) -> Result<bool, Failure> {
+        if root.trial.is_some() {
+            return Ok(false);
+        }
         let key = (root.native(), PathBuf::new(), role(root, Path::new("")));
         let draft = cx.get::<Manifest>(&key).await?;
-        Ok((*draft).as_ref().is_some_and(|draft| draft.rustfmt))
+        Ok((*draft).as_ref().is_some_and(|draft| draft.native))
     }
 }
 

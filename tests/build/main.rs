@@ -96,6 +96,9 @@ fn manifest(members: &[&str], more: &str) -> String {
 /// The table of a root manifest that selects rustfmt for `sr fmt`.
 const RUSTFMT: &str = "\n[format]\nengine = \"rustfmt\"\n";
 
+/// The table of a root manifest that selects the native formatter.
+const NATIVE: &str = "\n[format]\nengine = \"native\"\n";
+
 /// A fresh workspace with two crates and a store. A failed test keeps its files and process traces.
 struct Scratch(scratch::Scratch);
 

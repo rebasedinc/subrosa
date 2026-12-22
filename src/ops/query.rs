@@ -466,11 +466,11 @@ pub struct Fmt {
 }
 
 /// `sr fmt`: the format check of each crate root of the project containing `request.start`, with the formatter that
-/// `[format] engine` selects: the native one, or the rustfmt of its toolchain. Without `check`, it rewrites each file
+/// `[format] engine` selects: the rustfmt of its toolchain, or the native one. Without `check`, it rewrites each file
 /// that drifts, then checks again. With rustfmt, SR5001 when no store is configured.
 pub async fn fmt(runtime: &rt::Context, request: &Request<'_>, check: bool) -> Answer<Fmt> {
     Session::found(runtime, request, async |session, root| {
-        if !*session.engine.get::<project::SelectsRustfmt>(runtime, root).await? {
+        if *session.engine.get::<project::SelectsNative>(runtime, root).await? {
             return session.fmt_native(runtime, request, root, check).await;
         }
         let store = session.store("format")?;
@@ -502,7 +502,7 @@ pub async fn fmt_text(
         Ok(None) => {}
     }
     Session::found(runtime, request, async |session, root| {
-        if !*session.engine.get::<project::SelectsRustfmt>(runtime, root).await? {
+        if *session.engine.get::<project::SelectsNative>(runtime, root).await? {
             return session.fmt_text_native(runtime, root, (path, text)).await;
         }
         let store = session.store("format")?;

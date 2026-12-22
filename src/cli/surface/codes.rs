@@ -443,12 +443,12 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR2005",
         summary: "a toolchain without a tool",
-        explanation: "`sr fmt` runs the `rustfmt` of the toolchain of the project where `[format] engine` selects \
-                      it, and `sr check` runs its `clippy-driver` where the lints name Clippy. subrosa installs each with a \
-                      toolchain that it installs, unless the channel manifest of the lock lacks it. A local \
-                      toolchain, which a machine key names, can lack it: install its `rustfmt` or `clippy` \
-                      component. So can the sysroot of rustup, whose minimal profile installs neither: run the \
-                      `rustup component add` command of the help.",
+        explanation: "`sr fmt` and the editor run the `rustfmt` of the toolchain of the project, unless \
+                      `[format] engine` selects the native formatter. `sr check` runs its `clippy-driver` where the \
+                      lints name Clippy. subrosa installs each with a toolchain that it installs, unless the channel \
+                      manifest of the lock lacks it. A local toolchain, which a machine key names, can lack it: \
+                      install its `rustfmt` or `clippy` component. So can the sysroot of rustup, whose minimal \
+                      profile installs neither: run the `rustup component add` command of the help.",
     },
     Code {
         code: "SR2006",

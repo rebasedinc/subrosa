@@ -1,7 +1,7 @@
 //! Exchange literal LSP 3.17 messages with sr. Parse the reply header independently.
 
 use super::{
-    RUSTFMT, Scratch, exit_of,
+    NATIVE, Scratch, exit_of,
     json::Json,
     pinned,
     reaped::Reaped,
@@ -389,25 +389,40 @@ fn draft_and_saved_bytes_follow_the_negotiated_encoding() {
     }
 }
 
-/// Contract: where `[format] engine` selects rustfmt, the editor formats a draft with the rustfmt of the toolchain and
-/// the configuration of its crate root, as `sr fmt` writes the file. A draft that does not parse gets the reason and no
-/// edit. Catches a draft that the native formatter takes, a configuration that the editor drops, and a reply that says
-/// only that rustfmt failed. Oracle: rustfmt indents with a tab under `hard_tabs`, which the native formatter refuses
-/// (SR8202). The Rust reference requires an identifier after `fn`.
+/// Contract: the editor formats a draft with the rustfmt of the toolchain and the configuration of its crate root, as
+/// `sr fmt` writes the file. A Cargo checkout gets the format of its `cargo fmt`. A draft that does not parse gets the
+/// reason and no edit. The native formatter takes a draft only where `[format] engine` selects it. Catches a draft that
+/// the other engine takes, a configuration that the editor drops, and a reply that says only that rustfmt failed.
+/// Oracle: rustfmt indents with a tab under `hard_tabs`, which the native formatter refuses (SR8202). The Rust reference
+/// requires an identifier after `fn`.
 #[test]
 fn a_draft_takes_the_format_that_sr_fmt_writes() {
-    let root = Scratch::new("lsp-format");
-    root.root(&["util", "app"], RUSTFMT);
-    root.write("util/rustfmt.toml", "hard_tabs = true\n");
-    let uri = uri(&root, "util/src/lib.rs");
-    let mut server = Server::new(&root);
-    server.initialize("utf-16");
-    let reply = server.formats(&uri, "pub fn f() {\nlet _x = 1;\n}\n");
+    let project = Scratch::new("lsp-format");
+    project.write("util/rustfmt.toml", "hard_tabs = true\n");
+    let cargo = Scratch(super::scratch::Scratch::new("lsp-format-cargo").unwrap());
+    let pin = pinned::channel();
+    cargo.write("Cargo.toml", "[package]\nname = \"util\"\nedition = \"2024\"\n");
+    cargo.write("rust-toolchain.toml", &format!("[toolchain]\nchannel = \"{pin}\"\n"));
+    cargo.write("rustfmt.toml", "hard_tabs = true\n");
+    cargo.write("src/lib.rs", "");
+    let draft = "pub fn f() {\nlet _x = 1;\n}\n";
     let edits = r#"[{"range":{"start":{"line":0,"character":0},"end":{"line":3,"character":0}},"newText":"pub fn f() {\n\tlet _x = 1;\n}\n"}]"#;
-    assert_eq!(Json::parse(&reply).get("result"), &Json::parse(edits), "{reply}");
-    let reply = server.formats(&uri, "fn () {}\n");
-    let failed = r#""message":"SR5019: rustfmt cannot format the file: expected identifier""#;
-    assert!(reply.contains(failed), "{reply}");
+    for (root, file) in [(&project, "util/src/lib.rs"), (&cargo, "src/lib.rs")] {
+        let uri = uri(root, file);
+        let mut server = Server::new(root);
+        server.initialize("utf-16");
+        let reply = server.formats(&uri, draft);
+        assert_eq!(Json::parse(&reply).get("result"), &Json::parse(edits), "{reply}");
+        let reply = server.formats(&uri, "fn () {}\n");
+        let failed = r#""message":"SR5019: rustfmt cannot format the file: expected identifier""#;
+        assert!(reply.contains(failed), "{reply}");
+        server.close();
+    }
+    project.root(&["util", "app"], NATIVE);
+    let mut server = Server::new(&project);
+    server.initialize("utf-16");
+    let reply = server.formats(&uri(&project, "util/src/lib.rs"), draft);
+    assert!(reply.contains(r#""message":"SR8202: "#), "{reply}");
     server.close();
 }
 

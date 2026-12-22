@@ -49,7 +49,6 @@ of Subrosa.
 - On Linux and Windows, that copy starts no build script, procedural macro or Clippy. A rename that needs the copy
   declines in a project with one of them.
 - There is no auto-import, signature help or inlay hint yet.
-- Formatting declines when `rustfmt.toml` sets `max_width`.
 - The extension and the rust-analyzer extension do not run together. Disable one of them.
 
 ## Feedback

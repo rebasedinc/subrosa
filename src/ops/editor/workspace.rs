@@ -114,14 +114,14 @@ impl Workspace {
             hash.finish().finish()
         };
         let formatter = match holder {
-            Ok((_, format)) if root.trial.is_none() && *cx.get::<project::SelectsRustfmt>(&root).await? => {
-                Rustfmt::open(cx, &root, &selection, format)
+            Ok((_, format)) if *cx.get::<project::SelectsNative>(&root).await? => {
+                project::fmt::settings(cx, &root, &format.path, edition)
                     .await
-                    .map(Formatter::Rustfmt)
+                    .map(Formatter::Native)
             }
-            Ok((_, format)) => project::fmt::settings(cx, &root, &format.path, edition)
+            Ok((_, format)) => Rustfmt::open(cx, &root, &selection, format)
                 .await
-                .map(Formatter::Native),
+                .map(Formatter::Rustfmt),
             Err(errors) => Err(errors),
         };
         // An expression can become a valid item during an edit. The caller still expects an expression.
@@ -179,7 +179,7 @@ pub(crate) enum Formatter {
     Rustfmt(Box<Rustfmt>),
 }
 
-/// Use the installed rustfmt only when the root selects it explicitly.
+/// The installed rustfmt of the project and the configuration of the crate root that holds the file.
 pub(crate) struct Rustfmt {
     real: PathBuf,
     binary: PathBuf,

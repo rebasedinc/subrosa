@@ -1,5 +1,5 @@
 //! The native check of `sr fmt`: each crate root and each module file that it declares, formatted by rsc with the
-//! settings of the nearest rustfmt configuration up to the root. It runs unless `[format] engine` selects rustfmt.
+//! settings of the nearest rustfmt configuration up to the root. It runs where `[format] engine` selects `native`.
 
 use std::{
     collections::{BTreeMap, BTreeSet},

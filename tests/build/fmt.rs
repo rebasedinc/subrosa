@@ -1,10 +1,10 @@
 //! `sr fmt`, and the clippy run of `sr check`.
 
-use super::RUSTFMT;
 use super::Scratch;
 use super::age;
 use super::pinned;
 use super::support::unwaited;
+use super::{NATIVE, RUSTFMT};
 use std::fs;
 use std::path::Path;
 use std::process::Stdio;
@@ -328,9 +328,9 @@ fn sr_fmt_stdin_formats_a_standalone_buffer_offline() {
     assert!(!dir.join("child/untitled.rs").exists());
 }
 
-/// Contract: with no `[format] engine`, or with `native`, `sr fmt --check` formats each crate root and each module that
-/// it declares, also one that only an inactive cfg reaches, with the nearest rustfmt configuration, and starts no
-/// rustfmt. It prints the diff of `rustfmt --check`, which `engine = "rustfmt"` prints, and fails with SR5018. `sr fmt`
+/// Contract: with `[format] engine = "native"`, `sr fmt --check` formats each crate root and each module that it
+/// declares, also one that only an inactive cfg reaches, with the nearest rustfmt configuration, and starts no rustfmt.
+/// It prints the diff of `rustfmt --check`, which a root with no `engine` runs, and fails with SR5018. `sr fmt`
 /// publishes the files that drift as one edit set, and the next check passes. `sr fmt --stdin` gives a file of the
 /// project the bytes of `sr fmt`, with the settings of its crate root. An unsupported setting is SR8202 and writes
 /// nothing. Catches a missed module, a setting that does not reach its member or its buffer, a diff in another form, an
@@ -340,6 +340,7 @@ fn sr_fmt_stdin_formats_a_standalone_buffer_offline() {
 #[test]
 fn sr_fmt_formats_each_module_natively() {
     let scratch = Scratch::new("fmt-native");
+    scratch.root(&["util", "app"], NATIVE);
     scratch.write(
         "util/src/lib.rs",
         "mod inner;\n#[cfg(any())]\nmod off;\n#[rustfmt::skip]\nmod kept;\n#[cfg_attr(rustfmt, rustfmt::skip)]\nmod held;\n\n\
@@ -372,10 +373,10 @@ fn sr_fmt_formats_each_module_natively() {
     scratch.write("util/src/inner/mod.rs", hunks);
     let (code, stdout, stderr, ran) = run(&["fmt", "--check"]);
     assert_eq!((code, ran), (Some(1), 0), "{stderr}");
-    scratch.root(&["util", "app"], RUSTFMT);
+    scratch.root(&["util", "app"], "");
     let (_, reference, stderr, ran) = run(&["fmt", "--check"]);
     assert_eq!((stdout, ran), (reference, 2), "{stderr}");
-    scratch.root(&["util", "app"], "\n[format]\nengine = \"native\"\n");
+    scratch.root(&["util", "app"], NATIVE);
     scratch.write("util/src/inner/mod.rs", "pub fn x() {}\n");
     let (code, stdout, stderr, ran) = run(&["fmt", "--check"]);
     assert_eq!((code, ran), (Some(1), 0), "{stderr}");
@@ -431,6 +432,7 @@ fn sr_fmt_formats_each_module_natively() {
 #[test]
 fn a_warm_native_check_reads_only_the_changed_files() {
     let scratch = Scratch::new("fmt-warm");
+    scratch.root(&["util", "app"], NATIVE);
     scratch.write(
         "util/src/lib.rs",
         "mod inner;\npub fn greet() -> &'static str {\n    \"hi\"\n}\n",

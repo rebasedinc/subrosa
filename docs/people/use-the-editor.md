@@ -31,9 +31,12 @@ Your editor updates the extension. Run `sr self update` to update the server.
 
 ## Format Rust files
 
-The native formatter accepts `max_width` from 10 through 250 in `rustfmt.toml`.
-In a Subrosa project, the editor and `sr fmt` use the same formatter settings for each crate.
-To use rustfmt, set `engine = "rustfmt"` under `[format]` in the root `subrosa.toml`.
+The editor formats a file with the rustfmt of the project toolchain and the `rustfmt.toml` of its crate.
+In a Subrosa project, `sr fmt` gives the same format.
+If a toolchain of rustup has no rustfmt, run `rustup component add rustfmt`.
+
+To try the native formatter (preview), set `engine = "native"` under `[format]` in the root `subrosa.toml`.
+It needs no rustfmt. It supports few settings of `rustfmt.toml`, and `SR8202` names an unsupported one.
 
 ## Limits of the preview
 

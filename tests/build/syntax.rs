@@ -513,13 +513,9 @@ fn machine_lease_syntax_admission_and_cancellation() {
 #[test]
 fn module_layout_uses_crate_settings() {
     let root = Scratch::new("module-settings");
-    root.write(
-        "subrosa.toml",
-        &format!(
-            "[package]\nname='fixture'\nedition='2024'\n[toolchain]\nchannel='{}'\n",
-            super::pinned::channel()
-        ),
-    );
+    let pin = super::pinned::channel();
+    let manifest = format!("[package]\nname='fixture'\nedition='2024'\n[toolchain]\nchannel='{pin}'\n");
+    root.write("subrosa.toml", &format!("{manifest}{}", super::NATIVE));
     root.write("src/lib.rs", "mod nested;\n");
     root.write("src/nested/rustfmt.toml", "newline_style='Unix'\n");
     let module = "src/nested/mod.rs";
@@ -548,8 +544,8 @@ fn module_layout_uses_crate_settings() {
     let unix = layout("newline_style='Unix'", "pub fn answer() -> u8 {\n    7\n}\n");
     let windows = layout("newline_style='Windows'", "pub fn answer() -> u8 {\r\n    7\r\n}\r\n");
     assert_ne!(unix, windows);
-    let manifest = fs::read_to_string(root.0.join("subrosa.toml")).unwrap();
-    root.write("subrosa.toml", &format!("{manifest}[format]\nengine='rustfmt'\n"));
+    // The native formatter takes no `hard_tabs`, so a root with no `engine` runs rustfmt.
+    root.write("subrosa.toml", &manifest);
     layout(
         "hard_tabs=true\nnewline_style='Unix'",
         "pub fn answer() -> u8 {\n\t7\n}\n",

@@ -400,15 +400,15 @@ fn the_reference_pages_hold_each_command_code_key_and_variable() {
     for (page, expected) in [
         (
             "commands",
-            "b3:c64f6643ec047412aacbb70fee789bb44caa62bda12042b38509ed5bf36486e9",
+            "b3:543a2fefbf64ebfc3efca4a4a89383d38f733228766de9c857843ed227b064b9",
         ),
         (
             "codes",
-            "b3:9017bd531468e6448d84018c54ed9628b0453704faa9cf207e877c1bc2e3c45d",
+            "b3:1dd0f98d173edfa8d801264d5f08c61cb0eac4ce86cd7686fb3623e9e80ece8a",
         ),
         (
             "manifest-keys",
-            "b3:8fcae20b684ada871beb70d849f11554803532455cf7e6fff10873b38512d325",
+            "b3:a3506d8b6a8c64c9e9284736b10daa4426a547594c2fc83e534bd0ec495df6bc",
         ),
         (
             "configuration",

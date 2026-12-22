@@ -56,8 +56,8 @@ pub(super) struct Draft {
     pub(super) settings: Settings,
     /// `[test]`, apart from `settings`, because only the runs of `sr test` read it.
     pub(super) test: TestSettings,
-    /// Whether `[format] engine` selects rustfmt, apart from `settings`, because only `sr fmt` reads it.
-    pub(super) rustfmt: bool,
+    /// Whether `[format] engine` selects the native formatter, apart from `settings`, because only a format reads it.
+    pub(super) native: bool,
     /// Each tool, the library that supplies its version, and the binary to run.
     pub(super) tools: Vec<(Requirement, Option<Sym>, Option<Sym>)>,
     /// The default domain's requirements: `[workspace.deps]`, or a lone
@@ -915,13 +915,14 @@ const TARGET: &[ManifestKey] = &[
         "The program that starts each test of the target, by its path, and then its arguments.",
     ),
 ];
-/// The keys of `[toolchain]`.
+/// The keys of `[format]`.
 const FORMAT: &[ManifestKey] = &[key(
     "engine",
-    "`native`, the formatter of subrosa, or `rustfmt`, the rustfmt of the toolchain. The default is `native`.",
+    "`rustfmt`, the rustfmt of the toolchain, or `native`, the formatter of subrosa (preview). The default is `rustfmt`.",
 )];
 /// The values of `[format] engine`.
 const ENGINES: &[&str] = &["native", "rustfmt"];
+/// The keys of `[toolchain]`.
 const TOOLCHAIN: &[ManifestKey] = &[
     key(
         "channel",
@@ -1224,7 +1225,7 @@ impl<'d, 'a> Cx<'d, 'a> {
                 "vendor" => draft.settings.vendor = self.vendor(node),
                 "env" => draft.settings.env = self.env(node),
                 "test" => draft.test = self.test(node),
-                "format" => draft.rustfmt = self.format(node),
+                "format" => draft.native = self.format(node),
                 "tools" => draft.tools = self.tools(node),
                 _ => self.policy(node, &mut draft.settings, &mut parts),
             }
@@ -2959,13 +2960,13 @@ impl<'d, 'a> Cx<'d, 'a> {
         dir
     }
 
-    /// Whether `[format] engine` is `rustfmt`. SR1003 for a value other than `native` and `rustfmt`.
+    /// Whether `[format] engine` is `native`. SR1003 for a value other than `native` and `rustfmt`.
     fn format(&mut self, node: &'d Node<'a>) -> bool {
         let Some(table) = self.read.table(node, "format") else {
             return false;
         };
         let engine = self.entries(table, FORMAT, "[format]").pop();
-        engine.is_some_and(|(_, node)| self.read.choice(node, "engine", ENGINES) == Some("rustfmt"))
+        engine.is_some_and(|(_, node)| self.read.choice(node, "engine", ENGINES) == Some("native"))
     }
 
     /// The root test settings. SR1003 reports an invalid limit or variable name.

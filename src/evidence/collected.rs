@@ -606,11 +606,16 @@ impl Collected {
         named
     }
 
-    /// Whether a reference is inside the bytes `place`, as an inline argument is inside its format string.
+    /// Whether a name is inside the bytes `place`, as an inline argument is inside its format string.
     #[cfg(feature = "editor")]
     pub(crate) fn inside(&self, place: Place) -> bool {
-        (self.from(place).first())
-            .is_some_and(|reference| reference.place.file == place.file && reference.place.end <= place.end)
+        let inside = |held: &Place| held.file == place.file && place.start <= held.start && held.end <= place.end;
+        let start = |held: &Place| (held.file, held.start);
+        let bound = (self.bindings).partition_point(|binding| start(&binding.place) < start(&place));
+        (self.from(place).first()).is_some_and(|reference| inside(&reference.place))
+            || (self.bindings.get(bound)).is_some_and(|binding| inside(&binding.place))
+            || (self.definitions.iter())
+                .any(|definition| definition.local && definition.name_place.as_ref().is_some_and(inside))
     }
 
     /// The local definitions and bindings, as the JSON array `items` of `sr query evidence`.

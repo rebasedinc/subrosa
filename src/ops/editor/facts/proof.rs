@@ -8,9 +8,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use rsc_syntax::{Kind, Literal, NodeKind};
+use rsc_syntax::{Kind, Literal};
 
-use super::{Facts, edit::INERT, identifier, rename::Renamable};
+use super::{
+    Facts,
+    edit::{INERT, item},
+    identifier,
+    rename::Renamable,
+};
 use crate::{
     evidence::collected::{Collected, Place, Target},
     project,
@@ -35,6 +40,20 @@ impl Class {
     }
 }
 
+/// Where a token is: in the group of a macro call, which can include a file, in an attribute, which can be inert, or in
+/// other code.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Site {
+    Code,
+    Call,
+    Include,
+    Attribute,
+    Inert,
+}
+
+/// The tokens of a file other than whitespace and comments, with their bytes.
+type Tokens = [(Kind, Range<usize>)];
+
 impl Facts {
     /// Why the facts do not prove that `target` can change its name from `old` to `new`. `None` is the proof: in the
     /// item of a local, or in each file of the project that the facts hold,
@@ -44,7 +63,7 @@ impl Facts {
     /// 2. No token `new` is a name of the class of the target.
     /// 3. No macro, glob import or other crate gives a name `new` of that class.
     ///
-    /// A file that the check does not compile stays out, as it does in the compiler check of a copy.
+    /// Code that the check does not compile stays out, as it does in the compiler check of a copy.
     pub(super) async fn unproved(
         &self,
         runtime: &rt::Context,
@@ -88,8 +107,15 @@ impl Facts {
         let taken = match (class, &target.definition) {
             // A public field or method of a linked crate can come first on a receiver.
             (Class::Field | Class::Method, _) => {
-                let known = (self.externs.iter().flatten()).all(|(_, file)| self.api.contains_key(file));
-                !known || self.collected().chain(self.api.values().map(|api| &**api)).any(member)
+                // The facts of a member hold each of its names.
+                let held = |name: &str| {
+                    (self.known.iter()).any(|known| known.record.krate == name && known.collected().is_some())
+                };
+                let mut linked = self.externs.iter().flatten();
+                if let Some((name, _)) = linked.find(|(name, file)| !self.api.contains_key(file) && !held(name)) {
+                    return Some(format!("the public names of `{name}` are not known"));
+                }
+                self.collected().chain(self.api.values().map(|api| &**api)).any(member)
             }
             // The exports hold each name that a module binds, also through a glob import.
             (Class::Scope, Some(_)) => {
@@ -123,39 +149,22 @@ impl Facts {
         let scope = match target.definition {
             Some(_) => 0..text.len(),
             // No other item can name a local of the innermost item that declares it.
-            None => {
-                let declared = &target.declared.range;
-                (rsc_syntax::parse(text.as_bytes(), edition).root().descendants())
-                    .filter(|node| node.kind() == NodeKind::Item)
-                    .map(|item| item.range())
-                    .filter(|item| item.start <= declared.start && declared.end <= item.end)
-                    .max_by_key(|item| item.start)
-                    .unwrap_or(0..text.len())
-            }
+            None => item(&rsc_syntax::parse(text.as_bytes(), edition), &target.declared.range)
+                .map_or(0..text.len(), |item| item.range()),
         };
         let tokens: Vec<(Kind, Range<usize>)> = (rsc_syntax::lex(text.as_bytes(), edition))
             .map(|token| (token.kind, token.range))
             .filter(|(kind, _)| !matches!(kind, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)))
             .collect();
         let class = Class::of(target.kind);
-        // The open brackets of an attribute, and whether the attribute is inert.
-        let (mut open, mut inert) = (0usize, false);
+        let (sites, mut dead) = (sites(text, &tokens), None);
         for (index, (kind, range)) in tokens.iter().enumerate() {
             let near = |at: Option<usize>| at.and_then(|at| tokens.get(at)).map(|(kind, _)| *kind);
             let [before, first] = [1, 2].map(|count| near(index.checked_sub(count)));
             let [after, last] = [1, 2].map(|count| near(index.checked_add(count)));
             let is = |kind: Option<Kind>, byte: u8| kind == Some(Kind::Punct(byte));
-            match kind {
-                Kind::Punct(b'[') if open > 0 => open += 1,
-                Kind::Punct(b'[') if is(before, b'#') || is(before, b'!') && is(first, b'#') => {
-                    let name = tokens
-                        .get(index + 1)
-                        .and_then(|(_, range)| text.as_bytes().get(range.clone()));
-                    (open, inert) = (1, name.is_some_and(|name| INERT.contains(&name)));
-                }
-                Kind::Punct(b']') => open = open.saturating_sub(1),
-                _ => {}
-            }
+            let site = sites[index];
+            let attribute = matches!(site, Site::Attribute | Site::Inert);
             if range.start < scope.start || scope.end < range.end {
                 continue;
             }
@@ -164,7 +173,7 @@ impl Facts {
                 Kind::Ident | Kind::RawIdent if bare(word) == old || bare(word) == new => {
                     let classes = self.classes(file, range);
                     // The words of an attribute, the variables of a macro and the name of its call name no such target.
-                    let other = open > 0
+                    let other = attribute
                         || is(before, b'$')
                         || is(after, b'!') && !is(last, b'=')
                         || match class {
@@ -181,39 +190,113 @@ impl Facts {
                     )
                 }
                 // The calls of a proc macro name the function that gives it.
-                Kind::Ident if open > 0 && word.starts_with("proc_macro") => {
+                Kind::Ident if attribute && word.starts_with("proc_macro") => {
                     (target.kind == "function" && *file == *target.declared.file, false)
                 }
                 Kind::Literal(Literal::Str | Literal::RawStr) => {
                     let whole = |before: Option<u8>, after: Option<u8>| {
                         !before.is_some_and(identifier) && !after.is_some_and(identifier)
                     };
-                    // `{name}`, `{name:…}` and `name$` are inline arguments of a format string.
+                    // `{name}`, `{name:…}` and `name$` are inline arguments of a format string in a macro call.
                     let captures = |before: Option<u8>, after: Option<u8>| {
                         before == Some(b'{') && matches!(after, Some(b'}' | b':'))
                             || after == Some(b'$') && !before.is_some_and(identifier)
                     };
-                    let scoped = class == Class::Scope;
-                    let captured = scoped && holds(word, old, captures) && !self.inside(file, range);
-                    // An attribute of a derive can name an item in a string, such as `#[serde(with = "module")]`.
-                    let attribute = open > 0 && !inert && holds(word, old, whole);
-                    // A path in a string can name the file or the directory of a module, such as in `include_str!`.
-                    let path = |before: Option<u8>, after: Option<u8>| {
-                        whole(before, after) && (before == Some(b'/') || matches!(after, Some(b'/' | b'.')))
-                    };
-                    let file = target.module.is_some() && holds(word, old, path);
-                    (captured || attribute || file, scoped && holds(word, new, captures))
+                    let format = class == Class::Scope && site == Site::Call;
+                    let captured = format && holds(word, old, captures) && !self.inside(file, range);
+                    // An attribute of a derive can name an item in a string, such as `#[serde(with = "module")]`. The
+                    // text of a reason names none.
+                    let key = index.checked_sub(2).and_then(|at| text.get(tokens[at].1.clone()));
+                    let named = site == Site::Attribute && key != Some("reason") && holds(word, old, whole);
+                    // An attribute, or a macro such as `include_str!`, can name the file or the directory of a module.
+                    let starts = |before: Option<u8>, _: Option<u8>| !before.is_some_and(identifier);
+                    let ends = |_: Option<u8>, after: Option<u8>| !after.is_some_and(identifier);
+                    let file = target.module.is_some()
+                        && !matches!(site, Site::Code | Site::Call)
+                        && (holds(word, &format!("{old}/"), starts)
+                            || holds(word, &format!("{old}.rs"), starts)
+                            || holds(word, &format!("/{old}"), ends));
+                    (captured || named || file, format && holds(word, new, captures))
                 }
                 _ => (false, false),
             };
+            if !unknown && !taken {
+                continue;
+            }
+            let dead = dead.get_or_insert_with(|| self.dead(file, text, (&tokens, &sites)));
+            if dead
+                .iter()
+                .any(|code| code.start <= range.start && range.end <= code.end)
+            {
+                continue;
+            }
             if unknown {
                 return Some((range.start, format!("the facts do not know this use of `{old}`")));
             }
-            if taken {
-                return Some((range.start, format!("`{new}` is already a name")));
-            }
+            return Some((range.start, format!("`{new}` is already a name")));
         }
         None
+    }
+
+    /// The code of `file` that no result compiles: what a `cfg` attribute holds, when no result knows a name in it. A
+    /// name outside a macro call shows that, because the compiler resolves each such name of the code that it compiles.
+    fn dead(&self, file: &Path, text: &str, (tokens, sites): (&Tokens, &[Site])) -> Vec<Range<usize>> {
+        let punct = |index: usize, byte: u8| tokens.get(index).is_some_and(|token| token.0 == Kind::Punct(byte));
+        // The token after the group that opens at `index`.
+        let after = |index: usize| {
+            let mut depth = 0usize;
+            let end = (tokens.iter().skip(index)).position(|(kind, _)| {
+                match kind {
+                    Kind::Punct(b'(' | b'[' | b'{') => depth += 1,
+                    Kind::Punct(b')' | b']' | b'}') => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+                depth == 0
+            });
+            end.map_or(tokens.len(), |end| index + end + 1)
+        };
+        let mut dead = Vec::new();
+        for (index, (_, range)) in tokens.iter().enumerate() {
+            let cfg = text.get(range.clone()) == Some("cfg") && punct(index + 1, b'(');
+            if !cfg || index < 2 || !punct(index - 1, b'[') || !punct(index - 2, b'#') {
+                continue;
+            }
+            let mut start = after(index - 1);
+            while punct(start, b'#') && punct(start + 1, b'[') {
+                start = after(start + 1);
+            }
+            // The code ends with the `;`, the `,` or the group in braces that comes first, or with the group around it.
+            // An item starts with a keyword, and it can have a `,` in its types. A field can start with a visibility.
+            let is = |index: usize, kind: Kind| tokens.get(index).is_some_and(|token| token.0 == kind);
+            let shown = if punct(start + 1, b'(') {
+                after(start + 1)
+            } else {
+                start + 1
+            };
+            let item = is(start, Kind::Keyword) && !(is(shown, Kind::Ident) && punct(shown + 1, b':'));
+            let mut end = start;
+            while let Some((kind, _)) = tokens.get(end) {
+                match kind {
+                    Kind::Punct(b')' | b']' | b'}') => break,
+                    Kind::Punct(b'(' | b'[' | b'{') => end = after(end),
+                    _ => end += 1,
+                }
+                if matches!(kind, Kind::Punct(b'{' | b';')) || *kind == Kind::Punct(b',') && !item {
+                    break;
+                }
+            }
+            let (Some((_, first)), Some((_, last))) = (tokens.get(start), tokens.get(end.saturating_sub(1))) else {
+                continue;
+            };
+            let named = (start..end).any(|at| {
+                matches!(tokens[at].0, Kind::Ident | Kind::RawIdent) && sites[at] == Site::Code && !punct(at + 1, b'!')
+            });
+            let code = first.start..last.end;
+            if named && !self.inside(file, &code) {
+                dead.push(code);
+            }
+        }
+        dead
     }
 
     /// The class of each name that a result has at the bytes `range` of `file`.
@@ -228,7 +311,7 @@ impl Facts {
             .collect()
     }
 
-    /// Whether a result has a reference inside the bytes `range` of `file`.
+    /// Whether a result has a name inside the bytes `range` of `file`.
     fn inside(&self, file: &Path, range: &Range<usize>) -> bool {
         self.placed(file, range).any(|(held, place)| held.inside(place))
     }
@@ -242,6 +325,47 @@ impl Facts {
             Some((&**self.known.get(unit)?.collected()?, Place { file, start, end }))
         })
     }
+}
+
+/// Where each token of `tokens` is, in the source `text`.
+fn sites(text: &str, tokens: &Tokens) -> Vec<Site> {
+    let mut groups: Vec<Site> = Vec::new();
+    let mut sites = Vec::with_capacity(tokens.len());
+    for (index, (kind, _)) in tokens.iter().enumerate() {
+        let near = |count: usize| index.checked_sub(count).map(|at| tokens[at].0);
+        let outer = groups.last().copied().unwrap_or(Site::Code);
+        sites.push(outer);
+        match kind {
+            Kind::Punct(b')' | b']' | b'}') => drop(groups.pop()),
+            Kind::Punct(open @ (b'(' | b'[' | b'{')) => {
+                let [before, first] = [near(1), near(2)];
+                let bang = before == Some(Kind::Punct(b'!'));
+                let hash = before == Some(Kind::Punct(b'#')) || bang && first == Some(Kind::Punct(b'#'));
+                groups.push(if matches!(outer, Site::Attribute | Site::Inert) {
+                    outer
+                } else if *open == b'[' && hash {
+                    let name = tokens
+                        .get(index + 1)
+                        .and_then(|(_, range)| text.as_bytes().get(range.clone()));
+                    // The strings of `#[path]` and `#[cfg]` name no item.
+                    match name.is_some_and(|name| name == b"path" || name == b"cfg" || INERT.contains(&name)) {
+                        true => Site::Inert,
+                        false => Site::Attribute,
+                    }
+                } else if bang && matches!(first, Some(Kind::Ident | Kind::RawIdent)) {
+                    let name = text.get(tokens[index - 2].1.clone()).unwrap_or_default();
+                    match outer == Site::Include || name.starts_with("include") {
+                        true => Site::Include,
+                        false => Site::Call,
+                    }
+                } else {
+                    outer
+                });
+            }
+            _ => {}
+        }
+    }
+    sites
 }
 
 /// `name` without `r#`.

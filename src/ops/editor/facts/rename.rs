@@ -15,7 +15,12 @@ use std::{
 
 use rsc_syntax::Kind;
 
-use super::{Answer, Asked, Changes, Facts, Located, Open, declined, edit::Change, path, proof::bare};
+use super::{
+    Answer, Asked, Changes, Facts, Located, Open, declined,
+    edit::{Change, attributes, item, spellings},
+    path,
+    proof::bare,
+};
 use crate::{
     diagnostic::Diagnostic,
     digest::Sha256,
@@ -44,7 +49,7 @@ pub(crate) struct Renamable {
     pub(super) mixed: bool,
     /// Each saved place that names the target, with its definition.
     places: Vec<Located>,
-    /// The file of a module that has its own file.
+    /// The file of a module that has its own file with its name. A `#[path]` attribute gives the file its own name.
     pub(super) module: Option<PathBuf>,
 }
 
@@ -133,6 +138,9 @@ impl Facts {
                 (definition.kind, self.located(holder, place), own.collect())
             }
         };
+        if module.is_some() && self.pathed(runtime, &declared).await {
+            module = None;
+        }
         // A shorthand names a field and its value, which the edit tells apart.
         let mut mixed = own.iter().any(|(held, own)| {
             (own.iter()).any(
@@ -157,8 +165,19 @@ impl Facts {
         })
     }
 
+    /// Whether the item that `declared` names has a `#[path]` attribute.
+    async fn pathed(&self, runtime: &rt::Context, declared: &Located) -> bool {
+        let (_, read) = runtime.read(declared.file.clone()).await;
+        let Some(bytes) = read.ok().and_then(|(_, bytes)| bytes) else {
+            return false;
+        };
+        let tree = rsc_syntax::parse(&bytes, project::syntax(self.edition(&declared.file)));
+        let path = |attribute| spellings(attribute).next().is_some_and(|name| name == b"path");
+        item(&tree, &declared.range).is_some_and(|item| attributes(item).any(path))
+    }
+
     /// What moves when the module `old` with the file `body` gets the name `new`: its file, and the directory of its
-    /// child modules or of its `mod.rs`. A `#[path]` attribute can give the module another file name, which stays.
+    /// child modules or of its `mod.rs`.
     fn moves(&self, body: &Path, old: &str, new: &str) -> Vec<(PathBuf, PathBuf)> {
         let inside = body.file_name().is_some_and(|name| name == "mod.rs");
         let dir = match inside {

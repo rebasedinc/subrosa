@@ -143,6 +143,13 @@ fn items<'t>(tree: &'t SyntaxTree<'_>) -> Vec<SyntaxNode<'t>> {
         .collect()
 }
 
+/// The innermost item of `tree` that holds `range`.
+pub(super) fn item<'t>(tree: &'t SyntaxTree<'_>, range: &Range<usize>) -> Option<SyntaxNode<'t>> {
+    (items(tree).into_iter())
+        .filter(|item| holds(&item.range(), range))
+        .max_by_key(|item| item.range().start)
+}
+
 /// Whether `outer` holds `range`: each byte of a range with bytes, or the place between two bytes of an empty one.
 fn holds(outer: &Range<usize>, range: &Range<usize>) -> bool {
     if range.is_empty() {
@@ -206,7 +213,7 @@ fn declared(item: SyntaxNode<'_>, names: &mut BTreeSet<Vec<u8>>) {
 }
 
 /// The spellings of the identifiers of `node`.
-fn spellings(node: SyntaxNode<'_>) -> impl Iterator<Item = Vec<u8>> + '_ {
+pub(super) fn spellings(node: SyntaxNode<'_>) -> impl Iterator<Item = Vec<u8>> + '_ {
     (words(node))
         .filter(|(kind, _)| matches!(kind, Kind::Ident | Kind::RawIdent))
         .map(|(_, word)| word.to_vec())
@@ -318,7 +325,7 @@ fn find(ranges: &[Range<usize>], at: usize) -> Option<&Range<usize>> {
 }
 
 /// The attributes of `item`, or the inner attributes of a file.
-fn attributes(item: SyntaxNode<'_>) -> impl Iterator<Item = SyntaxNode<'_>> {
+pub(super) fn attributes(item: SyntaxNode<'_>) -> impl Iterator<Item = SyntaxNode<'_>> {
     item.child_nodes().filter(|node| node.kind() == NodeKind::Attribute)
 }
 

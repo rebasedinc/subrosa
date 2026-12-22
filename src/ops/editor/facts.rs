@@ -1717,16 +1717,17 @@ fn packages(
     packages
 }
 
-/// The path of the file that the facts name `name`, in the project at `root`. rustc names each file of a package of the
-/// store `<name>-<version>/<path>` (`toolchain::lower`), which `packages` maps back to its tree. Each file below the root
-/// has a name that starts with `./`, so it never takes the name of a package.
+/// The path of the file that the facts name `name`, in the project at `root`, with no `..` of a `#[path]` attribute.
+/// rustc names each file of a package of the store `<name>-<version>/<path>` (`toolchain::lower`), which `packages`
+/// maps back to its tree. Each file below the root has a name that starts with `./`, so it never takes the name of a
+/// package.
 fn path(root: &Path, packages: &BTreeMap<String, Option<PathBuf>>, name: &str) -> PathBuf {
     let tree =
         (name.split_once(['/', '\\'])).and_then(|(package, rest)| Some((packages.get(package)?.as_ref()?, rest)));
-    match tree {
+    crate::sys::fs::normal(&match tree {
         Some((tree, rest)) => (rest.split(['/', '\\'])).fold(tree.clone(), |path, part| path.join(part)),
         None => root.join(name),
-    }
+    })
 }
 
 /// The change of each open document that an answer names.

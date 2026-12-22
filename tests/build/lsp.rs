@@ -1647,15 +1647,17 @@ fn a_rename_of_a_trait_item_changes_each_impl() {
 }
 
 /// Contract: the rename of a module also moves its file and the directory of its child modules, after the changes of the
-/// documents (task 14a, V6).
+/// documents (task 14a, V6). The file of a `#[path]` attribute keeps its name, and it has a path with no `..`.
 /// Catches an edit that leaves the file at the old name, which rustc rejects with E0583, and an edit that moves the file
-/// and leaves its child modules.
+/// and leaves its child modules. Also catches a file that no document names, because rustc gives `src/../shared`.
 /// Oracle: the columns of each `shape`, counted by hand, and the two files that the Rust reference gives a module:
 /// `form.rs`, with its child modules below `form/`.
 #[test]
 fn a_rename_of_a_module_moves_its_files() {
     let root = Scratch::new("lsp-rename-module");
-    let util = "pub mod shape;\n\npub fn area() -> u32 {\n    shape::square::side() * 2\n}\n";
+    let util = "pub mod shape;\n#[path = \"../shared/part.rs\"]\npub mod part;\n\n\
+                pub fn area() -> u32 {\n    shape::square::side() * part::portion()\n}\n";
+    root.write("util/shared/part.rs", "pub fn portion() -> u32 {\n    2\n}\n");
     root.write("util/src/shape.rs", "pub mod square;\n");
     root.write("util/src/shape/square.rs", "pub fn side() -> u32 {\n    3\n}\n");
     root.write(
@@ -1671,26 +1673,42 @@ fn a_rename_of_a_module_moves_its_files() {
     server.renames(
         &at(&lib, 0, 10),
         "form",
-        &[(&lib, "1", &[(0, (8, 13), "form"), (3, (4, 9), "form")])],
+        &[(&lib, "1", &[(0, (8, 13), "form"), (5, (4, 9), "form")])],
         &[
             &moved("util/src/shape.rs", "util/src/form.rs"),
             &moved("util/src/shape", "util/src/form"),
         ],
+    );
+    server.renames(
+        &at(&lib, 2, 9),
+        "piece",
+        &[(&lib, "1", &[(2, (8, 12), "piece"), (5, (28, 32), "piece")])],
+        &[],
+    );
+    let part = uri(&root, "util/shared/part.rs");
+    server.renames(
+        &at(&lib, 5, 36),
+        "share",
+        &[
+            (&part, "null", &[(0, (7, 14), "share")]),
+            (&lib, "1", &[(5, (34, 41), "share")]),
+        ],
+        &[],
     );
     server.close();
 }
 
 /// Contract: a rename that the facts prove starts no compile (task 14a, V6), so it also serves a host that starts no
 /// build script of a draft. The proof covers an item with its uses in another member, a method whose new name only a
-/// parameter has, and a binding of two alternatives with its use in a format string. A name that an item has already,
-/// and a use that no compile resolved, still need the compiler. A host that cannot run that check declines, and gives
-/// the place that needs it.
-/// Catches a rename that declines in each project with a build script on Linux and Windows. Also catches an edit that
-/// gives two functions one name, one that misses a use behind a `cfg` in silence, one that leaves the inline argument
-/// of a format string, and one that leaves the second alternative of a pattern.
+/// parameter has, and a binding of two alternatives with its use in a format string. A use behind a `cfg` that the
+/// check does not enable keeps the old name. A name that an item has already, and a use that no compile resolved, still
+/// need the compiler. A host that cannot run that check declines, and gives the place that needs it.
+/// Catches a rename that declines in each project with a build script on Linux and Windows, or with code for another
+/// host. Also catches an edit that gives two functions one name, one that leaves the inline argument of a format
+/// string, and one that leaves the second alternative of a pattern.
 /// Oracle: the line and the columns of each name, counted by hand in the two sources. The host rule is that of
-/// `edit::assert_refused`: only macOS starts the build script of a draft. There, rustc gives E0428 at line 14, and the
-/// rename of `hidden` changes the two names that rustc compiles.
+/// `edit::assert_refused`: only macOS starts the build script of a draft. There, rustc gives E0428 at line 14, and
+/// `stringify!` takes any name.
 #[test]
 fn a_rename_that_the_facts_prove_starts_no_compile() {
     let root = Scratch::new("lsp-rename-proof");
@@ -1700,7 +1718,9 @@ fn a_rename_that_the_facts_prove_starts_no_compile() {
                 pub fn text(value: Result<u32, u32>) -> String {\n    match value {\n        \
                 Ok(held) | Err(held) => format!(\"{held}\"),\n    }\n}\n\n\
                 pub fn hidden() -> u32 {\n    1\n}\n\n\
-                #[cfg(any())]\npub fn gated() -> u32 {\n    hidden()\n}\n";
+                #[cfg(any())]\npub fn gated() -> Result<u32, u32> {\n    Ok(hidden())\n}\n\n\
+                #[cfg_attr(any(), expect(dead_code, reason = \"hidden from view\"))]\n\
+                pub fn label() -> &'static str {\n    stringify!(label)\n}\n";
     root.write("util/build.rs", "fn main() {}\n");
     root.write(
         "app/src/main.rs",
@@ -1736,20 +1756,21 @@ fn a_rename_that_the_facts_prove_starts_no_compile() {
     };
     server.declines(&at(&lib, 8, 8), "text", &twice);
     match cfg!(target_os = "macos") {
-        true => server.renames(
-            &at(&lib, 19, 8),
-            "shown",
-            &[
-                (&main, "null", &[(1, (43, 49), "shown")]),
-                (&lib, "1", &[(19, (7, 13), "shown")]),
-            ],
-            &[],
-        ),
+        true => server.renames(&at(&lib, 29, 8), "mark", &[(&lib, "1", &[(29, (7, 12), "mark")])], &[]),
         false => {
-            let gated = format!("{file}:26: the facts do not know this use of `hidden`. {refused}");
-            server.declines(&at(&lib, 19, 8), "shown", &gated);
+            let unknown = format!("{file}:31: the facts do not know this use of `label`. {refused}");
+            server.declines(&at(&lib, 29, 8), "mark", &unknown);
         }
     }
+    server.renames(
+        &at(&lib, 19, 8),
+        "shown",
+        &[
+            (&main, "null", &[(1, (43, 49), "shown")]),
+            (&lib, "1", &[(19, (7, 13), "shown")]),
+        ],
+        &[],
+    );
     server.close();
 }
 

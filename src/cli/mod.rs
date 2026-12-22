@@ -208,7 +208,7 @@ pub async fn main(runtime: &rt::Context, args: &[OsString]) -> Exit {
         }
     }
     if let Some(args) = cargo::selected(args) {
-        return match runtime.interruptible(Box::pin(cargo::run(runtime, &args))).await {
+        return match runtime.interruptible(rt::boxed(|| cargo::run(runtime, &args))).await {
             Some(exit) => Exit::Code(exit),
             None => Exit::Interrupted,
         };
@@ -644,13 +644,10 @@ async fn respond(
             )
         })?;
     }
-    // An unoptimized build gives each awaited arm a stack slot of its own, so one poll held the futures of each command
-    // at once and overflowed the root stack on Windows. So each command that awaits makes its future in a box of its
-    // own, and this frame holds one pointer. `boxed!(handler, args...)` is the box of the future of
-    // `handler(runtime, args..., format, environment, (stdout, stderr))`.
+    // `boxed!(handler, args...)` is `handler(runtime, args..., format, environment, (stdout, stderr))` in its own box.
     macro_rules! boxed {
         ($handler:path, $($arg:expr),+) => {
-            Box::pin(async move { $handler(runtime, $($arg,)+ format, environment, (stdout, stderr)).await })
+            rt::boxed(move || $handler(runtime, $($arg,)+ format, environment, (stdout, stderr)))
         };
     }
     let response: Pin<Box<dyn Future<Output = Result<(), Failed>> + '_>> = match command.as_slice() {
@@ -705,7 +702,7 @@ async fn respond(
         ["tool", "install"] => boxed!(tools::prepare, parsed, true),
         ["install" | "uninstall"] | ["tool", "list" | "update" | "rollback"] => boxed!(tools::personal, parsed),
         ["tool", "run"] if parsed.flag("plan") => boxed!(tools::preview, parsed),
-        ["run"] | ["tool", "run"] => Box::pin(async move {
+        ["run"] | ["tool", "run"] => rt::boxed(move || async move {
             *program = Some(plan::run(runtime, parsed, format, environment, (stdout, stderr)).await?);
             Ok(())
         }),
@@ -738,7 +735,7 @@ async fn respond(
         ["yank"] => boxed!(publish::yank, parsed),
         ["clean"] => boxed!(store::clean, parsed),
         ["toolchain", action @ ("install" | "default" | "pin" | "update")] => boxed!(toolchain::change, parsed, action),
-        ["toolchain", "run"] => Box::pin(async move {
+        ["toolchain", "run"] => rt::boxed(move || async move {
             *program = Some(toolchain::run(runtime, parsed, format, environment, (stdout, stderr)).await?);
             Ok(())
         }),

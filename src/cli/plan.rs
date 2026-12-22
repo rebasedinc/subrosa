@@ -1076,6 +1076,7 @@ async fn build(
             ..Tests::default()
         }
     };
+    let test = |tests, feed| rt::boxed(|| query::test(runtime, &request, (&wanted, since), (fail_fast, feed), tests));
     let mut candidate = None;
     let (answer, program) = match (after, edits) {
         (After::Nothing(_) | After::Tests(_), Some(edits)) => {
@@ -1085,15 +1086,15 @@ async fn build(
             };
             let accept = parsed.flag("accept");
             let what = (&wanted, mode, tests);
-            let answer = edit::candidate(runtime, &request, what, (edits, accept), (fail_fast, feed)).await;
-            let answer = answer.map(|(build, found)| {
+            let drafted = rt::boxed(|| edit::candidate(runtime, &request, what, (edits, accept), (fail_fast, feed)));
+            let answer = drafted.await.map(|(build, found)| {
                 candidate = Some(found);
                 build
             });
             (answer, None)
         }
         (After::Nothing(_), None) => (
-            query::execute(runtime, &request, (&wanted, since), mode, fail_fast, feed).await,
+            rt::boxed(|| query::execute(runtime, &request, (&wanted, since), mode, fail_fast, feed)).await,
             None,
         ),
         (After::Unbundle(bundled), _) => {
@@ -1102,7 +1103,7 @@ async fn build(
                 ..tests(Class::Shared)
             };
             (
-                query::unbundled(runtime, &request, (fail_fast, feed), tests).await,
+                rt::boxed(|| query::unbundled(runtime, &request, (fail_fast, feed), tests)).await,
                 None,
             )
         }
@@ -1111,13 +1112,9 @@ async fn build(
                 bundle: Some(crate::exec::Bundle::default()),
                 ..tests(Class::Shared)
             };
-            let answer = query::test(runtime, &request, (&wanted, since), (fail_fast, feed), tests).await;
-            (answer, None)
+            (test(tests, feed).await, None)
         }
-        (After::Tests(class), None) => (
-            query::test(runtime, &request, (&wanted, since), (fail_fast, feed), tests(class)).await,
-            None,
-        ),
+        (After::Tests(class), None) => (test(tests(class), feed).await, None),
         (After::Fuzz(fuzz), _) => {
             let mut tests = Tests {
                 fuzz: Some(fuzz.clone()),
@@ -1125,8 +1122,7 @@ async fn build(
             };
             // One input prints its output, as `--no-capture` prints it.
             tests.no_capture |= matches!(fuzz, Fuzz::Input(_));
-            let answer = query::test(runtime, &request, (&wanted, since), (fail_fast, feed), tests).await;
-            (answer, None)
+            (test(tests, feed).await, None)
         }
         (After::Program(named, root), _) => {
             let request = Request {
@@ -1134,8 +1130,8 @@ async fn build(
                 ..request
             };
             let mut program = None;
-            let answer = query::run(runtime, &request, &wanted, named, (fail_fast, feed)).await;
-            let answer = answer.map(|(mut build, found)| {
+            let ran = rt::boxed(|| query::run(runtime, &request, &wanted, named, (fail_fast, feed)));
+            let answer = ran.await.map(|(mut build, found)| {
                 program = found.map(|run| {
                     let (version, guard) = build.tool.take().unzip();
                     let artifact = build.placed.as_ref().and_then(|placed| {

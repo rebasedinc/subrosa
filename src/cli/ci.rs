@@ -312,7 +312,7 @@ pub(super) async fn ci(
         ..inputs.request()
     };
     let trial = only.is_none() && !sharded(parsed);
-    let project = ci::native_project(runtime, &request, trial).await.result;
+    let project = rt::boxed(|| ci::native_project(runtime, &request, trial)).await.result;
     let mut ended = Vec::new();
     let only = only.map(|name| [name]);
     let ran = match &project {
@@ -334,7 +334,7 @@ pub(super) async fn ci(
             // `fuzz` with nothing to replay is missing, as `msrv` with no minimum compiler. A corpus that does not read
             // keeps it, so that its replay reports the error.
             let unfuzzed = match wanted.contains(&"fuzz") {
-                true => match query::fuzzed(runtime, &request).await.result {
+                true => match rt::boxed(|| query::fuzzed(runtime, &request)).await.result {
                     Ok((0, _)) => Some(NO_FUZZ_CRATE),
                     Ok((_, 0)) => Some(NO_INPUT),
                     _ => None,
@@ -350,16 +350,17 @@ pub(super) async fn ci(
                 super::reports(&warned, format, environment, (stdout, stderr));
                 let weighed = (policy.as_slice(), shards, &recorded);
                 let wanted = (&wanted[..], (unbounded, unfuzzed));
-                let planned = planned(runtime, (parsed, &request, bundle.is_some()), wanted, weighed).await;
-                match planned {
+                let what = (parsed, &request, bundle.is_some());
+                match rt::boxed(|| planned(runtime, what, wanted, weighed)).await {
                     Ok(((plan, unchecked), statuses)) => {
                         super::reports(&unchecked, format, environment, (stdout, stderr));
                         ended = statuses;
                         match &bundle {
                             Some(file) => {
                                 let io = (&mut *stdout, &mut *stderr);
-                                let bundled = bundled(runtime, (parsed, &ci), (file, &plan), (format, environment), io);
-                                bundled.await.map(|()| Some(plan))
+                                rt::boxed(|| bundled(runtime, (parsed, &ci), (file, &plan), (format, environment), io))
+                                    .await
+                                    .map(|()| Some(plan))
                             }
                             None => Ok(Some(plan)),
                         }
@@ -373,11 +374,13 @@ pub(super) async fn ci(
                 let checked = match (&ci.shard, &ci.bundle) {
                     // A shard above the shard count of the plan holds no item, so it runs nothing and binds nothing.
                     (Some(shard), _) if shard.number > shard.plan.shards => shard.start(),
-                    (Some(shard), _) => bound(runtime, &request, (&shard.plan, &policy, target), &command)
-                        .await
-                        .and_then(|()| shard.start()),
+                    (Some(shard), _) => {
+                        rt::boxed(|| bound(runtime, &request, (&shard.plan, &policy, target), &command))
+                            .await
+                            .and_then(|()| shard.start())
+                    }
                     (None, Some(runnable)) => {
-                        bound(runtime, &request, (&runnable.bundle.plan, &policy, target), &command).await
+                        rt::boxed(|| bound(runtime, &request, (&runnable.bundle.plan, &policy, target), &command)).await
                     }
                     (None, None) => Ok(()),
                 };
@@ -388,7 +391,8 @@ pub(super) async fn ci(
                 if checked.is_ok() {
                     let io = (&mut *stdout, &mut *stderr);
                     let modes = (format, environment, command.as_str());
-                    ended = run(runtime, parsed, &ci, (&wanted, (unbounded, unfuzzed)), modes, io).await;
+                    let wanted = (&wanted[..], (unbounded, unfuzzed));
+                    ended = rt::boxed(|| run(runtime, parsed, &ci, wanted, modes, io)).await;
                 }
                 checked.map(|()| None)
             }
@@ -534,33 +538,41 @@ async fn run(
             ..environment
         };
         let ran = match name {
-            "check" => Ok(plan::plan(runtime, (parsed, shared), Mode::Check, format, environment, io).await),
+            "check" => {
+                Ok(rt::boxed(|| plan::plan(runtime, (parsed, shared), Mode::Check, format, environment, io)).await)
+            }
             "test" => Ok(match &ci.bundle {
                 Some(bundled) => {
                     let bundled = bundled.only(ci.selected("test", None).as_deref());
-                    plan::unbundled(runtime, (parsed, ci), &bundled, format, environment, io).await
+                    rt::boxed(|| plan::unbundled(runtime, (parsed, ci), &bundled, format, environment, io)).await
                 }
-                None => plan::test(runtime, (parsed, shared), Class::Shared, format, environment, io).await,
+                None => {
+                    rt::boxed(|| plan::test(runtime, (parsed, shared), Class::Shared, format, environment, io)).await
+                }
             }),
             "fuzz" => match unfuzzed {
                 Some(reason) => Err(reason.to_owned()),
                 None => {
                     let fuzz = (&worded(parsed, FUZZ), shared);
-                    Ok(plan::test(runtime, fuzz, Class::Shared, format, environment, io).await)
+                    Ok(rt::boxed(|| plan::test(runtime, fuzz, Class::Shared, format, environment, io)).await)
                 }
             },
-            "features" => Ok(plan::contexts(runtime, (parsed, shared), Set::Policy, format, environment, io).await),
+            "features" => {
+                Ok(rt::boxed(|| plan::contexts(runtime, (parsed, shared), Set::Policy, format, environment, io)).await)
+            }
             "msrv" if unbounded => Err(NO_MINIMUM.to_owned()),
-            "msrv" => Ok(plan::contexts(runtime, (parsed, shared), Set::Msrv, format, environment, io).await),
-            "fmt" => Ok(fmt::fmt(runtime, (parsed, shared), true, format, environment, io).await),
-            "export" => match export::check(runtime, (parsed, shared), format, environment, io).await {
+            "msrv" => {
+                Ok(rt::boxed(|| plan::contexts(runtime, (parsed, shared), Set::Msrv, format, environment, io)).await)
+            }
+            "fmt" => Ok(rt::boxed(|| fmt::fmt(runtime, (parsed, shared), true, format, environment, io)).await),
+            "export" => match rt::boxed(|| export::check(runtime, (parsed, shared), format, environment, io)).await {
                 // Git tracks no path of the export, so the obligation does not apply.
                 Ok(Checked::Files(files)) if files.is_empty() => continue,
                 Ok(Checked::Files(_)) => Ok(Ok(())),
                 Ok(Checked::Unlisted(why)) => Err(export::unlisted(&why)),
                 Err(failed) => Ok(Err(failed)),
             },
-            "supply-chain" => supply(runtime, parsed, ci, format, environment, io).await,
+            "supply-chain" => rt::boxed(|| supply(runtime, parsed, ci, format, environment, io)).await,
             _ => Err(format!("unknown CI check `{name}`")),
         };
         let status = match ran {

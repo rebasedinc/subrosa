@@ -48,7 +48,7 @@ use std::{
     fmt,
     future::Future,
     io,
-    pin::pin,
+    pin::{Pin, pin},
     sync::{
         Arc, OnceLock,
         atomic::{AtomicU64, AtomicUsize, Ordering},
@@ -855,6 +855,13 @@ pub async fn both<A: Future, B: Future>(first: A, second: B) -> (A::Output, B::O
         }
     })
     .await
+}
+
+/// The future of `make` in a box of its own. An unoptimized build gives each awaited future of a function a place in its
+/// frame, also a future of an arm that does not run. Those places overflowed the root stack on Windows. Here the place
+/// goes before the first poll, so the caller holds one pointer. Use it where a function awaits one of several commands.
+pub fn boxed<F: Future>(make: impl FnOnce() -> F) -> Pin<Box<F>> {
+    Box::pin(make())
 }
 
 /// The output of each of `futures`, in their order, which progress at once on this thread.

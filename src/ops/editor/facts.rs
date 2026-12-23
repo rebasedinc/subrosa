@@ -1165,11 +1165,47 @@ impl Facts {
     ) -> Answer {
         let function = bodies(tree)
             .filter(|(_, block)| block.range().start < start && end < block.range().end)
-            .max_by_key(|(_, block)| block.range().start);
+            .max_by_key(|(_, block)| block.range().start)
+            .map(|(item, _)| item);
         let spot = spot(tree, (start, end), function.is_some());
         if spot == Spot::Nothing {
             return Answer::Completions(Vec::new(), false);
         }
+        let (names, missing) = self
+            .in_scope(runtime, (file, text), start..end, edition, tree, function)
+            .await;
+        let words = match spot {
+            Spot::Body => BODY,
+            Spot::Item => ITEM,
+            Spot::Outside | Spot::Nothing => OUTSIDE,
+        };
+        let words = (words.iter()).filter(|&&word| edition != Edition::E2015 || word != "async");
+        let keywords = words.map(|word| Completion::named(word, "keyword", ""));
+        // The start of an item takes a keyword or a macro call.
+        let wanted = |name: &Completion| spot != Spot::Item || matches!(name.kind, "macro" | "keyword");
+        let prefix = text.get(start..end).unwrap_or_default().to_lowercase();
+        let mut found: Vec<_> = (names.into_iter().chain(keywords))
+            .filter(wanted)
+            .filter_map(|name| Some((rank(&prefix, &name.name)?, name)))
+            .collect();
+        // A stable sort keeps the order of the names for each rank.
+        found.sort_by_key(|&(rank, _)| rank);
+        let incomplete = missing || found.len() > COMPLETIONS;
+        let found = found.into_iter().take(COMPLETIONS).map(|(_, name)| name);
+        Answer::Completions(found.collect(), incomplete)
+    }
+
+    /// The names in scope at `start..end` in the order of a completion list, without the keywords, and whether the list
+    /// can miss names. `function` is the innermost function whose body holds the place.
+    async fn in_scope(
+        &self,
+        runtime: &rt::Context,
+        (file, text): (&Path, &str),
+        Range { start, end }: Range<usize>,
+        edition: Edition,
+        tree: &rsc_syntax::SyntaxTree<'_>,
+        function: Option<rsc_syntax::SyntaxNode<'_>>,
+    ) -> (Vec<Completion>, bool) {
         let named = Completion::named;
         let sorted = |mut names: Vec<Completion>| {
             names.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1177,7 +1213,7 @@ impl Facts {
         };
         // Each group of names in the order of the list. The locals come innermost first.
         let mut groups: Vec<Vec<Completion>> = Vec::new();
-        if let Some((item, _)) = function {
+        if let Some(item) = function {
             let locals = Locals::scope(item, start);
             let visible = (locals.visible().iter()).filter_map(|&index| {
                 let local = locals.get(index)?;
@@ -1251,38 +1287,11 @@ impl Facts {
             .chain(&PRIMITIVES)
             .map(|name| named(name, "builtin", ""));
         groups.push(sorted(primitives.collect()));
-        let words = match spot {
-            Spot::Body => BODY,
-            Spot::Item => ITEM,
-            Spot::Outside | Spot::Nothing => OUTSIDE,
-        };
-        let words = (words.iter()).filter(|&&word| edition != Edition::E2015 || word != "async");
-        let keywords: Vec<_> = words.map(|word| named(word, "keyword", "")).collect();
-        groups.push(keywords);
-        // The start of an item takes a keyword or a macro call. No list takes a macro that only an attribute calls.
-        let wanted = |kind: &str| match spot {
-            Spot::Item => matches!(kind, "macro" | "keyword"),
-            Spot::Body | Spot::Outside | Spot::Nothing => kind != "attribute",
-        };
-        let prefix = text.get(start..end).unwrap_or_default().to_lowercase();
+        // The first name of each namespace wins. No list takes a macro that only an attribute calls.
         let mut seen = BTreeSet::new();
-        let mut found = Vec::new();
-        for completion in groups.into_iter().flatten() {
-            if wanted(completion.kind) && seen.insert((completion.name.clone(), namespace(completion.kind))) {
-                found.extend(rank(&prefix, &completion.name).map(|rank| (rank, completion)));
-            }
-        }
-        // A stable sort keeps the order of the groups for each rank.
-        found.sort_by_key(|&(rank, _)| rank);
-        let incomplete = missing || found.len() > COMPLETIONS;
-        Answer::Completions(
-            found
-                .into_iter()
-                .take(COMPLETIONS)
-                .map(|(_, completion)| completion)
-                .collect(),
-            incomplete,
-        )
+        let mut names: Vec<_> = groups.into_iter().flatten().collect();
+        names.retain(|name| name.kind != "attribute" && seen.insert((name.name.clone(), namespace(name.kind))));
+        (names, missing)
     }
 
     /// The names that the items and the imports of the open text `text` of `file` bind at byte `start`, when the saved

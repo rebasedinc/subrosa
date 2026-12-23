@@ -1,9 +1,7 @@
 """Validate worker evidence and retain only actionable differences or diagnostics."""
 import csv
-import filecmp
 import gzip
 import json
-import os
 import re
 import shutil
 from collections import Counter
@@ -265,12 +263,12 @@ def collect(plan, jobs, parts, out, examples=None):
     return summary
 
 
-def report(plan, parts, out, *, actions=False):
+def report(plan, parts, out):
     groups = {}
     for job in plan["jobs"]:
         groups.setdefault(job["operation"] + "-" + job["platform"], []).append(job)
     out.mkdir(parents=True, exist_ok=True)
-    summaries, evidence = {}, {}
+    summaries = {}
     lines = ["# " + label(plan), "", f"Subrosa `{plan['revision']}` · Rust `{plan['toolchain']}`", "",
              "| Check | Completed | Selected | Affected | Warnings | Outcomes |", "|---|---:|---:|---:|---:|---|"]
     details = []
@@ -289,18 +287,7 @@ def report(plan, parts, out, *, actions=False):
         warnings = sum(item.get("warnings", {}).values()) if item["complete"] and jobs[0]["operation"] != "resolution" else "—"
         lines.append(f"| {group} | {item.get('completed', 0)} | {item.get('selected', '?')} "
                      f"| {item.get('affected', '?')} | {warnings} | {text} |")
-        # Share identical host evidence without pooling counts or losing its origin.
-        files = []
-        for path in sorted(folder.iterdir()):
-            key = (jobs[0]["operation"], path.name)
-            copies = evidence.setdefault(key, [])
-            duplicate = next((p for p in copies if filecmp.cmp(p, path, shallow=False)), None)
-            if duplicate:
-                path.unlink()
-                path = duplicate
-            else:
-                copies.append(path)
-            files.append(path.relative_to(out).as_posix())
+        files = [path.relative_to(out).as_posix() for path in sorted(folder.iterdir())]
         if files:
             item["files"] = files
         if not files and item["complete"]:
@@ -319,24 +306,12 @@ def report(plan, parts, out, *, actions=False):
     summary = {key: value for key, value in plan.items() if key != "jobs"}
     summary["results"] = summaries
     summary["complete"] = all(item["complete"] for item in summaries.values())
-    if "rustsec" in plan:
-        inputs = {(item["snapshot"], item["tools"]) for item in summaries.values() if "snapshot" in item}
-        if len(inputs) != 1:
-            summary.update(complete=False, error="Expected the same tools and RustSec snapshot across all platforms")
     counters = ("migration_failures", "supply_chain_differences", "resolution_differences", "cargo_only")
     for key in counters:
         if any(key in item for item in summaries.values()):
             summary[key] = sum(item.get(key, 0) for item in summaries.values())
     summary["findings"] = sum(item.get("affected", 0) for item in summaries.values())
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-    if actions and "GITHUB_STEP_SUMMARY" in os.environ:
-        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
-            print("\n".join(lines), file=stream)
-    if actions and "GITHUB_OUTPUT" in os.environ:
-        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
-            for key in ("complete", "findings", *counters):
-                if key in summary:
-                    print(f"{key}={json.dumps(summary[key])}", file=stream)
     lines += ["", "Coverage is complete." if summary["complete"] else "**Incomplete.** Check missing inputs and errors in summary.json."]
     if any("migration_failures" in s for s in summaries.values()):
         lines.append("Migration compares two clean imports and exports, policy files and locked Cargo metadata.")

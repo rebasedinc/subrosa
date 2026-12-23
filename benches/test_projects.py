@@ -1,4 +1,4 @@
-"""Exercise the same selection and report paths that Actions uses."""
+"""Exercise the batches and the report of a comparison."""
 import gzip
 import json
 import tempfile
@@ -8,30 +8,27 @@ from pathlib import Path
 
 from migration import changed_files, policy_changes
 from project_report import assigned, collect, label, report
-from projects import matrix
+from projects import batches
 from supply_chain import audit, cargo_audit, cargo_deny
 
 LOCK = "sha256:" + "a" * 64
 
 
-def selection(operation, hosts):
+def selection(operation):
     return {"projects": ["a 1.0.0", "b 2.0.0"], "selection": "top:2", "revision": "1234567" + "0" * 33,
-                "toolchain": "stable", "jobs": matrix(operation, hosts, 2)}
+                "toolchain": "stable", "jobs": batches(operation, "linux-x64", 2)}
 
 
 class Projects(unittest.TestCase):
-    def test_platform_coverage(self):
-        """Each platform must build the exact selection once, including the last short batch."""
+    def test_batch_coverage(self):
+        """Each check must read the exact selection once, including the last short batch."""
         projects = [f"package{i} 1.0.0" for i in range(10001)]
-        hosts = ["linux-x64", "linux-arm64", "windows-x64", "macos-arm64"]
-        jobs = matrix("all", hosts, len(projects)) + matrix("supply-chain", hosts, len(projects))
-        for host in hosts:
-            for operation, batch in (("build", 1000), ("migration", 250), ("supply-chain", 250)):
-                parts = [assigned({"projects": projects}, job) for job in jobs
-                         if job["operation"] == operation and job["platform"] == host]
-                self.assertEqual([len(p) for p in parts], [batch] * (10000 // batch) + [1])
-                self.assertEqual([p for part in parts for p in part], projects)
-        self.assertEqual([job["platform"] for job in jobs if job["operation"] == "resolution"], ["linux-x64"])
+        jobs = batches("all", "linux-x64", len(projects)) + batches("supply-chain", "linux-x64", len(projects))
+        for operation, batch in (("build", 1000), ("migration", 250), ("supply-chain", 250)):
+            parts = [assigned({"projects": projects}, job) for job in jobs if job["operation"] == operation]
+            self.assertEqual([len(p) for p in parts], [batch] * (10000 // batch) + [1])
+            self.assertEqual([p for part in parts for p in part], projects)
+        self.assertEqual(len([job for job in jobs if job["operation"] == "resolution"]), 1)
 
     def test_advisory_identity(self):
         """A process exit alone cannot show a lost advisory or a changed severity."""
@@ -94,7 +91,7 @@ class Projects(unittest.TestCase):
         """A matching refusal is evidence. A missing exported audit cannot count as a match."""
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            plan = selection("supply-chain", ["linux-x64"])
+            plan = selection("supply-chain")
             plan["rustsec"] = "d" * 40
             part = root / "part-supply-chain-linux-x64-0"
             part.mkdir()
@@ -126,7 +123,7 @@ class Projects(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             plan = {"projects": ["a 1.0.0", "b 2.0.0"]}
-            jobs = matrix("build", ["linux-x64"], 2)
+            jobs = batches("build", "linux-x64", 2)
             part = root / "part-build-linux-x64-0"
             part.mkdir()
             problem = {"stage": "cargo", "diagnostic": {"severity": "error", "message": "unused dependency"}}
@@ -141,21 +138,11 @@ class Projects(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Duplicate"):
                 collect(plan, jobs, root, root / "out")
 
-    def test_public_build_hosts(self):
-        """A build must never inherit the release environment or a caller-supplied runner label."""
-        self.assertEqual(matrix("build", ["windows-x64"], 1)[0]["runner"], "windows-2025")
-        large = matrix("build", ["linux-x64"], 10000, "disposable")
-        self.assertEqual([(job["runner"], job["environment"]) for job in large],
-                         [("subrosa-projects-linux-x64", "disposable")] * 10)
-        for pool in ("rebased-ci", "test/env=rebased-ci"):
-            with self.assertRaisesRegex(ValueError, "separate RunsOn"):
-                matrix("build", ["linux-x64"], 1, pool)
-
     def test_build_signal(self):
-        """Caller outputs must separate a Subrosa failure from an unavailable baseline."""
+        """The summary must separate a Subrosa failure from an unavailable baseline."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            plan = selection("build", ["linux-x64"])
+            plan = selection("build")
             part = root / "part-build-linux-x64-0"
             part.mkdir()
             problem = {"stage": "sr", "diagnostic": {"severity": "error", "message": "compiler error"}}
@@ -180,13 +167,13 @@ class Projects(unittest.TestCase):
             with gzip.open(part / "differences.jsonl.gz", "wt") as stream:
                 stream.write("")
             with self.assertRaisesRegex(ValueError, "findings disagree"):
-                collect({"projects": []}, matrix("resolution", ["linux-x64"], 0), root, root / "out")
+                collect({"projects": []}, batches("resolution", "linux-x64", 0), root, root / "out")
 
     def test_resolution_identity(self):
         """A repeated or foreign root must not replace another difference of the same class."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            plan = selection("resolution", ["linux-x64"])
+            plan = selection("resolution")
             part = root / "part-resolution-linux-x64-0"
             part.mkdir()
             (part / "summary.json").write_text(json.dumps({
@@ -205,33 +192,29 @@ class Projects(unittest.TestCase):
                 collect(plan, plan["jobs"], root, root / "out")
 
     def test_build_evidence(self):
-        """Two successful tools still need a lock digest. Identical reports must not repeat the CSV."""
+        """Two successful tools still need a lock digest."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            plan = selection("build", ["linux-x64", "windows-x64"])
-            self.assertEqual(label(plan), "build_top-2_linux-x64+windows-x64_1234567")
+            plan = selection("build")
+            self.assertEqual(label(plan), "build_top-2_linux-x64_1234567")
+            part = root / "part-build-linux-x64-0"
+            part.mkdir()
             rows = [{"project": p, "cargo": "pass", "sr": "pass", "issues": []} for p in plan["projects"]]
-            for job in plan["jobs"]:
-                part = root / ("part-" + job["id"])
-                part.mkdir()
-                (part / "rows.jsonl").write_text("\n".join(map(json.dumps, rows)))
+            (part / "rows.jsonl").write_text("\n".join(map(json.dumps, rows)))
             with self.assertRaisesRegex(ValueError, "lock digest"):
-                collect(plan, plan["jobs"][:1], root, root / "out")
-            for part in root.glob("part-*"):
-                (part / "rows.jsonl").write_text("\n".join(json.dumps(r | {"lock": LOCK}) for r in rows))
+                collect(plan, plan["jobs"], root, root / "out")
+            (part / "rows.jsonl").write_text("\n".join(json.dumps(r | {"lock": LOCK}) for r in rows))
             with redirect_stdout(None):
                 report(plan, root, root / "out")
             summary = json.loads((root / "out/summary.json").read_text())
             self.assertNotIn("migration_failures", summary)
-            self.assertEqual(summary["results"]["build-windows-x64"]["files"], ["build-linux-x64/results.csv"])
-            self.assertEqual([p.name for p in (root / "out").rglob("*") if p.is_file() and p.suffix != ".md"
-                              and p.suffix != ".json"], ["results.csv"])
+            self.assertEqual(summary["results"]["build-linux-x64"]["files"], ["results.csv"])
 
     def test_warning_and_blocked_export(self):
         """A warning on an equivalent export must not hide a second project's failed export."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            plan = selection("migration", ["linux-x64"])
+            plan = selection("migration")
             part = root / "part-migration-linux-x64-0"
             part.mkdir()
             warning = {"stage": "import", "diagnostic": {"severity": "warning", "message": "Untranslated setting"}}
@@ -249,7 +232,7 @@ class Projects(unittest.TestCase):
             self.assertEqual((summary["complete"], summary["findings"], summary["migration_failures"]), (True, 2, 1))
             retained = [json.loads(line) for line in (root / "out/issues.jsonl").read_text().splitlines()]
             self.assertEqual(retained, [rows[1], rows[0]])
-            text = (root / "out/summary.md").read_text()
+            text = (root / "out/summary.md").read_text(encoding="utf-8")
             self.assertLess(text.index("Missing lock"), text.index("Untranslated setting"))
 
 

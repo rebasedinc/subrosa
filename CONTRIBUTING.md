@@ -228,33 +228,28 @@ The release archives include the public installers from `installer/`. The regist
 
 ## Compare public projects
 
-Select the Subrosa branch or tag in Actions. Each workflow also has a local command.
+These commands compare Subrosa with Cargo on public projects. Each one runs from this checkout on the current host.
 
-| Manual workflow | Example from this checkout | Default in Actions |
-| --- | --- | --- |
-| Supply chain | `cargo xtask supply-chain itoa@1.0.15` | `tokio` |
-| Migration | `cargo xtask migrate github:tokio-rs/tokio` | `tokio` |
-| Resolution | `cargo xtask resolve-compare` | `all` |
-| Build compatibility | `cargo xtask compat build top:5000` | `top:5000` |
-| Project comparisons | `cargo xtask projects top:100` | Migration, resolution and builds on the same 100 versions |
+| Check | Example |
+| --- | --- |
+| Supply chain | `cargo xtask supply-chain itoa@1.0.15` |
+| Migration | `cargo xtask migrate github:tokio-rs/tokio` |
+| Resolution | `cargo xtask resolve-compare` |
+| Build compatibility | `cargo xtask compat build top:5000` |
+| Migration, resolution and builds on one selection | `cargo xtask projects top:100` |
 
 1. Give a crate name, an exact version such as `itoa@1.0.15`, a comma-separated list, or `top:N`.
    The ranking uses lifetime downloads. An unversioned name selects the newest stable non-yanked release.
-   Supply chain and Migration also accept a public GitHub URL or `github:OWNER/REPO@REF`.
-   Use a full commit to pin a repository. A local run also accepts a directory.
+   Supply chain and Migration also accept a directory, a public GitHub URL or `github:OWNER/REPO@REF`.
+   Use a full commit to pin a repository.
    Use the repository to test policy and workspace files that a published crate omits.
-2. Select one platform, both Linux platforms, both with Windows x64, or `all`. The reusable workflow also accepts a comma-separated list.
-   Supply chain and Migration assign up to 250 projects per job. Builds assign up to 1,000.
-   Each of the first two workflows plans 160 comparison jobs for `top:10000` on `all`.
-   Start with one project. Check job time and cost before increasing the selection.
-   Resolution accepts either Linux platform or both. Each uses the same index commit and reads all target tables.
-   A combined run resolves once on the first selected Linux host or Linux ARM64.
-3. Read the summary in Actions. Download the report named for the check, selection, platforms, Subrosa commit and invocation.
-   Local runs print the report directory under `benchmark_results/projects/`. They require Python 3.11 or later.
+2. Start with one project. Check the time and the disk use before you increase the selection.
+   Resolution needs a Unix host and reads all target tables. The commands require Python 3.11 or later.
    Project code can run during these checks. Use a disposable host for untrusted inputs.
+3. Read the report in the directory under `benchmark_results/projects/` that the command prints.
 
-Open `summary.md` first. It shows coverage, outcomes and examples. The file `summary.json` records the exact inputs and evidence paths for each platform.
-Platforms with identical evidence share one file. The report omits empty diagnostic files.
+Open `summary.md` first. It shows coverage, outcomes and examples. The file `summary.json` records the exact inputs and evidence paths.
+The report omits empty diagnostic files.
 
 | Check | Evidence |
 | --- | --- |
@@ -266,10 +261,10 @@ Platforms with identical evidence share one file. The report omits empty diagnos
 ### Supply chain and migration
 
 Both checks discover Cargo workspaces in disposable copies. Neither runs an agent or the migration skill.
-Each workflow freezes its own selection. Give both workflows the same exact versions or commit to compare identical roots.
+Each command freezes its own selection. Give both commands the same exact versions or commit to compare identical roots.
 
-**Supply chain.** The workflow runs `cargo xtask tools supply-chain` to prepare Cargo Audit and Cargo Deny.
-Local comparisons use the installed tools. Each batch uses the RustSec revision that the candidate pins.
+**Supply chain.** Run `cargo xtask tools supply-chain` one time to install Cargo Audit and Cargo Deny.
+Each batch uses the RustSec revision that the candidate pins.
 The report identifies the tool versions, revision and snapshot checksum. Registry withdrawals can change during a run.
 
 1. Compare `sr audit --offline --file Cargo.lock` with Cargo Audit outside the project. Exclude yanks and workspace rules from this comparison.
@@ -297,52 +292,7 @@ The `toolchain_overrides` field of `summary.json` lists each affected project an
 If the archive has no lock, Cargo generates one at the selection cutoff.
 The existing `cargo xtask compat run` command also compares test targets and behavior.
 
-The workflow reports differences for review. A complete run can have differences. Missing, duplicate or interrupted comparisons fail collection.
-Rerun failed jobs to retain the successful batches. The worker artifacts and the selection expire after two days.
-The combined report remains available for 30 days.
-
-### Call a comparison from another workflow
-
-Call either workflow independently. Each supports manual dispatch and `workflow_call`.
-Use `projects.yml` for a combined run of migration, resolution and builds with `operation: all`.
-
-```yaml
-permissions:
-  contents: read
-jobs:
-  compare:
-    uses: ./.github/workflows/supply-chain.yml
-    with:
-      projects: itoa@1.0.15
-      platform: linux-x64
-  migrate:
-    uses: ./.github/workflows/migration.yml
-    with:
-      projects: itoa@1.0.15
-      platform: linux-x64
-```
-
-Require `needs.compare.result == 'success'` and `needs.compare.outputs.complete == 'true'` before using the counts.
-Apply the same conditions to `needs.migrate`. Check the relevant count against the string `'0'` to require agreement.
-Treat an absent count as missing evidence. Each caller gets the report name in `artifact`.
-The `findings` output counts affected projects per check and platform plus index issues.
-It includes warnings and matched policy findings. A check that did not run has no count.
-
-| Output | Count |
-| --- | --- |
-| `supply_chain_differences` | Projects with changed decisions, package counts, enforcement, policy files or blocked checks |
-| `migration_failures` | Projects with failed commands, different repeats, changed metadata or policy changes |
-| `resolution_differences` | Roots with different graphs or a failure from only one resolver |
-| `cargo_only` | Builds that passed with Cargo and failed with Subrosa |
-
-These counts describe the selected versions. They do not measure a change from a previous release.
-
-Use trusted Subrosa revisions. Do not pass secrets. Supply chain and Migration use disposable GitHub hosts.
-Builds use the same host types by default. For long builds, set the repository variable `PROJECTS_RUNS_ON_ENV` to a separate RunsOn environment.
-Use a stack without access to release credentials, caches or private services.
-The build matrix assigns ten 16-CPU workers per Linux or Windows platform for `top:10000` on that stack.
-Linux workflow workers run each package as a separate temporary user. The resolution worker only reads index data.
-Windows, macOS and local workers run projects as the worker user. A complete report establishes coverage for these checks only.
+A complete run can have differences. The report gives them for review. Missing, duplicate or interrupted comparisons fail the command.
 
 ## Tools
 

@@ -5,7 +5,6 @@ import os
 import shutil
 import stat
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -22,7 +21,7 @@ from supply_chain import DATABASE, supply_chain
 INDEX = "https://github.com/rust-lang/crates.io-index.git"
 XTASK = Path(os.environ.get("XTASK", ROOT / "target/debug" / ("xtask" + EXE)))
 CHANNEL = tomllib.loads((ROOT / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
-# The worker never passes workflow tokens, control files or compiler overrides to a project.
+# A project never gets a token, a control file or a compiler override of this session.
 ENV = {k: v for k, v in os.environ.items() if k.upper() in {
     "PATH", "HOME", "USER", "USERPROFILE", "SYSTEMROOT", "COMSPEC", "PATHEXT", "TMPDIR", "TMP", "TEMP",
     "LOCALAPPDATA", "APPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "RUSTUP_HOME",
@@ -185,10 +184,6 @@ def prepare_reference(plan, directory):
                                  "--format", "json", "audit", "--file", lock], directory))
     if report["type"] != "supply-chain" or report["packages"] != 0:
         raise ValueError("Cannot verify the RustSec snapshot")
-    if sys.platform == "linux":
-        # The isolated user reads only this public seed through a read-only mount.
-        directory.chmod(0o755)
-        (directory / "store").chmod(0o755)
     return plan | {"reference": str(directory), "snapshot": report["snapshot"], "tools": versions}
 
 
@@ -274,45 +269,20 @@ def compare(plan, operation, project, sysroot, jobs):
     return row
 
 
-def isolated(plan, operation, project, sysroot, jobs):
-    """Keep each Linux project under its own user. Only the parent writes the report."""
-    inputs = {key: plan[key] for key in ("published", "repository") if key in plan}
-    paths = ["benches", "rust-toolchain.toml", "target/debug/sr", "target/debug/xtask"]
-    mounts = [f"{ROOT / path}:/opt/check/{path}" for path in paths] + [f"{sysroot}:/opt/rust"]
-    if operation == "supply-chain":
-        mounts.append(f"{plan['reference']}:/opt/reference")
-        inputs.update(reference="/opt/reference", snapshot=plan["snapshot"], tools=plan["tools"])
-    command = [
-        "sudo", "-n", "/usr/bin/systemd-run", "--wait", "--pipe", "--quiet", "--collect",
-        "-p", "DynamicUser=yes", "-p", "PrivateTmp=yes", "-p", "ProtectHome=tmpfs",
-        "-p", "ProtectSystem=strict", "-p", "ProtectProc=invisible", "-p", "PrivateDevices=yes",
-        "-p", "InaccessiblePaths=-/run/docker.sock -/run/containerd -/run/credentials",
-        "-p", "IPAddressDeny=169.254.0.0/16 fe80::/10 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7",
-        "-p", f"RuntimeMaxSec={budget(5400)}", "-p", "BindReadOnlyPaths=" + " ".join(mounts),
-        "--setenv=HOME=/tmp", "/usr/bin/python3", "-B", "/opt/check/benches/project_worker.py",
-        json.dumps(inputs), operation, project, str(jobs),
-    ]
-    row = json.loads(execute(command, seconds=5450))
-    if row["project"] != project:
-        raise ValueError("The isolated worker returned a different project")
-    return row
-
-
-def packages(plan, operation, projects, out, *, local, hosted):
-    # Leave time to upload partial results before the job ends. Each command also has its own deadline.
-    deadline = time.monotonic() + (310 if hosted and not local else 1350) * 60
+def packages(plan, operation, projects, out):
+    # Each command also has its own deadline.
+    deadline = time.monotonic() + 1350 * 60
     execute(["cargo", "build", "--locked", "--quiet", "--workspace", "--bin", "xtask", "--bin", "sr"], seconds=1800)
     sysroot = Path(execute(["rustc", "--print", "sysroot"]))
     cores = os.cpu_count() or 1
     workers = min(len(projects), max(1, cores // 2), 8)
-    run = isolated if sys.platform == "linux" and not local else compare
 
     def check(project):
         LIMIT.end = deadline
         if time.monotonic() >= deadline:
             return None
         try:
-            return run(plan, operation, project, sysroot, cores // workers)
+            return compare(plan, operation, project, sysroot, cores // workers)
         except (OSError, RuntimeError, ValueError, KeyError) as error:
             return {"project": project, "unavailable": True, "issues": [{"stage": "worker", "error": str(error)}]}
 
@@ -355,8 +325,3 @@ def resolution(plan, out):
                 shutil.copyfile(work / "summary.json", out / "summary.json")
                 with (work / "differences.jsonl").open("rb") as src, gzip.open(out / "differences.jsonl.gz", "wb") as dst:
                     shutil.copyfileobj(src, dst)
-
-
-if __name__ == "__main__":
-    inputs, operation, project, jobs = sys.argv[1:]
-    print(json.dumps(compare(json.loads(inputs), operation, project, Path("/opt/rust"), int(jobs))))

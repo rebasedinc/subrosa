@@ -119,18 +119,24 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     }
 }
 
-/// Run the same comparison driver from a checkout and from a GitHub worker.
+/// Compares a selection of public projects on this host.
 pub(crate) fn projects(operation: &str, args: &[String]) -> Result<(), String> {
     let selector = match args {
         [] if operation == "resolution" => "all",
         [selector] => selector,
         _ => return Err("give one project selection, such as top:100 or tokio,serde".into()),
     };
-    let mut command = Command::new(if cfg!(windows) { "python" } else { "python3" });
-    command.arg("-B").arg(root().join("benches/projects.py"));
-    command.args(["local", operation, selector]);
+    let mut command = python("projects.py");
+    command.args([operation, selector]);
     command.env("XTASK", env::current_exe().map_err(|error| error.to_string())?);
     run::step(operation, run::qualified(&mut command))
+}
+
+/// Python with the program `script` of the comparisons. It keeps the working directory, which a selection can name.
+fn python(script: &str) -> Command {
+    let mut command = Command::new(if cfg!(windows) { "python" } else { "python3" });
+    command.arg("-B").arg(root().join("benches").join(script));
+    command
 }
 
 /// Write the publication cutoff and the exact roots. Never replace the committed compatibility list.
@@ -808,4 +814,14 @@ async fn body(net: &Net, url: &str) -> Result<Vec<u8>, String> {
     })
     .await?;
     Ok(body)
+}
+
+#[cfg(test)]
+mod tests {
+    /// Contract (`CONTRIBUTING.md`, compare public projects): the report counts each selected project one time, and it
+    /// fails when a project or its evidence is missing. Catches a comparison that reads as complete after a lost batch.
+    #[test]
+    fn a_comparison_accounts_for_each_project() -> Result<(), String> {
+        crate::run::step("check the comparison programs", &mut super::python("test_projects.py"))
+    }
 }

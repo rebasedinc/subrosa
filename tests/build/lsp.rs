@@ -114,6 +114,21 @@ impl Server {
         }
     }
 
+    /// Opens the document `uri` with the text `text`, saves it, and waits for its clean check.
+    fn saves(&mut self, uri: &str, text: &str) {
+        self.notify("textDocument/didOpen", &opened(uri, text));
+        self.notify(
+            "textDocument/didSave",
+            &format!(r#"{{"textDocument":{{"uri":"{uri}"}}}}"#),
+        );
+        let clean = self.pushed(PUBLISH);
+        assert_eq!(
+            clean,
+            Json::parse(&format!(r#"{{"uri":"{uri}","version":1,"diagnostics":[]}}"#))
+        );
+        self.checked();
+    }
+
     fn call(&mut self, method: &str, params: &str) -> Json {
         self.send(&format!(
             r#"{{"jsonrpc":"2.0","method":"{method}","id":"pull","params":{params}}}"#
@@ -252,6 +267,12 @@ fn at(uri: &str, line: u8, column: u8) -> String {
 /// The columns `start` to `end` of `line`.
 fn range(line: u8, (start, end): (u8, u8)) -> String {
     format!(r#"{{"start":{{"line":{line},"character":{start}}},"end":{{"line":{line},"character":{end}}}}}"#)
+}
+
+/// The parameters that open the document `uri` with the text `text`.
+fn opened(uri: &str, text: &str) -> String {
+    let text = (text.replace('"', "\\\"").replace('\n', "\\n")).replace('\r', "\\r");
+    format!(r#"{{"textDocument":{{"uri":"{uri}","languageId":"rust","version":1,"text":"{text}"}}}}"#)
 }
 
 /// A server with the open document `util/src/lib.rs`, whose text is `util`, after a clean saved check.
@@ -2115,6 +2136,123 @@ fn navigation_reaches_an_item_of_a_package_of_the_store() {
     assert_eq!(output.status.code(), Some(0));
     let agent = Json::parse(String::from_utf8(output.stdout).unwrap().trim_end());
     assert_eq!(agent.get("result"), defined.get("result"));
+}
+
+/// Contract: after a save, a call hierarchy lists the callers of a function and what a function calls, from the compiler
+/// facts, and `sr query code` gives an agent the same lists. Each entry has its whole item and the place of each call. Code
+/// that uses the function as a value is a caller. A constant is one too. The callers of a method of an impl are those of
+/// the method of its trait, and what it calls comes from its own code. An unsaved edit moves each place. An item whose
+/// place holds other text now, and a name that an edit can change, decline with their reason.
+/// Catches a caller in another member or in a file that is not open that the list loses, a `use` item or the own name
+/// of a method of an impl as a caller, a call that the lib and the test compile give two times, a use as a value as a
+/// call, a call in a closure with no function, the calls of the trait method in place of those of the impl, a place that
+/// an edit does not move, and the callers of another name after an edit.
+/// Oracle: the line and column of each name and item, counted by hand in the two sources.
+#[test]
+fn a_call_hierarchy_lists_the_callers_and_the_calls() {
+    type Point = (u8, u8);
+    let root = Scratch::new("lsp-calls");
+    let util = "pub trait Draw {\n    fn draw(&self) -> u32;\n}\n\npub struct Square(pub u32);\n\nimpl Draw for Square {\n    \
+                fn draw(&self) -> u32 {\n        area(self.0)\n    }\n}\n\n/// The area.\npub const fn area(side: u32) -> u32 \
+                {\n    side * side\n}\n\npub const UNIT: u32 = area(1);\n";
+    let app = "use util::{Draw, Square, area};\n\nfn main() {\n    let square = Square(2);\n    let sized: fn(u32) -> u32 = \
+               area;\n    let all = || area(square.draw());\n    println!(\"{} {}\", sized(1), all());\n}\n";
+    root.write("util/src/lib.rs", util);
+    root.write("app/src/main.rs", app);
+    let (lib, main) = (uri(&root, "util/src/lib.rs"), uri(&root, "app/src/main.rs"));
+    let mut server = Server::new(&root);
+    server.initialize("utf-16");
+    // The check of `app` covers `util`, whose document is not open yet.
+    server.saves(&main, app);
+    let item = |uri: &str, (name, kind, detail): (&str, u8, &str), [first, last]: [Point; 2], line, columns| {
+        format!(
+            r#"{{"name":"{name}","kind":{kind},"detail":"{detail}","uri":"{uri}","range":{{"start":{{"line":{},"character":{}}},"end":{{"line":{},"character":{}}}}},"selectionRange":{}}}"#,
+            first.0,
+            first.1,
+            last.0,
+            last.1,
+            range(line, columns)
+        )
+    };
+    let calls = |key: &str, entries: &[(&str, &[(u8, Point)])]| {
+        let entries: Vec<String> = (entries.iter())
+            .map(|(item, places)| {
+                let places: Vec<String> = places.iter().map(|&(line, columns)| range(line, columns)).collect();
+                format!(r#"{{"{key}":{item},"fromRanges":[{}]}}"#, places.join(","))
+            })
+            .collect();
+        Json::parse(&format!("[{}]", entries.join(",")))
+    };
+    let area = item(&lib, ("area", 12, "util"), [(12, 0), (15, 1)], 13, (13, 17));
+    let drawn = ("draw", 6, "<util::Square as util::Draw>");
+    let draw = item(&lib, drawn, [(7, 4), (9, 5)], 7, (7, 11));
+    let unit = item(&lib, ("UNIT", 14, "util"), [(17, 0), (17, 30)], 17, (10, 14));
+    let run = item(&main, ("main", 12, "app"), [(2, 0), (7, 1)], 2, (3, 7));
+    let prepared = server.call(
+        "textDocument/prepareCallHierarchy",
+        &format!("{{{}}}", at(&main, 5, 17)),
+    );
+    assert_eq!(prepared.get("result"), &Json::parse(&format!("[{area}]")));
+    let used = (run.as_str(), &[(4, (32, 36)), (5, (17, 21))][..]);
+    let callers = server.call("callHierarchy/incomingCalls", &format!(r#"{{"item":{area}}}"#));
+    let expected = calls("from", &[used, (&draw, &[(8, (8, 12))]), (&unit, &[(17, (22, 26))])]);
+    assert_eq!(callers.get("result"), &expected);
+    let own = server.call("callHierarchy/incomingCalls", &format!(r#"{{"item":{draw}}}"#));
+    assert_eq!(own.get("result"), &calls("from", &[(&run, &[(5, (29, 33))])]));
+    let own = server.call("callHierarchy/outgoingCalls", &format!(r#"{{"item":{draw}}}"#));
+    assert_eq!(own.get("result"), &calls("to", &[(&area, &[(8, (8, 12))])]));
+    let called = server.call("callHierarchy/outgoingCalls", &format!(r#"{{"item":{run}}}"#));
+    let method = item(&lib, ("draw", 6, "util::Draw"), [(1, 4), (1, 26)], 1, (7, 11));
+    let square = item(&lib, ("Square", 23, "util"), [(4, 0), (4, 27)], 4, (11, 17));
+    let expected = [
+        (method.as_str(), &[(5, (29, 33))][..]),
+        (&square, &[(3, (17, 23))]),
+        (&area, &[(5, (17, 21))]),
+    ];
+    assert_eq!(called.get("result"), &calls("to", &expected));
+    for (operation, position, answer) in [("callers", "5,17", &callers), ("callees", "2,3", &called)] {
+        let file = "app/src/main.rs";
+        let output = root.sr(&["query", "code", "--operation", operation, "--position", position, file]);
+        assert_eq!(output.status.code(), Some(0));
+        let agent = Json::parse(String::from_utf8(output.stdout).unwrap().trim_end());
+        assert_eq!(agent.get("result"), answer.get("result"));
+    }
+    // One more line in the body of `draw` moves each later place of the file. The item of the earlier reply is then at a
+    // place with other text.
+    let change = |version: u8, text: &str| {
+        let text = text.replace('\n', "\\n");
+        format!(r#"{{"textDocument":{{"uri":"{lib}","version":{version}}},"contentChanges":[{{"text":"{text}"}}]}}"#)
+    };
+    let edited = util.replacen("area(self.0)", "let _side = self.0;\n        area(self.0)", 1);
+    server.notify("textDocument/didOpen", &opened(&lib, util));
+    server.notify("textDocument/didChange", &change(2, &edited));
+    let reason = "an edit moved this item of the call hierarchy";
+    refused(
+        &mut server,
+        "callHierarchy/incomingCalls",
+        format!(r#"{{"item":{area}}}"#),
+        reason,
+    );
+    let area = item(&lib, ("area", 12, "util"), [(13, 0), (16, 1)], 14, (13, 17));
+    let draw = item(&lib, drawn, [(7, 4), (10, 5)], 7, (7, 11));
+    let unit = item(&lib, ("UNIT", 14, "util"), [(18, 0), (18, 30)], 18, (10, 14));
+    let prepared = server.call("textDocument/prepareCallHierarchy", &format!("{{{}}}", at(&lib, 9, 9)));
+    assert_eq!(prepared.get("result"), &Json::parse(&format!("[{area}]")));
+    let callers = server.call("callHierarchy/incomingCalls", &format!(r#"{{"item":{area}}}"#));
+    let expected = calls("from", &[used, (&draw, &[(9, (8, 12))]), (&unit, &[(18, (22, 26))])]);
+    assert_eq!(callers.get("result"), &expected);
+    // A changed signature can change what the name means.
+    server.notify(
+        "textDocument/didChange",
+        &change(3, &util.replacen("(side: u32)", "(side: u64)", 1)),
+    );
+    refused(
+        &mut server,
+        "textDocument/prepareCallHierarchy",
+        format!("{{{}}}", at(&lib, 13, 13)),
+        "the edit can change what this name means",
+    );
+    server.close();
 }
 
 /// A server whose saved check covers `one/src/main.rs` with the text `app`, in a package `app` that depends on the

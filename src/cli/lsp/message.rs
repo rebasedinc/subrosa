@@ -116,8 +116,10 @@ impl Call {
         Id::parse(id?)
     }
 
+    /// The document of the parameters, or the item of a call hierarchy, which has the URI of its document.
     pub(super) fn document(&self) -> Option<&str> {
-        object(&self.params, ["textDocument"])?[0]
+        let [document, item] = object(&self.params, ["textDocument", "item"])?;
+        document.or(item)
     }
 
     pub(super) fn uri(&self) -> Option<Cow<'_, str>> {

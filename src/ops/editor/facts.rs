@@ -7,6 +7,7 @@
 //! a compiler check of it ([`rename`]).
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     ops::Range,
     path::{Path, PathBuf},
@@ -34,11 +35,13 @@ use crate::{
     toolchain::Mode,
 };
 
+mod calls;
 mod edit;
 mod members;
 mod proof;
 mod rename;
 
+pub(crate) use calls::Call;
 pub(crate) use rename::Rename;
 
 use edit::{Change, Edit, Position, Reach};
@@ -80,6 +83,12 @@ pub(crate) enum Asked {
     References(bool),
     /// Its signature or type, and its documentation.
     Hover,
+    /// Itself, as the item of a call hierarchy.
+    Item,
+    /// Each function, constant or static whose code names it.
+    Callers,
+    /// Each definition that its code calls.
+    Callees,
 }
 
 /// An open document: its path, the number of its text among the texts of its connection, and that text.
@@ -131,6 +140,8 @@ pub(crate) enum Answer {
     Symbols(Vec<Symbol>),
     /// The names that complete a name, in their order, and whether the list misses names.
     Completions(Vec<Completion>, bool),
+    /// The items of a call hierarchy that a request asks for, in the order of their files and starts.
+    Calls(Asked, Vec<Call>),
 }
 
 /// A name that completes a name.
@@ -203,7 +214,17 @@ fn empty(asked: Asked) -> Answer {
     match asked {
         Asked::Hover => Answer::Hover(None),
         Asked::Definition | Asked::References(_) => Answer::Places(Vec::new()),
+        Asked::Item | Asked::Callers | Asked::Callees => Answer::Calls(asked, Vec::new()),
     }
+}
+
+/// The text of `file`: that of its document of `open`, else that of the saved file.
+pub(crate) async fn text<'a>(runtime: &rt::Context, open: &[Open<'a>], file: &Path) -> Option<Cow<'a, str>> {
+    if let Some(&(.., text)) = open.iter().find(|(path, ..)| *path == file) {
+        return Some(Cow::Borrowed(text));
+    }
+    let (_, read) = runtime.read(file.to_owned()).await;
+    Some(Cow::Owned(String::from_utf8(read.ok()?.1?.to_vec()).ok()?))
 }
 
 fn declined(reason: &str) -> Diagnostic {
@@ -519,7 +540,9 @@ impl Facts {
     ) -> Result<Answer, Diagnostic> {
         let at = u32::try_from(at).map_err(|_| declined("the file is larger than its facts"))?;
         let hover = matches!(asked, Asked::Hover);
-        let found = self.found(file, at, hover);
+        // The code of an item of the impl of a trait is its own. Each other request asks for the item of the trait.
+        let own = hover || matches!(asked, Asked::Item | Asked::Callees);
+        let found = self.found(file, at, own);
         if !self.files.contains_key(file) {
             // A failed check gives no result to a unit that needs it.
             let blocked = |known: &Known| known.record.missing.as_deref() == Some("dependency");
@@ -574,6 +597,10 @@ impl Facts {
                 Answer::Places(place.into_iter().collect())
             }
             (Asked::References(declaration), _) => Answer::Places(self.references(&found, declaration)),
+            (Asked::Item | Asked::Callers | Asked::Callees, Target::Binding(_)) => empty(asked),
+            (Asked::Item | Asked::Callers | Asked::Callees, Target::Definition(index)) => {
+                Answer::Calls(asked, self.calls(collected, index, asked))
+            }
         };
         if let Answer::Places(places) = &mut answer {
             places.retain(|place| self.files.contains_key(&place.file));
@@ -655,6 +682,7 @@ impl Facts {
                 return Err(declined("the type of a local of an edited function needs a save")
                     .help("save the file, then ask again"));
             }
+            Asked::Item | Asked::Callers | Asked::Callees => empty(asked),
         })
     }
 
@@ -704,6 +732,7 @@ impl Facts {
             Answer::Places(places) => places.iter().map(|place| place.file.as_path()).collect(),
             Answer::Hover(hover) => hover.iter().map(|(place, _)| place.file.as_path()).collect(),
             Answer::Symbols(symbols) => symbols.iter().map(|symbol| symbol.place.file.as_path()).collect(),
+            Answer::Calls(_, calls) => calls.iter().map(|call| call.symbol.place.file.as_path()).collect(),
             Answer::Completions(..) => Vec::new(),
         };
         self.changes(runtime, open, &named, &mut changes).await;
@@ -712,19 +741,28 @@ impl Facts {
             Some(Change::Edited(edit)) => edit.place(place),
             Some(Change::Other(_)) => None,
         };
+        let named = |symbol: Symbol| {
+            Some(Symbol {
+                place: edited(symbol.place)?,
+                ..symbol
+            })
+        };
         match answer {
             Answer::Places(places) => Answer::Places(places.into_iter().filter_map(edited).collect()),
             Answer::Hover(hover) => Answer::Hover(hover.and_then(|(place, text)| Some((edited(place)?, text)))),
-            Answer::Symbols(symbols) => Answer::Symbols(
-                (symbols.into_iter())
-                    .filter_map(|symbol| {
-                        Some(Symbol {
-                            place: edited(symbol.place)?,
-                            ..symbol
-                        })
-                    })
-                    .collect(),
-            ),
+            Answer::Symbols(symbols) => Answer::Symbols(symbols.into_iter().filter_map(named).collect()),
+            Answer::Calls(asked, calls) => {
+                let kept = calls.into_iter().filter_map(|call| {
+                    let unplaced = call.places.is_empty();
+                    let places: Vec<_> = call.places.into_iter().filter_map(edited).collect();
+                    // A caller goes with its last call.
+                    let symbol = named(call.symbol).filter(|_| unplaced || !places.is_empty())?;
+                    Some(Call::of(symbol, places))
+                });
+                let mut kept: Vec<_> = kept.collect();
+                self.whole(runtime, open, &mut kept).await;
+                Answer::Calls(asked, kept)
+            }
             completions @ Answer::Completions(..) => completions,
         }
     }

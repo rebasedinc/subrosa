@@ -2685,7 +2685,7 @@ pub(in crate::cli) const CODE: Command = Command {
             long: "operation",
             short: None,
             value: Some("name"),
-            values: &["definition", "references", "hover", "symbols"],
+            values: &["definition", "references", "callers", "callees", "hover", "symbols"],
             repeatable: false,
             summary: "Select an operation",
         },

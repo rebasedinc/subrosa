@@ -11,7 +11,7 @@ use crate::{
     exec::Given,
     format::{json::Writer, rustc::Span},
     ops::editor::{
-        facts::{Answer, Located, Rename},
+        facts::{Answer, Asked, Located, Rename},
         syntax::{Report, ResultKind},
         workspace::Source,
     },
@@ -377,8 +377,8 @@ pub(super) fn result(
     Ok(out.finish())
 }
 
-/// The protocol result of an answer of the compiler facts: locations, a hover, or symbol information. The editor and
-/// `sr query code` give this one result. A place whose path is no URI goes.
+/// The protocol result of an answer of the compiler facts: locations, a hover, symbol information, or the items of a
+/// call hierarchy. The editor and `sr query code` give this one result. A place whose path is no URI goes.
 pub(super) fn coded(answer: &Answer, encoding: Encoding) -> Result<String, Fault> {
     let mut out = Writer::new();
     match answer {
@@ -449,6 +449,49 @@ pub(super) fn coded(answer: &Answer, encoding: Encoding) -> Result<String, Fault
                     out.string(&symbol.container);
                 }
                 out.object_end();
+                fits(&out)?;
+            }
+            out.array_end();
+        }
+        Answer::Calls(asked, calls) => {
+            // A caller and what it calls hold their item beside the places of the calls.
+            let direction = match asked {
+                Asked::Callers => Some("from"),
+                Asked::Callees => Some("to"),
+                _ => None,
+            };
+            out.array_start();
+            for call in calls {
+                let Some(uri) = message::uri(&call.item.file) else {
+                    continue;
+                };
+                if let Some(direction) = direction {
+                    out.object_start();
+                    out.key(direction);
+                }
+                out.object_start();
+                out.key("name");
+                out.string(&call.symbol.name);
+                out.key("kind");
+                out.u64(kind(call.symbol.kind));
+                out.key("detail");
+                out.string(&call.symbol.container);
+                out.key("uri");
+                out.string(&uri);
+                out.key("range");
+                range(&mut out, &call.item, encoding);
+                out.key("selectionRange");
+                range(&mut out, &call.symbol.place, encoding);
+                out.object_end();
+                if direction.is_some() {
+                    out.key("fromRanges");
+                    out.array_start();
+                    for place in &call.places {
+                        range(&mut out, place, encoding);
+                    }
+                    out.array_end();
+                    out.object_end();
+                }
                 fits(&out)?;
             }
             out.array_end();

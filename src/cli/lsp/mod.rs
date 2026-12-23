@@ -113,12 +113,13 @@ impl Method {
     }
 }
 
-/// A request for the compiler facts of the name at a position, for the names that complete a path, or for the symbols
-/// of a project.
+/// A request for the compiler facts of the name at a position, for the names that complete a path, for the symbols of a
+/// project, or for the calls of an item of a call hierarchy, by its name and the position of that name.
 enum Coded {
     At(Asked, (usize, usize)),
     Complete((usize, usize)),
     Symbols(String),
+    Calls(Asked, String, (usize, usize)),
 }
 
 impl Coded {
@@ -128,10 +129,20 @@ impl Coded {
             position.and_then(text::position).ok_or(Fault::PARAMS)
         };
         let at = |asked| Ok(Some(Self::At(asked, position()?)));
+        let calls = |asked| {
+            let item = object(&call.params, ["item"]).and_then(|p| object(p[0]?, ["name", "selectionRange"]));
+            let [name, selected] = item.ok_or(Fault::PARAMS)?;
+            let start = selected.and_then(|range| text::position(object(range, ["start"])?[0]?));
+            let (name, start) = name.and_then(string).zip(start).ok_or(Fault::PARAMS)?;
+            Ok(Some(Self::Calls(asked, name.into_owned(), start)))
+        };
         match call.method.as_str() {
+            "callHierarchy/incomingCalls" => calls(Asked::Callers),
+            "callHierarchy/outgoingCalls" => calls(Asked::Callees),
             "textDocument/completion" => Ok(Some(Self::Complete(position()?))),
             "textDocument/definition" => at(Asked::Definition),
             "textDocument/hover" => at(Asked::Hover),
+            "textDocument/prepareCallHierarchy" => at(Asked::Item),
             "textDocument/references" => {
                 let context = object(&call.params, ["context"]).and_then(|c| c[0]);
                 let declaration = context.and_then(|c| object(c, ["includeDeclaration"])?[0]);
@@ -163,6 +174,16 @@ impl Coded {
             Self::Symbols(query) => Ok(facts.symbols(runtime, open, &query).await),
             Self::At(asked, position) => facts.answer(runtime, open, (file, offset(position)?), asked).await,
             Self::Complete(position) => facts.complete(runtime, (file, text), offset(position)?, document).await,
+            Self::Calls(asked, name, position) => {
+                let at = offset(position)?;
+                // An edit after the reply that gave the item can put another name at its position.
+                let held = text.get(at..).map(|text| text.strip_prefix("r#").unwrap_or(text));
+                if !held.is_some_and(|text| text.starts_with(&name)) {
+                    let error = Diagnostic::error("SR8302", "an edit moved this item of the call hierarchy");
+                    return Err(error.help("ask for the call hierarchy again"));
+                }
+                facts.answer(runtime, open, (file, at), asked).await
+            }
         }
     }
 }
@@ -746,11 +767,15 @@ impl<'s> Client<'s> {
     /// The answer of a request for compiler facts, from the saved check of the project of its document. A symbol
     /// search reads the project of the first open document.
     async fn coded(&mut self, call: &Call, coded: Coded) -> Result<String, Fault> {
-        let buffer = match call.uri() {
-            Some(uri) => self.open.get(uri.as_ref()).ok_or(Fault::STALE)?,
-            None => {
-                (self.open.values().next()).ok_or_else(|| Fault::failed("SR8302: open a Rust file of the project"))?
-            }
+        // An item of a call hierarchy can be in a file that is not open. An open document then reads the project.
+        let uri = call.uri();
+        let item = (uri.as_deref()).filter(|uri| matches!(coded, Coded::Calls(..)) && !self.open.contains_key(*uri));
+        let reader = item.and_then(|uri| self.reader(uri));
+        let buffer = match uri.as_deref().filter(|_| item.is_none()) {
+            Some(uri) => self.open.get(uri).ok_or(Fault::STALE)?,
+            None => (reader.and_then(|uri| self.open.get(&uri)))
+                .or_else(|| self.open.values().next())
+                .ok_or_else(|| Fault::failed("SR8302: open a Rust file of the project"))?,
         };
         let others = dirs(&self.open);
         let read = Facts::read(self.facts.take(), self.runtime, &self.request, (&buffer.path, &others)).await;
@@ -758,7 +783,13 @@ impl<'s> Client<'s> {
         let open: Vec<_> = (self.open.values())
             .map(|buffer| (buffer.path.as_path(), buffer.number, buffer.text.as_str()))
             .collect();
-        let document = (buffer.path.as_path(), buffer.text.as_str(), Some(&buffer.document));
+        let mut document = (buffer.path.as_path(), buffer.text.as_str(), Some(&buffer.document));
+        let (file, saved);
+        if let Some(uri) = item {
+            file = message::path(uri).ok_or(Fault::PARAMS)?;
+            saved = facts::text(self.runtime, &open, &file).await;
+            document = (&file, saved.as_deref().ok_or(Fault::STALE)?, None);
+        }
         let answer = coded.answer(self.runtime, facts, &open, document, self.encoding).await;
         let answer = answer.map_err(|error| failed(std::slice::from_ref(&error)))?;
         render::coded(&answer, self.encoding)
@@ -1022,6 +1053,8 @@ pub(super) async fn code(
     let encoding = encoding(parsed);
     let operation = parsed.value("operation").unwrap_or_default();
     let coded = match (operation, position(parsed)) {
+        ("callees", Some(at)) => Coded::At(Asked::Callees, at),
+        ("callers", Some(at)) => Coded::At(Asked::Callers, at),
         ("definition", Some(at)) => Coded::At(Asked::Definition, at),
         ("references", Some(at)) => Coded::At(Asked::References(true), at),
         ("hover", Some(at)) => Coded::At(Asked::Hover, at),

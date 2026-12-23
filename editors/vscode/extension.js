@@ -172,6 +172,10 @@ function register(caps) {
   registered = true;
   const l = vscode.languages;
   const selection = (s) => new vscode.SelectionRange(range(s.range), s.parent && selection(s.parent));
+  const item = (i) => new vscode.CallHierarchyItem(
+    i.kind - 1, i.name, i.detail ?? '', vscode.Uri.parse(i.uri), range(i.range), range(i.selectionRange));
+  // The server finds an item again by its name and the place of that name.
+  const named = (i) => ({ item: { name: i.name, uri: i.uri.toString(), selectionRange: span(i.selectionRange) } });
   const providers = [
     caps.definitionProvider && l.registerDefinitionProvider(RUST, {
       provideDefinition: (d, p, t) => ask('textDocument/definition', at(d, p), t, (r) => r.map(location)),
@@ -179,6 +183,13 @@ function register(caps) {
     caps.referencesProvider && l.registerReferenceProvider(RUST, {
       provideReferences: (d, p, c, t) =>
         ask('textDocument/references', { ...at(d, p), context: c }, t, (r) => r.map(location)),
+    }),
+    caps.callHierarchyProvider && l.registerCallHierarchyProvider(RUST, {
+      prepareCallHierarchy: (d, p, t) => ask('textDocument/prepareCallHierarchy', at(d, p), t, (r) => r.map(item)),
+      provideCallHierarchyIncomingCalls: (i, t) => ask('callHierarchy/incomingCalls', named(i), t,
+        (r) => r.map((c) => new vscode.CallHierarchyIncomingCall(item(c.from), c.fromRanges.map(range)))),
+      provideCallHierarchyOutgoingCalls: (i, t) => ask('callHierarchy/outgoingCalls', named(i), t,
+        (r) => r.map((c) => new vscode.CallHierarchyOutgoingCall(item(c.to), c.fromRanges.map(range)))),
     }),
     caps.completionProvider && l.registerCompletionItemProvider(RUST, {
       // LSP counts kinds from 1, and VS Code from 0.

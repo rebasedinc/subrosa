@@ -151,6 +151,7 @@ fn initialize(encoding: Encoding, versioned: bool) -> String {
     out.key("completionProvider");
     out.raw(r#"{"triggerCharacters":[":","."]}"#);
     for name in [
+        "callHierarchyProvider",
         "definitionProvider",
         "documentFormattingProvider",
         "documentSymbolProvider",

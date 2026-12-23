@@ -268,6 +268,17 @@ impl<'f> Index<'f> {
         index
     }
 
+    /// The definition `id` in the first source that holds it. The source of a function holds its signature.
+    fn defined(&self, id: &Id) -> Option<(&'f Collected, u32)> {
+        if let Some(&(source, def)) = self.functions.get(id) {
+            return Some((self.sources[source], def));
+        }
+        self.sources.iter().find_map(|&collected| {
+            let def = (collected.definitions.iter()).position(|definition| definition.id == *id)?;
+            Some((collected, u32::try_from(def).ok()?))
+        })
+    }
+
     /// Each impl whose self type has the head of `ty` and matches it, with the generic parameters that the match binds.
     /// A blanket impl comes when `ty` implements each trait that bounds its self type.
     fn applying(
@@ -598,8 +609,7 @@ fn significant(tree: &SyntaxTree<'_>, end: usize) -> Vec<(Kind, Range<usize>)> {
 /// Whether token `at` is one `.`, not a part of `..`.
 fn dot(tokens: &[(Kind, Range<usize>)], at: Option<usize>) -> bool {
     let Some(at) = at else { return false };
-    let punct = |at: usize, byte: u8| tokens.get(at).is_some_and(|(kind, _)| *kind == Kind::Punct(byte));
-    punct(at, b'.') && !at.checked_sub(1).is_some_and(|before| punct(before, b'.'))
+    punct(tokens, at, b'.') && !at.checked_sub(1).is_some_and(|before| punct(tokens, before, b'.'))
 }
 
 /// The index of the token that opens the group that token `close` closes.
@@ -620,18 +630,67 @@ fn opening(tokens: &[(Kind, Range<usize>)], close: usize, (open, shut): (u8, u8)
     None
 }
 
-/// The receiver whose last token is token `last` of `tokens`, in `text`.
-fn chain(text: &str, tokens: &[(Kind, Range<usize>)], last: usize) -> Option<Chain> {
-    let word = |at: usize| match tokens.get(at) {
-        Some((Kind::Ident | Kind::RawIdent, range)) => Some(range.clone()),
-        Some((Kind::Keyword, range))
-            if matches!(text.get(range.clone()), Some("self" | "Self" | "crate" | "super")) =>
-        {
+/// The name at token `at`: an identifier, or a keyword that a path can hold.
+fn word(text: &str, tokens: &[(Kind, Range<usize>)], at: usize) -> Option<Range<usize>> {
+    match tokens.get(at)? {
+        (Kind::Ident | Kind::RawIdent, range) => Some(range.clone()),
+        (Kind::Keyword, range) if matches!(text.get(range.clone()), Some("self" | "Self" | "crate" | "super")) => {
             Some(range.clone())
         }
         _ => None,
+    }
+}
+
+/// Whether token `at` is the punctuation `byte`.
+fn punct(tokens: &[(Kind, Range<usize>)], at: usize, byte: u8) -> bool {
+    tokens.get(at).is_some_and(|(kind, _)| *kind == Kind::Punct(byte))
+}
+
+/// What the parentheses that token `open` opens call.
+pub(super) enum Callee {
+    /// Nothing: they hold a group.
+    Group,
+    /// The macro of this name, which is this token.
+    Macro(Range<usize>, usize),
+    /// The method of this name, of the receiver whose last token is this one.
+    Method(Range<usize>, usize),
+    /// The path of these names, and its first token.
+    Path(Vec<Range<usize>>, usize),
+}
+
+/// What the parentheses from token `open` of `tokens` call, in `text`. `None` when the names before them do not tell.
+pub(super) fn callee(text: &str, tokens: &[(Kind, Range<usize>)], open: usize) -> Option<Callee> {
+    let Some(mut callee) = open.checked_sub(1) else {
+        return Some(Callee::Group);
     };
-    let punct = |at: usize, byte: u8| tokens.get(at).is_some_and(|(kind, _)| *kind == Kind::Punct(byte));
+    // A turbofish, as in `collect::<Vec<_>>()`.
+    if punct(tokens, callee, b'>') {
+        callee = opening(tokens, callee, (b'<', b'>'))?.checked_sub(3)?;
+    }
+    if punct(tokens, callee, b'!') {
+        let name = callee.checked_sub(1)?;
+        return Some(Callee::Macro(word(text, tokens, name)?, name));
+    }
+    // Parentheses after no name, such as after `if` or an operator, hold a group.
+    let Some(name) = word(text, tokens, callee) else {
+        return Some(Callee::Group);
+    };
+    if dot(tokens, callee.checked_sub(1)) {
+        return Some(Callee::Method(name, callee.checked_sub(2)?));
+    }
+    // The path of a call: names separated by `::`.
+    let mut names = vec![name];
+    let mut first = callee;
+    while first >= 3 && punct(tokens, first - 1, b':') && punct(tokens, first - 2, b':') {
+        names.push(word(text, tokens, first - 3)?);
+        first -= 3;
+    }
+    names.reverse();
+    Some(Callee::Path(names, first))
+}
+
+/// The receiver whose last token is token `last` of `tokens`, in `text`.
+fn chain(text: &str, tokens: &[(Kind, Range<usize>)], last: usize) -> Option<Chain> {
     let mut links = Vec::new();
     let mut at = last;
     // The atom and the index of its first token.
@@ -640,41 +699,21 @@ fn chain(text: &str, tokens: &[(Kind, Range<usize>)], last: usize) -> Option<Cha
         match kind {
             Kind::Punct(b')') => {
                 let open = opening(tokens, at, (b'(', b')'))?;
-                let Some(mut callee) = open.checked_sub(1) else {
-                    break (group(text, tokens, open, at)?, open);
-                };
-                // A turbofish, as in `collect::<Vec<_>>()`.
-                if punct(callee, b'>') {
-                    callee = opening(tokens, callee, (b'<', b'>'))?.checked_sub(3)?;
+                match callee(text, tokens, open)? {
+                    Callee::Group => break (group(text, tokens, open, at)?, open),
+                    Callee::Macro(name, first) => break (Atom::Macro(name), first),
+                    Callee::Method(name, receiver) => {
+                        links.push(Link::Method(name));
+                        at = receiver;
+                    }
+                    Callee::Path(names, first) => break (Atom::Call(names), first),
                 }
-                if punct(callee, b'!') {
-                    let name = callee.checked_sub(1)?;
-                    break (Atom::Macro(word(name)?), name);
-                }
-                // Parentheses after no name, such as after `if` or an operator, hold a group.
-                let Some(name) = word(callee) else {
-                    break (group(text, tokens, open, at)?, open);
-                };
-                if dot(tokens, callee.checked_sub(1)) {
-                    links.push(Link::Method(name));
-                    at = callee.checked_sub(2)?;
-                    continue;
-                }
-                // The path of a call: names separated by `::`.
-                let mut names = vec![name];
-                let mut first = callee;
-                while first >= 3 && punct(first - 1, b':') && punct(first - 2, b':') {
-                    names.push(word(first - 3)?);
-                    first -= 3;
-                }
-                names.reverse();
-                break (Atom::Call(names), first);
             }
             Kind::Punct(b']') => {
                 let open = opening(tokens, at, (b'[', b']'))?;
-                if punct(open.checked_sub(1)?, b'!') {
+                if punct(tokens, open.checked_sub(1)?, b'!') {
                     let name = open.checked_sub(2)?;
-                    break (Atom::Macro(word(name)?), name);
+                    break (Atom::Macro(word(text, tokens, name)?), name);
                 }
                 links.push(Link::Index);
                 at = open.checked_sub(1)?;
@@ -693,7 +732,7 @@ fn chain(text: &str, tokens: &[(Kind, Range<usize>)], last: usize) -> Option<Cha
             }
             Kind::Literal(literal) => break (Atom::Literal(literal), at),
             _ => {
-                let name = word(at)?;
+                let name = word(text, tokens, at)?;
                 if dot(tokens, at.checked_sub(1)) {
                     links.push(Link::Field(name));
                     at = at.checked_sub(2)?;
@@ -702,7 +741,7 @@ fn chain(text: &str, tokens: &[(Kind, Range<usize>)], last: usize) -> Option<Cha
                 // A path to a constant or a static has no type in the facts.
                 if at
                     .checked_sub(2)
-                    .is_some_and(|before| punct(before, b':') && punct(before + 1, b':'))
+                    .is_some_and(|before| punct(tokens, before, b':') && punct(tokens, before + 1, b':'))
                 {
                     return None;
                 }
@@ -927,22 +966,10 @@ impl Facts {
         let Some(chain) = tokens.len().checked_sub(2).and_then(|last| chain(text, &tokens, last)) else {
             return Answer::Completions(Vec::new(), true);
         };
-        let sources = (self.api.values().map(|api| &**api)).chain(self.collected()).collect();
-        let index = Index::new(sources);
-        let holders = self.files.get(file).map_or(&[][..], Vec::as_slice);
-        let (module, saved) = self.cursor(runtime, holders, (file, text), chain.start).await;
-        let (_, prelude) = self.prelude(holders, edition);
-        let prelude = prelude.and_then(|(_, module)| module);
-        let context = Context {
-            text,
-            tree,
-            tokens,
-            saved,
-            holders,
-            scope: self.scope(module, prelude.as_ref()),
-            module,
-            prelude,
-        };
+        let index = self.index();
+        let context = self
+            .context(runtime, (file, text), (tree, tokens), edition, chain.start)
+            .await;
         let ty = self.receiver(&context, &index, &chain, VALUES);
         if ty == Ty::Unknown {
             return Answer::Completions(Vec::new(), true);
@@ -964,6 +991,36 @@ impl Facts {
         let incomplete = found.len() > COMPLETIONS;
         let found = found.into_iter().take(COMPLETIONS).map(|(_, completion)| completion);
         Answer::Completions(found.collect(), incomplete)
+    }
+
+    /// The public names and the facts of the crates, for one request.
+    fn index(&self) -> Index<'_> {
+        Index::new((self.api.values().map(|api| &**api)).chain(self.collected()).collect())
+    }
+
+    /// What a receiver or a path at byte `at` of `file` needs, with the `tokens` before the cursor.
+    async fn context<'r>(
+        &'r self,
+        runtime: &rt::Context,
+        (file, text): (&Path, &'r str),
+        (tree, tokens): (&'r SyntaxTree<'r>, Vec<(Kind, Range<usize>)>),
+        edition: Edition,
+        at: usize,
+    ) -> Context<'r> {
+        let holders = self.files.get(file).map_or(&[][..], Vec::as_slice);
+        let (module, saved) = self.cursor(runtime, holders, (file, text), at).await;
+        let (_, prelude) = self.prelude(holders, edition);
+        let prelude = prelude.and_then(|(_, module)| module);
+        Context {
+            text,
+            tree,
+            tokens,
+            saved,
+            holders,
+            scope: self.scope(module, prelude.as_ref()),
+            module,
+            prelude,
+        }
     }
 
     /// The current module and the traits that it or its prelude binds.
@@ -993,7 +1050,7 @@ impl Facts {
         let (_, prelude) = self.prelude(holders, edition);
         let prelude = prelude.and_then(|(_, module)| module);
         let scope = self.scope(module, prelude.as_ref());
-        let index = Index::new((self.api.values().map(|api| &**api)).chain(self.collected()).collect());
+        let index = self.index();
         let head = ty.head();
         let named = |collected: &Collected, def: u32| {
             let definition = &collected.definitions[def as usize];
@@ -1157,15 +1214,37 @@ impl Facts {
         Ty::Unknown
     }
 
-    /// The type that a call of the path `names` returns: of a function, of an associated function of a type, of a
-    /// method of a trait in scope that the type implements, or the type of a struct or a variant.
+    /// The type that a call of the path `names` returns.
     fn call(&self, context: &Context<'_>, index: &Index<'_>, names: &[Range<usize>]) -> Ty {
+        let Some((collected, def, holder)) = self.called(context, index, names) else {
+            return Ty::Unknown;
+        };
+        let definition = &collected.definitions[def as usize];
+        match (function(collected, def), definition.kind) {
+            // `Self` is the first generic parameter of a method of a trait.
+            (Some(function), _) => {
+                let output = Ty::of(collected, function.output, 0).subst(&[holder]);
+                index.normalize(&output, DEPTH)
+            }
+            (None, "struct") => Ty::Adt(definition.id, Vec::new()),
+            (None, "variant") => holder.unwrap_or(Ty::Unknown),
+            _ => Ty::Unknown,
+        }
+    }
+
+    /// The definition that a call of the path `names` names, in the source that holds it: a function, an associated
+    /// function of a type, a struct, a variant with the type that holds it, or a method of a trait in scope with the
+    /// type that implements it.
+    fn called<'f>(
+        &self,
+        context: &Context<'_>,
+        index: &Index<'f>,
+        names: &[Range<usize>],
+    ) -> Option<(&'f Collected, u32, Option<Ty>)> {
         let names: Vec<&str> = (names.iter())
             .map(|name| context.text.get(name.clone()).unwrap_or_default())
             .collect();
-        let Some((last, parents)) = names.split_last() else {
-            return Ty::Unknown;
-        };
+        let (last, parents) = names.split_last()?;
         let holder = match parents.split_first() {
             None => None,
             Some((first, rest)) => self.descend(self.named(context, first), rest),
@@ -1174,51 +1253,26 @@ impl Facts {
             None => self.named(context, last),
             Some((id, path)) => self.descend(Some((*id, path.clone())), &[*last]),
         };
-        let defined = |id: &Id| {
-            (index.sources.iter())
-                .find_map(|collected| (collected.definitions.iter()).find(|definition| definition.id == *id))
-        };
+        let kind = |(collected, def): (&Collected, u32)| collected.definitions[def as usize].kind;
+        let this = holder.map(|(id, _)| (id, Ty::Adt(id, Vec::new())));
         if let Some((id, _)) = definition {
-            if let Some(&(source, def)) = index.functions.get(&id) {
-                let collected = index.sources[source];
-                let output =
-                    function(collected, def).map_or(Ty::Unknown, |function| Ty::of(collected, function.output, 0));
-                return index.normalize(&output.subst(&[]), DEPTH);
-            }
-            return match defined(&id).map(|definition| definition.kind) {
-                Some("struct") => Ty::Adt(id, Vec::new()),
-                // A variant names its enum, which holds it.
-                Some("variant") => holder.map_or(Ty::Unknown, |(holder, _)| Ty::Adt(holder, Vec::new())),
-                _ => Ty::Unknown,
-            };
+            let (collected, def) = index.defined(&id)?;
+            let this = this.filter(|_| kind((collected, def)) == "variant");
+            return Some((collected, def, this.map(|(_, this)| this)));
         }
         // A method of a trait in scope that the type implements, such as `String::from`.
-        let Some((holder, _)) = holder else { return Ty::Unknown };
-        if !matches!(
-            defined(&holder).map(|definition| definition.kind),
-            Some("struct" | "enum" | "union")
-        ) {
-            return Ty::Unknown;
+        let (id, this) = this?;
+        if !matches!(kind(index.defined(&id)?), "struct" | "enum" | "union") {
+            return None;
         }
-        let this = Ty::Adt(holder, Vec::new());
-        for of in context
-            .scope
-            .traits
-            .iter()
+        let (collected, def) = (context.scope.traits.iter())
             .filter(|of| index.implements(&this, **of, DEPTH))
-        {
-            let items = (index.methods.get(of).map_or(&[][..], Vec::as_slice).iter())
-                .map(|&(source, def)| (index.sources[source], def));
-            for (collected, def) in items {
-                if collected.definitions[def as usize].name == *last
-                    && let Some(function) = function(collected, def)
-                {
-                    let output = Ty::of(collected, function.output, 0).subst(&[Some(this.clone())]);
-                    return index.normalize(&output, DEPTH);
-                }
-            }
-        }
-        Ty::Unknown
+            .flat_map(|of| index.methods.get(of).map_or(&[][..], Vec::as_slice))
+            .map(|&(source, def)| (index.sources[source], def))
+            .find(|&(collected, def)| {
+                collected.definitions[def as usize].name == *last && function(collected, def).is_some()
+            })?;
+        Some((collected, def, Some(this)))
     }
 
     /// The definition that the first name of a path names at the cursor: `crate`, `self`, `Self`, a name of its module,

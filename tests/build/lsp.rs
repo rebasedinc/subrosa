@@ -2364,6 +2364,31 @@ fn saved_with_leaf(root: &Scratch, app: &str) -> (Server, String) {
     (server, tree)
 }
 
+/// The names and the kinds of the completion list after `typed`, which goes on a new line before `anchor` of `app` with
+/// the indent of that line, and whether the list misses names. The saved check never saw that line.
+fn completed(
+    server: &mut Server,
+    uri: &str,
+    version: u8,
+    (app, anchor, typed): (&str, &str, &str),
+) -> (Vec<(String, u64)>, bool) {
+    let (before, after) = app.split_at(app.find(anchor).unwrap());
+    let indent = before.rsplit('\n').next().unwrap();
+    let text = format!("{before}{typed}\n{indent}{after}");
+    server.notify("textDocument/didChange", &changed(uri, version, &text));
+    let (line, column) = (before.matches('\n').count(), indent.len() + typed.len());
+    let listed = server.call(
+        "textDocument/completion",
+        &format!(r#"{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":{line},"character":{column}}}}}"#),
+    );
+    let result = listed.get("result");
+    let names = (result.get("items").items().iter()).map(|item| match item.get("kind") {
+        Json::Number(kind) => (item.get("label").text().to_owned(), *kind),
+        kind => panic!("{kind:?}"),
+    });
+    (names.collect(), *result.get("isIncomplete") == Json::Bool(true))
+}
+
 /// Contract: after a saved check, completion after a path lists the public names of a crate of the store, a module, an
 /// enum and a type of it, a module of the standard library, the inherent methods of a type that the saved file imports,
 /// and each name that the root module of the crate binds after `crate::`, also its private import (task 14a, D2 step 2
@@ -2410,33 +2435,9 @@ fn completion_lists_the_public_names_of_a_path() {
         (8, "crate::", &[("helper", 3), ("main", 3), ("HashMap", 22)]),
         (9, "oak_tree::", &[("rings", 3)]),
     ] {
-        // The name goes on a new line of `main`, which the saved check never saw.
-        let text = app.replacen("    println!", &format!("    {typed}\n    println!"), 1);
-        let text = text.replace('"', "\\\"").replace('\n', "\\n");
-        server.notify(
-            "textDocument/didChange",
-            &format!(
-                r#"{{"textDocument":{{"uri":"{main}","version":{version}}},"contentChanges":[{{"text":"{text}"}}]}}"#
-            ),
-        );
-        let column = 4 + typed.len();
-        let listed = server.call(
-            "textDocument/completion",
-            &format!(r#"{{"textDocument":{{"uri":"{main}"}},"position":{{"line":4,"character":{column}}}}}"#),
-        );
-        let result = listed.get("result");
-        let names: Vec<_> = (result.get("items").items().iter())
-            .map(|item| (item.get("label").text(), item.get("kind")))
-            .collect();
-        let kinds: Vec<_> = expected.iter().map(|&(_, kind)| Json::Number(kind)).collect();
-        let expected: Vec<_> = (expected.iter().zip(&kinds))
-            .map(|(&(name, _), kind)| (name, kind))
-            .collect();
-        assert_eq!(
-            (names, result.get("isIncomplete")),
-            (expected, &Json::Bool(false)),
-            "{typed}"
-        );
+        let listed = completed(&mut server, &main, version, (app, "println!", typed));
+        let expected: Vec<_> = (expected.iter()).map(|&(name, kind)| (name.to_owned(), kind)).collect();
+        assert_eq!(listed, (expected, false), "{typed}");
     }
     server.close();
 }
@@ -2506,42 +2507,14 @@ fn completion_lists_the_names_in_scope() {
         ),
     ];
     for (version, &(anchor, typed, expected)) in (2..).zip(cases) {
-        // The name goes on a new line before `anchor`, with its indent, which the saved check never saw.
-        let (before, after) = app.split_at(app.find(anchor).unwrap());
-        let indent = before.rsplit('\n').next().unwrap();
-        let line = before.matches('\n').count();
-        let text = format!("{before}{typed}\n{indent}{after}");
-        let text = text.replace('"', "\\\"").replace('\n', "\\n");
-        server.notify(
-            "textDocument/didChange",
-            &format!(
-                r#"{{"textDocument":{{"uri":"{main}","version":{version}}},"contentChanges":[{{"text":"{text}"}}]}}"#
-            ),
-        );
-        let column = indent.len() + typed.len();
-        let listed = server.call(
-            "textDocument/completion",
-            &format!(r#"{{"textDocument":{{"uri":"{main}"}},"position":{{"line":{line},"character":{column}}}}}"#),
-        );
-        let result = listed.get("result");
-        let items = result.get("items").items();
-        let count = if expected.is_empty() {
-            items.len()
+        let (mut names, missing) = completed(&mut server, &main, version, (app, anchor, typed));
+        names.truncate(if expected.is_empty() {
+            names.len()
         } else {
             expected.len()
-        };
-        let names: Vec<_> = (items.iter().take(count))
-            .map(|item| (item.get("label").text(), item.get("kind")))
-            .collect();
-        let kinds: Vec<_> = expected.iter().map(|&(_, kind)| Json::Number(kind)).collect();
-        let expected: Vec<_> = (expected.iter().zip(&kinds))
-            .map(|(&(name, _), kind)| (name, kind))
-            .collect();
-        assert_eq!(
-            (names, result.get("isIncomplete")),
-            (expected, &Json::Bool(false)),
-            "{typed}"
-        );
+        });
+        let expected: Vec<_> = (expected.iter()).map(|&(name, kind)| (name.to_owned(), kind)).collect();
+        assert_eq!((names, missing), (expected, false), "{typed}");
     }
     server.close();
 }
@@ -2637,42 +2610,14 @@ fn completion_lists_the_members_of_a_receiver() {
         (body, "// pair.", &[], false),
     ];
     for (version, &(anchor, typed, expected, incomplete)) in (2..).zip(cases) {
-        // The receiver goes on a new line before `anchor`, with its indent, which the saved check never saw.
-        let (before, after) = app.split_at(app.find(anchor).unwrap());
-        let indent = before.rsplit('\n').next().unwrap();
-        let line = before.matches('\n').count();
-        let text = format!("{before}{typed}\n{indent}{after}");
-        let text = text.replace('"', "\\\"").replace('\n', "\\n");
-        server.notify(
-            "textDocument/didChange",
-            &format!(
-                r#"{{"textDocument":{{"uri":"{main}","version":{version}}},"contentChanges":[{{"text":"{text}"}}]}}"#
-            ),
-        );
-        let column = indent.len() + typed.len();
-        let listed = server.call(
-            "textDocument/completion",
-            &format!(r#"{{"textDocument":{{"uri":"{main}"}},"position":{{"line":{line},"character":{column}}}}}"#),
-        );
-        let result = listed.get("result");
-        let items = result.get("items").items();
-        let count = if expected.is_empty() {
-            items.len()
+        let (mut names, missing) = completed(&mut server, &main, version, (app, anchor, typed));
+        names.truncate(if expected.is_empty() {
+            names.len()
         } else {
             expected.len()
-        };
-        let names: Vec<_> = (items.iter().take(count))
-            .map(|item| (item.get("label").text(), item.get("kind")))
-            .collect();
-        let kinds: Vec<_> = expected.iter().map(|&(_, kind)| Json::Number(kind)).collect();
-        let expected: Vec<_> = (expected.iter().zip(&kinds))
-            .map(|(&(name, _), kind)| (name, kind))
-            .collect();
-        assert_eq!(
-            (names, result.get("isIncomplete")),
-            (expected, &Json::Bool(incomplete)),
-            "{typed}"
-        );
+        });
+        let expected: Vec<_> = (expected.iter()).map(|&(name, kind)| (name.to_owned(), kind)).collect();
+        assert_eq!((names, missing), (expected, incomplete), "{typed}");
     }
     server.close();
 }

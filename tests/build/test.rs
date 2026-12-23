@@ -103,6 +103,67 @@ fn programs() {
     assert!(case_outcomes(&text).is_empty());
 }
 
+/// A fixture takes the features of each third-party package from a test of the default members. So that test compiles
+/// one variant of each library for its fixtures and its tests. A run of one package reuses the fixture.
+/// Catches a second compile of `dep` and of each crate that links it, and a fixture that follows the selection of its
+/// run or a member outside the default members. Oracle: the compiles by hand. A test dependency of `app` enables
+/// `extra`, and one of `late` enables `more`.
+#[test]
+fn a_full_test_compiles_one_variant_of_each_library_for_its_fixtures() {
+    for policy in ["", "[policy]\nunify-exempt = [\"*\"]\n"] {
+        let scratch = Scratch::new("fixture-variants");
+        let defaults = "[workspace]\ndefault-members = [\"app\", \"util\", \"other\"]";
+        let root = manifest(&["app", "util", "other", "late"], policy);
+        scratch.write("subrosa.toml", &root.replace("[workspace]", defaults));
+        scratch.write(
+            "dep/Cargo.toml",
+            "[package]\nname = \"dep\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+             [features]\nextra = []\nmore = []\n",
+        );
+        scratch.write("dep/src/lib.rs", "pub const EXTRA: bool = cfg!(feature = \"extra\");\n");
+        let package = |name: &str, more: &str| format!("[package]\nname = \"{name}\"\n\n{more}");
+        scratch.write(
+            "util/subrosa.toml",
+            &package("util", "[deps]\ndep = { path = \"../dep\" }\n"),
+        );
+        scratch.write("util/src/lib.rs", "pub use dep::EXTRA;\n");
+        scratch.write("util/src/main.rs", "fn main() {\n    print!(\"{}\", util::EXTRA);\n}\n");
+        let dep = |feature: &str| format!("[test-deps]\ndep = {{ path = \"../dep\", features = [\"{feature}\"] }}\n");
+        scratch.write(
+            "app/subrosa.toml",
+            &package("app", &format!("[deps]\nutil = true\n\n{}", dep("extra"))),
+        );
+        scratch.write("late/subrosa.toml", &package("late", &dep("more")));
+        scratch.write("late/src/lib.rs", "");
+        scratch.write(
+            "app/src/main.rs",
+            "fn main() {}\n\n#[test]\nfn program() {\n    let helper = std::env::var_os(\"HELPER\").unwrap();\n    \
+             let run = std::process::Command::new(helper).output().unwrap();\n    \
+             assert_eq!((run.stdout, util::EXTRA), (b\"true\".to_vec(), true));\n}\n",
+        );
+        scratch.write("other/subrosa.toml", &package("other", ""));
+        scratch.write("other/src/lib.rs", "#[test]\nfn alone() {}\n");
+        age(&scratch.0);
+        let test = |package: &[&str]| {
+            let args = ["test", "--format", "json", "--fixture", "HELPER=util/util"];
+            let output = scratch.sr(&[&args, package].concat());
+            let text = String::from_utf8(output.stdout).unwrap();
+            let Json::Number(compiled) = *Json::parse(records(&text, "build")[0]).get("compiled") else {
+                panic!("{text}")
+            };
+            (output.status.code(), case_outcomes(&text), compiled)
+        };
+        // `dep`, the libraries of `util` and `other`, the program of `util`, and four harnesses.
+        let cases = vec!["app program passed".to_owned(), "other alone passed".to_owned()];
+        assert_eq!(test(&[]), (Some(0), cases, 8), "{policy}");
+        assert_eq!(
+            test(&["-p", "other"]),
+            (Some(0), vec!["other alone passed".to_owned()], 0),
+            "{policy}"
+        );
+    }
+}
+
 /// A doctest uses the target linker. A raw rustc flag for the same program must leave the doctest runnable.
 /// This catches a passing case when the configured linker cannot link its executable.
 #[test]

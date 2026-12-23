@@ -64,6 +64,9 @@ pub struct Request {
     pub default_features: bool,
     /// Whether third-party packages take only what the request enables.
     pub isolated: bool,
+    /// Whether it builds the fixtures of tests. Each third-party package then takes its features in a test run of the
+    /// default members, whatever this run selects. So that run compiles one variant for both.
+    pub fixtures: bool,
     /// Whether it is a request of `sr test`: the plan holds the doctests of the library of each root
     /// package (`Units::doctests`), and that library is a root in the dev scope too. The plan also checks each test that
     /// a `ui` crate replaces, and holds no test harness of a crate whose each test a `ui` crate replaces.
@@ -382,6 +385,7 @@ impl Default for Request {
             all_features: false,
             default_features: true,
             isolated: false,
+            fixtures: false,
             tests: false,
             once: false,
             selected: None,
@@ -931,7 +935,7 @@ impl Query for Plan {
             false => Some(cx.get::<FeatureNames>(key).await?),
         };
         let named = features.as_ref().map_or(&[][..], |names| names.as_slice());
-        // Resolve the fixture binaries as one ordinary build. Start the test graph with its units.
+        // Resolve the fixture binaries as one build of their own. Start the test graph with its units.
         // The usual unit identity check shares only compiles with the same settings and linked inputs.
         let mut tests;
         let (request, initial) = if request.tests && !request.crates.is_empty() {
@@ -950,6 +954,7 @@ impl Query for Plan {
                 target: request.target.clone(),
                 sanitizer: request.sanitizer,
                 once: request.once,
+                fixtures: true,
                 ..Request::default()
             };
             (&tests, Some(cx.get::<Self>(&(root.clone(), bins)).await?))
@@ -1023,7 +1028,8 @@ impl Query for Plan {
         // settle on arrival.
         let mut trees = Trees::new(cx, root).await;
         loop {
-            if !request.isolated && outline.settings.domain_features() {
+            walk.fixtures = request.fixtures;
+            if request.fixtures || !request.isolated && outline.settings.domain_features() {
                 walk.floor = Some(FastMap::default());
             }
             let roots = match &request.tool {
@@ -1117,25 +1123,33 @@ fn disagree(error: Diagnostic) -> Diagnostic {
 }
 
 /// The domain set of each third-party package that the members of one domain reach in one scope, on one triple.
-/// The key holds the domain and whether the scope is dev.
+/// The key holds the domain and the scope: whether it is dev, and whether it is that of a test run of the default
+/// members, which fixtures take.
 #[derive(Debug)]
 pub(crate) struct DomainFeatures;
 
 impl Query for DomainFeatures {
     const NAME: &'static str = "DomainFeatures";
-    type Key = (Root, (usize, bool), String);
+    type Key = (Root, (usize, bool, bool), String);
     type Value = DomainSets;
 
     async fn compute(
         cx: &mut Cx<'_>,
-        (root, (domain, dev), triple): &(Root, (usize, bool), String),
+        (root, (domain, dev, defaults), triple): &(Root, (usize, bool, bool), String),
     ) -> Result<DomainSets, Failure> {
         // No edge leaves the scope of its node, so the sets of a scope come from its roots alone. A build reads no
         // tree of a test, an example, or a bench. The walk downloads each tree that the store lacks.
         let selection = selected(cx, root, Some(triple)).await?;
         let mut walk = Walk::new(cx, root, (&selection, (Some(triple), None), None), true).await?;
         let mut trees = Trees::new(cx, root).await;
-        walk.domain(*domain, *dev);
+        if *defaults {
+            // A test run seeds its packages from the set of each member.
+            let outline = cx.get::<Load>(root).await?;
+            walk.floor = outline.settings.domain_features().then(FastMap::default);
+            walk.domain(*domain, *dev, outline.settings.default_members.as_deref());
+        } else {
+            walk.domain(*domain, *dev, None);
+        }
         walk.fetch(cx, trees.as_mut()).await?;
         walk.finish()?;
         let mut sets: Vec<DomainSet> = (walk.nodes.iter())
@@ -1438,7 +1452,9 @@ struct Walk {
     queue: Vec<usize>,
     /// The domain sets that seed third-party nodes, by domain and scope. `None` in the domain context and in an
     /// isolated request.
-    floor: Option<FastMap<(usize, bool), Floor>>,
+    floor: Option<FastMap<(usize, bool, bool), Floor>>,
+    /// Whether the request builds fixtures ([`Request::fixtures`]).
+    fixtures: bool,
     /// Each test that a `ui` crate replaces, in the crate that holds it, for `Units::replaced`.
     replaced: Vec<ReplacedTest>,
     errors: Vec<Diagnostic>,
@@ -1533,6 +1549,7 @@ impl Walk {
             index: FastMap::default(),
             queue: Vec::new(),
             floor: None,
+            fixtures: false,
             replaced: Vec::new(),
             errors: Vec::new(),
         };
@@ -1673,10 +1690,16 @@ impl Walk {
         ))
     }
 
-    /// The domain context roots of one scope. Includes each `domain` member at its `default`. Each crate uses dev
-    /// scope when `dev` holds, otherwise the other scope.
-    fn domain(&mut self, domain: usize, dev: bool) {
-        for package in 0..self.pkgs.len() {
+    /// The domain context roots of one scope. Includes each `domain` member at its `default`, or only those that
+    /// `defaults` names. Each crate uses dev scope when `dev` holds, otherwise the other scope.
+    fn domain(&mut self, domain: usize, dev: bool, defaults: Option<&[String]>) {
+        let packages: Vec<usize> = match defaults {
+            Some(names) => (names.iter())
+                .filter_map(|name| self.members.get(&self.names.read().get(name.as_bytes())?).copied())
+                .collect(),
+            None => (0..self.pkgs.len()).collect(),
+        };
+        for package in packages {
             if self.pkgs[package].domain != Some(domain) {
                 continue;
             }
@@ -1967,7 +1990,8 @@ impl Walk {
         node
     }
 
-    /// Seeds a new third-party node from the domain set of its package, unless it is exempt.
+    /// Seeds a new third-party node from the domain set of its package, unless it is exempt. A fixture takes the set of
+    /// the default tests for each package.
     async fn seed(&mut self, cx: &mut Cx<'_>, node: usize) -> Result<(), Failure> {
         self.nodes[node].seeded = true;
         let package = self.nodes[node].package;
@@ -1975,10 +1999,11 @@ impl Walk {
             return Ok(());
         };
         let name = cx.names().read().text(self.pkgs[package].package.name).to_owned();
-        if self.pkgs[package].domain.is_some() || self.exempt.contains(&name) {
+        if self.pkgs[package].domain.is_some() || !self.fixtures && self.exempt.contains(&name) {
             return Ok(());
         }
-        let scope = (self.nodes[node].domain, self.nodes[node].dev);
+        let dev = self.nodes[node].dev || self.fixtures;
+        let scope = (self.nodes[node].domain, dev, self.fixtures);
         let floor = match floor.entry(scope) {
             hash_map::Entry::Occupied(floor) => floor.into_mut(),
             hash_map::Entry::Vacant(floor) => {

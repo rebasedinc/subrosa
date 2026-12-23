@@ -23,6 +23,7 @@ persist!(Request {
     all_features,
     default_features,
     isolated,
+    fixtures,
     tests,
     once,
     selected,

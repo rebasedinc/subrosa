@@ -33,6 +33,7 @@ For example, `handles_name` can start the `server` binary of the `tools` package
 Subrosa builds the fixture when you select its test binary.
 Other test binaries can start before the fixture links.
 The fixture uses default features even when you select other features for the test.
+Its third-party libraries have the same features as in a full test run.
 
 For a single run, omit the declaration and use `sr test --locked -p greet handles_name --fixture TEST_SERVER=tools/server`.
 This gives the path to all selected tests.

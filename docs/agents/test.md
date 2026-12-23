@@ -44,7 +44,9 @@ For a single run, repeat `--fixture NAME=PACKAGE/BIN` to add programs for all se
 1. Choose a distinct variable for each binding. Use the same name rules as `--unset-env`.
    Avoid names that Subrosa controls, including `CARGO_BIN_EXE_*` and `SUBROSA_*`. Invalid command bindings give `SR0004`.
 2. Check each binary against the workspace (`SR4003`). Enable its required features by default (`SR4006`).
-   Subrosa resolves the fixtures together with default features for the test target and profile.
+   Subrosa resolves the fixtures together for the test target and profile. Their workspace packages use default features.
+   Each third-party package gets the features that a test of the default members gives it, whatever this run selects.
+   So the run can download sources that only those tests need.
    Test feature options apply only to the test resolution.
 3. Read the path from the variable at run time. Each binding overrides an inherited value for the tests.
    Build scripts and compilers get no fixture binding. A failed link blocks its consumers.

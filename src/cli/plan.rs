@@ -99,6 +99,7 @@ pub(super) fn request(parsed: &Parsed, mode: Mode) -> Result<plan::Request, Fail
         all_features: parsed.flag("all-features"),
         default_features: !parsed.flag("no-default-features"),
         isolated: parsed.flag("isolated"),
+        fixtures: false,
         tests: false,
         once: builds_once(),
         selected: None,

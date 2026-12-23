@@ -817,7 +817,7 @@ fn a_warm_build_runs_nothing_and_a_second_worktree_reuses_each_result() {
 
     scratch.plan(&one);
     let (check, processes) = scratch.run(&one, Mode::Check);
-    // The first check of a store also builds the fact collector of the toolchain (`exec::collector`).
+    // The first check of a store also builds the fact collector of the toolchain (`toolchain::collector`).
     assert_eq!(processes.len(), 3 + usize::from(cfg!(feature = "toolchain")));
     let check = check.outcome.unwrap();
     let kept: Vec<Vec<&str>> = (check.done())
@@ -941,7 +941,7 @@ fn an_unused_direct_dependency_spares_only_an_independent_library() {
         ],
     );
     scratch.plan(&root);
-    // The first check of a store also builds the fact collector of the toolchain (`exec::collector`).
+    // The first check of a store also builds the fact collector of the toolchain (`toolchain::collector`).
     let collector = std::cell::Cell::new(cfg!(feature = "toolchain"));
     let verify = |expected: &[&str], output: &[u8], changed: Option<(&str, Why)>| {
         let rustc = format!("rustc{}", std::env::consts::EXE_SUFFIX);

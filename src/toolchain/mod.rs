@@ -4,6 +4,7 @@
 mod backend;
 mod capability;
 mod channel;
+pub(crate) mod collector;
 mod discover;
 mod facts;
 mod install;

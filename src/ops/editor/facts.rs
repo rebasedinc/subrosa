@@ -244,9 +244,12 @@ pub(crate) struct Facts {
     root: PathBuf,
     /// The directory of the file and the directories of the open documents, which select the plan.
     plan: (PathBuf, Vec<PathBuf>),
-    /// The packages that [`Self::widen`] added to the plan, until a check ends or a document opens or closes. Each one
-    /// has here each member that can name its items.
+    /// The packages that [`Self::widen`] added to the plan, until a saved file changes, a check ends, or a document opens
+    /// or closes. Each one has here each member that can name its items.
     wide: Vec<PathBuf>,
+    /// A unit that the open documents need has no result, so only a check can give the facts of a file that has none. A
+    /// unit of `wide` does not count.
+    waiting: bool,
     known: Vec<Known>,
     /// Each file of the facts that this host has, by its absolute path, with each result that holds it and the index of
     /// the file there. A place in another file is no answer.
@@ -337,8 +340,7 @@ impl Facts {
             Some(mut facts) if facts.engine.work().computed.len() < COMPUTED => {
                 // Only a check can give a result to a unit that has none. A unit with a result gives no new file
                 // while its inputs hold.
-                let held =
-                    facts.files.contains_key(file) || facts.known.iter().all(|known| known.record.producer.is_some());
+                let held = facts.files.contains_key(file) || !facts.waiting;
                 match facts.engine.drifted(runtime).await? {
                     None if facts.plan == plan && !facts.checked && held => return Ok(facts),
                     // Only a check gives a unit a new result, so the revision of the reads plans other documents.
@@ -353,7 +355,7 @@ impl Facts {
             }
             held => Self::open(runtime, request, held.map(|facts| facts.known).unwrap_or_default()).await?,
         };
-        if facts.plan.1 != others {
+        if facts.key.is_none() || facts.plan.1 != others {
             facts.wide.clear();
         }
         facts.plan = plan;
@@ -414,6 +416,8 @@ impl Facts {
         if self.key.as_ref() == Some(&key) {
             return Ok(());
         }
+        // After a failure below, these facts are those of no plan.
+        self.key = None;
         let records = match self.engine.get::<Retained>(runtime, &key).await {
             Ok(records) => (*records).clone(),
             Err(failure) => return Err(unchecked(runtime, &root.dir, failure).await),
@@ -428,6 +432,9 @@ impl Facts {
         self.known = runtime
             .blocking(0, move || Retained::facts(&store, records, &held))
             .await;
+        if self.wide.is_empty() {
+            self.waiting = self.known.iter().any(|known| known.record.producer.is_none());
+        }
         let linked = Linked::of(&units, &self.engine.names().read());
         let producers: Vec<_> = (self.known.iter())
             .map(|known| known.record.producer.as_ref().map(|producer| producer.action))
@@ -514,6 +521,7 @@ impl Facts {
             root: PathBuf::new(),
             plan: (PathBuf::new(), Vec::new()),
             wide: Vec::new(),
+            waiting: false,
             known,
             files: BTreeMap::new(),
             packages: BTreeMap::new(),
@@ -559,7 +567,6 @@ impl Facts {
     /// Takes the end of a saved check: the next read takes the results of the store again.
     pub(crate) fn checked(&mut self) {
         self.checked = true;
-        self.wide.clear();
     }
 
     /// Whether a result is of a check that failed, so the items of the project are partial.
@@ -776,7 +783,7 @@ impl Facts {
             return Err(if self.partial() && self.known.iter().any(blocked) {
                 declined("a crate that this file needs has errors, so no check covers this file")
                     .help("fix those errors, then save")
-            } else if self.known.iter().any(|known| known.record.producer.is_none()) {
+            } else if self.waiting {
                 declined("no current check result holds this file").help("save the file, or run `sr check`")
             } else {
                 self.factless(runtime).await

@@ -93,6 +93,7 @@ Use a clean checkout of the reviewed commit on `main`. Set the same version in b
 Keep the release key in the SSH agent on the signing Mac. Set Git's `user.signingkey` to its public key file.
 
 1. Push the version tag. The [Release workflow](https://github.com/rebasedinc/subrosa/actions/workflows/release.yml) builds the six archives in parallel.
+   A build stops when a linker reads a file from a source that `linked` in `xtask/src/dist.rs` does not approve.
 
    ```sh
    tag=$(.github/release-tag)

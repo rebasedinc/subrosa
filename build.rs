@@ -62,6 +62,9 @@ const LIBC: [(&str, &[&str]); 6] = [
 /// Each symbol of `libdl.so.2` that the Linux tracer imports, by its version on x86_64.
 const LIBDL: [(&str, &[&str]); 1] = [("GLIBC_2.2.5", &["dlclose"])];
 
+/// The variable that names the directory of the linker reports. Only a release build sets it.
+const LINKS: &str = "SUBROSA_LINKS";
+
 const FLAGS: [&str; 14] = [
     "--crate-name",
     "sr_tracer",
@@ -95,15 +98,22 @@ fn build() -> Result<(), String> {
     let library = out.join("tracer");
     let arch = variable("CARGO_CFG_TARGET_ARCH")?;
     let os = variable("CARGO_CFG_TARGET_OS")?;
-    let target = match (os.as_str(), arch.as_str(), variable("CARGO_CFG_TARGET_ENV")?.as_str()) {
+    let abi = variable("CARGO_CFG_TARGET_ENV")?;
+    let target = match (os.as_str(), arch.as_str(), abi.as_str()) {
         ("linux", "x86_64" | "aarch64", "gnu" | "musl") => format!("{arch}-unknown-linux-gnu"),
         ("macos", "aarch64", _) => "aarch64-apple-darwin".to_owned(),
         ("windows", "x86_64", _) => "x86_64-pc-windows-msvc".to_owned(),
         _ => String::new(),
     };
     println!("cargo::rustc-env=SUBROSA_TRACER_HOST={target}");
+    println!("cargo::rerun-if-env-changed={LINKS}");
     if target.is_empty() {
         return fs::write(&library, b"").map_err(|error| format!("cannot write `{}`: {error}", library.display()));
+    }
+    if let Some(option) = report(&target, "sr") {
+        // A compiler driver starts the linker of `sr` for glibc. `sr` for musl and each tracer start theirs directly.
+        let driver = if abi == "gnu" { "-Wl," } else { "" };
+        println!("cargo::rustc-link-arg-bin=sr={driver}{option}");
     }
     if os == "linux" {
         tracer(&target, &arch, &out, &out.join("tracer-musl"), true)?;
@@ -186,7 +196,31 @@ fn tracer(target: &str, arch: &str, out: &Path, library: &Path, musl: bool) -> R
                 .arg(search);
         }
     }
-    run(compile.arg(source.join("lib.rs"))).map(drop)
+    let name = if musl { "tracer-musl" } else { "tracer" };
+    let report = report(target, name);
+    if let Some(option) = &report {
+        compile.args(["-C", &format!("link-arg={option}")]);
+    }
+    run(compile.arg(source.join("lib.rs")))?;
+    if report.is_some() {
+        let copy = Path::new(&variable(LINKS)?).join(name);
+        fs::copy(library, &copy).map_err(|error| format!("cannot write `{}`: {error}", copy.display()))?;
+    }
+    Ok(())
+}
+
+/// The option that makes the linker of `target` list each file that it reads in `<name>.files` of the directory
+/// [`LINKS`]. `cargo xtask dist build` checks the lists.
+fn report(target: &str, name: &str) -> Option<String> {
+    let file = Path::new(&env::var_os(LINKS)?).join(format!("{name}.files"));
+    let option = if target.ends_with("-windows-msvc") {
+        "/REPRODUCE:"
+    } else if target.ends_with("-apple-darwin") {
+        "-Wl,-dependency_info,"
+    } else {
+        "--dependency-file="
+    };
+    Some(format!("{option}{}", file.display()))
 }
 
 /// The version of observation of `sr`: the value of `OBSERVATION` in `src/format/trace.rs`, which the tracer takes for

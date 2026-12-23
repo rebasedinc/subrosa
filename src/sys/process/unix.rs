@@ -179,10 +179,10 @@ impl Tree {
         let mut inherit = inherit;
         #[cfg(target_os = "linux")]
         if let Some((spec, env)) = case
-            && let Some(group) = memory.path()
-            && let Some(started) = super::case::spawn(spec, env, group, &mut kept, inherit.as_mut())?
+            && let Some(started) = super::case::spawn(spec, env, memory.path(), &mut kept, inherit.as_mut())?
         {
             let group = started.id;
+            memory.attach(group);
             let tree = Self {
                 group,
                 gone: false,

@@ -1,4 +1,4 @@
-//! A Linux test case starts in its memory group. The supervisor reaps it through its PID descriptor.
+//! A Linux test case starts in its memory group, when it has one. The supervisor reaps it through its PID descriptor.
 
 use std::{
     ffi::{CString, OsString},
@@ -115,11 +115,12 @@ pub(super) struct Started {
     pub(super) pipes: [Option<Pipe>; 2],
 }
 
-/// Starts an ordinary test binary. A kernel or seccomp policy that refuses placement leaves the helper available.
+/// Starts an ordinary test binary, in the memory group `group` when the host delegates one. The root does not wait for
+/// the exec, so it starts the next case at once. A kernel or seccomp policy that refuses this leaves the helper available.
 pub(super) fn spawn(
     spec: &ProcessSpec,
     env: &[(OsString, OsString)],
-    group: &Path,
+    group: Option<&Path>,
     guardian: &mut File,
     mut inherit: Option<&mut impl FnMut() -> io::Result<()>>,
 ) -> io::Result<Option<Started>> {
@@ -131,7 +132,7 @@ pub(super) fn spawn(
     if crate::sys::tracer::traced() {
         return Ok(None);
     }
-    let group = File::open(group)?;
+    let group = group.map(File::open).transpose()?;
     let dir = CString::new(spec.dir.as_os_str().as_bytes())?;
     let program = CString::new(spec.program.as_os_str().as_bytes())?;
     let args: Vec<_> = spec
@@ -185,11 +186,14 @@ pub(super) fn spawn(
     // exit_signal, stack, stack_size, tls, set_tid, set_tid_size, and cgroup. Each field is a u64 on each architecture.
     // libc defines no such type for s390x. Each unused argument is zero.
     let mut args = [0_u64; 11];
-    // CLONE_INTO_CGROUP is bit 33. The c_int definition in libc loses that bit.
-    args[0] = (1_u64 << 33) | u64::from(libc::CLONE_PIDFD.cast_unsigned());
+    args[0] = u64::from(libc::CLONE_PIDFD.cast_unsigned());
     args[1] = (&raw mut pidfd).addr() as u64;
     args[4] = u64::from(libc::SIGCHLD.cast_unsigned());
-    args[10] = u64::from(group.as_raw_fd().cast_unsigned());
+    if let Some(group) = &group {
+        // CLONE_INTO_CGROUP is bit 33. The c_int definition in libc loses that bit.
+        args[0] |= 1 << 33;
+        args[10] = u64::from(group.as_raw_fd().cast_unsigned());
+    }
     #[expect(
         unsafe_code,
         reason = "create the child in its cgroup and obtain its PID descriptor atomically"

@@ -2216,7 +2216,10 @@ fn a_call_hierarchy_lists_the_callers_and_the_calls() {
         ("callers", "13,14", "util/src/lib.rs", &callers),
         ("callees", "2,3", app, &called),
     ] {
-        let output = root.sr(&["query", "code", "--operation", operation, "--position", position, file]);
+        // A relative path starts at the real directory, and the server keeps a link, such as `/tmp` on macOS.
+        let path = root.0.join(file);
+        let args = ["query", "code", "--operation", operation, "--position", position];
+        let output = root.sr(&[&args[..], &[path.to_str().unwrap()]].concat());
         assert_eq!(output.status.code(), Some(0));
         let agent = Json::parse(String::from_utf8(output.stdout).unwrap().trim_end());
         assert_eq!(agent.get("result"), answer.get("result"));

@@ -350,43 +350,54 @@ impl Facts {
             }
             held => Self::open(runtime, request, held.map(|facts| facts.known).unwrap_or_default()).await?,
         };
-        let root = project::find(runtime, &mut facts.engine, start).await?;
-        let (planned, _, editions) = match super::request(runtime, &mut facts.engine, &root, start, others).await {
+        facts.plan = plan;
+        facts.planned(runtime).await?;
+        Ok(facts)
+    }
+
+    /// Reads the results of the plan, when these facts hold those of another one.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::read`].
+    async fn planned(&mut self, runtime: &rt::Context) -> Result<(), Failure> {
+        let root = project::find(runtime, &mut self.engine, &self.plan.0).await?;
+        let (start, others) = &self.plan;
+        let (planned, _, editions) = match super::request(runtime, &mut self.engine, &root, start, others).await {
             Ok(planned) => planned,
             Err(failure) => return Err(unchecked(runtime, &root.dir, failure).await),
         };
-        facts.editions = editions;
-        let key = ((*root).clone(), planned, (Mode::Check, facts.store.clone(), true));
-        if facts.key.as_ref() == Some(&key) {
-            facts.plan = plan;
-            return Ok(facts);
+        self.editions = editions;
+        let key = ((*root).clone(), planned, (Mode::Check, self.store.clone(), true));
+        if self.key.as_ref() == Some(&key) {
+            return Ok(());
         }
-        let records = match facts.engine.get::<Retained>(runtime, &key).await {
+        let records = match self.engine.get::<Retained>(runtime, &key).await {
             Ok(records) => (*records).clone(),
             Err(failure) => return Err(unchecked(runtime, &root.dir, failure).await),
         };
         // The query of the records planned and lowered the request, so these reads compute nothing.
-        let units = facts.engine.get::<Plan>(runtime, &Plan::key(&key.0, &key.1)).await?;
-        let lowering = (facts.engine)
+        let units = self.engine.get::<Plan>(runtime, &Plan::key(&key.0, &key.1)).await?;
+        let lowering = (self.engine)
             .get::<Lowered>(runtime, &(key.0.clone(), key.1.clone(), Mode::Check))
             .await?;
-        facts.packages = packages((&units, &lowering), &facts.engine.names().read(), &facts.store);
-        let (store, held) = (Store::new(facts.store.clone()), std::mem::take(&mut facts.known));
-        facts.known = runtime
+        self.packages = packages((&units, &lowering), &self.engine.names().read(), &self.store);
+        let (store, held) = (Store::new(self.store.clone()), std::mem::take(&mut self.known));
+        self.known = runtime
             .blocking(0, move || Retained::facts(&store, records, &held))
             .await;
-        let linked = Linked::of(&units, &facts.engine.names().read());
-        let producers: Vec<_> = (facts.known.iter())
+        let linked = Linked::of(&units, &self.engine.names().read());
+        let producers: Vec<_> = (self.known.iter())
             .map(|known| known.record.producer.as_ref().map(|producer| producer.action))
             .collect();
         // An editor request selects the toolchain of the project for the host, which the query of the records found.
-        let selection = (*facts.engine.get::<project::Selected>(runtime, &key.0).await?).clone();
-        let rustc = (facts.engine.get::<crate::toolchain::Find>(runtime, &selection).await?)
+        let selection = (*self.engine.get::<project::Selected>(runtime, &key.0).await?).clone();
+        let rustc = (self.engine.get::<crate::toolchain::Find>(runtime, &selection).await?)
             .rustc
             .clone();
         let (store, held, collector) = (
-            Store::new(facts.store.clone()),
-            std::mem::take(&mut facts.api),
+            Store::new(self.store.clone()),
+            std::mem::take(&mut self.api),
             lowering.collector,
         );
         let (externs, api, jobs) = runtime
@@ -394,24 +405,24 @@ impl Facts {
                 public(&store, collector.as_ref(), (&linked, &producers), held)
             })
             .await;
-        (facts.externs, facts.api) = (externs, api);
+        (self.externs, self.api) = (externs, api);
         let library = collector
-            .map(|collector| Store::new(facts.store.clone()).toolchains(&crate::evidence::collected::file(&collector)));
-        facts.jobs = (jobs, library.map(|library| (rustc, library)));
-        facts.root = root.dir.to_path_buf();
-        facts.files.clear();
-        facts.reach.clear();
-        for (unit, known) in facts.known.iter().enumerate() {
+            .map(|collector| Store::new(self.store.clone()).toolchains(&crate::evidence::collected::file(&collector)));
+        self.jobs = (jobs, library.map(|library| (rustc, library)));
+        self.root = root.dir.to_path_buf();
+        self.files.clear();
+        self.reach.clear();
+        for (unit, known) in self.known.iter().enumerate() {
             let Some(collected) = known.collected() else { continue };
             for (index, file) in (0..).zip(&collected.files) {
-                (facts
+                (self
                     .files
-                    .entry(path(&facts.root, &facts.packages, &file.name))
+                    .entry(path(&self.root, &self.packages, &file.name))
                     .or_default())
                 .push((unit, index));
             }
         }
-        let mut paths = facts.files.keys().cloned().collect::<Vec<_>>().into_iter();
+        let mut paths = self.files.keys().cloned().collect::<Vec<_>>().into_iter();
         loop {
             let stats = runtime.metadata_many(&mut paths).await;
             if stats.is_empty() {
@@ -419,17 +430,17 @@ impl Facts {
             }
             for (path, stat) in stats {
                 if !stat.is_ok_and(|stat| stat.kind == EntryKind::File) {
-                    facts.files.remove(&path);
+                    self.files.remove(&path);
                 }
             }
         }
-        let bytes = (facts.collected().chain(facts.api.values().map(|api| &**api)))
+        let bytes = (self.collected().chain(self.api.values().map(|api| &**api)))
             .map(Collected::bytes)
             .sum();
-        (facts.charge.resize(bytes))
+        (self.charge.resize(bytes))
             .map_err(|_| vec![declined("the compiler facts exceed the memory of the editor")])?;
-        (facts.plan, facts.checked, facts.key) = (plan, false, Some(key));
-        Ok(facts)
+        (self.checked, self.key) = (false, Some(key));
+        Ok(())
     }
 
     /// A new engine with the settings of `request`, and the decoded results `known` of an earlier engine.

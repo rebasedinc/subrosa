@@ -31,6 +31,7 @@ const range = (r) => new vscode.Range(position(r.start), position(r.end));
 const location = (l) => new vscode.Location(vscode.Uri.parse(l.uri), range(l.range));
 const edit = (e) => new vscode.TextEdit(range(e.range), e.newText);
 const point = (p) => ({ line: p.line, character: p.character });
+const span = (r) => ({ start: point(r.start), end: point(r.end) });
 const document = (d) => ({ textDocument: { uri: d.uri.toString() } });
 const at = (d, p) => ({ ...document(d), position: point(p) });
 
@@ -215,7 +216,7 @@ function register(caps) {
     }, new vscode.SemanticTokensLegend(caps.semanticTokensProvider.legend.tokenTypes, caps.semanticTokensProvider.legend.tokenModifiers)),
     caps.codeActionProvider && l.registerCodeActionsProvider(RUST, {
       provideCodeActions: (d, r, _, t) => ask('textDocument/codeAction',
-        { ...document(d), range: { start: point(r.start), end: point(r.end) }, context: { diagnostics: [] } }, t,
+        { ...document(d), range: span(r), context: { diagnostics: [] } }, t,
         // Each edit names the version of its bytes. A newer version refuses it.
         (actions) => actions.flatMap(({ title, edit: { documentChanges: [change] } }) => {
           if (change.textDocument.version !== d.version) return [];
@@ -266,7 +267,7 @@ function activate(extension) {
     w.onDidOpenTextDocument(opened),
     w.onDidChangeTextDocument(({ document: d, contentChanges }) => {
       if (contentChanges.length === 0) return;
-      const changes = contentChanges.map((c) => ({ range: { start: point(c.range.start), end: point(c.range.end) }, text: c.text }));
+      const changes = contentChanges.map((c) => ({ range: span(c.range), text: c.text }));
       tracked(d)?.notify('textDocument/didChange', { textDocument: { uri: d.uri.toString(), version: d.version }, contentChanges: changes });
     }),
     w.onDidSaveTextDocument((d) => tracked(d)?.notify('textDocument/didSave', document(d))),

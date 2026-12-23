@@ -4254,9 +4254,10 @@ fn a_diagnostic_ends_the_wait_of_its_reader() {
 /// compile. A change between `warn` and `deny` keys no action again. A denied warning fails its crate, which keeps
 /// its result, and the record keeps the level of rustc. A group denies each of its lints, and a later setting by
 /// priority wins. Only a denied lint other than `warnings` runs `rustc -W help` for the groups, once. `forbid`
-/// reaches rustc, so an `allow` in the source cannot lift it. Catches severity in invocations, denied warnings that
-/// do not fail crates, and levels saved in records. Catches unexpanded groups and probes for `warnings` alone. Also
-/// catches missing probes for independently denied groups, lost priority order, and `forbid` lowered as a warning.
+/// reaches rustc, so an `allow` in the source cannot lift it. `warnings` denies no lint that rustc exempts from it.
+/// Catches severity in invocations, denied warnings that do not fail crates, and levels saved in records. Catches
+/// unexpanded groups and probes for `warnings` alone. Also catches missing probes for independently denied groups, lost
+/// priority order, and `forbid` lowered as a warning.
 /// Oracle: rustc puts `dead_code` in the group `unused`, and an `allow` under a `forbid` is error E0453. The fixture
 /// has one warning: `dead_code` in `util`.
 #[test]
@@ -4348,6 +4349,9 @@ fn lint_severity_applies_after_the_compile_and_keeps_its_results() {
         (forbid.report.failed, codes),
         (vec!["util".to_owned()], vec![Some("E0453"), None])
     );
+    // For a member of a forbidden group, rustc gives a warning that its `-D warnings` leaves a warning.
+    let (_, (_, failed, levels), _) = build("unused = \"forbid\"\nwarnings = \"deny\"");
+    assert_eq!((failed.as_str(), levels.as_str()), ("", "warning"));
 }
 
 /// Contract: the root `[lints]` cover each member, and a member with `[lints] workspace = false` takes none of them: it
@@ -8033,7 +8037,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (529, "e906dc5a68437eceac440e62003a10b691a53f0aa8a494d6437e96fb322eee99");
+    const PINNED: (u32, &str) = (530, "4d9d113a30d900e4eb54dae7f7888e49ac3fdf025fdabb5d84136f127f9cc56f");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),

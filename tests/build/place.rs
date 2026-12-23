@@ -114,6 +114,28 @@ fn a_mac_project_can_select_its_linker_by_flavor() {
     );
 }
 
+/// Contract: as with Cargo, `warnings = "deny"` leaves a message of the linker a warning. The level of its own lint can
+/// deny it. Catches a build that fails with subrosa alone, such as for the warning of the Mac linker about a large
+/// unwind table. Oracle: the pinned rustc with `-D warnings` and with `-D linker-messages`.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_message_of_the_linker_ignores_denied_warnings() {
+    let scratch = Scratch::new("linker-message");
+    let root = fs::read_to_string(scratch.0.join("subrosa.toml")).unwrap();
+    for (lint, code, level) in [("warnings", 0, "warning"), ("linker_messages", 1, "error")] {
+        let flags = "rustflags = [\"-Clink-arg=-Wl,-multiply_defined,suppress\"]";
+        scratch.write(
+            "subrosa.toml",
+            &format!("{root}\n[profile.dev]\n{flags}\n\n[lints]\n{lint} = \"deny\"\n"),
+        );
+        let built = scratch.sr(&["build", "--color", "never"]);
+        let stderr = String::from_utf8(built.stderr).unwrap();
+        let message = format!("{level}: linker stderr: ld: -multiply_defined is obsolete");
+        assert!(stderr.lines().any(|line| line == message), "{lint}: {stderr}");
+        assert_eq!(built.status.code(), Some(code), "{lint}: {stderr}");
+    }
+}
+
 /// A packed Apple build places its complete debug bundle beside the declared binary.
 /// The identifier uses the executable name even inside another bundle. A missing DWARF file must return on the next build.
 /// The stored debug bundle supplies the expected members. Publishing only its top directory would lose the

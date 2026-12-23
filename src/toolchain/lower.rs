@@ -36,9 +36,12 @@ pub(crate) struct Lints {
 }
 
 impl Lints {
-    /// Whether the severity makes a warning with `code` an error.
+    /// Whether the severity makes a warning with `code` an error. As in rustc (`ignore_deny_warnings`), a denial of all
+    /// warnings leaves two lints as warnings, and only their own level denies them.
     pub(crate) fn denies(&self, code: Option<&str>) -> bool {
-        self.warnings || code.is_some_and(|code| self.deny.binary_search_by(|lint| lint.as_str().cmp(code)).is_ok())
+        let exempt = matches!(code, Some("linker_messages" | "forbidden_lint_groups"));
+        self.warnings && !exempt
+            || code.is_some_and(|code| self.deny.binary_search_by(|lint| lint.as_str().cmp(code)).is_ok())
     }
 }
 

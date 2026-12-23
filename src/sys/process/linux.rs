@@ -895,9 +895,22 @@ pub(super) fn childless(pid: u32) -> bool {
     })
 }
 
-/// One snapshot of parent IDs for the whole workload. Some kernels omit the optional per-thread children files.
-pub(super) fn child_lists() -> Option<std::collections::BTreeMap<u32, Vec<u32>>> {
-    let mut children = std::collections::BTreeMap::<_, Vec<_>>::new();
+/// The children of each process of the host, by the ID of the parent.
+type ChildLists = std::collections::BTreeMap<u32, Vec<u32>>;
+
+/// One snapshot of parent IDs, which serves each tree that samples within [`SAMPLING`]. It reads each process of the
+/// host on the root thread. A snapshot for each running test filled that thread on a host with many CPUs. The caller
+/// checks each child again, so an old entry adds no process. Some kernels omit the optional per-thread children files.
+pub(super) fn child_lists() -> Option<Arc<ChildLists>> {
+    static LAST: Mutex<Option<(Instant, Arc<ChildLists>)>> = Mutex::new(None);
+    let mut last = LAST.lock();
+    if let Some((began, lists)) = &*last
+        && began.elapsed() < SAMPLING
+    {
+        return Some(Arc::clone(lists));
+    }
+    let began = Instant::now();
+    let mut children = ChildLists::new();
     for (index, entry) in fs::read_dir("/proc").ok()?.enumerate() {
         if index >= MOST_ENTRIES {
             return None;
@@ -909,5 +922,7 @@ pub(super) fn child_lists() -> Option<std::collections::BTreeMap<u32, Vec<u32>>>
             children.entry(parent).or_default().push(pid);
         }
     }
-    Some(children)
+    let lists = Arc::new(children);
+    *last = Some((began, Arc::clone(&lists)));
+    Some(lists)
 }

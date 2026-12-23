@@ -6952,6 +6952,95 @@ fn a_test_run_takes_its_entropy_from_the_stream_of_its_seed() {
     }
 }
 
+/// Contract (`tracer/src/unix.rs`): between a copy of a process and its exec, no hook waits for a lock of the loader.
+/// The record keeps what the copy asked, and what the libraries that the image loaded can read. The fixture
+/// `tests/fixtures/tracer/copies.rs` copies itself while a thread holds that lock. No thread releases the lock in the
+/// copy, so a hook that takes it there never returns. Catches three walks of the loaded objects in a copy: the lookup of
+/// the next definition (`chdir`), the check for later objects (`procfs`), and the scan of those before an exec (`exec`).
+/// Also catches a scan that a copy leaves out, or that marks each library. The child of a `clone3` runs no handler of a
+/// fork, and writes into the record of the image. Oracle: the text of the two libraries, of which one reads `environ`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_copy_of_a_process_waits_for_no_lock_of_the_loader() {
+    use crate::{
+        format::trace,
+        sys::process::{self, Status},
+    };
+
+    let scratch = Scratch::new();
+    let toolchain = (scratch.sysroot.clone(), scratch.toolchain().host);
+    let shared = Arc::new(super::Shared::new(scratch.store()));
+    let tracer = rt::Runtime::new()
+        .unwrap()
+        .run(async |context| (super::trace::tracer(context, shared, toolchain, (None, &[])).await).unwrap());
+    let build = |name: &str, text: &str, options: &[&str]| {
+        let source = scratch.dir.join(format!("{name}.rs"));
+        fs::write(&source, text).unwrap();
+        let made = Command::new(scratch.toolchain().rustc)
+            .args(["--edition", "2024", "-o"])
+            .args([&source.with_extension("out"), &source])
+            .args(options)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        source.with_extension("out").into_os_string().into_string().unwrap()
+    };
+    let program = build("copies", include_str!("../../tests/fixtures/tracer/copies.rs"), &[]);
+    let library = "#[unsafe(no_mangle)]\npub extern \"C\" fn variables() -> usize {\n    \
+                   if cfg!(reads) { std::env::vars_os().count() } else { 0 }\n}\n";
+    let plain = build("plain", library, &["--crate-type", "cdylib"]);
+    let reads = build("reads", library, &["--crate-type", "cdylib", "--cfg", "reads"]);
+
+    // What the record of the copy says of it: whether it asked for its place, and whether later code learned it or can
+    // read the environment.
+    let run = |case: usize, copy: &str, action: &str, library: Option<&String>| {
+        let records = scratch.dir.join(format!("records-{case}"));
+        fs::create_dir(&records).unwrap();
+        let arguments: Vec<&str> = [copy, action].into_iter().chain(library.map(String::as_str)).collect();
+        let mut spec = process::tests::spec(&program, &arguments);
+        spec.observation = Some(tracer.observation(&records.join(""), (None, None), None));
+        let result = rt::Runtime::new().unwrap().run(async |context| {
+            let token = context.tokens().acquire().await.unwrap();
+            process::run(context, &spec, &token, std::future::pending(), |_| {})
+                .await
+                .unwrap()
+        });
+        assert_eq!(result.status, Status::Exited(0), "{arguments:?}");
+        let image = recorded(&records.join("0"));
+        let image = trace::parse(&image).unwrap();
+        let fork = image.events.iter().find_map(|event| match event {
+            trace::Event::Start(start) if start.program.is_empty() => Some(start.token),
+            _ => None,
+        });
+        assert_eq!(fork.is_some(), copy == "fork");
+        match fork {
+            Some(token) => {
+                let copy = recorded(&records.join(str::from_utf8(token).unwrap()));
+                let copy = trace::parse(&copy).unwrap();
+                assert!(copy.ended(), "{arguments:?}");
+                (copy.place, copy.loaded)
+            }
+            None => (image.place, image.loaded),
+        }
+    };
+    let cases = [
+        ("fork", "chdir", None, (false, false)),
+        ("clone3", "chdir", None, (false, false)),
+        ("fork", "procfs", None, (true, false)),
+        ("clone3", "procfs", None, (true, false)),
+        ("fork", "procfs", Some(&plain), (true, true)),
+        ("fork", "exec", Some(&plain), (false, false)),
+        ("fork", "exec", Some(&reads), (false, true)),
+    ];
+    for (case, (copy, action, library, expected)) in cases.into_iter().enumerate() {
+        assert_eq!(
+            run(case, copy, action, library),
+            expected,
+            "{copy} {action} {library:?}"
+        );
+    }
+}
+
 /// Cancellation and deadlines cover tracer initialization while the main thread stays suspended.
 /// Catches a failed library load during a flush, a blocking injector, an early resume, and a job left alive.
 /// Oracle: a writer holds the DLL for 500 ms. The fixture then writes `ready` inside sr_trace and waits.
@@ -7839,7 +7928,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (521, "e4ff5efbd4ea4b832b9356b6a3b0f599e4e37c982895bc55539323510cd02f1b");
+    const PINNED: (u32, &str) = (522, "25ea4f4a4285380747d474e97c18f5b04988f7cabd737918d65744dce7695ebf");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),

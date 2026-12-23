@@ -303,7 +303,7 @@ fn tracing() -> Option<&'static State> {
 fn load(env: *const *const c_char) {
     if STATUS.compare_exchange(UNSET, STARTING, AcqRel, Acquire).is_ok() {
         // SAFETY: only this thread writes the code, and no hook reads it before the status changes.
-        START.store(Code::start(unsafe { &mut *CODE.0.get() }), Relaxed);
+        START.store(Code::start(unsafe { &mut *CODE.0.get() }), Release);
         // SAFETY: only this thread writes the state, and no thread reads it before the status changes.
         let traced = start(unsafe { &mut *STATE.0.get() }, env);
         STATUS.store(if traced { TRACING } else { OFF }, Release);
@@ -1750,7 +1750,7 @@ fn skipped(state: &State, path: &[u8]) -> bool {
 
 /// Marks `PLACE` when `path` names an entry of procfs that gives a process where it runs: its working directory, its
 /// environment, or the path of one of its descriptors, by `self`, `thread-self`, or a process ID, and by a thread of
-/// `task`. procfs gives no hook its caller, so `LOADED` holds too when the image loaded an object after its start.
+/// `task`. procfs gives no hook its caller, so `LOADED` holds too once the image called `dlopen` ([`LOADS`]).
 #[cfg(target_os = "linux")]
 fn procfs(path: &[u8]) {
     let Some(rest) = path.strip_prefix(b"/proc/") else {
@@ -1763,7 +1763,7 @@ fn procfs(path: &[u8]) {
     }
     if matches!(entry, Some(b"cwd" | b"environ" | b"fd")) {
         record::mark(record::PLACE);
-        if elf::objects(None) > START.load(Relaxed) {
+        if LOADS.load(Relaxed) {
             record::mark(record::LOADED);
         }
     }
@@ -2157,8 +2157,10 @@ fn supervisor(
 #[cfg(target_os = "linux")]
 mod elf {
     use core::{
+        cell::UnsafeCell,
         ffi::{CStr, c_char, c_int, c_void},
         ptr,
+        sync::atomic::Ordering::Acquire,
     };
 
     use super::record::{LOADED, UNATTRIBUTED};
@@ -2237,6 +2239,7 @@ mod elf {
     const DT_HASH: u64 = 4;
     const DT_STRTAB: u64 = 5;
     const DT_SYMTAB: u64 = 6;
+    const DT_DEBUG: u64 = 21;
     const DT_GNU_HASH: u64 = 0x6fff_fef5;
     const DT_VERSYM: u64 = 0x6fff_fff0;
     /// The bit of a hidden version: an old definition, which only a reference to that version gets.
@@ -2246,9 +2249,9 @@ mod elf {
     /// The bytes of a symbol of a 64-bit image.
     const SYMBOL: usize = 24;
 
-    /// The start of `struct dl_phdr_info`: the base address of a loaded object and its program headers.
+    /// The start of `struct dl_phdr_info`: the base address of a loaded object, its name, and its program headers.
     #[repr(C)]
-    struct Object {
+    struct Info {
         base: usize,
         name: *const c_char,
         headers: usize,
@@ -2257,7 +2260,7 @@ mod elf {
 
     unsafe extern "C" {
         fn dl_iterate_phdr(
-            each: unsafe extern "C" fn(*const Object, usize, *mut c_void) -> c_int,
+            each: unsafe extern "C" fn(*const Info, usize, *mut c_void) -> c_int,
             data: *mut c_void,
         ) -> c_int;
     }
@@ -2265,37 +2268,173 @@ mod elf {
     /// The flag of a loaded segment that holds code.
     const PF_X: u32 = 1;
 
-    /// A walk of the loaded objects in the order of the loader: the count of the objects that it passed, and the code
-    /// that it takes.
-    struct Walk<'c> {
-        passed: usize,
-        code: Option<&'c mut super::Code>,
-    }
+    impl Info {
+        fn headers(&self) -> &[[u8; HEADER]] {
+            // SAFETY: the loader gives the program headers of a loaded object.
+            unsafe { at(self.headers, usize::from(self.count) * HEADER) }
+                .as_chunks()
+                .0
+        }
 
-    /// The count of the loaded objects. With `code`, the walk adds the range of each segment of code of each object.
-    pub(crate) fn objects(code: Option<&mut super::Code>) -> usize {
-        let mut walk = Walk { passed: 0, code };
-        // SAFETY: `pass` takes the walk, and reads only the objects that the loader gives it.
-        unsafe { dl_iterate_phdr(pass, (&raw mut walk).cast()) };
-        walk.passed
-    }
+        /// Whether the object is this library.
+        fn own(&self) -> bool {
+            let own = (next as *const c_void).addr();
+            self.headers().iter().any(|header| {
+                let start = self.base.wrapping_add(size(header, 16));
+                word(header, 0) == PT_LOAD && (start..start.wrapping_add(size(header, 40))).contains(&own)
+            })
+        }
 
-    /// Counts the loaded object `object` in the walk `walk`, and gives it the code of the object.
-    unsafe extern "C" fn pass(object: *const Object, _: usize, walk: *mut c_void) -> c_int {
-        // SAFETY: the loader gives the object and its program headers, and `walk` gives the walk.
-        let (object, walk) = unsafe { (&*object, &mut *walk.cast::<Walk<'_>>()) };
-        walk.passed += 1;
-        let Some(code) = walk.code.as_deref_mut() else {
-            return 0;
-        };
-        // SAFETY: as above.
-        let headers = unsafe { at(object.headers, usize::from(object.count) * HEADER) };
-        for header in headers.as_chunks::<HEADER>().0 {
-            if word(header, 0) == PT_LOAD && word(header, 4) & PF_X != 0 {
-                code.add(object.base.wrapping_add(size(header, 16)), size(header, 40));
+        fn object(&self) -> Object {
+            let dynamic = (self.headers().iter()).find(|header| word(*header, 0) == PT_DYNAMIC);
+            Object {
+                base: self.base,
+                name: self.name,
+                dynamic: dynamic.map_or(0, |header| self.base.wrapping_add(size(header, 16))),
+                next: ptr::null(),
             }
         }
-        0
+    }
+
+    /// The start of `struct link_map`, the entry of a loaded object in the list that a loader keeps for debuggers: its
+    /// base address, its name, and the address of its dynamic section, or 0.
+    #[repr(C)]
+    struct Object {
+        base: usize,
+        name: *const c_char,
+        dynamic: usize,
+        next: *const Self,
+    }
+
+    /// The start of `struct r_debug`, which gives debuggers that list.
+    #[repr(C)]
+    struct List {
+        _version: c_int,
+        first: *const Object,
+        _hook: usize,
+        /// 0 (`RT_CONSISTENT`) while each object of the list is mapped. A loader sets another value before it adds
+        /// objects or removes them.
+        state: c_int,
+    }
+
+    /// The most objects that [`Kept`] holds. A lookup finds the definitions of the others with [`rest`].
+    const OBJECTS: usize = 1024;
+
+    /// What the tracer keeps of the objects of the start, which stay loaded as long as the image runs.
+    struct Kept {
+        /// The base address and the dynamic section of each object after this library, in the order of the loader.
+        objects: [(usize, usize); OBJECTS],
+        len: usize,
+        /// The count of the objects of the loader up to the last one in `objects`, or up to this library.
+        passed: usize,
+        /// The process that the loader started.
+        process: c_int,
+        /// The list of the loader, or null for a program with no entry for it.
+        list: *const List,
+    }
+
+    /// Only [`start`] writes it, before `load` stores the count of the objects.
+    static KEPT: super::Shared<Kept> = super::Shared(UnsafeCell::new(Kept {
+        objects: [(0, 0); OBJECTS],
+        len: 0,
+        passed: 0,
+        process: 0,
+        list: ptr::null(),
+    }));
+
+    /// What [`start`] kept, once it ran.
+    fn kept() -> Option<&'static Kept> {
+        // SAFETY: nothing writes the value after `load` stored the count.
+        (super::START.load(Acquire) != usize::MAX).then(|| unsafe { &*KEPT.0.get() })
+    }
+
+    /// Gives `each` every loaded object in the order of the loader, until it returns `true`. The loader takes a lock.
+    fn walk<F: FnMut(&Info) -> bool>(mut each: F) {
+        /// Gives the loaded object `info` to the closure `each`.
+        unsafe extern "C" fn pass<F: FnMut(&Info) -> bool>(info: *const Info, _: usize, each: *mut c_void) -> c_int {
+            // SAFETY: the loader gives the object, and `walk` gives the closure.
+            c_int::from(unsafe { (*each.cast::<F>())(&*info) })
+        }
+        // SAFETY: `pass` takes the closure, which reads only the objects that the loader gives it.
+        unsafe { dl_iterate_phdr(pass::<F>, (&raw mut each).cast()) };
+    }
+
+    /// Adds the code of each object of the start to `code`, keeps those objects ([`Kept`]), and returns their count.
+    pub(super) fn start(code: &mut super::Code) -> usize {
+        // SAFETY: only `load` calls this, on one thread, and no hook reads the value yet.
+        let kept = unsafe { &mut *KEPT.0.get() };
+        // SAFETY: `getpid` has no precondition.
+        kept.process = unsafe { super::getpid() };
+        let (mut count, mut past) = (0, false);
+        walk(|info| {
+            count += 1;
+            for header in info.headers() {
+                if word(header, 0) == PT_LOAD && word(header, 4) & PF_X != 0 {
+                    code.add(info.base.wrapping_add(size(header, 16)), size(header, 40));
+                }
+            }
+            let object = info.object();
+            // The program comes first. The loader writes the address of its list into the section of the program.
+            if count == 1 && object.dynamic != 0 {
+                // SAFETY: the program maps its dynamic section.
+                let list = unsafe { section(object.dynamic) }
+                    .iter()
+                    .find(|entry| long(*entry, 0) == DT_DEBUG);
+                kept.list = ptr::with_exposed_provenance(list.map_or(0, |entry| size(entry, 8)));
+            }
+            if !past {
+                past = info.own();
+                kept.passed = count;
+            } else if object.dynamic != 0
+                && let Some(slot) = kept.objects.get_mut(kept.len)
+            {
+                *slot = (object.base, object.dynamic);
+                kept.len += 1;
+                kept.passed = count;
+            }
+            false
+        });
+        count
+    }
+
+    /// Gives `each` every object that comes after this library and after the first `skip` objects of the loader, in the
+    /// order of the loader, until it returns `true`. Returns `false` when the process has no list that it can read.
+    ///
+    /// The walk of the loader takes a lock. A copy of a process (`fork`, `clone3`) also copies that lock, and the thread
+    /// that held it does not run there. So a process that the loader did not start takes no lock. It reads the list that
+    /// the loader keeps for debuggers. A copy runs one thread up to its exec, so its list does not change. When another
+    /// thread added or removed objects at the time of the copy, `state` says so. Risk: a copy that runs on with threads of
+    /// its own can unload an object during the walk.
+    fn rest(skip: usize, mut each: impl FnMut(&Object) -> bool) -> bool {
+        let mut passed = 0;
+        // SAFETY: `getpid` has no precondition.
+        let Some(copied) = kept().filter(|kept| kept.process != unsafe { super::getpid() }) else {
+            let mut past = false;
+            walk(|info| {
+                passed += 1;
+                if !past {
+                    past = info.own();
+                    return false;
+                }
+                let object = info.object();
+                passed > skip && object.dynamic != 0 && each(&object)
+            });
+            return true;
+        };
+        // SAFETY: the loader keeps the list as long as the image runs.
+        let Some(list) = unsafe { copied.list.as_ref() }.filter(|list| list.state == 0) else {
+            return false;
+        };
+        let mut next = list.first;
+        // SAFETY: the list gives each loaded object, and ends with a null pointer.
+        while let Some(object) = unsafe { next.as_ref() } {
+            passed += 1;
+            if passed > skip && object.dynamic != 0 && each(object) {
+                break;
+            }
+            next = object.next;
+        }
+        true
     }
 
     /// The names of the environment of the C library, each with its NUL byte.
@@ -2319,39 +2458,21 @@ mod elf {
     /// own: [`LOADED`] for one that imports a name of [`ENVIRON`], and [`LOADED`] with [`UNATTRIBUTED`] for one that
     /// needs a library outside the C runtime ([`RUNTIME`]). The code of such a library can be code of the start, as the
     /// standard library of rustc is for a proc macro with `-C prefer-dynamic`, which `later` of the hooks does not tell
-    /// apart.
+    /// apart. A process that cannot read its objects ([`rest`]) has both flags.
     pub(crate) fn unseen(start: usize) -> u32 {
-        let mut walk = (start, 0usize, 0);
-        // SAFETY: `reader` takes the walk, and reads only the objects that the loader gives it.
-        unsafe { dl_iterate_phdr(reader, (&raw mut walk).cast()) };
-        walk.2
-    }
-
-    /// Checks the loaded object `object` in the walk `(start, passed, flags)` of [`unseen`]. Returns 1, which ends the
-    /// walk, once it found each flag.
-    unsafe extern "C" fn reader(object: *const Object, _: usize, walk: *mut c_void) -> c_int {
-        // SAFETY: the loader gives the object and its program headers, and `unseen` gives the walk.
-        let (object, walk) = unsafe { (&*object, &mut *walk.cast::<(usize, usize, u32)>()) };
-        walk.1 += 1;
-        if walk.1 <= walk.0 {
-            return 0;
-        }
-        // SAFETY: as above.
-        let headers = unsafe { at(object.headers, usize::from(object.count) * HEADER) };
-        let Some(dynamic) = (headers.as_chunks::<HEADER>().0.iter()).find(|header| word(*header, 0) == PT_DYNAMIC)
-        else {
-            return 0;
-        };
-        let start = object.base.wrapping_add(size(dynamic, 16));
-        // SAFETY: the dynamic section and the tables that it names are in the memory of the object.
-        let mut flags = unsafe { environment(object.base, start..start.wrapping_add(size(dynamic, 40))) };
-        if flags & UNATTRIBUTED != 0 && !object.name.is_null() {
-            // SAFETY: dl_iterate_phdr keeps the NUL-terminated object name alive during this callback.
-            super::push([b"j", unsafe { CStr::from_ptr(object.name) }.to_bytes_with_nul()]);
-            flags &= !UNATTRIBUTED;
-        }
-        walk.2 |= flags;
-        c_int::from(walk.2 == LOADED | UNATTRIBUTED)
+        let mut flags = 0;
+        let read = rest(start, |object| {
+            // SAFETY: the object is loaded, so it maps its dynamic section and the tables that it names.
+            let mut found = unsafe { environment(object.base, object.dynamic) };
+            if found & UNATTRIBUTED != 0 && !object.name.is_null() {
+                // SAFETY: a loaded object keeps its name, which ends with a NUL byte.
+                super::push([b"j", unsafe { CStr::from_ptr(object.name) }.to_bytes_with_nul()]);
+                found &= !UNATTRIBUTED;
+            }
+            flags |= found;
+            flags == LOADED | UNATTRIBUTED
+        });
+        if read { flags } else { LOADED | UNATTRIBUTED }
     }
 
     /// The flags of [`unseen`] for the loaded object at `base` with the dynamic section `dynamic`. An object with no GNU
@@ -2360,12 +2481,11 @@ mod elf {
     /// # Safety
     ///
     /// The object maps its dynamic section at `dynamic`, and each table that the section names.
-    unsafe fn environment(base: usize, dynamic: core::ops::Range<usize>) -> u32 {
+    unsafe fn environment(base: usize, dynamic: usize) -> u32 {
         // SAFETY: the caller gives the section.
-        let entries = unsafe { at(dynamic.start, dynamic.len()) };
-        let entries = (entries.as_chunks::<16>().0.iter()).take_while(|entry| long(*entry, 0) != 0);
+        let entries = unsafe { section(dynamic) };
         let [mut strings, mut symbols, mut table] = [0; 3];
-        for entry in entries.clone() {
+        for entry in entries {
             // glibc adds the base to each address of a dynamic section that it can write, and musl adds none.
             let value = size(entry, 8);
             let value = if value < base { value.wrapping_add(base) } else { value };
@@ -2389,7 +2509,7 @@ mod elf {
             })
         };
         // The value of a needed library is an offset in the string table, which no loader changes.
-        if (entries.filter(|entry| long(*entry, 0) == DT_NEEDED))
+        if (entries.iter().filter(|entry| long(*entry, 0) == DT_NEEDED))
             .any(|entry| !RUNTIME.iter().any(|runtime| starts(strings + size(entry, 8), runtime)))
         {
             return LOADED | UNATTRIBUTED;
@@ -2409,6 +2529,19 @@ mod elf {
         if reads { LOADED } else { 0 }
     }
 
+    /// The entries of the dynamic section at `dynamic`, without the null entry that ends them.
+    ///
+    /// # Safety
+    ///
+    /// A loaded object has its dynamic section at `dynamic`.
+    unsafe fn section<'a>(dynamic: usize) -> &'a [[u8; 16]] {
+        // SAFETY: the section holds each entry up to its null entry.
+        let entry = |index: usize| unsafe { at(dynamic + 16 * index, 16) };
+        let len = (0..).take_while(|&index| long(entry(index), 0) != 0).count();
+        // SAFETY: as above.
+        unsafe { at(dynamic, 16 * len) }.as_chunks().0
+    }
+
     /// The `len` bytes at `address` of a loaded object.
     ///
     /// # Safety
@@ -2424,54 +2557,23 @@ mod elf {
         usize::try_from(long(bytes, at)).unwrap_or(usize::MAX)
     }
 
-    /// A search for the next definition of `name`, which ends with its NUL byte: `past` once the search passed this
-    /// library, then the address of the definition.
-    struct Search<'n> {
-        name: &'n [u8],
-        past: bool,
-        found: usize,
-    }
-
     /// The next definition of `name` after this library, as `dlsym(RTLD_NEXT, name)` gives it, or 0 when no object has
-    /// one. `dl_iterate_phdr` gives the objects in the order of the loader, which is the order of its search for the
-    /// objects of the start, and keeps each object loaded while the search reads it. A name that no object of the start
-    /// defines is also looked for in each object that `dlopen` loaded. The search reads the GNU hash table of an object:
-    /// an object with only a System V table (`--hash-style=sysv`, which no current toolchain of Linux makes by default)
-    /// defines nothing for it.
+    /// one. The loader searches the objects of the start first, and the tracer keeps those ([`Kept`]). So a hook finds each
+    /// name that they define with no lock of the loader. A name that none of them defines is also looked for in each
+    /// object that `dlopen` loaded ([`rest`]).
     pub(crate) fn next(name: &CStr) -> usize {
-        let mut search = Search {
-            name: name.to_bytes_with_nul(),
-            past: false,
-            found: 0,
+        let name = name.to_bytes_with_nul();
+        let mut found = 0;
+        let mut defines = |base, dynamic| {
+            // SAFETY: each caller gives a loaded object.
+            found = unsafe { defined(base, dynamic, name) };
+            found != 0
         };
-        // SAFETY: `each` takes the search, and reads only the objects that the loader gives it.
-        unsafe { dl_iterate_phdr(each, (&raw mut search).cast()) };
-        search.found
-    }
-
-    /// Looks for the definition of the [`Search`] `search` in the loaded object `object`, once the search passed this
-    /// library. Returns 1, which ends the iteration, when it finds the definition.
-    unsafe extern "C" fn each(object: *const Object, _: usize, search: *mut c_void) -> c_int {
-        // SAFETY: the loader gives the object and its program headers, and `next` gives the search.
-        let (object, search) = unsafe { (&*object, &mut *search.cast::<Search<'_>>()) };
-        // SAFETY: as above.
-        let headers = unsafe { at(object.headers, usize::from(object.count) * HEADER) };
-        let headers = headers.as_chunks::<HEADER>().0;
-        let span = |header: &[u8; HEADER]| {
-            let start = object.base.wrapping_add(size(header, 16));
-            start..start.wrapping_add(size(header, 40))
-        };
-        if !search.past {
-            let own = (each as *const c_void).addr();
-            search.past = (headers.iter()).any(|header| word(header, 0) == PT_LOAD && span(header).contains(&own));
-            return 0;
+        let (objects, passed) = kept().map_or((&[][..], 0), |kept| (&kept.objects[..kept.len], kept.passed));
+        if !objects.iter().any(|&(base, dynamic)| defines(base, dynamic)) {
+            rest(passed, |object| defines(object.base, object.dynamic));
         }
-        let Some(dynamic) = headers.iter().find(|header| word(*header, 0) == PT_DYNAMIC) else {
-            return 0;
-        };
-        // SAFETY: the dynamic section and the tables that it names are in the memory of the object.
-        search.found = unsafe { defined(object.base, span(dynamic), search.name) };
-        c_int::from(search.found != 0)
+        found
     }
 
     /// The address of the definition of `name` in the loaded object at `base` with the dynamic section `dynamic`, or 0.
@@ -2480,16 +2582,14 @@ mod elf {
     /// # Safety
     ///
     /// The object maps its dynamic section at `dynamic`, and each table that the section names.
-    unsafe fn defined(base: usize, dynamic: core::ops::Range<usize>, name: &[u8]) -> usize {
-        // SAFETY: the caller gives the section.
-        let entries = unsafe { at(dynamic.start, dynamic.len()) };
+    unsafe fn defined(base: usize, dynamic: usize, name: &[u8]) -> usize {
         let [mut strings, mut symbols, mut table, mut sysv, mut versions] = [0; 5];
-        for entry in entries.as_chunks::<16>().0 {
+        // SAFETY: the caller gives the section.
+        for entry in unsafe { section(dynamic) } {
             // glibc adds the base to each address of a dynamic section that it can write, and musl adds none.
             let value = size(entry, 8);
             let value = if value < base { value.wrapping_add(base) } else { value };
             match long(entry, 0) {
-                0 => break,
                 DT_STRTAB => strings = value,
                 DT_SYMTAB => symbols = value,
                 DT_GNU_HASH => table = value,
@@ -3773,7 +3873,7 @@ impl Code {
     /// Takes the code of each object of the image now, and returns the count of the objects.
     fn start(&mut self) -> usize {
         #[cfg(target_os = "linux")]
-        let count = elf::objects(Some(self));
+        let count = elf::start(self);
         #[cfg(target_os = "macos")]
         let count = {
             // SAFETY: `_dyld_image_count` has no precondition.

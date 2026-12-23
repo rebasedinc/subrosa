@@ -19,13 +19,9 @@ of Subrosa.
 1. Install `sr` from the [Subrosa releases](https://github.com/rebasedinc/subrosa/releases), version 0.4.0 or later.
    An earlier `sr` has no editor. Run `sr self update` to update it.
 2. Open a project that `sr` can read: a Subrosa project or a Cargo project.
-3. Navigation, hover, completion, signature help, inlay hints and rename need the compiler facts of a saved check.
-   These need rustc 1.100 or later with the `rustc-dev` component:
-   - With rustup: run `rustup component add rustc-dev` for the toolchain of the project.
-   - With a toolchain that Subrosa installs: add `rustc-dev` to `components` in the `[toolchain]` table of `subrosa.toml`.
-
-   Without `rustc-dev`, syntax features and the save check still work.
-4. Save a Rust file once. The first saved check gives the facts.
+3. Save a Rust file once. Navigation, hover, completion, signature help, inlay hints and rename need the compiler facts
+   of a saved check, and rustc 1.100 or later from rustup or Subrosa.
+   After the first save with a toolchain, `sr` downloads its `rustc-dev` component one time (100 to 140 MB).
 
 ## Settings
 

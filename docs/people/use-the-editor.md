@@ -5,12 +5,7 @@ Pending saves in the same directory can share one check.
 
 1. Use a [Subrosa installation](install.md) with the editor preview (0.4.0 or later).
    Run `sr lsp --help` in your editor's terminal to check availability.
-2. For navigation, hover, completion, signature help, inlay hints and rename, use rustc 1.100 or later with `rustc-dev`.
-   - With rustup, run `rustup component add rustc-dev` for the project toolchain.
-   - With Subrosa, add `rustc-dev` to `components` under `[toolchain]` in `subrosa.toml`.
-
-   Syntax and save checks work without `rustc-dev`.
-3. Set up your editor.
+2. Set up your editor.
 
    | Editor | Setup |
    | --- | --- |
@@ -22,10 +17,14 @@ Pending saves in the same directory can share one check.
    | Helix | In `languages.toml`, add a language server `sr` with `command = "sr"` and `args = ["lsp"]`, and select it for Rust. |
    | Vim 9 | Start `sr lsp` from an LSP plugin for Rust files. The plugin at `editors/vim` in the Subrosa repository gives diagnostics and quick fixes only. |
 
-4. Open a trusted project and save a Rust file. A save can run build scripts and procedural macros.
+3. Open a trusted project and save a Rust file. A save can run build scripts and procedural macros.
    VS Code and Cursor disable the extension in untrusted workspaces.
-5. With `rustc-dev`, go to a definition to confirm the setup.
-6. To show inlay hints, turn them on in Zed, Helix or Neovim. VS Code shows them by default.
+4. Go to a definition to confirm the setup.
+   Navigation, hover, completion, signature help, inlay hints and rename need rustc 1.100 or later from rustup or Subrosa.
+   After the first save with a toolchain, `sr` downloads its `rustc-dev` component one time (100 to 140 MB).
+   If the download fails, the reply gives the reason, and the next save tries again.
+   A nightly toolchain that is newer than `sr` can need a newer `sr`.
+5. To show inlay hints, turn them on in Zed, Helix or Neovim. VS Code shows them by default.
    - Zed: set `"inlay_hints": {"enabled": true}` in `settings.json`.
    - Helix: set `display-inlay-hints = true` under `[editor.lsp]` in `config.toml`.
    - Neovim: call `vim.lsp.inlay_hint.enable()` in your configuration.

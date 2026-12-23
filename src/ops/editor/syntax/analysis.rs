@@ -171,7 +171,7 @@ impl Job {
             Self::Format(options) => match project::format_tree(tree, options) {
                 Ok(Cow::Owned(text)) => Output::Format(Some(text)),
                 Ok(Cow::Borrowed(_)) => Output::Format(None),
-                Err((range, reason)) => incomplete("SR8201", range, reason),
+                Err(error) => Output::Incomplete(vec![error]),
             },
             Self::Lint(definitions, levels, _held) => check(tree, &definitions, levels),
         };

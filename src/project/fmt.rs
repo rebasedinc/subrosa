@@ -239,8 +239,15 @@ async fn format_batch(
             (batch, results)
         })
         .await;
+    let mut errors = Vec::new();
     for ((pending, digest, _, _), result) in batch.into_iter().zip(results) {
-        let (drift, children) = result?;
+        let (drift, children) = match result {
+            Ok(checked) => checked,
+            Err(failure) => {
+                errors.extend(failure);
+                continue;
+            }
+        };
         // The record reads the file and the sources of its package, as the check read them.
         let since = cx.mark();
         cx.get::<FileDigest>(&pending.path()).await?;
@@ -250,16 +257,14 @@ async fn format_batch(
         cx.remember::<Checked>(&key, file.clone(), since).await?;
         checked.insert(key, file);
     }
-    Ok(())
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
 /// Parses and formats one file, and gives its drift and the child files that its declarations select.
 fn format_file(pending: &Pending, source: &[u8], sources: &[(String, PathBuf)]) -> Result<(Drift, Children), Failure> {
     let tree = rsc_syntax::parse(source, project::syntax(pending.edition));
-    let output = project::format_tree(&tree, pending.options).map_err(|(range, reason)| {
-        let message = format!("cannot format `{}` at {range:?} — {reason}", pending.shown());
-        vec![Diagnostic::error("SR8201", message)]
-    })?;
+    let output =
+        project::format_tree(&tree, pending.options).map_err(|error| vec![refused(error, &pending.shown(), source)])?;
     let drift = match *output != *source {
         true => {
             let text = String::from_utf8(output.into_owned()).map_err(|_| {
@@ -309,9 +314,10 @@ pub(crate) async fn held(
     cx: &mut impl Reads,
     root: &Root,
     path: &Path,
-) -> Result<(Edition, rsc_fmt::Options), Failure> {
+) -> Result<(rsc_syntax::Edition, rsc_fmt::Options), Failure> {
     let (edition, format) = for_roots(root, path, crate_roots(cx, root).await?)?;
-    Ok((edition, settings(cx, root, &format.path, edition).await?))
+    let options = settings(cx, root, &format.path, edition).await?;
+    Ok((project::syntax(edition), options))
 }
 
 /// Select the same crate as standard input without loading unrelated packages in an editor.
@@ -337,8 +343,8 @@ fn for_roots(root: &Root, path: &Path, roots: Vec<CrateRoot>) -> Result<(Edition
 }
 
 /// The options of the crate root `shown`, relative to the root, with `/`: the nearest rustfmt configuration from its
-/// directory up to the root, as the editor reads it. SR8202 for an edition outside launch, or a configuration whose
-/// `edition` differs from that of the crate.
+/// directory up to the root, as the editor reads it. SR8202 for an edition outside launch, or a key that the native
+/// formatter does not read.
 pub(crate) async fn settings(
     cx: &mut impl Reads,
     root: &Root,
@@ -355,11 +361,7 @@ pub(crate) async fn settings(
         .dir
         .join(Path::new(shown).parent().unwrap_or_else(|| Path::new("")));
     let dirs = dir.ancestors().take_while(|parent| parent.starts_with(&root.dir));
-    let (configured, options) = project::format_settings(cx, dirs, edition).await?;
-    if configured != edition {
-        let message = format!("the format edition of `{shown}` differs from its source edition");
-        return Err(vec![Diagnostic::error("SR8202", message)]);
-    }
+    let (_, options) = project::format_settings(cx, dirs, Some(project::syntax(edition))).await?;
     Ok(options)
 }
 
@@ -398,23 +400,31 @@ fn append_roots(cx: &impl Reads, package: &project::Package, roots: &mut Vec<Cra
 }
 
 /// The bytes of `source`, formatted with its Rust edition and `options` on the compute worker, with no store and no
-/// process. SR8201 with the range of a syntax error.
+/// process. A refusal of the formatter shows its place in `source`.
 pub(crate) async fn format_buffer(
     runtime: &rt::Context,
     (path, source): (&Path, Vec<u8>),
-    (edition, options): (project::Edition, rsc_fmt::Options),
+    (edition, options): (rsc_syntax::Edition, rsc_fmt::Options),
 ) -> Result<rt::Bytes, Failure> {
     let budget = runtime.buffers().clone();
+    let name = slashed(path);
     let format = move || {
-        let tree = rsc_syntax::parse(&source, project::syntax(edition));
-        let output = project::format_tree(&tree, options)?;
-        budget
-            .read(output.as_ref(), output.len() as u64)
-            .map_err(|error| (0..source.len(), error.to_string()))
+        let tree = rsc_syntax::parse(&source, edition);
+        let output = project::format_tree(&tree, options);
+        output
+            .and_then(|output| {
+                let copy = budget.read(output.as_ref(), output.len() as u64);
+                copy.map_err(|error| Diagnostic::error("SR8201", error.to_string()))
+            })
+            .map_err(|error| vec![refused(error, &name, &source)])
     };
-    runtime.compute(format).await.map_err(|(range, reason)| {
-        vec![Diagnostic::error("SR8201", format!("{} at {range:?} — {reason}", slashed(path))).label(range, reason)]
-    })
+    runtime.compute(format).await
+}
+
+/// The refusal of the formatter for the text `source` of the file `name`.
+fn refused(mut error: Diagnostic, name: &str, source: &[u8]) -> Diagnostic {
+    error.message = format!("cannot format `{name}` — {}", error.message);
+    error.with_source(name, String::from_utf8_lossy(source))
 }
 
 /// One line of a diff: unchanged, only in the original, or only in the formatted text.

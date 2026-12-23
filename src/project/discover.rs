@@ -1048,7 +1048,7 @@ pub(crate) const RUSTFMT: ToolConfig = ToolConfig {
 pub(crate) async fn buffer_settings(
     cx: &mut impl Reads,
     start: &Path,
-) -> Result<Option<(Edition, rsc_fmt::Options)>, Failure> {
+) -> Result<Option<(rsc_syntax::Edition, rsc_fmt::Options)>, Failure> {
     let start = super::absolute_start(start)?;
     if let Some(root) = Discover::locate(cx, &start).await? {
         if root.trial.is_some() {
@@ -1057,19 +1057,19 @@ pub(crate) async fn buffer_settings(
         return Ok(None);
     }
 
-    format_settings(cx, start.ancestors(), Edition::E2024).await.map(Some)
+    format_settings(cx, start.ancestors(), None).await.map(Some)
 }
 
+/// The edition and the options of a file of the crate edition `edition`, from the nearest rustfmt configuration in
+/// `dirs`. As `cargo fmt`, a crate ignores the key `edition`. A file with no crate takes the edition of that key, else
+/// Rust 2024. SR8202 names each key that the native formatter does not read, and the way to give up that key.
 pub(crate) async fn format_settings<'d>(
     cx: &mut impl Reads,
     dirs: impl Iterator<Item = &'d Path>,
-    default: Edition,
-) -> Result<(Edition, rsc_fmt::Options), Failure> {
-    use rsc_fmt::{Heuristics, NewlineStyle, StyleEdition, Width};
-    let mut edition = None;
-    let mut style = None;
-    let mut width = Width::DEFAULT;
-    let mut newline_style = NewlineStyle::Auto;
+    edition: Option<rsc_syntax::Edition>,
+) -> Result<(rsc_syntax::Edition, rsc_fmt::Options), Failure> {
+    use rsc_syntax::Edition::{E2015, E2018, E2024};
+    let mut settings = rsc_fmt::Settings::default();
     for dir in dirs {
         let Some(path) = RUSTFMT.at_root(cx, dir).await? else {
             continue;
@@ -1080,100 +1080,59 @@ pub(crate) async fn format_settings<'d>(
         };
         let source = text(&file, &bytes)?;
         let doc = parse(&file, source).map_err(|error| vec![error])?;
-        // `max_width` and `use_small_heuristics` can come in either order. Each value is checked when it is read.
-        let (mut max_width, mut heuristics) = (width.max_width(), width.heuristics());
+        let mut refused = Vec::new();
         for (key, node) in doc.entries(doc.root()) {
-            let invalid = |span, reason: &str| {
-                vec![
-                    Diagnostic::error("SR8202", format!("`{}` in `{file}` {reason}", key.name))
-                        .with_source(&file, source)
-                        .label(span, reason),
-                ]
+            let value = match &node.value {
+                toml::Value::Boolean(value) => rsc_fmt::Value::Flag(*value),
+                toml::Value::Integer(value) => rsc_fmt::Value::Number(*value),
+                toml::Value::String(value) => rsc_fmt::Value::Text(value),
+                toml::Value::Array(value) => rsc_fmt::Value::List(doc.items(value).len()),
+                _ => rsc_fmt::Value::Other,
             };
-            // Rustfmt reads the names of its values without regard to case.
-            let word = match &node.value {
-                toml::Value::String(value) => Some(value.to_ascii_lowercase()),
-                _ => None,
+            let report = |reason: &str| {
+                Diagnostic::error("SR8202", format!("`{}` in `{file}` {reason}", key.name))
+                    .with_source(&file, source)
+                    .label(node.span.range(), reason)
             };
-            match key.name.as_ref() {
-                name @ ("edition" | "style_edition") => {
-                    let value = match &node.value {
-                        toml::Value::String(value) => Edition::parse(value),
-                        _ => None,
-                    };
-                    let value = match value {
-                        Some(Edition::E2015 | Edition::E2018) => {
-                            return Err(invalid(node.span.range(), "requires rustfmt for this edition"));
-                        }
-                        Some(value) => value,
-                        None => {
-                            return Err(invalid(
-                                node.span.range(),
-                                "must be an edition string such as `\"2024\"`",
-                            ));
-                        }
-                    };
-                    *if name == "edition" { &mut edition } else { &mut style } = Some(value);
-                }
-                "max_width" => {
-                    max_width = match node.value {
-                        toml::Value::Integer(value) => {
-                            usize::try_from(value).ok().filter(|v| Width::SUPPORTED.contains(v))
-                        }
-                        _ => None,
+            match settings.set(&key.name, value) {
+                Err(reason) => refused.push(migration(reason, report(&reason.to_string()))),
+                Ok(()) if edition.is_none() && key.name == "edition" => {
+                    if matches!(settings.edition(), Some(E2015 | E2018)) {
+                        refused.push(report("requires rustfmt for this edition"));
                     }
-                    .ok_or_else(|| invalid(node.span.range(), "must be a width from 10 through 250 columns"))?;
                 }
-                "use_small_heuristics" => {
-                    heuristics = match word.as_deref() {
-                        Some("default") => Heuristics::Default,
-                        Some("max") => Heuristics::Max,
-                        Some("off") => Heuristics::Off,
-                        _ => {
-                            return Err(invalid(
-                                node.span.range(),
-                                "must be `\"Default\"`, `\"Max\"` or `\"Off\"`",
-                            ));
-                        }
-                    };
-                }
-                "newline_style" => {
-                    newline_style = match word.as_deref() {
-                        Some("auto") => NewlineStyle::Auto,
-                        Some("native") if cfg!(windows) => NewlineStyle::Windows,
-                        Some("unix" | "native") => NewlineStyle::Unix,
-                        Some("windows") => NewlineStyle::Windows,
-                        _ => {
-                            return Err(invalid(
-                                node.span.range(),
-                                "must be `\"Auto\"`, `\"Native\"`, `\"Unix\"` or `\"Windows\"`",
-                            ));
-                        }
-                    };
-                }
-                // The native layout indents with four spaces, the rustfmt default.
-                "tab_spaces" if matches!(node.value, toml::Value::Integer(4)) => {}
-                "hard_tabs" if matches!(node.value, toml::Value::Boolean(false)) => {}
-                _ => return Err(invalid(key.span.range(), "has no native formatter setting")),
+                Ok(()) => {}
             }
         }
-        width = Width::new(max_width, heuristics).expect("a width in the supported range");
+        if !refused.is_empty() {
+            return Err(refused);
+        }
         break;
     }
-    let edition = edition.unwrap_or(default);
-    let style_edition = if style.unwrap_or(edition) == Edition::E2021 {
-        StyleEdition::E2021
-    } else {
-        StyleEdition::E2024
+    let edition = edition.or_else(|| settings.edition()).unwrap_or(E2024);
+    Ok((edition, settings.options(edition)))
+}
+
+/// The way to give up a key that the native formatter does not read, in `report`.
+fn migration(refusal: rsc_fmt::Refusal, report: Diagnostic) -> Diagnostic {
+    use rsc_fmt::{Migration, Refusal};
+    let Refusal::Unsupported { nightly, migration, .. } = refusal else {
+        return report;
     };
-    Ok((
-        edition,
-        rsc_fmt::Options {
-            style_edition,
-            width,
-            newline_style,
-        },
-    ))
+    let report = if nightly {
+        report.note("only a nightly rustfmt reads this key")
+    } else {
+        report
+    };
+    report
+        .help(match migration {
+            Migration::RunOnce => {
+                "run rustfmt with this key once more, then remove the key: the native formatter keeps the result"
+            }
+            Migration::Reformat => "remove the key to take the native layout",
+            Migration::Remove => "remove the key: it does not change the layout",
+        })
+        .help("or select rustfmt with `[format] engine = \"rustfmt\"` in the root `subrosa.toml`")
 }
 
 pub(crate) const CLIPPY: ToolConfig = ToolConfig {

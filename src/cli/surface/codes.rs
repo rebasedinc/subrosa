@@ -2003,15 +2003,16 @@ pub(super) const CODES: &[Code] = &[
         code: "SR8201",
         summary: "the native formatter could not format a file",
         explanation: "The native formatter could not read or parse a file of `sr fmt`, or the text of `sr fmt --stdin`. \
-                      The message names the file, and the byte range of a syntax error. The file stays unchanged. \
+                      The message names the file and shows the place of a syntax error. The file stays unchanged. \
                       Fix the error, then run `sr fmt` again.",
     },
     Code {
         code: "SR8202",
         summary: "a formatter setting without a native equivalent",
-        explanation: "The native formatter reads `edition`, `style_edition`, `max_width`, `use_small_heuristics`, and \
-                      `newline_style` from `rustfmt.toml` or `.rustfmt.toml`, and Rust 2021 and 2024. Remove the named \
-                      setting, or select rustfmt with `[format] engine = \"rustfmt\"` in the root `subrosa.toml`.",
+        explanation: "The native formatter reads the settings of rustfmt 1.12.0 from `rustfmt.toml` or \
+                      `.rustfmt.toml`, and formats Rust 2021 and 2024. The message names a setting that it does not \
+                      support, the values that it supports, and the way to give up that setting. To keep the setting, \
+                      select rustfmt with `[format] engine = \"rustfmt\"` in the root `subrosa.toml`.",
     },
     Code {
         code: "SR9001",
@@ -2031,6 +2032,14 @@ pub(super) const CODES: &[Code] = &[
         explanation: "subrosa edits a manifest in place and reads the result again. The result must parse, and hold \
                       each entry of the manifest but the edited one, as it was. This is a bug in subrosa, and the \
                       command writes nothing. Run `sr report SR9003` and open its link to report it.",
+    },
+    Code {
+        code: "SR9004",
+        summary: "a layout does not hold its program",
+        explanation: "The native formatter reads each new layout again and compares it with the source. This layout \
+                      would change the program, the input of a macro or a comment at the row that the message shows. \
+                      This is a bug in subrosa, and the command writes nothing. Put `#[rustfmt::skip]` on the item to \
+                      format the rest of the file. Run `sr report SR9004` and open its link to report it.",
     },
 ];
 

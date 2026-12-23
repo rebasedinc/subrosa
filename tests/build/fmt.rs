@@ -306,9 +306,17 @@ fn sr_fmt_stdin_formats_a_standalone_buffer_offline() {
         assert!(error.contains("SR8201") && error.contains("untitled.rs"), "{error}");
     }
     for (config, key, reason) in [
-        ("hard_tabs = true", "hard_tabs", "no native formatter setting"),
+        (
+            "wrap_comments = true",
+            "wrap_comments",
+            "must be `false` for the native formatter",
+        ),
         ("edition = '2018'", "edition", "requires rustfmt"),
-        ("style_edition = 2024", "style_edition", "edition string"),
+        (
+            "style_edition = 2024",
+            "style_edition",
+            "must be `\"2015\"`, `\"2018\"`",
+        ),
     ] {
         fs::write(&settings, config).unwrap();
         let (code, text, error) = run(&["child"], source);
@@ -332,11 +340,11 @@ fn sr_fmt_stdin_formats_a_standalone_buffer_offline() {
 /// declares, also one that only an inactive cfg reaches, with the nearest rustfmt configuration, and starts no rustfmt.
 /// It prints the diff of `rustfmt --check`, which a root with no `engine` runs, and fails with SR5018. `sr fmt`
 /// publishes the files that drift as one edit set, and the next check passes. `sr fmt --stdin` gives a file of the
-/// project the bytes of `sr fmt`, with the settings of its crate root. An unsupported setting is SR8202 and writes
-/// nothing. Catches a missed module, a setting that does not reach its member or its buffer, a diff in another form, an
-/// engine that the key does not select, a rustfmt run, and a partial write. A module that rustfmt skips keeps its files,
-/// in both forms of the attribute. Oracle: pinned rustfmt gives each target, and the call stays on one row only at 120
-/// columns.
+/// project the bytes of `sr fmt`, with the settings of its crate root. As with `cargo fmt`, the key `edition` changes
+/// nothing for a crate. An unsupported setting is SR8202 and writes nothing. Catches a missed module, a setting that does
+/// not reach its member or its buffer, a diff in another form, an engine that the key does not select, a rustfmt run, and
+/// a partial write. A module that rustfmt skips keeps its files, in both forms of the attribute. Oracle: pinned rustfmt
+/// gives each target. The call stays on one row only at 120 columns, and only Rust 2024 sorts `u8` before `u16`.
 #[test]
 fn sr_fmt_formats_each_module_natively() {
     let scratch = Scratch::new("fmt-native");
@@ -351,10 +359,10 @@ fn sr_fmt_formats_each_module_natively() {
     scratch.write("util/src/kept.rs", "pub fn   kept() {}\n");
     scratch.write("util/src/held.rs", "mod   below;\n");
     scratch.write("util/src/held/below.rs", "pub fn   below() {}\n");
-    let flat =
-        "fn main() {\n    let value = compute(first_argument_value, second_argument_value, third_argument_value);\n}\n";
+    let flat = "use std::{u8, u16};\n\nfn main() {\n    let value = compute(first_argument_value, second_argument_value, \
+                third_argument_value);\n}\n";
     scratch.write("app/src/main.rs", flat);
-    scratch.write("app/rustfmt.toml", "max_width = 120\n");
+    scratch.write("app/rustfmt.toml", "max_width = 120\nedition = \"2021\"\n");
     let span = format!(
         "\"name\":\"rustfmt{}\",\"cat\":\"process\"",
         std::env::consts::EXE_SUFFIX
@@ -404,8 +412,8 @@ fn sr_fmt_formats_each_module_natively() {
     assert_eq!(fs::read_to_string(scratch.0.join("app/src/main.rs")).unwrap(), flat);
     let (code, stdout, stderr, _) = run(&["fmt", "--check"]);
     assert_eq!((code, stdout.as_str()), (Some(0), ""), "{stderr}");
-    let vertical = "fn main() {\n    let value = compute(\n        first_argument_value,\n        second_argument_value,\n        \
-                    third_argument_value,\n    );\n}\n";
+    let vertical = "use std::{u8, u16};\n\nfn main() {\n    let value = compute(\n        first_argument_value,\n        \
+                    second_argument_value,\n        third_argument_value,\n    );\n}\n";
     for (at, input, output) in [("app/src/main.rs", vertical, flat), ("util/src/inner", flat, vertical)] {
         let (code, text, stderr) = formatted(&mut scratch.command(&["fmt", "--stdin", at]), input.as_bytes());
         assert_eq!((code, text.as_str()), (Some(0), output), "{stderr}");
@@ -450,6 +458,40 @@ fn sr_fmt_formats_a_module_in_the_directory_of_another_package() {
     }
     for (file, text) in [("record.rs", "mod below;\n"), ("below.rs", "pub fn below() {}\n")] {
         assert_eq!(fs::read_to_string(scratch.0.join("tool/src").join(file)).unwrap(), text);
+    }
+}
+
+/// Contract (spec, "Layout"): a file that the native formatter refuses stops the command before it writes. The error
+/// shows the row, and one run names each refused file of a batch. SR9004 marks a layout that does not hold its program,
+/// which is a bug. Catches a changed program, an error with a byte range alone, and a run that names one file at a time.
+/// Oracle: the rows of the fixture, by hand. No macro accepts this pattern, so no valid program with SR9004 is known.
+#[test]
+fn sr_fmt_shows_the_row_of_each_refused_file() {
+    let scratch = Scratch::new("fmt-refused");
+    scratch.root(&["util"], NATIVE);
+    let files = [
+        ("util/src/lib.rs", "mod layout;\nmod syntax;\nfn   f() {}\n"),
+        ("util/src/layout.rs", "fn f() {\n    matches!(a, {..{;}});\n}\n"),
+        ("util/src/syntax.rs", "fn f() {}\nfn g( {}\n"),
+    ];
+    for (file, text) in files {
+        scratch.write(file, text);
+    }
+    let output = scratch.command(&["fmt"]).output().unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    for part in [
+        "error[SR9004]: cannot format `util/src/layout.rs`",
+        "util/src/layout.rs:2:5",
+        "sr report SR9004",
+        "#[rustfmt::skip]",
+        "error[SR8201]: cannot format `util/src/syntax.rs`",
+        "util/src/syntax.rs:2:",
+    ] {
+        assert!(stderr.contains(part), "{part} is not in {stderr}");
+    }
+    for (file, text) in files {
+        assert_eq!(fs::read_to_string(scratch.0.join(file)).unwrap(), text);
     }
 }
 
@@ -509,10 +551,12 @@ fn a_warm_native_check_reads_only_the_changed_files() {
     assert_eq!((code, read - found, computed), (Some(1), 3, true));
 }
 
-/// Contract: `max_width`, `use_small_heuristics` and `newline_style` select the native layout of a buffer. Pinned
-/// rustfmt gives each expected text. Rustfmt reads value names without regard to case. An unsupported value names its key.
+/// Contract: the settings of rustfmt select the native layout of a buffer. SR8202 names each key that the native
+/// formatter does not read, with the values that it supports and the way to give up the key. Catches a value that does
+/// not reach the layout, a key that hides behind another one, and a key without a next step. Oracle: pinned rustfmt
+/// gives each expected text, and it reads value names without regard to case.
 #[test]
-fn sr_fmt_stdin_reads_width_and_line_end_settings() {
+fn sr_fmt_stdin_reads_the_settings_of_rustfmt() {
     let dir = super::scratch::Scratch::new("stdin-width").unwrap();
     let run = |source: &str| {
         let mut command = super::support::sr(&dir);
@@ -535,22 +579,49 @@ fn sr_fmt_stdin_reads_width_and_line_end_settings() {
             flat,
         ),
         ("max_width = 120\nnewline_style = \"Unix\"", windows.as_str(), flat),
+        (
+            "tab_spaces = 2\nuse_field_init_shorthand = true\nfn_call_width = 90\nmerge_derives = true",
+            "fn f() {\n    S { value: value, other: 1 };\n}\n",
+            "fn f() {\n  S { value, other: 1 };\n}\n",
+        ),
     ] {
         fs::write(&settings, config).unwrap();
         let (code, text, error) = run(input);
         assert_eq!((code, text.as_str()), (Some(0), expected), "{config}: {error}");
     }
-    for (config, key, reason) in [
-        ("max_width = 300", "max_width", "from 10 through 250"),
-        ("use_small_heuristics = 'Big'", "use_small_heuristics", "`\"Max\"`"),
-        ("tab_spaces = 2", "tab_spaces", "no native formatter setting"),
-    ] {
-        fs::write(&settings, config).unwrap();
-        let (code, text, error) = run(flat);
-        assert_eq!((code, text.as_str()), (Some(1), ""), "{error}");
+    let refused = [
+        (
+            "max_width = 300",
+            "a number from 10 through 250",
+            "remove the key to take the native layout",
+        ),
+        (
+            "use_small_heuristics = 'Big'",
+            "`\"Default\"`, `\"Max\"` or `\"Off\"`",
+            "",
+        ),
+        (
+            "indent_style = 'Visual'",
+            "`\"Block\"` for the native formatter",
+            "remove the key to take the native layout",
+        ),
+        (
+            "imports_granularity = 'Crate'",
+            "`\"Preserve\"` for the native formatter",
+            "run rustfmt with this key once more",
+        ),
+        ("widths = 1", "is not an option of rustfmt 1.12.0", ""),
+    ];
+    fs::write(&settings, refused.map(|(line, ..)| line).join("\n")).unwrap();
+    let (code, text, error) = run(flat);
+    assert_eq!((code, text.as_str()), (Some(1), ""), "{error}");
+    let reports: Vec<&str> = error.split("error[SR8202]: ").skip(1).collect();
+    assert_eq!(reports.len(), refused.len(), "{error}");
+    for ((line, reason, help), report) in refused.iter().zip(reports) {
+        let key = line.split(' ').next().unwrap();
         assert!(
-            error.contains("SR8202") && error.contains(reason) && error.contains(key),
-            "{error}"
+            report.starts_with(&format!("`{key}` in ")) && report.contains(reason) && report.contains(help),
+            "{report}"
         );
     }
 }

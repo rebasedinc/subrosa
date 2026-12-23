@@ -12,8 +12,8 @@ Try `sr test --locked` in a trusted Cargo workspace. Keep `Cargo.toml` and `Carg
 
 ## Install
 
-Subrosa is in beta. The latest signed release is [0.3.0](https://github.com/rebasedinc/subrosa/releases/tag/subrosa-v0.3.0).
-The installer verifies the [release archive](https://github.com/rebasedinc/subrosa/releases/latest) against a signed checksum. You can install without Cargo.
+Subrosa is in beta. The installer verifies the [latest release archive](https://github.com/rebasedinc/subrosa/releases/latest) against a signed checksum.
+You can install without Cargo.
 
 **macOS on Apple silicon and Linux on x64 or Arm64** need `curl`, `tar`, and OpenSSH with `ssh-keygen`.
 
@@ -82,7 +82,8 @@ While a command waits for that result, independent work can continue. Each workt
 
 ![Worktree A compiles and links an executable. Worktree B checks the inputs and reuses it. The last row shows separate source tools.](assets/subrosa-architecture.svg)
 
-The top two rows show `sr build` in 0.3.0. The last row shows the formatter, linter and [editor preview](docs/people/use-the-editor.md) on `main`.
+The top two rows show `sr build`. The last row shows the source tools.
+In Subrosa 0.4.0, the native formatter and the [editor](docs/people/use-the-editor.md) are previews. The linter is only on `main`.
 
 Unrelated projects can [share a dependency](docs/people/parallel-work.md) when the compiler, backend, target, profile, features, and observed inputs match.
 A build script that reads the checkout path can run again. A check can stop after producing metadata. A build still needs code to link.
@@ -123,7 +124,7 @@ Both studies used development builds.
 Subrosa uses a matching Rust installation or prepares the selected compiler. Other shells keep their settings.
 Run `sr toolchain list --offline` to see which compiler Subrosa selected.
 
-With the **0.4.0 candidate**, use `sr install ripgrep` for yourself or `sr add --tool ripgrep` for a project.
+With Subrosa 0.4.0, use `sr install ripgrep` for yourself or `sr add --tool ripgrep` for a project.
 Run the project tool with `sr tool run ripgrep -- --version`.
 Build for ARM64 Linux with `sr build -r --target aarch64-unknown-linux-gnu.2.17`.
 

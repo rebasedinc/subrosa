@@ -14,4 +14,5 @@ Publish signed library records only from an authorized signing job after a prote
    Never sign pull request artifacts or execute project code in the signer.
 5. In a fresh store, check `remote-cache.hits`, `bytes`, `lookup_us`, `transfer_us` and `verify_us` alongside [build counts](build.md).
    `SUBROSA_REMOTE_REQUIRED=true` makes unavailability fatal. The action enables this by default for team stores. The CLI defaults to local fallback.
+   `--offline` skips the team store, even when it is required.
    Inspect `SR5080` for local exclusions or exchange errors. Stop on a bad signature or digest.

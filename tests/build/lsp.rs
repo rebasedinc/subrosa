@@ -1629,8 +1629,8 @@ fn a_rename_gives_its_checked_edit_or_its_reason() {
 
 /// Contract: a field shorthand names its field and its value at one place, and a rename keeps the name that it does
 /// not change (task 14a, V6). The field `x` becomes `across: x` in a struct expression and `across: ref x` in a struct
-/// pattern. A value or a binding becomes `x: ref other` or `y: top`. The rename of a field also changes a struct pattern
-/// in a member with no open document. The references of a field hold each shorthand, and a shorthand goes to its value.
+/// pattern. A value or a binding becomes `x: ref other` or `y: top`. The rename and the references of a field also hold a
+/// struct pattern in a member with no open document. They hold each shorthand, and a shorthand goes to its value.
 /// One token of a macro call that is a field and its binding takes the new name alone, because the macro takes no `:`.
 /// Catches a rename that writes only the new name at a shorthand, so the renamed code does not compile and the rename
 /// declines. Also catches an edit after the `ref` of a binding, and a reference list with no field of a pattern.
@@ -1712,9 +1712,10 @@ fn a_rename_keeps_the_other_name_of_a_field_shorthand() {
     );
     let place =
         |uri: &str, line: u8, columns: (u8, u8)| format!(r#"{{"uri":"{uri}","range":{}}}"#, range(line, columns));
-    // The references come from the packages of the open documents, so `app` gives none.
+    // `app` has no open document, and the check of the first rename gave its result.
     let expected = format!(
-        "[{},{},{}]",
+        "[{},{},{},{}]",
+        place(&main, 1, (22, 23)),
         place(&lib, 1, (8, 9)),
         place(&lib, 6, (12, 13)),
         place(&lib, 10, (20, 21))
@@ -2137,14 +2138,15 @@ fn navigation_reaches_an_item_of_a_package_of_the_store() {
 }
 
 /// Contract: after a save, a call hierarchy lists the callers of a function and what a function calls, from the compiler
-/// facts, and `sr query code` gives an agent the same lists. Each entry has its whole item and the place of each call. Code
-/// that uses the function as a value is a caller. A constant is one too. The callers of a method of an impl are those of
-/// the method of its trait, and what it calls comes from its own code. An unsaved edit moves each place. An item whose
-/// place holds other text now, and a name that an edit can change, decline with their reason.
-/// Catches a caller in another member or in a file that is not open that the list loses, a `use` item or the own name
-/// of a method of an impl as a caller, a call that the lib and the test compile give two times, a use as a value as a
-/// call, a call in a closure with no function, the calls of the trait method in place of those of the impl, a place that
-/// an edit does not move, and the callers of another name after an edit.
+/// facts, and `sr query code` gives an agent the same lists. Each entry has its whole item and the place of each call.
+/// The callers come from each member that can name the function, also when only its own file is open. Code that uses the
+/// function as a value is a caller. A constant is one too. The callers of a method of an impl are those of the method of
+/// its trait, and what it calls comes from its own code. An unsaved edit moves each place. An item whose place holds
+/// other text now, and a name that an edit can change, decline with their reason.
+/// Catches a caller in another member that the list loses, an item in a file that no open document needs, a `use` item
+/// or the own name of a method of an impl as a caller, a call that the lib and the test compile give two times, a use as
+/// a value as a call, a call in a closure with no function, the calls of the trait method in place of those of the impl,
+/// a place that an edit does not move, and the callers of another name after an edit.
 /// Oracle: the line and column of each name and item, counted by hand in the two sources.
 #[test]
 fn a_call_hierarchy_lists_the_callers_and_the_calls() {
@@ -2208,13 +2210,25 @@ fn a_call_hierarchy_lists_the_callers_and_the_calls() {
         (&area, &[(5, (17, 21))]),
     ];
     assert_eq!(called.get("result"), &calls("to", &expected));
-    for (operation, position, answer) in [("callers", "5,17", &callers), ("callees", "2,3", &called)] {
-        let file = "app/src/main.rs";
+    let app = "app/src/main.rs";
+    for (operation, position, file, answer) in [
+        ("callers", "5,17", app, &callers),
+        ("callers", "13,14", "util/src/lib.rs", &callers),
+        ("callees", "2,3", app, &called),
+    ] {
         let output = root.sr(&["query", "code", "--operation", operation, "--position", position, file]);
         assert_eq!(output.status.code(), Some(0));
         let agent = Json::parse(String::from_utf8(output.stdout).unwrap().trim_end());
         assert_eq!(agent.get("result"), answer.get("result"));
     }
+    let mut alone = Server::new(&root);
+    alone.initialize("utf-16");
+    alone.notify("textDocument/didOpen", &opened(&lib, util));
+    for (method, item, answer) in [("incomingCalls", &area, &callers), ("outgoingCalls", &run, &called)] {
+        let found = alone.call(&format!("callHierarchy/{method}"), &format!(r#"{{"item":{item}}}"#));
+        assert_eq!(found.get("result"), answer.get("result"));
+    }
+    alone.close();
     // One more line in the body of `draw` moves each later place of the file. The item of the earlier reply is then at a
     // place with other text.
     let edited = util.replacen("area(self.0)", "let _side = self.0;\n        area(self.0)", 1);

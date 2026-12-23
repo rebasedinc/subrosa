@@ -247,30 +247,25 @@ impl Facts {
         (file, others): (&Path, &[PathBuf]),
         definition: &Path,
     ) -> Result<Self, Failure> {
-        let Some(root) = self.key.as_ref().map(|key| key.0.clone()) else {
-            return Ok(self);
-        };
-        let start = definition.parent().unwrap_or(definition);
-        let mut wide = super::super::dependents(runtime, &mut self.engine, &root, start).await?;
-        wide.push(start.to_owned());
-        wide.extend_from_slice(others);
-        wide.sort_unstable();
-        wide.dedup();
-        let mut facts = Self::read(Some(self), runtime, request, (file, &wide)).await?;
-        if facts.known.iter().any(|known| known.record.producer.is_none()) {
+        // The members of an earlier request cannot name the item.
+        self.wide.clear();
+        self.widen(runtime, definition).await?;
+        if self.known.iter().any(|known| known.record.producer.is_none()) {
             let saved = Request {
                 start: file.parent().unwrap_or(file),
                 ..*request
             };
+            let wide = [others, &self.wide].concat();
             // The future of a build is large, so the heap holds it, and the request future stays small. The next read
             // tells a check that failed: a unit of it still has no result.
             drop(Box::pin(super::super::checked(runtime, &saved, &wide, None, None)).await);
-            facts.checked();
-            facts = Self::read(Some(facts), runtime, request, (file, &wide)).await?;
+            self.checked();
+            self = Self::read(Some(self), runtime, request, (file, others)).await?;
+            self.widen(runtime, definition).await?;
         }
         // The proof of a member reads the public names of each linked crate.
-        facts.publish(runtime, &request.env.vars).await;
-        Ok(facts)
+        self.publish(runtime, &request.env.vars).await;
+        Ok(self)
     }
 
     /// The edit that gives `target` the name `new`, after its proof from the facts ([`Self::unproved`]) or its check by

@@ -244,6 +244,9 @@ pub(crate) struct Facts {
     root: PathBuf,
     /// The directory of the file and the directories of the open documents, which select the plan.
     plan: (PathBuf, Vec<PathBuf>),
+    /// The packages that [`Self::widen`] added to the plan, until a check ends or a document opens or closes. Each one
+    /// has here each member that can name its items.
+    wide: Vec<PathBuf>,
     known: Vec<Known>,
     /// Each file of the facts that this host has, by its absolute path, with each result that holds it and the index of
     /// the file there. A place in another file is no answer.
@@ -350,9 +353,48 @@ impl Facts {
             }
             held => Self::open(runtime, request, held.map(|facts| facts.known).unwrap_or_default()).await?,
         };
+        if facts.plan.1 != others {
+            facts.wide.clear();
+        }
         facts.plan = plan;
         facts.planned(runtime).await?;
         Ok(facts)
+    }
+
+    /// Adds the package of `file` to the plan, and each member that can name its items. The results of a member that no
+    /// check covered since its last change stay out.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::read`].
+    async fn widen(&mut self, runtime: &rt::Context, file: &Path) -> Result<(), Failure> {
+        let package = self.package(file).filter(|_| !file.starts_with(&self.store));
+        let new = package
+            .filter(|(dir, _)| !self.wide.contains(dir))
+            .map(|(dir, _)| dir.clone());
+        let Some((dir, root)) = new.zip(self.key.as_ref().map(|key| key.0.clone())) else {
+            return Ok(());
+        };
+        let mut new = super::dependents(runtime, &mut self.engine, &root, &dir).await?;
+        new.retain(|dir| !self.wide.contains(dir));
+        self.wide.push(dir);
+        self.wide.append(&mut new);
+        // The saved files are the same, so the changes of the open documents hold.
+        let reach = std::mem::take(&mut self.reach);
+        self.planned(runtime).await?;
+        self.reach = reach;
+        Ok(())
+    }
+
+    /// [`Self::widen`] for an answer. A plan that fails, such as one whose facts exceed the memory of the editor, leaves
+    /// that of the open documents.
+    async fn reaching(&mut self, runtime: &rt::Context, file: &Path) -> Result<(), Diagnostic> {
+        if self.widen(runtime, file).await.is_err() {
+            self.wide.clear();
+            let narrow = self.planned(runtime).await;
+            narrow.map_err(|errors| (errors.into_iter().next()).unwrap_or_else(|| declined("the plan failed")))?;
+        }
+        Ok(())
     }
 
     /// Reads the results of the plan, when these facts hold those of another one.
@@ -362,8 +404,8 @@ impl Facts {
     /// Those of [`Self::read`].
     async fn planned(&mut self, runtime: &rt::Context) -> Result<(), Failure> {
         let root = project::find(runtime, &mut self.engine, &self.plan.0).await?;
-        let (start, others) = &self.plan;
-        let (planned, _, editions) = match super::request(runtime, &mut self.engine, &root, start, others).await {
+        let (start, others) = (&self.plan.0, [self.plan.1.as_slice(), &self.wide].concat());
+        let (planned, _, editions) = match super::request(runtime, &mut self.engine, &root, start, &others).await {
             Ok(planned) => planned,
             Err(failure) => return Err(unchecked(runtime, &root.dir, failure).await),
         };
@@ -471,6 +513,7 @@ impl Facts {
             store,
             root: PathBuf::new(),
             plan: (PathBuf::new(), Vec::new()),
+            wide: Vec::new(),
             known,
             files: BTreeMap::new(),
             packages: BTreeMap::new(),
@@ -516,6 +559,7 @@ impl Facts {
     /// Takes the end of a saved check: the next read takes the results of the store again.
     pub(crate) fn checked(&mut self) {
         self.checked = true;
+        self.wide.clear();
     }
 
     /// Whether a result is of a check that failed, so the items of the project are partial.
@@ -539,6 +583,7 @@ impl Facts {
 
     /// The answer of `asked` for the name that holds byte `at` of `file`, among the documents `open`. An edit inside one
     /// function body keeps each answer outside that body, and rsc answers the local names of that function ([`Edit`]).
+    /// References and callers come from each member that can name the item.
     ///
     /// # Errors
     ///
@@ -550,6 +595,10 @@ impl Facts {
         (file, at): (&Path, usize),
         asked: Asked,
     ) -> Result<Answer, Diagnostic> {
+        // The item of a call hierarchy can be in a package that no open document needs.
+        if !self.files.contains_key(file) && open.iter().all(|&(path, ..)| path != file) {
+            self.reaching(runtime, file).await?;
+        }
         let mut changes = Changes::new();
         let position = self.position(runtime, open, (file, at), &mut changes).await?;
         let edit = edit_of(&changes, file);
@@ -562,8 +611,27 @@ impl Facts {
             }
             (Position::Local { .. } | Position::Nothing, _) => return Ok(empty(asked)),
         };
+        if matches!(asked, Asked::References(_) | Asked::Callers)
+            && let Some(definition) = self.defining(file, at)
+        {
+            self.reaching(runtime, &definition).await?;
+        }
         let answer = self.saved(runtime, (file, text, at), asked, inside, edit).await?;
         Ok(self.edited(runtime, open, changes, answer).await)
+    }
+
+    /// The file that defines the item whose name holds byte `at` of the saved `file`. A local and a generic parameter
+    /// have none, because no other item can name them.
+    fn defining(&self, file: &Path, at: usize) -> Option<PathBuf> {
+        let found = self.found(file, u32::try_from(at).ok()?, false);
+        let &(collected, _, Target::Definition(index)) = found.first()? else {
+            return None;
+        };
+        let (holder, definition) = self.best(collected, &collected.definitions[index as usize]);
+        let place = definition
+            .name_place
+            .filter(|_| !definition.kind.ends_with("-parameter"))?;
+        Some(self.located(holder, place).file)
     }
 
     /// Gives `changes` the change of `file` and of each document of `open` with a new text, so [`Self::others`] knows
@@ -841,12 +909,16 @@ impl Facts {
         changes
     }
 
-    /// The edition of the package of the file `path`.
-    fn edition(&self, path: &Path) -> Edition {
+    /// The directory and the edition of the package of the file `path`.
+    fn package(&self, path: &Path) -> Option<&(PathBuf, Edition)> {
         (self.editions.iter())
             .filter(|(dir, _)| path.starts_with(dir))
             .max_by_key(|(dir, _)| dir.as_os_str().len())
-            .map_or(Edition::E2024, |&(_, edition)| edition)
+    }
+
+    /// The edition of the package of the file `path`.
+    fn edition(&self, path: &Path) -> Edition {
+        self.package(path).map_or(Edition::E2024, |&(_, edition)| edition)
     }
 
     /// `answer` in the bytes of the open documents: each place in an edited document moves to its edited bytes, and a

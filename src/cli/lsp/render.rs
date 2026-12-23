@@ -387,8 +387,8 @@ fn markdown(out: &mut Writer, text: &str) {
 }
 
 /// The protocol result of an answer of the compiler facts: locations, a hover, a signature, inlay hints, symbol
-/// information, or the items of a call hierarchy. The editor and `sr query code` give this one result. A place whose path is no URI goes. A
-/// parameter has its `offsets` in the signature, for a client that takes them.
+/// information, or the items of a call hierarchy. The editor and `sr query code` give this one result. A place whose
+/// path is no URI goes. A parameter has its `offsets` in the signature, for a client that takes them.
 pub(super) fn coded(answer: &Answer, encoding: Encoding, offsets: bool) -> Result<String, Fault> {
     let mut out = Writer::new();
     match answer {

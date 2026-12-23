@@ -496,8 +496,20 @@ impl Facts {
         Ok(self.edited(runtime, open, changes, answer).await)
     }
 
-    /// How the name that holds byte `at` of `file` answers, among the documents `open`. Gives `changes` the change of
-    /// each new text and of `file`.
+    /// Gives `changes` the change of `file` and of each document of `open` with a new text, so [`Self::others`] knows
+    /// what the edits of each document can change.
+    async fn refresh(&mut self, runtime: &rt::Context, open: &[Open<'_>], file: &Path, changes: &mut Changes) {
+        (self.reach).retain(|path, _| open.iter().any(|&(held, ..)| held == path));
+        let new: Vec<&Path> = (open.iter())
+            .filter(|(path, number, _)| self.reach.get(*path).is_none_or(|(held, _)| held != number))
+            .map(|&(path, ..)| path)
+            .chain([file])
+            .collect();
+        self.changes(runtime, open, &new, changes).await;
+    }
+
+    /// How the name that holds byte `at` of `file` answers, among the documents `open`. Gives `changes` the changes of
+    /// [`Self::refresh`].
     ///
     /// # Errors
     ///
@@ -509,14 +521,7 @@ impl Facts {
         (file, at): (&Path, usize),
         changes: &mut Changes,
     ) -> Result<Position, Diagnostic> {
-        // Each open document with a new text, and the document of the request.
-        (self.reach).retain(|path, _| open.iter().any(|&(held, ..)| held == path));
-        let new: Vec<&Path> = (open.iter())
-            .filter(|(path, number, _)| self.reach.get(*path).is_none_or(|(held, _)| held != number))
-            .map(|&(path, ..)| path)
-            .chain([file])
-            .collect();
-        self.changes(runtime, open, &new, changes).await;
+        self.refresh(runtime, open, file, changes).await;
         let text = opened(open, file);
         let position = match changes.get(file) {
             None | Some(Change::Same) => Position::Saved { at, inside: false },

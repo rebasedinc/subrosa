@@ -4,7 +4,7 @@
 //! its receiver gives it, as in a completion list ([`super::members`]). The text of a signature always comes from the
 //! current file of its item, so no signature is that of an earlier text.
 
-use std::{ops::Range, path::Path};
+use std::{borrow::Cow, ops::Range, path::Path};
 
 use rsc_analysis::Locals;
 use rsc_syntax::{Element, Kind, NodeKind, SyntaxNode, SyntaxTree};
@@ -330,22 +330,41 @@ impl Facts {
         Some((item, self.located(holder, definition.head?).range))
     }
 
-    /// The signature of `item` in the current text of its file, whose saved text has its head at `head`.
+    /// The signature of `item` in the current text of its file, whose saved text has its head at `saved`.
     ///
     /// # Errors
     ///
-    /// SR8302 when an edit removed the item, and when this host has no source of it.
+    /// Those of [`Self::headed`].
     async fn current(
         &mut self,
         runtime: &rt::Context,
         open: &[Open<'_>],
         mut changes: Changes,
         item: Symbol,
-        mut saved: Range<usize>,
+        saved: Range<usize>,
     ) -> Result<Option<Signature>, Diagnostic> {
+        let edition = self.edition(&item.place.file);
+        let (text, name, head) = self.headed(runtime, open, &mut changes, (&item, saved)).await?;
+        let parent = item.container.rsplit("::").next().unwrap_or_default();
+        Ok(Signature::of(&text, (name, head), (item.kind, parent), edition))
+    }
+
+    /// The current text of the file of `item`, with the first byte of the name of the item and the bytes of its head
+    /// there. The saved text has that head at `saved`.
+    ///
+    /// # Errors
+    ///
+    /// SR8302 when an edit removed the item, and when this host has no source of it.
+    pub(super) async fn headed<'o>(
+        &mut self,
+        runtime: &rt::Context,
+        open: &[Open<'o>],
+        changes: &mut Changes,
+        (item, mut saved): (&Symbol, Range<usize>),
+    ) -> Result<(Cow<'o, str>, usize, Range<usize>), Diagnostic> {
         let (file, mut name) = (&item.place.file, item.place.range.clone());
         let edition = self.edition(file);
-        self.changes(runtime, open, &[file], &mut changes).await;
+        self.changes(runtime, open, &[file], changes).await;
         let Some(text) = super::text(runtime, open, file).await else {
             return Err(declined(&format!("this host has no source of `{}`", item.name))
                 .help("add the `rust-src` component to the toolchain"));
@@ -363,7 +382,6 @@ impl Facts {
             }
             Some(Change::Other(reason)) => return Err(declined(reason).help("save it, then ask again")),
         }
-        let parent = item.container.rsplit("::").next().unwrap_or_default();
-        Ok(Signature::of(&text, (name.start, saved), (item.kind, parent), edition))
+        Ok((text, name.start, saved))
     }
 }

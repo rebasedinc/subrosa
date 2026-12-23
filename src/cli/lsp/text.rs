@@ -108,15 +108,20 @@ impl<'a> Lines<'a> {
 /// A protocol range from the line and the column of its start and of its end.
 pub(super) fn range(out: &mut Writer, points: [(usize, usize); 2]) {
     out.object_start();
-    for (key, (line, column)) in ["start", "end"].into_iter().zip(points) {
+    for (key, place) in ["start", "end"].into_iter().zip(points) {
         out.key(key);
-        out.object_start();
-        out.key("line");
-        out.u64(line as u64);
-        out.key("character");
-        out.u64(column as u64);
-        out.object_end();
+        point(out, place);
     }
+    out.object_end();
+}
+
+/// A protocol position from its line and its column.
+pub(super) fn point(out: &mut Writer, (line, column): (usize, usize)) {
+    out.object_start();
+    out.key("line");
+    out.u64(line as u64);
+    out.key("character");
+    out.u64(column as u64);
     out.object_end();
 }
 

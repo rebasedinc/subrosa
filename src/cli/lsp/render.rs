@@ -620,13 +620,12 @@ fn location(out: &mut Writer, uri: String, place: &Located, encoding: Encoding) 
 
 /// The LSP range of `place`, with its columns in `encoding`.
 fn range(out: &mut Writer, place: &Located, encoding: Encoding) {
-    let utf8 = encoding == Encoding::Utf8;
-    text::range(
-        out,
-        place
-            .points
-            .map(|(line, bytes, units)| (line, if utf8 { bytes } else { units })),
-    );
+    text::range(out, place.points.map(|point| column(point, encoding)));
+}
+
+/// The line of a point of the facts, and its column in `encoding`.
+fn column((line, bytes, units): (usize, usize, usize), encoding: Encoding) -> (usize, usize) {
+    (line, if encoding == Encoding::Utf8 { bytes } else { units })
 }
 
 /// The LSP symbol kind of a kind name of the collector, with the numbers that [`symbol`] gives the items of a document.

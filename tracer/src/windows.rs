@@ -918,8 +918,8 @@ fn identity(path: &[u8]) -> Option<Identity> {
     .flatten()
 }
 
-/// The event of a write of a path before its call ([`record::Intent`]). A kill inside the call then leaves the record
-/// incomplete. `None` with no such event: a socket, a pipe, or a path that the trace leaves out.
+/// The event of a write of a path before its call ([`record::Intent`]). A kill inside the call then keeps the write.
+/// `None` with no such event: a socket, a pipe, or a path that the trace leaves out.
 fn writing(path: Option<&[u8]>) -> Option<Intent> {
     let mut out = Text::new();
     match named(b'W', path, &mut out) {

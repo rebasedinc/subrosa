@@ -185,30 +185,36 @@ fn a_record_reads_each_event_of_a_socket() {
 }
 
 /// Contract (module doc): a record misses an event when its flags say so, when a frame below its length has no word (a
-/// page that the disk lost), or when a kill or an exit cut a call whose frame holds its event before the call. The
-/// frame of a lookup that a kill or an exit cut holds no event, and the record stays whole: the process got no answer
-/// of the call. The frames after a cut frame read. Catches a reader that takes a flagged record as whole, a reader
-/// that stops at a cut frame, and a reader that takes a lookup of a thread that the exit of its process cut as a missed
-/// event. Oracle: the bytes by hand.
+/// page that the disk lost), or when a kill or an exit cut a call whose frame holds its event before the call. Such a
+/// write counts as done, and no sample of its directory follows it. The frame of a lookup that a kill or an exit cut
+/// holds no event, and the record stays whole: the process got no answer of the call. The frames after a cut frame
+/// read. Catches a reader that takes a flagged record as whole, a reader that stops at a cut frame, a reader that takes
+/// a cut write as a missed event or as no event, and a reader that takes a lookup of a thread that the exit of its
+/// process cut as a missed event. Oracle: the bytes by hand.
 #[test]
 fn a_record_misses_an_event_by_its_flag_a_lost_page_or_a_cut_call_before_its_event() {
     let flagged = record(1, &[b"H0\0/bin/sh\0", b"Z"]);
     assert!(parse(&flagged).unwrap().missed);
-    // The word of the frame of `R/a`, after the 24 bytes of the header and the 16 of the frame of `H`, is `word`.
-    let with = |word: u32| {
-        let mut bytes = record(0, &[b"H0\0/bin/sh\0", b"R/a\0", b"Z"]);
+    // The word of the frame of `event`, after the 24 bytes of the header and the 16 of the frame of `H`, is `word`.
+    let with = |event: &[u8; 4], word: u32| {
+        let mut bytes = record(0, &[b"H0\0/bin/sh\0", event, b"Z"]);
         bytes[40..44].copy_from_slice(&word.to_le_bytes());
         bytes
     };
-    fn read(bytes: &[u8]) -> (bool, Vec<Event<'_>>) {
+    fn read(bytes: &[u8]) -> (bool, bool, Vec<Event<'_>>) {
         let record = parse(bytes).unwrap();
-        (record.missed, record.events)
+        (record.missed, record.unsampled, record.events)
     }
     let (pending, before) = (1 << 31, 1 << 30);
-    let (lost, write, lookup) = (with(0), with(4 | pending | before), with(4 | pending));
-    assert_eq!(read(&lost), (true, vec![]));
-    assert_eq!(read(&write), (true, vec![Event::End]));
-    assert_eq!(read(&lookup), (false, vec![Event::End]));
+    let (lost, lookup) = (with(b"R/a\0", 0), with(b"R/a\0", 4 | pending));
+    let (unnamed, write) = (
+        with(b"-/a\0", 4 | pending | before),
+        with(b"W/a\0", 4 | pending | before),
+    );
+    assert_eq!(read(&lost), (true, false, vec![]));
+    assert_eq!(read(&lookup), (false, false, vec![Event::End]));
+    assert_eq!(read(&unnamed), (true, false, vec![Event::End]));
+    assert_eq!(read(&write), (false, true, vec![Event::Written(b"/a"), Event::End]));
 }
 
 /// Contract (module doc): bit 1 of the flags says that the image read the realtime clock, and

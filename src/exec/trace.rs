@@ -754,7 +754,7 @@ pub(super) enum Scope<'a> {
 
 impl Scope<'_> {
     /// Only tests accept a missing end on proof of process exit. Build scripts still distinguish a crash
-    /// from a supervisor kill. A completed frame survives a kill. An unfinished write intent still sets `missed`.
+    /// from a supervisor kill. A completed frame and the event of a write survive a kill.
     /// The writer can exit during the first read. Check the bytes again after the last writer leaves.
     fn finished(&self, pid: u32, path: &Path, bytes: &[u8], budget: &rt::Budget) -> bool {
         if !matches!(self, Self::Test) || pid == 0 {

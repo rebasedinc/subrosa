@@ -5182,7 +5182,8 @@ fn a_consumer_of_equal_metadata_reuses_its_result_and_waits_for_its_producer() {
     let gate = scratch.gate("heavy", false, None);
     gate.unlock().unwrap();
     scratch.plan(&root);
-    let first = scratch.build(&root).0;
+    let (cold, _) = scratch.run(&root, Mode::Build);
+    let first = cold.outcome.as_ref().unwrap();
     gate.lock().unwrap();
     scratch.feed = Some(Arc::default());
     let scratch = Arc::new(scratch);
@@ -5210,11 +5211,21 @@ fn a_consumer_of_equal_metadata_reuses_its_result_and_waits_for_its_producer() {
     );
     let outcome = again.outcome.as_ref().unwrap();
     assert_eq!(
-        Scratch::artifact(&first, action, ".rmeta"),
+        Scratch::artifact(first, action, ".rmeta"),
         Scratch::artifact(outcome, action, ".rmeta")
     );
-    let relink = Scratch::artifact(&first, action, ".rlib") != Scratch::artifact(outcome, action, ".rlib");
-    assert_eq!(spans.len(), 1 + usize::from(relink));
+    let relink = Scratch::artifact(first, action, ".rlib") != Scratch::artifact(outcome, action, ".rlib");
+    let expected = &["heavy", "app"][..1 + usize::from(relink)];
+    let reasons = reasons(&again);
+    let ran: Vec<&str> = reasons.iter().map(|(name, _)| *name).collect();
+    let lost: Vec<&str> = first.done().filter_map(|done| done.impure.as_deref()).collect();
+    assert_eq!(
+        (&ran[..], spans.len(), &lost[..]),
+        (expected, expected.len(), &[][..]),
+        "{reasons:?}, {:?}, {:?}",
+        cold.report.warnings,
+        again.report.warnings
+    );
     assert_eq!(outcome.actions[1], first.actions[1]);
     assert_eq!(
         outcome.actions[2].as_ref().unwrap().invocation != first.actions[2].as_ref().unwrap().invocation,
@@ -7659,27 +7670,40 @@ fn a_process_that_the_tree_kills_after_the_linger_keeps_the_run_tracked() {
 }
 
 /// Contract: a call that can write a path has its event in the record before the call, and
-/// its end after it. So a kill inside such a call, also the kill at the end of the linger, leaves the record of the
-/// process incomplete, and the run keeps no result. Catches an event of a write that the tracer adds after the call:
-/// a kill between the two loses the write. Oracle: the fixture, by hand: the child opens `../cut` to write, and that
-/// open waits until the kill.
+/// its end after it. So a kill inside such a call, also the kill at the end of the linger, keeps the write: the run
+/// keeps a local result whose reason names the path, and the next build runs nothing. Catches an event of a write that
+/// the tracer adds after the call: a kill between the two loses the write. Also catches a cut write that loses the
+/// result: the linker of Microsoft leaves a telemetry helper, and each link whose helper met the kill in a write ran
+/// again in the next build. Oracle: the fixture, by hand: the child opens `../cut` to write, and that open waits until
+/// the kill. No other process of the run writes `../cut`.
 #[test]
-fn a_kill_inside_a_call_that_can_write_keeps_no_result() {
-    let mut scratch = Scratch::new();
-    if cfg!(target_os = "macos") {
-        // The fixture creates the pipe with the protected system mkfifo.
-        scratch.env.vars.insert("PATH".to_owned(), "/usr/bin:/bin".to_owned());
-    }
+fn a_kill_inside_a_call_that_can_write_keeps_the_write_and_the_result() {
+    let scratch = Scratch::new();
+    // The top of a checkout, so each host names `../cut` relative to the root.
+    fs::create_dir(scratch.dir.join(".git")).unwrap();
     let root = lingered(&scratch, "cut");
+    let cut = scratch.dir.join("cut");
+    match cfg!(windows) {
+        true => fs::write(&cut, "").unwrap(),
+        false => assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&cut)
+                .status()
+                .unwrap()
+                .success()
+        ),
+    }
     let (first, _) = scratch.build(&root);
     let script = first.done().find(|done| done.run).unwrap();
-    let program = format!("build_script_build{}", std::env::consts::EXE_SUFFIX);
-    let reason = format!("the record of `{program}` misses an event");
-    #[cfg(target_os = "macos")]
-    let reason = format!(
-        "package `lingered` has missing process records and {reason}. `{program}` started `/usr/bin/mkfifo`. macOS System Integrity Protection (SIP) can remove DYLD_INSERT_LIBRARIES and hide child processes"
+    let key = store::local(
+        &store::key(&script.invocation, &script.observed),
+        &store::workspace(&root),
     );
-    assert_eq!(script.impure, Some(reason));
+    let program = format!("build_script_build{}", std::env::consts::EXE_SUFFIX);
+    let wrote = store::Purity::Local(format!("`{program}` wrote `../cut`"));
+    assert_eq!(scratch.store().result(&key).map(|result| result.purity), Some(wrote));
+    let (warm, processes) = scratch.run(&root, Mode::Build);
+    assert_eq!(processes, Vec::<String>::new(), "{:?}", reasons(&warm));
 }
 
 /// Contract: a record with no end, of a process that the tree did not kill at the end of the
@@ -7928,7 +7952,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (525, "77e3f0bf7d1735154697b9ed89d43714c6b5cce11a7b4fe310c144df68beaac4");
+    const PINNED: (u32, &str) = (526, "e964d97f6c048b9b265267456bec4c41ee4f4d174a3119c30b0b86bbd13451b7");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),

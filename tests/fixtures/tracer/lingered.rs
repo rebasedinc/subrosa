@@ -2,9 +2,9 @@
 // for that file, so the record of the child holds the read. The file `mode` says what the child does next:
 // - `linger`: it waits up to 60 s. The script ends, so the tree kills the child at the end of the linger.
 // - `crash`: it ends with no end of its record, and the script waits for that.
-// - `cut`: it opens the file `../cut` to write, which waits until the kill: on Unix the file is a pipe that no process
-//   reads, and on Windows a second child holds it under a batch oplock and never gives it up. The script ends once the
-//   child is about to open it, so the tree kills the child inside the open.
+// - `cut`: it opens the file `../cut` of the test to write, which waits until the kill: on Unix the file is a pipe that
+//   no process reads, and on Windows a second child holds it under a batch oplock and never gives it up. The script ends
+//   once the child is about to open it, so the tree kills the child inside the open.
 use std::{
     env, fs,
     path::Path,
@@ -42,10 +42,13 @@ fn main() {
                 _ => thread::sleep(Duration::from_secs(60)),
             }
         }
+        #[cfg(windows)]
         Some("holder") => hold(out),
         _ => {
+            #[cfg(windows)]
             if mode == "cut" {
-                prepare(out, start);
+                start("holder");
+                wait_for(&out.join("held"));
             }
             let mut child = start("child");
             wait_for(&out.join(if mode == "cut" { "opening" } else { "child" }));
@@ -54,20 +57,6 @@ fn main() {
             }
         }
     }
-}
-
-/// Makes `../cut` a pipe that no process reads.
-#[cfg(unix)]
-fn prepare(_: &Path, _: impl Fn(&str) -> std::process::Child) {
-    let status = Command::new("mkfifo").arg("../cut").status().unwrap();
-    assert!(status.success());
-}
-
-/// Starts the holder of the oplock of `../cut`, and waits until it holds it.
-#[cfg(windows)]
-fn prepare(out: &Path, start: impl Fn(&str) -> std::process::Child) {
-    start("holder");
-    wait_for(&out.join("held"));
 }
 
 /// Holds a batch oplock of `../cut`, and never gives it up: an open of another process waits for it until the kill.
@@ -100,8 +89,6 @@ fn hold(out: &Path) {
     const ERROR_IO_PENDING: u32 = 997;
     let file = fs::OpenOptions::new()
         .read(true)
-        .write(true)
-        .create(true)
         .custom_flags(FILE_FLAG_OVERLAPPED)
         .open("../cut")
         .unwrap();
@@ -127,9 +114,6 @@ fn hold(out: &Path) {
     fs::write(out.join("held"), "").unwrap();
     thread::sleep(Duration::from_secs(60));
 }
-
-#[cfg(unix)]
-fn hold(_: &Path) {}
 
 /// Ends the process at once: its record gets no end.
 #[cfg(unix)]

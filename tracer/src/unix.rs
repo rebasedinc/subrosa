@@ -1428,15 +1428,15 @@ fn served_open<R: OpenResult>(
 
 /// Runs `call`, which can write each path of `paths`, relative to its directory, and records each write: the call wrote
 /// the paths when `ok` holds for its result. The event of each path is in the record before the call
-/// ([`record::Intent`]), so a kill inside the call leaves the record incomplete. A write that failed changed nothing,
-/// so it records nothing, unless the host refused it ([`finished`], [`refused`]).
+/// ([`record::Intent`]), so a kill inside the call keeps the write. A write that failed changed nothing, so it records
+/// nothing, unless the host refused it ([`finished`], [`refused`]).
 fn written<R, const N: usize>(
     paths: [(c_int, *const c_char); N],
     ok: impl Fn(&R) -> bool,
     call: impl FnOnce() -> R,
 ) -> R {
     let saved = errno();
-    let mut intents = paths.map(|(dirfd, path)| writing(dirfd, path));
+    let mut intents = paths.map(|(dirfd, path)| writing(b'W', dirfd, path));
     let around = intents.each_mut().map(|intent| Around::before(intent.as_mut()?));
     set_errno(saved);
     let result = call();
@@ -1564,11 +1564,12 @@ fn refused(dirfd: c_int, path: *const c_char, error: c_int) {
 }
 
 /// Runs `call`, which makes a file or a directory from the template `template` and writes its name into the template,
-/// and records the write as [`written`] does. The event holds the template before the call. The call replaces the
-/// `X` of the last name of the template, so the event takes that name after the call, which has its length.
+/// and records the write as [`written`] does. The event holds the template before the call, with the tag `-`: a kill
+/// inside the call leaves no name of a file that the call can have made, so the record misses the write. The call
+/// replaces the `X` of the last name of the template, so the event takes that name after the call, which has its length.
 fn made<R>(template: *mut c_char, ok: impl Fn(&R) -> bool, call: impl FnOnce() -> R) -> R {
     let saved = errno();
-    let mut intent = writing(AT_FDCWD, template);
+    let mut intent = writing(b'-', AT_FDCWD, template);
     let around = intent.as_mut().and_then(Around::before);
     set_errno(saved);
     let result = call();
@@ -1597,10 +1598,10 @@ fn made<R>(template: *mut c_char, ok: impl Fn(&R) -> bool, call: impl FnOnce() -
     result
 }
 
-/// The event of a write of `path`, relative to the directory `dirfd`, before the call. `None` for a path that the trace
-/// leaves out, unless it is below the package of the run ([`sourced`]). A path whose absolute form the image cannot
-/// know, or that does not fit, is a gap.
-fn writing(dirfd: c_int, path: *const c_char) -> Option<record::Intent> {
+/// The event of a write of `path`, relative to the directory `dirfd`, before the call, with the tag that a kill inside the
+/// call leaves. `None` for a path that the trace leaves out, unless it is below the package of the run ([`sourced`]). A
+/// path whose absolute form the image cannot know, or that does not fit, is a gap.
+fn writing(tag: u8, dirfd: c_int, path: *const c_char) -> Option<record::Intent> {
     let state = tracing()?;
     if path.is_null() {
         return None;
@@ -1615,7 +1616,7 @@ fn writing(dirfd: c_int, path: *const c_char) -> Option<record::Intent> {
     if skipped(state, full.as_bytes()) && !sourced(state, full.as_bytes()) {
         return None;
     }
-    record::intent([b"W", full.event()])
+    record::intent([&[tag], full.event()])
 }
 
 fn fopen_flags(mode: *const c_char) -> c_int {

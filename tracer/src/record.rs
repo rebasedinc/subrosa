@@ -804,8 +804,8 @@ pub(crate) unsafe extern "C" fn sr_observe(
 }
 
 /// The event of a call that can write a path, or start a process: its frame holds the event before the call, and its
-/// tag and its word come after it. So a kill or an exit inside the call leaves a frame with [`PENDING`] and [`BEFORE`],
-/// and subrosa keeps no result of the run.
+/// tag and its word come after it. So a kill or an exit inside the call leaves a frame with [`PENDING`] and [`BEFORE`].
+/// subrosa counts such a write (`W`) as done, and keeps no result of the run for each other tag.
 #[must_use]
 pub(crate) struct Intent {
     record: View,

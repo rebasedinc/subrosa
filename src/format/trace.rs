@@ -13,7 +13,8 @@
 //! Each frame starts at an offset that is a multiple of 4: a word, then the event, then zeros up to the next multiple
 //! of 4. Bits 0 to 29 of the word hold the bytes of the event. Bit 31 (`PENDING`) marks an event that its writer did
 //! not end: a kill or an exit cut it. Bit 30 (`BEFORE`) marks the event of a call that the frame holds before the
-//! call: a write or a start. A word of 0 is a frame of a page that the disk lost (macOS, Windows).
+//! call: a write, a start, or the read of a draft. A word of 0 is a frame of a page that the disk lost (macOS,
+//! Windows).
 //!
 //! Each event is a tag byte, then fields that each end with a NUL byte. The first event is the header `H`: the name of
 //! the record, then the program of the image. A start (`P` or `X`) holds the count of its arguments in decimal, then
@@ -96,7 +97,7 @@ pub use metadata::{Call, FileApi, FileQuery, LATER, Validation};
 /// that reads records into observed sets. It enters the invocation of each action, so a result that an older version
 /// recorded never answers a newer one. Raise it with each change that can add an input to an observed set. A test pins
 /// the digest of those sources to it (`exec::tests::the_observation_version_pins_its_sources`).
-pub const OBSERVATION: u32 = 525;
+pub const OBSERVATION: u32 = 526;
 
 /// Private CPU-delegation capability. It is never an observed project input.
 pub(crate) const JOBSERVER_VARIABLE: &str = "SUBROSA_JOBSERVER";
@@ -146,14 +147,15 @@ pub struct Record<'a> {
     pub events: Vec<Event<'a>>,
     /// The process that made the record, and its start time in the units of its host.
     pub process: (u32, u64),
-    /// Whether the record misses an event that the process recorded: the tracer could not record it, or a kill or an
-    /// exit cut a call that can have its effect before its event ends.
+    /// Whether the record misses an event of the process: the tracer could not record it, the disk lost it, or a kill or
+    /// an exit cut a call that can have its effect before its event ends, and that is no write.
     pub missed: bool,
     /// Whether the image observed unverifiable native metadata.
     pub unverified: bool,
     /// The first Windows metadata refusal and its path, when the image recorded them.
     pub refusal: Option<(FileQuery, &'a [u8])>,
-    /// Whether the image changed an entry of a directory with no sample of the directory ([`UNSAMPLED`]).
+    /// Whether the image changed an entry of a directory with no sample of the directory ([`UNSAMPLED`]), or a kill or an
+    /// exit cut its write.
     pub unsampled: bool,
     /// Whether the image read the realtime clock ([`CLOCK`]).
     pub clock: bool,
@@ -323,10 +325,11 @@ pub fn length(header: &[u8; HEADER]) -> Option<usize> {
 }
 
 /// The record in `bytes`: its header and each byte up to its length ([`length`]). A pending frame holds no event, and
-/// with `BEFORE` the record misses an event. A kill of the tree and an exit read alike: the record does not say which
-/// one cut a writer. Returns `None` for a header that the tracer does not write, a frame past the length, an ended
-/// frame with `BEFORE`, a record that does not start with the event `H`, an unknown tag, a field with no NUL byte, a
-/// frame with more than one event, a count of arguments that is no number, a socket event of another size, an address
+/// with `BEFORE` the record misses an event. Only a write that a kill or an exit cut counts as done: its frame names the
+/// path, and a kill after the call leaves the same event. A kill of the tree and an exit read alike: the record does not
+/// say which one cut a writer. Returns `None` for a header that the tracer does not write, a frame past the length, an
+/// ended frame with `BEFORE`, a record that does not start with the event `H`, an unknown tag, a field with no NUL byte,
+/// a frame with more than one event, a count of arguments that is no number, a socket event of another size, an address
 /// of another family, a sample with the bit [`LATER`], and a flag that the tracer does not set.
 #[must_use]
 pub fn parse(bytes: &[u8]) -> Option<Record<'_>> {
@@ -365,15 +368,17 @@ pub fn parse(bytes: &[u8]) -> Option<Record<'_>> {
         let event = bytes.get(at + 4..)?.get(..len)?;
         at = (at + 4 + len).next_multiple_of(4);
         let (pending, before) = (word & PENDING != 0, word & BEFORE != 0);
-        if pending {
+        if pending && !(before && event[0] == b'W') {
             // A kill or an exit cut the writer. Inside the call of an event before its call, the call can have had its
             // effect. Else the process got no answer of the call, so the event is no input.
             record.missed |= before;
             continue;
         }
-        if before {
+        if before && !pending {
             return None;
         }
+        // No sample of the directory follows a write that was cut.
+        record.unsampled |= pending;
         let mut fields = Fields(event);
         let tag = fields.tag()?;
         match (first, tag) {

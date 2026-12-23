@@ -226,7 +226,7 @@ fn words<'t>(node: SyntaxNode<'t>) -> impl Iterator<Item = (Kind, &'t [u8])> {
 }
 
 /// The keyword that gives the kind of `item`, such as `fn` or `impl`, or `!` for a macro, and the name after it.
-fn head(item: SyntaxNode<'_>) -> (&[u8], Option<&[u8]>) {
+pub(super) fn head(item: SyntaxNode<'_>) -> (&[u8], Option<&[u8]>) {
     let source = item.source();
     let mut kind: &[u8] = b"";
     for child in item.children() {
@@ -539,7 +539,7 @@ impl Edit {
             function.settle(&new);
         }
         if edit.outside {
-            edit.names.append(&mut edit.added);
+            edit.names.extend(edit.added.iter().cloned());
             // Each name of the open text with a changed spelling, and each name after `.`, in source order.
             let source = new.source();
             edit.blocked = (open.tokens.iter())
@@ -805,12 +805,29 @@ impl Edit {
 
     /// The edited bytes of `range` of the saved file, which lies in one token that is not changed
     /// ([`Alignment::new_range`]).
-    fn placed(&self, range: Range<usize>) -> Option<Range<usize>> {
+    pub(super) fn placed(&self, range: Range<usize>) -> Option<Range<usize>> {
         let range = self.alignment.new_range(range)?;
         let Some((from, to)) = self.moved.iter().find(|(from, _)| holds(from, &range)) else {
             return Some(range);
         };
         Some(to.start + (range.start - from.start)..to.start + (range.end - from.start))
+    }
+
+    /// Whether a new item or import binds `name`, and no saved code can mean it.
+    pub(super) fn binds(&self, name: &str) -> bool {
+        self.added.contains(name.as_bytes())
+    }
+
+    /// Declines a new path of the names `names` when the edit can change what one of them means, except a name that a new
+    /// item or import binds. With `typed`, declines when the edit can change the type of a receiver.
+    pub(super) fn declines(&self, typed: bool, names: &[&str]) -> Result<(), Diagnostic> {
+        let changed = |name: &&str| self.names.contains(name.as_bytes()) && !self.binds(name);
+        let reason = match self.outside {
+            true if typed => "the type of this receiver can change after the edit",
+            true if names.iter().any(changed) => "the edit can change what this name means",
+            _ => return Ok(()),
+        };
+        Err(declined(reason).help("save the file, then ask again"))
     }
 
     /// Whether no edit can change the type that a receiver has at byte `at` of the edited text.

@@ -40,9 +40,11 @@ mod edit;
 mod members;
 mod proof;
 mod rename;
+mod signature;
 
 pub(crate) use calls::Call;
 pub(crate) use rename::Rename;
+pub(crate) use signature::Signature;
 
 use edit::{Change, Edit, Position, Reach};
 
@@ -142,6 +144,8 @@ pub(crate) enum Answer {
     Completions(Vec<Completion>, bool),
     /// The items of a call hierarchy that a request asks for, in the order of their files and starts.
     Calls(Asked, Vec<Call>),
+    /// The signature of the call whose arguments hold a position, or `None` when no call with a signature does.
+    Signature(Option<Signature>),
 }
 
 /// A name that completes a name.
@@ -777,7 +781,7 @@ impl Facts {
             Answer::Hover(hover) => hover.iter().map(|(place, _)| place.file.as_path()).collect(),
             Answer::Symbols(symbols) => symbols.iter().map(|symbol| symbol.place.file.as_path()).collect(),
             Answer::Calls(_, calls) => calls.iter().map(|call| call.symbol.place.file.as_path()).collect(),
-            Answer::Completions(..) => Vec::new(),
+            Answer::Completions(..) | Answer::Signature(_) => Vec::new(),
         };
         self.changes(runtime, open, &named, &mut changes).await;
         let edited = |place: Located| match changes.get(&place.file) {
@@ -807,7 +811,7 @@ impl Facts {
                 self.whole(runtime, open, &mut kept).await;
                 Answer::Calls(asked, kept)
             }
-            completions @ Answer::Completions(..) => completions,
+            current @ (Answer::Completions(..) | Answer::Signature(_)) => current,
         }
     }
 
@@ -987,13 +991,7 @@ impl Facts {
         // A name that a `use` of the open text binds gives the path of that import, one time for each import. That
         // path comes first. Then the path of the text, whose first name the saved file can resolve.
         let typed = segments;
-        let mut imports = rsc_analysis::written(tree.root(), start);
-        let mut segments = typed.clone();
-        while let Some(index) = (imports.iter()).position(|written| Some(&written.name) == segments.first())
-            && imports[index].keyword == "use"
-        {
-            segments.splice(..1, imports.remove(index).path);
-        }
+        let segments = members::expanded(&tree, start, &typed);
         let (mut found, mut missing, mut enclosing) = (None, false, None);
         let place = (file, text, start);
         for path in [&segments, &typed].into_iter().take(1 + usize::from(segments != typed)) {
@@ -1114,15 +1112,7 @@ impl Facts {
                 }
                 let module = enclosing.and_then(|module| match first {
                     "self" => Some(module),
-                    _ => {
-                        let (parent, _) = module.path.rsplit_once("::")?;
-                        (holders.iter())
-                            .filter_map(|&(unit, _)| self.known.get(unit)?.collected())
-                            .flat_map(|collected| &collected.definitions)
-                            .find(|definition| {
-                                definition.local && definition.kind == "module" && definition.path == parent
-                            })
-                    }
+                    _ => self.parent(holders, module),
                 });
                 module.map(|module| (module.id, module.path.clone()))
             }
@@ -1445,6 +1435,15 @@ impl Facts {
             .min_by_key(size)
             .or_else(|| modules.iter().max_by_key(size))
             .map(|&(definition, _)| definition)
+    }
+
+    /// The module that holds `module`, in the results `holders`.
+    fn parent(&self, holders: &[(usize, u32)], module: &Definition) -> Option<&Definition> {
+        let (parent, _) = module.path.rsplit_once("::")?;
+        (holders.iter())
+            .filter_map(|&(unit, _)| self.known.get(unit)?.collected())
+            .flat_map(|collected| &collected.definitions)
+            .find(|definition| definition.local && definition.kind == "module" && definition.path == parent)
     }
 
     /// The definition that `name` names in the saved file of index `index` of `local`: the target of a reference with

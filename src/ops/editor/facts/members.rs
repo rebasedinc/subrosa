@@ -15,7 +15,9 @@ use std::{ops::Range, path::Path};
 use rsc_analysis::{INTEGERS, Local, LocalKind, Locals};
 use rsc_syntax::{Element, Kind, Literal, NodeKind, SyntaxNode, SyntaxTree};
 
-use super::{Answer, COMPLETIONS, Completion, Edit, Edition, Facts, PRIMITIVES, bodies, rank, root};
+use super::{
+    Answer, COMPLETIONS, Completion, Edit, Edition, Facts, PRIMITIVES, bodies, edit::head as item_head, rank, root,
+};
 use crate::{
     evidence::collected::{Collected, Definition, Function, Target, Type},
     model::hash::FastMap,
@@ -409,14 +411,15 @@ impl<'f> Index<'f> {
             .filter(|&(collected, def)| function(collected, def).is_some_and(|function| function.method))
     }
 
-    /// The members of `ty`, or the first one named `name`. A member of an earlier `Deref` step hides a later member with
-    /// its name. The list has the fields, then the methods of inherent impls, then the methods of traits, each group in
-    /// the order of the steps, and each part of a step in the order of the fields or by name.
-    fn members(&self, ty: Ty, scope: &Scope<'_>, name: Option<&str>) -> Vec<Member> {
+    /// The members of `ty`, or the first one with the name and the kind of `wanted`: a method when `true`, else a field.
+    /// A member of an earlier `Deref` step hides a later member with its name and kind. The list has the fields, then the
+    /// methods of inherent impls, then the methods of traits, each group in the order of the steps, and each part of a
+    /// step in the order of the fields or by name.
+    fn members(&self, ty: Ty, scope: &Scope<'_>, wanted: Option<(&str, bool)>) -> Vec<Member> {
         let mut found: Vec<Member> = Vec::new();
         let add = |found: &mut Vec<Member>, member: Member| {
-            let named = name.is_none_or(|name| name == member.name);
-            if named && found.iter().all(|other| other.name != member.name) {
+            let named = wanted.is_none_or(|(name, method)| name == member.name && method == (member.kind == "method"));
+            if named && (found.iter()).all(|other| (&other.name, other.kind) != (&member.name, member.kind)) {
                 found.push(member);
             }
         };
@@ -448,6 +451,7 @@ impl<'f> Index<'f> {
                             name: at.to_string(),
                             kind: "field",
                             detail: String::new(),
+                            id: None,
                             ty: ty.clone(),
                             inherent: true,
                         };
@@ -505,7 +509,7 @@ impl<'f> Index<'f> {
             for member in inherent.into_iter().chain(traits) {
                 add(&mut found, member);
             }
-            if name.is_some() && !found.is_empty() {
+            if wanted.is_some() && !found.is_empty() {
                 break;
             }
         }
@@ -520,8 +524,7 @@ impl<'f> Index<'f> {
 
     /// The type of member `name` of `ty`.
     fn member(&self, ty: Ty, name: &str, scope: &Scope<'_>, method: bool) -> Ty {
-        let found = self.members(ty, scope, Some(name));
-        let member = found.into_iter().find(|member| (member.kind == "method") == method);
+        let member = self.members(ty, scope, Some((name, method))).into_iter().next();
         member.map_or(Ty::Unknown, |member| self.normalize(&member.ty, DEPTH))
     }
 }
@@ -531,6 +534,8 @@ struct Member {
     name: String,
     kind: &'static str,
     detail: String,
+    /// The definition. A field of a tuple has none.
+    id: Option<Id>,
     ty: Ty,
     /// A field, or a method of an inherent impl.
     inherent: bool,
@@ -542,6 +547,7 @@ impl Member {
             name: definition.name.clone(),
             kind,
             detail: definition.path.clone(),
+            id: Some(definition.id),
             ty,
             inherent,
         }
@@ -600,7 +606,7 @@ struct Chain {
 }
 
 /// The tokens of `tree` that end at or before byte `end`, without white space and comments.
-fn significant(tree: &SyntaxTree<'_>, end: usize) -> Vec<(Kind, Range<usize>)> {
+pub(super) fn significant(tree: &SyntaxTree<'_>, end: usize) -> Vec<(Kind, Range<usize>)> {
     (tree.root().tokens())
         .take_while(|(_, range)| range.end <= end)
         .filter(|(kind, _)| !matches!(kind, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)))
@@ -657,6 +663,25 @@ pub(super) enum Callee {
     Method(Range<usize>, usize),
     /// The path of these names, and its first token.
     Path(Vec<Range<usize>>, usize),
+}
+
+impl Callee {
+    /// The names of the path or of the method, and whether it is a method. Another callee has none.
+    pub(super) fn names(&self) -> (&[Range<usize>], bool) {
+        match self {
+            Self::Path(names, _) => (names, false),
+            Self::Method(name, _) => (std::slice::from_ref(name), true),
+            Self::Group | Self::Macro(..) => (&[], false),
+        }
+    }
+}
+
+/// The item that a call names.
+pub(super) enum Called<'f> {
+    /// This definition of the facts.
+    Saved(&'f Collected, u32),
+    /// The item of the open text with this kind, and with its name at these bytes.
+    Open(&'static str, Range<usize>),
 }
 
 /// What the parentheses from token `open` of `tokens` call, in `text`. `None` when the names before them do not tell.
@@ -952,6 +977,11 @@ struct Context<'r> {
     saved: Option<(rt::Bytes, usize, usize)>,
     /// The edit of the file. A file with no change has none, and one with an edit that can change each name.
     edit: Option<&'r Edit>,
+    /// The answer takes no type and no name that an edit can change. A completion list also takes the saved one below
+    /// an edit, because a likely list is of more use there than none.
+    exact: bool,
+    /// The byte of the receiver or of the path.
+    at: usize,
     /// The results that hold the file, with the index of the file in each.
     holders: &'r [(usize, u32)],
     scope: Scope<'r>,
@@ -1057,11 +1087,65 @@ impl Facts {
             tokens,
             saved,
             edit,
+            exact: false,
+            at,
             holders,
             scope: self.scope(module, prelude.as_ref()),
             module,
             prelude,
         }
+    }
+
+    /// The item that `callee` names in the open `text` of `file`, with the `tokens` before the cursor: that of its path,
+    /// or the method of the type of its receiver. No edit of `file` can change it, when `edit` declines neither
+    /// ([`Edit::declines`]). An item that the facts lack comes from the open text, when their type tells its `impl`.
+    pub(super) async fn callee(
+        &self,
+        runtime: &rt::Context,
+        document: (&Path, &str, Option<&Edit>),
+        (tree, tokens): (&SyntaxTree<'_>, Vec<(Kind, Range<usize>)>),
+        edition: Edition,
+        callee: &Callee,
+    ) -> Option<Called<'_>> {
+        let (Callee::Path(_, at) | Callee::Method(_, at)) = callee else {
+            return None;
+        };
+        let (at, text) = (tokens.get(*at)?.1.start, document.1);
+        let index = self.index();
+        let context = self.context(runtime, document, (tree, tokens), edition, at).await;
+        let context = Context { exact: true, ..context };
+        let (name, types) = match callee {
+            Callee::Path(names, _) => {
+                if let Some((collected, def, _)) = self.called(&context, &index, names) {
+                    return Some(Called::Saved(collected, def));
+                }
+                let names: Vec<&str> = names.iter().filter_map(|name| text.get(name.clone())).collect();
+                let (name, parents) = names.split_last()?;
+                let this = implemented(tree, text, at);
+                let of = match *expanded(tree, at, parents).last()? {
+                    "Self" => this?,
+                    of => of.to_owned(),
+                };
+                (*name, vec![of])
+            }
+            Callee::Method(name, receiver) => {
+                let chain = chain(text, &context.tokens, *receiver)?;
+                let ty = self.receiver(&context, &index, &chain, VALUES);
+                let name = text.get(name.clone())?.trim_start_matches("r#");
+                let found = index.members(ty.clone(), &context.scope, Some((name, true)));
+                if let Some(id) = found.first().and_then(|member| member.id) {
+                    return (index.defined(&id)).map(|(collected, def)| Called::Saved(collected, def));
+                }
+                let types = index.steps(ty).into_iter().filter_map(|step| match step {
+                    Ty::Adt(id, _) => Some(self.definition(&id)?.name.clone()),
+                    _ => None,
+                });
+                (name, types.collect())
+            }
+            Callee::Group | Callee::Macro(..) => return None,
+        };
+        let (kind, name) = types.iter().find_map(|of| associated(tree, text, of, name))?;
+        Some(Called::Open(kind, name))
     }
 
     /// The current module and the traits that it or its prelude binds.
@@ -1241,13 +1325,18 @@ impl Facts {
                 })
                 .find(|ty| *ty != Ty::Unknown)
         };
+        // A stated type with a `_` takes that part from the value.
+        let whole =
+            |ty: &str| !(ty.split(|letter: char| !(letter.is_alphanumeric() || letter == '_'))).any(|word| word == "_");
+        let stated = local.kind == LocalKind::Parameter
+            || (local.ty.clone().and_then(|ty| context.text.get(ty))).is_some_and(whole);
         let value = || self.value_type(context, index, local, values);
         match context.kept(given.clone()).and_then(binding) {
             None => value(),
-            Some(saved) if settled || local.kind == LocalKind::Parameter || local.ty.is_some() => saved,
+            Some(saved) if settled || stated => saved,
             // An unknown part of the value matches each type.
             Some(saved) => match value() {
-                value if bind(&value, &saved, &mut Vec::new()) => saved,
+                value if !context.exact && bind(&value, &saved, &mut Vec::new()) => saved,
                 value => value,
             },
         }
@@ -1310,7 +1399,8 @@ impl Facts {
 
     /// The definition that a call of the path `names` names, in the source that holds it: a function, an associated
     /// function of a type, a struct, a variant with the type that holds it, or a method of a trait in scope with the
-    /// type that implements it.
+    /// type that implements it. The saved facts resolve the first name, unless a new item or import of the text binds it.
+    /// Then, and when they lack it, that name is the path of its import.
     fn called<'f>(
         &self,
         context: &Context<'_>,
@@ -1320,10 +1410,27 @@ impl Facts {
         let names: Vec<&str> = (names.iter())
             .map(|name| context.text.get(name.clone()).unwrap_or_default())
             .collect();
+        let new = context
+            .edit
+            .is_some_and(|edit| names.first().is_some_and(|first| edit.binds(first)));
+        let saved = (!new).then(|| self.resolve(context, index, &names)).flatten();
+        saved.or_else(|| {
+            let path = expanded(context.tree, context.at, &names);
+            (path != names).then(|| self.resolve(context, index, &path)).flatten()
+        })
+    }
+
+    /// [`Self::called`] for the path `names` in the saved facts.
+    fn resolve<'f>(
+        &self,
+        context: &Context<'_>,
+        index: &Index<'f>,
+        names: &[&str],
+    ) -> Option<(&'f Collected, u32, Option<Ty>)> {
         let (last, parents) = names.split_last()?;
         let holder = match parents.split_first() {
             None => None,
-            Some((first, rest)) => self.descend(self.named(context, first), rest),
+            Some((first, rest)) => Some(self.descend(self.named(context, first), rest)?),
         };
         let definition = match &holder {
             None => self.named(context, last),
@@ -1351,8 +1458,8 @@ impl Facts {
         Some((collected, def, Some(this)))
     }
 
-    /// The definition that the first name of a path names at the cursor: `crate`, `self`, `Self`, a name of its module,
-    /// a name of the prelude, or a crate that the file can name.
+    /// The definition that the first name of a path names at the cursor: `crate`, `self`, `super`, `Self`, a name of its
+    /// module, a name of the prelude, or a crate that the file can name.
     fn named(&self, context: &Context<'_>, name: &str) -> Option<(Id, String)> {
         let local = (context.holders.first()).and_then(|&(unit, _)| self.known.get(unit)?.collected());
         match name {
@@ -1362,6 +1469,7 @@ impl Facts {
                 Some((root.id, root.path.clone()))
             }
             "self" => context.module.map(|module| (module.id, module.path.clone())),
+            "super" => (self.parent(context.holders, context.module?)).map(|module| (module.id, module.path.clone())),
             "Self" => {
                 let name = implemented(context.tree, context.text, context.tokens.last()?.1.start)?;
                 self.named(context, &name)
@@ -1418,4 +1526,49 @@ pub(super) fn implemented(tree: &SyntaxTree<'_>, text: &str, at: usize) -> Optio
         }
     }
     name
+}
+
+/// The path `names` at byte `at` of `tree`, whose first name takes the path of the `use` of the text that binds it, one
+/// time for each import.
+pub(super) fn expanded<'t>(tree: &'t SyntaxTree<'_>, at: usize, names: &[&'t str]) -> Vec<&'t str> {
+    let mut imports = rsc_analysis::written(tree.root(), at);
+    let mut names = names.to_vec();
+    while let Some(index) = (imports.iter()).position(|written| Some(&written.name) == names.first())
+        && imports[index].keyword == "use"
+    {
+        names.splice(..1, imports.remove(index).path);
+    }
+    names
+}
+
+/// The bytes of the name `name` of `node`: its first token with that spelling.
+pub(super) fn name_of(node: SyntaxNode<'_>, name: &str) -> Option<Range<usize>> {
+    node.children().find_map(|child| match child {
+        Element::Token(Kind::Ident | Kind::RawIdent, range)
+            if node.source().get(range.clone()) == Some(name.as_bytes()) =>
+        {
+            Some(range)
+        }
+        _ => None,
+    })
+}
+
+/// The function `name` of an `impl` of the type `of`, or the variant `name` of the enum `of`, in `tree` with the source
+/// `text`: its kind and the bytes of its name. `None` when more than one item has that name.
+fn associated(tree: &SyntaxTree<'_>, text: &str, of: &str, name: &str) -> Option<(&'static str, Range<usize>)> {
+    let mut found = (tree.root().descendants())
+        .filter(|node| node.kind() == NodeKind::Item)
+        .filter_map(|item| match item_head(item) {
+            (b"fn", Some(own)) if own == name.as_bytes() => {
+                let held = implemented(tree, text, item.range().start).is_some_and(|holder| holder == of);
+                held.then(|| Some(("method", name_of(item, name)?)))?
+            }
+            (b"enum", Some(own)) if own == of.as_bytes() => {
+                let mut variants = item.child_nodes().filter(|node| node.kind() == NodeKind::Field);
+                Some(("variant", variants.find_map(|variant| name_of(variant, name))?))
+            }
+            _ => None,
+        });
+    let first = found.next()?;
+    found.next().is_none().then_some(first)
 }

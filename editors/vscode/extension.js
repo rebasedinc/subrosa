@@ -125,7 +125,8 @@ function connect() {
     else if (code && !failed) warn(`SR8301: sr lsp stopped with exit code ${code}. See the Subrosa Rust output, then reopen the Rust file.`);
   });
   server = conn;
-  const capabilities = { window: { workDoneProgress: true } };
+  const signatureInformation = { parameterInformation: { labelOffsetSupport: true } };
+  const capabilities = { window: { workDoneProgress: true }, textDocument: { signatureHelp: { signatureInformation } } };
   conn.request('initialize', { processId: process.pid, rootUri: null, capabilities }).then((reply) => {
     conn.ready = true;
     write({ method: 'initialized', params: {} });
@@ -152,7 +153,9 @@ function notified({ method, params }) {
   }
 }
 
-async function ask(method, params, token, convert) {
+// The converted answer of a request. The output shows each reason of the server, and the status bar shows it unless the
+// request is `quiet`: one that the user did not start.
+async function ask(method, params, token, convert, quiet) {
   if (!server) return undefined;
   try {
     const result = await server.request(method, params, token);
@@ -160,7 +163,7 @@ async function ask(method, params, token, convert) {
   } catch (error) {
     if (!QUIET.includes(error.code)) {
       output.appendLine(`${method}: ${error.message}`);
-      vscode.window.setStatusBarMessage(error.message, 10000);
+      if (!quiet) vscode.window.setStatusBarMessage(error.message, 10000);
     }
     return undefined;
   }
@@ -176,6 +179,11 @@ function register(caps) {
     i.kind - 1, i.name, i.detail ?? '', vscode.Uri.parse(i.uri), range(i.range), range(i.selectionRange));
   // The server finds an item again by its name and the place of that name.
   const named = (i) => ({ item: { name: i.name, uri: i.uri.toString(), selectionRange: span(i.selectionRange) } });
+  const signature = (s) => {
+    const shown = new vscode.SignatureInformation(s.label, s.documentation && new vscode.MarkdownString(s.documentation.value));
+    shown.parameters = s.parameters.map((p) => new vscode.ParameterInformation(p.label));
+    return shown;
+  };
   const providers = [
     caps.definitionProvider && l.registerDefinitionProvider(RUST, {
       provideDefinition: (d, p, t) => ask('textDocument/definition', at(d, p), t, (r) => r.map(location)),
@@ -197,6 +205,11 @@ function register(caps) {
         r.items.map(({ label, kind, detail }) => Object.assign(new vscode.CompletionItem(label, kind - 1), { detail })),
         r.isIncomplete)),
     }, ...caps.completionProvider.triggerCharacters),
+    caps.signatureHelpProvider && l.registerSignatureHelpProvider(RUST, {
+      provideSignatureHelp: (d, p, t, c) => ask('textDocument/signatureHelp', at(d, p), t,
+        (r) => Object.assign(new vscode.SignatureHelp(), r, { signatures: r.signatures.map(signature) }),
+        c.triggerKind !== vscode.SignatureHelpTriggerKind.Invoke),
+    }, ...caps.signatureHelpProvider.triggerCharacters),
     caps.hoverProvider && l.registerHoverProvider(RUST, {
       provideHover: (d, p, t) => ask('textDocument/hover', at(d, p), t,
         (r) => new vscode.Hover(new vscode.MarkdownString(r.contents.value), r.range && range(r.range))),

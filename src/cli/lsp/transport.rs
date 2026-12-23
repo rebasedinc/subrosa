@@ -150,6 +150,8 @@ fn initialize(encoding: Encoding, versioned: bool) -> String {
     out.raw(r#"{"codeActionKinds":["quickfix"]}"#);
     out.key("completionProvider");
     out.raw(r#"{"triggerCharacters":[":","."]}"#);
+    out.key("signatureHelpProvider");
+    out.raw(r#"{"triggerCharacters":["(",","]}"#);
     for name in [
         "callHierarchyProvider",
         "definitionProvider",
@@ -362,6 +364,13 @@ async fn run(client: &mut Client<'_>) -> io::Result<()> {
                         call.capability(&["workspace", "didChangeWatchedFiles", "dynamicRegistration"]) == Some("true");
                     let operations = call.capability(&["workspace", "workspaceEdit", "resourceOperations"]);
                     client.moves = operations.is_some_and(|operations| operations.contains(r#""rename""#));
+                    client.offsets = call.capability(&[
+                        "textDocument",
+                        "signatureHelp",
+                        "signatureInformation",
+                        "parameterInformation",
+                        "labelOffsetSupport",
+                    ]) == Some("true");
                     phase = Phase::Ready;
                     let versioned = call.capability(&["workspace", "workspaceEdit", "documentChanges"]);
                     Ok(initialize(encoding, versioned == Some("true")))

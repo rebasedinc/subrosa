@@ -168,7 +168,7 @@ impl Server {
         let capabilities = if encoding == "utf-8" {
             r#"{"general":{"positionEncodings":["utf-8","utf-16"]},"textDocument":{"diagnostic":{}},"window":{"workDoneProgress":true}}"#
         } else {
-            r#"{"textDocument":{"diagnostic":{}},"window":{"workDoneProgress":true},"workspace":{"workspaceEdit":{"documentChanges":true,"resourceOperations":["rename"]}}}"#
+            r#"{"textDocument":{"diagnostic":{},"signatureHelp":{"signatureInformation":{"parameterInformation":{"labelOffsetSupport":true}}}},"window":{"workDoneProgress":true},"workspace":{"workspaceEdit":{"documentChanges":true,"resourceOperations":["rename"]}}}"#
         };
         let response = self.call(
             "initialize",
@@ -2239,6 +2239,145 @@ fn a_call_hierarchy_lists_the_callers_and_the_calls() {
     server.close();
 }
 
+/// Contract: while the arguments of a call are typed, signature help gives the signature of the function, the method, the
+/// tuple struct or the tuple variant that it calls, with the place of each parameter, the number of the present argument
+/// and the documentation. The text is that of the current file, also for an item that no save knows. A method call has no
+/// parameter for its receiver. A closure, a group and an argument of several lines have no signature. A name with no
+/// evidence, and a method of a receiver whose type an edit can change, decline with their reason.
+/// Catches the signature of an outer call, the comma of a nested group as an argument, a comment or a visibility in the
+/// text, an offset in bytes, an old signature after an edit, the method of the old type of a local, and an item or an
+/// import with no save that gives nothing.
+/// Oracle: the declarations of the fixture, with the UTF-16 offsets of each parameter counted by hand.
+#[test]
+fn signature_help_shows_the_parameters_of_a_call() {
+    let root = Scratch::new("lsp-signature");
+    let util = "mod inner {\n    pub fn deep(a: u8) -> u8 {\n        a\n    }\n}\n\n/// A square.\npub struct Square(pub u32);\n\n\
+                impl Square {\n    /// Scales it.\n    pub fn scale(&self, by: u32, round: bool) -> Square {\n        let _ = \
+                (round, inner::deep(1));\n        Square(self.0 * by)\n    }\n}\n\npub enum Shape {\n    Circle(u32, u32),\n    \
+                Empty,\n}\n\npub fn area(\n    // The first side.\n    side: u32,\n    höhe: u32,\n) -> u32 {\n    side * höhe\n}\n\n\
+                pub fn run(square: Square) -> u32 {\n    let grow = |by: u32| by + 1;\n    let scaled = square.scale(2, true);\n    \
+                area(scaled.0, grow(3))\n}\n";
+    let lib = uri(&root, "util/src/lib.rs");
+    let mut server = saved_util(&root, util);
+    let area = "fn area(side: u32, höhe: u32) -> u32";
+    let scale = "fn scale(&self, by: u32, round: bool) -> Square";
+    let grown = "    pub fn grow(&self, by: u64) {}\n\n    /// Scales it.";
+    // The text that an edit replaces with another one, the typed call, and its signature: the text, the parameters, the
+    // number of the argument and the documentation. No signature gives `null`.
+    type Shown<'a> = (&'a str, &'a [(u64, u64)], u64, &'a str);
+    type Case<'a> = ((&'a str, &'a str), &'a str, Option<Shown<'a>>);
+    let cases: &[Case<'_>] = &[
+        (("", ""), "area(1, ", Some((area, &[(8, 17), (19, 28)], 1, ""))),
+        (
+            ("", ""),
+            "square.scale(",
+            Some((scale, &[(16, 23), (25, 36)], 0, "Scales it.")),
+        ),
+        (
+            ("", ""),
+            "Square::scale(&square, 1, ",
+            Some((scale, &[(9, 14), (16, 23), (25, 36)], 2, "Scales it.")),
+        ),
+        (
+            ("", ""),
+            "Square(",
+            Some(("struct Square(u32)", &[(14, 17)], 0, "A square.")),
+        ),
+        (
+            ("", ""),
+            "Shape::Circle(1, ",
+            Some(("enum Shape::Circle(u32, u32)", &[(19, 22), (24, 27)], 1, "")),
+        ),
+        (
+            ("", ""),
+            "area(square.scale(1, ",
+            Some((scale, &[(16, 23), (25, 36)], 1, "Scales it.")),
+        ),
+        (("", ""), "area((1, 2).0, ", Some((area, &[(8, 17), (19, 28)], 1, ""))),
+        (("", ""), "grow(", None),
+        (("", ""), "(1, ", None),
+        (("", ""), "area({ let one = 1;", None),
+        (
+            ("pub enum", "fn fresh(one: u8) {}\n\npub enum"),
+            "fresh(",
+            Some(("fn fresh(one: u8)", &[(9, 16)], 0, "")),
+        ),
+        (
+            ("    /// Scales it.", grown),
+            "square.grow(",
+            Some(("fn grow(&self, by: u64)", &[(15, 22)], 0, "")),
+        ),
+        (
+            ("    /// Scales it.", grown),
+            "Square::grow(",
+            Some(("fn grow(&self, by: u64)", &[(8, 13), (15, 22)], 0, "")),
+        ),
+        (
+            ("mod inner", "use inner::deep;\n\nmod inner"),
+            "deep(",
+            Some(("fn deep(a: u8) -> u8", &[(8, 13)], 0, "")),
+        ),
+        (
+            ("side: u32", "side: u64"),
+            "area(",
+            Some(("fn area(side: u64, höhe: u32) -> u32", &[(8, 17), (19, 28)], 0, "")),
+        ),
+    ];
+    let method = "textDocument/signatureHelp";
+    let mut version = 1;
+    let mut ask = |server: &mut Server, (old, new): (&str, &str), call: &str| {
+        version += 1;
+        let text = util.replacen(old, new, 1);
+        typed(server, &lib, version, (&text, "area(scaled.0", call))
+    };
+    for &(edit, call, expected) in cases {
+        let shown = |(label, parameters, active, docs): Shown<'_>| {
+            let parameters: Vec<_> = (parameters.iter())
+                .map(|(start, end)| format!(r#"{{"label":[{start},{end}]}}"#))
+                .collect();
+            let docs = match docs {
+                "" => String::new(),
+                docs => format!(r#""documentation":{{"kind":"markdown","value":"{docs}"}},"#),
+            };
+            format!(
+                r#"{{"signatures":[{{"label":"{label}",{docs}"parameters":[{}]}}],"activeSignature":0,"activeParameter":{active}}}"#,
+                parameters.join(",")
+            )
+        };
+        let expected = expected.map_or_else(|| "null".to_owned(), shown);
+        let place = ask(&mut server, edit, call);
+        let shown = server.call(method, &place);
+        assert_eq!(shown.get("result"), &Json::parse(&expected), "{call}");
+    }
+    for (edit, call, reason) in [
+        (("", ""), "missing(", "no saved check tells what this call names"),
+        (
+            ("square.scale(2, true)", "Shape::Empty"),
+            "scaled.scale(",
+            "no saved check tells what this call names",
+        ),
+        (
+            ("round: bool", "round: u8"),
+            "square.scale(",
+            "the type of this receiver can change after the edit",
+        ),
+    ] {
+        let place = ask(&mut server, edit, call);
+        refused(&mut server, method, place, reason);
+    }
+    server.close();
+    // A client that takes no offsets gets the text of each parameter.
+    let mut server = Server::new(&root);
+    server.initialize("utf-8");
+    server.notify("textDocument/didOpen", &opened(&lib, util));
+    let place = typed(&mut server, &lib, 2, (util, "area(scaled.0", "area("));
+    let shown = server.call(method, &place);
+    let signatures = shown.get("result").get("signatures").items();
+    let parameters = r#"[{"label":"side: u32"},{"label":"höhe: u32"}]"#;
+    assert_eq!(signatures[0].get("parameters"), &Json::parse(parameters));
+    server.close();
+}
+
 /// Contract: an unsaved edit that only adds whole statements, imports or items keeps the answers of the code around it,
 /// also when the new statement has no `;` yet. A changed statement, a new local that takes the name of a later receiver,
 /// and a new method that a saved call can mean decline the answers that they can change.
@@ -2364,23 +2503,21 @@ fn saved_with_leaf(root: &Scratch, app: &str) -> (Server, String) {
     (server, tree)
 }
 
-/// The names and the kinds of the completion list after `typed`, which goes on a new line before `anchor` of `app` with
-/// the indent of that line, and whether the list misses names. The saved check never saw that line.
-fn completed(
-    server: &mut Server,
-    uri: &str,
-    version: u8,
-    (app, anchor, typed): (&str, &str, &str),
-) -> (Vec<(String, u64)>, bool) {
+/// The parameters of a request at the end of `typed`, which goes on a new line before `anchor` of `app` with the indent of
+/// that line. The saved check never saw that line.
+fn typed(server: &mut Server, uri: &str, version: u8, (app, anchor, typed): (&str, &str, &str)) -> String {
     let (before, after) = app.split_at(app.find(anchor).unwrap());
     let indent = before.rsplit('\n').next().unwrap();
     let text = format!("{before}{typed}\n{indent}{after}");
     server.notify("textDocument/didChange", &changed(uri, version, &text));
     let (line, column) = (before.matches('\n').count(), indent.len() + typed.len());
-    let listed = server.call(
-        "textDocument/completion",
-        &format!(r#"{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":{line},"character":{column}}}}}"#),
-    );
+    format!(r#"{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":{line},"character":{column}}}}}"#)
+}
+
+/// The names and the kinds of the completion list after `place` ([`typed`]), and whether the list misses names.
+fn completed(server: &mut Server, uri: &str, version: u8, place: (&str, &str, &str)) -> (Vec<(String, u64)>, bool) {
+    let place = typed(server, uri, version, place);
+    let listed = server.call("textDocument/completion", &place);
     let result = listed.get("result");
     let names = (result.get("items").items().iter()).map(|item| match item.get("kind") {
         Json::Number(kind) => (item.get("label").text().to_owned(), *kind),

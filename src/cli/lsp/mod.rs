@@ -113,11 +113,13 @@ impl Method {
     }
 }
 
-/// A request for the compiler facts of the name at a position, for the names that complete a path, for the symbols of a
-/// project, or for the calls of an item of a call hierarchy, by its name and the position of that name.
+/// A request for the compiler facts of the name at a position, for the names that complete a path, for the signature of
+/// the call at a position, for the symbols of a project, or for the calls of an item of a call hierarchy, by its name and
+/// the position of that name.
 enum Coded {
     At(Asked, (usize, usize)),
     Complete((usize, usize)),
+    Signature((usize, usize)),
     Symbols(String),
     Calls(Asked, String, (usize, usize)),
 }
@@ -143,6 +145,7 @@ impl Coded {
             "textDocument/definition" => at(Asked::Definition),
             "textDocument/hover" => at(Asked::Hover),
             "textDocument/prepareCallHierarchy" => at(Asked::Item),
+            "textDocument/signatureHelp" => Ok(Some(Self::Signature(position()?))),
             "textDocument/references" => {
                 let context = object(&call.params, ["context"]).and_then(|c| c[0]);
                 let declaration = context.and_then(|c| object(c, ["includeDeclaration"])?[0]);
@@ -176,6 +179,10 @@ impl Coded {
             Self::Complete(position) => {
                 let at = offset(position)?;
                 facts.complete(runtime, open, (file, text), at, document).await
+            }
+            Self::Signature(position) => {
+                let at = offset(position)?;
+                facts.signature(runtime, open, (file, text), at, document).await
             }
             Self::Calls(asked, name, position) => {
                 let at = offset(position)?;
@@ -327,6 +334,8 @@ struct Client<'s> {
     pulls: bool,
     /// Whether the client applies an edit that moves a file.
     moves: bool,
+    /// Whether the client takes the place of a parameter in its signature. Another client takes its text.
+    offsets: bool,
     workspace: Option<Workspace>,
     open: BTreeMap<String, Buffer<'s>>,
     /// The open documents that wait for the result of a save, in the order of their saves.
@@ -348,6 +357,7 @@ impl<'s> Client<'s> {
             progress: false,
             pulls: true,
             moves: false,
+            offsets: false,
             workspace: None,
             open: BTreeMap::new(),
             saved: Vec::new(),
@@ -795,7 +805,7 @@ impl<'s> Client<'s> {
         }
         let answer = coded.answer(self.runtime, facts, &open, document, self.encoding).await;
         let answer = answer.map_err(|error| failed(std::slice::from_ref(&error)))?;
-        render::coded(&answer, self.encoding)
+        render::coded(&answer, self.encoding, self.offsets)
     }
 
     /// `textDocument/prepareRename`: the range of the name that a rename can change. `textDocument/rename`: the edit
@@ -1092,7 +1102,8 @@ pub(super) async fn code(
             .answer(runtime, &mut facts, &[(&path, 0, text)], (&path, text, None), encoding)
             .await
             .map_err(|error| vec![error])?;
-        let rendered = render::coded(&answer, encoding).map_err(|error| vec![Diagnostic::error("SR8301", error.1)])?;
+        let rendered =
+            render::coded(&answer, encoding, true).map_err(|error| vec![Diagnostic::error("SR8301", error.1)])?;
         Ok((rendered, facts.partial()))
     };
     let result = rt::until(rt::sleep(rt::coordinator::LIMIT), work)

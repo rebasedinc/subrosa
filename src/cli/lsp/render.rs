@@ -377,9 +377,19 @@ pub(super) fn result(
     Ok(out.finish())
 }
 
-/// The protocol result of an answer of the compiler facts: locations, a hover, symbol information, or the items of a
-/// call hierarchy. The editor and `sr query code` give this one result. A place whose path is no URI goes.
-pub(super) fn coded(answer: &Answer, encoding: Encoding) -> Result<String, Fault> {
+fn markdown(out: &mut Writer, text: &str) {
+    out.object_start();
+    out.key("kind");
+    out.string("markdown");
+    out.key("value");
+    out.string(text);
+    out.object_end();
+}
+
+/// The protocol result of an answer of the compiler facts: locations, a hover, a signature, symbol information, or the
+/// items of a call hierarchy. The editor and `sr query code` give this one result. A place whose path is no URI goes. A
+/// parameter has its `offsets` in the signature, for a client that takes them.
+pub(super) fn coded(answer: &Answer, encoding: Encoding, offsets: bool) -> Result<String, Fault> {
     let mut out = Writer::new();
     match answer {
         Answer::Places(places) => {
@@ -396,14 +406,48 @@ pub(super) fn coded(answer: &Answer, encoding: Encoding) -> Result<String, Fault
         Answer::Hover(Some((place, text))) => {
             out.object_start();
             out.key("contents");
-            out.object_start();
-            out.key("kind");
-            out.string("markdown");
-            out.key("value");
-            out.string(text);
-            out.object_end();
+            markdown(&mut out, text);
             out.key("range");
             range(&mut out, place, encoding);
+            out.object_end();
+        }
+        Answer::Signature(None) => out.null(),
+        Answer::Signature(Some(signature)) => {
+            out.object_start();
+            out.key("signatures");
+            out.array_start();
+            out.object_start();
+            out.key("label");
+            out.string(&signature.label);
+            if !signature.docs.is_empty() {
+                out.key("documentation");
+                markdown(&mut out, &signature.docs);
+            }
+            out.key("parameters");
+            out.array_start();
+            for parameter in &signature.parameters {
+                out.object_start();
+                out.key("label");
+                if offsets {
+                    // The protocol counts these in UTF-16 units, also with positions in bytes.
+                    out.array_start();
+                    for at in [parameter.start, parameter.end] {
+                        let before = signature.label.get(..at).unwrap_or_default();
+                        out.u64(before.encode_utf16().count() as u64);
+                    }
+                    out.array_end();
+                } else {
+                    out.string(signature.label.get(parameter.clone()).unwrap_or_default());
+                }
+                out.object_end();
+            }
+            out.array_end();
+            out.object_end();
+            out.array_end();
+            out.key("activeSignature");
+            out.u64(0);
+            out.key("activeParameter");
+            out.u64(signature.active as u64);
             out.object_end();
         }
         Answer::Completions(names, incomplete) => {

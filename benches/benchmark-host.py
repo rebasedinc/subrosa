@@ -459,7 +459,7 @@ def main(args):
                 subprocess.run(
                     [
                         sys.executable,
-                        ROOT / ".github/benchmark-report.py",
+                        ROOT / "benches/benchmark-report.py",
                         "--summary",
                         out,
                     ],

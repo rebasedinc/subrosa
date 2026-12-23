@@ -277,7 +277,7 @@ def compare(plan, operation, project, sysroot, jobs):
 def isolated(plan, operation, project, sysroot, jobs):
     """Keep each Linux project under its own user. Only the parent writes the report."""
     inputs = {key: plan[key] for key in ("published", "repository") if key in plan}
-    paths = [".github", "rust-toolchain.toml", "target/debug/sr", "target/debug/xtask"]
+    paths = ["benches", "rust-toolchain.toml", "target/debug/sr", "target/debug/xtask"]
     mounts = [f"{ROOT / path}:/opt/check/{path}" for path in paths] + [f"{sysroot}:/opt/rust"]
     if operation == "supply-chain":
         mounts.append(f"{plan['reference']}:/opt/reference")
@@ -289,7 +289,7 @@ def isolated(plan, operation, project, sysroot, jobs):
         "-p", "InaccessiblePaths=-/run/docker.sock -/run/containerd -/run/credentials",
         "-p", "IPAddressDeny=169.254.0.0/16 fe80::/10 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7",
         "-p", f"RuntimeMaxSec={budget(5400)}", "-p", "BindReadOnlyPaths=" + " ".join(mounts),
-        "--setenv=HOME=/tmp", "/usr/bin/python3", "-B", "/opt/check/.github/project_worker.py",
+        "--setenv=HOME=/tmp", "/usr/bin/python3", "-B", "/opt/check/benches/project_worker.py",
         json.dumps(inputs), operation, project, str(jobs),
     ]
     row = json.loads(execute(command, seconds=5450))

@@ -23,14 +23,14 @@ if [ "${1:-}" = lab ]; then
   trap '"$dm" status subrosa > "$dest/resources" && cat "$dest/resources" || exit 1' EXIT
   python=python3
   if [[ $host == windows-* ]]; then python=python; fi
-  set -- "$python" .github/benchmark-host.py --guest "$projects" "$phases" "$host" "$minutes" "$resume"
+  set -- "$python" benches/benchmark-host.py --guest "$projects" "$phases" "$host" "$minutes" "$resume"
   if [[ $host == linux-* ]]; then
     set -- bash .github/run-with-memory --benchmark "$@"
   fi
   if [ -e "$dest/lane.log" ]; then mv "$dest/lane.log" "$dest/$DEV_MACHINE_RUN_ID.previous.log" || exit 1; fi
   "$dm" run subrosa "$target" --ephemeral --execute "$@" > "$dest/lane.log" 2>&1
   result=$?
-  python3 .github/benchmark-host.py --receive "$dest" || exit 1
+  python3 benches/benchmark-host.py --receive "$dest" || exit 1
   exit "$result"
 fi
 lanes="$*"

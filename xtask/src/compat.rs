@@ -127,7 +127,7 @@ pub(crate) fn projects(operation: &str, args: &[String]) -> Result<(), String> {
         _ => return Err("give one project selection, such as top:100 or tokio,serde".into()),
     };
     let mut command = Command::new(if cfg!(windows) { "python" } else { "python3" });
-    command.arg("-B").arg(root().join(".github/projects.py"));
+    command.arg("-B").arg(root().join("benches/projects.py"));
     command.args(["local", operation, selector]);
     command.env("XTASK", env::current_exe().map_err(|error| error.to_string())?);
     run::step(operation, run::qualified(&mut command))

@@ -310,7 +310,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    let mut command = python(".github/benchmark-host.py");
+    let mut command = python("benches/benchmark-host.py");
     let id = subrosa::digest::B3::of(document.as_bytes());
     command.env("SUBROSA_BENCH_PLAN", id.hex().digits(16));
     command.arg(executable).args([projects, phases, hosts]);
@@ -337,7 +337,7 @@ fn python(script: &str) -> Command {
 }
 
 pub(super) fn report(args: &[String]) -> Result<(), String> {
-    run::step("comparison report", python(".github/benchmark-report.py").args(args))
+    run::step("comparison report", python("benches/benchmark-report.py").args(args))
 }
 
 #[cfg(test)]
@@ -350,7 +350,7 @@ mod tests {
     fn a_private_snapshot_preserves_debug_links() -> Result<(), String> {
         crate::run::step(
             "restore a private benchmark store",
-            super::python("-B").arg(".github/test_benchmark_snapshot.py"),
+            super::python("-B").arg("benches/test_benchmark_snapshot.py"),
         )
     }
 
@@ -360,7 +360,7 @@ mod tests {
         let text = plan("ripgrep", "build,leaf", "macos-arm64", Some("kache"))?;
         crate::run::step(
             "resume a comparison",
-            super::python("-B").args([".github/test_benchmark.py", &text]),
+            super::python("-B").args(["benches/test_benchmark.py", &text]),
         )
     }
 
@@ -369,7 +369,7 @@ mod tests {
     fn export_keeps_the_target_union() -> Result<(), String> {
         crate::run::step(
             "compare the targets of a locked dependency",
-            super::python("-B").arg(".github/test_benchmark_graph.py"),
+            super::python("-B").arg("benches/test_benchmark_graph.py"),
         )
     }
 

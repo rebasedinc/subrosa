@@ -173,7 +173,10 @@ impl Coded {
         match self {
             Self::Symbols(query) => Ok(facts.symbols(runtime, open, &query).await),
             Self::At(asked, position) => facts.answer(runtime, open, (file, offset(position)?), asked).await,
-            Self::Complete(position) => facts.complete(runtime, (file, text), offset(position)?, document).await,
+            Self::Complete(position) => {
+                let at = offset(position)?;
+                facts.complete(runtime, open, (file, text), at, document).await
+            }
             Self::Calls(asked, name, position) => {
                 let at = offset(position)?;
                 // An edit after the reply that gave the item can put another name at its position.

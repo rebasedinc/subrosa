@@ -4,17 +4,18 @@
 //! member of an earlier step hides a later member with its name, as rustc picks the first.
 //!
 //! The saved facts give the type of the receiver: the type of a local, a parameter or `self` that the saved file
-//! declares, or the type that a signature, a field or an impl of the facts gives to a call, a field, `?`, an index or
-//! `.await` on such a receiver. A new local takes the type of its value or of the items of its iterator. An impl applies
-//! when its self type matches, and a blanket impl when the receiver implements each trait that bounds it. No other bound
-//! of an impl is checked. This module solves no trait goal and infers no closure, so such a part of a type is unknown.
+//! declares, or the type that a signature, a field or an impl of the facts gives to a call, a record literal, a field,
+//! `?`, an index or `.await` on such a receiver. A new local, and one whose declaration has an edit, takes the type of
+//! its value or of the items of its iterator. An impl applies when its self type matches, and a blanket impl when the
+//! receiver implements each trait that bounds it. No other bound of an impl is checked. This module solves no trait goal
+//! and infers no closure, so such a part of a type is unknown.
 
 use std::{ops::Range, path::Path};
 
-use rsc_analysis::{INTEGERS, Locals};
+use rsc_analysis::{INTEGERS, Local, LocalKind, Locals};
 use rsc_syntax::{Element, Kind, Literal, NodeKind, SyntaxNode, SyntaxTree};
 
-use super::{Answer, COMPLETIONS, Completion, Edition, Facts, PRIMITIVES, bodies, rank, root};
+use super::{Answer, COMPLETIONS, Completion, Edit, Edition, Facts, PRIMITIVES, bodies, rank, root};
 use crate::{
     evidence::collected::{Collected, Definition, Function, Target, Type},
     model::hash::FastMap,
@@ -571,7 +572,7 @@ impl Scope<'_> {
 enum Atom {
     /// A name, such as a local or `self`.
     Name(Range<usize>),
-    /// A call of the path of these names.
+    /// A call of the path of these names, or a record literal of it.
     Call(Vec<Range<usize>>),
     /// A call of the macro of this name.
     Macro(Range<usize>),
@@ -718,6 +719,16 @@ fn chain(text: &str, tokens: &[(Kind, Range<usize>)], last: usize) -> Option<Cha
                 links.push(Link::Index);
                 at = open.checked_sub(1)?;
             }
+            // A record literal, such as `Point { x: 1 }`. The name before another block starts with a small letter.
+            Kind::Punct(b'}') => match callee(text, tokens, opening(tokens, at, (b'{', b'}'))?)? {
+                Callee::Path(names, first)
+                    if (names.last().and_then(|name| text.get(name.clone())))
+                        .is_some_and(|name| name.starts_with(char::is_uppercase)) =>
+                {
+                    break (Atom::Call(names), first);
+                }
+                _ => return None,
+            },
             Kind::Punct(b'?') => {
                 links.push(Link::Try);
                 at = at.checked_sub(1)?;
@@ -755,6 +766,21 @@ fn chain(text: &str, tokens: &[(Kind, Range<usize>)], last: usize) -> Option<Cha
         links,
         start: tokens.get(first)?.1.start,
     })
+}
+
+/// The text of the function `item` that gives the type of `local` at byte `end`: its parameter, or its statement up to
+/// that byte.
+fn declaration(item: SyntaxNode<'_>, local: &Local, end: usize) -> Range<usize> {
+    let kind = match local.kind {
+        LocalKind::Parameter => NodeKind::Parameter,
+        LocalKind::Generic | LocalKind::Binding | LocalKind::Label => NodeKind::Statement,
+    };
+    let range = (item.descendants())
+        .filter(|node| node.kind() == kind && node.range().start <= local.name.start)
+        .filter(|node| local.name.end <= node.range().end)
+        .last()
+        .map_or_else(|| local.name.clone(), |node| node.range());
+    range.start..range.end.min(end)
 }
 
 /// The atom of the parentheses from token `open` to token `close`: the receiver that they hold after `*`, `&` or
@@ -923,7 +949,9 @@ struct Context<'r> {
     tree: &'r SyntaxTree<'r>,
     tokens: Vec<(Kind, Range<usize>)>,
     /// The saved file, and the lengths of its equal start and equal end with `text`.
-    saved: Option<(usize, usize, usize)>,
+    saved: Option<(rt::Bytes, usize, usize)>,
+    /// The edit of the file. A file with no change has none, and one with an edit that can change each name.
+    edit: Option<&'r Edit>,
     /// The results that hold the file, with the index of the file in each.
     holders: &'r [(usize, u32)],
     scope: Scope<'r>,
@@ -932,15 +960,27 @@ struct Context<'r> {
 }
 
 impl Context<'_> {
-    /// The byte of the saved file that byte `at` of the text names, outside the changed bytes.
-    fn saved(&self, at: usize) -> Option<usize> {
-        let (length, head, tail) = self.saved?;
-        if at < head {
-            Some(at)
-        } else if at >= self.text.len() - tail {
-            Some(at + length - self.text.len())
+    /// The byte of the saved file at the start of `range` of the text, when both texts have the same bytes there.
+    fn kept(&self, range: Range<usize>) -> Option<usize> {
+        let (saved, head, tail) = self.saved.as_ref()?;
+        let at = if range.end <= *head {
+            range.start
+        } else if range.start >= self.text.len() - tail {
+            range.start + saved.len() - self.text.len()
         } else {
-            None
+            self.edit?.saved(range.start)?
+        };
+        let same = saved.get(at..at + range.len())? == self.text.as_bytes().get(range)?;
+        same.then_some(at)
+    }
+
+    /// Whether no edit can change the type that a receiver has at byte `at`.
+    fn settled(&self, at: usize) -> bool {
+        match self.edit {
+            Some(edit) => edit.settled(at),
+            None => {
+                (self.saved.as_ref()).is_some_and(|(saved, head, _)| *head == saved.len() && *head == self.text.len())
+            }
         }
     }
 }
@@ -952,7 +992,7 @@ impl Facts {
     pub(super) async fn members(
         &self,
         runtime: &rt::Context,
-        (file, text): (&Path, &str),
+        (file, text, edit): (&Path, &str, Option<&Edit>),
         Range { start, end }: Range<usize>,
         edition: Edition,
         tree: &SyntaxTree<'_>,
@@ -968,7 +1008,7 @@ impl Facts {
         };
         let index = self.index();
         let context = self
-            .context(runtime, (file, text), (tree, tokens), edition, chain.start)
+            .context(runtime, (file, text, edit), (tree, tokens), edition, chain.start)
             .await;
         let ty = self.receiver(&context, &index, &chain, VALUES);
         if ty == Ty::Unknown {
@@ -1002,7 +1042,7 @@ impl Facts {
     async fn context<'r>(
         &'r self,
         runtime: &rt::Context,
-        (file, text): (&Path, &'r str),
+        (file, text, edit): (&Path, &'r str, Option<&'r Edit>),
         (tree, tokens): (&'r SyntaxTree<'r>, Vec<(Kind, Range<usize>)>),
         edition: Edition,
         at: usize,
@@ -1016,6 +1056,7 @@ impl Facts {
             tree,
             tokens,
             saved,
+            edit,
             holders,
             scope: self.scope(module, prelude.as_ref()),
             module,
@@ -1167,8 +1208,9 @@ impl Facts {
         ty
     }
 
-    /// The type of the local named by the text `range`: the type of the binding of the saved file that declares it,
-    /// else the type of the value of a new `let`, or of the items of the iterator of a new `for` loop.
+    /// The type of the local named by the text `range`. The saved file gives it when no edit can change it. An edit
+    /// above an unchanged declaration can change the type of its value, so a value with another type comes first. A local
+    /// whose declaration is new or has an edit takes the type of its value.
     fn local_type(&self, context: &Context<'_>, index: &Index<'_>, range: &Range<usize>, values: usize) -> Ty {
         let Some(name) = context.text.get(range.clone()) else {
             return Ty::Unknown;
@@ -1182,27 +1224,61 @@ impl Facts {
             .filter_map(|&local| locals.get(local))
             .find(|local| context.text.get(local.name.clone()) == Some(name));
         let Some(local) = declared else { return Ty::Unknown };
-        if let Some(at) = context.saved(local.name.start).and_then(|at| u32::try_from(at).ok()) {
-            for &(unit, file) in context.holders {
-                let Some(collected) = self.known.get(unit).and_then(|known| known.collected()) else {
-                    continue;
-                };
-                if let Some((_, Target::Binding(binding))) = collected.at(file, at, false) {
-                    let ty = Ty::of(collected, collected.bindings[binding as usize].typed, 0);
-                    if ty != Ty::Unknown {
-                        return ty;
-                    }
-                }
-            }
+        let settled = context.settled(range.start);
+        let given = match settled {
+            true => local.name.clone(),
+            false => declaration(item, local, range.start),
+        };
+        let binding = |at: usize| {
+            let at = u32::try_from(at + local.name.start - given.start).ok()?;
+            (context.holders.iter())
+                .filter_map(|&(unit, file)| {
+                    let collected = self.known.get(unit)?.collected()?;
+                    let (_, Target::Binding(binding)) = collected.at(file, at, false)? else {
+                        return None;
+                    };
+                    Some(Ty::of(collected, collected.bindings[binding as usize].typed, 0))
+                })
+                .find(|ty| *ty != Ty::Unknown)
+        };
+        let value = || self.value_type(context, index, local, values);
+        match context.kept(given.clone()).and_then(binding) {
+            None => value(),
+            Some(saved) if settled || local.kind == LocalKind::Parameter || local.ty.is_some() => saved,
+            // An unknown part of the value matches each type.
+            Some(saved) => match value() {
+                value if bind(&value, &saved, &mut Vec::new()) => saved,
+                value => value,
+            },
         }
+    }
+
+    /// The type of the value of the `let` that declares `local`, or of the items of the iterator of its `for` loop,
+    /// through at most `values` locals.
+    fn value_type(&self, context: &Context<'_>, index: &Index<'_>, local: &Local, values: usize) -> Ty {
         let Some(values) = values.checked_sub(1) else {
             return Ty::Unknown;
         };
-        // The value or the iterator of a new local is a receiver that ends at its last byte.
+        // The value or the iterator of a local is a receiver that ends at its last byte, after each `&` and `&mut`.
+        let tokens = &context.tokens;
         let typed = |range: &Range<usize>| {
-            let last = context.tokens.iter().position(|(_, token)| token.end == range.end)?;
-            let chain = chain(context.text, &context.tokens, last).filter(|chain| chain.start == range.start)?;
-            Some(self.receiver(context, index, &chain, values))
+            let last = tokens.iter().position(|(_, token)| token.end == range.end)?;
+            let mut first = tokens.iter().position(|(_, token)| token.start == range.start)?;
+            let mut references = Vec::new();
+            while punct(tokens, first, b'&') {
+                first += 1;
+                let mutable = context.text.get(tokens.get(first)?.1.clone()) == Some("mut");
+                first += usize::from(mutable);
+                references.push(mutable);
+            }
+            let start = tokens.get(first)?.1.start;
+            let chain = chain(context.text, tokens, last).filter(|chain| chain.start == start)?;
+            let reference = |ty, mutable| match ty {
+                Ty::Unknown => ty,
+                ty => Ty::Ref(mutable, Box::new(ty)),
+            };
+            let ty = self.receiver(context, index, &chain, values);
+            Some(references.into_iter().rev().fold(ty, reference))
         };
         if let Some(value) = &local.value {
             return typed(value).unwrap_or(Ty::Unknown);

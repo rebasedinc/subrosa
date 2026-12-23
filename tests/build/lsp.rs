@@ -2529,12 +2529,15 @@ fn completion_lists_the_names_in_scope() {
 /// `impl`, of the module of the cursor and of its parent, and a path after a primitive type lists its constants and
 /// functions. A member that fits the place comes first: its name equals the struct field or the `let` that it fills,
 /// or its type is the `bool` that `if` or `||` after an operand expects. The `||` of a closure expects no `bool`.
+/// After an edit that gives a local another value, that local and each local that takes its value have the new type. Each
+/// other local keeps its type, also after a second edit.
 /// Catches a private field or method of another module or crate, a missing trait method or `Deref` step, a wrong type
 /// after a call or a field, a missing method of a primitive type or of a literal, a wrong group order, a new local with
-/// no type, a list in a comment, a receiver after `:` or in parentheses with no type, a path head `Self`, `self`,
-/// `super` or a primitive type that names nothing, a private function of another module after a type, and a check of the fixture
-/// that ends with an internal error of rustc: with no diagnostic, the forced trimmed print of a binding of a variant or
-/// a method item asks for the trimmed paths.
+/// no type, the saved type of a local with another value, a lost type after an edit in another place, a list in a
+/// comment, a receiver after `:` or in parentheses with no type, a path head `Self`, `self`, `super` or a primitive type
+/// that names nothing, a private function of another module after a type, and a check of the fixture that ends with an
+/// internal error of rustc: with no diagnostic, the forced trimmed print of a binding of a variant or a method item asks
+/// for the trimmed paths.
 /// Oracle: the visibility and method rules of the Rust reference applied by hand to the fixture, and the methods that
 /// the documentation of the standard library gives to `Vec`, `[T]`, `slice::Iter`, `String`, `str` and `u32`.
 #[test]
@@ -2550,8 +2553,8 @@ fn completion_lists_the_members_of_a_receiver() {
                self.names.len() as u32\n    }\n\n    fn ready(&self) -> bool {\n        self.names.is_empty()\n    \
                }\n}\n\nfn main() {\n    let pair = Pair {\n        left: \
                shapes::Square::new(2),\n        names: vec![String::from(\"a\")],\n    };\n    let text = \
-               String::from(\"x\");\n    let wrap = Some;\n    let make = shapes::Square::new;\n    \
-               println!(\"{} {} {} {:?} {} {}\", pair.total(), pair.left.describe(), text.len(), wrap(1), \
+               String::from(\"x\");\n    let view = &text;\n    let wrap = Some;\n    let make = shapes::Square::new;\n    \
+               println!(\"{} {} {} {:?} {} {}\", pair.total(), pair.left.describe(), view.len(), wrap(1), \
                make(3).area(), pair.ready());\n}\n";
     let (mut server, _) = saved_with_leaf(&root, app);
     let main = uri(&root, "one/src/main.rs");
@@ -2606,6 +2609,18 @@ fn completion_lists_the_members_of_a_receiver() {
         (body, "let flag = (pair.total() > 1) || pair.", &[("ready", 2)], false),
         (body, "let total = || pair.", &[("left", 5)], false),
         (body, "let area = shapes::Square::", &[("area", 2)], false),
+        (
+            body,
+            "let fresh = &pair.names; fresh.it",
+            &[("iter", 2), ("iter_mut", 2)],
+            false,
+        ),
+        (
+            body,
+            "let fresh = Pair { names: Vec::new(), ..pair }; fresh.re",
+            &[("ready", 2)],
+            false,
+        ),
         (body, "missing.", &[], true),
         (body, "// pair.", &[], false),
     ];
@@ -2618,6 +2633,38 @@ fn completion_lists_the_members_of_a_receiver() {
         });
         let expected: Vec<_> = (expected.iter()).map(|&(name, kind)| (name.to_owned(), kind)).collect();
         assert_eq!((names, missing), (expected, incomplete), "{typed}");
+    }
+    // Another edit above the receiver: a new import, and a value of another type.
+    for (version, old, new, anchor, typed, expected) in [
+        (
+            100,
+            "mod shapes",
+            "use std::fmt;\n\nmod shapes",
+            total,
+            "self.re",
+            ("ready", 2),
+        ),
+        (
+            101,
+            "String::from(\"x\")",
+            "&pair.names",
+            body,
+            "text.iter_m",
+            ("iter_mut", 2),
+        ),
+        (
+            102,
+            "String::from(\"x\")",
+            "&pair.names",
+            body,
+            "view.iter_m",
+            ("iter_mut", 2),
+        ),
+    ] {
+        let app = app.replacen(old, new, 1);
+        let (names, _) = completed(&mut server, &main, version, (&app, anchor, typed));
+        let expected = (expected.0.to_owned(), expected.1);
+        assert_eq!(names.first(), Some(&expected), "{typed}");
     }
     server.close();
 }

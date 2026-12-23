@@ -954,8 +954,9 @@ impl Facts {
     ///
     /// SR8302 for a path in a file that no current result holds.
     pub(crate) async fn complete(
-        &self,
+        &mut self,
         runtime: &rt::Context,
+        open: &[Open<'_>],
         (file, text): (&Path, &str),
         at: usize,
         document: Option<&super::syntax::Document<'_>>,
@@ -969,7 +970,10 @@ impl Facts {
         let start = name_start(bytes, end);
         let before = |back: usize| start.checked_sub(back).and_then(|at| bytes.get(at));
         if before(1) == Some(&b'.') && before(2) != Some(&b'.') {
-            return Ok(self.members(runtime, (file, text), start..end, edition, &tree).await);
+            let mut changes = Changes::new();
+            self.changes(runtime, open, &[file], &mut changes).await;
+            let document = (file, text, edit_of(&changes, file));
+            return Ok(self.members(runtime, document, start..end, edition, &tree).await);
         }
         let Some((segments, prefix)) = qualified(text, start..end) else {
             return Ok(self
@@ -1365,21 +1369,21 @@ impl Facts {
         Some((saved, at, (head, tail)))
     }
 
-    /// Map the cursor to its saved module. Member lookup also needs the lengths of the saved file and equal ends.
+    /// Map the cursor to its saved module. Member lookup also needs the saved file and the lengths of its equal ends.
     async fn cursor(
         &self,
         runtime: &rt::Context,
         holders: &[(usize, u32)],
         (file, text): (&Path, &str),
         at: usize,
-    ) -> (Option<&Definition>, Option<(usize, usize, usize)>) {
+    ) -> (Option<&Definition>, Option<(rt::Bytes, usize, usize)>) {
         if holders.is_empty() {
             return (None, None);
         }
         let Some((saved, at, (head, tail))) = self.saved_at(runtime, (file, text), at).await else {
             return (None, None);
         };
-        (self.module(holders, at), Some((saved.len(), head, tail)))
+        (self.module(holders, at), Some((saved, head, tail)))
     }
 
     /// The definition with the `DefPathHash` `id`.

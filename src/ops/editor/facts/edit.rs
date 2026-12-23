@@ -813,6 +813,12 @@ impl Edit {
         Some(to.start + (range.start - from.start)..to.start + (range.end - from.start))
     }
 
+    /// Whether no edit can change the type that a receiver has at byte `at` of the edited text.
+    pub(super) fn settled(&self, at: usize) -> bool {
+        let mut functions = (self.functions.iter()).filter(|function| holds(&function.item, &(at..at)));
+        !self.outside && functions.all(|function| at <= function.start)
+    }
+
     /// How the name at byte `at` of the edited `text` answers.
     pub(super) fn request(&self, text: &str, at: usize) -> Result<Position, Diagnostic> {
         let again = |reason: &str| declined(reason).help("save the file, then ask again");

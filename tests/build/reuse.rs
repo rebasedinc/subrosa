@@ -1431,7 +1431,7 @@ fn an_inherited_temporary_variable_can_turn_a_pass_into_a_failure() {
     }
 }
 
-/// Two traces without a result can skip the next trace across sessions and causes. The process must still run.
+/// Two traces without a result can skip the next trace across callers and causes. The process must still run.
 /// A seed, verification or a new argument must restore tracing for both private and shared processes.
 #[test]
 fn two_unsaved_passes_skip_only_the_trace_of_the_same_launch() {
@@ -1441,11 +1441,11 @@ fn two_unsaved_passes_skip_only_the_trace_of_the_same_launch() {
             r#"
 #[test]
 fn changing() {
-    match std::env::var("SSH_CONNECTION").unwrap().as_str() {
+    match std::env::var("CALLER").unwrap().as_str() {
         "write" => std::fs::write("outside", "one").unwrap(),
         "socket" => drop(std::net::UdpSocket::bind("127.0.0.1:0").unwrap()),
         "clean" => (),
-        _ => panic!("the fresh process saw the new session"),
+        _ => panic!("the fresh process saw the new value"),
     }
 }
 "#,
@@ -1457,14 +1457,14 @@ fn changing() {
             );
         }
         age(&scratch.0);
-        let run = |session: &str, args: &[&str], result: &str| {
+        let run = |caller: &str, args: &[&str], result: &str| {
             let output = scratch
                 .command(&[&["--format", "json", "test"][..], args].concat())
-                .env("SSH_CONNECTION", session)
+                .env("CALLER", caller)
                 .output()
                 .unwrap();
             let text = String::from_utf8(output.stdout).unwrap();
-            assert_eq!(output.status.code(), Some(i32::from(session == "fail")), "{text}");
+            assert_eq!(output.status.code(), Some(i32::from(caller == "fail")), "{text}");
             let case = Json::parse(records(&text, "case")[0]);
             let decision = case.get("reuse");
             assert_eq!(*case.get("reused"), Json::Null, "{text}");
@@ -1518,24 +1518,24 @@ fn an_untraced_shared_test_keeps_its_private_environment() {
     }
 }
 
-/// Only the grandchild checks the session. A stale pass would hide its failure after a new login.
+/// Only the grandchild reads the variable. A stale pass would hide its failure after the value changes.
 #[test]
-fn a_grandchild_observes_a_changed_session() {
+fn a_grandchild_observes_a_changed_variable() {
     let scratch = reuse_cases(
-        "session-tree",
+        "variable-tree",
         r#"
-#[test] fn login() {
+#[test] fn reads() {
     use std::{env, process::Command};
     let next = match env::var("DEPTH").as_deref() {
         Err(env::VarError::NotPresent) => "child",
         Ok("child") => "grandchild",
         Ok("grandchild") => {
-            assert_eq!(env::var("SSH_CONNECTION").unwrap(), "first");
+            assert_eq!(env::var("CALLER").unwrap(), "first");
             return;
         }
         other => panic!("{other:?}"),
     };
-    let status = Command::new(env::current_exe().unwrap()).args(["--exact", "login"])
+    let status = Command::new(env::current_exe().unwrap()).args(["--exact", "reads"])
         .env("DEPTH", next).status().unwrap();
     assert!(status.success());
 }
@@ -1548,7 +1548,7 @@ fn a_grandchild_observes_a_changed_session() {
     ] {
         let output = scratch
             .command(&["--format", "json", "test"])
-            .env("SSH_CONNECTION", value)
+            .env("CALLER", value)
             .output()
             .unwrap();
         let text = String::from_utf8(output.stdout).unwrap();
@@ -1569,7 +1569,7 @@ fn a_case_that_enumerates_its_environment_sees_a_changed_value() {
     let cases = r#"#[test]
 fn reads_environment() {
     let _ = std::fs::read("fixture").unwrap();
-    let value = std::env::vars_os().find(|(name, _)| name == "SSH_CLIENT").unwrap().1;
+    let value = std::env::vars_os().find(|(name, _)| name == "CALLER").unwrap().1;
     assert_eq!(value, "before");
 }
 "#;
@@ -1583,9 +1583,8 @@ fn reads_environment() {
     let run = |value, code, outcome| {
         let ran = scratch
             .command(&["--format", "json", "test", "-p", "util", "test:reads_environment"])
-            .env("SSH_CLIENT", value)
-            .env("SSH_CONNECTION", value)
-            .env("XDG_SESSION_ID", value)
+            .env("CALLER", value)
+            .env("TERMINAL", value)
             .output()
             .unwrap();
         let stdout = String::from_utf8(ran.stdout).unwrap();
@@ -1606,7 +1605,7 @@ fn reads_environment() {
     let why = explain(&scratch, "reads_environment");
     assert_eq!(why.get("previous").text(), "environment-changed");
     assert_eq!(why.get("result").text(), "failed");
-    let names = ["SSH_CLIENT", "SSH_CONNECTION", "XDG_SESSION_ID"];
+    let names = ["CALLER", "TERMINAL"];
     assert_eq!(why.get("environment").get("changed").texts(), names);
     let human = scratch.sr(&["why", "reuse", "reads_environment"]);
     let text = String::from_utf8(human.stdout).unwrap();
@@ -1614,41 +1613,52 @@ fn reads_environment() {
     assert!(!text.contains("before") && !text.contains("after"), "{text}");
 }
 
-/// The manifest and CLI together remove inherited values before launch. No case can see one through enumeration.
-/// A changed native value must invalidate both passes. The last report explains the change even after the notes go.
+/// Contract (`docs/agents/test.md`): no test inherits a variable that names the login or the shell of its caller, so a new
+/// SSH session or a `cd` keeps each pass with no setting. The manifest and the CLI remove more values before the launch.
+/// Catches such a variable that a case reads by its name or through enumeration, which loses each pass on Linux. A
+/// changed native value must invalidate both passes. The last report explains the change even after the notes go.
 #[test]
-fn session_controls_and_historical_changes_share_one_environment() {
+fn a_new_login_or_shell_keeps_each_pass_and_other_changes_name_their_variables() {
+    let unset = [
+        "SSH_CLIENT",
+        "SSH_CONNECTION",
+        "SSH_TTY",
+        "XDG_SESSION_ID",
+        "OLDPWD",
+        "SHLVL",
+        "_",
+        "MANIFEST",
+        "COMMAND",
+    ];
     let scratch = reuse_cases(
         "test-sessions",
-        r#"
-#[test] fn one() {
-    for key in ["SSH_CLIENT", "SSH_CONNECTION", "XDG_SESSION_ID"] {
-        assert_eq!(std::env::var_os(key), None);
-    }
-    assert!(!std::env::vars_os().any(|(key, _)| key == "SSH_CLIENT"));
-}
-#[test] fn two() { one(); }
-"#,
+        &format!(
+            r#"
+#[test] fn one() {{
+    for unset in {unset:?} {{
+        assert_eq!(std::env::var_os(unset), None);
+        assert!(!std::env::vars_os().any(|(key, _)| key == unset));
+    }}
+}}
+#[test] fn two() {{ one(); }}
+"#
+        ),
     );
     let manifest = fs::read_to_string(scratch.0.join("subrosa.toml")).unwrap();
     scratch.write(
         "subrosa.toml",
-        &format!("{manifest}\n[test]\nunset-env = [\"SSH_CLIENT\"]\n"),
+        &format!("{manifest}\n[test]\nunset-env = [\"MANIFEST\"]\n"),
     );
     age(&scratch.0);
     let run = |session: &str, phase: u8, extra: &[&str]| {
-        let args = [
-            "--format",
-            "json",
-            "test",
-            "--unset-env",
-            "SSH_CONNECTION",
-            "--unset-env",
-            "XDG_SESSION_ID",
-        ];
+        let args = ["--format", "json", "test", "--unset-env", "COMMAND"];
         let mut command = scratch.command(&[&args[..], extra].concat());
-        let client = if cfg!(windows) { "ssh_client" } else { "SSH_CLIENT" };
-        for key in [client, "SSH_CONNECTION", "XDG_SESSION_ID"] {
+        for key in unset {
+            let key = if cfg!(windows) {
+                key.to_lowercase()
+            } else {
+                key.to_owned()
+            };
             command.env(key, session);
         }
         #[cfg(unix)]

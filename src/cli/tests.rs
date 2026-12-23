@@ -408,7 +408,7 @@ fn the_reference_pages_hold_each_command_code_key_and_variable() {
         ),
         (
             "manifest-keys",
-            "b3:a3506d8b6a8c64c9e9284736b10daa4426a547594c2fc83e534bd0ec495df6bc",
+            "b3:b83df07302288b369e9dab9fc7cd978ceb53c8173285cb95989c578f138880ff",
         ),
         (
             "configuration",

@@ -1032,8 +1032,8 @@ async fn build(
     }
     let unset: Vec<_> = parsed.values("unset-env").collect();
     if unset.iter().any(|name| !crate::sys::process::variable_name(name)) {
-        let error =
-            Diagnostic::error("SR0004", "`--unset-env` takes a variable name").help("give a name such as `SSH_CLIENT`");
+        let error = Diagnostic::error("SR0004", "`--unset-env` takes a variable name")
+            .help("give a name such as `SSH_AUTH_SOCK`");
         return Err(fail(error, EXIT_USAGE));
     }
     let tests = |class| {

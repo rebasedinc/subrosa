@@ -7,11 +7,11 @@ Inspect the last recorded test run before another terminal replaces it.
    Read `Previous` to see why the test ran. Read `Result` to see if Subrosa can reuse the result.
 3. For environment changes, look for added, removed or changed variable names. Subrosa never prints their values here.
 
-On Linux, tests can read the whole environment. A new SSH session can change it even when the code stays the same.
+On Linux, tests can read the whole environment. A changed variable can invalidate a pass even when the code stays the same.
 
 An untraced test still runs. Subrosa can skip tracing after a clock or host entropy read if the inputs still match.
 It also skips tracing when two consecutive traced runs pass without a saved result for the same launch.
-The causes can differ. A new SSH session alone does not cancel this second rule.
+The causes can differ.
 Use `sr test --verify-reuse` to trace these tests again.
 
 ## Check child processes and nested builds
@@ -19,13 +19,17 @@ Use `sr test --verify-reuse` to trace these tests again.
 Wait for each child process before the test returns.
 If you stop a child, wait for it to exit. A nested build that writes outside the test's private directory also prevents reuse.
 
-## Keep a session change out of a test
+## Keep a variable out of a test
 
-Remove a variable only if the test and its child processes can run without it.
-For example, run this command in each SSH session from the same Cargo workspace.
+Tests never inherit the variables that name your login or your shell. They are `SSH_CLIENT`, `SSH_CONNECTION`, `SSH_TTY`,
+`XDG_SESSION_ID`, `OLDPWD`, `SHLVL` and `_`. So a new SSH session or a `cd` keeps your saved passes.
+On Linux, `PWD` stays an input. Run the command from the same directory.
+
+Remove another variable only if the test and its child processes can run without it.
+For example, a forwarded SSH agent gets a new socket in each session.
 
 ```sh
-sr test --locked --unset-env SSH_CLIENT --unset-env SSH_CONNECTION --unset-env XDG_SESSION_ID
+sr test --locked --unset-env SSH_AUTH_SOCK
 ```
 
 Add `--verify-reuse` to the same command to [check the saved passes](verify-test-reuse.md).
@@ -33,7 +37,7 @@ For a permanent setting, add the list to the root `subrosa.toml` after import.
 
 ```toml
 [test]
-unset-env = ["SSH_CLIENT", "SSH_CONNECTION", "XDG_SESSION_ID"]
+unset-env = ["SSH_AUTH_SOCK"]
 ```
 
 The same `--unset-env` options work with `sr ci`. Builds keep their inputs.

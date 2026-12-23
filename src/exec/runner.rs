@@ -57,6 +57,19 @@ use crate::{
     toolchain::{Lowering, Mode},
 };
 
+/// The variables that name one login or one shell of the caller. No test inherits them, so a new SSH session, a `cd` or
+/// a script keeps each saved pass. A Linux test can read its environment with no call that the tracer sees, so its pass
+/// keys each variable that it gets.
+const CALLER: [&str; 7] = [
+    "OLDPWD",
+    "SHLVL",
+    "SSH_CLIENT",
+    "SSH_CONNECTION",
+    "SSH_TTY",
+    "XDG_SESSION_ID",
+    "_",
+];
+
 /// What `sr test` and `sr bench` ask of the run units of an operation, which the operation lends in the `Report`, and
 /// what each run unit gave.
 #[derive(Debug, Default)]
@@ -121,10 +134,9 @@ fn bundle_fixture() -> Failure {
 impl Tests {
     /// Apply the root policy once, before thread selection, inventory and execution.
     pub(crate) fn configure(&mut self, settings: &TestSettings) {
-        if !settings.unset_env.is_empty() {
-            self.env
-                .retain(|(name, _)| !settings.unset_env.iter().any(|key| same_variable(name, key)));
-        }
+        let unset = || CALLER.into_iter().chain(settings.unset_env.iter().map(String::as_str));
+        self.env
+            .retain(|(name, _)| !unset().any(|key| same_variable(name, key)));
         self.settings.clone_from(settings);
     }
 

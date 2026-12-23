@@ -773,7 +773,7 @@ const TEST: &[ManifestKey] = &[
     ),
     key(
         "unset-env",
-        "A list of variables that tests do not inherit. For example, use `unset-env = [\"SSH_CONNECTION\"]`. The build keeps its inputs. The project and runner can still set these variables.",
+        "A list of variables that tests do not inherit. For example, use `unset-env = [\"SSH_AUTH_SOCK\"]`. The build keeps its inputs. The project and runner can still set these variables.",
     ),
     key("groups", "Each group of tests, by name, with its settings."),
 ];

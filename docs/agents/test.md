@@ -17,7 +17,9 @@ Pass harness arguments after `--`. The default selection includes library doctes
 
 ## Test environment
 
-Repeat `--unset-env NAME` on `sr test` or `sr ci` to remove inherited test variables.
+Tests never inherit `SSH_CLIENT`, `SSH_CONNECTION`, `SSH_TTY`, `XDG_SESSION_ID`, `OLDPWD`, `SHLVL` or `_`.
+A new SSH session or a `cd` keeps saved passes. On Linux, `PWD` stays an input: run from the same directory.
+Repeat `--unset-env NAME` on `sr test` or `sr ci` to remove other inherited test variables.
 The names add to `[test] unset-env` in the root `subrosa.toml`. Builds keep their inputs.
 Project and runner settings can supply values. Cargo ignores this setting after export.
 

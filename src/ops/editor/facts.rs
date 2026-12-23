@@ -1735,18 +1735,23 @@ fn rank(query: &str, name: &str) -> Option<u8> {
 }
 
 /// [`rank`] of the name `name` of an item that is not in scope, for the letters `typed`, which `query` has in lower case.
-/// There are many such items. So each letter follows the letter before it or starts a word of the name, an upper-case
-/// letter is only itself, and fewer than three letters match only the start of the name. `cut` tells that a name needs
-/// more letters.
+/// There are many such items. So each letter follows the letter before it or starts a word of the name, and fewer than
+/// three letters match only the start of the name. With an upper-case letter in `typed`, each letter has its case. `cut`
+/// tells that a name needs more letters.
 fn distant((typed, query): (&str, &str), name: &str, cut: &Cell<bool>) -> Option<u8> {
     let rank = rank(query, name).filter(|_| !query.is_empty())?;
     let letters: Vec<char> = name.chars().collect();
+    let cased = typed.contains(char::is_uppercase);
     let same = |at: usize, letter: char| {
-        letters
-            .get(at)
-            .is_some_and(|&own| own == letter || own.to_lowercase().eq([letter]))
+        let own = letters.get(at);
+        own.is_some_and(|&own| own == letter || !cased && own.to_lowercase().eq([letter]))
     };
-    let starts = |at: &usize| *at == 0 || letters[*at].is_uppercase() || letters[*at - 1] == '_';
+    let upper = |at: usize| letters.get(at).is_some_and(|letter| letter.is_uppercase());
+    // The last capital of `HTTPServer` starts its second word, and no other letter of `PATH` starts one.
+    let starts = |&at: &usize| {
+        let word = |at: usize| !upper(at - 1) || letters.get(at + 1).is_some_and(|next| next.is_lowercase());
+        at == 0 || letters[at - 1] == '_' || upper(at) && word(at)
+    };
     // The places after the last letter that matched.
     let mut ends = Vec::new();
     for (index, letter) in typed.chars().enumerate() {

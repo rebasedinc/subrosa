@@ -2926,8 +2926,9 @@ fn inserted(text: &str, edits: &Json) -> String {
 /// granularity, their groups and their order, and no edit replaces text. An item in scope needs no import, and a `use`
 /// item, an attribute and a new name take none.
 /// Catches a private item, an item that only a longer path or no path reaches, a path through a `prelude`, an import of an
-/// item in scope, a second `use` item of one crate, an import in the wrong group or module, before the license or between
-/// an item and its comment, and a changed line end.
+/// item in scope, a constant whose capitals match typed lower-case letters after a capital, a second `use` item of one
+/// crate, an import in the wrong group or module, before the license or between an item and its comment, and a changed
+/// line end.
 /// Oracle: the visibility rules of the Rust reference applied by hand to the fixture, and the import rules of
 /// rust-analyzer (`insert_use.rs`: crate granularity with a guess from the file, groups, order) applied by hand.
 #[test]
@@ -2935,7 +2936,8 @@ fn completion_adds_the_import_of_a_name() {
     let root = Scratch::new("lsp-import");
     root.write(
         "util/src/lib.rs",
-        "#![allow(dead_code)]\n\npub mod shapes {\n    pub struct Circle;\n    struct Hexagon;\n    pub(crate) struct Octagon;\n\n    \
+        "#![allow(dead_code)]\n\npub mod shapes {\n    pub struct Circle;\n    pub const CIRCLE_MAX: u8 = 1;\n    \
+         struct Hexagon;\n    pub(crate) struct Octagon;\n\n    \
          pub mod prelude {\n        pub use super::Circle;\n    }\n\n    pub mod deep {\n        pub struct Cuboid;\n    }\n\n    \
          pub use self::deep::Cuboid as Block;\n\n    pub const fn circumference() {}\n\n    \
          pub trait Area {\n        fn surface(&self) {}\n    }\n\n    impl Area for Circle {}\n}\n\nmod inner {\n    pub struct \
@@ -2980,6 +2982,7 @@ fn completion_adds_the_import_of_a_name() {
         ("swin", &["crate::tools::swing"]),
         ("Rusty", &[]),
         ("Circl", &["util::shapes::Circle"]),
+        ("circle_m", &["util::shapes::CIRCLE_MAX"]),
         ("circumf", &["util::shapes::circumference"]),
         ("Hexag", &[]),
         ("Octag", &[]),
@@ -2997,10 +3000,14 @@ fn completion_adds_the_import_of_a_name() {
         ("#[derive(Hamm", &[]),
     ] {
         let (imports, _) = listed(allowed, "done();", typed);
-        let found: Vec<_> = imports.iter().map(|(path, _)| path.as_str()).collect();
-        let exact = found.iter().take(paths.len()).copied().collect::<Vec<_>>();
-        assert_eq!(exact, paths, "{typed}: {found:?}");
-        assert!(!paths.is_empty() || found.is_empty(), "{typed}: {found:?}");
+        // The standard library can have more items that match.
+        let all: Vec<_> = imports.iter().map(|(path, _)| path.as_str()).collect();
+        let (known, more) = all.split_at(paths.len().min(all.len()));
+        assert_eq!(known, paths, "{typed}: {all:?}");
+        let more = more
+            .iter()
+            .filter(|path| !path.starts_with("std::") || paths.is_empty());
+        assert_eq!(more.count(), 0, "{typed}: {all:?}");
     }
     // The text before the body, the name, and the text before the body with its import.
     for (header, typed, expected) in [

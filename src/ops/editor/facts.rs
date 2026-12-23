@@ -33,7 +33,7 @@ use crate::{
     project::{self, Edition, config},
     store::Store,
     sys::{fs::EntryKind, rt},
-    toolchain::Mode,
+    toolchain::{Mode, no_dist},
 };
 
 mod calls;
@@ -307,11 +307,11 @@ fn declined(reason: &str) -> Diagnostic {
     Diagnostic::error("SR8302", reason)
 }
 
-/// `failure` of a read in the project at `root`. With no lock there, no check ran, and the plan can need a toolchain
-/// that only a check installs, because a read installs nothing.
+/// `failure` of a read in the project at `root`. With no lock there, or with no toolchain in the store, no check ran: a
+/// read has no dist, because it installs nothing.
 async fn unchecked(runtime: &rt::Context, root: &Path, failure: Failure) -> Failure {
     let lock = root.join(crate::LOCK);
-    match runtime.blocking(0, move || lock.exists()).await {
+    match runtime.blocking(0, move || lock.exists()).await && failure != [no_dist()] {
         true => failure,
         false => vec![declined("no current check result holds this file").help("save the file, or run `sr check`")],
     }

@@ -4,7 +4,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use super::{Item, Record, Sysroot, read};
+use super::{Item, Record, Sysroot, no_dist, read};
 use crate::{
     diagnostic::Diagnostic,
     digest::Sha256,
@@ -361,11 +361,12 @@ fn a_component_installs_once_for_each_store_and_each_file_once() {
 /// Contract: component-set views contain every recorded file at its path. Without
 /// `llvm-tools`, also places rustc's `lib/libLLVM*` under `lib/rustlib/<host>/lib`, and no other file of its `lib/`.
 /// Bytes remain equal. A path that two components hold is there once. The view of a new set is a new view, and each
-/// old view stays as it was. A view that exists installs nothing. Each view holds the files that rustup writes in
-/// `lib/rustlib`, so a test that reads the sysroot of its `rustc` finds them. Catches views shared across different
-/// sets or changed by new sets. Catches lost libLLVM links, a link of `lib/librustc_driver*`, archive views instead of
-/// component views, per-view installs, and a view with no rustup file. Oracle: `cases.txt` of `make.py`, the layout of
-/// the toolchain install, the files of rustup ([`rustup`]), and the log of the origin.
+/// old view stays as it was. A view that exists installs nothing. An engine with no key `dist`, as that of an editor,
+/// takes such a view and makes none. Each view holds the files that rustup writes in `lib/rustlib`, so a test that reads
+/// the sysroot of its `rustc` finds them. Catches views shared across different sets or changed by new sets. Catches lost
+/// libLLVM links, a link of `lib/librustc_driver*`, archive views instead of component views, per-view installs, and a
+/// view with no rustup file. Catches an editor that finds no toolchain that subrosa installed. Oracle: `cases.txt` of
+/// `make.py`, the layout of the toolchain install, the files of rustup ([`rustup`]), and the log of the origin.
 #[test]
 fn a_view_of_a_new_set_leaves_each_old_view_as_it_was() {
     let scratch = Scratch::new("views");
@@ -422,6 +423,16 @@ fn a_view_of_a_new_set_leaves_each_old_view_as_it_was() {
     assert_eq!(tree(&first), before);
     set.retain(|component| component.target != "b");
     assert_eq!(sysroot(&store, &dist, &set), first);
+    let read = |set: &[Component]| {
+        Runtime::new().unwrap().run(async |runtime| {
+            let mut engine = engine(runtime, &store, &dist);
+            engine.lend(Settings(Vec::new()));
+            let view = engine.get::<Sysroot>(runtime, &keyed(&store, set.to_vec())).await;
+            view.map(|view| (*view).clone())
+        })
+    };
+    assert_eq!(read(&set), Ok(first));
+    assert_eq!(read(&set[..1]), Err(vec![no_dist()]));
     let requests = origin::taken(&log);
     assert_eq!(requests.len(), 3, "{requests:?}");
 }

@@ -32,11 +32,15 @@ use crate::model::hash::FastSet;
 use crate::{
     diagnostic::Diagnostic,
     digest::{B3, Sha256},
-    engine::{Counts, Cx, Failure, Query, inputs::Written},
+    engine::{
+        Counts, Cx, Failure, Query,
+        inputs::{PathKind, Written},
+    },
     format::{
         lock,
         tar::{self, Event},
     },
+    project::config::Machine,
     source::{
         Location, Origins,
         archive::{self, Body, Failed, Reading, Refused, Source},
@@ -84,7 +88,13 @@ impl Query for Sysroot {
     type Value = PathBuf;
 
     async fn compute(cx: &mut Cx<'_>, (manifest, components): &Self::Key) -> Result<PathBuf, Failure> {
-        let (store, net, dist) = installer(cx).await?;
+        let (store, place) = installer(cx).await?;
+        let Some((net, dist)) = place else {
+            // The check that made the view verified it.
+            let view = held(&store, *manifest, components);
+            let found = cx.get::<PathKind>(&view).await?.is_some();
+            return found.then_some(view).ok_or_else(|| vec![no_dist()]);
+        };
         let (view, paths) = view(
             cx.runtime(),
             (&net, &store, &dist),
@@ -234,16 +244,17 @@ pub(crate) fn held_by(store: &Store, views: &[PathBuf]) -> Vec<PathBuf> {
 /// the channel manifest offers each.
 pub(super) const COMPONENTS: [&str; 5] = ["rustc", "rust-std", "cargo", "rustfmt", "clippy"];
 
-/// Components installed for a selection, with their dist, sorted by ID: those of [`COMPONENTS`]. Each view of a build
-/// holds the three tools, so a build script or a test that runs one of them runs that of the lock, as under rustup.
-/// `None` when the lock records no toolchain, a machine key names a local toolchain for the selection, or rustup holds it.
+/// Components installed for a selection, sorted by ID: those of [`COMPONENTS`]. With them the dist, except in an engine
+/// that installs nothing. Each view of a build holds the three tools, so a build script or a test that runs one of them
+/// runs that of the lock, as under rustup. `None` when the lock records no toolchain, a machine key names a local
+/// toolchain for the selection, or rustup holds it.
 #[derive(Debug)]
 pub(crate) struct Install;
 
 impl Query for Install {
     const NAME: &'static str = "Install";
     type Key = Selection;
-    type Value = Option<(Location, Vec<Component>)>;
+    type Value = Option<(Option<Location>, Vec<Component>)>;
 
     async fn compute(cx: &mut Cx<'_>, selection: &Selection) -> Result<Self::Value, Failure> {
         let Some(pin) = &selection.pin else {
@@ -253,8 +264,8 @@ impl Query for Install {
             return Ok(None);
         }
         let set = base(cx, pin).await?;
-        let (_, _, dist) = installer(cx).await?;
-        Ok(Some((dist, set)))
+        let (_, place) = installer(cx).await?;
+        Ok(Some((place.map(|(_, dist)| dist), set)))
     }
 }
 
@@ -304,28 +315,6 @@ pub(super) async fn toolchain(
     Ok(Some((located, set)))
 }
 
-/// The view that [`toolchain`] gives for the lock record `pin`, when an earlier command made it. It reads the store
-/// alone. `None` when the store lacks the channel manifest or the view.
-///
-/// # Errors
-///
-/// The errors of [`base`].
-#[cfg(feature = "editor")]
-pub(super) async fn installed(cx: &mut Cx<'_>, pin: &lock::Toolchain) -> Result<Option<PathBuf>, Failure> {
-    let Some(store) = cx.store().map(|store| Store::new(store.to_path_buf())) else {
-        return Ok(None);
-    };
-    // Without the manifest, `base` reads the dist.
-    if super::channel::held(cx, pin.manifest).await.is_none() {
-        return Ok(None);
-    }
-    let set = base(cx, pin).await?;
-    let view = held(&store, pin.manifest, &set);
-    let rustc = view.join("bin").join(discover::RUSTC);
-    let kind = cx.get::<crate::engine::inputs::PathKind>(&rustc).await?;
-    Ok(kind.is_some().then_some(view))
-}
-
 /// SR2001 for a component that the channel manifest of the toolchain `name` lacks for `target`, or SR2003 for a
 /// standard library that it lacks.
 pub(super) fn lacks(name: &str, component: &str, target: &str) -> Diagnostic {
@@ -359,7 +348,7 @@ pub(super) async fn published(
         Some(bytes) => bytes,
         None => {
             let Some(dist) = crate::resolve::dist(cx).await? else {
-                return Err(installer(cx).await.err().unwrap_or_default());
+                return Err(vec![no_dist()]);
             };
             // The dist keeps the manifest of each date, of each name of its channel.
             let path = super::manifest(&pin.channel).unwrap_or_default();
@@ -419,13 +408,14 @@ pub(crate) fn host() -> Option<String> {
     }
 }
 
-/// What an install reads: the store, the client of the network, and the dist.
+/// The store, with the client of the network and the dist that an install reads. An engine with no key `dist` installs
+/// nothing, so it has neither, and only the views that a check made serve it.
 ///
 /// # Errors
 ///
-/// SR5001 with no store, and SR2001 with no dist.
-async fn installer(cx: &mut Cx<'_>) -> Result<(Store, Arc<Net>, Location), Failure> {
-    let dist = crate::resolve::dist(cx).await?;
+/// SR5001 with no store, and SR2001 with an empty `dist` or no client.
+async fn installer(cx: &mut Cx<'_>) -> Result<(Store, Option<(Arc<Net>, Location)>), Failure> {
+    let key = cx.get::<Machine>(&"dist".to_owned()).await?;
     let net = cx.lent::<Origins>().map(|origins| Arc::clone(&origins.net));
     let Some(store) = cx.store().map(|store| Store::new(store.to_path_buf())) else {
         let error = Diagnostic::error(
@@ -434,16 +424,20 @@ async fn installer(cx: &mut Cx<'_>) -> Result<(Store, Arc<Net>, Location), Failu
         );
         return Err(vec![error]);
     };
-    match (net, dist) {
-        (Some(net), Some(dist)) => Ok((store, net, dist)),
-        _ => Err(vec![
-            Diagnostic::error(
-                "SR2001",
-                "subrosa installs a toolchain from a dist, and the key `dist` names none",
-            )
-            .help("set the machine key `dist` to `https://static.rust-lang.org/dist`, or to a mirror of it"),
-        ]),
+    match (net, key.as_deref()) {
+        (_, None) => Ok((store, None)),
+        (Some(net), Some(dist)) if !dist.is_empty() => Ok((store, Some((net, Location::parse(dist))))),
+        _ => Err(vec![no_dist()]),
     }
+}
+
+/// SR2001 for a machine with no dist.
+pub(crate) fn no_dist() -> Diagnostic {
+    Diagnostic::error(
+        "SR2001",
+        "subrosa installs a toolchain from a dist, and the key `dist` names none",
+    )
+    .help("set the machine key `dist` to `https://static.rust-lang.org/dist`, or to a mirror of it")
 }
 
 /// SR5002: a file effect of the toolchains of the store failed.

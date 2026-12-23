@@ -693,7 +693,9 @@ impl Session {
             .get::<crate::toolchain::Install>(runtime, &selection)
             .await
             .ok()?;
-        let (dist, components) = (*install).clone()?;
+        let (Some(dist), components) = (*install).clone()? else {
+            return None;
+        };
         // `Install` gives components only for a selection with a pin.
         let manifest = selection.pin.as_ref()?.manifest;
         if crate::toolchain::held(store, manifest, &components).is_dir() {

@@ -26,6 +26,8 @@ pub use discover::named as locked_rustup_name;
 pub(crate) use discover::{RUSTC, has_local, on_path, trial as rustup_trial};
 pub(crate) use facts::ArtifactName;
 pub use facts::{Facts, Sanitizer, Target};
+#[cfg(feature = "editor")]
+pub(crate) use install::no_dist;
 pub(crate) use install::{Install, Release, Requested, Sysroot, held, held_by, host};
 pub use lower::{Arg, Found, Lowering, Mode, Part, Sink, Symbol};
 

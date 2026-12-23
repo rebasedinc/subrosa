@@ -46,7 +46,10 @@ impl Query for Installed {
     async fn compute(cx: &mut Cx<'_>, selection: &Selection) -> Result<Self::Value, Failure> {
         let borrowed = cx.get::<Borrowed>(selection).await?;
         match (&*borrowed, &selection.pin) {
-            (None, Some(pin)) => super::install::installed(cx, pin).await,
+            (None, Some(_)) => match super::install::toolchain(cx, selection).await {
+                Err(errors) if errors == [super::no_dist()] => Ok(None),
+                found => Ok(found?.map(|(located, _)| located.sysroot)),
+            },
             (sysroot, _) => Ok(sysroot.clone()),
         }
     }

@@ -115,9 +115,7 @@ impl Server {
     /// Waits until each saved check that began has its complete result. Keeps each message that comes before.
     fn checked(&mut self) {
         while self.works.0 > self.works.1 {
-            if let Some(body) = self.message(120) {
-                self.pushed.push_back(body);
-            }
+            self.ended(self.works.0);
         }
     }
 

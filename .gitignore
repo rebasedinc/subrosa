@@ -21,4 +21,4 @@ justfile
 /scripts/tooling/
 /.config/images.toml
 .DS_Store
-docs/articles/my-article/editorial/
+/docs/articles/

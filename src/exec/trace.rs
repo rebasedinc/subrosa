@@ -1097,6 +1097,7 @@ pub(super) fn read(
                 Event::Joined(joined) => seen.sockets.join(&program, &joined),
                 Event::Closed(socket, time) => seen.sockets.close(socket, time),
                 Event::Peer(process, start) => seen.sockets.peers.push((program.clone(), (process, start))),
+                Event::Start(start) if telemetry(start.program, &program) => {}
                 Event::Start(start) if !failed.contains(start.token) => {
                     seen.started = true;
                     // A program below a directory that the trace leaves out is no input: the private temporary
@@ -1194,6 +1195,15 @@ fn linker(record: &trace::Record<'_>, parent: Option<&str>, developer: Option<&P
             b"clang" | b"clang++" => parent == Some("rustc") && !read_outside(),
             _ => false,
         }
+}
+
+/// Whether `program` is `VCTIP.EXE`, which the compiler and the linker of Microsoft (`parent`) start to send telemetry.
+/// It gives them nothing, so no output depends on it. Another helper can write the cache of the telemetry service at
+/// any time, so a run that keyed the cache would fail, or run again for nothing.
+fn telemetry(program: &[u8], parent: &str) -> bool {
+    let name = program.rsplit(|&byte| byte == b'/').next().unwrap_or_default();
+    name.eq_ignore_ascii_case(b"VCTIP.EXE")
+        && (parent.eq_ignore_ascii_case("cl.exe") || parent.eq_ignore_ascii_case("link.exe"))
 }
 
 /// Gives the tracer of this subrosa what the run with records at `prefix` did, as `events` in the form of a record, so

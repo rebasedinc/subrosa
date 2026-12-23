@@ -5,6 +5,7 @@
 // - `cut`: it opens the file `../cut` of the test to write, which waits until the kill: on Unix the file is a pipe that
 //   no process reads, and on Windows a second child holds it under a batch oplock and never gives it up. The script ends
 //   once the child is about to open it, so the tree kills the child inside the open.
+// - `telemetry`: it waits as for `linger`. The script copies itself as `link.exe`, which starts the child as `VCTIP.EXE`.
 use std::{
     env, fs,
     path::Path,
@@ -26,7 +27,8 @@ fn main() {
     let out = env::var("OUT_DIR").unwrap();
     let out = Path::new(&out);
     let mode = fs::read_to_string("mode").unwrap();
-    let start = |role: &str| Command::new(env::current_exe().unwrap()).arg(role).spawn().unwrap();
+    let own = env::current_exe().unwrap();
+    let start = |program: &Path, role: &str| Command::new(program).arg(role).spawn().unwrap();
     match env::args().nth(1).as_deref() {
         Some("child") => {
             let input = fs::read("input.txt").unwrap();
@@ -44,13 +46,23 @@ fn main() {
         }
         #[cfg(windows)]
         Some("holder") => hold(out),
+        Some("linker") => {
+            start(&out.join("VCTIP.EXE"), "child");
+            wait_for(&out.join("child"));
+        }
+        _ if mode == "telemetry" => {
+            for name in ["link.exe", "VCTIP.EXE"] {
+                fs::copy(&own, out.join(name)).unwrap();
+            }
+            assert!(start(&out.join("link.exe"), "linker").wait().unwrap().success());
+        }
         _ => {
             #[cfg(windows)]
             if mode == "cut" {
-                start("holder");
+                start(&own, "holder");
                 wait_for(&out.join("held"));
             }
-            let mut child = start("child");
+            let mut child = start(&own, "child");
             wait_for(&out.join(if mode == "cut" { "opening" } else { "child" }));
             if mode == "crash" {
                 child.wait().unwrap();

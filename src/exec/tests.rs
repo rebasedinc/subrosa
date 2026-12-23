@@ -7736,6 +7736,20 @@ fn a_process_that_the_tree_kills_after_the_linger_keeps_the_run_tracked() {
     );
 }
 
+/// Contract: `VCTIP.EXE`, which `cl.exe` or `link.exe` starts to send telemetry to Microsoft, is no part of the run. A
+/// change of a file that only it read runs nothing. Catches a link that keys the cache of the telemetry service: another
+/// helper wrote that cache during a build, and the build failed with SR5032 (CI on Windows, 2026-12-23). Oracle: the
+/// fixture, by hand: only the helper reads `input.txt`.
+#[test]
+fn the_telemetry_helper_of_microsoft_is_no_part_of_a_run() {
+    let scratch = Scratch::new();
+    let root = lingered(&scratch, "telemetry");
+    scratch.build(&root);
+    fs::write(root.join("input.txt"), "two").unwrap();
+    let (changed, processes) = scratch.run(&root, Mode::Build);
+    assert_eq!(processes, Vec::<String>::new(), "{:?}", reasons(&changed));
+}
+
 /// Contract: a call that can write a path has its event in the record before the call, and
 /// its end after it. So a kill inside such a call, also the kill at the end of the linger, keeps the write: the run
 /// keeps a local result whose reason names the path, and the next build runs nothing. Catches an event of a write that
@@ -8019,7 +8033,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (527, "4b0e0279eb32a87d7d2dbee8ef53f2b783ad1f5884428adcef10e6fd193cb24a");
+    const PINNED: (u32, &str) = (528, "70c6e765f7b033b2bee9428add960075d48474d0d737d0c1ebc43f41aebc7691");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),

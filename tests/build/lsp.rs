@@ -2925,10 +2925,10 @@ fn inserted(text: &str, edits: &Json) -> String {
 /// of itself hides is not in the list. The import joins the `use` items of the file or of the inline module in their
 /// granularity, their groups and their order, and no edit replaces text. An item in scope needs no import, and a `use`
 /// item, an attribute and a new name take none.
-/// Catches a private item, an item that only a longer path or no path reaches, a path through a `prelude`, an import of an
-/// item in scope, a constant whose capitals match typed lower-case letters after a capital, a second `use` item of one
-/// crate, an import in the wrong group or module, before the license or between an item and its comment, and a changed
-/// line end.
+/// Catches a private item, an item that only a longer path or no path reaches, an item that more modules import than one
+/// search can read, a path through a `prelude`, an import of an item in scope, a constant whose capitals match typed
+/// lower-case letters after a capital, a second `use` item of one crate, an import in the wrong group or module, before the
+/// license or between an item and its comment, and a changed line end.
 /// Oracle: the visibility rules of the Rust reference applied by hand to the fixture, and the import rules of
 /// rust-analyzer (`insert_use.rs`: crate granularity with a guess from the file, groups, order) applied by hand.
 #[test]
@@ -2947,7 +2947,10 @@ fn completion_adds_the_import_of_a_name() {
         "app/src/tools.rs",
         "pub struct Hammer;\nstruct Rusty;\npub(super) fn swing() {}\n\n#[macro_export]\nmacro_rules! hammered {\n    () => {};\n}\n",
     );
-    let body = "mod tools;\n\nfn main() {\n    let circle = util::shapes::Circle;\n    done();\n    drop(circle);\n}\n\nfn done() {}\n\nmod held {\n    fn held() {}\n}\n";
+    let modules =
+        (0..70).map(|at| format!("mod m{at} {{\n    #[expect(unused_imports)]\n    use crate::tools::Hammer;\n}}\n"));
+    root.write("app/src/crowd.rs", &modules.collect::<String>());
+    let body = "mod crowd;\nmod tools;\n\nfn main() {\n    let circle = util::shapes::Circle;\n    done();\n    drop(circle);\n}\n\nfn done() {}\n\nmod held {\n    fn held() {}\n}\n";
     let allowed = "#![allow(dead_code)]\n\n";
     let app = [allowed, body].concat();
     root.write("app/src/main.rs", &app);
@@ -3072,6 +3075,11 @@ fn completion_adds_the_import_of_a_name() {
             "use util::Shown;\n\nuse crate::tools::Hammer;\n",
         ),
         (
+            "use {std::collections::BTreeMap, util::Shown};\nuse crate::tools::swing;\n",
+            "Hammer",
+            "use {std::collections::BTreeMap, util::Shown};\nuse crate::tools::{Hammer, swing};\n",
+        ),
+        (
             "pub use std::collections::BTreeMap;\n",
             "HashMap",
             "pub use std::collections::BTreeMap;\nuse std::collections::HashMap;\n",
@@ -3185,6 +3193,13 @@ fn a_quick_fix_imports_a_name() {
             "HashSet",
             "",
             &["std::collections::HashSet"],
+        ),
+        ("let _ = io::Error::other(1);", "io", "", &["std::io"]),
+        (
+            "thread_local! { static HELD: Cell<u8> = const { Cell::new(1) }; }",
+            "Cell",
+            "",
+            &["std::cell::Cell"],
         ),
         ("ready!(1);", "ready", "", &["std::task::ready"]),
         ("ready();", "ready", "", &["std::future::ready"]),

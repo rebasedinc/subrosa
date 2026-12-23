@@ -2,7 +2,7 @@
 //! saved facts give the names of each module, and the saved text of a member decides which of them a module can see.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet},
     ops::Range,
     path::{Path, PathBuf},
 };
@@ -14,7 +14,7 @@ use super::{
     placed, uses::Uses,
 };
 use crate::{
-    evidence::collected::{Collected, File},
+    evidence::collected::{Collected, Export, File},
     model::hash::FastMap,
     project,
     sys::rt,
@@ -135,10 +135,11 @@ impl Facts {
             .imports((runtime, &changes), (holders, scope.std), scope.module, wanted)
             .await;
         let uses = Uses::of(&tree, text, start);
-        // The path names an item below an imported module.
+        // The module holds the next name of the path. A later one can be that of an associated item.
+        let next = rest.get(..1).unwrap_or_default();
         let whole = |import: &Importable<'_>| {
             let holder = (import.definition.id, import.definition.path.clone());
-            import.definition.kind != "module" || self.descend(Some(holder), rest).is_some()
+            import.definition.kind != "module" || self.descend(Some(holder), next).is_some()
         };
         (found.into_iter())
             .filter(|(_, import)| whole(import))
@@ -241,7 +242,8 @@ impl Facts {
     }
 
     /// The names of the best path from the root of `origin` to one of the exports of `chains`, which name one item: a
-    /// path with no `prelude` module, then the shortest one. `above` gives each export that names a module.
+    /// path with no `prelude` module, then the shortest one, then that of the declarations. `above` gives each export that
+    /// names a module.
     async fn path<'f>(
         &self,
         runtime: &rt::Context,
@@ -252,15 +254,27 @@ impl Facts {
         texts: &mut Texts,
     ) -> Option<Vec<&'f str>> {
         let exports = &origin.facts.exports;
-        let (mut near, mut late) = (VecDeque::from(chains), VecDeque::new());
-        for _ in 0..STEPS {
-            let chain = near.pop_front().or_else(|| late.pop_front())?;
+        // A module of a member also holds each name that it imports, and a popular item has more of those than one search
+        // can read. So the chain with the shortest whole path comes first, when each module has the length of its own path.
+        let key = |chain: &[u32], order: usize| {
+            let prelude = chain.iter().any(|&at| exports[at as usize].name == "prelude");
+            let holder = chain.last().map(|&at| exports[at as usize].parent);
+            let modules = holder.map_or(0, |at| origin.facts.definitions[at as usize].path.matches("::").count());
+            let imports = chain
+                .iter()
+                .filter(|&&at| !origin.declares(&exports[at as usize]))
+                .count();
+            (prelude, chain.len() + modules, imports, order)
+        };
+        let mut open: BTreeMap<_, _> = (0..).zip(chains).map(|(at, chain)| (key(&chain, at), chain)).collect();
+        for step in 1..=STEPS {
+            let (_, chain) = open.pop_first()?;
             let holder = exports[*chain.last()? as usize].parent;
             if holder != origin.root {
-                for &up in above.get(&holder).into_iter().flatten().filter(|_| chain.len() < DEPTH) {
+                let ups = above.get(&holder).into_iter().flatten().filter(|_| chain.len() < DEPTH);
+                for (at, &up) in ups.enumerate() {
                     let longer = [chain.as_slice(), &[up]].concat();
-                    let prelude = exports[up as usize].name == "prelude";
-                    if prelude { &mut late } else { &mut near }.push_back(longer);
+                    open.insert(key(&longer, step << 32 | at), longer);
                 }
                 continue;
             }
@@ -290,9 +304,7 @@ impl Facts {
         let [holder, target] = [export.parent, export.target].map(|at| &origin.facts.definitions[at as usize]);
         let from = from.filter(|_| origin.order == 0).map(|from| from.path.as_str());
         let sees = |stated: &str| visible(stated, &holder.path, from);
-        let declared =
-            target.local && target.path.strip_prefix(holder.path.as_str()) == Some(&format!("::{}", export.name));
-        if let Some(place) = target.name_place.filter(|_| declared) {
+        if let Some(place) = target.name_place.filter(|_| target.local && origin.declares(export)) {
             let (_, text) = self.text(runtime, origin.facts, place.file, texts).await?;
             let before = text.get(..place.start as usize)?;
             if !text
@@ -352,6 +364,13 @@ impl<'f> Origin<'f> {
         })
     }
 
+    /// Whether the module of `export` declares the item of `export`, by the paths of both. Else it imports that item.
+    fn declares(&self, export: &Export) -> bool {
+        let [holder, target] = [export.parent, export.target].map(|at| &self.facts.definitions[at as usize]);
+        let below = target.path.strip_prefix(holder.path.as_str());
+        below.and_then(|below| below.strip_prefix("::")) == Some(export.name.as_str())
+    }
+
     /// Each export that names a module, by that module.
     fn above(&self) -> Above {
         let mut above = Above::default();
@@ -409,8 +428,10 @@ fn missing<'t>(tree: &SyntaxTree<'_>, text: &'t str, at: usize) -> Option<(Range
     let start = tokens.get(first)?.1.start;
     let after = word(last + 1);
     let call = path.len() == 1 && after == Some("!") && word(last + 2) != Some("=");
-    // The arguments of a macro have no paths. A name there counts when a path, a call or a literal follows.
+    // The arguments of a macro have no paths. A name there counts when a path, a call or a literal follows, or the
+    // arguments of a type.
     let follows = path.len() > 1 || colons(last + 1) || matches!(after, Some("!" | "(" | "{"));
+    let generic = after == Some("<") && path[0].starts_with(char::is_uppercase);
     // The nodes around the name, the outer one first.
     let around: Vec<_> = (tree.root().descendants())
         .filter(|node| node.range().start <= start && start < node.range().end)
@@ -422,7 +443,7 @@ fn missing<'t>(tree: &SyntaxTree<'_>, text: &'t str, at: usize) -> Option<(Range
         [.., NodeKind::Type, NodeKind::Path] => Role::Type,
         [.., NodeKind::Pattern, NodeKind::Path] => Role::Pattern,
         [.., NodeKind::Path] => Role::Value,
-        [.., NodeKind::TokenTree] if path.len() > 1 => Role::Type,
+        [.., NodeKind::TokenTree] if path.len() > 1 || generic => Role::Type,
         [.., NodeKind::TokenTree] if follows => Role::Value,
         _ => return None,
     };

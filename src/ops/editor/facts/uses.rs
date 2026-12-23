@@ -139,6 +139,15 @@ impl<'t> Tree<'t> {
         }
     }
 
+    /// Whether a path of the tree starts with `first`.
+    fn holds(&self, first: &str) -> bool {
+        match (self.path.first(), &self.end) {
+            (Some(&(own, _)), _) => order(own) == order(first),
+            (None, End::List(list)) => list.iter().any(|tree| tree.holds(first)),
+            (None, End::Name | End::Alias(_) | End::Glob) => false,
+        }
+    }
+
     /// Adds the path of each import with `as _` to `found`, below the path `above`.
     fn unnamed(&self, above: &[&'t str], found: &mut Vec<Vec<&'t str>>) {
         let own = self.path.iter().map(|&(name, _)| name);
@@ -290,10 +299,13 @@ impl<'t> Uses<'t> {
         found
     }
 
-    /// The insertions that import `path`, in the order of their places. None for a path that an item imports already.
+    /// The insertions that import `path`, in the order of their places. None for a path that an item imports already. An
+    /// item with the first name of `path` takes it before a group of more than one crate.
     pub(super) fn add(&self, path: &[&str]) -> Vec<(usize, String)> {
-        let mut plain = (self.items.iter()).filter(|item| item.head.is_empty() && self.style != Style::Item);
-        plain
+        let plain = (self.items.iter()).filter(|item| item.head.is_empty() && self.style != Style::Item);
+        let mut plain: Vec<_> = plain.collect();
+        plain.sort_by_key(|item| !path.first().is_some_and(|first| item.tree.holds(first)));
+        (plain.iter())
             .find_map(|item| item.tree.join(path, self.style == Style::Module))
             .unwrap_or_else(|| vec![self.item(path)])
     }

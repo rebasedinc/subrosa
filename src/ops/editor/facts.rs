@@ -37,12 +37,14 @@ use crate::{
 
 mod calls;
 mod edit;
+mod hints;
 mod members;
 mod proof;
 mod rename;
 mod signature;
 
 pub(crate) use calls::Call;
+pub(crate) use hints::{Hint, Hinted};
 pub(crate) use rename::Rename;
 pub(crate) use signature::Signature;
 
@@ -146,6 +148,8 @@ pub(crate) enum Answer {
     Calls(Asked, Vec<Call>),
     /// The signature of the call whose arguments hold a position, or `None` when no call with a signature does.
     Signature(Option<Signature>),
+    /// The inlay hints of a range, in the order of their places.
+    Hints(Vec<Hint>),
 }
 
 /// A name that completes a name.
@@ -786,7 +790,7 @@ impl Facts {
             Answer::Hover(hover) => hover.iter().map(|(place, _)| place.file.as_path()).collect(),
             Answer::Symbols(symbols) => symbols.iter().map(|symbol| symbol.place.file.as_path()).collect(),
             Answer::Calls(_, calls) => calls.iter().map(|call| call.symbol.place.file.as_path()).collect(),
-            Answer::Completions(..) | Answer::Signature(_) => Vec::new(),
+            Answer::Completions(..) | Answer::Signature(_) | Answer::Hints(_) => Vec::new(),
         };
         self.changes(runtime, open, &named, &mut changes).await;
         let edited = |place: Located| match changes.get(&place.file) {
@@ -816,7 +820,7 @@ impl Facts {
                 self.whole(runtime, open, &mut kept).await;
                 Answer::Calls(asked, kept)
             }
-            current @ (Answer::Completions(..) | Answer::Signature(_)) => current,
+            current @ (Answer::Completions(..) | Answer::Signature(_) | Answer::Hints(_)) => current,
         }
     }
 

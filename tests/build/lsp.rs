@@ -25,6 +25,8 @@ pub(super) struct Server {
     pushed: VecDeque<String>,
     /// The number of work progresses that the server began, and the number that it ended.
     works: (usize, usize),
+    /// The number of requests to read the inlay hints again. `None` for a client that does not support them.
+    refreshes: Option<u32>,
 }
 
 impl Server {
@@ -74,6 +76,7 @@ impl Server {
             replies,
             pushed: VecDeque::new(),
             works: (0, 0),
+            refreshes: None,
         }
     }
 
@@ -88,6 +91,10 @@ impl Server {
         if body.contains(r#""method":"window/workDoneProgress/create""#) {
             let id = Json::parse(&body).get("id").text().to_owned();
             self.send(&format!(r#"{{"jsonrpc":"2.0","id":"{id}","result":null}}"#));
+        } else if body.contains(r#""method":"workspace/inlayHint/refresh""#) {
+            // A client that does not support this request gets none.
+            *self.refreshes.as_mut().unwrap() += 1;
+            self.send(r#"{"jsonrpc":"2.0","id":"sr/hints","result":null}"#);
         } else if body.contains(r#""method":"$/progress""#) {
             self.works.0 += usize::from(body.contains(r#""kind":"begin""#));
             self.works.1 += usize::from(body.contains(r#""kind":"end""#));
@@ -168,8 +175,9 @@ impl Server {
         let capabilities = if encoding == "utf-8" {
             r#"{"general":{"positionEncodings":["utf-8","utf-16"]},"textDocument":{"diagnostic":{}},"window":{"workDoneProgress":true}}"#
         } else {
-            r#"{"textDocument":{"diagnostic":{},"signatureHelp":{"signatureInformation":{"parameterInformation":{"labelOffsetSupport":true}}}},"window":{"workDoneProgress":true},"workspace":{"workspaceEdit":{"documentChanges":true,"resourceOperations":["rename"]}}}"#
+            r#"{"textDocument":{"diagnostic":{},"signatureHelp":{"signatureInformation":{"parameterInformation":{"labelOffsetSupport":true}}}},"window":{"workDoneProgress":true},"workspace":{"inlayHint":{"refreshSupport":true},"workspaceEdit":{"documentChanges":true,"resourceOperations":["rename"]}}}"#
         };
+        self.refreshes = (encoding == "utf-16").then_some(0);
         let response = self.call(
             "initialize",
             &format!(r#"{{"processId":null,"rootUri":null,"capabilities":{capabilities}}}"#),
@@ -2375,6 +2383,195 @@ fn signature_help_shows_the_parameters_of_a_call() {
     let signatures = shown.get("result").get("signatures").items();
     let parameters = r#"[{"label":"side: u32"},{"label":"höhe: u32"}]"#;
     assert_eq!(signatures[0].get("parameters"), &Json::parse(parameters));
+    server.close();
+}
+
+/// `text` without the hints that it shows in `«»`.
+fn bare(text: &str) -> String {
+    let parts = text.split('«');
+    parts
+        .map(|part| part.split_once('»').map_or(part, |(_, rest)| rest))
+        .collect()
+}
+
+/// `text` with the label of each hint of `hints` in `«»` at its place, which counts UTF-16 units.
+fn hinted(text: &str, hints: &Json) -> String {
+    let mut lines: Vec<Vec<u16>> = text.split('\n').map(|line| line.encode_utf16().collect()).collect();
+    for hint in hints.items().iter().rev() {
+        let [line, column] = ["line", "character"].map(|key| match hint.get("position").get(key) {
+            Json::Number(number) => usize::try_from(*number).unwrap(),
+            other => panic!("{other:?}"),
+        });
+        let label = format!("«{}»", hint.get("label").text());
+        lines[line].splice(column..column, label.encode_utf16());
+    }
+    let lines: Vec<String> = lines.iter().map(|line| String::from_utf16(line).unwrap()).collect();
+    lines.join("\n")
+}
+
+/// The hints of the document `uri` from the start of the line `start` to the start of the line `end`.
+fn hints(server: &mut Server, uri: &str, (start, end): (usize, usize)) -> Json {
+    let range = format!(r#"{{"start":{{"line":{start},"character":0}},"end":{{"line":{end},"character":0}}}}"#);
+    let params = format!(r#"{{"textDocument":{{"uri":"{uri}"}},"range":{range}}}"#);
+    let Json::Object(members) = server.call("textDocument/inlayHint", &params) else {
+        panic!("a reply is an object");
+    };
+    members.into_iter().find(|(key, _)| key == "result").unwrap().1
+}
+
+/// Contract: the inlay hints of a range show the type of each local that states none, also inside a pattern with a
+/// stated type, the name of the parameter before each argument that does not tell it, and what a closing brace ends
+/// when its block has 25 lines or more. A long type shows a part, with one `…` for each cut list, and its tooltip shows
+/// the whole type. After an edit without a save, new statements keep the hints
+/// around them, except the type of a number that a new statement can change. In a function with a changed statement, a
+/// type shows only when the value still gives it. After an edit of a signature in another document, no type shows and
+/// no call of that function has names. A document that no save knows shows the ends of its blocks. After each check of
+/// a save, a client that supports it gets the request to read the hints again.
+/// Catches a hint of a stated type, a hint in the bytes of a UTF-8 text, an old type or an old name after an edit, all
+/// hints lost after a new line of code, a name that repeats its argument, the arm of a `match` with the hint of that
+/// `match`, and old hints that stay after a save.
+/// Oracle: the fixture, which shows each hint in `«»` where rust-analyzer has it. The type of a closure and the hints of a
+/// new call come with the save.
+#[test]
+fn inlay_hints_show_what_the_code_does_not_state() {
+    let root = Scratch::new("lsp-hints");
+    let util = "pub struct Square(pub u32);\n\nimpl Square {\n    pub fn scale(&self, by: u32, round: bool) -> Square {\n        \
+                Square(self.0 * by + u32::from(round))\n    }\n}\n\npub fn area(side: u32, höhe: u32) -> u32 {\n    side * höhe\n}\n\n\
+                pub fn show(value: u32) -> u32 {\n    value\n}\n";
+    let app = r#"use std::collections::BTreeMap;
+
+use util::{Square, area, show};
+
+fn run(square: Square, höhe: u32, by_two: u32) -> u32 {
+    let plain«: Square» = square.scale(«by:»2, «round:»true);
+    let twice«: Square» = square.scale(by_two, «round:»false);
+    let (one«: u32», two«: u8»): (u32, u8) = (höhe, 1);
+    let stated: u32 = 3;
+    let grow = |by«: u32»| by + stated;
+    let count«: i32» = 1;
+    let map«: BTreeMap<u32, (u8, Vec<(i32, …)>)>» = BTreeMap::from([(one, (two, vec![(count, "", two)]))]);
+    for (key«: &u32», found«: &(u8, Vec<(i32, &str, u8)>)») in &map {
+        show(u32::from(found.0) + key);
+    }
+    if let Some((first«: &u32», _)) = map.first_key_value() {
+        area(«side:»höhe + first, «höhe:»1);
+    }
+    let Some(half«: u32») = stated.checked_div(2) else {
+        return 0;
+    };
+    let mut sum«: u32» = half;
+    sum += 1;
+    let scaled = |square: &Square| square.scale(«by:»1, «round:»true).0;
+    match scaled(«square:»&plain) {
+        0 => grow(«by:»sum),
+        other«: u32» => area(«side:»other, höhe) + twice.0,
+    }
+}«fn run»
+
+fn main() {
+    run(Square(2), «höhe:»1, «by_two:»2);
+}
+"#;
+    root.write("util/src/lib.rs", util);
+    root.write("app/src/main.rs", &bare(app));
+    let (lib, main) = (uri(&root, "util/src/lib.rs"), uri(&root, "app/src/main.rs"));
+    let mut server = Server::new(&root);
+    server.initialize("utf-16");
+    server.saves(&main, &bare(app));
+    while server.refreshes == Some(0) {
+        server.message(5);
+    }
+    server.notify("textDocument/didOpen", &opened(&lib, util));
+    let all = hints(&mut server, &main, (0, 99));
+    assert_eq!(hinted(&bare(app), &all), app);
+    let first = r#"[{"position":{"line":5,"character":13},"label":": Square","kind":1},
+        {"position":{"line":5,"character":29},"label":"by:","kind":2,"paddingRight":true},
+        {"position":{"line":5,"character":32},"label":"round:","kind":2,"paddingRight":true}]"#;
+    assert_eq!(hints(&mut server, &main, (5, 6)), Json::parse(first));
+    let map = r#"[{"position":{"line":11,"character":11},"label":": BTreeMap<u32, (u8, Vec<(i32, …)>)>","kind":1,
+        "tooltip":"BTreeMap<u32, (u8, Vec<(i32, &str, u8)>)>"}]"#;
+    assert_eq!(hints(&mut server, &main, (11, 12)), Json::parse(map));
+    let end = r#"[{"position":{"line":28,"character":1},"label":"fn run","paddingLeft":true}]"#;
+    assert_eq!(hints(&mut server, &main, (28, 29)), Json::parse(end));
+    // The text after each edit, with the hints that stay.
+    let edited = |edits: &[(&str, &str)]| {
+        edits.iter().fold(app.to_owned(), |text, (old, new)| {
+            assert_eq!(text.matches(old).count(), 1, "{old}");
+            text.replace(old, new)
+        })
+    };
+    let untyped = |text: &str| {
+        let mut parts = text.split("«: ");
+        let first = parts.next().unwrap().to_owned();
+        parts.fold(first, |text, part| text + part.split_once('»').unwrap().1)
+    };
+    // The type of a receiver can change with the edit, so the call of its method has no names. A closure is syntax.
+    let nameless = |text: &str| {
+        text.replace("«by:»2", "2")
+            .replace("«by:»1", "1")
+            .replace("«round:»", "")
+    };
+    let stated = "    let stated: u32 = 3;\n";
+    let used = "    let _: u8 = count;\n";
+    let plain = "square.scale(«by:»2, «round:»true)";
+    let texts = [
+        edited(&[(stated, &format!("    let extra = area(1, 2);\n{stated}"))]),
+        edited(&[(stated, &format!("    area(1, 2)\n{stated}"))]),
+        edited(&[
+            (
+                "    let map«: BTreeMap<u32, (u8, Vec<(i32, …)>)>»",
+                &format!("{used}    let map"),
+            ),
+            ("count«: i32»", "count"),
+            ("found«: &(u8, Vec<(i32, &str, u8)>)»", "found"),
+        ]),
+        nameless(&untyped(&edited(&[(plain, "square.0")]))).replacen("twice", "twice«: Square»", 1),
+        app.to_owned(),
+    ];
+    for (version, text) in (2..).zip(&texts) {
+        server.notify("textDocument/didChange", &changed(&main, version, &bare(text)));
+        assert_eq!(&hinted(&bare(text), &hints(&mut server, &main, (0, 99))), text);
+    }
+    let renamed = nameless(&untyped(app))
+        .replace("«side:»", "")
+        .replace("«höhe:»1);\n    }", "1);\n    }");
+    let texts = [
+        (util.replace("side * höhe", "side + höhe"), app),
+        (util.replace("side", "width"), &renamed),
+    ];
+    for (version, (text, shown)) in (2..).zip(&texts) {
+        server.notify("textDocument/didChange", &changed(&lib, version, text));
+        assert_eq!(&hinted(&bare(app), &hints(&mut server, &main, (0, 99))), shown);
+    }
+    // Each block has 25 lines except that of `short`. The `}` before `else` does not end its line.
+    let blocks = [
+        ("async unsafe fn a<T>(one: T) {", "}«async unsafe fn a»"),
+        (
+            "impl<T: Copy> core::fmt::Debug for Long<T> where T: Eq {",
+            "}«impl Debug for Long<T>»",
+        ),
+        ("impl Long<u8> {", "}«impl Long<u8>»"),
+        ("pub trait Shape {", "}«trait Shape»"),
+        ("mod inner {", "}«mod inner»"),
+        ("const B: u8 = {", "};«const B»"),
+        ("static C: u8 = {", "};«static C»"),
+        ("thread_local! {", "}«thread_local!»"),
+        ("fn outer(side: u32) {\n    while side < 3 {", "}«while side < 3»"),
+        ("for (key, value) in &map {", "}«for (key, value) in &map»"),
+        ("loop {", "}«loop»"),
+        ("'outer: loop {", "}«'outer»"),
+        ("if side > 3 {", "} else {"),
+        ("", "}«else»"),
+        ("if side > 3 && first == other {", "}«if side > 3 && first ==…»"),
+        ("let Some(one) = two else {", "};«let Some(one) = two else»"),
+        ("match side {\n0 => {", "}\n}«match side»\n}«fn outer»"),
+    ];
+    let gap = "\n".repeat(24);
+    let blocks = blocks.map(|(open, close)| [open, &gap, close, "\n"].concat());
+    let draft = format!("fn short() {{{}}}\n{}", "\n".repeat(23), blocks.concat());
+    let new = uri(&root, "app/src/draft.rs");
+    server.notify("textDocument/didOpen", &opened(&new, &bare(&draft)));
+    assert_eq!(hinted(&bare(&draft), &hints(&mut server, &new, (0, 9999))), draft);
     server.close();
 }
 

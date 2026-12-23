@@ -14,6 +14,7 @@ const QUIET = [-32800, -32801];
 const INSTALL = 'https://github.com/rebasedinc/subrosa/releases';
 
 let context;
+let hinted;
 let server = null;
 let output;
 let lists;
@@ -93,7 +94,8 @@ function connect() {
         if (message.error) call?.reject(message.error);
         else call?.resolve(message.result);
       } else if (message.id !== undefined) {
-        // The server asks for a progress token. It reads no reply.
+        // The server asks for a progress token or for new inlay hints. It reads no reply.
+        if (message.method === 'workspace/inlayHint/refresh') hinted.fire();
         write({ id: message.id, result: null });
       } else {
         notified(message);
@@ -126,7 +128,11 @@ function connect() {
   });
   server = conn;
   const signatureInformation = { parameterInformation: { labelOffsetSupport: true } };
-  const capabilities = { window: { workDoneProgress: true }, textDocument: { signatureHelp: { signatureInformation } } };
+  const capabilities = {
+    window: { workDoneProgress: true },
+    textDocument: { signatureHelp: { signatureInformation } },
+    workspace: { inlayHint: { refreshSupport: true } },
+  };
   conn.request('initialize', { processId: process.pid, rootUri: null, capabilities }).then((reply) => {
     conn.ready = true;
     write({ method: 'initialized', params: {} });
@@ -179,6 +185,9 @@ function register(caps) {
     i.kind - 1, i.name, i.detail ?? '', vscode.Uri.parse(i.uri), range(i.range), range(i.selectionRange));
   // The server finds an item again by its name and the place of that name.
   const named = (i) => ({ item: { name: i.name, uri: i.uri.toString(), selectionRange: span(i.selectionRange) } });
+  // The numbers of the kinds are those of LSP.
+  const hint = (h) => Object.assign(new vscode.InlayHint(position(h.position), h.label, h.kind),
+    { paddingLeft: h.paddingLeft, paddingRight: h.paddingRight, tooltip: h.tooltip });
   const signature = (s) => {
     const shown = new vscode.SignatureInformation(s.label, s.documentation && new vscode.MarkdownString(s.documentation.value));
     shown.parameters = s.parameters.map((p) => new vscode.ParameterInformation(p.label));
@@ -213,6 +222,11 @@ function register(caps) {
     caps.hoverProvider && l.registerHoverProvider(RUST, {
       provideHover: (d, p, t) => ask('textDocument/hover', at(d, p), t,
         (r) => new vscode.Hover(new vscode.MarkdownString(r.contents.value), r.range && range(r.range))),
+    }),
+    caps.inlayHintProvider && l.registerInlayHintsProvider(RUST, {
+      onDidChangeInlayHints: hinted.event,
+      provideInlayHints: (d, r, t) =>
+        ask('textDocument/inlayHint', { ...document(d), range: span(r) }, t, (hints) => hints.map(hint), true),
     }),
     caps.workspaceSymbolProvider && l.registerWorkspaceSymbolProvider({
       provideWorkspaceSymbols: (query, t) => ask('workspace/symbol', { query }, t,
@@ -279,6 +293,7 @@ function stop() {
 
 function activate(extension) {
   context = extension;
+  hinted = new vscode.EventEmitter();
   output = vscode.window.createOutputChannel('Subrosa Rust');
   lists = vscode.languages.createDiagnosticCollection('sr');
   progress = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left);
@@ -286,7 +301,7 @@ function activate(extension) {
   const watcher = vscode.workspace.createFileSystemWatcher(WATCHED);
   const watched = (type) => (uri) => server?.notify('workspace/didChangeWatchedFiles', { changes: [{ uri: uri.toString(), type }] });
   const w = vscode.workspace;
-  context.subscriptions.push(output, lists, progress, watcher,
+  context.subscriptions.push(output, hinted, lists, progress, watcher,
     watcher.onDidCreate(watched(1)), watcher.onDidChange(watched(2)), watcher.onDidDelete(watched(3)),
     w.onDidOpenTextDocument(opened),
     w.onDidChangeTextDocument(({ document: d, contentChanges }) => {

@@ -114,12 +114,13 @@ impl Method {
 }
 
 /// A request for the compiler facts of the name at a position, for the names that complete a path, for the signature of
-/// the call at a position, for the symbols of a project, or for the calls of an item of a call hierarchy, by its name and
-/// the position of that name.
+/// the call at a position, for the inlay hints between two positions, for the symbols of a project, or for the calls of an
+/// item of a call hierarchy, by its name and the position of that name.
 enum Coded {
     At(Asked, (usize, usize)),
     Complete((usize, usize)),
     Signature((usize, usize)),
+    Hints((usize, usize), (usize, usize)),
     Symbols(String),
     Calls(Asked, String, (usize, usize)),
 }
@@ -144,6 +145,12 @@ impl Coded {
             "textDocument/completion" => Ok(Some(Self::Complete(position()?))),
             "textDocument/definition" => at(Asked::Definition),
             "textDocument/hover" => at(Asked::Hover),
+            "textDocument/inlayHint" => {
+                let range = object(&call.params, ["range"]).and_then(|p| object(p[0]?, ["start", "end"]));
+                let [start, end] = range.ok_or(Fault::PARAMS)?.map(|point| point.and_then(text::position));
+                let (start, end) = start.zip(end).ok_or(Fault::PARAMS)?;
+                Ok(Some(Self::Hints(start, end)))
+            }
             "textDocument/prepareCallHierarchy" => at(Asked::Item),
             "textDocument/signatureHelp" => Ok(Some(Self::Signature(position()?))),
             "textDocument/references" => {
@@ -183,6 +190,12 @@ impl Coded {
             Self::Signature(position) => {
                 let at = offset(position)?;
                 facts.signature(runtime, open, (file, text), at, document).await
+            }
+            Self::Hints(start, end) => {
+                let lines = Lines::new(text, encoding);
+                // The range of a client can end after the last line.
+                let [start, end] = [start, end].map(|(line, column)| lines.offset(line, column).unwrap_or(text.len()));
+                Ok(facts.hints(runtime, open, (file, text), start..end, document).await)
             }
             Self::Calls(asked, name, position) => {
                 let at = offset(position)?;
@@ -336,6 +349,8 @@ struct Client<'s> {
     moves: bool,
     /// Whether the client takes the place of a parameter in its signature. Another client takes its text.
     offsets: bool,
+    /// Whether the client asks for its inlay hints again when the server says so.
+    refreshes: bool,
     workspace: Option<Workspace>,
     open: BTreeMap<String, Buffer<'s>>,
     /// The open documents that wait for the result of a save, in the order of their saves.
@@ -358,6 +373,7 @@ impl<'s> Client<'s> {
             pulls: true,
             moves: false,
             offsets: false,
+            refreshes: false,
             workspace: None,
             open: BTreeMap::new(),
             saved: Vec::new(),

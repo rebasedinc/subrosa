@@ -55,7 +55,7 @@ pub(super) enum Ty {
 
 impl Ty {
     /// Type `index` of `collected`.
-    fn of(collected: &Collected, index: u32, depth: usize) -> Self {
+    pub(super) fn of(collected: &Collected, index: u32, depth: usize) -> Self {
         let Some(ty) = collected.types.get(index as usize).filter(|_| depth < NESTED) else {
             return Self::Unknown;
         };
@@ -84,6 +84,23 @@ impl Ty {
                     .collect(),
             ),
         }
+    }
+
+    /// Whether `test` holds for this type or for a part of it.
+    fn any(&self, test: fn(&Self) -> bool) -> bool {
+        test(self)
+            || match self {
+                Self::Adt(_, parts) | Self::Tuple(parts) => parts.iter().any(|part| part.any(test)),
+                Self::Ref(_, part) | Self::Ptr(_, part) | Self::Projection(part, ..) => part.any(test),
+                Self::Slice(part) | Self::Array(part) => part.any(test),
+                Self::Bounds(_, projections) => projections.iter().any(|(.., part)| part.any(test)),
+                Self::Unknown | Self::Param(_) | Self::Str | Self::Primitive(_) => false,
+            }
+    }
+
+    /// Whether a part of this type is one that rustc gives to a number without a context.
+    pub(super) fn number(&self) -> bool {
+        self.any(|part| matches!(part, Self::Primitive("i32" | "f64")))
     }
 
     fn head(&self) -> Head {
@@ -649,7 +666,7 @@ fn word(text: &str, tokens: &[(Kind, Range<usize>)], at: usize) -> Option<Range<
 }
 
 /// Whether token `at` is the punctuation `byte`.
-fn punct(tokens: &[(Kind, Range<usize>)], at: usize, byte: u8) -> bool {
+pub(super) fn punct(tokens: &[(Kind, Range<usize>)], at: usize, byte: u8) -> bool {
     tokens.get(at).is_some_and(|(kind, _)| *kind == Kind::Punct(byte))
 }
 
@@ -1148,6 +1165,25 @@ impl Facts {
         Some(Called::Open(kind, name))
     }
 
+    /// The type that the value of each of `locals` gives at byte `at` of the open text of `document`, from signatures and
+    /// from types that no edit can change. `None` for a type with a part that they do not tell.
+    pub(super) async fn valued(
+        &self,
+        runtime: &rt::Context,
+        document: (&Path, &str, Option<&Edit>),
+        (tree, tokens): (&SyntaxTree<'_>, Vec<(Kind, Range<usize>)>),
+        edition: Edition,
+        (at, locals): (usize, &[&Local]),
+    ) -> Vec<Option<Ty>> {
+        let index = self.index();
+        let context = self.context(runtime, document, (tree, tokens), edition, at).await;
+        let context = Context { exact: true, ..context };
+        let known = |ty: &Ty| !ty.any(|part| *part == Ty::Unknown);
+        (locals.iter())
+            .map(|local| Some(self.value_type(&context, &index, local, VALUES)).filter(known))
+            .collect()
+    }
+
     /// The current module and the traits that it or its prelude binds.
     fn scope<'a>(&self, module: Option<&'a Definition>, prelude: Option<&(Id, String)>) -> Scope<'a> {
         let mut traits: Vec<Id> = Vec::new();
@@ -1471,7 +1507,7 @@ impl Facts {
             "self" => context.module.map(|module| (module.id, module.path.clone())),
             "super" => (self.parent(context.holders, context.module?)).map(|module| (module.id, module.path.clone())),
             "Self" => {
-                let name = implemented(context.tree, context.text, context.tokens.last()?.1.start)?;
+                let name = implemented(context.tree, context.text, context.at)?;
                 self.named(context, &name)
             }
             name => {

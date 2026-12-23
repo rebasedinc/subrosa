@@ -11,7 +11,7 @@ use crate::{
     exec::Given,
     format::{json::Writer, rustc::Span},
     ops::editor::{
-        facts::{Answer, Asked, Located, Rename},
+        facts::{Answer, Asked, Hinted, Located, Rename},
         syntax::{Report, ResultKind},
         workspace::Source,
     },
@@ -386,8 +386,8 @@ fn markdown(out: &mut Writer, text: &str) {
     out.object_end();
 }
 
-/// The protocol result of an answer of the compiler facts: locations, a hover, a signature, symbol information, or the
-/// items of a call hierarchy. The editor and `sr query code` give this one result. A place whose path is no URI goes. A
+/// The protocol result of an answer of the compiler facts: locations, a hover, a signature, inlay hints, symbol
+/// information, or the items of a call hierarchy. The editor and `sr query code` give this one result. A place whose path is no URI goes. A
 /// parameter has its `offsets` in the signature, for a client that takes them.
 pub(super) fn coded(answer: &Answer, encoding: Encoding, offsets: bool) -> Result<String, Fault> {
     let mut out = Writer::new();
@@ -449,6 +449,36 @@ pub(super) fn coded(answer: &Answer, encoding: Encoding, offsets: bool) -> Resul
             out.key("activeParameter");
             out.u64(signature.active as u64);
             out.object_end();
+        }
+        Answer::Hints(hints) => {
+            out.array_start();
+            for hint in hints {
+                out.object_start();
+                out.key("position");
+                text::point(&mut out, column(hint.point, encoding));
+                out.key("label");
+                out.string(&hint.label);
+                let (kind, padding) = match hint.kind {
+                    Hinted::Type => (Some(1), None),
+                    Hinted::Parameter => (Some(2), Some("paddingRight")),
+                    Hinted::End => (None, Some("paddingLeft")),
+                };
+                if let Some(kind) = kind {
+                    out.key("kind");
+                    out.u64(kind);
+                }
+                if let Some(padding) = padding {
+                    out.key(padding);
+                    out.bool(true);
+                }
+                if let Some(whole) = &hint.whole {
+                    out.key("tooltip");
+                    out.string(whole);
+                }
+                out.object_end();
+                fits(&out)?;
+            }
+            out.array_end();
         }
         Answer::Completions(names, incomplete) => {
             out.object_start();

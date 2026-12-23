@@ -113,7 +113,7 @@ pub(super) struct Edit {
     /// The spellings of the names that new imports and new items bind, where no saved code can mean one of them.
     added: BTreeSet<Vec<u8>>,
     /// An edit outside the function bodies does more than add such names.
-    outside: bool,
+    pub(super) outside: bool,
     /// With `outside`, each name of the edited text with a spelling of `names`, in source order.
     blocked: Vec<Range<usize>>,
     /// With `outside`, each name after `.` in the edited text, in source order: a field or a method.
@@ -125,13 +125,15 @@ pub(super) struct Edit {
 /// A function whose body holds each change inside it, with no item in that change in either version. Its ranges are
 /// bytes of the edited text.
 pub(super) struct Function {
-    item: Range<usize>,
-    body: Range<usize>,
+    pub(super) item: Range<usize>,
+    pub(super) body: Range<usize>,
     /// The first byte where an edit can change the type of a receiver: `usize::MAX` when each change adds whole
     /// statements.
     start: usize,
     /// The new statements, and whether each one is whole.
     added: Vec<(Range<usize>, bool)>,
+    /// An edit does more than add statements, so it can change the type of each local.
+    pub(super) changed: bool,
     /// The function has no syntax error outside its new statements, so its locals hold.
     clean: bool,
     /// The local names of the function.
@@ -204,7 +206,7 @@ pub(super) fn foreign(tree: &SyntaxTree<'_>, range: &Range<usize>) -> bool {
 }
 
 /// Whether `outer` holds `range`: each byte of a range with bytes, or the place between two bytes of an empty one.
-fn holds(outer: &Range<usize>, range: &Range<usize>) -> bool {
+pub(super) fn holds(outer: &Range<usize>, range: &Range<usize>) -> bool {
     if range.is_empty() {
         within(outer, range)
     } else {
@@ -218,7 +220,7 @@ fn overlap(a: &Range<usize>, b: &Range<usize>) -> bool {
 }
 
 /// The spellings of the tokens of `node` other than whitespace and comments, with their kinds.
-fn words<'t>(node: SyntaxNode<'t>) -> impl Iterator<Item = (Kind, &'t [u8])> {
+pub(super) fn words<'t>(node: SyntaxNode<'t>) -> impl Iterator<Item = (Kind, &'t [u8])> {
     let source = node.source();
     (node.tokens())
         .filter(|(kind, _)| !matches!(kind, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)))
@@ -285,7 +287,7 @@ fn sweeping(item: SyntaxNode<'_>) -> Option<&'static str> {
 }
 
 /// The bytes between the braces that hold the members of an `impl`, a `trait`, a `mod` or an `extern` block.
-fn members(item: SyntaxNode<'_>) -> Option<Range<usize>> {
+pub(super) fn members(item: SyntaxNode<'_>) -> Option<Range<usize>> {
     if !matches!(head(item).0, b"impl" | b"trait" | b"mod" | b"extern") {
         return None;
     }
@@ -323,6 +325,7 @@ impl Function {
             body,
             start: usize::MAX,
             added: Vec::new(),
+            changed: false,
             clean: true,
             locals: Locals::of(item),
             members: after_dots(&tokens),
@@ -351,6 +354,13 @@ impl Function {
             .map(|name| name.start)
             .min();
         self.start = taken.map_or(self.start, |taken| self.start.min(taken));
+        self.changed |= taken.is_some();
+    }
+
+    /// Whether a new statement names local number `index`.
+    pub(super) fn adds(&self, index: usize) -> bool {
+        let new = |name: Range<usize>| self.added.iter().any(|(added, _)| holds(added, &name));
+        self.locals.names(index).any(new)
     }
 }
 
@@ -591,6 +601,7 @@ impl Edit {
             None => change.new.start,
         };
         function.start = function.start.min(start);
+        function.changed |= added.is_none();
         function.added.extend(added);
         true
     }
@@ -893,6 +904,18 @@ impl Edit {
     /// The function with index `index`.
     pub(super) fn function(&self, index: usize) -> Option<&Function> {
         self.functions.get(index)
+    }
+
+    /// Each function whose body an edit changes.
+    pub(super) fn functions(&self) -> &[Function] {
+        &self.functions
+    }
+
+    /// The saved byte of the name at byte `at` when each edit of its function adds statements. The code around them keeps
+    /// its meaning, also while a new statement has no end.
+    pub(super) fn around(&self, at: usize) -> Option<usize> {
+        let mut functions = (self.functions.iter()).filter(|function| holds(&function.item, &(at..at)));
+        (!self.outside && functions.all(|function| !function.changed)).then(|| self.saved(at))?
     }
 
     /// Declines the answer whose target has the name `name`, or is a local (`binding`), when the edit can change it.

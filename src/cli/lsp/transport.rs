@@ -159,6 +159,7 @@ fn initialize(encoding: Encoding, versioned: bool) -> String {
         "documentSymbolProvider",
         "foldingRangeProvider",
         "hoverProvider",
+        "inlayHintProvider",
         "referencesProvider",
         "selectionRangeProvider",
         "workspaceSymbolProvider",
@@ -186,6 +187,9 @@ fn initialize(encoding: Encoding, versioned: bool) -> String {
     out.object_end();
     out.finish()
 }
+
+/// The request that the client asks for its inlay hints again. The protocol gives it no parameters.
+const HINTS: &str = r#"{"jsonrpc":"2.0","id":"sr/hints","method":"workspace/inlayHint/refresh"}"#;
 
 /// The request for each change of a project file. The client sends the save of an open document as `didSave`.
 fn watch() -> String {
@@ -274,6 +278,10 @@ async fn run(client: &mut Client<'_>) -> io::Result<()> {
                     check = client.check();
                     for text in texts {
                         send(&writer, text).await?;
+                    }
+                    // The new facts give new hints for the same text.
+                    if client.refreshes {
+                        send(&writer, HINTS.to_owned()).await?;
                     }
                     continue;
                 }
@@ -372,6 +380,7 @@ async fn run(client: &mut Client<'_>) -> io::Result<()> {
                         "labelOffsetSupport",
                     ]) == Some("true");
                     phase = Phase::Ready;
+                    client.refreshes = call.capability(&["workspace", "inlayHint", "refreshSupport"]) == Some("true");
                     let versioned = call.capability(&["workspace", "workspaceEdit", "documentChanges"]);
                     Ok(initialize(encoding, versioned == Some("true")))
                 }

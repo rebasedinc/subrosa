@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run the selected native gates on separate ephemeral machines. Keep HEAD at REV and the tree clean until each recipe starts.
 # Logs go to DEST. dev-machine removes each instance and its volumes, then reports the remaining resources.
+# On a host with 8 CPUs, the corpus replay compiles `subrosa` at a peak near 12 GiB, so 16 GiB is too small.
 # Usage: scripts/remote/lanes.sh REV DEST [LANE...]
 set -uo pipefail
 rev=$1 dest=$2
@@ -53,7 +54,7 @@ lane() { # $1 lane, $2 target, $3 recipe
 for name in $lanes; do
   case $name in
     linux) lane linux "${LINUX_TARGET:-aws-linux-arm64-graviton4-profile}" "${LINUX_RECIPE:-gate}" & ;;
-    linux-x64) lane linux-x64 "${LINUX_X64_TARGET:-aws-linux-x64}" "${LINUX_RECIPE:-gate}" & ;;
+    linux-x64) lane linux-x64 "${LINUX_X64_TARGET:-aws-linux-x64-perf}" "${LINUX_RECIPE:-gate}" & ;;
     windows) lane windows "${WINDOWS_TARGET:-aws-windows-x64}" "${WINDOWS_RECIPE:-wingate}" & ;;
     *) echo "lanes.sh: no lane $name" >&2; exit 2 ;;
   esac

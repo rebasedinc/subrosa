@@ -469,35 +469,9 @@ impl Facts {
         (file, at): (&Path, usize),
         asked: Asked,
     ) -> Result<Answer, Diagnostic> {
-        // Each open document with a new text, and the document of the request.
-        (self.reach).retain(|path, _| open.iter().any(|&(held, ..)| held == path));
-        let new: Vec<&Path> = (open.iter())
-            .filter(|(path, number, _)| self.reach.get(*path).is_none_or(|(held, _)| held != number))
-            .map(|&(path, ..)| path)
-            .chain([file])
-            .collect();
         let mut changes = Changes::new();
-        self.changes(runtime, open, &new, &mut changes).await;
-        let text = (open.iter())
-            .find(|(path, ..)| *path == file)
-            .map_or("", |&(.., text)| text);
-        let edit = match changes.get(file) {
-            None | Some(Change::Same) => None,
-            Some(Change::Edited(edit)) => Some(&**edit),
-            Some(Change::Other(reason)) => return Err(declined(reason).help("save it, then ask again")),
-        };
-        let position = match edit {
-            Some(edit) => edit.request(text, at)?,
-            None => Position::Saved { at, inside: false },
-        };
-        if (self.reach.iter()).any(|(path, (_, reach))| path != file && matches!(reach, Reach::Names(_) | Reach::All)) {
-            let (name, dotted) = edit::named(text, at, project::syntax(self.edition(file))).unzip();
-            let path = segments(text, at);
-            let names: Vec<&[u8]> = (name.into_iter())
-                .chain(path.iter().map(|segment| segment.as_bytes()))
-                .collect();
-            self.others(file, dotted == Some(true), &names)?;
-        }
+        let position = self.position(runtime, open, (file, at), &mut changes).await?;
+        let edit = edit_of(&changes, file);
         let (at, inside) = match (position, edit) {
             (Position::Saved { at, inside }, _) => (at, inside),
             (Position::Local { function, local }, Some(edit)) => {
@@ -507,6 +481,46 @@ impl Facts {
         };
         let answer = self.saved(runtime, (file, at), asked, inside, edit).await?;
         Ok(self.edited(runtime, open, changes, answer).await)
+    }
+
+    /// How the name that holds byte `at` of `file` answers, among the documents `open`. Gives `changes` the change of
+    /// each new text and of `file`.
+    ///
+    /// # Errors
+    ///
+    /// SR8302 for a name that an edit of an open document can change.
+    async fn position(
+        &mut self,
+        runtime: &rt::Context,
+        open: &[Open<'_>],
+        (file, at): (&Path, usize),
+        changes: &mut Changes,
+    ) -> Result<Position, Diagnostic> {
+        // Each open document with a new text, and the document of the request.
+        (self.reach).retain(|path, _| open.iter().any(|&(held, ..)| held == path));
+        let new: Vec<&Path> = (open.iter())
+            .filter(|(path, number, _)| self.reach.get(*path).is_none_or(|(held, _)| held != number))
+            .map(|&(path, ..)| path)
+            .chain([file])
+            .collect();
+        self.changes(runtime, open, &new, changes).await;
+        let text = (open.iter())
+            .find(|(path, ..)| *path == file)
+            .map_or("", |&(.., text)| text);
+        let position = match changes.get(file) {
+            None | Some(Change::Same) => Position::Saved { at, inside: false },
+            Some(Change::Edited(edit)) => edit.request(text, at)?,
+            Some(Change::Other(reason)) => return Err(declined(reason).help("save it, then ask again")),
+        };
+        if (self.reach.iter()).any(|(path, (_, reach))| path != file && matches!(reach, Reach::Names(_) | Reach::All)) {
+            let (name, dotted) = edit::named(text, at, project::syntax(self.edition(file))).unzip();
+            let path = segments(text, at);
+            let names: Vec<&[u8]> = (name.into_iter())
+                .chain(path.iter().map(|segment| segment.as_bytes()))
+                .collect();
+            self.others(file, dotted == Some(true), &names)?;
+        }
+        Ok(position)
     }
 
     /// Declines a name of `file` that the edits of another open document can change: each name with a spelling of
@@ -527,9 +541,8 @@ impl Facts {
         }
     }
 
-    /// The answer of `asked` from the facts, for the name at byte `at` of the saved `file`, in the saved files. A local of
-    /// the facts declines `inside` an edited function, where rsc has no local for it. `edit` of the open `file` and the
-    /// edits of the other open documents decline a target that they can change.
+    /// The answer of `asked` from the facts, for the name at byte `at` of the saved `file`, in the saved files, with the
+    /// checks of [`Self::target`].
     async fn saved(
         &self,
         runtime: &rt::Context,
@@ -538,6 +551,47 @@ impl Facts {
         inside: bool,
         edit: Option<&Edit>,
     ) -> Result<Answer, Diagnostic> {
+        let found = self.target(runtime, (file, at), asked, inside, edit).await?;
+        let Some(&(collected, place, target)) = found.first() else {
+            return Ok(empty(asked));
+        };
+        let mut answer = match (asked, target) {
+            (Asked::Hover, _) => Answer::Hover(Some((
+                self.located(collected, place),
+                self.hover(runtime, collected, target).await,
+            ))),
+            (Asked::Definition, Target::Binding(binding)) => Answer::Places(vec![
+                self.located(collected, collected.bindings[binding as usize].place),
+            ]),
+            (Asked::Definition, Target::Definition(index)) => {
+                let (holder, definition) = self.best(collected, &collected.definitions[index as usize]);
+                let place = definition.name_place.map(|place| self.located(holder, place));
+                Answer::Places(place.into_iter().collect())
+            }
+            (Asked::References(declaration), _) => Answer::Places(self.references(&found, declaration)),
+            (Asked::Item | Asked::Callers | Asked::Callees, Target::Binding(_)) => empty(asked),
+            (Asked::Item | Asked::Callers | Asked::Callees, Target::Definition(index)) => {
+                Answer::Calls(asked, self.calls(collected, index, asked))
+            }
+        };
+        if let Answer::Places(places) = &mut answer {
+            places.retain(|place| self.files.contains_key(&place.file));
+        }
+        Ok(answer)
+    }
+
+    /// What the name at byte `at` of the saved `file` names, for the request `asked`: each result that holds the file,
+    /// with the place and the target of that name there. A local of the facts declines `inside` an edited function, where
+    /// rsc has no local for it. `edit` of the open `file` and the edits of the other open documents decline a target that
+    /// they can change.
+    async fn target(
+        &self,
+        runtime: &rt::Context,
+        (file, at): (&Path, usize),
+        asked: Asked,
+        inside: bool,
+        edit: Option<&Edit>,
+    ) -> Result<Vec<(&Collected, Place, Target)>, Diagnostic> {
         let at = u32::try_from(at).map_err(|_| declined("the file is larger than its facts"))?;
         let hover = matches!(asked, Asked::Hover);
         // The code of an item of the impl of a trait is its own. Each other request asks for the item of the trait.
@@ -555,8 +609,8 @@ impl Facts {
                 self.factless(runtime).await
             });
         }
-        let Some(&(collected, place, target)) = found.first() else {
-            return Ok(empty(asked));
+        let Some(&(collected, _, target)) = found.first() else {
+            return Ok(found);
         };
         if inside && matches!(target, Target::Binding(_)) {
             return Err(
@@ -583,29 +637,7 @@ impl Facts {
             Target::Definition(index) => Some(collected.definitions[index as usize].name.as_bytes()),
         };
         self.others(file, hover && name.is_none(), name.as_slice())?;
-        let mut answer = match (asked, target) {
-            (Asked::Hover, _) => Answer::Hover(Some((
-                self.located(collected, place),
-                self.hover(runtime, collected, target).await,
-            ))),
-            (Asked::Definition, Target::Binding(binding)) => Answer::Places(vec![
-                self.located(collected, collected.bindings[binding as usize].place),
-            ]),
-            (Asked::Definition, Target::Definition(index)) => {
-                let (holder, definition) = self.best(collected, &collected.definitions[index as usize]);
-                let place = definition.name_place.map(|place| self.located(holder, place));
-                Answer::Places(place.into_iter().collect())
-            }
-            (Asked::References(declaration), _) => Answer::Places(self.references(&found, declaration)),
-            (Asked::Item | Asked::Callers | Asked::Callees, Target::Binding(_)) => empty(asked),
-            (Asked::Item | Asked::Callers | Asked::Callees, Target::Definition(index)) => {
-                Answer::Calls(asked, self.calls(collected, index, asked))
-            }
-        };
-        if let Answer::Places(places) = &mut answer {
-            places.retain(|place| self.files.contains_key(&place.file));
-        }
-        Ok(answer)
+        Ok(found)
     }
 
     /// Each result that holds `file`, with the name at byte `at` in it and the target of that name ([`Collected::at`]).
@@ -1778,6 +1810,14 @@ fn path(root: &Path, packages: &BTreeMap<String, Option<PathBuf>>, name: &str) -
 
 /// The change of each open document that an answer names.
 type Changes = BTreeMap<PathBuf, Change>;
+
+/// The edit of the document `file` among `changes`.
+fn edit_of<'c>(changes: &'c Changes, file: &Path) -> Option<&'c Edit> {
+    match changes.get(file)? {
+        Change::Edited(edit) => Some(edit),
+        Change::Same | Change::Other(_) => None,
+    }
+}
 
 /// The length of the equal start and of the equal end of `saved` and `text`, which do not overlap.
 fn common(saved: &[u8], text: &[u8]) -> (usize, usize) {

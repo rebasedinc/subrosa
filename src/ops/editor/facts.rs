@@ -8,6 +8,7 @@
 
 use std::{
     borrow::Cow,
+    cell::Cell,
     collections::{BTreeMap, BTreeSet},
     ops::Range,
     path::{Path, PathBuf},
@@ -38,10 +39,12 @@ use crate::{
 mod calls;
 mod edit;
 mod hints;
+mod imports;
 mod members;
 mod proof;
 mod rename;
 mod signature;
+mod uses;
 
 pub(crate) use calls::Call;
 pub(crate) use hints::{Hint, Hinted};
@@ -160,6 +163,28 @@ pub(crate) struct Completion {
     pub(crate) kind: &'static str,
     /// The path of the definition that the name names, the type that a local states, or empty.
     pub(crate) detail: String,
+    /// The import that brings the name into scope.
+    pub(crate) import: Option<Import>,
+}
+
+/// The import of an item: its path, and each insertion that adds it to the open text, in the order of their places. A
+/// place is a line with the column in bytes and in UTF-16 units.
+#[derive(Debug)]
+pub(crate) struct Import {
+    pub(crate) path: String,
+    pub(crate) edits: Vec<((usize, usize, usize), String)>,
+}
+
+/// The names in scope at a place.
+struct InScope<'f> {
+    /// The names in the order of a completion list, without the keywords.
+    names: Vec<Completion>,
+    /// Whether the list can miss names.
+    missing: bool,
+    /// The saved module that holds the place.
+    module: Option<&'f Definition>,
+    /// Whether the crate has `std`.
+    std: bool,
 }
 
 impl Completion {
@@ -174,6 +199,7 @@ impl Completion {
             name,
             kind,
             detail: detail.to_owned(),
+            import: None,
         }
     }
 }
@@ -1063,6 +1089,7 @@ impl Facts {
                 name: name.to_owned(),
                 kind: definition.kind,
                 detail: definition.path.clone(),
+                import: None,
             };
             named.push((group, completion));
         }
@@ -1171,7 +1198,7 @@ impl Facts {
         if spot == Spot::Nothing {
             return Answer::Completions(Vec::new(), false);
         }
-        let (names, missing) = self
+        let scope = self
             .in_scope(runtime, (file, text), start..end, edition, tree, function)
             .await;
         let words = match spot {
@@ -1183,20 +1210,65 @@ impl Facts {
         let keywords = words.map(|word| Completion::named(word, "keyword", ""));
         // The start of an item takes a keyword or a macro call.
         let wanted = |name: &Completion| spot != Spot::Item || matches!(name.kind, "macro" | "keyword");
-        let prefix = text.get(start..end).unwrap_or_default().to_lowercase();
-        let mut found: Vec<_> = (names.into_iter().chain(keywords))
+        let typed = text.get(start..end).unwrap_or_default();
+        let prefix = typed.to_lowercase();
+        let holders = self.files.get(file).map_or(&[][..], Vec::as_slice);
+        let place = (runtime, holders, text, start, tree);
+        let (imports, cut) = self.importable(place, ((typed, &prefix), spot), &scope).await;
+        let mut found: Vec<_> = (scope.names.into_iter().chain(keywords))
             .filter(wanted)
             .filter_map(|name| Some((rank(&prefix, &name.name)?, name)))
+            .chain(imports)
             .collect();
-        // A stable sort keeps the order of the names for each rank.
+        // A stable sort keeps the order of the names for each rank, with the imports after the names in scope.
         found.sort_by_key(|&(rank, _)| rank);
-        let incomplete = missing || found.len() > COMPLETIONS;
+        let incomplete = scope.missing || cut || found.len() > COMPLETIONS;
         let found = found.into_iter().take(COMPLETIONS).map(|(_, name)| name);
         Answer::Completions(found.collect(), incomplete)
     }
 
-    /// The names in scope at `start..end` in the order of a completion list, without the keywords, and whether the list
-    /// can miss names. `function` is the innermost function whose body holds the place.
+    /// The items that complete the name at byte `start` of `text` after their import, with the rank of each ([`distant`]),
+    /// and whether the list misses items. An item in scope with that name needs no import. No item completes in a `use`
+    /// item, an attribute or a visibility.
+    async fn importable(
+        &self,
+        (runtime, holders, text, start, tree): (
+            &rt::Context,
+            &[(usize, u32)],
+            &str,
+            usize,
+            &rsc_syntax::SyntaxTree<'_>,
+        ),
+        (query, spot): ((&str, &str), Spot),
+        scope: &InScope<'_>,
+    ) -> (Vec<(u8, Completion)>, bool) {
+        let closed = query.0.is_empty() || imports::closed(tree, start);
+        let Some(file) = collected::File::of(text).filter(|_| !closed) else {
+            return (Vec::new(), false);
+        };
+        let cut = Cell::new(false);
+        let held: BTreeSet<_> = (scope.names.iter())
+            .map(|name| (name.name.as_str(), name.detail.as_str()))
+            .collect();
+        let wanted = |name: &str, definition: &Definition| {
+            let rank = distant(query, name, &cut)?;
+            let item = Completion::named(name, definition.kind, "");
+            let new = !held.contains(&(item.name.as_str(), definition.path.as_str()));
+            (new && (spot != Spot::Item || definition.kind == "macro"))
+                .then(|| (rank, !name.to_lowercase().contains(query.1), name.len()))
+        };
+        let found = self.imports(runtime, (holders, scope.std), scope.module, wanted).await;
+        let uses = uses::Uses::of(tree, text, start);
+        let imports = (found.0.into_iter()).map(|((rank, ..), import)| {
+            (
+                rank,
+                import.completes((import.name, import.definition.kind), &uses, &file),
+            )
+        });
+        (imports.collect(), found.1 || cut.get())
+    }
+
+    /// The names in scope at `start..end`. `function` is the innermost function whose body holds the place.
     async fn in_scope(
         &self,
         runtime: &rt::Context,
@@ -1205,7 +1277,7 @@ impl Facts {
         edition: Edition,
         tree: &rsc_syntax::SyntaxTree<'_>,
         function: Option<rsc_syntax::SyntaxNode<'_>>,
-    ) -> (Vec<Completion>, bool) {
+    ) -> InScope<'_> {
         let named = Completion::named;
         let sorted = |mut names: Vec<Completion>| {
             names.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1291,7 +1363,12 @@ impl Facts {
         let mut seen = BTreeSet::new();
         let mut names: Vec<_> = groups.into_iter().flatten().collect();
         names.retain(|name| name.kind != "attribute" && seen.insert((name.name.clone(), namespace(name.kind))));
-        (names, missing)
+        InScope {
+            names,
+            missing,
+            module,
+            std,
+        }
     }
 
     /// The names that the items and the imports of the open text `text` of `file` bind at byte `start`, when the saved
@@ -1657,6 +1734,38 @@ fn rank(query: &str, name: &str) -> Option<u8> {
     ordered.then(|| u8::from(name != query) + u8::from(!name.starts_with(query)))
 }
 
+/// [`rank`] of the name `name` of an item that is not in scope, for the letters `typed`, which `query` has in lower case.
+/// There are many such items. So each letter follows the letter before it or starts a word of the name, an upper-case
+/// letter is only itself, and fewer than three letters match only the start of the name. `cut` tells that a name needs
+/// more letters.
+fn distant((typed, query): (&str, &str), name: &str, cut: &Cell<bool>) -> Option<u8> {
+    let rank = rank(query, name).filter(|_| !query.is_empty())?;
+    let letters: Vec<char> = name.chars().collect();
+    let same = |at: usize, letter: char| {
+        letters
+            .get(at)
+            .is_some_and(|&own| own == letter || own.to_lowercase().eq([letter]))
+    };
+    let starts = |at: &usize| *at == 0 || letters[*at].is_uppercase() || letters[*at - 1] == '_';
+    // The places after the last letter that matched.
+    let mut ends = Vec::new();
+    for (index, letter) in typed.chars().enumerate() {
+        let first = ends.iter().min().copied().unwrap_or(0);
+        let words = (first..letters.len()).filter(starts);
+        let next: BTreeSet<usize> = (ends.iter().copied().filter(|_| index > 0).chain(words))
+            .filter(|&at| same(at, letter))
+            .map(|at| at + 1)
+            .collect();
+        if next.is_empty() {
+            return None;
+        }
+        ends = next.into_iter().collect();
+    }
+    let short = rank == 2 && typed.chars().nth(2).is_none();
+    cut.set(cut.get() || short);
+    (!short).then_some(rank)
+}
+
 /// What tells the names of a crate that a unit links.
 #[derive(Clone, Debug)]
 enum Library {
@@ -1897,6 +2006,26 @@ fn common(saved: &[u8], text: &[u8]) -> (usize, usize) {
     (head, tail)
 }
 
+/// The end of the module of `saved` that the names of the inline modules around byte `at` of `tree` name. A module that
+/// `saved` lacks gives the module around it.
+fn enclosed(saved: &rsc_syntax::SyntaxTree<'_>, tree: &rsc_syntax::SyntaxTree<'_>, at: usize) -> usize {
+    let named = |node: rsc_syntax::SyntaxNode<'_>| match edit::head(node) {
+        (b"mod", Some(name)) if node.kind() == NodeKind::Item => Some(name.to_vec()),
+        _ => None,
+    };
+    let around = (tree.root().descendants()).filter(|node| node.range().start < at && at < node.range().end);
+    let (mut module, mut end) = (saved.root(), saved.source().len());
+    for name in around.filter_map(named) {
+        // A module can be in a function body.
+        let mut inner = module.child_nodes().chain(module.descendants().skip(1));
+        let Some(same) = inner.find(|&node| named(node).as_ref() == Some(&name)) else {
+            break;
+        };
+        (module, end) = (same, same.range().end - 1);
+    }
+    end
+}
+
 /// Each item of `tree` that has a body block, such as a function, with that block.
 fn bodies<'t>(
     tree: &'t rsc_syntax::SyntaxTree<'_>,
@@ -1950,23 +2079,3 @@ fn docs(text: &str, start: usize) -> String {
     lines.reverse();
     lines.join("\n")
 }
-/// The end of the module of `saved` that the names of the inline modules around byte `at` of `tree` name. A module that
-/// `saved` lacks gives the module around it.
-fn enclosed(saved: &rsc_syntax::SyntaxTree<'_>, tree: &rsc_syntax::SyntaxTree<'_>, at: usize) -> usize {
-    let named = |node: rsc_syntax::SyntaxNode<'_>| match edit::head(node) {
-        (b"mod", Some(name)) if node.kind() == NodeKind::Item => Some(name.to_vec()),
-        _ => None,
-    };
-    let around = (tree.root().descendants()).filter(|node| node.range().start < at && at < node.range().end);
-    let (mut module, mut end) = (saved.root(), saved.source().len());
-    for name in around.filter_map(named) {
-        // A module can be in a function body.
-        let mut inner = module.child_nodes().chain(module.descendants().skip(1));
-        let Some(same) = inner.find(|&node| named(node).as_ref() == Some(&name)) else {
-            break;
-        };
-        (module, end) = (same, same.range().end - 1);
-    }
-    end
-}
-

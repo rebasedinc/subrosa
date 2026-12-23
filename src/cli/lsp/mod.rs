@@ -682,14 +682,37 @@ impl<'s> Client<'s> {
         out
     }
 
-    /// The checked edits of the compiler diagnostics that touch a range of an open document.
-    /// Only the bytes of the result take its edits, and each edit names their version.
-    fn fixes(&self, call: &Call) -> Result<String, Fault> {
+    /// The checked edits of the compiler diagnostics that touch a range of an open document, then the imports of the name
+    /// at its start. Only the bytes of the result take its edits, and each edit names their version.
+    async fn fixes(&mut self, call: &Call) -> Result<String, Fault> {
         let uri = call.uri().ok_or(Fault::PARAMS)?;
         let buffer = self.open.get(uri.as_ref()).ok_or(Fault::STALE)?;
         let lines = Lines::new(&buffer.text, self.encoding);
-        let range = object(&call.params, ["range"]).and_then(|range| lines.bytes(range[0]?));
-        let range = range.ok_or(Fault::PARAMS)?;
+        let [range, context] = object(&call.params, ["range", "context"]).ok_or(Fault::PARAMS)?;
+        let range = range.and_then(|range| lines.bytes(range)).ok_or(Fault::PARAMS)?;
+        // A client can ask for other kinds only, such as those that it applies at each save. The empty kind is each kind.
+        let only = context.and_then(|context| object(context, ["only"])?[0]);
+        let fix = |kinds: &str| [r#""quickfix""#, "\"\""].iter().any(|kind| kinds.contains(kind));
+        if only.is_some_and(|kinds| kinds.starts_with('[') && !fix(kinds)) {
+            return Ok("[]".to_owned());
+        }
+        let others = dirs(&self.open);
+        let read = Facts::read(self.facts.take(), self.runtime, &self.request, (&buffer.path, &others)).await;
+        let mut imports = Vec::new();
+        // A project with no current facts has no import, and still has its checked edits.
+        if let Ok(facts) = read {
+            let facts = self.facts.insert(facts);
+            let open: Vec<_> = (self.open.values())
+                .map(|buffer| (buffer.path.as_path(), buffer.number, buffer.text.as_str()))
+                .collect();
+            let (document, items) = ((buffer.path.as_path(), buffer.text.as_str()), Some(&buffer.document));
+            let offers = facts.offers(self.runtime, &open, document, range.start, items).await;
+            imports.extend(offers.into_iter().map(|(path, edits)| Fix {
+                at: range.clone(),
+                title: format!("Import `{path}`"),
+                edits: edits.into_iter().map(|(at, text)| (at..at, text)).collect(),
+            }));
+        }
         let current = |shown: &&Shown| shown.bytes == B3::of(buffer.text.as_bytes());
         let fixes = self
             .shown
@@ -699,7 +722,7 @@ impl<'s> Client<'s> {
         let touched = fixes
             .iter()
             .filter(|fix| fix.at.start <= range.end && range.start <= fix.at.end);
-        render::actions(&lines, &uri, buffer.version, touched)
+        render::actions(&lines, &uri, buffer.version, touched.chain(&imports))
     }
 
     /// The open document whose check reads a saved file: that document, or a document beside or below another file.
@@ -870,7 +893,7 @@ impl<'s> Client<'s> {
 
     async fn answer(&mut self, call: &Call, deadline: Instant) -> Result<String, Fault> {
         if call.method == "textDocument/codeAction" {
-            return self.fixes(call);
+            return self.fixes(call).await;
         }
         if matches!(
             call.method.as_str(),

@@ -11,7 +11,7 @@ use crate::{
     exec::Given,
     format::{json::Writer, rustc::Span},
     ops::editor::{
-        facts::{Answer, Asked, Hinted, Located, Rename},
+        facts::{Answer, Asked, Hinted, Import, Located, Rename},
         syntax::{Report, ResultKind},
         workspace::Source,
     },
@@ -497,6 +497,15 @@ pub(super) fn coded(answer: &Answer, encoding: Encoding, offsets: bool) -> Resul
                     out.key("detail");
                     out.string(&name.detail);
                 }
+                if let Some(import) = &name.import {
+                    out.key("labelDetails");
+                    out.object_start();
+                    out.key("detail");
+                    out.string(&format!(" (use {})", import.path));
+                    out.object_end();
+                    out.key("additionalTextEdits");
+                    inserted(&mut out, import, encoding);
+                }
                 out.key("sortText");
                 out.string(&format!("{index:04}"));
                 out.object_end();
@@ -673,6 +682,20 @@ fn kind(kind: &str) -> u64 {
         "type" => 26,
         _ => 13,
     }
+}
+
+/// The insertions of `import` as an array of `TextEdit`.
+fn inserted(out: &mut Writer, import: &Import, encoding: Encoding) {
+    out.array_start();
+    for (point, text) in &import.edits {
+        out.object_start();
+        out.key("range");
+        text::range(out, [column(*point, encoding); 2]);
+        out.key("newText");
+        out.string(text);
+        out.object_end();
+    }
+    out.array_end();
 }
 
 /// The LSP `CompletionItemKind` of a kind name of the collector or of `facts::Completion`, as rust-analyzer gives it.

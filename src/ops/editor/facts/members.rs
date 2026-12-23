@@ -10,16 +10,20 @@
 //! receiver implements each trait that bounds it. No other bound of an impl is checked. This module solves no trait goal
 //! and infers no closure, so such a part of a type is unknown.
 
-use std::{ops::Range, path::Path};
+use std::{cell::Cell, ops::Range, path::Path};
 
 use rsc_analysis::{INTEGERS, Local, LocalKind, Locals};
 use rsc_syntax::{Element, Kind, Literal, NodeKind, SyntaxNode, SyntaxTree};
 
 use super::{
-    Answer, COMPLETIONS, Completion, Edit, Edition, Facts, PRIMITIVES, bodies, edit::head as item_head, own, rank,
+    Answer, COMPLETIONS, Completion, Edit, Edition, Facts, PRIMITIVES, bodies, distant,
+    edit::head as item_head,
+    imports::{Importable, Offer},
+    own, rank,
+    uses::Uses,
 };
 use crate::{
-    evidence::collected::{Collected, Definition, Function, Target, Type},
+    evidence::collected::{Collected, Definition, File, Function, Target, Type},
     model::hash::FastMap,
     sys::rt,
 };
@@ -1044,7 +1048,8 @@ impl Facts {
         edition: Edition,
         tree: &SyntaxTree<'_>,
     ) -> Answer {
-        let prefix = text.get(start..end).unwrap_or_default().to_lowercase();
+        let typed = text.get(start..end).unwrap_or_default();
+        let prefix = typed.to_lowercase();
         let tokens = significant(tree, start);
         // A `.` in a comment or a literal, or the point of a number, has no receiver.
         if !dot(&tokens, tokens.len().checked_sub(1)) {
@@ -1062,22 +1067,135 @@ impl Facts {
             return Answer::Completions(Vec::new(), true);
         }
         let wanted = expected(text, &context.tokens, chain.start, end);
-        let mut found: Vec<((u8, [bool; 3]), Completion)> = (index.members(ty, &context.scope, None).into_iter())
-            .filter_map(|member| {
-                let fit = wanted.fit(&member, &index.known);
-                let completion = Completion {
-                    name: member.name,
-                    kind: member.kind,
-                    detail: member.detail,
+        let mut found: Vec<((u8, [bool; 3]), Completion)> =
+            (index.members(ty.clone(), &context.scope, None).into_iter())
+                .filter_map(|member| {
+                    let fit = wanted.fit(&member, &index.known);
+                    let completion = Completion {
+                        name: member.name,
+                        kind: member.kind,
+                        detail: member.detail,
+                        import: None,
+                    };
+                    Some(((rank(&prefix, &completion.name)?, fit), completion))
+                })
+                .collect();
+        // A method of a trait that is not in scope comes after the members of its rank.
+        let cut = Cell::new(false);
+        let new = |name: &str| found.iter().all(|(_, held)| held.name != name);
+        let query = (typed, prefix.as_str());
+        let wanted = |name: &str| new(name) && distant(query, name, &cut).is_some();
+        let foreign = self.foreign(runtime, &context, &index, (ty, edition), wanted).await;
+        if let Some(file) = File::of(text).filter(|_| !foreign.is_empty()) {
+            let uses = Uses::of(tree, text, start);
+            for (name, import) in foreign {
+                // An import that no check saw yet needs no second one.
+                let completion = match uses.hold(&import.path) {
+                    true => Completion::named(name, "method", &import.path.join("::")),
+                    false => import.completes((name, "method"), &uses, &file),
                 };
-                Some(((rank(&prefix, &completion.name)?, fit), completion))
-            })
-            .collect();
+                found.push(((distant(query, name, &cut).unwrap_or(2), [true; 3]), completion));
+            }
+        }
         // A stable sort keeps the order of the members for each rank and fit.
         found.sort_by_key(|&(key, _)| key);
-        let incomplete = found.len() > COMPLETIONS;
+        let incomplete = cut.get() || found.len() > COMPLETIONS;
         let found = found.into_iter().take(COMPLETIONS).map(|(_, completion)| completion);
         Answer::Completions(found.collect(), incomplete)
+    }
+
+    /// Each method that `wanted` takes by its name and that a trait out of scope gives to `ty`, with the import of that
+    /// trait. The methods of `Borrow` and `BorrowMut`, which each type has, are none of them, as in rust-analyzer.
+    async fn foreign<'f>(
+        &'f self,
+        runtime: &rt::Context,
+        context: &Context<'f>,
+        index: &Index<'f>,
+        (ty, edition): (Ty, Edition),
+        wanted: impl Fn(&str) -> bool,
+    ) -> Vec<(&'f str, Importable<'f>)> {
+        let mut traits: Vec<(Id, Vec<&'f str>)> = Vec::new();
+        for step in index.steps(ty) {
+            for (collected, implementation, _) in index.applying(&step, DEPTH) {
+                let Some(of) = implementation.of.map(|of| &collected.definitions[of as usize]) else {
+                    continue;
+                };
+                let common = matches!(of.path.as_str(), "core::borrow::Borrow" | "core::borrow::BorrowMut");
+                if common || context.scope.traits.contains(&of.id) || traits.iter().any(|(held, _)| *held == of.id) {
+                    continue;
+                }
+                let names = (index.trait_methods(of.id))
+                    .map(|(collected, def)| collected.definitions[def as usize].name.as_str())
+                    .filter(|name| wanted(name));
+                traits.push((of.id, names.collect()));
+            }
+        }
+        traits.retain(|(_, names)| !names.is_empty());
+        if traits.is_empty() {
+            return Vec::new();
+        }
+        let named = |_: &str, definition: &Definition| traits.iter().position(|(of, _)| *of == definition.id);
+        let (std, _) = self.prelude(context.holders, edition);
+        let (found, _) = self
+            .imports(runtime, (context.holders, std), context.module, named)
+            .await;
+        let mut methods: Vec<(&str, Importable<'_>)> = Vec::new();
+        for (at, import) in found {
+            // One trait can have more than one name. The first one is enough.
+            if let Some((_, names)) = traits.get_mut(at) {
+                methods.extend(std::mem::take(names).into_iter().map(|name| (name, import.clone())));
+            }
+        }
+        methods.sort_by(|(a, x), (b, y)| (a, x.order, x.path.len(), &x.path).cmp(&(b, y.order, y.path.len(), &y.path)));
+        methods
+    }
+
+    /// The imports of the traits that give the method at byte `at` of the open text to its receiver, when no member in
+    /// scope has that name. An import can bind the trait without its name.
+    pub(super) async fn method_offers(
+        &self,
+        runtime: &rt::Context,
+        (file, text, edit): (&Path, &str, Option<&Edit>),
+        tree: &SyntaxTree<'_>,
+        edition: Edition,
+        at: usize,
+    ) -> Vec<Offer> {
+        let mut tokens = significant(tree, text.len());
+        let name = (tokens.iter()).position(|(kind, range)| {
+            matches!(kind, Kind::Ident | Kind::RawIdent) && range.start <= at && at <= range.end
+        });
+        let Some(name) = name.filter(|&name| dot(&tokens, name.checked_sub(1)) && punct(&tokens, name + 1, b'('))
+        else {
+            return Vec::new();
+        };
+        let range = tokens[name].1.clone();
+        let Some(chain) = name.checked_sub(2).and_then(|last| chain(text, &tokens, last)) else {
+            return Vec::new();
+        };
+        tokens.truncate(name);
+        let index = self.index();
+        let context = (self.context(runtime, (file, text, edit), (tree, tokens), edition, chain.start)).await;
+        let ty = self.receiver(&context, &index, &chain, VALUES);
+        let method = text.get(range).unwrap_or_default().trim_start_matches("r#");
+        if ty == Ty::Unknown
+            || !index
+                .members(ty.clone(), &context.scope, Some((method, true)))
+                .is_empty()
+        {
+            return Vec::new();
+        }
+        let foreign = self
+            .foreign(runtime, &context, &index, (ty, edition), |name| name == method)
+            .await;
+        let uses = Uses::of(tree, text, at);
+        let mut offers = Vec::new();
+        for (_, import) in foreign.into_iter().filter(|(_, import)| !uses.hold(&import.path)) {
+            let mut hidden = import.path.clone();
+            let last = format!("{} as _", import.name);
+            hidden.splice(hidden.len() - 1.., [last.as_str()]);
+            offers.extend([&import.path, &hidden].map(|path| (path.join("::"), uses.add(path))));
+        }
+        offers
     }
 
     /// The public names and the facts of the crates, for one request.
@@ -1231,6 +1349,7 @@ impl Facts {
                 name: definition.name.clone(),
                 kind: definition.kind,
                 detail: definition.path.clone(),
+                import: None,
             };
             (group, completion)
         };

@@ -2864,7 +2864,9 @@ fn completion_lists_the_names_in_scope() {
             expected.len()
         });
         let expected: Vec<_> = (expected.iter()).map(|&(name, kind)| (name.to_owned(), kind)).collect();
-        assert_eq!((names, missing), (expected, false), "{typed}");
+        assert_eq!(names, expected, "{typed}");
+        // An import can need more than two letters, so the client asks again.
+        assert!(!missing || typed.len() < 3, "{typed}");
     }
     server.close();
 }
@@ -2890,6 +2892,323 @@ fn completion_knows_a_member_crate_that_no_item_names() {
             (vec![(expected.0.to_owned(), expected.1)], false),
             "{typed}"
         );
+    }
+    server.close();
+}
+
+/// The text after the insertions `edits` of an answer. The documents of the tests hold ASCII only.
+fn inserted(text: &str, edits: &Json) -> String {
+    let mut lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
+    let mut edits: Vec<_> = (edits.items().iter())
+        .map(|edit| {
+            let place = |end: &str| {
+                ["line", "character"].map(|key| match edit.get("range").get(end).get(key) {
+                    Json::Number(value) => usize::try_from(*value).unwrap(),
+                    value => panic!("{value:?}"),
+                })
+            };
+            assert_eq!(place("start"), place("end"), "an import replaces no text");
+            (place("start"), edit.get("newText").text())
+        })
+        .collect();
+    assert!(edits.is_sorted_by_key(|edit| edit.0));
+    // The last insertion first, so that each place holds.
+    while let Some(([line, column], added)) = edits.pop() {
+        lines[line].insert_str(column, added);
+    }
+    lines.join("\n")
+}
+
+/// Contract: a name that is not in scope completes with the `use` item that imports it (task 14a, slice 3). The list has
+/// the items of the crate, of the member crates that it links and of the standard library, by the best path that the
+/// file can name: no path through a module `prelude`, then the shortest one. An item that the visibility of its module or
+/// of itself hides is not in the list. The import joins the `use` items of the file or of the inline module in their
+/// granularity, their groups and their order, and no edit replaces text. An item in scope needs no import, and a `use`
+/// item, an attribute and a new name take none.
+/// Catches a private item, an item that only a longer path or no path reaches, a path through a `prelude`, an import of an
+/// item in scope, a second `use` item of one crate, an import in the wrong group or module, before the license or between
+/// an item and its comment, and a changed line end.
+/// Oracle: the visibility rules of the Rust reference applied by hand to the fixture, and the import rules of
+/// rust-analyzer (`insert_use.rs`: crate granularity with a guess from the file, groups, order) applied by hand.
+#[test]
+fn completion_adds_the_import_of_a_name() {
+    let root = Scratch::new("lsp-import");
+    root.write(
+        "util/src/lib.rs",
+        "#![allow(dead_code)]\n\npub mod shapes {\n    pub struct Circle;\n    struct Hexagon;\n    pub(crate) struct Octagon;\n\n    \
+         pub mod prelude {\n        pub use super::Circle;\n    }\n\n    pub mod deep {\n        pub struct Cuboid;\n    }\n\n    \
+         pub use self::deep::Cuboid as Block;\n\n    pub const fn circumference() {}\n\n    \
+         pub trait Area {\n        fn surface(&self) {}\n    }\n\n    impl Area for Circle {}\n}\n\nmod inner {\n    pub struct \
+         Secret;\n    pub struct Shown;\n}\n\npub use inner::Shown;\n",
+    );
+    root.write(
+        "app/src/tools.rs",
+        "pub struct Hammer;\nstruct Rusty;\npub(super) fn swing() {}\n\n#[macro_export]\nmacro_rules! hammered {\n    () => {};\n}\n",
+    );
+    let body = "mod tools;\n\nfn main() {\n    let circle = util::shapes::Circle;\n    done();\n    drop(circle);\n}\n\nfn done() {}\n\nmod held {\n    fn held() {}\n}\n";
+    let allowed = "#![allow(dead_code)]\n\n";
+    let app = [allowed, body].concat();
+    root.write("app/src/main.rs", &app);
+    let main = uri(&root, "app/src/main.rs");
+    let mut server = Server::new(&root);
+    server.initialize("utf-16");
+    server.saves(&main, &app);
+    let mut version = 1;
+    // The item that completes `typed` in `header` and the body before `anchor` with an import, and the text with it.
+    let mut listed = |header: &str, anchor: &str, typed: &str| {
+        version += 1;
+        let text = [header, body].concat();
+        let place = self::typed(&mut server, &main, version, (&text, anchor, typed));
+        let listed = server.call("textDocument/completion", &place);
+        let (before, after) = text.split_at(text.find(anchor).unwrap());
+        let indent = before.rsplit('\n').next().unwrap();
+        let text = format!("{before}{typed}\n{indent}{after}");
+        let items = listed.get("result").get("items").items().iter();
+        let imports: Vec<_> = (items)
+            .filter(|item| *item.get("additionalTextEdits") != Json::Null)
+            .map(|item| {
+                let path = item.get("detail").text().strip_prefix("use ").unwrap().to_owned();
+                assert_eq!(item.get("labelDetails").get("detail").text(), format!(" (use {path})"));
+                (path, inserted(&text, item.get("additionalTextEdits")))
+            })
+            .collect();
+        (imports, text)
+    };
+    // The paths of the imports that a name lists, the best one first.
+    for (typed, paths) in [
+        ("Hamm", &["crate::tools::Hammer"][..]),
+        ("swin", &["crate::tools::swing"]),
+        ("Rusty", &[]),
+        ("Circl", &["util::shapes::Circle"]),
+        ("circumf", &["util::shapes::circumference"]),
+        ("Hexag", &[]),
+        ("Octag", &[]),
+        ("Secre", &[]),
+        ("Shown", &["util::Shown"]),
+        ("Bloc", &["util::shapes::Block"]),
+        ("Cubo", &["util::shapes::deep::Cuboid"]),
+        ("HashMa", &["std::collections::HashMap"]),
+        ("btma", &["std::collections::BTreeMap"]),
+        ("circle.surf", &["util::shapes::Area"]),
+        ("std::io::empty().read_to_s", &["std::io::Read"]),
+        ("addr_of_m", &["std::ptr::addr_of_mut"]),
+        ("let Hamm", &[]),
+        ("use Hamm", &[]),
+        ("#[derive(Hamm", &[]),
+    ] {
+        let (imports, _) = listed(allowed, "done();", typed);
+        let found: Vec<_> = imports.iter().map(|(path, _)| path.as_str()).collect();
+        let exact = found.iter().take(paths.len()).copied().collect::<Vec<_>>();
+        assert_eq!(exact, paths, "{typed}: {found:?}");
+        assert!(!paths.is_empty() || found.is_empty(), "{typed}: {found:?}");
+    }
+    // The text before the body, the name, and the text before the body with its import.
+    for (header, typed, expected) in [
+        ("", "HashMap", "use std::collections::HashMap;\n\n"),
+        (
+            allowed,
+            "HashMap",
+            "#![allow(dead_code)]\n\nuse std::collections::HashMap;\n\n",
+        ),
+        (
+            "// License\n\n// About `tools`\n",
+            "HashMap",
+            "// License\n\nuse std::collections::HashMap;\n\n// About `tools`\n",
+        ),
+        ("use std::collections::HashMap;\n", "HashMap", ""),
+        ("use std::fmt;\n", "HashMap", "use std::{collections::HashMap, fmt};\n"),
+        (
+            "use std::io;\n",
+            "std::io::empty().read_to_string",
+            "use std::io::{self, Read};\n",
+        ),
+        ("use std::io::Read as _;\n", "std::io::empty().read_to_string", ""),
+        ("use std::io::*;\n", "std::io::empty().read_to_string", ""),
+        (
+            "use std::collections;\n",
+            "HashMap",
+            "use std::collections::{self, HashMap};\n",
+        ),
+        (
+            "use std::{collections::BTreeMap as Map, fmt};\n",
+            "HashMap",
+            "use std::{collections::{BTreeMap as Map, HashMap}, fmt};\n",
+        ),
+        (
+            "use std::collections::{BTreeMap, VecDeque};\n",
+            "HashMap",
+            "use std::collections::{BTreeMap, HashMap, VecDeque};\n",
+        ),
+        (
+            "use std::collections::{\n    BTreeMap,\n};\n",
+            "HashMap",
+            "use std::collections::{\n    BTreeMap, HashMap,\n};\n",
+        ),
+        (
+            "use std::collections::BTreeMap;\nuse std::collections::VecDeque; // A queue\n",
+            "HashMap",
+            "use std::collections::BTreeMap;\nuse std::collections::HashMap;\nuse std::collections::VecDeque; // A queue\n",
+        ),
+        (
+            "use std::collections::{BTreeMap, VecDeque};\nuse std::io::Read; // A trait\n",
+            "HashSet",
+            "use std::collections::{BTreeMap, HashSet, VecDeque};\nuse std::io::Read; // A trait\n",
+        ),
+        (
+            "use util::Shown;\n",
+            "HashMap",
+            "use std::collections::HashMap;\n\nuse util::Shown;\n",
+        ),
+        (
+            "use util::Shown;\n",
+            "Hammer",
+            "use util::Shown;\n\nuse crate::tools::Hammer;\n",
+        ),
+        (
+            "pub use std::collections::BTreeMap;\n",
+            "HashMap",
+            "pub use std::collections::BTreeMap;\nuse std::collections::HashMap;\n",
+        ),
+        (
+            "use std::collections::*;\r\nuse std::fmt;\r\n",
+            "Hammer",
+            "use std::collections::*;\r\nuse std::fmt;\r\n\r\nuse crate::tools::Hammer;\r\n",
+        ),
+    ] {
+        let (imports, text) = listed(header, "done();", typed);
+        let rest = text.strip_prefix(header).unwrap();
+        let given = imports
+            .first()
+            .map_or("", |(_, given)| given.strip_suffix(rest).unwrap());
+        assert_eq!(given, expected, "{header:?}");
+    }
+    // An inline module has its own imports. The root module holds each exported macro, and another module imports it.
+    let (imports, _) = listed("use std::fmt;\n", "fn held()", "const FIRST: Hammer");
+    let held = "mod held {\n    use crate::tools::Hammer;\n\n    const FIRST: Hammer\n    fn held() {}\n}\n";
+    assert!(imports[0].1.ends_with(held), "{}", imports[0].1);
+    let (imports, _) = listed("", "fn held()", "hammere");
+    assert_eq!(imports[0].0, "crate::hammered");
+    server.close();
+}
+
+/// Contract: the quick fixes of a name with no definition import it (task 14a, slice 3): one for each item with that name
+/// that fits its place, those of the crate first, then those of the members, the standard library and the other
+/// libraries. The first name of a path takes a module or a type that holds the next name. A name in scope, a new name, a
+/// field, a method and a client that asks for another kind of action get none.
+/// Catches an import of a name that has a definition, a function for a type path, a module that lacks the next name, an item
+/// for a macro call, and a fix that names an old version of the document.
+/// Oracle: the names that the fixture and the standard library declare, and the namespaces of the Rust reference.
+#[test]
+fn a_quick_fix_imports_a_name() {
+    let root = Scratch::new("lsp-import-fix");
+    root.write(
+        "util/src/lib.rs",
+        "pub mod text {\n    pub struct Display;\n    pub fn write() {}\n\n    pub trait Show {\n        fn shown(&self) {}\n    }\n\n    \
+         impl Show for String {}\n}\n\npub mod fmt {\n    pub struct Page;\n}\n",
+    );
+    let app = "mod own {\n    pub struct Display;\n}\n\nfn main() {\n    let _ = own::Display;\n}\n";
+    root.write("app/src/main.rs", app);
+    let main = uri(&root, "app/src/main.rs");
+    let mut server = Server::new(&root);
+    server.initialize("utf-16");
+    server.saves(&main, app);
+    let mut offered = |version: u8, line: &str, name: &str, only: &str| {
+        let text = app.replace("    let _ = own::Display;\n", &format!("    {line}\n"));
+        server.notify("textDocument/didChange", &changed(&main, version, &text));
+        let column = 4 + line.find(name).unwrap();
+        let place = format!(r#"{{"line":5,"character":{column}}}"#);
+        let actions = server.call(
+            "textDocument/codeAction",
+            &format!(
+                r#"{{"textDocument":{{"uri":"{main}"}},"range":{{"start":{place},"end":{place}}},"context":{{"diagnostics":[]{only}}}}}"#
+            ),
+        );
+        let actions = actions.get("result").items().iter();
+        let fixes = actions.map(|action| {
+            let [change] = action.get("edit").get("documentChanges").items() else {
+                panic!("{action:?}")
+            };
+            assert_eq!(change.get("textDocument").get("version"), &Json::Number(version.into()));
+            (
+                action.get("title").text().to_owned(),
+                inserted(&text, change.get("edits")),
+            )
+        });
+        fixes.collect::<Vec<_>>()
+    };
+    let quick = r#","only":["quickfix"]"#;
+    let mut version = 1;
+    for (line, name, only, titles) in [
+        (
+            "let _: Display;",
+            "Display",
+            "",
+            &[
+                "crate::own::Display",
+                "util::text::Display",
+                "std::fmt::Display",
+                "std::path::Display",
+            ][..],
+        ),
+        (
+            "write();",
+            "write",
+            quick,
+            &[
+                "util::text::write",
+                "std::fmt::write",
+                "std::fs::write",
+                "std::ptr::write",
+            ],
+        ),
+        ("fmt::Page;", "fmt", "", &["util::fmt"]),
+        ("let _: &dyn fmt::Debug;", "Debug", "", &["std::fmt"]),
+        (
+            "let _ = HashMap::<u8, u8>::new();",
+            "HashMap",
+            "",
+            &["std::collections::HashMap"],
+        ),
+        (
+            "assert!(HashSet::<u8>::new().is_empty());",
+            "HashSet",
+            "",
+            &["std::collections::HashSet"],
+        ),
+        ("ready!(1);", "ready", "", &["std::task::ready"]),
+        ("ready();", "ready", "", &["std::future::ready"]),
+        (
+            "String::new().shown();",
+            "shown",
+            "",
+            &["util::text::Show", "util::text::Show as _"],
+        ),
+        ("String::new().len();", "len", "", &[]),
+        ("let _: Display;", "Display", r#","only":["source.fixAll"]"#, &[]),
+        ("let _: String;", "String", "", &[]),
+        // A pattern names a struct, and a trait is none.
+        (
+            "let Display = 1;",
+            "Display",
+            "",
+            &["crate::own::Display", "util::text::Display", "std::path::Display"],
+        ),
+        ("let write = 1;", "write", "", &[]),
+        ("main.fmt;", "fmt", "", &[]),
+        ("::fmt::Debug;", "fmt", "", &[]),
+    ] {
+        version += 1;
+        let fixes = offered(version, line, name, only);
+        let titles: Vec<_> = titles.iter().map(|path| format!("Import `{path}`")).collect();
+        // The standard library can have more items with the name.
+        let mut found: Vec<_> = fixes.iter().map(|(title, _)| title.as_str()).collect();
+        assert!(!titles.is_empty() || found.is_empty(), "{line}: {found:?}");
+        found.retain(|title| !title.contains("`std::") || titles.iter().any(|known| known == title));
+        assert_eq!(found, titles, "{line}");
+        if let Some((_, text)) = fixes.first() {
+            let added = titles[0].trim_start_matches("Import `").trim_end_matches('`');
+            assert!(text.starts_with(&format!("use {added};\n\nmod own")), "{text}");
+        }
     }
     server.close();
 }
@@ -3035,6 +3354,14 @@ fn completion_lists_the_members_of_a_receiver() {
             "view.iter_m",
             ("iter_mut", 2),
         ),
+        (
+            103,
+            "mod shapes",
+            "use std::fmt;\n\nmod shapes",
+            area,
+            "self::",
+            ("Square", 22),
+        ),
     ] {
         let app = app.replacen(old, new, 1);
         let (names, _) = completed(&mut server, &main, version, (&app, anchor, typed));
@@ -3140,11 +3467,3 @@ fn failed_check_keeps_facts(root: Scratch) {
     let reason = "a crate that this file needs has errors, so no check covers this file";
     assert!(errors.contains("SR8302") && errors.contains(reason), "{errors}");
 }
-        (
-            103,
-            "mod shapes",
-            "use std::fmt;\n\nmod shapes",
-            area,
-            "self::",
-            ("Square", 22),
-        ),

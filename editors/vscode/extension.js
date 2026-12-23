@@ -188,6 +188,10 @@ function register(caps) {
   // The numbers of the kinds are those of LSP.
   const hint = (h) => Object.assign(new vscode.InlayHint(position(h.position), h.label, h.kind),
     { paddingLeft: h.paddingLeft, paddingRight: h.paddingRight, tooltip: h.tooltip });
+  const completion = ({ label, labelDetails, kind, detail, sortText, additionalTextEdits = [] }) =>
+    Object.assign(new vscode.CompletionItem({ label, ...labelDetails }, kind - 1), {
+      detail, sortText, additionalTextEdits: additionalTextEdits.map((e) => vscode.TextEdit.replace(range(e.range), e.newText)),
+    });
   const signature = (s) => {
     const shown = new vscode.SignatureInformation(s.label, s.documentation && new vscode.MarkdownString(s.documentation.value));
     shown.parameters = s.parameters.map((p) => new vscode.ParameterInformation(p.label));
@@ -211,8 +215,7 @@ function register(caps) {
     caps.completionProvider && l.registerCompletionItemProvider(RUST, {
       // LSP counts kinds from 1, and VS Code from 0.
       provideCompletionItems: (d, p, t) => ask('textDocument/completion', at(d, p), t, (r) => new vscode.CompletionList(
-        r.items.map(({ label, kind, detail }) => Object.assign(new vscode.CompletionItem(label, kind - 1), { detail })),
-        r.isIncomplete)),
+        r.items.map(completion), r.isIncomplete)),
     }, ...caps.completionProvider.triggerCharacters),
     caps.signatureHelpProvider && l.registerSignatureHelpProvider(RUST, {
       provideSignatureHelp: (d, p, t, c) => ask('textDocument/signatureHelp', at(d, p), t,

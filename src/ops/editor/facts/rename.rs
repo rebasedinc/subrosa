@@ -20,7 +20,7 @@ use rsc_syntax::Kind;
 use super::{
     Answer, Asked, Changes, Facts, Located, Open, declined,
     edit::{Change, attributes, foreign, item, spellings},
-    path,
+    opened, path,
     proof::bare,
 };
 use crate::{
@@ -116,7 +116,8 @@ impl Facts {
             return Err(declined(&format!("{shown} has unsaved bytes")).help("save each open document, then rename"));
         }
         let references = Asked::References(true);
-        let Answer::Places(places) = self.saved(runtime, (file, at), references, false, None).await? else {
+        let saved = self.saved(runtime, (file, opened(open, file), at), references, false, None);
+        let Answer::Places(places) = saved.await? else {
             return Err(declined("no name is at this position"));
         };
         let found = u32::try_from(at).map_or_else(|_| Vec::new(), |at| self.found(file, at, false));

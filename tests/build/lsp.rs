@@ -275,6 +275,12 @@ fn opened(uri: &str, text: &str) -> String {
     format!(r#"{{"textDocument":{{"uri":"{uri}","languageId":"rust","version":1,"text":"{text}"}}}}"#)
 }
 
+/// The parameters that change the whole text of the document `uri` to `text`.
+fn changed(uri: &str, version: u8, text: &str) -> String {
+    let text = (text.replace('"', "\\\"").replace('\n', "\\n")).replace('\r', "\\r");
+    format!(r#"{{"textDocument":{{"uri":"{uri}","version":{version}}},"contentChanges":[{{"text":"{text}"}}]}}"#)
+}
+
 /// A server with the open document `util/src/lib.rs`, whose text is `util`, after a clean saved check.
 fn saved_util(root: &Scratch, util: &str) -> Server {
     saved_util_in(root, util, (Server::new(root), "utf-16"))
@@ -1426,8 +1432,7 @@ fn a_saved_check_answers_navigation_and_hover() {
         at(&lib, 6, 21),
         "the type of this receiver can change after the edit",
     );
-    // A line before the body of `next`: its path names keep their saved answers, and the field after `self.` declines,
-    // because the type of its receiver can change.
+    // A new statement before the code of `next`: each name after it keeps its saved answer.
     let edited = util.replacen("        Self { x", "        let z = 1;\r\n        Self { x", 1);
     server.notify("textDocument/didChange", &change(&lib, 3, &text(&edited)));
     let named_type = server.call("textDocument/definition", &at(&lib, 11, 9));
@@ -1445,12 +1450,8 @@ fn a_saved_check_answers_navigation_and_hover() {
         parameter.get("result"),
         &Json::parse(&format!("[{}]", place(&lib, 9, (17, 21))))
     );
-    refused(
-        &mut server,
-        "textDocument/definition",
-        at(&lib, 11, 23),
-        "the type of this receiver can change after the edit",
-    );
+    let member = server.call("textDocument/definition", &at(&lib, 11, 23));
+    assert_eq!(member.get("result"), field.get("result"));
     // Edits in the bodies of `double` and `make`: each name outside the changed bytes keeps its answer.
     let edited = (util.replacen("self.x * 2", "self.x * 3", 1)).replacen("x: x + 1 }", "x: x + 2 }", 1);
     server.notify("textDocument/didChange", &change(&lib, 4, &text(&edited)));
@@ -1464,8 +1465,7 @@ fn a_saved_check_answers_navigation_and_hover() {
         parameter.get("result"),
         &Json::parse(&format!("[{}]", place(&lib, 16, (12, 13))))
     );
-    // A new function after the last item. Its names are new, and a field after `.` and the type of a local can change,
-    // because a new item can add an impl or change a type. The other names keep their answers.
+    // A new function after the last item. Its names are new, and the other names keep their answers.
     let edited = format!("{util}pub fn triple(p: &Point) -> u8 {{\r\n    p.x * 3\r\n}}\r\n");
     server.notify("textDocument/didChange", &change(&lib, 5, &text(&edited)));
     let point = server.call("textDocument/definition", &at(&lib, 17, 4));
@@ -1484,18 +1484,8 @@ fn a_saved_check_answers_navigation_and_hover() {
         at(&lib, 23, 8),
         "this name is new since the save",
     );
-    refused(
-        &mut server,
-        "textDocument/definition",
-        at(&lib, 6, 13),
-        "the type of this receiver can change after the edit",
-    );
-    refused(
-        &mut server,
-        "textDocument/hover",
-        at(&lib, 17, 15),
-        "the type of this local can change after the edit",
-    );
+    let member = server.call("textDocument/definition", &at(&lib, 6, 13));
+    assert_eq!(member.get("result"), field.get("result"));
     // An import before the first item and an edit in a body. Each place moves one line down, also the place that a
     // request from `main.rs` gets.
     let edited = format!("use std::fmt;\r\n{}", util.replacen("self.x * 2", "self.x * 4", 1));
@@ -2219,13 +2209,9 @@ fn a_call_hierarchy_lists_the_callers_and_the_calls() {
     }
     // One more line in the body of `draw` moves each later place of the file. The item of the earlier reply is then at a
     // place with other text.
-    let change = |version: u8, text: &str| {
-        let text = text.replace('\n', "\\n");
-        format!(r#"{{"textDocument":{{"uri":"{lib}","version":{version}}},"contentChanges":[{{"text":"{text}"}}]}}"#)
-    };
     let edited = util.replacen("area(self.0)", "let _side = self.0;\n        area(self.0)", 1);
     server.notify("textDocument/didOpen", &opened(&lib, util));
-    server.notify("textDocument/didChange", &change(2, &edited));
+    server.notify("textDocument/didChange", &changed(&lib, 2, &edited));
     let reason = "an edit moved this item of the call hierarchy";
     refused(
         &mut server,
@@ -2242,16 +2228,85 @@ fn a_call_hierarchy_lists_the_callers_and_the_calls() {
     let expected = calls("from", &[used, (&draw, &[(9, (8, 12))]), (&unit, &[(18, (22, 26))])]);
     assert_eq!(callers.get("result"), &expected);
     // A changed signature can change what the name means.
-    server.notify(
-        "textDocument/didChange",
-        &change(3, &util.replacen("(side: u32)", "(side: u64)", 1)),
-    );
+    let edited = util.replacen("(side: u32)", "(side: u64)", 1);
+    server.notify("textDocument/didChange", &changed(&lib, 3, &edited));
     refused(
         &mut server,
         "textDocument/prepareCallHierarchy",
         format!("{{{}}}", at(&lib, 13, 13)),
         "the edit can change what this name means",
     );
+    server.close();
+}
+
+/// Contract: an unsaved edit that only adds whole statements, imports or items keeps the answers of the code around it,
+/// also when the new statement has no `;` yet. A changed statement, a new local that takes the name of a later receiver,
+/// and a new method that a saved call can mean decline the answers that they can change.
+/// Catches a method or the type of a local that declines after each new line of its function, after a new import or after
+/// a new function, in its own document and in another one. Also catches the old target of a call whose receiver names a
+/// new local, and of a call that a new method can take.
+/// Oracle: the line and column of `Square::area`, counted by hand, and the scope rules of Rust.
+#[test]
+fn an_edit_that_only_adds_code_keeps_the_answers() {
+    let root = Scratch::new("lsp-additions");
+    let util = "pub struct Square(pub u32);\n\nimpl Square {\n    pub fn area(&self) -> u32 {\n        self.0 * self.0\n    \
+                }\n}\n\npub fn total(count: u32) -> u32 {\n    let square = Square(count);\n    let first = square.area();\n    \
+                let made = || {\n        Square(count).area();\n    };\n    made();\n    first + square.area()\n}\n";
+    let app =
+        "fn main() {\n    let square = util::Square(2);\n    println!(\"{}\", square.area() + util::total(1));\n}\n";
+    root.write("util/src/lib.rs", util);
+    root.write("app/src/main.rs", app);
+    let (lib, main) = (uri(&root, "util/src/lib.rs"), uri(&root, "app/src/main.rs"));
+    let mut server = Server::new(&root);
+    server.initialize("utf-16");
+    server.saves(&main, app);
+    server.notify("textDocument/didOpen", &opened(&lib, util));
+    let name = |uri: &str, line: u8, column: u8| format!("{{{}}}", at(uri, line, column));
+    let area = |line: u8| Json::parse(&format!(r#"[{{"uri":"{lib}","range":{}}}]"#, range(line, (11, 15))));
+    let before = |code: &str, new: &str| util.replacen(code, &format!("{new}\n    {code}"), 1);
+    let after = |new: &str| format!("{util}{new}");
+    // The text of each edit, then the line of the last `area` in it, and the line of the method that it names.
+    let kept = [
+        (before("let first", "let extra = count + 1;\n    let _ = extra;"), 17, 3),
+        (before("let first", "count.max(1)"), 16, 3),
+        (after("pub fn area() -> u32 {\n    1\n}\n"), 15, 3),
+        (
+            format!("use std::fmt;\n{}", after("pub fn area() -> u32 {\n    1\n}\n")),
+            16,
+            4,
+        ),
+        (after("pub fn twice(side: u32) -> u32 {\n    side * 2\n}\n"), 15, 3),
+    ];
+    for (version, (text, line, target)) in (2..).zip(&kept) {
+        server.notify("textDocument/didChange", &changed(&lib, version, text));
+        let found = server.call("textDocument/definition", &name(&lib, *line, 20));
+        assert_eq!(found.get("result"), &area(*target), "{text}");
+    }
+    // The new function `twice` changes no type in the other document.
+    let found = server.call("textDocument/definition", &name(&main, 2, 27));
+    assert_eq!(found.get("result"), &area(3));
+    let typed = server.call("textDocument/hover", &name(&main, 1, 9));
+    let shown = typed.get("result").get("contents").get("value").text();
+    assert_eq!(shown, "```rust\nlet square: Square\n```");
+    // The text of each edit, the line of the last `area` in it, and the reason of its decline.
+    let receiver = "the type of this receiver can change after the edit";
+    let circle = "pub struct Circle;\n\nimpl Circle {\n    pub fn area(&self) -> u32 {\n        3\n    }\n}\n";
+    let declined = [
+        (before("first + ", "let square = Square(1);"), 16, receiver),
+        (util.replacen("(count)", "(count + 1)", 1), 15, receiver),
+        (before("};", "    first"), 16, receiver),
+        (after(circle), 15, "the edit can change what this name means"),
+    ];
+    for (version, (text, line, reason)) in (7..).zip(&declined) {
+        server.notify("textDocument/didChange", &changed(&lib, version, text));
+        refused(&mut server, "textDocument/definition", name(&lib, *line, 20), reason);
+    }
+    // A new method `area` can take each call of a method with its name in the other document.
+    let other = ["util", "src", "lib.rs"].join(std::path::MAIN_SEPARATOR_STR);
+    let reason = format!("an edit of {other} can change this name").replace('\\', "\\\\");
+    for (method, line, column) in [("textDocument/definition", 2, 27), ("textDocument/hover", 1, 9)] {
+        refused(&mut server, method, name(&main, line, column), &reason);
+    }
     server.close();
 }
 

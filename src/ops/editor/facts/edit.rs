@@ -2,10 +2,10 @@
 
 use std::{collections::BTreeSet, ops::Range, path::PathBuf};
 
-use rsc_analysis::Locals;
+use rsc_analysis::{Locals, Written, written};
 use rsc_syntax::{Alignment, Element, Kind, NodeKind, SyntaxNode, SyntaxTree};
 
-use super::{Located, bodies, declined, segments};
+use super::{Located, bodies, declined, members::implemented, segments};
 use crate::{diagnostic::Diagnostic, evidence::collected::File};
 
 /// The most changed significant tokens of a document that an answer maps to its saved file. A larger edit declines
@@ -61,6 +61,9 @@ pub(super) enum Reach {
     Same,
     /// Nothing: each edit is inside a function body.
     Bodies,
+    /// Each name with one of these spellings, which new items and imports bind. In a document that has one of them, also
+    /// each field or method after `.`, and the type of each local.
+    Added(BTreeSet<Vec<u8>>),
     /// Each name with one of these spellings, each field or method after `.`, and the type of each local.
     Names(BTreeSet<Vec<u8>>),
     /// Each name.
@@ -73,6 +76,7 @@ impl Change {
         match self {
             Self::Same => Reach::Same,
             Self::Edited(edit) if edit.outside => Reach::Names(edit.names.clone()),
+            Self::Edited(edit) if !edit.added.is_empty() => Reach::Added(edit.added.clone()),
             Self::Edited(_) => Reach::Bodies,
             Self::Other(_) => Reach::All,
         }
@@ -81,12 +85,17 @@ impl Change {
 
 /// The edits of a saved file: the alignment of its significant tokens with those of the open document.
 ///
-/// An edit inside the body of one function, when that body holds no item in either version, changes no name outside
-/// it. In that function, rsc resolves each local name of the buffer ([`Locals`]). A name before the first changed byte
-/// resolves as in the saved file, because rustc checks a body in source order. After it, a path name that no local
-/// takes resolves as saved. A field or method name there can change with the type of its receiver. A macro call in
-/// that body that adds an `impl` is the one exception, and the facts cannot see it.
+/// An edit inside the body of one function that touches no item there changes no name outside it. In that function, rsc
+/// resolves each local name of the buffer ([`Locals`]). A name before the first changed byte resolves as in the saved
+/// file, because rustc checks a body in source order. After it, a path name that no local takes resolves as saved. A
+/// field or method name there can change with the type of its receiver. New whole statements change no such type: the
+/// saved statements around them still give each local its one type. Only a new local that takes a name of a later
+/// saved statement does. A macro call in that body that adds an `impl` or a local is the one exception, and the facts
+/// cannot see it.
 ///
+/// New imports and new whole items change no saved name and no type when no saved code can mean one of their names. The
+/// one exception is a method of a trait that takes `self`: a new import or impl of that trait can put it before a saved
+/// method that borrows the receiver.
 /// Another edit can change a name of the whole crate. A name declines when an edit adds, removes or changes a name
 /// with its spelling, and in an item whose signature or fields an edit changes. A field or method after `.` and the
 /// type of a local decline too, because a signature, a field or an impl can change them. An edit of a macro, a module,
@@ -94,13 +103,16 @@ impl Change {
 /// same names ([`Reach`]).
 pub(super) struct Edit {
     alignment: Alignment,
+    moved: Moved,
     /// Each function with changes only inside its body.
     functions: Vec<Function>,
     /// The edited bytes of each item that an edit outside the function bodies changes.
     items: Vec<Range<usize>>,
     /// The spellings of the names that an edit outside the function bodies can change.
     names: BTreeSet<Vec<u8>>,
-    /// An edit outside the function bodies exists.
+    /// The spellings of the names that new imports and new items bind, where no saved code can mean one of them.
+    added: BTreeSet<Vec<u8>>,
+    /// An edit outside the function bodies does more than add such names.
     outside: bool,
     /// With `outside`, each name of the edited text with a spelling of `names`, in source order.
     blocked: Vec<Range<usize>>,
@@ -110,14 +122,17 @@ pub(super) struct Edit {
     lines: File,
 }
 
-/// A function whose body holds each change inside it, with no item in that body in either version. Its ranges are
+/// A function whose body holds each change inside it, with no item in that change in either version. Its ranges are
 /// bytes of the edited text.
 pub(super) struct Function {
     item: Range<usize>,
     body: Range<usize>,
-    /// The first changed byte of the body.
+    /// The first byte where an edit can change the type of a receiver: `usize::MAX` when each change adds whole
+    /// statements.
     start: usize,
-    /// The function has no syntax error, so its locals hold.
+    /// The new statements, and whether each one is whole.
+    added: Vec<(Range<usize>, bool)>,
+    /// The function has no syntax error outside its new statements, so its locals hold.
     clean: bool,
     /// The local names of the function.
     pub(super) locals: Locals,
@@ -134,6 +149,39 @@ pub(super) enum Position {
     Local { function: usize, local: usize },
     /// No token holds the position, so no name answers.
     Nothing,
+}
+
+/// One version of a document: its tree, with its items and its tokens other than whitespace and comments, in source order.
+struct Side<'t> {
+    tree: &'t SyntaxTree<'t>,
+    items: Vec<SyntaxNode<'t>>,
+    tokens: Vec<(Kind, Range<usize>)>,
+    /// The `use` items.
+    uses: Vec<Range<usize>>,
+}
+
+impl<'t> Side<'t> {
+    fn of(tree: &'t SyntaxTree<'_>) -> Self {
+        let items = items(tree);
+        let uses = items.iter().filter(|item| head(**item).0 == b"use");
+        Self {
+            tree,
+            uses: uses.map(|item| item.range()).collect(),
+            tokens: significant(tree.root()),
+            items,
+        }
+    }
+
+    /// Whether a `use` item holds the token `token`.
+    fn imports(&self, token: &Range<usize>) -> bool {
+        find(&self.uses, token.start + 1).is_some()
+    }
+
+    /// The imports in scope at byte `at`.
+    fn imported(&self, at: usize) -> Vec<Written<'t>> {
+        let written = written(self.tree.root(), at).into_iter();
+        written.filter(|written| written.keyword == "use").collect()
+    }
 }
 
 /// The items of a syntax tree, in source order.
@@ -264,27 +312,135 @@ fn within(outer: &Range<usize>, range: &Range<usize>) -> bool {
 }
 
 impl Function {
-    /// The function `item` of `tree`, with the body `block`, where the first change starts at byte `start`.
-    fn of(tree: &SyntaxTree<'_>, item: SyntaxNode<'_>, block: SyntaxNode<'_>, start: usize) -> Self {
-        let range = item.range();
-        let clean = !(tree.diagnostics().iter())
-            .any(|error| error.rejects_parse() && error.range.start < range.end && range.start <= error.range.end);
+    /// The function `item` with the body `block`.
+    fn of(item: SyntaxNode<'_>, block: SyntaxNode<'_>) -> Self {
         let body = block.range();
-        let tokens: Vec<_> = (item.tokens())
-            .filter(|(kind, range)| {
-                !matches!(kind, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_))
-                    && range.start >= body.start
-            })
+        let tokens: Vec<_> = (significant(item).into_iter())
+            .filter(|(_, range)| range.start >= body.start)
             .collect();
         Self {
-            item: range,
+            item: item.range(),
             body,
-            start,
-            clean,
+            start: usize::MAX,
+            added: Vec::new(),
+            clean: true,
             locals: Locals::of(item),
             members: after_dots(&tokens),
         }
     }
+
+    /// Finds the syntax errors of `tree` outside the new statements, and each new local that takes a name of the code
+    /// after its statement.
+    fn settle(&mut self, tree: &SyntaxTree<'_>) {
+        // The error of a new statement with no `;` can have the place of the token after it.
+        let own = |at: usize| {
+            (self.added.iter()).any(|(added, whole)| {
+                let gap = tree.source().get(added.end..at).unwrap_or_default();
+                *whole && added.start <= at && gap.iter().all(u8::is_ascii_whitespace)
+            })
+        };
+        self.clean = !(tree.diagnostics().iter()).any(|error| {
+            let (start, end) = (error.range.start, error.range.end);
+            error.rejects_parse() && start < self.item.end && self.item.start <= end && !own(start)
+        });
+        let new = |name: &Range<usize>| self.added.iter().any(|(added, _)| holds(added, name));
+        let locals = (0..).map_while(|index| Some((index, self.locals.get(index)?)));
+        let taken = locals
+            .filter(|(_, local)| new(&local.name))
+            .filter_map(|(index, _)| self.locals.names(index).find(|name| !new(name)))
+            .map(|name| name.start)
+            .min();
+        self.start = taken.map_or(self.start, |taken| self.start.min(taken));
+    }
+}
+
+/// The tokens of `node` other than whitespace and comments.
+fn significant(node: SyntaxNode<'_>) -> Vec<(Kind, Range<usize>)> {
+    (node.tokens())
+        .filter(|(kind, _)| !matches!(kind, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)))
+        .collect()
+}
+
+/// Each token of an edited text that the alignment gives a saved token which belongs to an equal token, with that other
+/// token.
+type Moved = Vec<(Range<usize>, Range<usize>)>;
+
+/// The tokens that a change adds, as a range of indices in `tokens`. They can have other places that give the same text.
+/// The token before them can equal their last token, as the `let` before a new `let` statement does, and the token
+/// after them can equal their first one. The alignment knows one of those places.
+struct Added<'t> {
+    source: &'t [u8],
+    tokens: &'t [(Kind, Range<usize>)],
+    range: Range<usize>,
+}
+
+impl<'t> Added<'t> {
+    fn of(source: &'t [u8], tokens: &'t [(Kind, Range<usize>)], bytes: &Range<usize>) -> Self {
+        let first = tokens.partition_point(|(_, token)| token.start < bytes.start);
+        let last = tokens.partition_point(|(_, token)| token.end <= bytes.end);
+        Self {
+            source,
+            tokens,
+            range: first..last.max(first),
+        }
+    }
+
+    /// Each place of the tokens, that of the alignment first.
+    fn places(&self) -> impl Iterator<Item = Range<usize>> {
+        let Range { start, end } = self.range;
+        let word = |at: usize| self.source.get(self.tokens.get(at)?.1.clone());
+        let back = (1..=start).take_while(move |&back| start < end && word(start - back) == word(end - back));
+        let ahead =
+            (0..self.tokens.len() - end).take_while(move |&by| start < end && word(start + by) == word(end + by));
+        std::iter::once(self.range.clone())
+            .chain(back.map(move |back| start - back..end - back))
+            .chain(ahead.map(move |by| start + by + 1..end + by + 1))
+    }
+
+    /// The bytes of the tokens at `place`.
+    fn bytes(&self, place: &Range<usize>) -> Option<Range<usize>> {
+        let tokens = self.tokens.get(place.clone())?;
+        Some(tokens.first()?.1.start..tokens.last()?.1.end)
+    }
+
+    /// The tokens whose saved token belongs to an equal token when the added tokens are at `place`.
+    fn moved(&self, place: &Range<usize>) -> Moved {
+        let Range { start, end } = self.range;
+        let (from, to) = if place.start <= start {
+            (place.start..start, place.end..end)
+        } else {
+            (end..place.end, start..place.start)
+        };
+        let token = |at: usize| Some(self.tokens.get(at)?.1.clone());
+        from.zip(to)
+            .filter_map(|(from, to)| Some((token(from)?, token(to)?)))
+            .collect()
+    }
+}
+
+/// The blocks of the function body `body`.
+fn blocks(body: SyntaxNode<'_>) -> impl Iterator<Item = SyntaxNode<'_>> {
+    body.descendants().filter(|node| node.kind() == NodeKind::Block)
+}
+
+/// Whether the words `words` of saved code can mean a new item `name`. A path can start with an item of a module. An item
+/// of an `impl` of the type `of` comes after `.`, or after that type and `::`. The type is `""` when it is not known.
+fn taken(words: &[(Kind, &[u8])], name: &[u8], of: Option<&str>) -> bool {
+    let word = |at: Option<usize>| at.and_then(|at| words.get(at)).map(|(_, word)| *word);
+    (0..words.len())
+        .filter(|&at| matches!(words[at], (Kind::Ident | Kind::RawIdent, word) if word == name))
+        .any(|at| {
+            let [first, second, third] = [1, 2, 3].map(|back| word(at.checked_sub(back)));
+            let path = (first, second) == (Some(b":"), Some(b":"));
+            match of {
+                None => !path && !matches!(first, Some(b"." | b"fn")),
+                Some(of) if path => {
+                    of.is_empty()
+                        || third.is_some_and(|holder| holder == of.as_bytes() || matches!(holder, b"Self" | b">"))
+                }
+                Some(_) => first == Some(b"."),
+            }
+        })
 }
 
 /// Each identifier of `tokens` after one `.`, not after `..`: a field or a method.
@@ -356,65 +512,205 @@ impl Edit {
         };
         let mut edit = Self {
             alignment,
+            moved: Vec::new(),
             functions: Vec::new(),
             items: Vec::new(),
             names: BTreeSet::new(),
+            added: BTreeSet::new(),
             outside: false,
             blocked: Vec::new(),
             dotted: Vec::new(),
             lines,
         };
-        let (old_items, new_items) = (items(&old), items(&new));
+        let sides = [Side::of(&old), Side::of(&new)];
+        let [saved, open] = &sides;
         for change in edit.alignment.changes().to_vec() {
-            if edit.in_body(&old, &new, &change) {
+            if edit.in_body(&old, &new, &change) || edit.adds(&sides, &change) {
                 continue;
             }
             edit.outside = true;
-            let sides = [
-                (&old, &old_items, &change.old, false),
-                (&new, &new_items, &change.new, true),
-            ];
-            for (tree, items, range, edited) in sides {
-                if let Some(reason) = edit.changed(tree, items, range, edited) {
+            for (side, range, edited) in [(saved, &change.old, false), (open, &change.new, true)] {
+                if let Some(reason) = edit.changed(side, range, edited) {
                     return Change::Other(reason);
                 }
             }
         }
+        for function in &mut edit.functions {
+            function.settle(&new);
+        }
         if edit.outside {
+            edit.names.append(&mut edit.added);
             // Each name of the open text with a changed spelling, and each name after `.`, in source order.
             let source = new.source();
-            let tokens: Vec<_> = (new.root().tokens())
-                .filter(|(kind, _)| !matches!(kind, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)))
-                .collect();
-            edit.blocked = (tokens.iter())
+            edit.blocked = (open.tokens.iter())
                 .filter(|(kind, range)| {
                     matches!(kind, Kind::Ident | Kind::RawIdent)
                         && source.get(range.clone()).is_some_and(|word| edit.names.contains(word))
                 })
                 .map(|(_, range)| range.clone())
                 .collect();
-            edit.dotted = after_dots(&tokens);
+            edit.dotted = after_dots(&open.tokens);
             edit.items.sort_by_key(|item| item.start);
         }
         Change::Edited(Box::new(edit))
     }
 
-    /// Adds `change` to its function when it lies inside the body of one function in both versions, and that body holds
-    /// no item. Returns whether it does.
+    /// Adds `change` to its function when it lies inside the body of one function in both versions and touches no item
+    /// there. Returns whether it does.
     fn in_body(&mut self, old: &SyntaxTree<'_>, new: &SyntaxTree<'_>, change: &rsc_syntax::Change) -> bool {
-        let plain = |block: SyntaxNode<'_>| !block.descendants().any(|node| node.kind() == NodeKind::Item);
+        let plain = |block: SyntaxNode<'_>, range: &Range<usize>| {
+            !(block.descendants()).any(|node| node.kind() == NodeKind::Item && overlap(&node.range(), range))
+        };
         let (Some((_, saved)), Some((item, block))) = (function(old, &change.old), function(new, &change.new)) else {
             return false;
         };
         let brace = |block: SyntaxNode<'_>| block.range().start..block.range().start + 1;
-        if self.alignment.new_range(brace(saved)) != Some(brace(block)) || !plain(saved) || !plain(block) {
+        if self.alignment.new_range(brace(saved)) != Some(brace(block))
+            || !plain(saved, &change.old)
+            || !plain(block, &change.new)
+        {
             return false;
         }
-        match self.functions.iter_mut().find(|function| function.item == item.range()) {
-            Some(function) => function.start = function.start.min(change.new.start),
-            None => self.functions.push(Function::of(new, item, block, change.new.start)),
-        }
+        let added = (change.old.is_empty())
+            .then(|| self.statements(saved, block, &change.new))
+            .flatten();
+        let added = added.map(|(range, whole, moved)| {
+            self.moved.extend(moved);
+            (range, whole)
+        });
+        let index = (self.functions.iter()).position(|function| function.item == item.range());
+        let index = index.unwrap_or_else(|| {
+            self.functions.push(Function::of(item, block));
+            self.functions.len() - 1
+        });
+        let function = &mut self.functions[index];
+        let start = match &added {
+            Some((_, true)) => usize::MAX,
+            // A statement with no end yet: only the code after it can change.
+            Some((added, false)) => added.end,
+            None => change.new.start,
+        };
+        function.start = function.start.min(start);
+        function.added.extend(added);
         true
+    }
+
+    /// The statements that the change of the bytes `range` of the body `block` adds between two statements of the saved
+    /// body `saved`, whether each one is whole, and the tokens that [`Added::moved`] gives.
+    fn statements(
+        &self,
+        saved: SyntaxNode<'_>,
+        block: SyntaxNode<'_>,
+        range: &Range<usize>,
+    ) -> Option<(Range<usize>, bool, Moved)> {
+        let tokens = significant(block);
+        let added = Added::of(block.source(), &tokens, range);
+        // A place between two statements: after the `{` of a block, or after the `;` or the `}` of a statement.
+        let between = |at: usize| {
+            blocks(saved).any(|block| {
+                block.range().start + 1 == at
+                    || (block.child_nodes()).any(|node| {
+                        node.range().end == at && (node.text().ends_with(b";") || node.text().ends_with(b"}"))
+                    })
+            })
+        };
+        let whole = |range: &Range<usize>| {
+            blocks(block).any(|inner| {
+                let statements: Vec<_> = inner.child_nodes().map(SyntaxNode::range).collect();
+                let last = statements.iter().position(|statement| statement.end == range.end);
+                // A new last value changes the type of a block inside the body.
+                let value = last.is_some_and(|last| last + 1 == statements.len())
+                    && block.source().get(range.end - 1) != Some(&b';')
+                    && inner.range() != block.range();
+                last.is_some() && !value && statements.iter().any(|statement| statement.start == range.start)
+            })
+        };
+        let mut found = added.places().filter_map(|place| {
+            // The saved token before the place, which can belong to an equal token.
+            let before = &tokens.get(place.start.checked_sub(1)?)?.1;
+            let moved = added.moved(&place);
+            let saved = (moved.iter().find(|(_, to)| to == before)).map_or(before, |(from, _)| from);
+            let at = self.alignment.old_byte(saved.start)? + saved.len();
+            let range = added.bytes(&place)?;
+            between(at).then(|| (range.clone(), whole(&range), moved))
+        });
+        let first = found.next()?;
+        if first.1 {
+            return Some(first);
+        }
+        Some(found.find(|(_, whole, _)| *whole).unwrap_or(first))
+    }
+
+    /// Adds the names that `change` binds outside the bodies of [`Edit::in_body`], when it only adds imports or whole
+    /// items, and no saved code can mean one of those names. Returns whether it does.
+    fn adds(&mut self, [old, new]: &[Side<'_>; 2], change: &rsc_syntax::Change) -> bool {
+        // Each token of a change of imports is in a `use` item. An attribute can remove that item.
+        let imports = |side: &Side<'_>, range: &Range<usize>| {
+            let mut tokens = (side.tokens.iter()).filter(|(_, token)| overlap(token, range));
+            let mut attributes = (side.items.iter())
+                .filter(|item| overlap(&item.range(), range))
+                .flat_map(|&item| attributes(item).map(move |attribute| (attribute, holds(range, &item.range()))));
+            tokens.all(|(_, token)| side.imports(token))
+                && attributes.all(|(attribute, whole)| !overlap(&attribute.range(), range) || kept(attribute, whole))
+        };
+        // Each token of new items is in an item that a place of the change holds.
+        let added = Added::of(new.tree.source(), &new.tokens, &change.new);
+        let whole = |place: Range<usize>| {
+            let range = added.bytes(&place)?;
+            let held: Vec<_> = (new.items.iter()).filter(|item| holds(&range, &item.range())).collect();
+            let covered = |(_, token): &(Kind, Range<usize>)| held.iter().any(|item| holds(&item.range(), token));
+            let covered = new.tokens.get(place.clone())?.iter().all(covered);
+            covered.then(|| (held, added.moved(&place)))
+        };
+        let (held, moved) = if imports(old, &change.old) && imports(new, &change.new) {
+            (Vec::new(), Vec::new())
+        } else if change.old.is_empty()
+            && let Some(found) = added.places().find_map(whole)
+        {
+            found
+        } else {
+            return false;
+        };
+        let (before, after) = (old.imported(change.old.start), new.imported(change.new.start));
+        // Each new name, with the type of its `impl`.
+        let mut names: Vec<(&[u8], Option<String>)> = (after.iter())
+            .filter(|import| !before.contains(import))
+            .map(|import| (import.name.as_bytes(), None))
+            .collect();
+        if before.iter().any(|import| !after.contains(import)) || names.iter().any(|(name, _)| *name == b"*") {
+            return false;
+        }
+        let text = std::str::from_utf8(new.tree.source()).unwrap_or_default();
+        for item in &held {
+            let (range, (kind, name)) = (item.range(), head(**item));
+            if matches!(kind, b"!" | b"macro_rules" | b"crate")
+                || kind == b"mod" && members(**item).is_none()
+                || attributes(**item).any(|attribute| !kept(attribute, true))
+            {
+                return false;
+            }
+            let holder = (new.items.iter().map(|outer| (outer.range(), head(*outer).0)))
+                .filter(|(outer, _)| *outer != range && holds(outer, &range))
+                .max_by_key(|(outer, _)| outer.start);
+            let of = match holder {
+                Some((_, b"impl")) => Some(implemented(new.tree, text, range.start).unwrap_or_default()),
+                Some((_, b"trait")) => Some(String::new()),
+                // No saved code reaches a name in a new module or in the body of a new function.
+                Some((outer, b"mod" | b"fn")) if held.iter().any(|item| item.range() == outer) => continue,
+                _ => None,
+            };
+            names.extend(name.filter(|_| kind != b"use").map(|name| (name, of)));
+        }
+        let words: Vec<(Kind, &[u8])> = (old.tokens.iter())
+            .filter(|(_, token)| !old.imports(token))
+            .filter_map(|(kind, token)| Some((*kind, old.tree.source().get(token.clone())?)))
+            .collect();
+        let free = !(names.iter()).any(|(name, of)| taken(&words, name, of.as_deref()));
+        if free {
+            self.added.extend(names.into_iter().map(|(name, _)| name.to_vec()));
+            self.moved.extend(moved);
+        }
+        free
     }
 
     /// Declines each name of `item`, and the item itself in the open text (`edited`).
@@ -425,18 +721,13 @@ impl Edit {
         }
     }
 
-    /// Adds the names and the items that a change of the bytes `range` of `tree` can change, outside the bodies of
+    /// Adds the names and the items that a change of the bytes `range` of `side` can change, outside the bodies of
     /// [`Edit::in_body`]. `edited` for the open text, whose items decline. `Some` with the reason when the change can
     /// change each name of the document.
-    fn changed(
-        &mut self,
-        tree: &SyntaxTree<'_>,
-        items: &[SyntaxNode<'_>],
-        range: &Range<usize>,
-        edited: bool,
-    ) -> Option<&'static str> {
+    fn changed(&mut self, side: &Side<'_>, range: &Range<usize>, edited: bool) -> Option<&'static str> {
         const ATTRIBUTE: &str = "an edit of an attribute can change each name of the document";
         // An inner attribute of the file, such as `#![no_implicit_prelude]`.
+        let (tree, items) = (side.tree, &side.items);
         if attributes(tree.root()).any(|attribute| overlap(&attribute.range(), range)) {
             return Some(ATTRIBUTE);
         }
@@ -502,6 +793,26 @@ impl Edit {
         None
     }
 
+    /// The byte of the saved file at the place of byte `at` of the edited text ([`Alignment::old_byte`]).
+    pub(super) fn saved(&self, at: usize) -> Option<usize> {
+        let token = |token: &Range<usize>| token.start <= at && at <= token.end;
+        if let Some((from, to)) = self.moved.iter().find(|(_, to)| token(to)) {
+            return self.alignment.old_byte(from.start + (at - to.start));
+        }
+        let new = self.moved.iter().any(|(from, _)| token(from));
+        self.alignment.old_byte(at).filter(|_| !new)
+    }
+
+    /// The edited bytes of `range` of the saved file, which lies in one token that is not changed
+    /// ([`Alignment::new_range`]).
+    fn placed(&self, range: Range<usize>) -> Option<Range<usize>> {
+        let range = self.alignment.new_range(range)?;
+        let Some((from, to)) = self.moved.iter().find(|(from, _)| holds(from, &range)) else {
+            return Some(range);
+        };
+        Some(to.start + (range.start - from.start)..to.start + (range.end - from.start))
+    }
+
     /// How the name at byte `at` of the edited `text` answers.
     pub(super) fn request(&self, text: &str, at: usize) -> Result<Position, Diagnostic> {
         let again = |reason: &str| declined(reason).help("save the file, then ask again");
@@ -522,10 +833,11 @@ impl Edit {
                 Ok(Position::Local { function: index, local })
             };
         }
-        let Some(saved) = self.alignment.old_byte(at) else {
-            let changed =
-                (self.alignment.changes().iter()).any(|change| change.new.start <= at && at <= change.new.end);
-            return if changed {
+        let Some(saved) = self.saved(at) else {
+            let mut new = (self.alignment.changes().iter()).map(|change| &change.new);
+            let mut from = self.moved.iter().map(|(from, _)| from);
+            let holds = |range: &Range<usize>| range.start <= at && at <= range.end;
+            return if new.any(holds) || from.any(holds) {
                 Err(again("this name is new since the save"))
             } else {
                 Ok(Position::Nothing)
@@ -555,11 +867,6 @@ impl Edit {
         })
     }
 
-    /// The byte of the saved file at the place of byte `at` of the edited text.
-    pub(super) fn saved(&self, at: usize) -> Option<usize> {
-        self.alignment.old_byte(at)
-    }
-
     /// The function with index `index`.
     pub(super) fn function(&self, index: usize) -> Option<&Function> {
         self.functions.get(index)
@@ -581,7 +888,7 @@ impl Edit {
 
     /// The edited bytes of a place of the saved file, when the edit keeps its meaning.
     fn range(&self, place: &Range<usize>) -> Option<Range<usize>> {
-        let range = self.alignment.new_range(place.clone())?;
+        let range = self.placed(place.clone())?;
         if self.outside {
             let item = self.items.iter().any(|item| overlap(item, &range));
             if item || find(&self.blocked, range.start).is_some() || find(&self.dotted, range.start).is_some() {

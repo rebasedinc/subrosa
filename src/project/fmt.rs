@@ -11,7 +11,7 @@ use crate::{
     diagnostic::Diagnostic,
     digest::B3,
     engine::{Cx, Failure, Query, Reads, Value, inputs::FileDigest},
-    exec::Format,
+    exec::{Format, Report},
     format::state::persist,
     model::hash::FastMap,
     project::{
@@ -207,13 +207,14 @@ async fn check_all(
 /// A file that the check read: what to format, the digest and the bytes of the file, and the sources of its package.
 type Read = (Pending, B3, Arc<rt::Bytes>, Value<Vec<(String, PathBuf)>>);
 
-/// Formats each file of `batch` on the threads of the jobs, and keeps the record of each in `checked` and in the engine.
+/// Formats each file of `batch` on at most the threads of the jobs, and keeps the record of each in `checked` and in the
+/// engine.
 async fn format_batch(
     cx: &mut Cx<'_>,
     batch: Vec<Read>,
     checked: &mut BTreeMap<<Checked as Query>::Key, File>,
 ) -> Result<(), Failure> {
-    let jobs = cx.runtime().tokens().count();
+    let jobs = (cx.lent::<Report>().map(|report| report.jobs)).unwrap_or_else(|| cx.runtime().tokens().count());
     let bytes = batch.iter().map(|(_, _, source, _)| source.len()).sum();
     let (batch, results) = cx
         .compute(bytes, move || {

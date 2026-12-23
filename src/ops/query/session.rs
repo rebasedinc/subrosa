@@ -531,7 +531,7 @@ impl Session {
         root: &Root,
         check: bool,
     ) -> Result<Fmt, Vec<Diagnostic>> {
-        let mut native = self.engine.get::<crate::project::fmt::Natively>(runtime, root).await?;
+        let mut native = self.native_formats(runtime, root).await?;
         let mut rewritten = Vec::new();
         if !check && !native.files.is_empty() {
             let files: Vec<_> = (native.files.iter())
@@ -563,7 +563,7 @@ impl Session {
                 .map(|format| format.path.clone())
                 .collect();
             self.engine.next_revision();
-            native = self.engine.get::<crate::project::fmt::Natively>(runtime, root).await?;
+            native = self.native_formats(runtime, root).await?;
         }
         let warnings = (project::RUSTFMT.above(&root.dir).into_iter())
             .map(|(_, warning)| warning)
@@ -577,6 +577,21 @@ impl Session {
             diffs: native.diffs.iter().map(|diff| diff.clone().into_bytes()).collect(),
             warnings,
         })
+    }
+
+    /// The native check of the project at `root`, on at most the configured jobs.
+    async fn native_formats(
+        &mut self,
+        runtime: &rt::Context,
+        root: &Root,
+    ) -> Result<crate::engine::Value<crate::project::fmt::Native>, Vec<Diagnostic>> {
+        self.engine.lend(crate::exec::Report {
+            jobs: self.jobs.unwrap_or_else(|| runtime.tokens().count()),
+            ..Default::default()
+        });
+        let native = self.engine.get::<crate::project::fmt::Natively>(runtime, root).await;
+        self.engine.reclaim::<crate::exec::Report>();
+        native
     }
 
     /// The native text of [`fmt_text`](super::fmt_text) for the project at `root`: `text` formatted as the native check

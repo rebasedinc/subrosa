@@ -143,7 +143,8 @@ impl Facts {
                     (self.known.iter()).any(|known| known.record.krate == name && known.collected().is_some())
                 };
                 let mut linked = self.externs.iter().flatten();
-                if let Some((name, _)) = linked.find(|(name, file)| !self.api.contains_key(file) && !held(name)) {
+                let unknown = |(name, library): &&(String, _)| self.library(name, library).is_none() && !held(name);
+                if let Some((name, _)) = linked.find(unknown) {
                     return Some(format!("the public names of `{name}` are not known"));
                 }
                 self.collected().chain(self.api.values().map(|api| &**api)).any(member)

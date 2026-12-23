@@ -2869,6 +2869,31 @@ fn completion_lists_the_names_in_scope() {
     server.close();
 }
 
+/// Contract: each library that the unit of a file links completes as a crate name, and a path below it lists its names, also
+/// for a member crate that no item of the file names yet (task 14a, slice 3). Catches a member crate that only a saved
+/// reference makes known.
+/// Oracle: the dependency that the manifest of `app` declares, and the function that `util` declares.
+#[test]
+fn completion_knows_a_member_crate_that_no_item_names() {
+    let root = Scratch::new("lsp-member-crate");
+    let app = "fn main() {\n    println!();\n}\n";
+    root.write("app/src/main.rs", app);
+    let main = uri(&root, "app/src/main.rs");
+    let mut server = Server::new(&root);
+    server.initialize("utf-16");
+    server.saves(&main, app);
+    for (version, typed, expected) in [(2, "uti", ("util", 9)), (3, "util::", ("greet", 3))] {
+        let (mut names, missing) = completed(&mut server, &main, version, (app, "println!", typed));
+        names.truncate(1);
+        assert_eq!(
+            (names, missing),
+            (vec![(expected.0.to_owned(), expected.1)], false),
+            "{typed}"
+        );
+    }
+    server.close();
+}
+
 /// Contract: after a saved check, completion after one `.` lists the members of the receiver (task 14a, V5 step 2): the
 /// fields that the module of the cursor can see, then the methods of inherent impls, then the methods of each trait in
 /// scope that the type implements, through each `Deref` step. The type of the receiver comes from the saved facts of a

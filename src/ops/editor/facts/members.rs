@@ -16,7 +16,7 @@ use rsc_analysis::{INTEGERS, Local, LocalKind, Locals};
 use rsc_syntax::{Element, Kind, Literal, NodeKind, SyntaxNode, SyntaxTree};
 
 use super::{
-    Answer, COMPLETIONS, Completion, Edit, Edition, Facts, PRIMITIVES, bodies, edit::head as item_head, rank, root,
+    Answer, COMPLETIONS, Completion, Edit, Edition, Facts, PRIMITIVES, bodies, edit::head as item_head, own, rank,
 };
 use crate::{
     evidence::collected::{Collected, Definition, Function, Target, Type},
@@ -1499,11 +1499,7 @@ impl Facts {
     fn named(&self, context: &Context<'_>, name: &str) -> Option<(Id, String)> {
         let local = (context.holders.first()).and_then(|&(unit, _)| self.known.get(unit)?.collected());
         match name {
-            "crate" => {
-                let root = (local?.definitions.iter())
-                    .find(|definition| definition.local && !definition.path.contains("::"))?;
-                Some((root.id, root.path.clone()))
-            }
+            "crate" => own(local?).map(|root| (root.id, root.path.clone())),
             "self" => context.module.map(|module| (module.id, module.path.clone())),
             "super" => (self.parent(context.holders, context.module?)).map(|module| (module.id, module.path.clone())),
             "Self" => {
@@ -1526,9 +1522,8 @@ impl Facts {
                     let mut externs = (context.holders.iter())
                         .filter_map(|&(unit, _)| self.externs.get(unit))
                         .flatten();
-                    let (_, file) = externs.find(|(extern_name, _)| extern_name == name)?;
-                    let api = self.api.get(file)?;
-                    let root = root(api, name)?;
+                    let (_, library) = externs.find(|(extern_name, _)| extern_name == name)?;
+                    let (_, root) = self.library(name, library)?;
                     Some((root.id, root.path.clone()))
                 })
             }

@@ -198,8 +198,7 @@ pub(crate) struct Facts {
     /// The public names of the sysroot and of each library that a member links (`exec::api`), by their file. A file
     /// that the store lacks gives none until a check writes it.
     api: Decoded,
-    /// The crates that each unit of the plan can name: each extern name with the file of the public names of its
-    /// library, then each crate of the sysroot.
+    /// The crates that each unit of the plan can name: each extern name with its library, then each crate of the sysroot.
     externs: Externs,
     /// Each compile of public names whose file the store lacks, with the `rustc` and the collector that run it.
     jobs: (Vec<api::Job>, Option<(PathBuf, PathBuf)>),
@@ -1118,12 +1117,9 @@ impl Facts {
             .and_then(Known::collected)
             .map(|collected| &**collected);
         let mut missing = false;
+        let named = |root: &Definition| (root.id, root.path.clone());
         let holder = match first {
-            "crate" => local.and_then(|local| {
-                let root = (local.definitions.iter())
-                    .find(|definition| definition.local && !definition.path.contains("::"))?;
-                Some((root.id, root.path.clone()))
-            }),
+            "crate" => local.and_then(own).map(named),
             "self" | "super" => {
                 if enclosing.is_none() {
                     (*enclosing, _) = self.cursor(runtime, holders, (file, text), start).await;
@@ -1139,16 +1135,18 @@ impl Facts {
                 Some(name) => self.resolved(runtime, local, (file, index), &name).await,
                 None => None,
             },
-            name => match externs.iter().find(|(extern_name, _)| extern_name == name) {
-                Some((_, file)) => match self.api.get(file) {
-                    Some(api) => root(api, name).map(|root| (root.id, root.path.clone())),
-                    None => {
-                        missing = true;
-                        None
-                    }
-                },
-                None => self.resolved(runtime, local, (file, index), name).await,
-            },
+            name => {
+                let library = externs.iter().find(|(extern_name, _)| extern_name == name);
+                let library = library.map(|(_, library)| library);
+                let saved = match library {
+                    // A module of the file can have the name of another member.
+                    None | Some(Library::Member(_)) => self.resolved(runtime, local, (file, index), name).await,
+                    Some(Library::Names(_)) => None,
+                };
+                let holder = saved.or_else(|| self.library(name, library?).map(|(_, root)| named(root)));
+                missing = library.is_some() && holder.is_none();
+                holder
+            }
         };
         (holder, missing)
     }
@@ -1413,10 +1411,9 @@ impl Facts {
                         .any(|definition| definition.local && definition.kind == "crate" && definition.name == "std")
                 });
         let name = if std { "std" } else { "core" };
-        let api = (self.externs.iter().flatten())
+        let root = (self.externs.iter().flatten())
             .find(|(extern_name, _)| extern_name == name)
-            .and_then(|(_, file)| self.api.get(file));
-        let root = api.and_then(|api| root(api, name));
+            .and_then(|(_, library)| Some(self.library(name, library)?.1));
         let year = match edition {
             Edition::E2015 => "rust_2015",
             Edition::E2018 => "rust_2018",
@@ -1430,6 +1427,20 @@ impl Facts {
             )
         });
         (std, prelude)
+    }
+
+    /// The names of the crate `name` in `library`, with its root module. `None` when the store lacks them.
+    fn library(&self, name: &str, library: &Library) -> Option<(&Collected, &Definition)> {
+        match library {
+            Library::Names(file) => {
+                let api = self.api.get(file)?;
+                Some((api, root(api, name)?))
+            }
+            Library::Member(unit) => {
+                let facts = self.known.get(*unit)?.collected()?;
+                Some((facts, own(facts)?))
+            }
+        }
     }
 
     /// The module of the crate whose body holds byte `at` of the saved file that `holders` hold: the innermost one, else
@@ -1640,19 +1651,29 @@ fn rank(query: &str, name: &str) -> Option<u8> {
     ordered.then(|| u8::from(name != query) + u8::from(!name.starts_with(query)))
 }
 
-/// The crates that each unit of a plan can name, with the file of their public names.
-type Externs = Vec<Vec<(String, PathBuf)>>;
+/// What tells the names of a crate that a unit links.
+#[derive(Clone, Debug)]
+enum Library {
+    /// The file of its public names.
+    Names(PathBuf),
+    /// The facts of the member with this unit, which hold each name of each module.
+    Member(usize),
+}
+
+/// The crates that each unit of a plan can name, by their extern names.
+type Externs = Vec<Vec<(String, Library)>>;
 /// The root of a crate of the standard library, and the `DefPathHash` and path of its prelude module of an edition.
 type Prelude<'f> = (&'f Definition, Option<([u8; 16], String)>);
 /// The decoded public names of each file.
 type Decoded = BTreeMap<PathBuf, Arc<Collected>>;
 
-/// What the public names of a plan need: the extern name and the library unit of each library of another package that
-/// each member links, the library units that each unit links, and the crate name of each unit.
+/// What the public names of a plan need: the extern name and the library unit of each library that each member links,
+/// the library units that each unit links, the crate name of each unit, and whether it is a member.
 struct Linked {
-    members: Vec<Vec<(String, usize)>>,
+    externs: Vec<Vec<(String, usize)>>,
     links: Vec<Vec<usize>>,
     crates: Vec<String>,
+    members: Vec<bool>,
 }
 
 impl Linked {
@@ -1663,17 +1684,17 @@ impl Linked {
                 _ => None,
             })
         }
-        let members = (units.units.iter())
+        let externs = (units.units.iter())
             .map(|unit| match unit.member() {
                 true => (linked(unit))
-                    .filter(|&(_, library)| !units.units[library].member())
                     .map(|(name, library)| (names.text(name).replace('-', "_"), library))
                     .collect(),
                 false => Vec::new(),
             })
             .collect();
         Self {
-            members,
+            externs,
+            members: units.units.iter().map(plan::Unit::member).collect(),
             links: (units.units.iter())
                 .map(|unit| linked(unit).map(|(_, library)| library).collect())
                 .collect(),
@@ -1685,10 +1706,9 @@ impl Linked {
     }
 }
 
-/// The crates that each unit can name, with the file of their public names, the decoded public names of each file that
-/// the store holds, and the compile of each file that it lacks. A library takes the file of its `.rmeta` in the result of
-/// its producer of `producers`. `held` gives each file that an earlier read decoded again, because the store never
-/// changes it.
+/// The crates that each unit can name, the decoded public names of each file that the store holds, and the compile of
+/// each file that it lacks. A library that is no member takes the file of its `.rmeta` in the result of its producer of
+/// `producers`. `held` gives each file that an earlier read decoded again, because the store never changes it.
 fn public(
     store: &Store,
     collector: Option<&crate::digest::B3>,
@@ -1696,7 +1716,7 @@ fn public(
     mut held: Decoded,
 ) -> (Externs, Decoded, Vec<api::Job>) {
     let Some(collector) = collector else {
-        return (vec![Vec::new(); linked.members.len()], BTreeMap::new(), Vec::new());
+        return (vec![Vec::new(); linked.externs.len()], BTreeMap::new(), Vec::new());
     };
     // The output directory of the result of each unit, and its `.rmeta`. A proc macro has none.
     let results: Vec<_> = (producers.iter())
@@ -1710,18 +1730,22 @@ fn public(
         let (_, digest) = results.get(library)?.as_ref()?.1.as_ref()?;
         Some(store.toolchains(&api::file(collector, Some(digest))))
     };
-    let externs: Externs = (linked.members.iter())
-        .map(|members| {
-            let libraries = members
-                .iter()
-                .filter_map(|(name, library)| Some((name.clone(), file(*library)?)));
-            let crates = ["alloc", "core", "proc_macro", "std"].map(|name| (name.to_owned(), sysroot.clone()));
-            libraries.chain(crates).collect()
+    let externs: Externs = (linked.externs.iter())
+        .map(|externs| {
+            let libraries = externs.iter().filter_map(|(name, library)| {
+                let member = linked.members[*library].then_some(Library::Member(*library));
+                Some((name.clone(), member.or_else(|| file(*library).map(Library::Names))?))
+            });
+            let sysroot = |name: &str| (name.to_owned(), Library::Names(sysroot.clone()));
+            libraries
+                .chain(["alloc", "core", "proc_macro", "std"].map(sysroot))
+                .collect()
         })
         .collect();
     let mut api = BTreeMap::new();
     let mut jobs = Vec::new();
-    let libraries = linked.members.iter().flatten().map(|&(_, library)| Some(library));
+    let libraries = linked.externs.iter().flatten().map(|&(_, library)| library);
+    let libraries = libraries.filter(|&library| !linked.members[library]).map(Some);
     for library in std::iter::once(None).chain(libraries) {
         let Some(file) = library.map_or_else(|| Some(sysroot.clone()), file) else {
             continue;
@@ -1760,6 +1784,11 @@ fn public(
         }
     }
     (externs, api, jobs)
+}
+
+/// The root module of the crate of the facts `collected`.
+fn own(collected: &Collected) -> Option<&Definition> {
+    (collected.definitions.iter()).find(|definition| definition.local && !definition.path.contains("::"))
 }
 
 /// The root module of the crate `name` in the public names `api`: the only crate there, or the one with that name.

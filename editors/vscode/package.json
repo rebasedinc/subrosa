@@ -1,7 +1,7 @@
 {
   "name": "subrosa-rust",
   "displayName": "Subrosa Rust (Preview)",
-  "description": "Rust in VS Code from sr: native syntax, the compiler check of each save, and navigation, hover, completion and rename from compiler facts. Beta.",
+  "description": "Rust in VS Code from sr: native syntax, the compiler check of each save, and navigation, completion, inlay hints and rename from compiler facts. Beta.",
   "publisher": "rebasedinc",
   "version": "0.1.0",
   "preview": true,

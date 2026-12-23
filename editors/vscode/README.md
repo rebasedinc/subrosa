@@ -7,8 +7,11 @@ of Subrosa.
 
 - Syntax errors, highlighting, folding, selection ranges, document symbols and formatting while you type.
 - The compiler check of each save: rustc and Clippy diagnostics, with the fixes that they suggest as quick fixes.
-- Go to definition, find references, workspace symbols and hover, from the compiler facts of the saved check.
-- Completion of paths, names in scope and members after `.`.
+- Go to definition, find references, call hierarchy, workspace symbols and hover, from the compiler facts of the saved
+  check.
+- Completion of paths, names in scope and members after `.`. Completion and quick fixes import a name that is not in
+  scope.
+- Signature help, and inlay hints for types, parameter names and the ends of long blocks.
 - Rename of a name at each of its uses in the project, with a check before the edit.
 
 ## Requirements
@@ -16,8 +19,8 @@ of Subrosa.
 1. Install `sr` from the [Subrosa releases](https://github.com/rebasedinc/subrosa/releases), version 0.4.0 or later.
    An earlier `sr` has no editor. Run `sr self update` to update it.
 2. Open a project that `sr` can read: a Subrosa project or a Cargo project.
-3. Navigation, hover, completion and rename need the compiler facts of a saved check. These need rustc 1.100 or later
-   with the `rustc-dev` component:
+3. Navigation, hover, completion, signature help, inlay hints and rename need the compiler facts of a saved check.
+   These need rustc 1.100 or later with the `rustc-dev` component:
    - With rustup: run `rustup component add rustc-dev` for the toolchain of the project.
    - With a toolchain that Subrosa installs: add `rustc-dev` to `components` in the `[toolchain]` table of `subrosa.toml`.
 
@@ -40,16 +43,22 @@ of Subrosa.
 
 ## Known limits of the preview
 
-- Navigation and hover come from the last saved check. Until the next save, a name that an unsaved edit of an open
-  file can change declines and gives its reason. An edit of a macro, a module, a glob import or an attribute such as
-  `derive` declines each name of the open files.
+- Navigation, hover, signature help and inlay hints come from the last saved check. Until the next save, a name that an
+  unsaved edit of an open file can change declines and gives its reason, and its hints go away. Most new statements,
+  imports and items change no other name. An edit of a macro, a module, a glob import or an attribute such as `derive`
+  declines each name of the open files.
+- References and callers leave out a package that no check covered since its last change.
 - Type errors show on save, not while you type.
 - A rename needs each open file saved. A name that is new to the project usually needs no compile. For another name,
   the compiler first checks the renamed code in a copy of the project, which can take as long as a save check. The
   next save reuses the work of that check.
 - That check runs each build script, procedural macro and Clippy that the next save runs, and changes no saved file. A
   rename declines when such code tries to write a saved file. On Linux, the check needs kernel 6.2 or later.
-- There is no auto-import, signature help or inlay hint yet.
+- These answers are not available yet:
+  - the types in a method chain, as inlay hints;
+  - signature help for a closure, a struct literal or generic arguments;
+  - completion after `HashMap::` while `HashMap` is not in scope;
+  - the import of an item that a package exports only through another crate.
 - The extension and the rust-analyzer extension do not run together. Disable one of them.
 
 ## Feedback

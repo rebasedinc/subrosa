@@ -5,7 +5,7 @@ Pending saves in the same directory can share one check.
 
 1. Use a [Subrosa installation](install.md) with the editor preview (0.4.0 or later).
    Run `sr lsp --help` in your editor's terminal to check availability.
-2. For navigation, hover, completion and rename, use rustc 1.100 or later with `rustc-dev`.
+2. For navigation, hover, completion, signature help, inlay hints and rename, use rustc 1.100 or later with `rustc-dev`.
    - With rustup, run `rustup component add rustc-dev` for the project toolchain.
    - With Subrosa, add `rustc-dev` to `components` under `[toolchain]` in `subrosa.toml`.
 
@@ -25,6 +25,10 @@ Pending saves in the same directory can share one check.
 4. Open a trusted project and save a Rust file. A save can run build scripts and procedural macros.
    VS Code and Cursor disable the extension in untrusted workspaces.
 5. With `rustc-dev`, go to a definition to confirm the setup.
+6. To show inlay hints, turn them on in Zed, Helix or Neovim. VS Code shows them by default.
+   - Zed: set `"inlay_hints": {"enabled": true}` in `settings.json`.
+   - Helix: set `display-inlay-hints = true` under `[editor.lsp]` in `config.toml`.
+   - Neovim: call `vim.lsp.inlay_hint.enable()` in your configuration.
 
 Check the language client's output or log for errors.
 Your editor updates the extension. Run `sr self update` to update the server.
@@ -40,9 +44,11 @@ It needs no rustfmt. It supports few settings of `rustfmt.toml`, and `SR8202` na
 
 ## Limits of the preview
 
-- Navigation and hover come from the last saved check. Until the next save, a name that an unsaved edit of an open
-  file can change declines and gives its reason. An edit of a macro, a module, a glob import or an attribute such as
-  `derive` declines each name of the open files.
+- Navigation, hover, signature help and inlay hints come from the last saved check. Until the next save, a name that an
+  unsaved edit of an open file can change declines and gives its reason, and its hints go away. Most new statements,
+  imports and items change no other name. An edit of a macro, a module, a glob import or an attribute such as `derive`
+  declines each name of the open files.
+- References and callers leave out a package that no check covered since its last change.
 - Type errors appear when you save.
 - A rename needs each open file saved. A name that is new to the project usually needs no compile. For another name,
   the compiler first checks the renamed code in a copy of the project, which can take as long as a save check. The
@@ -51,7 +57,11 @@ It needs no rustfmt. It supports few settings of `rustfmt.toml`, and `SR8202` na
   rename declines when such code tries to write a saved file. On Linux, the check needs kernel 6.2 or later.
 - A rename that does not compile, or that gives a name another meaning, declines and gives its reason. The rename of a
   module also moves its files. Code that the save check does not compile keeps the old name.
-- Auto-import, signature help and inlay hints are not available yet.
+- These answers are not available yet:
+  - the types in a method chain, as inlay hints;
+  - signature help for a closure, a struct literal or generic arguments;
+  - completion after `HashMap::` while `HashMap` is not in scope;
+  - the import of an item that a package exports only through another crate.
 - RustRover and the JetBrains Rust plugin are not supported. Their own analysis shows each finding and completion a
   second time.
 

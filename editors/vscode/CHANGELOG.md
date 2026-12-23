@@ -6,4 +6,5 @@ The first preview. The extension starts `sr lsp` from `sr` 0.4.0 or later for Ru
 
 - Syntax errors, highlighting, folding, selection ranges, document symbols and formatting while you type.
 - The compiler check of each save, with rustc and Clippy diagnostics and their quick fixes.
-- Go to definition, find references, workspace symbols, hover, completion and rename from the facts of the saved check.
+- Go to definition, find references, call hierarchy, workspace symbols, hover, completion with imports, signature help,
+  inlay hints and rename from the facts of the saved check.

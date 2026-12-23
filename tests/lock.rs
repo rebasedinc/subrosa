@@ -338,6 +338,7 @@ fn personal_tools_keep_their_own_solution() {
     }
     run(&["tool", "update", "probe"], 0);
     assert_eq!(version(), "2.0.0 []\n");
+    scratch::wait_for_flushes(&scratch.0.join("store"), false).unwrap();
     fs::rename(scratch.0.join("store"), scratch.0.join("old-store")).unwrap();
     run(&["tool", "rollback", "probe", "--offline"], 0);
     assert_eq!(version(), "1.2.3 []\n");
@@ -430,6 +431,7 @@ fn a_locked_tool_runs_from_verified_bytes() {
         reaped::Reaped(Some(command.spawn().unwrap()))
     };
     let finish = |mut child: reaped::Reaped| good(child.0.take().unwrap().wait_with_output().unwrap());
+    scratch::wait_for_flushes(&scratch.0.join("store"), false).unwrap();
     fs::rename(scratch.0.join("store"), scratch.0.join("before-fetch")).unwrap();
     good(scratch.sr(&url, &["fetch", "--locked"]));
     assert!(
@@ -6596,6 +6598,7 @@ fn git_tools_prepare_offline_and_publish_as_a_set() {
             "greet",
         ]);
     }
+    scratch::wait_for_flushes(&scratch.0.join("store"), false).unwrap();
     fs::rename(scratch.0.join("store"), scratch.0.join("before")).unwrap();
     run(&["fetch", "--locked"]);
     fs::rename(scratch.0.join("origins"), scratch.0.join("gone")).unwrap();

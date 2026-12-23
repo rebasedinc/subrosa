@@ -31,7 +31,7 @@ impl Query for ModuleScopes {
 
     async fn compute(cx: &mut Cx<'_>, (dir, edition, roots): &Self::Key) -> Result<Self::Value, Failure> {
         let sources = cx.get::<RustSources>(dir).await?;
-        let captured = |path: &Path| contains(&sources, path);
+        let captured = |path: &Path, _| contains(&sources, path);
         let mut scopes = Vec::new();
         let mut remaining = Limits::default().findings;
         for (_, path) in sources.iter() {
@@ -93,7 +93,7 @@ impl<'a> Links<'a> {
         if id >= Limits::default().findings || !self.seen.insert(file.to_owned()) {
             return Err(failure(file, "repeated module or module limit"));
         }
-        let captured = |path: &Path| {
+        let captured = |path: &Path, _| {
             path.strip_prefix(self.dir)
                 .is_ok_and(|name| contains(self.sources, name))
         };

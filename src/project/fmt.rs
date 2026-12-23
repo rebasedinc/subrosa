@@ -18,7 +18,10 @@ use crate::{
         self, Edition, Load, Resolve, Root, RustSources,
         modules::{Children, declared, module_dir},
     },
-    sys::{fs::slashed, rt},
+    sys::{
+        fs::{normal, slashed},
+        rt,
+    },
 };
 
 /// The files of one project that one check reads at most.
@@ -72,7 +75,7 @@ struct Pending {
     dir: PathBuf,
     /// The package directory.
     package: PathBuf,
-    /// The file, relative to the package directory.
+    /// The file, relative to the package directory. A path attribute can name one above it.
     file: PathBuf,
     /// The directory of the children of the file.
     base: PathBuf,
@@ -92,12 +95,12 @@ impl Pending {
     }
 
     fn path(&self) -> PathBuf {
-        self.package.join(&self.file)
+        normal(&self.package.join(&self.file))
     }
 
     /// The file relative to the root, with `/`, as the diff names it.
     fn shown(&self) -> String {
-        slashed(&self.dir.join(&self.file))
+        slashed(&normal(&self.dir.join(&self.file)))
     }
 
     fn child(&self, (_, file, base): &(usize, PathBuf, PathBuf)) -> Self {
@@ -141,7 +144,10 @@ impl Query for Natively {
                 if !seen.insert(shown.clone()) {
                     continue;
                 }
-                let (digest, drift, children) = checked.remove(&pending.key()).expect("each file completed its check");
+                // A path attribute can name a file that does not exist, for example one that a build writes.
+                let Some((digest, drift, children)) = checked.remove(&pending.key()) else {
+                    continue;
+                };
                 if let Some((text, hunks)) = drift {
                     diff.push_str(&titled(&shown, &hunks));
                     native.files.push((shown, digest, text));
@@ -160,13 +166,15 @@ impl Query for Natively {
 }
 
 /// The check of each file that `level` reaches, a level of the module tree at a time. A file keeps its record while
-/// none of its reads change. The others of a level are read, then formatted together.
+/// none of its reads change. The others of a level are read, then formatted together. A module file that does not exist
+/// has no check.
 async fn check_all(
     cx: &mut Cx<'_>,
     mut level: Vec<Pending>,
 ) -> Result<BTreeMap<<Checked as Query>::Key, File>, Failure> {
     let mut checked = BTreeMap::new();
     let mut known = BTreeSet::new();
+    let mut roots = true;
     while !level.is_empty() {
         level.retain(|pending| known.insert(pending.key()));
         if known.len() > FILES {
@@ -183,6 +191,9 @@ async fn check_all(
                 continue;
             }
             let Some((digest, source)) = cx.take_hashed(&pending.path()).await? else {
+                if !roots {
+                    continue;
+                }
                 let message = format!("cannot read `{}`", pending.shown());
                 return Err(vec![Diagnostic::error("SR8201", message)]);
             };
@@ -197,9 +208,13 @@ async fn check_all(
         if !batch.is_empty() {
             format_batch(cx, batch, &mut checked).await?;
         }
+        // A file outside the root belongs to no edit set of the project.
         level = (level.iter())
-            .flat_map(|pending| checked[&pending.key()].2.iter().map(|child| pending.child(child)))
+            .filter_map(|pending| Some((pending, &checked.get(&pending.key())?.2)))
+            .flat_map(|(pending, children)| children.iter().map(|child| pending.child(child)))
+            .filter(|child| !child.shown().starts_with("../"))
             .collect();
+        roots = false;
     }
     Ok(checked)
 }

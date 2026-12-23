@@ -104,11 +104,12 @@ pub(super) type Children = Vec<(usize, PathBuf, PathBuf)>;
 
 /// In a flat module file, ordinary children use the module directory. A path attribute uses the file directory.
 /// Inside an inline module both use the directory selected by that module.
+/// `contains` tells whether a file is a candidate, and takes whether a path attribute names it.
 pub(super) fn children(
     tree: &SyntaxTree<'_>,
     file: &Path,
     base: PathBuf,
-    contains: &impl Fn(&Path) -> bool,
+    contains: &impl Fn(&Path, bool) -> bool,
     resolution: Resolution,
 ) -> Result<Children, Failure> {
     let mut children = Vec::new();
@@ -137,7 +138,7 @@ pub(super) fn children(
                 continue;
             }
             let (path, base) = if explicit.is_some() {
-                if !contains(&child) {
+                if !contains(&child, true) {
                     if resolution == Resolution::Discover {
                         continue;
                     }
@@ -148,7 +149,7 @@ pub(super) fn children(
             } else {
                 let flat = child.with_extension("rs");
                 let nested = child.join("mod.rs");
-                match (contains(&flat), contains(&nested)) {
+                match (contains(&flat, false), contains(&nested, false)) {
                     (true, false) => (flat, child),
                     (false, true) => (nested, child),
                     (false, false) if resolution == Resolution::Discover => continue,
@@ -176,7 +177,8 @@ pub(super) fn children(
 
 /// Each child file that a `mod` declaration of `tree` can select among the sources `sources` of its package, with its
 /// declaration offset and the directory of its own children. `cargo fmt` formats each of them, also one behind `cfg`,
-/// but none inside a module that rustfmt skips.
+/// but none inside a module that rustfmt skips. A path attribute can name a file in the directory of another package. No
+/// source shows whether that file or one of its children exists, so the caller reads each candidate.
 pub(super) fn declared(
     tree: &SyntaxTree<'_>,
     file: &Path,
@@ -187,13 +189,9 @@ pub(super) fn declared(
         .filter(|&item| item.kind() == NodeKind::Item && module_name(item).is_some() && skipped(item))
         .map(|item| item.range())
         .collect();
-    let mut found = children(
-        tree,
-        file,
-        base,
-        &|path: &Path| contains(sources, path),
-        Resolution::Discover,
-    )?;
+    let outside = !contains(sources, file);
+    let candidate = |path: &Path, named| named || outside || contains(sources, path);
+    let mut found = children(tree, file, base, &candidate, Resolution::Discover)?;
     found.retain(|(at, ..)| !skipped.iter().any(|range| range.contains(at)));
     Ok(found)
 }

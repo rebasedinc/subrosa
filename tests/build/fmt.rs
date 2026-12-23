@@ -424,6 +424,35 @@ fn sr_fmt_formats_each_module_natively() {
     );
 }
 
+/// Contract: the native `sr fmt` formats a file that a path attribute names in the directory of another package, and the
+/// child modules of that file. A named file that does not exist changes nothing. Catches a file that no check reads after
+/// a project leaves `cargo fmt`. Oracle: `cargo fmt` rewrites both files, and stops when a named file does not exist.
+#[test]
+fn sr_fmt_formats_a_module_in_the_directory_of_another_package() {
+    let scratch = Scratch::new("fmt-outside");
+    scratch.root(&["util"], NATIVE);
+    scratch.write(
+        "util/src/lib.rs",
+        "#[path = \"../../tool/src/record.rs\"]\nmod record;\n\
+         #[cfg(any())]\n#[path = \"../../tool/src/absent.rs\"]\nmod absent;\n",
+    );
+    scratch.write("tool/Cargo.toml", "[workspace]\n");
+    scratch.write("tool/src/record.rs", "mod   below;\n");
+    scratch.write("tool/src/below.rs", "pub fn   below() {}\n");
+    for (args, code) in [
+        (["fmt", "--check"].as_slice(), 1),
+        (&["fmt"], 0),
+        (&["fmt", "--check"], 0),
+    ] {
+        let output = scratch.command(args).output().unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(code), "{args:?}: {stderr}");
+    }
+    for (file, text) in [("record.rs", "mod below;\n"), ("below.rs", "pub fn below() {}\n")] {
+        assert_eq!(fs::read_to_string(scratch.0.join("tool/src").join(file)).unwrap(), text);
+    }
+}
+
 /// Contract (spec, "Incremental"): a warm native `sr fmt --check` with no change reads no file and formats nothing
 /// again. After an edit of one module it formats that file alone, and gives the diff of a clean run. A change
 /// of a setting reads and formats the files of its crate root again, and no other. Catches a check that keeps no state,

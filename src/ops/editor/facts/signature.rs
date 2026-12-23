@@ -38,7 +38,7 @@ impl Signature {
     /// The signature of an item with its name at byte `name` of `text` and its head at `head`: a function without its
     /// body, a whole tuple struct, or a variant of the enum `parent`. The label has no attribute, no visibility and no
     /// comment, and its white space is one space. `None` for an item that no call names.
-    fn of(
+    pub(super) fn of(
         text: &str,
         (name, head): (usize, Range<usize>),
         (kind, parent): (&str, &str),
@@ -370,8 +370,8 @@ impl Facts {
                 .help("add the `rust-src` component to the toolchain"));
         };
         match changes.get(file) {
-            None | Some(Change::Same) if item.kind == "struct" => {
-                saved.end = fields(&text, saved.end, edition).unwrap_or(saved.end);
+            None | Some(Change::Same) if matches!(item.kind, "struct" | "variant") => {
+                saved.end = fields(&text, saved.end, item.kind, edition).unwrap_or(saved.end);
             }
             None | Some(Change::Same) => {}
             Some(Change::Edited(edit)) => {

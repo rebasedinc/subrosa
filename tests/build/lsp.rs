@@ -2261,12 +2261,28 @@ fn signature_help_shows_the_parameters_of_a_call() {
     let root = Scratch::new("lsp-signature");
     let util = "mod inner {\n    pub fn deep(a: u8) -> u8 {\n        a\n    }\n}\n\n/// A square.\npub struct Square(pub u32);\n\n\
                 impl Square {\n    /// Scales it.\n    pub fn scale(&self, by: u32, round: bool) -> Square {\n        let _ = \
-                (round, inner::deep(1));\n        Square(self.0 * by)\n    }\n}\n\npub enum Shape {\n    Circle(u32, u32),\n    \
+                (round, inner::deep(1), Shape::Circle(1, 2));\n        Square(self.0 * by)\n    }\n}\n\npub enum Shape {\n    \
+                #[allow(unused)]\n    Circle(#[allow(unused)] u32, u32),\n    \
                 Empty,\n}\n\npub fn area(\n    // The first side.\n    side: u32,\n    höhe: u32,\n) -> u32 {\n    side * höhe\n}\n\n\
                 pub fn run(square: Square) -> u32 {\n    let grow = |by: u32| by + 1;\n    let scaled = square.scale(2, true);\n    \
                 area(scaled.0, grow(3))\n}\n";
     let lib = uri(&root, "util/src/lib.rs");
     let mut server = saved_util(&root, util);
+    // A variant of a document with no edit.
+    let column = (util.lines().nth(12))
+        .and_then(|line| u8::try_from(line.find("Circle")?).ok())
+        .unwrap();
+    let signature = server.call(
+        "textDocument/signatureHelp",
+        &format!("{{{}}}", at(&lib, 12, column + 7)),
+    );
+    let label = signature.get("result").get("signatures").items()[0].get("label");
+    assert_eq!(label.text(), "enum Shape::Circle(u32, u32)");
+    let hover = server.call("textDocument/hover", &format!("{{{}}}", at(&lib, 12, column)));
+    assert_eq!(
+        hover.get("result").get("contents").get("value").text(),
+        "```rust\nutil::Shape\n```\n\n```rust\nCircle(u32, u32)\n```"
+    );
     let area = "fn area(side: u32, höhe: u32) -> u32";
     let scale = "fn scale(&self, by: u32, round: bool) -> Square";
     let grown = "    pub fn grow(&self, by: u64) {}\n\n    /// Scales it.";

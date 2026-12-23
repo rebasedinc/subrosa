@@ -926,12 +926,21 @@ impl Facts {
         if let Some(head) = definition.head.filter(|_| definition.kind != "module") {
             let place = self.located(holder, head);
             shown = text(&place).await.and_then(|text| {
-                // A struct, an enum or a union shows its fields or variants, as rust-analyzer does.
-                let end = (matches!(definition.kind, "struct" | "enum" | "union"))
-                    .then(|| fields(&text, place.range.end, self.edition(&place.file)))
+                // A struct, an enum, a union or a variant shows its fields or variants, as rust-analyzer does.
+                let (kind, edition) = (definition.kind, self.edition(&place.file));
+                let end = (matches!(kind, "struct" | "enum" | "union" | "variant"))
+                    .then(|| fields(&text, place.range.end, kind, edition))
                     .flatten()
                     .unwrap_or(place.range.end);
-                let head = text.get(place.range.start..end)?.replace("\r\n", "\n");
+                let head = place.range.start..end;
+                // The fields of a tuple variant have attributes in the standard library, which its signature leaves out.
+                let variant = (kind == "variant")
+                    .then(|| Signature::of(&text, (head.start, head.clone()), (kind, ""), edition))
+                    .flatten();
+                let head = match variant {
+                    Some(variant) => variant.label.trim_start_matches("enum ::").to_owned(),
+                    None => text.get(head)?.replace("\r\n", "\n"),
+                };
                 let docs = docs(&text, place.range.start);
                 let docs = if docs.is_empty() {
                     docs
@@ -1867,19 +1876,23 @@ fn bodies<'t>(
         })
 }
 
-/// The end of the fields or variants after the head of an item that ends at byte `end` of `text`: the `}` that closes
-/// them, or the `;` of a tuple or unit struct. `None` when they need more than [`FIELDS`] bytes.
-fn fields(text: &str, end: usize, edition: Edition) -> Option<usize> {
+/// The end of the fields or variants after the head of an item of `kind` that ends at byte `end` of `text`: the `}` that
+/// closes them, the `;` of a tuple or unit struct, or the last byte before the `,` or the `}` after a variant. `None`
+/// when they need more than [`FIELDS`] bytes.
+fn fields(text: &str, end: usize, kind: &str, edition: Edition) -> Option<usize> {
     let rest = text.as_bytes().get(end..)?;
-    let mut depth = 0_usize;
+    let (mut depth, mut last) = (0_usize, end);
     for token in rsc_syntax::lex(rest.get(..FIELDS).unwrap_or(rest), project::syntax(edition)) {
         match token.kind {
+            Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_) => continue,
+            Kind::Punct(b',' | b'}') if depth == 0 && kind == "variant" => return Some(last),
             Kind::Punct(b'{' | b'(') => depth += 1,
             Kind::Punct(b'}') if depth == 1 => return Some(end + token.range.end),
             Kind::Punct(b'}' | b')') => depth = depth.checked_sub(1)?,
             Kind::Punct(b';') if depth == 0 => return Some(end + token.range.end),
             _ => {}
         }
+        last = end + token.range.end;
     }
     None
 }

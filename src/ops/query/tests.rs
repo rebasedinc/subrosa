@@ -890,7 +890,7 @@ fn missing_toolchains_and_failed_probes_are_coded() {
 /// which closes a shared directory. Also catches a refusal of a link, of a root of user 0, or for user 0, and a command
 /// that goes on in the root of another user. Oracle: the modes and the diagnostic of the design, by hand, with the
 /// owner that the test reads from each directory before the call. The user of the test decides its paths. A user that
-/// is not user 0 runs the pass of a root of user 0, with `/`, and the refusal: the local gate and each CI lane. The
+/// is not user 0 runs the pass of a root of user 0, with `/etc`, and the refusal: the local gate and each CI lane. The
 /// refusal needs a directory of another user that is not user 0 on the host, as `/var/spool/uucp` on macOS and
 /// `/var/cache/man` on Debian. Where the host has one of mode 0700, the refusal of a root that does not open runs
 /// too. User 0 runs its own pass, with a directory that the test gives to user 1: a session as root.
@@ -931,8 +931,8 @@ fn a_unix_store_root_is_private_to_its_user() {
         assert_eq!(stat(&other), before);
         return;
     }
-    // A root of user 0.
-    let top = std::path::Path::new("/");
+    // A root of user 0 in which this user can make nothing. With `/`, each run leaves a directory in `/tmp`.
+    let top = std::path::Path::new("/etc");
     let before = stat(top);
     assert_eq!(before.0, 0);
     assert_eq!(store(&mut scratch, top), Ok(()));

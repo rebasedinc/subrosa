@@ -486,13 +486,58 @@ pub(crate) async fn install(
     if let Some(record) = verified().await.map_err(|error| stored(&error))? {
         return Ok(record);
     }
+    let download = download(
+        runtime,
+        (net, store, dist),
+        (component, downloads),
+        counts,
+        Extract::finish,
+    );
+    let record = download.await?;
+    let owned = store.clone();
+    let commit = runtime.blocking(0, move || -> io::Result<Record> {
+        let mut files: Vec<_> = blobs(&owned, &record).map(|(path, ..)| path).collect();
+        files.sort_unstable();
+        files.dedup();
+        crate::sys::fs::flush(owned.root(), &files)?;
+        owned.write_component(&id, |bytes| written(&record, bytes)).at(&path)?;
+        crate::sys::fs::flush(owned.root(), std::slice::from_ref(&path))?;
+        Ok(record)
+    });
+    let record = commit.await.map_err(|error| stored(&error))?;
+    counts.installed.fetch_add(1, Ordering::Release);
+    drop(lock);
+    Ok(record)
+}
+
+/// What `end` makes of the files of `component`, which come from its archive in `dist`. `downloads` counts the downloads
+/// at once, which share the link. Notes the rates of the link and of the decode.
+///
+/// # Errors
+///
+/// SR7001 to SR7004 for a failed request, and SR2004 for an archive that does not verify or unpack.
+async fn download<T: Send + 'static>(
+    runtime: &rt::Context,
+    (net, store, dist): (&Net, &Store, &Location),
+    (component, downloads): (&Component, usize),
+    counts: &Counts,
+    end: fn(Extract) -> Result<T, Refused>,
+) -> Result<T, Diagnostic> {
     let (rates, origin) = (store.toolchains("rates"), origin(dist));
     let xz = (component.archives.xz.as_ref()).filter(|_| prefers_xz(&rates, &origin, downloads));
     let archive = xz.unwrap_or(&component.archives.gzip);
     let (source, shown) = located(dist, &archive.url);
-    let unpacked = unpack(runtime, (net, store), (&source, archive, xz.is_some()), &id, counts).await;
+    let id = component.id();
+    let unpacked = unpack(
+        runtime,
+        (net, store),
+        (&source, archive, xz.is_some()),
+        (&id, counts),
+        end,
+    )
+    .await;
     let (name, target) = (&component.name, &component.target);
-    let (record, flow) = unpacked.map_err(|failed| {
+    let (files, flow) = unpacked.map_err(|failed| {
         let mut refusal = false;
         let error = failed.diagnostic(&shown, |refused| {
             refusal = true;
@@ -511,19 +556,6 @@ pub(crate) async fn install(
             )),
         }
     })?;
-    let owned = store.clone();
-    let commit = runtime.blocking(0, move || -> io::Result<Record> {
-        let mut files: Vec<_> = blobs(&owned, &record).map(|(path, ..)| path).collect();
-        files.sort_unstable();
-        files.dedup();
-        crate::sys::fs::flush(owned.root(), &files)?;
-        owned.write_component(&id, |bytes| written(&record, bytes)).at(&path)?;
-        crate::sys::fs::flush(owned.root(), std::slice::from_ref(&path))?;
-        Ok(record)
-    });
-    let record = commit.await.map_err(|error| stored(&error))?;
-    counts.installed.fetch_add(1, Ordering::Release);
-    drop(lock);
     let archive::Flow {
         received,
         waited,
@@ -539,7 +571,7 @@ pub(crate) async fn install(
             note(&rates, "xz", received as f64 / decoding.as_secs_f64());
         }
     }
-    Ok(record)
+    Ok(files)
 }
 
 /// Checks a local backend against the file digest from its verified distribution archive.
@@ -594,27 +626,24 @@ fn located(dist: &Location, url: &str) -> (Source, String) {
 }
 
 /// Streams the archive at `source` through its readers and the writer of its component into `files/` of `store`, each
-/// decode on a token of `runtime`. The record of the component, and the flow of its bytes after the head of the
+/// decode on a token of `runtime`. What `end` makes of the files, and the flow of the bytes after the head of the
 /// response.
-async fn unpack(
+async fn unpack<T: Send + 'static>(
     runtime: &rt::Context,
     (net, store): (&Net, &Store),
     (source, archive, xz): (&Source, &Archive, bool),
-    id: &str,
-    counts: &Counts,
-) -> Result<(Record, archive::Flow), Failed> {
+    (id, counts): (&str, &Counts),
+    end: fn(Extract) -> Result<T, Refused>,
+) -> Result<(T, archive::Flow), Failed> {
     let mut body = Body::open(net, source, None).await?;
     counts.installing.fetch_add(1, Ordering::Relaxed);
-    let state = (
-        archive.hash,
-        Reading::new(xz),
-        Extract::new(runtime.buffers().clone(), store, id, body.length()),
-    );
-    let feed = |(_, reading, extract): &mut (Sha256, Reading, Extract), batch: archive::Batch| {
+    type State<T> = (Sha256, Reading, Extract, fn(Extract) -> Result<T, Refused>);
+    let extract = Extract::new(runtime.buffers().clone(), store, id, body.length());
+    let state: State<T> = (archive.hash, Reading::new(xz), extract, end);
+    let feed = |(_, reading, extract, _): &mut State<T>, batch: archive::Batch| {
         batch.consume(|bytes| reading.feed(bytes, &mut |event| extract.write(event)))
     };
-    let finish =
-        |(hash, reading, extract): (Sha256, Reading, Extract)| reading.finish(hash).and_then(|()| extract.finish());
+    let finish = |(hash, reading, extract, end): State<T>| reading.finish(hash).and_then(|()| end(extract));
     archive::stream(runtime, &mut body, state, (feed, finish), archive::Bound::Cpu).await
 }
 

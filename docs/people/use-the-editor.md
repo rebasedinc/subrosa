@@ -45,9 +45,10 @@ It needs no rustfmt. It supports few settings of `rustfmt.toml`, and `SR8202` na
   `derive` declines each name of the open files.
 - Type errors appear when you save.
 - A rename needs each open file saved. A name that is new to the project usually needs no compile. For another name,
-  the compiler first checks the renamed code in a copy of the project, which can take as long as a save check.
-- On Linux and Windows, that copy starts no build script, procedural macro or Clippy. A rename that needs the copy
-  declines in a project with one of them.
+  the compiler first checks the renamed code in a copy of the project, which can take as long as a save check. The
+  next save reuses the work of that check.
+- That check runs each build script, procedural macro and Clippy that the next save runs, and changes no saved file. A
+  rename declines when such code tries to write a saved file. On Linux, the check needs kernel 6.2 or later.
 - A rename that does not compile, or that gives a name another meaning, declines and gives its reason. The rename of a
   module also moves its files. Code that the save check does not compile keeps the old name.
 - Auto-import, signature help and inlay hints are not available yet.

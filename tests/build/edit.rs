@@ -23,10 +23,16 @@ use std::process::Output;
 use std::process::Stdio;
 
 /// A library client without a CLI start helper preserves the saved workspace and refuses the draft generator.
+/// The start helper installs the write rule of macOS and of Linux, so the check of a rename refuses the generator too.
+/// On Windows the tracer keeps the rule, so that check runs the generator, and refuses its write.
 /// The CLI tests start separate processes, so their linker registrations cannot reach this library client.
 #[test]
 fn a_library_draft_protects_saved_generator_output() {
-    use subrosa::{diagnostic::Diagnostic, ops::query::Request, sys::rt};
+    use subrosa::{
+        diagnostic::Diagnostic,
+        ops::{edit::Purpose, query::Request},
+        sys::rt,
+    };
 
     let pin = pinned::channel();
     let scratch = super::scratch::Scratch::new("library-draft").unwrap();
@@ -44,9 +50,11 @@ fn a_library_draft_protects_saved_generator_output() {
     .unwrap();
     let mut set = pinned::keys(pin, pinned::sysroot()).to_vec();
     set.push(("store".to_owned(), scratch.join("store").display().to_string()));
+    // On Windows, the link of the generator needs the `LIB` of the process.
+    let env = subrosa::engine::inputs::Variables::of_process();
     let request = Request {
         start: &scratch,
-        env: &Default::default(),
+        env: &env,
         set: &set,
         explain: true,
         counts: &Default::default(),
@@ -58,35 +66,45 @@ fn a_library_draft_protects_saved_generator_output() {
         base: Some(subrosa::digest::Sha256::of(saved.as_bytes())),
         content: Some("pub const VALUE: u8 = 2;\n".to_owned()),
     };
-    let answer = rt::Runtime::new().unwrap().run(async |runtime| {
-        subrosa::ops::edit::candidate(
-            runtime,
-            &request,
-            (
-                &subrosa::plan::Request::default(),
-                subrosa::toolchain::Mode::Check,
-                None,
-            ),
-            (vec![edit], subrosa::ops::edit::Purpose::Check),
-            (false, None),
-        )
-        .await
-    });
-    assert!(!output.exists(), "the draft ran its generator");
-    assert_eq!(fs::read(scratch.join(path)).unwrap(), saved.as_bytes());
-    assert_eq!(
-        answer.result.unwrap_err(),
-        [Diagnostic::error(
-            "SR5038",
-            "this host cannot isolate writes for the draft of package `app`"
-        )
-        .help("save the document and run `sr check`")]
-    );
+    let refused = |purpose| {
+        let answer = rt::Runtime::new().unwrap().run(async |runtime| {
+            subrosa::ops::edit::candidate(
+                runtime,
+                &request,
+                (
+                    &subrosa::plan::Request::default(),
+                    subrosa::toolchain::Mode::Check,
+                    None,
+                ),
+                (vec![edit.clone()], purpose),
+                (false, None),
+            )
+            .await
+        });
+        assert!(!output.exists(), "the draft wrote its generated file");
+        assert_eq!(fs::read(scratch.join(path)).unwrap(), saved.as_bytes());
+        answer.result.unwrap_err()
+    };
+    let unprotected = [Diagnostic::error(
+        "SR5038",
+        "this host cannot isolate writes for the draft of package `app`",
+    )
+    .help("save the document and run `sr check`")];
+    assert_eq!(refused(Purpose::Check), unprotected);
+    let rename = refused(Purpose::Rename);
+    match cfg!(windows) {
+        true => assert_eq!(
+            rename[0].message,
+            format!("the private check could not write `{}`", output.display())
+        ),
+        false => assert_eq!(rename, unprotected),
+    }
 }
 
 /// Asserts that `output` is the refusal of a draft on a host that cannot protect its saved files. Only macOS keeps the
 /// saved workspace read-only to the code of the user. Each other host starts no build script, no link, and no native
-/// test of a draft (owner, 2026-11-27). Its command exits with 1, gives SR5038 as its one error, and gives no verdict.
+/// test of a draft (owner, 2026-11-27), but for the check of a rename in an editor (owner, 2026-12-22). Its command
+/// exits with 1, gives SR5038 as its one error, and gives no verdict.
 /// The error names `package`, whose build-time code the draft must start, or the test runner for `None`. `output`
 /// holds JSON records on its standard output, or human text on its standard error. The caller then checks that each
 /// saved file kept its bytes.
@@ -481,9 +499,11 @@ fn a_candidate_preserves_the_saved_generator_output() {
     assert!(records(&stdout, "candidate").is_empty(), "{stdout}");
 }
 
-/// Contract: a candidate that reads an edited file in the saved workspace gives no verdict.
-/// Catches a false pass or error from an absolute include. Oracle: the candidate changes the included byte to 7.
-/// The path in the include can still see the workspace byte 6, so the private copy cannot establish that verdict.
+/// Contract: a candidate that reads an edited file in the saved workspace gives no verdict. A saved file that the
+/// candidate does not change has the bytes of its copy, so a read of it gives one.
+/// Catches a false pass or error from an absolute include, and a refusal of each absolute include. Oracle: the candidate
+/// changes the included byte to 7. The path in the include can still see the workspace byte 6, so the private copy
+/// cannot establish that verdict.
 #[test]
 fn a_candidate_refuses_an_absolute_read_of_saved_bytes() {
     let scratch = Scratch::new("saved-bytes");
@@ -494,13 +514,9 @@ fn a_candidate_refuses_an_absolute_read_of_saved_bytes() {
         "const _: () = assert!(include_bytes!({path:?})[0] == b'6');\npub fn greet() -> &'static str {{ \"hi\" }}\n"
     );
     scratch.write("util/src/lib.rs", &before);
-    let after = before.replace("b'6'", "b'7'");
     let edits = scratch.0.join("absolute.jsonl");
-    for source in [None, Some(&*after)] {
-        let mut set = edit_line(file, Some(b"6"), Some("7"));
-        if let Some(source) = source {
-            set.push_str(&edit_line("util/src/lib.rs", Some(before.as_bytes()), Some(source)));
-        }
+    let source = |text: &str| edit_line("util/src/lib.rs", Some(before.as_bytes()), Some(text));
+    let checked = |set: String| {
         fs::write(&edits, set).unwrap();
         let answer = scratch.sr(&[
             "check",
@@ -511,8 +527,12 @@ fn a_candidate_refuses_an_absolute_read_of_saved_bytes() {
             "--format",
             "json",
         ]);
-        let output = String::from_utf8(answer.stdout).unwrap();
-        assert_eq!(answer.status.code(), Some(1), "{output}");
+        (answer.status.code(), String::from_utf8(answer.stdout).unwrap())
+    };
+    let data = edit_line(file, Some(b"6"), Some("7"));
+    for set in [data.clone(), data + &source(&before.replace("b'6'", "b'7'"))] {
+        let (code, output) = checked(set);
+        assert_eq!(code, Some(1), "{output}");
         assert!(
             output.contains("SR5038") && output.contains("outside its private view"),
             "{output}"
@@ -523,6 +543,8 @@ fn a_candidate_refuses_an_absolute_read_of_saved_bytes() {
         );
         assert_eq!(fs::read(scratch.0.join(file)).unwrap(), b"6");
     }
+    let (code, output) = checked(source(&format!("{before}// The same include.\n")));
+    assert_eq!((code, records(&output, "candidate").len()), (Some(0), 1), "{output}");
 }
 
 /// A saved result cannot prove that a draft used its private source. Both draft commands must refuse the absolute read.

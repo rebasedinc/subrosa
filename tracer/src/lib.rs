@@ -29,7 +29,7 @@
 //! | `D` | path | It looked for the path, which the host does not let it reach |
 //! | `U` | path | It looked for the path, which exists, and its rights refused the process |
 //! | `W` | path | It wrote, created, renamed, or removed the path |
-//! | `V` | path | The host refused its write of the path: the rights of the path, or a write rule (Unix) |
+//! | `V` | path | The host refused its write of the path: the rights of the path, or a write rule. On Windows this library holds the rule of a rename check (`windows::refuses`) |
 //! | `K` | path | It gave the file of the path another name (a hard link): it read the path and moved its change time |
 //! | `E` | name | It read the variable |
 //! | `N` | address | It made a socket that can reach past the tree (`socket`), used one with the address, or looked up a name |

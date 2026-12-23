@@ -1,9 +1,10 @@
 //! Rename with a check (task 14a, V6). The edit gives the new name to each saved place that names the target with its
 //! spelling. The facts prove most renames (`proof`). For each other one, the compiler checks the edit in a copy of the
 //! project (`ops::edit::candidate`), and the facts of that check must hold each saved reference at its moved place with
-//! its moved target. So a rename that the client gets compiles, and no name of the project takes another meaning. A
-//! host that starts no build script of a draft (`process::protects_saved_files`) declines a rename that needs such a
-//! check. A place that the facts miss fails that compile, and the rename declines with the error of rustc.
+//! its moved target. So a rename that the client gets compiles, and no name of the project takes another meaning. That
+//! check runs only the code that the next save runs, and shares each result with it. A host that keeps no process from
+//! the saved files (`process::protects_saved_contents`) declines a rename that needs such code. A place that the facts
+//! miss fails that compile, and the rename declines with the error of rustc.
 //!
 //! A field shorthand keeps the other of its two names: `field` becomes `new: field` for the field, and `field: new` for
 //! its value or its binding. The file of a module moves with its name.
@@ -273,18 +274,19 @@ impl Facts {
 
     /// The edit that gives `target` the name `new`, after its proof from the facts ([`Self::unproved`]) or its check by
     /// the compiler. A place with another spelling, such as `Self` or the name of an import with `as`, keeps its text.
+    /// `movable` tells whether the client can move a file.
     ///
     /// # Errors
     ///
-    /// SR8302 when a crate that can name the target has no passed check, when `new` is no identifier, when the renamed
-    /// code does not compile, and when a name of the project has another target after the rename. Also the errors of
-    /// [`candidate`].
+    /// SR8302 when a crate that can name the target has no passed check, when `new` is no identifier, when a client that
+    /// moves no file renames a module with a file, when the renamed code does not compile, and when a name of the project
+    /// has another target after the rename. Also the errors of [`candidate`].
     pub(crate) async fn rename(
         &self,
         runtime: &rt::Context,
         request: &Request<'_>,
         target: Renamable,
-        new: &str,
+        (new, movable): (&str, bool),
     ) -> Result<Rename, Diagnostic> {
         if self.key.is_none() {
             return Err(declined("no current check result holds this file"));
@@ -387,6 +389,11 @@ impl Facts {
             });
         }
         let moves = (target.module.as_deref()).map_or_else(Vec::new, |body| self.moves(body, old, new));
+        if !moves.is_empty() && !movable {
+            return Err(declined(
+                "this rename moves the file of a module, which this editor does not support",
+            ));
+        }
         for (from, to) in &moves {
             if runtime.list(to.clone()).await.1.is_ok() || read(to).await.is_ok() {
                 return Err(
@@ -431,7 +438,11 @@ impl Facts {
             Ok(()) => Ok(Rename { places: kept, moves }),
             // The host cannot check this copy, so the client gets the reason that needs the check.
             Err(error) if error.code == "SR5038" => {
-                let reason = format!("{reason}. The compiler must check this rename, and {}", error.message);
+                let note = error.notes.first().map_or_else(String::new, |note| format!(": {note}"));
+                let reason = format!(
+                    "{reason}. The compiler must check this rename, and {}{note}",
+                    error.message
+                );
                 Err(declined(&reason).help("select another name"))
             }
             Err(error) => Err(error),
@@ -460,7 +471,7 @@ impl Facts {
             runtime,
             request,
             (plan, Mode::Check, None),
-            (edits, Purpose::Check),
+            (edits, Purpose::Rename),
             (false, None),
         );
         let answer = Box::pin(build).await;
@@ -470,11 +481,14 @@ impl Facts {
             Ok(outcome) if checked.passed => outcome,
             _ => {
                 let error = (build.report.rendered.iter()).find(|given| given.reported.is_error());
-                let reason = error.map_or_else(String::new, |given| {
+                let compiled = error.map(|given| {
                     let at = given.reported.primary();
                     let at = at.map_or_else(String::new, |span| format!("{}:{}: ", span.file, span.line));
                     format!(": {at}{}", given.reported.message())
                 });
+                // A build script can fail too, with no error of rustc.
+                let failed = || Some(format!(": {}", build.outcome.as_ref().err()?.first()?.message));
+                let reason = compiled.or_else(failed).unwrap_or_default();
                 return Err(declined(&format!("the renamed code does not compile{reason}"))
                     .help("this rename needs an edit that the saved check does not give"));
             }
@@ -558,17 +572,29 @@ impl Facts {
             let end = end.saturating_add_signed(last.map_or(0, |(_, grown)| grown));
             (name, end.saturating_sub(length), end)
         };
+        let renamed = |place: Place| {
+            let places = &moved[place.file as usize];
+            let at = places.binary_search_by_key(&(place.start as usize), |(edited, _)| edited.name.start);
+            Some(places[at.ok()?].0).filter(|edited| edited.name.end == place.end as usize)
+        };
         let mut named: Vec<_> = (collected.references.iter())
-            .map(|reference| {
-                let target = match reference.target {
-                    Target::Binding(index) => Ok(spot(collected.bindings[index as usize].place, false)),
+            .filter_map(|reference| {
+                let (place, external) = match reference.target {
+                    Target::Binding(index) => (Some(collected.bindings[index as usize].place), ("", "")),
                     Target::Definition(index) => {
                         let definition = &collected.definitions[index as usize];
-                        let place = definition.name_place.map(|place| spot(place, false));
-                        place.ok_or((definition.kind, definition.name.as_str()))
+                        (definition.name_place, (definition.kind, definition.name.as_str()))
                     }
                 };
-                (spot(reference.place, collected.field(reference.target)), target)
+                // One `use` can bring an item that keeps its name, such as a module beside its function. The new name no
+                // longer brings that item, and each use of it is a reference of its own.
+                if renamed(reference.place).is_some_and(|edited| edited.field.is_none())
+                    && place.and_then(renamed).is_none()
+                {
+                    return None;
+                }
+                let target = place.map(|place| spot(place, false)).ok_or(external);
+                Some((spot(reference.place, collected.field(reference.target)), target))
             })
             .collect();
         named.sort_unstable();

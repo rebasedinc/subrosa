@@ -46,7 +46,8 @@ pub(crate) struct DraftSources {
     #[cfg(windows)]
     files: Option<Vec<(B3, crate::format::trace::metadata::DraftFile), crate::sys::rt::Charge>>,
     /// The first regular file of the copy that has more than one name, on Unix. A rule that keeps a path read-only
-    /// keeps no write through another name of its file. Windows starts no code of a draft that can write one.
+    /// keeps no write through another name of its file. On Windows, the rule of a rename check examines the names of
+    /// each file, and no other draft starts code that can write one.
     pub(crate) linked: Option<PathBuf>,
 }
 

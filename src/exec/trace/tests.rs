@@ -94,6 +94,8 @@ fn draft(dir: &Path, bytes: Option<&[u8]>) -> Option<crate::diagnostic::Diagnost
         };
         let view = crate::engine::inputs::Candidate {
             saved: dir.join("saved"),
+            edits: vec![PathBuf::from("source.rs")],
+            rename: None,
             document: Some((dir.join("draft"), PathBuf::from("source.rs"))),
             original: None,
             linked: None,

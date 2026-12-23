@@ -833,6 +833,12 @@ pub struct NativeMetadata;
 #[derive(Debug)]
 pub(crate) struct Candidate {
     pub(crate) saved: PathBuf,
+    /// Each path below the workspace whose file the candidate changes, adds, or removes.
+    pub(crate) edits: Vec<PathBuf>,
+    /// The workspace ID of `saved`, for the check of a rename. That check runs what the next save runs, and shares its
+    /// results. So it can start build-time code on each host that keeps the contents of the saved files (owner,
+    /// 2026-12-22).
+    pub(crate) rename: Option<String>,
     pub(crate) document: Option<(PathBuf, PathBuf)>,
     /// The saved document at capture. A new document has no saved identity.
     pub(crate) original: Option<(crate::format::trace::Identity, i64)>,
@@ -854,6 +860,8 @@ impl Candidate {
         let original = Self::capture(&saved.join(relative))?;
         Ok(Self {
             saved,
+            edits: vec![relative.to_owned()],
+            rename: None,
             document: Some((private.to_owned(), relative.to_owned())),
             original,
             linked: sources.linked.take(),
@@ -1038,10 +1046,12 @@ impl Candidate {
         Ok(())
     }
 
-    /// Reports a read through a saved name or an alias of the saved document. A native no-follow call examines the link itself.
+    /// Reports a read of a saved path that the candidate changes, or of an alias of the saved document. Each other saved
+    /// path, such as a file of the linked `.git`, gives the bytes of its copy. A native no-follow call examines the link
+    /// itself.
     pub(crate) fn alias(&self, private: &Path, name: &OsStr, look: crate::store::Look) -> Option<Diagnostic> {
         let path = private.join(name);
-        self.saved_alias(private, &path, look).then(|| {
+        self.saved_alias(&path, look).then(|| {
             Diagnostic::error(
                 "SR5038",
                 format!("the candidate read `{}` outside its private view", path.display()),
@@ -1050,7 +1060,7 @@ impl Candidate {
         })
     }
 
-    fn saved_alias(&self, private: &Path, path: &Path, look: crate::store::Look) -> bool {
+    fn saved_alias(&self, path: &Path, look: crate::store::Look) -> bool {
         use crate::{format::trace::Call, store::Look};
         if matches!(
             look,
@@ -1058,7 +1068,15 @@ impl Candidate {
         ) {
             return false;
         }
-        let saved = |path: &Path| path.starts_with(&self.saved) && !path.starts_with(private);
+        let lists = match look {
+            Look::Tree | Look::Entries => true,
+            Look::Metadata(call) => call == Call::Listing || call.directory_page(),
+            _ => false,
+        };
+        let saved = |path: &Path| {
+            path.strip_prefix(&self.saved)
+                .is_ok_and(|below| (self.edits.iter()).any(|edit| edit == below || lists && edit.starts_with(below)))
+        };
         if saved(&fs::normal(path)) {
             return true;
         }
@@ -1086,8 +1104,8 @@ impl Candidate {
         call: crate::format::trace::Call,
         digest: Option<B3>,
     ) -> Option<PathBuf> {
-        let (private, _) = self.document.as_ref()?;
-        if self.saved_alias(private, path, crate::store::Look::Metadata(call)) {
+        self.document.as_ref()?;
+        if self.saved_alias(path, crate::store::Look::Metadata(call)) {
             return Some(path.to_path_buf());
         }
         let saved = self.unchanged(path)?;

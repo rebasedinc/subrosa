@@ -889,10 +889,13 @@ fn settings(variable: impl Fn(&str) -> Option<OsString>, token: &[u8]) -> io::Re
         text("SUBROSA_TRACE_SKIP", true)?,
         text("SUBROSA_TRACE_SERVE", false)?,
     );
-    // The package of a run of a build script in the store is optional too, and so is the key of the entropy of a test
-    // run.
+    // The package of a run of a build script in the store is optional too, and so are the key of the entropy of a test
+    // run and the rule of a rename check.
     let (source, own) = (text("SUBROSA_TRACE_SOURCE", false)?, text("SUBROSA_TRACE_OWN", false)?);
-    let entropy = text("SUBROSA_TRACE_ENTROPY", false)?;
+    let (entropy, keep) = (
+        text("SUBROSA_TRACE_ENTROPY", false)?,
+        text("SUBROSA_TRACE_KEEP", false)?,
+    );
     let mut settings = Vec::new();
     for field in [
         prefix.as_bytes(),
@@ -902,6 +905,7 @@ fn settings(variable: impl Fn(&str) -> Option<OsString>, token: &[u8]) -> io::Re
         token,
         own.as_bytes(),
         entropy.as_bytes(),
+        keep.as_bytes(),
     ] {
         settings.extend_from_slice(field);
         settings.push(0);
@@ -976,7 +980,7 @@ pub fn trace_self() {
             start,
         )
     };
-    // SAFETY: the settings hold the seven terminated fields that `sr_trace` reads, and stay live through the call.
+    // SAFETY: the settings hold the terminated fields that `sr_trace` reads, and stay live through the call.
     unsafe { start(settings.as_mut_ptr().cast()) };
 }
 

@@ -914,6 +914,9 @@ pub enum Purpose {
     Check,
     /// The edit set goes into the workspace when the candidate passes, and then the request builds there.
     Accept,
+    /// The verdict on a rename in an editor, which writes the edits next. The build shares its results with the saved
+    /// workspace, and runs the build-time code that the next save runs.
+    Rename,
 }
 
 /// `sr check --edits` and `sr test --edits`: the build of the request `plan` in `mode`,
@@ -979,6 +982,8 @@ async fn evaluated(
     // Each record names the root of the workspace, not the copy.
     let real = (runtime.real_path(root.dir.to_path_buf()).await).unwrap_or_else(|_| root.dir.to_path_buf());
     let view = Arc::new(crate::engine::inputs::Candidate {
+        edits: captured.iter().map(|file| file.relative.clone()).collect(),
+        rename: (purpose == Purpose::Rename).then(|| crate::store::workspace(&real)),
         saved: real,
         document: None,
         original: None,

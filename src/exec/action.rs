@@ -800,7 +800,9 @@ impl Exec<'_> {
             if newest == 0 {
                 prediction = key;
             }
-            for key in [key, store::local(&key, &self.workspace)] {
+            // A rename also takes each result that the saved workspace keeps for itself.
+            let saved = (self.candidate.as_ref()).and_then(|view| Some(store::local(&key, view.rename.as_deref()?)));
+            for key in [key, store::local(&key, &self.workspace)].into_iter().chain(saved) {
                 // A cached source error needs the same draft alias checks as a successful result.
                 let Some(reused) = self
                     .reuse(cx, index, (invocation, observed), key, access, None)
@@ -1072,6 +1074,8 @@ impl Exec<'_> {
                     // The rule of the code of the user keeps the saved paths ([`Exec::keeps`]), so it keeps no saved
                     // file that has another name.
                     true => view.other_name(),
+                    // The rule of Linux keeps each path outside the action, and that of Windows each file with two names.
+                    false if view.rename.is_some() && process::protects_saved_contents() => None,
                     false => {
                         let package = names.text(self.units.units[unit].package);
                         let message = format!("this host cannot isolate writes for the draft of package `{package}`");
@@ -1142,8 +1146,11 @@ impl Exec<'_> {
                     }
                     plan.unit = key.finish();
                 }
+                // The next save continues from the state of a rename check, so that check takes the slot of the saved
+                // workspace. A state that names its worktree stays in the slot of the copy.
+                let saved = (self.candidate.as_ref().filter(|_| plan.seed)).and_then(|view| view.rename.as_deref());
                 (
-                    Path::new(self.workspace.as_ref()).join(plan.unit.hex().digits(64)),
+                    Path::new(saved.unwrap_or(&self.workspace)).join(plan.unit.hex().digits(64)),
                     plan,
                 )
             })
@@ -1420,7 +1427,7 @@ impl Exec<'_> {
         }
         self.lowering.lower_with(self.units, &names, index, test, &mut key);
         super::doc::arguments(self.lowering, index, self.doc_parts, &mut key);
-        if let Some(view) = &self.candidate {
+        if let Some(view) = self.candidate.as_ref().filter(|view| view.rename.is_none()) {
             key.candidate(&view.saved, view.document.as_ref().map(|(_, path)| path.as_path()));
         }
         for library in self.loaded(index) {
@@ -2412,12 +2419,17 @@ impl Exec<'_> {
         writes
     }
 
-    /// The directories that the kernel keeps read-only to action `index` ([`ProcessSpec::keeps`]): the saved workspace
+    /// The directories that the host keeps read-only to action `index` ([`ProcessSpec::keeps`]): the saved workspace
     /// of a draft, for the code of its user. A host that cannot keep the workspace starts no such code
-    /// ([`process::protects_saved_files`]).
+    /// ([`process::protects_saved_files`]). The write rule of Windows keeps only the store, so there a rename check keeps
+    /// the workspace from each action. The rule of Linux names each directory that an action writes, so it needs none.
     fn keeps(&self, index: usize) -> Vec<PathBuf> {
         match &self.candidate {
-            Some(view) if !self.others(index) && process::protects_saved_files() => vec![view.saved.clone()],
+            Some(view)
+                if cfg!(windows) && view.rename.is_some() || !self.others(index) && process::protects_saved_files() =>
+            {
+                vec![view.saved.clone()]
+            }
             _ => Vec::new(),
         }
     }
@@ -2671,6 +2683,11 @@ impl Exec<'_> {
         let proof = miss.proof.then(|| out.join(PROOF));
         // A case of a `ui` crate builds in the project of trybuild, which its `CARGO_MANIFEST_DIR` names.
         let project = (!run && self.units.units[unit].set.is_some()).then(|| self.project(&names, unit));
+        let writes = match self.others(index) || self.candidate.is_some() {
+            true => self.writes(unit, miss),
+            false => Vec::new(),
+        };
+        let keeps = self.keeps(index);
         // Each process of a traced run writes its record under a new prefix. No key holds the variables.
         miss.trace = None;
         let observer = if let trace::Tracing::Ready(Some(tracer)) = &self.tracer
@@ -2696,6 +2713,10 @@ impl Exec<'_> {
                 serve.push("\n");
                 serve.push(served);
                 settings.push(("SUBROSA_TRACE_SERVE".into(), serve));
+            }
+            #[cfg(windows)]
+            if !keeps.is_empty() {
+                settings.push(("SUBROSA_TRACE_KEEP".into(), trace::rule(&keeps, &writes)));
             }
             miss.trace = Some(prefix);
             Some(observation)
@@ -2734,16 +2755,10 @@ impl Exec<'_> {
             env.retain(|(name, _)| name.to_str().is_none_or(|name| !trace::temporary(name)));
             env.extend(trace::temporaries(&miss.operation.temporary()));
         }
-        // rustc writes each message to its standard error, so only a build script needs its standard output.
-        let writes = match self.others(index) || self.candidate.is_some() {
-            true => self.writes(unit, miss),
-            false => Vec::new(),
-        };
         if !writes.is_empty() && !process::contains() {
             self.unruled.set(true);
         }
         let candidate = candidate.map(|candidate| (candidate, writes.clone()));
-        let keeps = self.keeps(index);
         // A process that fails under the write rule, which the kernel of the host keeps, names each path that the rule
         // refused it. A compile-fail case fails by its contract, so it reads no trace for that. The rule of Windows
         // keeps only the store.
@@ -2772,6 +2787,7 @@ impl Exec<'_> {
             writes
         };
         let mut spec = ProcessSpec {
+            // rustc writes each message to its standard error, so only a build script needs its standard output.
             stdout: run,
             writes,
             keeps,
@@ -3406,13 +3422,15 @@ impl Exec<'_> {
 
     /// The top of the checkout of the root ([`crate::sys::fs::checkout`]), which the name of a path of an observed
     /// set needs. The first run of the build that names a path finds it. So a build that runs
-    /// nothing looks for no checkout.
+    /// nothing looks for no checkout. The copy of an edit set is below the saved workspace, so its top is that of the
+    /// workspace. The copy then names each file around it from its own root, and the workspace checks its own file.
     pub(super) async fn checkout(&self, cx: &mut Cx<'_>) -> Option<PathBuf> {
         if let Some(top) = self.checkout.get() {
             return top.clone();
         }
-        let root = self.root.clone();
-        let find = move || crate::sys::fs::checkout(&root).map(Path::to_path_buf);
+        let saved = self.candidate.as_ref().map(|view| view.saved.clone());
+        let root = saved.clone().unwrap_or_else(|| self.root.clone());
+        let find = move || crate::sys::fs::checkout(&root).map(Path::to_path_buf).or(saved);
         let top = cx.runtime().blocking(0, find).await;
         self.checkout.get_or_init(|| top).clone()
     }

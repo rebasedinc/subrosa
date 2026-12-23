@@ -3849,6 +3849,24 @@ mod build_abi {
         );
     }
 
+    /// Contract: a check with facts names no worktree in its arguments, also on a stable toolchain. So the check of a
+    /// rename and the first check of a new worktree continue from its incremental state.
+    /// Catches the remap of the root on a stable toolchain, whose incremental state serves one worktree alone.
+    /// Oracle: `RUSTC_BOOTSTRAP` lets a stable rustc take each `-Z` option for the crate that it names.
+    #[cfg(feature = "editor")]
+    #[test]
+    fn a_check_with_facts_on_a_stable_toolchain_names_no_worktree() {
+        let scratch = lowering_fixture();
+        scratch.write("opt/rust/lib/rustlib/components", "rustc-dev-x86_64-unknown-test\n");
+        let (checked, _, _) = lowered(&scratch, &Request::default(), Mode::Check);
+        let app = action(&checked, "<app Lib>");
+        assert!(
+            app.contains(" -Zallow-features= -D stable_features -Zremap-cwd-prefix=."),
+            "{app}"
+        );
+        assert!(app.contains("\nRUSTC_BOOTSTRAP=app "), "{app}");
+    }
+
     /// Relocation preserves the plan. Rust 1.78 omits later compiler flags and keeps Linux debug data inside objects.
     /// Catches absolute paths in a plan and flags the older compiler rejects.
     /// Oracle: the handwritten member command, with the diagnostic and cfg flags of Rust 1.78.

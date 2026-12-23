@@ -933,7 +933,7 @@ impl Lowering {
         // The debuginfo of an MSVC object names its own file (CodeView `S_OBJNAME`). It names the file only, so an
         // archive or a PDB holds no path of the slot of its worktree, and no output directory of its run.
         // rustc takes the last prefix that matches, so this one wins also when the store is in the root.
-        if codegen.debug != "none" && self.facts(u).has("target_env", Some("msvc")) {
+        if self.msvc_debug(units, unit) {
             out.arg_at(&["--remap-path-prefix="], Symbol::Out, &["="]);
         }
         // An object names its split debug file by the output directory of its compile and a random string of its
@@ -1822,23 +1822,26 @@ impl Lowering {
         })
     }
 
-    /// Whether the compiler can load a snapshot from a different worktree.
+    /// Whether the compiler can load a snapshot from a different worktree. The option of the remap needs a nightly, or
+    /// the permission that a stable compiler has for the fact collector.
     /// A native MSVC slot supplies the same relative spelling for its output and its CodeView remap.
     /// Only a link needs the managed entry, so the compile of a library has one invocation under each entry program.
     /// A Linux split debug object keeps its original name in the store.
     pub(crate) fn seeds(&self, units: &Units, names: &Interner, unit: usize) -> bool {
         let u = &units.units[self.twin(unit)];
-        self.remap_cwd
+        (self.remap_cwd || self.collects(units, names, unit))
             && (!self.msvc_debug(units, unit)
                 || (self.msvc_entry || !linked(u))
                     && self.managed_msvc(unit, u)
                     && self.incremental(units, names, unit))
     }
 
-    /// Whether this compile emits MSVC debug records that name its output.
+    /// Whether this compile emits MSVC debug records that name its output. A check emits none.
     pub(crate) fn msvc_debug(&self, units: &Units, unit: usize) -> bool {
         let u = &units.units[self.twin(unit)];
-        units.codegen[u.codegen.index()].debug != "none" && self.facts(u).has("target_env", Some("msvc"))
+        !self.checks(unit)
+            && units.codegen[u.codegen.index()].debug != "none"
+            && self.facts(u).has("target_env", Some("msvc"))
     }
 
     /// Whether the store keeps the split debug files of the incremental compile of `unit`: a Linux compile with debug

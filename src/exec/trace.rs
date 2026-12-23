@@ -512,14 +512,30 @@ fn sources(dir: &Path) -> Vec<String> {
     lines
 }
 
+/// The value of `SUBROSA_TRACE_KEEP`: the prefixes of the directories `keeps`, an empty line, and the prefixes of the
+/// directories `writes` ([`ProcessSpec::keeps`](crate::sys::process::ProcessSpec::keeps)). The tracer compares the real
+/// path of each write with them.
+#[cfg(windows)]
+pub(super) fn rule(keeps: &[PathBuf], writes: &[PathBuf]) -> OsString {
+    let [keeps, writes] = [keeps, writes].map(|dirs| {
+        let mut lines = Vec::new();
+        for dir in dirs {
+            spelled(dir, &mut lines);
+        }
+        lines.join("\n")
+    });
+    format!("{keeps}\n\n{writes}").into()
+}
+
 /// Adds the prefix of each path below the directory `path` to `lines`, once. The prefix is the directory as subrosa
 /// names it, then its real path. Each has `/` for each separator and a `/` at its end.
 fn spelled(path: &Path, lines: &mut Vec<String>) {
     let real = crate::sys::fs::real(path).ok();
     for path in std::iter::once(path).chain(real.as_deref()) {
         let path = path.display().to_string();
+        // A record names a share as `//host/share`, also for its real path `\\?\UNC\host\share`.
         #[cfg(windows)]
-        let path = path.replace('\\', "/");
+        let path = path.replace(r"\\?\UNC\", r"\\").replace('\\', "/");
         let line = format!("{}/", path.trim_end_matches('/'));
         if !lines.contains(&line) {
             lines.push(line);
@@ -1045,9 +1061,11 @@ pub(super) fn read(
                         put(events, b'V', path);
                     }
                     // A generator can handle a failed write. Its exit status cannot establish a verdict for the draft.
+                    // The lock of the index is optional for a Git that only reads, such as `git describe --dirty`.
                     if let Scope::Candidate(_, (writes, keeps), refused, ..) = &mut scope
                         && refused.is_none()
                         && let Some(path) = seen.exact(path)
+                        && !path.ends_with("index.lock")
                         && !super::action::refused(std::slice::from_ref(&path), writes, keeps).is_empty()
                     {
                         **refused = Some(
@@ -1996,8 +2014,9 @@ impl Seen {
         }
         paths.extend(self.searched.drain(..).map(|program| (program, Look::Search)));
         let bound = !self.untraced.is_empty();
+        // The rule of a rename check on Windows ends each program that the tracer cannot enter.
         if let Scope::Candidate(view, _, refused, ..) = &mut scope
-            && view.document.is_some()
+            && (view.document.is_some() || cfg!(windows) && view.rename.is_some())
             && refused.is_none()
             && let Some(reason) = self.incomplete.take().or_else(|| {
                 self.untraced
@@ -2006,7 +2025,7 @@ impl Seen {
             })
         {
             **refused = Some(
-                Diagnostic::error("SR5038", "the editor check has an incomplete trace")
+                Diagnostic::error("SR5038", "the private check has an incomplete trace")
                     .note(reason)
                     .help("save the document and check the workspace"),
             );

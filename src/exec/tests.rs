@@ -8033,7 +8033,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (528, "70c6e765f7b033b2bee9428add960075d48474d0d737d0c1ebc43f41aebc7691");
+    const PINNED: (u32, &str) = (529, "e906dc5a68437eceac440e62003a10b691a53f0aa8a494d6437e96fb322eee99");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),
@@ -8800,12 +8800,7 @@ fn a_build_script_gives_its_discoveries_to_the_compiles_that_cargo_gives_them() 
     let hash = (script.iter().find_map(|line| line.strip_prefix("-C metadata="))).unwrap();
     let out_dir = format!("{{output}}/debug/build/native-{hash}/out");
     // Local incremental builds name generated sources below `sr-generated`.
-    // MSVC also removes the compiler output directory from object debug information.
     const RUN_REMAP: &str = "--remap-path-prefix={store}/out=sr-generated";
-    let remaps = match cfg!(target_env = "msvc") {
-        true => vec!["--remap-path-prefix={out}=".to_owned()],
-        false => Vec::new(),
-    };
     // Cargo puts only a path at or below `OUT_DIR` first. `gn_out` is beside it, in the profile directory.
     let search = [
         format!("-L native={out_dir}/lib"),
@@ -8833,14 +8828,17 @@ fn a_build_script_gives_its_discoveries_to_the_compiles_that_cargo_gives_them() 
         (&["--crate-name b"], false, "A B"),
         (&["--crate-name ex"], false, "A E"),
     ] {
-        let named = [remaps.clone(), parts(lib, args)].concat();
-        assert_eq!(after(text_with(&texts, lines), RUN_REMAP), named, "{lines:?}");
+        assert_eq!(
+            after(text_with(&texts, lines), RUN_REMAP),
+            parts(lib, args),
+            "{lines:?}"
+        );
     }
     let native = text_with(&texts, &["--crate-name native", "--crate-type lib"]);
     assert!(native.ends_with(&[format!("$OUT_DIR={out_dir}"), format!("$SEVEN_DIR={out_dir}")]));
     assert_eq!(
         after(text_with(&texts, &["--crate-name user", "--crate-type lib"]), RUN_REMAP),
-        [&remaps[..], &search].concat()
+        search
     );
     let run = text_with(&texts, &["$DEBUG=true", "$CARGO_PKG_NAME=user"]);
     let debug = run.iter().position(|line| line == "$DEBUG=true").unwrap();

@@ -1,7 +1,6 @@
 //! The proof of a rename from the facts and the tokens of the project (task 14a, V6). It starts no process and writes no
-//! copy, so it takes milliseconds, and it also serves a host that starts no build script of a draft. A name that is new
-//! where Rust looks for it changes the meaning of no other name. The rename is complete when the facts know each token
-//! with the old spelling.
+//! copy, so it takes milliseconds. A name that is new where Rust looks for it changes the meaning of no other name. The
+//! rename is complete when the facts know each token with the old spelling.
 
 use std::{
     collections::BTreeMap,

@@ -776,6 +776,7 @@ impl Key<'_> {
 
     /// A private check needs a result that proved its reads under the same saved workspace and draft rules. The key
     /// holds no path of the private copy, so each copy of one saved workspace shares the result of an equal action.
+    /// The check of a rename shares the results of the saved workspace itself, so it takes no such key.
     pub(crate) fn candidate(&mut self, saved: &Path, document: Option<&Path>) {
         self.e.tag(CANDIDATE);
         self.e.bytes(&native::bytes(saved.as_os_str()));

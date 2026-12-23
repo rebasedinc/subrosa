@@ -242,7 +242,7 @@ pub(crate) struct Injection {
 unsafe impl Send for Injection {}
 
 impl Injection {
-    /// Copies the DLL path and the parts of the settings, then starts the loader. The parts hold the seven terminated
+    /// Copies the DLL path and the parts of the settings, then starts the loader. The parts hold the eight terminated
     /// fields that `sr_trace` reads. `process` stays suspended until the caller resumes it.
     pub(crate) fn new(
         process: Handle,
@@ -257,7 +257,7 @@ impl Injection {
         if path.last() != Some(&0)
             || path.len() > PATH
             || settings.last().and_then(|part| part.last()) != Some(&0)
-            || terminators != 7
+            || terminators != 8
         {
             return Err(87);
         }
@@ -321,7 +321,7 @@ impl Injection {
             write(process.0, allocation, path.as_ptr().cast(), data)?;
             let mut at = data;
             if let Some(document) = document {
-                // SAFETY: the allocation holds the native identity and the seven fields after the library path.
+                // SAFETY: the allocation holds the native identity and the fields after the library path.
                 let target = unsafe { allocation.cast::<u8>().add(at).cast() };
                 write(process.0, target, ptr::from_ref(document).cast(), identity)?;
                 at += identity;

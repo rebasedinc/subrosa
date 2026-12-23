@@ -800,12 +800,10 @@ impl<'s> Client<'s> {
             target = (facts.renamable(self.runtime, &open, document).await).map_err(declined)?;
         }
         let facts = self.facts.as_ref().ok_or(Fault::STALE)?;
-        let edit = (facts.rename(self.runtime, &self.request, target, &new).await).map_err(declined)?;
-        if !edit.moves.is_empty() && !self.moves {
-            return Err(Fault::failed(
-                "SR8302: this rename moves the file of a module, which this editor does not support",
-            ));
-        }
+        let edit = facts
+            .rename(self.runtime, &self.request, target, (&new, self.moves))
+            .await;
+        let edit = edit.map_err(declined)?;
         let version = |file: &Path| (self.open.values().find(|doc| doc.path == file)).map(|doc| doc.version);
         render::renamed(&edit, self.encoding, version)
     }

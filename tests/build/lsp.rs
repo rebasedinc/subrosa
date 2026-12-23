@@ -8,7 +8,7 @@ use super::{
     sources::{registry_line, registry_tree},
 };
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     fs,
     io::{BufRead, BufReader, Read, Write},
     path::Path,
@@ -256,10 +256,14 @@ fn range(line: u8, (start, end): (u8, u8)) -> String {
 
 /// A server with the open document `util/src/lib.rs`, whose text is `util`, after a clean saved check.
 fn saved_util(root: &Scratch, util: &str) -> Server {
+    saved_util_in(root, util, (Server::new(root), "utf-16"))
+}
+
+/// [`saved_util`] of `server` for a client with `encoding`. That of UTF-8 moves no file ([`Server::initialize`]).
+fn saved_util_in(root: &Scratch, util: &str, (mut server, encoding): (Server, &str)) -> Server {
     root.write("util/src/lib.rs", util);
     let lib = uri(root, "util/src/lib.rs");
-    let mut server = Server::new(root);
-    server.initialize("utf-16");
+    server.initialize(encoding);
     server.notify(
         "textDocument/didOpen",
         &format!(
@@ -1544,7 +1548,8 @@ fn a_saved_check_answers_navigation_and_hover() {
 /// range of the name.
 /// Catches an edit that misses the place in the member with no open document, an edit with no document version, a
 /// rename that lets a `let` take the use of a parameter, a rename that gives two functions one name, a new name that no
-/// linker finds, and an edit of bytes that are not saved.
+/// linker finds, and an edit of bytes that are not saved. Also catches a rename that declines because one `use` brings
+/// the target and an item that keeps its name.
 /// Oracle: the line and the column of each name, counted by hand in the two sources. In `sum`, `second + second` names
 /// the `let` two times under the scope rules of Rust, so the use of the parameter gets another target. rustc gives
 /// E0428 at the second of two functions with one name, which is line 5.
@@ -1555,7 +1560,9 @@ fn a_rename_gives_its_checked_edit_or_its_reason() {
                 pub fn twice(side: u32) -> u32 {\n    area(side) + area(side)\n}\n\n\
                 pub fn sum(first: u32) -> u32 {\n    let second = 1;\n    first + second\n}\n\n\
                 unsafe extern \"C\" {\n    safe fn abs(value: i32) -> i32;\n}\n\n\
-                pub fn size(value: i32) -> i32 {\n    abs(value)\n}\n";
+                pub fn size(value: i32) -> i32 {\n    abs(value)\n}\n\n\
+                mod flush {\n    pub fn flush() -> u32 {\n        1\n    }\n}\npub use flush::flush;\n\n\
+                pub mod end {\n    use crate::flush;\n\n    pub fn end() -> u32 {\n        flush()\n    }\n}\n";
     root.write(
         "app/src/main.rs",
         "fn main() {\n    println!(\"{}\", util::area(2));\n}\n",
@@ -1572,6 +1579,14 @@ fn a_rename_gives_its_checked_edit_or_its_reason() {
         &[(&main, "null", &[(1, (25, 29), "square")]), (&lib, "1", edits)],
         &[],
     );
+    // The `use` in `end` brings the function and its module, and the module keeps its name.
+    let edits: &[Edit<'_>] = &[
+        (22, (11, 16), "drain"),
+        (26, (15, 20), "drain"),
+        (29, (15, 20), "drain"),
+        (32, (8, 13), "drain"),
+    ];
+    server.renames(&at(&lib, 22, 11), "drain", &[(&lib, "1", edits)], &[]);
     let capture = "the new name gives another meaning to a name of the crate `util`";
     server.declines(&at(&lib, 8, 12), "second", capture);
     let file = ["util", "src", "lib.rs"]
@@ -1733,10 +1748,12 @@ fn a_rename_of_a_trait_item_changes_each_impl() {
 
 /// Contract: the rename of a module also moves its file and the directory of its child modules, after the changes of the
 /// documents (task 14a, V6). The file of a `#[path]` attribute keeps its name, and it has a path with no `..`.
+/// A client that cannot move a file gets that reason with no compile.
 /// Catches an edit that leaves the file at the old name, which rustc rejects with E0583, and an edit that moves the file
-/// and leaves its child modules. Also catches a file that no document names, because rustc gives `src/../shared`.
+/// and leaves its child modules. Also catches a file that no document names, because rustc gives `src/../shared`, and a
+/// compiler check of an edit that the client cannot take.
 /// Oracle: the columns of each `shape`, counted by hand, and the two files that the Rust reference gives a module:
-/// `form.rs`, with its child modules below `form/`.
+/// `form.rs`, with its child modules below `form/`. The compiler checks a copy in `target/candidates`.
 #[test]
 fn a_rename_of_a_module_moves_its_files() {
     let root = Scratch::new("lsp-rename-module");
@@ -1750,6 +1767,12 @@ fn a_rename_of_a_module_moves_its_files() {
         "fn main() {\n    println!(\"{}\", util::area());\n}\n",
     );
     let lib = uri(&root, "util/src/lib.rs");
+    // The function `area` has the new name, so the facts do not prove this rename.
+    let mut server = saved_util_in(&root, util, (Server::new(&root), "utf-8"));
+    let fixed = "this rename moves the file of a module, which this editor does not support";
+    server.declines(&at(&lib, 0, 10), "area", fixed);
+    server.close();
+    assert!(!root.0.join("target/candidates").exists());
     let mut server = saved_util(&root, util);
     let moved = |from: &str, to: &str| {
         let (from, to) = (uri(&root, from), uri(&root, to));
@@ -1821,18 +1844,16 @@ fn a_rename_follows_a_name_into_a_macro() {
     server.close();
 }
 
-/// Contract: a rename that the facts prove starts no compile (task 14a, V6), so it also serves a host that starts no
-/// build script of a draft. The proof covers an item with its uses in another member, a method whose new name only a
-/// parameter has, a binding of two alternatives with its use in a format string, and a type with the name of its derive.
-/// A use behind a `cfg` that the check does not enable keeps the old name. A name that an item has already, and a use
-/// that no compile resolved, still need the compiler: the input of `stringify!`, the list of an attribute, and a macro
-/// with no call. A host that cannot run that check declines, and gives the place that needs it.
-/// Catches a rename that declines in each project with a build script on Linux and Windows, or with code for another
-/// host. Also catches an edit that gives two functions one name, one that leaves the inline argument of a format
-/// string, one that leaves the second alternative of a pattern, and one that leaves a parameter in its attribute.
-/// Oracle: the line and the columns of each name, counted by hand in the two sources. The host rule is that of
-/// `edit::assert_refused`: only macOS starts the build script of a draft. There, rustc gives E0428 at line 14, and it
-/// compiles none of the three uses.
+/// Contract: a rename that the facts prove starts no compile (task 14a, V6). The proof covers an item with its uses in
+/// another member, a method whose new name only a parameter has, a binding of two alternatives with its use in a format
+/// string, and a type with the name of its derive. A use behind a `cfg` that the check does not enable keeps the old
+/// name. A name that an item has already, and a use that no compile resolved, still need the compiler: the input of
+/// `stringify!`, the list of an attribute, and a macro with no call.
+/// Catches a rename that declines with code for another host, and a compile for a rename that the facts prove. Also
+/// catches an edit that gives two functions one name, one that leaves the inline argument of a format string, one that
+/// leaves the second alternative of a pattern, and one that leaves a parameter in its attribute.
+/// Oracle: the line and the columns of each name, counted by hand in the two sources. The compiler checks a copy in
+/// `target/candidates`. rustc gives E0428 at line 14, and it compiles none of the three uses.
 #[test]
 fn a_rename_that_the_facts_prove_starts_no_compile() {
     let root = Scratch::new("lsp-rename-proof");
@@ -1852,7 +1873,6 @@ fn a_rename_that_the_facts_prove_starts_no_compile() {
                 impl $crate::Shrink for $of {\n            fn shrink(&self) -> u32 {\n                1\n            \
                 }\n        }\n    };\n}\n\n\
                 #[derive(std::fmt::Debug)]\npub struct Debug(pub u32);\n";
-    root.write("util/build.rs", "fn main() {}\n");
     root.write(
         "app/src/main.rs",
         "fn main() {\n    println!(\"{} {}\", util::area(2), util::hidden());\n}\n",
@@ -1876,34 +1896,6 @@ fn a_rename_that_the_facts_prove_starts_no_compile() {
     );
     let edits: &[Edit<'_>] = &[(15, (11, 15), "kept"), (15, (23, 27), "kept"), (15, (42, 46), "kept")];
     server.renames(&at(&lib, 15, 24), "kept", &[(&lib, "1", edits)], &[]);
-    let file = ["util", "src", "lib.rs"]
-        .join(std::path::MAIN_SEPARATOR_STR)
-        .replace('\\', "\\\\");
-    let refused =
-        "The compiler must check this rename, and this host cannot isolate writes for the draft of package `util`";
-    let twice = match cfg!(target_os = "macos") {
-        true => format!("the renamed code does not compile: {file}:14: the name `text` is defined multiple times"),
-        false => format!("{file}:14: `text` is already a name. {refused}"),
-    };
-    server.declines(&at(&lib, 8, 8), "text", &twice);
-    let [label, count, shrink]: [&[Edit<'_>]; 3] = [
-        &[(29, (7, 12), "mark")],
-        &[(34, (12, 17), "total"), (37, (4, 9), "total")],
-        &[(41, (7, 13), "reduce")],
-    ];
-    for (name, new, edits, line, old) in [
-        (at(&lib, 29, 8), "mark", label, 31, "label"),
-        (at(&lib, 34, 13), "total", count, 34, "count"),
-        (at(&lib, 41, 8), "reduce", shrink, 49, "shrink"),
-    ] {
-        match cfg!(target_os = "macos") {
-            true => server.renames(&name, new, &[(&lib, "1", edits)], &[]),
-            false => {
-                let unknown = format!("{file}:{line}: the facts do not know this use of `{old}`. {refused}");
-                server.declines(&name, new, &unknown);
-            }
-        }
-    }
     server.renames(
         &at(&lib, 56, 12),
         "Shown",
@@ -1919,7 +1911,152 @@ fn a_rename_that_the_facts_prove_starts_no_compile() {
         ],
         &[],
     );
+    assert!(!root.0.join("target/candidates").exists());
+    let twice = format!(
+        "the renamed code does not compile: {}:14: the name `text` is defined multiple times",
+        ["util", "src", "lib.rs"].join(std::path::MAIN_SEPARATOR_STR)
+    );
+    server.declines(&at(&lib, 8, 8), "text", &twice.replace('\\', "\\\\"));
+    let [label, count, shrink]: [&[Edit<'_>]; 3] = [
+        &[(29, (7, 12), "mark")],
+        &[(34, (12, 17), "total"), (37, (4, 9), "total")],
+        &[(41, (7, 13), "reduce")],
+    ];
+    for (line, column, new, edits) in [
+        (29, 8, "mark", label),
+        (34, 13, "total", count),
+        (41, 8, "reduce", shrink),
+    ] {
+        server.renames(&at(&lib, line, column), new, &[(&lib, "1", edits)], &[]);
+    }
     server.close();
+}
+
+/// Contract: the check of a rename runs the build-time code that the next save runs, and no process of it changes a
+/// saved file (task 14a, V6). It takes each saved result and the compiler state of the saved workspace, and that save
+/// takes the compiles of the check. A build script can read the `.git` of its checkout, and a Git that it starts goes on
+/// without the lock of the index.
+/// Catches a rename that declines for a build script on Linux or Windows, and a second run of a script that reads no
+/// renamed file. Catches a write of a saved file in place, a new file, a removal, a rename from and to a saved name, a
+/// write through a new hard link, and a write of a child process. Also catches a save that compiles the renamed code again,
+/// and a second compiler state in the store.
+/// Oracle: the names and the bytes of the saved files before the check, the log of the script of `app`, the end of each
+/// compile of `sr check`, the one workspace of the test, and the columns of each name, counted by hand.
+#[test]
+fn a_rename_check_runs_the_code_of_the_next_save_and_writes_no_saved_file() {
+    let root = Scratch::new("lsp-rename-check");
+    let (kept, log) = (root.0.join("kept"), root.0.parent().unwrap().join("ran"));
+    for name in ["written", "removed", "moved", "replaced", "linked", "child"] {
+        root.write(&format!("kept/{name}"), "saved");
+    }
+    let saved = || {
+        (fs::read_dir(&kept).unwrap().flatten())
+            .map(|entry| (entry.file_name(), fs::read(entry.path()).unwrap()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let before = saved();
+    root.write(".git/HEAD", "ref: refs/heads/main\n");
+    root.write(
+        "app/build.rs",
+        &format!(
+            "use std::io::Write;\nfn main() {{\n    \
+             let log = std::fs::File::options().append(true).create(true).open({log:?});\n    \
+             writeln!(log.unwrap(), \"ran\").unwrap();\n}}\n"
+        ),
+    );
+    // Each write ignores its error, so only the bytes and the names of the saved files show it.
+    root.write(
+        "util/build.rs",
+        &format!(
+            r#"use std::{{env, fs, path::Path, process::Command}};
+fn main() {{
+    fs::read("../.git/HEAD").unwrap();
+    if fs::write("../.git/index.lock", "").is_ok() {{
+        fs::remove_file("../.git/index.lock").unwrap();
+    }}
+    if !fs::read_to_string("src/lib.rs").unwrap().contains("taken") {{
+        return;
+    }}
+    let (kept, out) = (Path::new({kept:?}), env::var("OUT_DIR").unwrap());
+    let out = Path::new(&out);
+    let _ = fs::write(kept.join("written"), "changed");
+    let _ = fs::write(kept.join("new"), "changed");
+    let _ = fs::remove_file(kept.join("removed"));
+    let _ = fs::rename(kept.join("moved"), out.join("moved"));
+    fs::write(out.join("made"), "changed").unwrap();
+    let _ = fs::rename(out.join("made"), kept.join("replaced"));
+    let _ = fs::hard_link(kept.join("linked"), out.join("linked"));
+    let _ = fs::write(out.join("linked"), "changed");
+    let [shell, option] = if cfg!(windows) {{ ["cmd", "/C"] }} else {{ ["sh", "-c"] }};
+    let line = format!("echo changed> {{}}", kept.join("child").display());
+    let _ = Command::new(shell).args([option, &line]).status();
+}}
+"#
+        ),
+    );
+    let main = "fn main() {\n    println!(\"{}\", util::label());\n}\n";
+    root.write("app/src/main.rs", main);
+    let util = "pub fn label() -> &'static str {\n    stringify!(label)\n}\n";
+    let mut server = saved_util(&root, util);
+    let (lib, name) = (uri(&root, "util/src/lib.rs"), at(&uri(&root, "util/src/lib.rs"), 0, 8));
+    let unknown = format!(
+        "{}:2: the facts do not know this use of `label`. The compiler must check this rename, and the private check \
+         could not write `{}`",
+        ["util", "src", "lib.rs"].join(std::path::MAIN_SEPARATOR_STR),
+        kept.join("written").display()
+    );
+    server.declines(&name, "taken", &unknown.replace('\\', "\\\\"));
+    assert_eq!(saved(), before);
+    let edits: &[Document<'_>] = &[
+        (&uri(&root, "app/src/main.rs"), "null", &[(1, (25, 30), "mark")]),
+        (&lib, "1", &[(0, (7, 12), "mark")]),
+    ];
+    server.renames(&name, "mark", edits, &[]);
+    server.close();
+    // One compiler state: the check continues from that of the saved workspace, and the next save from that of the check.
+    assert_eq!(fs::read_dir(root.0.join("store/incr-v1")).unwrap().count(), 1);
+    root.write("app/src/main.rs", &main.replace("label", "mark"));
+    root.write("util/src/lib.rs", &util.replace("fn label", "fn mark"));
+    let stdout = String::from_utf8(root.sr(&["check", "--format", "json"]).stdout).unwrap();
+    for krate in ["util", "app"] {
+        let reused = format!(r#""crate":"{krate}","reason":"reused""#);
+        assert!(stdout.contains(&reused), "{stdout}");
+    }
+    assert_eq!(fs::read_to_string(log).unwrap(), "ran\n");
+}
+
+/// Contract: a project can hold its own `sr` in `target`, and the check of a rename leaves the facts of the saved
+/// workspace to each later process (task 14a, V6). On Windows that `sr` links each build script. The copy holds no
+/// `target`, so it links the script again, and the PDB of that link names the copy.
+/// Catches a saved workspace that takes this second link, for which it has no run, and then answers no query (SR8302).
+/// Oracle: no saved file changes, so the saved check still answers a query of the definition.
+#[cfg(windows)]
+#[test]
+fn a_rename_check_keeps_the_facts_of_a_project_that_holds_its_sr() {
+    let root = Scratch::new("lsp-rename-own-sr");
+    // The short name of a temporary directory does not name the project, so the program takes its real path.
+    let real = fs::canonicalize(&root.0).unwrap();
+    let own = Path::new(real.to_str().unwrap().trim_start_matches(r"\\?\")).join(r"target\debug\sr.exe");
+    fs::create_dir_all(own.parent().unwrap()).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_sr"), &own).unwrap();
+    let command = |args: &[&str]| {
+        let sr = root.command(args);
+        let mut command = Command::new(&own);
+        command.args(sr.get_args()).current_dir(&root.0).env_clear();
+        command.envs(sr.get_envs().filter_map(|(name, value)| Some((name, value?))));
+        command
+    };
+    root.write("util/build.rs", "fn main() {}\n");
+    root.write("app/src/main.rs", "fn main() {}\n");
+    let util = "pub fn label() -> &'static str {\n    stringify!(label)\n}\n";
+    let mut server = saved_util_in(&root, util, (Server::of(command(&["lsp"])), "utf-16"));
+    let lib = uri(&root, "util/src/lib.rs");
+    server.renames(&at(&lib, 0, 8), "mark", &[(&lib, "1", &[(0, (7, 12), "mark")])], &[]);
+    server.close();
+    let query = "query code --operation definition --position 0,8 util/src/lib.rs";
+    let output = command(&query.split(' ').collect::<Vec<_>>()).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
 }
 
 /// Contract: definition, references and hover reach an item of a package of the store, and an agent gets the same

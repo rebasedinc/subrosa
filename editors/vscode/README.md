@@ -45,9 +45,10 @@ of Subrosa.
   `derive` declines each name of the open files.
 - Type errors show on save, not while you type.
 - A rename needs each open file saved. A name that is new to the project usually needs no compile. For another name,
-  the compiler first checks the renamed code in a copy of the project, which can take as long as a save check.
-- On Linux and Windows, that copy starts no build script, procedural macro or Clippy. A rename that needs the copy
-  declines in a project with one of them.
+  the compiler first checks the renamed code in a copy of the project, which can take as long as a save check. The
+  next save reuses the work of that check.
+- That check runs each build script, procedural macro and Clippy that the next save runs, and changes no saved file. A
+  rename declines when such code tries to write a saved file. On Linux, the check needs kernel 6.2 or later.
 - There is no auto-import, signature help or inlay hint yet.
 - The extension and the rust-analyzer extension do not run together. Disable one of them.
 

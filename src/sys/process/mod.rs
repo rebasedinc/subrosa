@@ -635,7 +635,7 @@ pub struct ProcessSpec {
     pub writes: Vec<PathBuf>,
     /// The directories that the kernel keeps read-only to the child and to each process that it starts, but below a
     /// directory of `writes`. With one, each other path stays as the user may write it. Only a host that protects
-    /// saved files takes one (`protects_saved_files`).
+    /// saved files takes one (`protects_saved_files`). On Windows the observer of the child keeps them instead.
     pub keeps: Vec<PathBuf>,
     /// The kernel read policy of a qualified team compiler. The child cannot remove it.
     #[cfg(target_os = "macos")]
@@ -713,6 +713,17 @@ pub fn contains() -> bool {
 /// Windows protects the store. Linux Landlock permits changes to permissions and timestamps.
 pub(crate) fn protects_saved_files() -> bool {
     cfg!(target_os = "macos") && program().is_some()
+}
+
+/// Whether this host keeps the contents and the names of saved files from each process of an action, which a rename check
+/// needs: Landlock of ABI 3 or later on Linux, which also refuses a truncation, and the tracer on Windows
+/// ([`ProcessSpec::keeps`]). The start helper installs the rule of Linux too.
+pub(crate) fn protects_saved_contents() -> bool {
+    #[cfg(target_os = "linux")]
+    let protects = linux::landlock() >= 3 && program().is_some();
+    #[cfg(not(target_os = "linux"))]
+    let protects = cfg!(windows);
+    protects
 }
 
 /// A successful child left a pipe with incomplete output.
@@ -1321,7 +1332,7 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
             format!("`{}` is not an absolute program path", spec.program.display()),
         ));
     }
-    if !spec.keeps.is_empty() && !protects_saved_files() {
+    if !spec.keeps.is_empty() && !protects_saved_files() && !(cfg!(windows) && spec.observation.is_some()) {
         return Err(io::Error::other("this host keeps no directory read-only to a child"));
     }
     use crate::sys::rt::CaseStart;

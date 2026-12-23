@@ -333,6 +333,9 @@ struct State {
     source: Text<PATH>,
     /// `<root>\n<dir>`: the files that subrosa serves, or nothing.
     serve: Text<PATH>,
+    /// The rule of a rename check, or nothing: the prefixes of the saved workspace, an empty line, and the prefixes of
+    /// the directories that the action writes ([`refuses`]).
+    keep: Text<{ PATH * 4 }>,
     document: Option<Identity>,
     reader: Option<super::metadata::DraftReader>,
     token: Text<TOKEN>,
@@ -355,6 +358,7 @@ static STATE: Shared<State> = Shared(UnsafeCell::new(State {
     skip: Text::new(),
     source: Text::new(),
     serve: Text::new(),
+    keep: Text::new(),
     document: None,
     reader: None,
     token: Text::new(),
@@ -508,8 +512,8 @@ fn queried(file: Handle, out: &mut Text<PATH>) -> bool {
     }
     let mut nt = Text::new();
     // The NT name of the volume.
-    if !final_path(file, 2, &mut nt) {
-        return final_path(file, 0, out);
+    if !final_path(file, AS_OPENED | 2, &mut nt) {
+        return final_path(file, AS_OPENED, out);
     }
     let nt = nt.as_bytes();
     if skipped(nt) {
@@ -520,22 +524,25 @@ fn queried(file: Handle, out: &mut Text<PATH>) -> bool {
     }
     let start = out.len();
     // The DOS name of the volume.
-    let named = final_path(file, 0, out);
+    let named = final_path(file, AS_OPENED, out);
     if named {
         learn(nt, &out.as_bytes()[start..]);
     }
     named
 }
 
+/// FILE_NAME_OPENED: the name of a file as its open spelled it. Without it, Windows gives the long form of each name.
+const AS_OPENED: u32 = 8;
+
 /// Appends the name of the open file. Short paths fit on an application thread's stack.
 /// Windows returns the required size, including the terminator, when the first buffer is too short.
-fn final_path(file: Handle, volume: u32, out: &mut Text<PATH>) -> bool {
+fn final_path(file: Handle, flags: u32, out: &mut Text<PATH>) -> bool {
     let read = |units: &mut [u16]| {
         let Ok(capacity) = u32::try_from(units.len()) else {
             return 0;
         };
         // SAFETY: Windows checks the handle. The slice holds exactly capacity units.
-        unsafe { GetFinalPathNameByHandleW(file, units.as_mut_ptr(), capacity, 8 | volume) as usize }
+        unsafe { GetFinalPathNameByHandleW(file, units.as_mut_ptr(), capacity, flags) as usize }
     };
     let mut short = [0; 260];
     let len = read(&mut short);
@@ -844,6 +851,9 @@ fn stat(query: impl FnOnce(Handle, *mut IoStatus) -> i32) -> Option<[u8; 32]> {
 /// FILE_OPEN_BY_FILE_ID: the name of an open is the file ID or the object ID of a file on the volume of its root.
 const BY_ID: u32 = 0x2000;
 
+/// FILE_OPEN_REPARSE_POINT: an open of a link opens the link itself.
+const REPARSE: u32 = 0x20_0000;
+
 /// Records the read of `file`, which an open by file ID gave ([`BY_ID`]), at the path that Windows names for the file
 /// now: the file ID there, which the validator looks up again, and the event `tag` of a read of a file. A file ID is
 /// unique on its volume, so another file at that path, or none, runs the program again. A directory gives the program
@@ -891,31 +901,37 @@ fn by_id(tag: u8, file: Handle) {
 
 /// The file ID of the file at the record path `path` now, or none when no file is there.
 fn identity(path: &[u8]) -> Option<Identity> {
-    object(path, |object| {
-        let mut handle = ptr::null_mut();
-        let mut status = IoStatus {
-            status: 0,
-            information: 0,
-        };
-        // FILE_READ_ATTRIBUTES and SYNCHRONIZE, each share, and FILE_OPEN_FOR_BACKUP_INTENT with
-        // FILE_SYNCHRONOUS_IO_NONALERT, as the validator opens a directory too.
-        // SAFETY: the object holds a counted name, and Windows writes the handle and the status.
-        if unsafe { NtOpenFile(&raw mut handle, 0x10_0080, object, &raw mut status, 7, 0x4020) } < 0 {
-            return None;
-        }
+    let query = |file| {
         let mut id = Identity {
             volume: 0,
             file: [0; 16],
         };
-        // SAFETY: the open gave the handle, which this call owns. FileIdInfo (18) fills FILE_ID_INFO on success.
-        let found = unsafe {
-            let found = GetFileInformationByHandleEx(handle, 18, (&raw mut id).cast(), 24);
-            NtClose(handle);
-            found
-        };
+        // SAFETY: the handle is live. FileIdInfo (18) fills FILE_ID_INFO on success.
+        let found = unsafe { GetFileInformationByHandleEx(file, 18, (&raw mut id).cast(), 24) };
         (found != 0).then_some(id)
-    })
-    .flatten()
+    };
+    object(path, |object| examined(object, 0, query).ok().flatten()).flatten()
+}
+
+/// Opens `object` with the options `options` to examine it, and gives `take` its handle. `Err` is the status of a failed
+/// open.
+fn examined<T>(object: &Object, options: u32, take: impl FnOnce(Handle) -> T) -> Result<T, i32> {
+    let mut handle = ptr::null_mut();
+    let mut status = IoStatus {
+        status: 0,
+        information: 0,
+    };
+    // FILE_READ_ATTRIBUTES and SYNCHRONIZE, each share, and FILE_OPEN_FOR_BACKUP_INTENT with
+    // FILE_SYNCHRONOUS_IO_NONALERT, as the validator opens a directory too.
+    // SAFETY: the object holds a counted name, and Windows writes the handle and the status.
+    let opened = unsafe { NtOpenFile(&raw mut handle, 0x10_0080, object, &raw mut status, 7, 0x4020 | options) };
+    if opened < 0 {
+        return Err(opened);
+    }
+    let taken = take(handle);
+    // SAFETY: the open gave the handle, which this call owns.
+    unsafe { NtClose(handle) };
+    Ok(taken)
 }
 
 /// The event of a write of a path before its call ([`record::Intent`]). A kill inside the call then keeps the write.
@@ -1066,25 +1082,10 @@ fn sample(op: Call, object: &Object, fields: &mut [u8; 188]) -> u8 {
         // SAFETY: as above.
         Call::Network => unsafe { NtQueryFullAttributesFile(object, info) },
         _ => {
-            let mut handle = ptr::null_mut();
-            let mut status = IoStatus {
-                status: 0,
-                information: 0,
-            };
-            // FILE_READ_ATTRIBUTES and SYNCHRONIZE, each share, and FILE_OPEN_FOR_BACKUP_INTENT with
-            // FILE_SYNCHRONOUS_IO_NONALERT. FILE_OPEN_REPARSE_POINT opens the link itself.
-            let options = 0x4020 | if op == Call::Reparse { 0x20_0000 } else { 0 };
-            // SAFETY: the object holds a counted name, and Windows writes the handle and the status.
-            if unsafe { NtOpenFile(&raw mut handle, 0x10_0080, object, &raw mut status, 7, options) } < 0 {
-                return 0;
-            }
-            // SAFETY: the open gave the handle, which this call owns. The aligned buffer holds the 52-byte result.
-            let found = unsafe {
-                let found = GetFileInformationByHandle(handle, info);
-                NtClose(handle);
-                found
-            };
-            if found == 0 {
+            let options = if op == Call::Reparse { REPARSE } else { 0 };
+            // SAFETY: the handle is live, and the aligned buffer holds the 52-byte result.
+            let query = |file| unsafe { GetFileInformationByHandle(file, info) };
+            if !examined(object, options, query).is_ok_and(|found| found != 0) {
                 return 0;
             }
             0
@@ -1285,6 +1286,79 @@ fn mount_manager(file: Handle) -> bool {
         })
 }
 
+/// Whether this process has the rule of a rename check ([`State::keep`]).
+fn ruled() -> bool {
+    state().keep.len() != 0
+}
+
+/// Whether the rule of a rename check refuses an open of `object` with `access` and `options`, which makes or replaces
+/// the file as `disposition` says ([`refuses`]). An open that can change only the attributes or the rights counts too.
+/// A name that the tracer cannot give counts as one that the rule keeps.
+#[cold]
+unsafe fn refused(object: *const Object, (access, options): (u32, u32), disposition: u32) -> bool {
+    // FILE_WRITE_EA, FILE_DELETE_CHILD, FILE_WRITE_ATTRIBUTES, WRITE_DAC, WRITE_OWNER, and MAXIMUM_ALLOWED.
+    let changes = disposition != 1 || writes(access, options) || access & 0x20c_0150 != 0;
+    let Some(_guard) = changes.then(Guard::enter).flatten() else {
+        return false;
+    };
+    let mut path = Text::new();
+    // SAFETY: the caller forwards the attributes of the intercepted call.
+    let named = options & BY_ID == 0 && unsafe { object_path(object, &mut path) };
+    !named || refuses(path.as_bytes(), disposition, options)
+}
+
+/// Whether the rule of a rename check keeps the entry `path` from a call that can write it, as an open with `disposition`
+/// and `options` does. The rule keeps the saved workspace, and each file with another name, which can be a saved file.
+/// It keeps nothing below a directory that the action writes. The real path of the entry decides, or for a new entry the
+/// real path of its directory. Windows has no rule for one action that keeps a directory and changes no rights in it. So
+/// a program that calls the kernel itself passes this one.
+#[cold]
+fn refuses(path: &[u8], disposition: u32, options: u32) -> bool {
+    let rule = state().keep.as_bytes();
+    let end = (rule.windows(2).position(|pair| pair == b"\n\n")).unwrap_or(rule.len());
+    let kept = |real: &[u8], linked: bool| (linked || under(&rule[..end], real)) && !under(&rule[end..], real);
+    let (mut name, mut real) = (Text::new(), Text::new());
+    match named(b'V', Some(path), &mut name) {
+        Named::Path => {}
+        // A pipe, the console, or a device holds no file.
+        Named::Socket | Named::Nothing => return false,
+        Named::Gap => return true,
+    }
+    let name = name.as_bytes();
+    let name = (name.strip_suffix(b"/").filter(|name| !name.ends_with(b":"))).unwrap_or(name);
+    let entry = object(name, |object| {
+        examined(object, options & REPARSE, |file| {
+            let mut info = [0u64; 3];
+            // SAFETY: the handle is live. FileStandardInfo (1) fills the 24 bytes, with the count of names at byte 16.
+            unsafe { GetFileInformationByHandleEx(file, 1, info.as_mut_ptr().cast(), 24) };
+            final_path(file, 0, &mut real).then_some(info[2] & 0xffff_ffff > 1)
+        })
+    });
+    match entry {
+        // An open that only makes a new file fails when the file exists, and one that makes none fails without it.
+        Some(Ok(_)) if disposition == 2 => false,
+        Some(Err(status)) if looked(status) == b'A' && matches!(disposition, 1 | 4) => false,
+        Some(Ok(Some(linked))) => kept(real.as_bytes(), linked),
+        Some(Err(status)) if looked(status) == b'A' => {
+            // The call makes the target of a link that names no file.
+            let link = object(name, |object| examined(object, REPARSE, |_| ()));
+            let (dir, last) = name.split_at(above(name).unwrap_or(0));
+            let dir = object(dir, |object| examined(object, 0, |file| final_path(file, 0, &mut real)));
+            match (link, dir) {
+                (Some(Err(_)), Some(Ok(true))) => {
+                    let last = last.strip_prefix(b"/").unwrap_or(last);
+                    let placed = (real.as_bytes().ends_with(b"/") || real.push(b"/")) && real.push(last);
+                    !placed || kept(real.as_bytes(), false)
+                }
+                // The call fails too when the directory of the entry does not exist.
+                (Some(Err(_)), Some(Err(status))) if looked(status) == b'A' => false,
+                _ => true,
+            }
+        }
+        _ => kept(name, false),
+    }
+}
+
 /// The start of an open of `object` with `access` and `options`, which asks to make or replace the file when `makes`
 /// holds. An open that can write takes its event before the call ([`writing`]).
 unsafe fn opening(
@@ -1390,7 +1464,7 @@ unsafe fn opened(
         let handle = unsafe { *file };
         // SAFETY: object_path read these attributes and their name. They remain live through this call.
         let object = unsafe { &*object };
-        let call = if options & 0x20_0000 == 0 {
+        let call = if options & REPARSE == 0 {
             Call::File
         } else {
             Call::Reparse
@@ -1469,12 +1543,17 @@ unsafe extern "system" fn create_file(
     }
     let reads = disposition == 1 && read_only(access, options);
     // SAFETY: the attributes remain valid through this call.
+    let refused = ruled() && unsafe { refused(object, (access, options), disposition) };
+    // SAFETY: as above.
     let around = unsafe { opening(object, (access, options), disposition != 1) };
     let mut served = Served::new();
     // SAFETY: forward the original ABI and arguments without changing their ownership. A served object holds a valid
     // counted name.
     let (result, redirected) = unsafe {
         served.through(object, reads, |object| {
+            if refused {
+                return ACCESS_DENIED.cast_signed();
+            }
             NtCreateFile(
                 file,
                 access,
@@ -1519,12 +1598,15 @@ unsafe extern "system" fn open_file(
         return 0xc000_0022u32.cast_signed();
     }
     // SAFETY: the attributes remain valid through this call.
+    let refused = ruled() && unsafe { refused(object, (access, options), 1) };
+    // SAFETY: as above.
     let around = unsafe { opening(object, (access, options), false) };
     let mut served = Served::new();
     // SAFETY: forward the original ABI and arguments. A served object holds a valid counted name.
     let (result, redirected) = unsafe {
-        served.through(object, read_only(access, options), |object| {
-            NtOpenFile(file, access, object, status, share, options)
+        served.through(object, read_only(access, options), |object| match refused {
+            true => ACCESS_DENIED.cast_signed(),
+            false => NtOpenFile(file, access, object, status, share, options),
         })
     };
     // SAFETY: the attributes remain valid through this call.
@@ -2505,8 +2587,14 @@ unsafe extern "system" fn set_information(
             .filter(|_| matches!(class, 10 | 11 | 65 | 72))
             .and_then(Around::before)
     });
-    // SAFETY: forward the original ABI and arguments.
-    let result = unsafe { NtSetInformationFile(file, status, info, len, class) };
+    // A handle needs no right to give its file another name, and the new name can replace a saved file.
+    let kept =
+        |(named, path): &(Option<bool>, &Text<PATH>)| *named != Some(true) || refuses(path.as_bytes(), 3, REPARSE);
+    let result = match ruled() && renamed.is_some() && paths.iter().any(kept) {
+        true => ACCESS_DENIED.cast_signed(),
+        // SAFETY: forward the original ABI and arguments.
+        false => unsafe { NtSetInformationFile(file, status, info, len, class) },
+    };
     // A call that Windows refused counts too. Windows can refuse it before it reads the buffer. A path that the trace
     // leaves out has no event before the call, and a refusal of it comes after the call (`V`).
     for ((mut intent, (named, path)), around) in intents.into_iter().zip(paths).zip(around) {
@@ -2615,6 +2703,11 @@ unsafe extern "system" fn create_native(
     info: Handle,
     attributes: Handle,
 ) -> i32 {
+    // The rule of a rename check needs the tracer in each process.
+    if ruled() && Guard::enter().is_some_and(|guard| !guard.starts()) {
+        gap();
+        return ACCESS_DENIED.cast_signed();
+    }
     // SAFETY: forward the original ABI and arguments.
     let result = unsafe {
         NtCreateUserProcess(
@@ -2908,6 +3001,7 @@ unsafe fn created(process: *const Process, flags: u32, command: Option<&[u8]>, d
             token.event(),
             state().own.event(),
             state().entropy.event(),
+            state().keep.event(),
         ];
         let injected = Injection::new(
             process.process,
@@ -2922,6 +3016,11 @@ unsafe fn created(process: *const Process, flags: u32, command: Option<&[u8]>, d
         });
         if injected.is_err() {
             gap();
+            // No rule holds in a program that the tracer cannot enter, so a rename check ends it before it runs.
+            if ruled() {
+                // SAFETY: the successful CreateProcess returned this handle, and its first thread is suspended.
+                unsafe { TerminateProcess(process.process, 1) };
+            }
         }
     }
     if flags & 4 == 0 {
@@ -4326,7 +4425,7 @@ impl Drop for Writable {
     }
 }
 
-/// Copies one field from the injector's settings. Its allocation contains seven terminated fields of these bounds.
+/// Copies one field from the injector's settings. Its allocation contains each terminated field of these bounds.
 unsafe fn field<const N: usize>(source: &mut *const u8) -> Option<Text<N>> {
     let mut out = Text::new();
     for _ in 0..N {
@@ -4348,22 +4447,22 @@ unsafe fn field<const N: usize>(source: &mut *const u8) -> Option<Text<N>> {
 /// process, which no process enters.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "system" fn sr_trace(settings: *mut c_void) -> u32 {
-    // SAFETY: this initializer receives the original seven terminated fields.
+    // SAFETY: this initializer receives the original terminated fields.
     unsafe { initialize(settings, None, None) }
 }
 
-/// Starts a draft tracer with the captured native identity before the original seven fields.
+/// Starts a draft tracer with the captured native identity before the original fields.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "system" fn sr_trace_document_v1(settings: *mut c_void) -> u32 {
     if settings.is_null() {
         return 87;
     }
-    // SAFETY: the injector initialized the complete native structure before its seven fields.
+    // SAFETY: the injector initialized the complete native structure before its fields.
     let id = unsafe { settings.cast::<Identity>().read_unaligned() };
     if id.file == [0; 16] {
         return 87;
     }
-    // SAFETY: the seven original fields follow the native input by value.
+    // SAFETY: the original fields follow the native input by value.
     unsafe { initialize(settings.cast::<Identity>().add(1).cast(), Some(id), None) }
 }
 
@@ -4395,7 +4494,7 @@ pub(crate) unsafe extern "system" fn sr_trace_reader_v1(settings: *mut c_void) -
     {
         return 87;
     }
-    // SAFETY: the unchanged seven fields follow both native arguments and remain live until initialization returns.
+    // SAFETY: the unchanged fields follow both native arguments and remain live until initialization returns.
     unsafe { initialize(fields, (document.file != [0; 16]).then_some(document), Some(reader)) }
 }
 
@@ -4411,9 +4510,10 @@ unsafe fn initialize(
     }
     let init = || -> Option<()> {
         let mut source = settings.cast_const().cast::<u8>();
-        // SAFETY: the injector supplies these seven terminated UTF-8 fields and keeps them live through this call.
-        let (prefix, skip, package, serve, token, own, entropy) = unsafe {
+        // SAFETY: the injector supplies these terminated UTF-8 fields and keeps them live through this call.
+        let (prefix, skip, package, serve, token, own, entropy, keep) = unsafe {
             (
+                field(&mut source)?,
                 field(&mut source)?,
                 field(&mut source)?,
                 field(&mut source)?,
@@ -4430,6 +4530,7 @@ unsafe fn initialize(
         state.skip = skip;
         state.source = package;
         state.serve = serve;
+        state.keep = keep;
         state.document = document;
         state.reader = reader;
         if state.reader.is_some() {

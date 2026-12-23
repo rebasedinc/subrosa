@@ -16,8 +16,10 @@ use rsc_analysis::{INTEGERS, Local, LocalKind, Locals};
 use rsc_syntax::{Element, Kind, Literal, NodeKind, SyntaxNode, SyntaxTree};
 
 use super::{
-    Answer, COMPLETIONS, Completion, Edit, Edition, Facts, PRIMITIVES, bodies, distant,
+    Answer, COMPLETIONS, Changes, Completion, Edit, Edition, Facts, PRIMITIVES, Rebound, Saved, Sources, bodies,
+    distant,
     edit::head as item_head,
+    edit_of,
     imports::{Importable, Offer},
     own, rank,
     uses::Uses,
@@ -995,7 +997,7 @@ struct Context<'r> {
     tree: &'r SyntaxTree<'r>,
     tokens: Vec<(Kind, Range<usize>)>,
     /// The saved file, and the lengths of its equal start and equal end with `text`.
-    saved: Option<(rt::Bytes, usize, usize)>,
+    saved: Option<Saved>,
     /// The edit of the file. A file with no change has none, and one with an edit that can change each name.
     edit: Option<&'r Edit>,
     /// The answer takes no type and no name that an edit can change. A completion list also takes the saved one below
@@ -1006,6 +1008,8 @@ struct Context<'r> {
     /// The results that hold the file, with the index of the file in each.
     holders: &'r [(usize, u32)],
     scope: Scope<'r>,
+    /// How the open text changes the names of `module`.
+    rebound: Rebound,
     module: Option<&'r Definition>,
     prelude: Option<([u8; 16], String)>,
 }
@@ -1013,7 +1017,7 @@ struct Context<'r> {
 impl Context<'_> {
     /// The byte of the saved file at the start of `range` of the text, when both texts have the same bytes there.
     fn kept(&self, range: Range<usize>) -> Option<usize> {
-        let (saved, head, tail) = self.saved.as_ref()?;
+        let (saved, _, (head, tail)) = self.saved.as_ref()?;
         let at = if range.end <= *head {
             range.start
         } else if range.start >= self.text.len() - tail {
@@ -1030,7 +1034,8 @@ impl Context<'_> {
         match self.edit {
             Some(edit) => edit.settled(at),
             None => {
-                (self.saved.as_ref()).is_some_and(|(saved, head, _)| *head == saved.len() && *head == self.text.len())
+                let whole = |head: usize, saved: &[u8]| head == saved.len() && head == self.text.len();
+                (self.saved.as_ref()).is_some_and(|(saved, _, (head, _))| whole(*head, saved))
             }
         }
     }
@@ -1043,7 +1048,7 @@ impl Facts {
     pub(super) async fn members(
         &self,
         runtime: &rt::Context,
-        (file, text, edit): (&Path, &str, Option<&Edit>),
+        (file, text, changes): (&Path, &str, &Changes),
         Range { start, end }: Range<usize>,
         edition: Edition,
         tree: &SyntaxTree<'_>,
@@ -1059,9 +1064,8 @@ impl Facts {
             return Answer::Completions(Vec::new(), true);
         };
         let index = self.index();
-        let context = self
-            .context(runtime, (file, text, edit), (tree, tokens), edition, chain.start)
-            .await;
+        let document = (file, text, edit_of(changes, file));
+        let context = (self.context(runtime, document, (tree, tokens), edition, chain.start)).await;
         let ty = self.receiver(&context, &index, &chain, VALUES);
         if ty == Ty::Unknown {
             return Answer::Completions(Vec::new(), true);
@@ -1085,15 +1089,11 @@ impl Facts {
         let new = |name: &str| found.iter().all(|(_, held)| held.name != name);
         let query = (typed, prefix.as_str());
         let wanted = |name: &str| new(name) && distant(query, name, &cut).is_some();
-        let foreign = self.foreign(runtime, &context, &index, (ty, edition), wanted).await;
+        let foreign = (self.foreign((runtime, changes), &context, &index, (ty, edition), wanted)).await;
         if let Some(file) = File::of(text).filter(|_| !foreign.is_empty()) {
             let uses = Uses::of(tree, text, start);
             for (name, import) in foreign {
-                // An import that no check saw yet needs no second one.
-                let completion = match uses.hold(&import.path) {
-                    true => Completion::named(name, "method", &import.path.join("::")),
-                    false => import.completes((name, "method"), &uses, &file),
-                };
+                let completion = import.completes((name, "method"), &uses, &file);
                 found.push(((distant(query, name, &cut).unwrap_or(2), [true; 3]), completion));
             }
         }
@@ -1108,7 +1108,7 @@ impl Facts {
     /// trait. The methods of `Borrow` and `BorrowMut`, which each type has, are none of them, as in rust-analyzer.
     async fn foreign<'f>(
         &'f self,
-        runtime: &rt::Context,
+        sources: Sources<'_>,
         context: &Context<'f>,
         index: &Index<'f>,
         (ty, edition): (Ty, Edition),
@@ -1137,7 +1137,7 @@ impl Facts {
         let named = |_: &str, definition: &Definition| traits.iter().position(|(of, _)| *of == definition.id);
         let (std, _) = self.prelude(context.holders, edition);
         let (found, _) = self
-            .imports(runtime, (context.holders, std), context.module, named)
+            .imports(sources, (context.holders, std), context.module, named)
             .await;
         let mut methods: Vec<(&str, Importable<'_>)> = Vec::new();
         for (at, import) in found {
@@ -1155,7 +1155,7 @@ impl Facts {
     pub(super) async fn method_offers(
         &self,
         runtime: &rt::Context,
-        (file, text, edit): (&Path, &str, Option<&Edit>),
+        (file, text, changes): (&Path, &str, &Changes),
         tree: &SyntaxTree<'_>,
         edition: Edition,
         at: usize,
@@ -1174,7 +1174,8 @@ impl Facts {
         };
         tokens.truncate(name);
         let index = self.index();
-        let context = (self.context(runtime, (file, text, edit), (tree, tokens), edition, chain.start)).await;
+        let document = (file, text, edit_of(changes, file));
+        let context = (self.context(runtime, document, (tree, tokens), edition, chain.start)).await;
         let ty = self.receiver(&context, &index, &chain, VALUES);
         let method = text.get(range).unwrap_or_default().trim_start_matches("r#");
         if ty == Ty::Unknown
@@ -1185,11 +1186,13 @@ impl Facts {
             return Vec::new();
         }
         let foreign = self
-            .foreign(runtime, &context, &index, (ty, edition), |name| name == method)
+            .foreign((runtime, changes), &context, &index, (ty, edition), |name| {
+                name == method
+            })
             .await;
         let uses = Uses::of(tree, text, at);
         let mut offers = Vec::new();
-        for (_, import) in foreign.into_iter().filter(|(_, import)| !uses.hold(&import.path)) {
+        for (_, import) in foreign {
             let mut hidden = import.path.clone();
             let last = format!("{} as _", import.name);
             hidden.splice(hidden.len() - 1.., [last.as_str()]);
@@ -1214,6 +1217,7 @@ impl Facts {
     ) -> Context<'r> {
         let holders = self.files.get(file).map_or(&[][..], Vec::as_slice);
         let (module, saved) = self.cursor(runtime, holders, (file, tree), at).await;
+        let rebound = (self.rebound(runtime, holders, (file, text, at), tree, (module, saved.as_ref()))).await;
         let (_, prelude) = self.prelude(holders, edition);
         let prelude = prelude.and_then(|(_, module)| module);
         Context {
@@ -1225,7 +1229,8 @@ impl Facts {
             exact: false,
             at,
             holders,
-            scope: self.scope(module, prelude.as_ref()),
+            scope: self.scope((module, &rebound), prelude.as_ref()),
+            rebound,
             module,
             prelude,
         }
@@ -1302,13 +1307,28 @@ impl Facts {
             .collect()
     }
 
-    /// The current module and the traits that it or its prelude binds.
-    fn scope<'a>(&self, module: Option<&'a Definition>, prelude: Option<&(Id, String)>) -> Scope<'a> {
-        let mut traits: Vec<Id> = Vec::new();
-        let modules = module.map(|module| (&module.id, &module.path)).into_iter();
-        for (id, path) in modules.chain(prelude.map(|(id, path)| (id, path))) {
-            let named = (self.children(id, path).into_iter()).filter(|(_, definition)| definition.kind == "trait");
+    /// The current module and the traits that it, the open text or its prelude binds.
+    fn scope<'a>(
+        &self,
+        (module, rebound): (Option<&'a Definition>, &Rebound),
+        prelude: Option<&(Id, String)>,
+    ) -> Scope<'a> {
+        let traits_of = |id: &Id, path: &str| {
+            let names = self.children(id, path).into_iter();
+            names.filter(|(_, definition)| definition.kind == "trait")
+        };
+        let new = rebound.new.iter().filter(|(name, _)| name.kind == "trait");
+        let mut traits: Vec<Id> = new.filter_map(|(_, id)| *id).collect();
+        if let Some(module) = module {
+            let kept = |(name, definition): &(&str, &Definition)| match *name {
+                "_" => !rebound.unnamed.contains(&definition.id),
+                name => !rebound.gone.contains(name),
+            };
+            let named = traits_of(&module.id, &module.path).filter(kept);
             traits.extend(named.map(|(_, definition)| definition.id));
+        }
+        if let Some((id, path)) = prelude {
+            traits.extend(traits_of(id, path).map(|(_, definition)| definition.id));
         }
         traits.sort_unstable();
         traits.dedup();
@@ -1323,7 +1343,7 @@ impl Facts {
         &self,
         holders: &[(usize, u32)],
         edition: Edition,
-        module: Option<&Definition>,
+        module: (Option<&Definition>, &Rebound),
         ty: &Ty,
     ) -> Vec<(u8, Completion)> {
         let (_, prelude) = self.prelude(holders, edition);
@@ -1462,7 +1482,15 @@ impl Facts {
         let declared = (locals.visible().iter())
             .filter_map(|&local| locals.get(local))
             .find(|local| context.text.get(local.name.clone()) == Some(name));
-        let Some(local) = declared else { return Ty::Unknown };
+        let Some(local) = declared else {
+            // A unit struct is a value. The name of a tuple struct is a function, so an exact answer takes neither.
+            let item = self
+                .called(context, index, std::slice::from_ref(range))
+                .filter(|_| !context.exact);
+            let item = item.map(|(collected, def, _)| &collected.definitions[def as usize]);
+            return (item.filter(|item| item.kind == "struct"))
+                .map_or(Ty::Unknown, |item| Ty::Adt(item.id, Vec::new()));
+        };
         let settled = context.settled(range.start);
         let given = match settled {
             true => local.name.clone(),
@@ -1554,8 +1582,7 @@ impl Facts {
 
     /// The definition that a call of the path `names` names, in the source that holds it: a function, an associated
     /// function of a type, a struct, a variant with the type that holds it, or a method of a trait in scope with the
-    /// type that implements it. The saved facts resolve the first name, unless a new item or import of the text binds it.
-    /// Then, and when they lack it, that name is the path of its import.
+    /// type that implements it.
     fn called<'f>(
         &self,
         context: &Context<'_>,
@@ -1565,23 +1592,6 @@ impl Facts {
         let names: Vec<&str> = (names.iter())
             .map(|name| context.text.get(name.clone()).unwrap_or_default())
             .collect();
-        let new = context
-            .edit
-            .is_some_and(|edit| names.first().is_some_and(|first| edit.binds(first)));
-        let saved = (!new).then(|| self.resolve(context, index, &names)).flatten();
-        saved.or_else(|| {
-            let path = expanded(context.tree, context.at, &names);
-            (path != names).then(|| self.resolve(context, index, &path)).flatten()
-        })
-    }
-
-    /// [`Self::called`] for the path `names` in the saved facts.
-    fn resolve<'f>(
-        &self,
-        context: &Context<'_>,
-        index: &Index<'f>,
-        names: &[&str],
-    ) -> Option<(&'f Collected, u32, Option<Ty>)> {
         let (last, parents) = names.split_last()?;
         let holder = match parents.split_first() {
             None => None,
@@ -1613,8 +1623,8 @@ impl Facts {
         Some((collected, def, Some(this)))
     }
 
-    /// The definition that the first name of a path names at the cursor: `crate`, `self`, `super`, `Self`, a name of its
-    /// module, a name of the prelude, or a crate that the file can name.
+    /// The definition that the first name of a path names at the cursor: `crate`, `self`, `super`, `Self`, a name that the
+    /// open text binds, a name of its module, a name of the prelude, or a crate that the file can name.
     fn named(&self, context: &Context<'_>, name: &str) -> Option<(Id, String)> {
         let local = (context.holders.first()).and_then(|&(unit, _)| self.known.get(unit)?.collected());
         match name {
@@ -1625,7 +1635,7 @@ impl Facts {
                 let name = implemented(context.tree, context.text, context.at)?;
                 self.named(context, &name)
             }
-            name => {
+            name => context.rebound.get(name).unwrap_or_else(|| {
                 let module = context.module.map(|module| (module.id, module.path.clone()));
                 let found = [module, context.prelude.clone()]
                     .into_iter()
@@ -1645,7 +1655,7 @@ impl Facts {
                     let (_, root) = self.library(name, library)?;
                     Some((root.id, root.path.clone()))
                 })
-            }
+            }),
         }
     }
 }

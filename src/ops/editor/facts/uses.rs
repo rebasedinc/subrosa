@@ -139,19 +139,14 @@ impl<'t> Tree<'t> {
         }
     }
 
-    /// Whether the tree imports `path`, by its name, another name or a glob import.
-    fn holds(&self, path: &[&str]) -> bool {
-        let own = self.path.iter().map(|&(name, _)| name).filter(|&name| name != "self");
-        let same = own
-            .clone()
-            .zip(path)
-            .take_while(|&(own, name)| order(own) == order(name))
-            .count();
-        let rest = path.get(same..).filter(|_| same == own.count()).unwrap_or_default();
+    /// Adds the path of each import with `as _` to `found`, below the path `above`.
+    fn unnamed(&self, above: &[&'t str], found: &mut Vec<Vec<&'t str>>) {
+        let own = self.path.iter().map(|&(name, _)| name);
+        let path: Vec<_> = above.iter().copied().chain(own).collect();
         match &self.end {
-            End::Name | End::Alias(_) => same == path.len(),
-            End::Glob => rest.len() == 1,
-            End::List(list) => !rest.is_empty() && list.iter().any(|tree| tree.holds(rest)),
+            End::Alias("_") => found.push(path),
+            End::List(list) => list.iter().for_each(|tree| tree.unnamed(&path, found)),
+            End::Name | End::Alias(_) | End::Glob => {}
         }
     }
 
@@ -286,9 +281,13 @@ impl<'t> Uses<'t> {
         found
     }
 
-    /// Whether an item imports `path`, under any name.
-    pub(super) fn hold(&self, path: &[&str]) -> bool {
-        self.items.iter().any(|item| item.tree.holds(path))
+    /// The path of each import with `as _`, which binds no name.
+    pub(super) fn unnamed(&self) -> Vec<Vec<&'t str>> {
+        let mut found = Vec::new();
+        for item in &self.items {
+            item.tree.unnamed(&[], &mut found);
+        }
+        found
     }
 
     /// The insertions that import `path`, in the order of their places. None for a path that an item imports already.

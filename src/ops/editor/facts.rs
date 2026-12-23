@@ -175,10 +175,40 @@ pub(crate) struct Import {
     pub(crate) edits: Vec<((usize, usize, usize), String)>,
 }
 
+/// A saved file: its bytes, a byte of them in the module of the cursor ([`enclosed`]), and the lengths of the equal ends of
+/// the saved and the open text.
+type Saved = (rt::Bytes, usize, (usize, usize));
+
+/// A name in scope, with the `DefPathHash` of the definition that it names.
+type Bound = (Completion, Option<[u8; 16]>);
+
+/// How the open text changes the names that a module binds in the saved facts.
+#[derive(Default)]
+struct Rebound {
+    /// Each name that the saved module lacks and each name of a block. An import with `as _` has the name `_`.
+    new: Vec<Bound>,
+    /// Each name that the module no longer binds.
+    gone: BTreeSet<String>,
+    /// The definition of each import with `as _` that the module no longer has.
+    unnamed: Vec<[u8; 16]>,
+}
+
+impl Rebound {
+    /// The definition that `name` has when the open text changes it. A new item has none in the facts, and neither has a
+    /// name that the module no longer binds. `None` for a name that the saved facts still give.
+    fn get(&self, name: &str) -> Option<Option<([u8; 16], String)>> {
+        let new = self.new.iter().find(|(item, _)| item.name == name);
+        let new = new.map(|(item, id)| id.map(|id| (id, item.detail.clone())));
+        new.or_else(|| self.gone.contains(name).then_some(None))
+    }
+}
+
 /// The names in scope at a place.
 struct InScope<'f> {
     /// The names in the order of a completion list, without the keywords.
     names: Vec<Completion>,
+    /// The definitions that these names give. The facts and the public names of a crate can have two paths for one item.
+    items: BTreeSet<[u8; 16]>,
     /// Whether the list can miss names.
     missing: bool,
     /// The saved module that holds the place.
@@ -793,6 +823,13 @@ impl Facts {
         }
     }
 
+    /// How each document of `open` differs from its saved file ([`Self::changes`]).
+    async fn drafts(&mut self, runtime: &rt::Context, open: &[Open<'_>]) -> Changes {
+        let (files, mut changes): (Vec<&Path>, _) = (open.iter().map(|&(path, ..)| path).collect(), Changes::new());
+        self.changes(runtime, open, &files, &mut changes).await;
+        changes
+    }
+
     /// The edition of the package of the file `path`.
     fn edition(&self, path: &Path) -> Edition {
         (self.editions.iter())
@@ -818,11 +855,7 @@ impl Facts {
             Answer::Completions(..) | Answer::Signature(_) | Answer::Hints(_) => Vec::new(),
         };
         self.changes(runtime, open, &named, &mut changes).await;
-        let edited = |place: Located| match changes.get(&place.file) {
-            None | Some(Change::Same) => Some(place),
-            Some(Change::Edited(edit)) => edit.place(place),
-            Some(Change::Other(_)) => None,
-        };
+        let edited = |place: Located| placed(&changes, place);
         let named = |symbol: Symbol| {
             Some(Symbol {
                 place: edited(symbol.place)?,
@@ -992,8 +1025,8 @@ impl Facts {
     /// The names that complete the path before byte `at` of `file`, whose open text is `text`: the public names of a
     /// crate, a module, an enum, a trait or a type, or each name of a module of the crate of `file` after `crate::`. The
     /// path starts with `crate`, `self` or `super` (the module of the cursor or its parent), `Self` (the self type of the
-    /// `impl` of the cursor), a crate that the file can name, or a name that the saved file resolves. A first name that
-    /// a `use` of the open text binds has the path of that import, also before its save. A name after one `.`
+    /// `impl` of the cursor), a crate that the file can name, or a name that the open text or the saved file resolves. A
+    /// name after one `.`
     /// completes from the members of its receiver ([`Self::members`]), and a name with no path before it completes
     /// from its scope ([`Self::unqualified`]).
     ///
@@ -1017,35 +1050,29 @@ impl Facts {
         let start = name_start(bytes, end);
         let before = |back: usize| start.checked_sub(back).and_then(|at| bytes.get(at));
         if before(1) == Some(&b'.') && before(2) != Some(&b'.') {
-            let mut changes = Changes::new();
-            self.changes(runtime, open, &[file], &mut changes).await;
-            let document = (file, text, edit_of(&changes, file));
+            let changes = self.drafts(runtime, open).await;
+            let document = (file, text, &changes);
             return Ok(self.members(runtime, document, start..end, edition, &tree).await);
         }
         let Some((segments, prefix)) = qualified(text, start..end) else {
-            return Ok(self
-                .unqualified(runtime, (file, text), start..end, edition, &tree)
-                .await);
+            let changes = self.drafts(runtime, open).await;
+            let document = (file, text, &changes);
+            return Ok(self.unqualified(runtime, document, start..end, edition, &tree).await);
         };
         let holders = self.files.get(file).map_or(&[][..], Vec::as_slice);
         if holders.is_empty() {
             return Err(declined("no current check result holds this file").help("save the file, or run `sr check`"));
         }
-        // A name that a `use` of the open text binds gives the path of that import, one time for each import. That
-        // path comes first. Then the path of the text, whose first name the saved file can resolve.
-        let typed = segments;
-        let segments = members::expanded(&tree, start, &typed);
-        let (mut found, mut missing, mut enclosing) = (None, false, None);
+        // The open text can bind the first name with an import, or bind it no more. Else the saved file resolves it.
+        let (first, rest) = (segments.split_first()).ok_or_else(|| declined("the path has no name"))?;
         let place = (file, text, start);
-        for path in [&segments, &typed].into_iter().take(1 + usize::from(segments != typed)) {
-            let Some((first, rest)) = path.split_first() else { break };
-            let (holder, lacks) = self.first(runtime, holders, place, &tree, &mut enclosing, first).await;
-            (found, missing) = (self.descend(holder, rest), missing | lacks);
-            if found.is_some() {
-                break;
-            }
-        }
-        let (first, rest) = typed.split_first().ok_or_else(|| declined("the path has no name"))?;
+        let (mut enclosing, saved) = self.cursor(runtime, holders, (file, &tree), start).await;
+        let rebound = (self.rebound(runtime, holders, place, &tree, (enclosing, saved.as_ref()))).await;
+        let (holder, missing) = match rebound.get(first) {
+            Some(bound) => (bound, false),
+            None => (self.first(runtime, holders, place, &tree, &mut enclosing, first)).await,
+        };
+        let found = self.descend(holder, rest);
         // A primitive type, such as `u32::`, is no definition.
         let primitive = match (*first, rest) {
             ("str", []) => Some(members::Ty::Str),
@@ -1068,12 +1095,7 @@ impl Facts {
         // The items of the type come from its impls, which check visibility. After a module in a function body: its
         // functions first.
         let mut named = match &ty {
-            Some(ty) => {
-                if enclosing.is_none() {
-                    (enclosing, _) = self.cursor(runtime, holders, (file, &tree), start).await;
-                }
-                self.type_items(holders, edition, enclosing, ty)
-            }
+            Some(ty) => self.type_items(holders, edition, (enclosing, &rebound), ty),
             None => Vec::new(),
         };
         let body = bodies(&tree).any(|(_, block)| block.range().start < start && start < block.range().end);
@@ -1093,11 +1115,13 @@ impl Facts {
             };
             named.push((group, completion));
         }
+        // An import with `as _` gives no name.
         let mut seen = BTreeSet::new();
-        named.retain(|(_, completion)| seen.insert((completion.name.clone(), completion.kind)));
+        named.retain(|(_, item)| item.name != "_" && seen.insert((item.name.clone(), item.kind)));
         // A name that equals the `let` or the struct field that the path fills comes first.
-        let path_start = (typed.first())
-            .and_then(|first| text.get(..start).and_then(|before| before.rfind(first)))
+        let path_start = text
+            .get(..start)
+            .and_then(|before| before.rfind(first))
             .unwrap_or(start);
         let before: Vec<(Kind, Range<usize>)> = (tree.root().tokens())
             .take_while(|(_, range)| range.end <= path_start)
@@ -1181,11 +1205,11 @@ impl Facts {
     /// Complete the name at `start..end`. List locals first, then `Self`, module names and macros of ancestor modules.
     /// Next come the extern and edition preludes, primitive types and keywords. The first name in each namespace wins.
     /// [`Spot`] selects the names for this position. Missing saved facts or standard library names limit the list.
-    /// The items and imports of the open text that the saved facts lack come before the module names ([`Self::written`]).
+    /// The items and imports of the open text that the saved facts lack come before the module names ([`Self::rebound`]).
     async fn unqualified(
         &self,
         runtime: &rt::Context,
-        (file, text): (&Path, &str),
+        (file, text, changes): (&Path, &str, &Changes),
         Range { start, end }: Range<usize>,
         edition: Edition,
         tree: &rsc_syntax::SyntaxTree<'_>,
@@ -1213,7 +1237,7 @@ impl Facts {
         let typed = text.get(start..end).unwrap_or_default();
         let prefix = typed.to_lowercase();
         let holders = self.files.get(file).map_or(&[][..], Vec::as_slice);
-        let place = (runtime, holders, text, start, tree);
+        let place = ((runtime, changes), holders, text, start, tree);
         let (imports, cut) = self.importable(place, ((typed, &prefix), spot), &scope).await;
         let mut found: Vec<_> = (scope.names.into_iter().chain(keywords))
             .filter(wanted)
@@ -1228,17 +1252,11 @@ impl Facts {
     }
 
     /// The items that complete the name at byte `start` of `text` after their import, with the rank of each ([`distant`]),
-    /// and whether the list misses items. An item in scope with that name needs no import. No item completes in a `use`
-    /// item, an attribute or a visibility.
+    /// and whether the list misses items. An item in scope needs no import. No item completes in a `use` item, an
+    /// attribute or a visibility.
     async fn importable(
         &self,
-        (runtime, holders, text, start, tree): (
-            &rt::Context,
-            &[(usize, u32)],
-            &str,
-            usize,
-            &rsc_syntax::SyntaxTree<'_>,
-        ),
+        (sources, holders, text, start, tree): (Sources<'_>, &[(usize, u32)], &str, usize, &rsc_syntax::SyntaxTree<'_>),
         (query, spot): ((&str, &str), Spot),
         scope: &InScope<'_>,
     ) -> (Vec<(u8, Completion)>, bool) {
@@ -1247,17 +1265,12 @@ impl Facts {
             return (Vec::new(), false);
         };
         let cut = Cell::new(false);
-        let held: BTreeSet<_> = (scope.names.iter())
-            .map(|name| (name.name.as_str(), name.detail.as_str()))
-            .collect();
         let wanted = |name: &str, definition: &Definition| {
             let rank = distant(query, name, &cut)?;
-            let item = Completion::named(name, definition.kind, "");
-            let new = !held.contains(&(item.name.as_str(), definition.path.as_str()));
-            (new && (spot != Spot::Item || definition.kind == "macro"))
+            (!scope.items.contains(&definition.id) && (spot != Spot::Item || definition.kind == "macro"))
                 .then(|| (rank, !name.to_lowercase().contains(query.1), name.len()))
         };
-        let found = self.imports(runtime, (holders, scope.std), scope.module, wanted).await;
+        let found = self.imports(sources, (holders, scope.std), scope.module, wanted).await;
         let uses = uses::Uses::of(tree, text, start);
         let imports = (found.0.into_iter()).map(|((rank, ..), import)| {
             (
@@ -1278,13 +1291,14 @@ impl Facts {
         tree: &rsc_syntax::SyntaxTree<'_>,
         function: Option<rsc_syntax::SyntaxNode<'_>>,
     ) -> InScope<'_> {
-        let named = Completion::named;
-        let sorted = |mut names: Vec<Completion>| {
-            names.sort_by(|a, b| a.name.cmp(&b.name));
+        let named = |name: &str, kind, detail: &str| (Completion::named(name, kind, detail), None);
+        let item = |(name, item): (&str, &Definition)| (named(name, item.kind, &item.path).0, Some(item.id));
+        let sorted = |mut names: Vec<Bound>| {
+            names.sort_by(|(a, _), (b, _)| a.name.cmp(&b.name));
             names
         };
         // Each group of names in the order of the list. The locals come innermost first.
-        let mut groups: Vec<Vec<Completion>> = Vec::new();
+        let mut groups: Vec<Vec<Bound>> = Vec::new();
         if let Some(item) = function {
             let locals = Locals::scope(item, start);
             let visible = (locals.visible().iter()).filter_map(|&index| {
@@ -1313,17 +1327,13 @@ impl Facts {
         let holding =
             move || (holders.iter()).filter_map(move |&(unit, _)| Some(&**self.known.get(unit)?.collected()?));
         let mut missing = holders.is_empty();
-        let saved = match holders.is_empty() {
-            true => None,
-            false => self.saved_at(runtime, (file, tree), start).await,
-        };
-        let saved = saved.as_ref().map(|(bytes, at, _)| (&**bytes, *at));
-        let module = saved.and_then(|(_, at)| self.module(holders, at));
-        let written = self.written(runtime, holders, (file, text, start), tree, saved, module);
-        groups.push(written.await);
+        let (module, saved) = self.cursor(runtime, holders, (file, tree), start).await;
+        let place = (file, text, start);
+        let rebound = (self.rebound(runtime, holders, place, tree, (module, saved.as_ref()))).await;
+        groups.push(rebound.new);
         if let Some(module) = module {
-            let names = (self.children(&module.id, &module.path).into_iter())
-                .map(|(name, definition)| named(name, definition.kind, &definition.path));
+            let names =
+                (self.children(&module.id, &module.path).into_iter()).filter(|(name, _)| !rebound.gone.contains(*name));
             // A `macro_rules!` macro of an ancestor module is in scope below it.
             let ancestors = holding()
                 .flat_map(|collected| &collected.definitions)
@@ -1332,8 +1342,8 @@ impl Facts {
                     let below = parent.and_then(|parent| module.path.strip_prefix(parent));
                     definition.local && definition.kind == "macro" && below.is_some_and(|rest| rest.starts_with("::"))
                 });
-            let macros = ancestors.map(|definition| named(&definition.name, definition.kind, &definition.path));
-            groups.push(sorted(names.chain(macros).collect()));
+            let macros = ancestors.map(|definition| (definition.name.as_str(), definition));
+            groups.push(sorted(names.chain(macros).map(item).collect()));
         }
         let (std, prelude) = self.prelude(holders, edition);
         let crates = (holders.iter())
@@ -1348,9 +1358,7 @@ impl Facts {
                 // The `std` that rustc injects is `#[macro_use]`, so each macro of its root is in scope.
                 let macros = (self.children(&root.id, &root.path).into_iter())
                     .filter(|(_, definition)| definition.kind == "macro");
-                let names = (names.into_iter().chain(macros))
-                    .map(|(name, definition)| named(name, definition.kind, &definition.path));
-                groups.push(sorted(names.collect()));
+                groups.push(sorted(names.into_iter().chain(macros).map(item).collect()));
             }
             None => missing = true,
         }
@@ -1359,43 +1367,62 @@ impl Facts {
             .chain(&PRIMITIVES)
             .map(|name| named(name, "builtin", ""));
         groups.push(sorted(primitives.collect()));
-        // The first name of each namespace wins. No list takes a macro that only an attribute calls.
+        // The first name of each namespace wins. No list takes a macro that only an attribute calls, or an import with
+        // `as _`.
         let mut seen = BTreeSet::new();
-        let mut names: Vec<_> = groups.into_iter().flatten().collect();
-        names.retain(|name| name.kind != "attribute" && seen.insert((name.name.clone(), namespace(name.kind))));
+        let first = groups.into_iter().flatten().filter(|(name, _)| {
+            let listed = name.kind != "attribute" && name.name != "_";
+            listed && seen.insert((name.name.clone(), namespace(name.kind)))
+        });
+        let (names, items): (_, Vec<_>) = first.unzip();
         InScope {
             names,
+            items: items.into_iter().flatten().collect(),
             missing,
             module,
             std,
         }
     }
 
-    /// The names that the items and the imports of the open text `text` of `file` bind at byte `start`, when the saved
-    /// facts lack them: each name of a block, and each name of the module that the saved file does not write at byte
-    /// `saved.1` of its bytes `saved.0`. An import has the kind and the path of the definition that its path names, and
-    /// a glob import gives each name below its path. `module` is the saved module of the cursor.
-    async fn written<'a>(
+    /// How the open text `text` of `file` changes the names that the saved facts give at its byte `start`. An import has the
+    /// kind and the path of the definition that its path names, and a glob import gives each name below its path. `module`
+    /// is the saved module of the cursor, and `saved` its saved file.
+    async fn rebound<'a>(
         &'a self,
         runtime: &rt::Context,
         holders: &[(usize, u32)],
         place: (&Path, &str, usize),
         tree: &rsc_syntax::SyntaxTree<'_>,
-        saved: Option<(&[u8], usize)>,
-        mut module: Option<&'a Definition>,
-    ) -> Vec<Completion> {
+        (mut module, saved): (Option<&'a Definition>, Option<&Saved>),
+    ) -> Rebound {
         let (_, text, start) = place;
-        // Equal bytes write no new name in the module.
-        let old = (saved.filter(|(bytes, _)| *bytes != text.as_bytes()))
-            .map(|(bytes, at)| (rsc_syntax::parse(bytes, tree.edition()), at));
-        let old = old.as_ref().map(|(tree, at)| rsc_analysis::written(tree.root(), *at));
-        let new = |written: &rsc_analysis::Written<'_>| match &old {
-            Some(old) => !old.contains(written),
-            None => saved.is_none(),
-        };
-        let (mut found, mut imports) = (Vec::new(), 0);
-        for written in rsc_analysis::written(tree.root(), start) {
-            if !(written.block || new(&written)) {
+        let mut rebound = Rebound::default();
+        // Equal bytes change no name of the module.
+        let older = (saved.filter(|(bytes, ..)| **bytes != *text.as_bytes()))
+            .map(|(bytes, at, _)| (rsc_syntax::parse(bytes, tree.edition()), *at));
+        let old = older.as_ref().map(|(tree, at)| bound(tree, *at)).unwrap_or_default();
+        let now = bound(tree, start);
+        let mut left = IMPORTS;
+        for written in old.iter().filter(|written| !now.contains(written)) {
+            if !matches!(written.name, "*" | "_") {
+                rebound.gone.insert(written.name.to_owned());
+                continue;
+            }
+            let named = self.imported(runtime, holders, place, tree, &mut module, (&written.path, &mut left));
+            let Some((id, path)) = named.await else { continue };
+            match written.name {
+                "*" => {
+                    let names = self.children(&id, &path).into_iter();
+                    rebound.gone.extend(names.map(|(name, _)| name.to_owned()));
+                }
+                _ => rebound.unnamed.push(id),
+            }
+        }
+        for written in &now {
+            let new = written.block || saved.is_none() || older.is_some() && !old.contains(written);
+            let glob = written.name == "*";
+            // An item or an import that stays can bind a name that another one no longer binds.
+            if !(new || rebound.gone.contains(written.name) || glob && !rebound.gone.is_empty()) {
                 continue;
             }
             let kind = match written.keyword {
@@ -1411,67 +1438,71 @@ impl Facts {
                 "macro_rules" | "macro" => "macro",
                 _ => "other",
             };
-            let Some((first, rest)) = written.path.split_first() else {
-                found.push(Completion::named(written.name, kind, ""));
-                continue;
-            };
-            let named = match imports < IMPORTS {
-                true => {
-                    imports += 1;
-                    let (holder, _) = self.first(runtime, holders, place, tree, &mut module, first).await;
-                    self.descend(holder, rest)
+            let named = self.imported(runtime, holders, place, tree, &mut module, (&written.path, &mut left));
+            match (named.await, glob) {
+                (Some((id, path)), true) => {
+                    let names = (self.children(&id, &path).into_iter())
+                        .filter(|(name, _)| new || rebound.gone.contains(*name))
+                        .map(|(name, item)| (Completion::named(name, item.kind, &item.path), Some(item.id)));
+                    rebound.new.extend(names);
                 }
-                false => None,
-            };
-            match (written.name, named) {
-                ("*", Some((id, path))) => found.extend(
-                    (self.children(&id, &path).into_iter())
-                        .map(|(name, definition)| Completion::named(name, definition.kind, &definition.path)),
-                ),
-                ("*", None) => {}
-                (name, Some((id, path))) => {
+                (None, true) => {}
+                (Some((id, path)), false) => {
                     let kind = self.definition(&id).map_or(kind, |definition| definition.kind);
-                    found.push(Completion::named(name, kind, &path));
+                    (rebound.new).push((Completion::named(written.name, kind, &path), Some(id)));
                 }
-                (name, None) => found.push(Completion::named(name, kind, &written.path.join("::"))),
+                (None, false) => {
+                    let path = written.path.join("::");
+                    rebound.new.push((Completion::named(written.name, kind, &path), None));
+                }
             }
         }
-        found
+        rebound
     }
 
-    /// The saved bytes of `file`, a byte of them in the module of byte `at` of its open text `tree` ([`enclosed`]), and
-    /// the lengths of the equal ends of both texts.
-    async fn saved_at(
-        &self,
+    /// The definition that the path `path` of an import at `place` names, while `left` reads are left. Its first name can be
+    /// that of another import of the text.
+    async fn imported<'a>(
+        &'a self,
         runtime: &rt::Context,
-        (file, tree): (&Path, &rsc_syntax::SyntaxTree<'_>),
-        at: usize,
-    ) -> Option<(rt::Bytes, usize, (usize, usize))> {
-        let (_, read) = runtime.read(file.to_owned()).await;
-        let saved = read.ok().and_then(|(_, bytes)| bytes)?;
-        let at = match *saved == *tree.source() {
-            true => enclosed(tree, tree, at),
-            false => enclosed(&rsc_syntax::parse(&saved, tree.edition()), tree, at),
-        };
-        let ends = common(&saved, tree.source());
-        Some((saved, at, ends))
+        holders: &[(usize, u32)],
+        place: (&Path, &str, usize),
+        tree: &rsc_syntax::SyntaxTree<'_>,
+        module: &mut Option<&'a Definition>,
+        (path, left): (&[&str], &mut usize),
+    ) -> Option<([u8; 16], String)> {
+        *left = left.checked_sub(1)?;
+        for path in [path, &members::expanded(tree, place.2, path)] {
+            let (first, rest) = path.split_first()?;
+            let (holder, _) = self.first(runtime, holders, place, tree, module, first).await;
+            if let Some(found) = self.descend(holder, rest) {
+                return Some(found);
+            }
+        }
+        None
     }
 
-    /// Map the cursor to its saved module. Member lookup also needs the saved file and the lengths of its equal ends.
+    /// The saved module that holds byte `at` of `tree`, the open text of `file`, and its saved file.
     async fn cursor(
         &self,
         runtime: &rt::Context,
         holders: &[(usize, u32)],
         (file, tree): (&Path, &rsc_syntax::SyntaxTree<'_>),
         at: usize,
-    ) -> (Option<&Definition>, Option<(rt::Bytes, usize, usize)>) {
+    ) -> (Option<&Definition>, Option<Saved>) {
         if holders.is_empty() {
             return (None, None);
         }
-        let Some((saved, at, (head, tail))) = self.saved_at(runtime, (file, tree), at).await else {
+        let (_, read) = runtime.read(file.to_owned()).await;
+        let Some(saved) = read.ok().and_then(|(_, bytes)| bytes) else {
             return (None, None);
         };
-        (self.module(holders, at), Some((saved, head, tail)))
+        let at = match *saved == *tree.source() {
+            true => enclosed(tree, tree, at),
+            false => enclosed(&rsc_syntax::parse(&saved, tree.edition()), tree, at),
+        };
+        let ends = common(&saved, tree.source());
+        (self.module(holders, at), Some((saved, at, ends)))
     }
 
     /// The definition with the `DefPathHash` `id`.
@@ -1992,12 +2023,23 @@ fn path(root: &Path, packages: &BTreeMap<String, Option<PathBuf>>, name: &str) -
 
 /// The change of each open document that an answer names.
 type Changes = BTreeMap<PathBuf, Change>;
+/// What a search for imports reads: the saved files, and how each open document differs from its saved file.
+type Sources<'s> = (&'s rt::Context, &'s Changes);
 
 /// The edit of the document `file` among `changes`.
 fn edit_of<'c>(changes: &'c Changes, file: &Path) -> Option<&'c Edit> {
     match changes.get(file)? {
         Change::Edited(edit) => Some(edit),
         Change::Same | Change::Other(_) => None,
+    }
+}
+
+/// `place` of a saved file in the current text of its document. `None` for a place that an edit can change.
+fn placed(changes: &Changes, place: Located) -> Option<Located> {
+    match changes.get(&place.file) {
+        None | Some(Change::Same) => Some(place),
+        Some(Change::Edited(edit)) => edit.place(place),
+        Some(Change::Other(_)) => None,
     }
 }
 
@@ -2029,6 +2071,23 @@ fn enclosed(saved: &rsc_syntax::SyntaxTree<'_>, tree: &rsc_syntax::SyntaxTree<'_
         (module, end) = (same, same.range().end - 1);
     }
     end
+}
+
+/// Each name that the text `tree` binds at byte `at`, and each import with `as _` of its module, with the name `_`.
+fn bound<'t>(tree: &'t rsc_syntax::SyntaxTree<'_>, at: usize) -> Vec<rsc_analysis::Written<'t>> {
+    let text = std::str::from_utf8(tree.source()).unwrap_or_default();
+    let unnamed = uses::Uses::of(tree, text, at).unnamed().into_iter();
+    let unnamed = unnamed.map(|path| rsc_analysis::Written {
+        name: "_",
+        keyword: "use",
+        path,
+        global: false,
+        block: false,
+    });
+    rsc_analysis::written(tree.root(), at)
+        .into_iter()
+        .chain(unnamed)
+        .collect()
 }
 
 /// Each item of `tree` that has a body block, such as a function, with that block.

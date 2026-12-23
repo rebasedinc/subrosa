@@ -3098,6 +3098,16 @@ fn completion_adds_the_import_of_a_name() {
     server.close();
 }
 
+/// The code actions at the place `(line, column)` of `uri`, for a client that sends `only` in the context.
+fn actions(server: &mut Server, uri: &str, (line, column): (usize, usize), only: &str) -> Json {
+    let place = format!(r#"{{"line":{line},"character":{column}}}"#);
+    let range = format!(r#"{{"start":{place},"end":{place}}}"#);
+    server.call(
+        "textDocument/codeAction",
+        &format!(r#"{{"textDocument":{{"uri":"{uri}"}},"range":{range},"context":{{"diagnostics":[]{only}}}}}"#),
+    )
+}
+
 /// Contract: the quick fixes of a name with no definition import it (task 14a, slice 3): one for each item with that name
 /// that fits its place, those of the crate first, then those of the members, the standard library and the other
 /// libraries. The first name of a path takes a module or a type that holds the next name. A name in scope, a new name, a
@@ -3123,13 +3133,7 @@ fn a_quick_fix_imports_a_name() {
         let text = app.replace("    let _ = own::Display;\n", &format!("    {line}\n"));
         server.notify("textDocument/didChange", &changed(&main, version, &text));
         let column = 4 + line.find(name).unwrap();
-        let place = format!(r#"{{"line":5,"character":{column}}}"#);
-        let actions = server.call(
-            "textDocument/codeAction",
-            &format!(
-                r#"{{"textDocument":{{"uri":"{main}"}},"range":{{"start":{place},"end":{place}}},"context":{{"diagnostics":[]{only}}}}}"#
-            ),
-        );
+        let actions = actions(&mut server, &main, (5, column), only);
         let actions = actions.get("result").items().iter();
         let fixes = actions.map(|action| {
             let [change] = action.get("edit").get("documentChanges").items() else {
@@ -3217,6 +3221,147 @@ fn a_quick_fix_imports_a_name() {
             assert!(text.starts_with(&format!("use {added};\n\nmod own")), "{text}");
         }
     }
+    server.close();
+}
+
+/// Contract: the scope of a name is that of the open text, not that of the saved file (task 14a, slice 3). An item or an
+/// import that an edit removes gives its name no more, a name that lost its import gets that import again, and a trait
+/// gives its methods while an import of the open text names it: by its name, with `as _`, by a glob or in a block.
+/// Catches a removed name that completes or that still counts as imported, a second import of an item that the saved or the
+/// open text imports, the methods of a trait that the open text no longer imports, a lost type after such a method, and the
+/// name `_` of an import in a list.
+/// Oracle: the scope rules of the Rust reference applied by hand to each text.
+#[test]
+fn a_name_has_the_scope_of_the_open_text() {
+    let root = Scratch::new("lsp-open-scope");
+    let util = "pub mod shapes {\n    pub struct Circle;\n    pub struct Square;\n\n    pub trait Area {\n        fn surface(&self) -> \
+                u32 {\n            1\n        }\n    }\n\n    pub trait Edge {\n        fn edges(&self) {}\n    }\n\n    \
+                impl Area for Circle {}\n\n    impl Edge for Circle {}\n}\n";
+    root.write("util/src/lib.rs", util);
+    let body = "    let circle = Circle;\n    circle.edges();\n    drop((circle.surface(), HashMap::<u8, u8>::new(), Local));\n}\n";
+    let text = |header: &str| format!("{header}{body}");
+    let map = "use std::collections::HashMap;\n";
+    let edge = "use util::shapes::Edge as _;\n";
+    let area = "use util::shapes::{Area, Circle};\n";
+    let main = "\nstruct Local;\n\nfn main() {\n";
+    let saved = [map, edge, area, main].concat();
+    root.write("app/src/main.rs", &text(&saved));
+    let uri = uri(&root, "app/src/main.rs");
+    let mut server = Server::new(&root);
+    server.initialize("utf-16");
+    server.saves(&uri, &text(&saved));
+    let with = |area: &str| [map, edge, area, main].concat();
+    let block = [&with("use util::shapes::Circle;\n"), "    use util::shapes::Area;\n"].concat();
+    // The text before the body, the typed letters, a name of the list, and the import of each entry with that name. An
+    // entry with no import has the text `in scope`.
+    let mut version = 1;
+    for (header, typed, name, imports) in [
+        (&*saved, "HashMa", "HashMap", &["in scope"][..]),
+        (&saved, "", "_", &[]),
+        (&saved, "self::", "_", &[]),
+        (&saved, "Loca", "Local", &["in scope"]),
+        (&saved, "circle.surf", "surface", &["in scope"]),
+        (&saved, "circle.edg", "edges", &["in scope"]),
+        (
+            &[edge, area, main].concat(),
+            "HashMa",
+            "HashMap",
+            &["use std::collections::HashMap"],
+        ),
+        (&[edge, area, main].concat(), "HashMap::ne", "new", &[]),
+        (&saved.replace("struct Local;\n", ""), "Loca", "Local", &[]),
+        (&saved.replace("Local", "Fresh"), "Loca", "Local", &[]),
+        (&saved.replace("Local", "Fresh"), "Fres", "Fresh", &["in scope"]),
+        (
+            &[map, area, main].concat(),
+            "circle.edg",
+            "edges",
+            &["use util::shapes::Edge"],
+        ),
+        (
+            &with("use util::shapes::Circle;\n"),
+            "circle.surf",
+            "surface",
+            &["use util::shapes::Area"],
+        ),
+        (
+            &with("use util::shapes::{Area as _, Circle};\n"),
+            "circle.surf",
+            "surface",
+            &["in scope"],
+        ),
+        (
+            &with("use util::shapes::{Area as _, Circle};\n"),
+            "circle.surface().po",
+            "pow",
+            &["in scope"],
+        ),
+        (
+            &with("use util::shapes::{Area as _, Circle};\n"),
+            "let _: Are",
+            "Area",
+            &["use util::shapes::Area"],
+        ),
+        (&with("use util::shapes::*;\n"), "circle.surf", "surface", &["in scope"]),
+        (&with("use util::shapes::*;\n"), "Squa", "Square", &["in scope"]),
+        (&block, "circle.surf", "surface", &["in scope"]),
+        (&block, "circle.surface().po", "pow", &["in scope"]),
+    ] {
+        version += 1;
+        let place = self::typed(&mut server, &uri, version, (&text(header), "drop((", typed));
+        let listed = server.call("textDocument/completion", &place);
+        let items = listed.get("result").get("items").items().iter();
+        let found: Vec<_> = (items.filter(|item| item.get("label").text() == name))
+            .map(|item| match item.get("additionalTextEdits") {
+                Json::Null => "in scope",
+                _ => item.get("detail").text(),
+            })
+            .collect();
+        assert_eq!(found, imports, "{header}{typed}");
+    }
+    // The quick fixes at a name of the last line of the body.
+    for (header, name, titles) in [
+        (&*saved, "HashMap", &[][..]),
+        (
+            &[edge, area, main].concat(),
+            "HashMap",
+            &["Import `std::collections::HashMap`"],
+        ),
+        (
+            &with("use util::shapes::Circle;\n"),
+            "surface",
+            &["Import `util::shapes::Area`", "Import `util::shapes::Area as _`"],
+        ),
+        (&with("use util::shapes::*;\n"), "surface", &[]),
+        (&block, "surface", &[]),
+    ] {
+        version += 1;
+        let text = text(header);
+        server.notify("textDocument/didChange", &changed(&uri, version, &text));
+        let line = text.lines().position(|line| line.contains("drop((")).unwrap();
+        let column = text.lines().nth(line).unwrap().find(name).unwrap();
+        let actions = actions(&mut server, &uri, (line, column), "");
+        let actions = actions.get("result").items().iter();
+        let found: Vec<_> = actions.map(|action| action.get("title").text()).collect();
+        assert_eq!(found, titles, "{header}{name}");
+    }
+    // An edit of another open document removes an item.
+    let imports = |server: &mut Server, version: u8| {
+        let place = self::typed(server, &uri, version, (&text(&saved), "drop((", "Squa"));
+        let listed = server.call("textDocument/completion", &place);
+        let items = listed.get("result").get("items").items().iter();
+        let found = items.filter(|item| item.get("label").text() == "Square");
+        found
+            .map(|item| item.get("detail").text().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(imports(&mut server, version + 1), ["use util::shapes::Square"]);
+    let edited = util.replace("    pub struct Square;\n", "");
+    server.notify(
+        "textDocument/didOpen",
+        &opened(&self::uri(&root, "util/src/lib.rs"), &edited),
+    );
+    assert!(imports(&mut server, version + 2).is_empty());
     server.close();
 }
 

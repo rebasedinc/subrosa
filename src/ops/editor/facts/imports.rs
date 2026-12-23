@@ -10,8 +10,8 @@ use std::{
 use rsc_syntax::{Kind, NodeKind, SyntaxTree};
 
 use super::{
-    Changes, Completion, Definition, Facts, Import, Library, Open, bodies, edit::head, edit_of, members::significant,
-    own, uses::Uses,
+    Completion, Definition, Facts, Import, Library, Open, Sources, bodies, edit::head, members::significant, own,
+    placed, uses::Uses,
 };
 use crate::{
     evidence::collected::{Collected, File},
@@ -95,10 +95,9 @@ impl Facts {
         let tree = document
             .and_then(|doc| doc.items(text.as_bytes(), edition))
             .unwrap_or_else(|| rsc_syntax::parse(text.as_bytes(), project::syntax(edition)));
+        let changes = self.drafts(runtime, open).await;
         let Some((range, path, place)) = missing(&tree, text, at) else {
-            let mut changes = Changes::new();
-            self.changes(runtime, open, &[file], &mut changes).await;
-            let document = (file, text, edit_of(&changes, file));
+            let document = (file, text, &changes);
             return self.method_offers(runtime, document, &tree, edition, at).await;
         };
         let (Range { start, end }, Some((name, rest))) = (range, path.split_first()) else {
@@ -132,7 +131,9 @@ impl Facts {
             (found == name && fits).then_some(())
         };
         let holders = self.files.get(file).map_or(&[][..], Vec::as_slice);
-        let (found, _) = self.imports(runtime, (holders, scope.std), scope.module, wanted).await;
+        let (found, _) = self
+            .imports((runtime, &changes), (holders, scope.std), scope.module, wanted)
+            .await;
         let uses = Uses::of(&tree, text, start);
         // The path names an item below an imported module.
         let whole = |import: &Importable<'_>| {
@@ -170,9 +171,10 @@ impl Facts {
 
     /// The items that `wanted` ranks by their name and definition, the best rank first, each with its best path. Also
     /// whether the list misses items. The path of an item of the crate of `holders` is one that the module `from` can see.
+    /// An item that the edits `changes` of the open documents removed is none of them.
     pub(super) async fn imports<R: Copy + Ord>(
         &self,
-        runtime: &rt::Context,
+        (runtime, changes): Sources<'_>,
         (holders, std): (&[(usize, u32)], bool),
         from: Option<&Definition>,
         wanted: impl Fn(&str, &Definition) -> Option<R>,
@@ -185,10 +187,13 @@ impl Facts {
                 let target = &definitions[export.target as usize];
                 // A module of a member holds each name that it imports. Only its root counts as the source of those.
                 let own = target.local || !origin.member || origin.order > 0 && export.parent == origin.root;
+                let place = target.name_place.filter(|_| origin.member && target.local);
+                let stands = || place.is_none_or(|at| placed(changes, self.located(origin.facts, at)).is_some());
                 if own
                     && definitions[export.parent as usize].kind == "module"
                     && !matches!(target.kind, "attribute" | "crate" | "other")
                     && let Some(rank) = wanted(&export.name, target)
+                    && stands()
                 {
                     matches
                         .entry((rank, &export.name, target.id))

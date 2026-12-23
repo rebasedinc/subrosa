@@ -67,7 +67,7 @@ fn a_library_draft_protects_saved_generator_output() {
                 subrosa::toolchain::Mode::Check,
                 None,
             ),
-            (vec![edit], false),
+            (vec![edit], subrosa::ops::edit::Purpose::Check),
             (false, None),
         )
         .await

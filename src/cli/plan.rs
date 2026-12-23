@@ -1084,9 +1084,12 @@ async fn build(
                 After::Tests(class) => Some(tests(class)),
                 _ => None,
             };
-            let accept = parsed.flag("accept");
+            let purpose = match parsed.flag("accept") {
+                true => edit::Purpose::Accept,
+                false => edit::Purpose::Check,
+            };
             let what = (&wanted, mode, tests);
-            let drafted = rt::boxed(|| edit::candidate(runtime, &request, what, (edits, accept), (fail_fast, feed)));
+            let drafted = rt::boxed(|| edit::candidate(runtime, &request, what, (edits, purpose), (fail_fast, feed)));
             let answer = drafted.await.map(|(build, found)| {
                 candidate = Some(found);
                 build

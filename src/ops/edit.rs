@@ -907,21 +907,30 @@ struct Captured {
     bytes: Option<Vec<u8>>,
 }
 
+/// What the build of an edit set in a copy of the workspace is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    /// The verdict only.
+    Check,
+    /// The edit set goes into the workspace when the candidate passes, and then the request builds there.
+    Accept,
+}
+
 /// `sr check --edits` and `sr test --edits`: the build of the request `plan` in `mode`,
-/// with the runs of `tests` when it has them, on a copy of the workspace that holds `request.start` with `edits`. With
-/// `accept`, writes the edit set when the candidate passed, then builds the request in the workspace. The errors are
-/// those of the load, SR0017 for two edits of one file, SR1025 for a path outside the workspace, SR1026 for a file that
-/// does not hold its base, SR5001 with no store, SR5038 for a copy that fails, and those of [`query::execute`].
+/// with the runs of `tests` when it has them, on a copy of the workspace that holds `request.start` with `edits`, for
+/// `purpose`. The errors are those of the load, SR0017 for two edits of one file, SR1025 for a path outside the
+/// workspace, SR1026 for a file that does not hold its base, SR5001 with no store, SR5038 for a copy that fails, and
+/// those of [`query::execute`].
 pub async fn candidate(
     runtime: &rt::Context,
     request: &Request<'_>,
     (plan, mode, tests): (&crate::plan::Request, Mode, Option<Tests>),
-    (edits, accept): (Vec<format::edits::Edit>, bool),
+    (edits, purpose): (Vec<format::edits::Edit>, Purpose),
     (fail_fast, feed): (bool, Option<Arc<Feed>>),
 ) -> Answer<(Build, Candidate)> {
     let feed = feed.unwrap_or_default();
     let answer = Session::found(runtime, request, async |session, root| {
-        let (what, edits) = ((plan, mode, tests), (edits, accept));
+        let (what, edits) = ((plan, mode, tests), (edits, purpose));
         evaluated(
             runtime,
             request,
@@ -943,7 +952,7 @@ async fn evaluated(
     request: &Request<'_>,
     (session, root): (&mut Session, &Root),
     (plan, mode, tests): (&crate::plan::Request, Mode, Option<Tests>),
-    (edits, accept): (Vec<format::edits::Edit>, bool),
+    (edits, purpose): (Vec<format::edits::Edit>, Purpose),
     (fail_fast, feed): (bool, Arc<Feed>),
 ) -> Result<(Build, Candidate), Vec<Diagnostic>> {
     let store = session.store("check a candidate")?;
@@ -987,7 +996,7 @@ async fn evaluated(
     let mut before = Vec::new();
     let planned = async |session: &mut Session, root: &Root| {
         session.engine.candidate = Some(view);
-        if accept && !request.locked {
+        if purpose == Purpose::Accept && !request.locked {
             before = locks(runtime, session, root).await?;
         }
         Ok((plan.clone(), None))
@@ -1019,7 +1028,7 @@ async fn evaluated(
         times,
         refused: Vec::new(),
     };
-    if accept && candidate.passed {
+    if purpose == Purpose::Accept && candidate.passed {
         let mut changes: Vec<_> = captured
             .into_iter()
             .map(|file| {

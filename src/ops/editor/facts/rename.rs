@@ -28,7 +28,10 @@ use crate::{
     engine::Failure,
     evidence::collected::{Collected, Place, Target},
     format::edits,
-    ops::{edit::candidate, query::Request},
+    ops::{
+        edit::{Purpose, candidate},
+        query::Request,
+    },
     project,
     store::Store,
     sys::rt,
@@ -457,7 +460,7 @@ impl Facts {
             runtime,
             request,
             (plan, Mode::Check, None),
-            (edits, false),
+            (edits, Purpose::Check),
             (false, None),
         );
         let answer = Box::pin(build).await;

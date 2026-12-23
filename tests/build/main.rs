@@ -160,17 +160,23 @@ impl Scratch {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let store = format!("store={}", self.0.join("store").display());
-        let mut command = support::sr(&self.0);
-        command.args(["--set", &store]);
         #[cfg(windows)]
         if !args.contains(&"--trace") {
             static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             let traces = self.traces();
             fs::create_dir_all(&traces).unwrap();
             let turn = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            command.arg("--trace").arg(traces.join(format!("{turn}.json")));
+            let trace = traces.join(format!("{turn}.json"));
+            return self.untraced(&[&["--trace", trace.to_str().unwrap()], args].concat());
         }
+        self.untraced(args)
+    }
+
+    /// [`Scratch::command`] with no trace of its own on Windows. A trace gives each build a worker process.
+    fn untraced(&self, args: &[&str]) -> Command {
+        let store = format!("store={}", self.0.join("store").display());
+        let mut command = support::sr(&self.0);
+        command.args(["--set", &store]);
         for (key, value) in pinned::keys(pinned::channel(), pinned::sysroot()) {
             command.args(["--set", &format!("{key}={value}")]);
         }

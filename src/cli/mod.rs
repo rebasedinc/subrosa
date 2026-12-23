@@ -142,18 +142,19 @@ pub async fn main(runtime: &rt::Context, args: &[OsString]) -> Exit {
         .as_ref()
         .filter(|p| p.command_path() == "sr editor check")
         .and_then(|p| editor::argument(p, true).ok()?.1);
-    let mut streams = None;
+    let mut caller = None;
     if parsed.as_ref().is_some_and(|p| {
         matches!(p.command_path().as_str(), "sr build" | "sr check") && !p.flag("plan") && !p.flag("edits")
     }) && crate::sys::process::own()
     {
         if let Some(id) = worker {
-            streams = crate::sys::process::build_streams(id);
+            caller = crate::sys::process::build_caller(id);
         } else if rt::independent() {
-            let work = crate::sys::process::build_worker(runtime, args, terminal_flags());
+            let facts = [terminal_flags().into()];
+            let work = crate::sys::process::build_worker(runtime, &facts);
             return match runtime.interruptible(work).await {
                 None => Exit::Interrupted,
-                Some(Ok(code)) => Exit::Code(code),
+                Some(Ok(code)) => Exit::Code(code.into()),
                 Some(Err(cause)) => Exit::Code(error(
                     args,
                     &Diagnostic::error("SR5004", format!("cannot run the build worker: {cause}")),
@@ -163,7 +164,7 @@ pub async fn main(runtime: &rt::Context, args: &[OsString]) -> Exit {
     }
     let limit = draft.as_ref().map_or(coordinator::LIMIT, |draft| draft.timeout);
     let mut deadline = std::pin::pin!(rt::sleep(limit));
-    if worker.is_some() && streams.is_none()
+    if worker.is_some() && caller.is_none()
         || draft.is_some() && std::env::var_os("SUBROSA_COORDINATOR").as_deref() == Some("1".as_ref())
     {
         let failed = |cause: io::Error| {
@@ -216,14 +217,14 @@ pub async fn main(runtime: &rt::Context, args: &[OsString]) -> Exit {
     if let Some(program) = args::extension(&SURFACE, args).and_then(args::program) {
         return extension(runtime, program, &args[1..]).await;
     }
-    let (environment, format) = (rendering(args, streams), format(args));
+    let (environment, format) = (rendering(args, caller.as_deref()), format(args));
     // A wait that work starts says so at once (SR5048).
     runtime.notify(move |notice| live::warn(notice, environment, format));
     // Each write takes the lock of stdout, so another thread can write between two writes.
     let mut stdout = io::BufWriter::with_capacity(STDOUT_BUFFER, io::stdout());
     let trace = early_value(args, &surface::TRACE).map(|path| (path, runtime.start_trace(Path::new(path))));
     let operation = run(runtime, &SURFACE, args, environment, &mut stdout);
-    let output = if streams.is_some() {
+    let output = if caller.is_some() {
         Ok(runtime
             .interruptible(rt::until(crate::sys::process::disconnected(), operation))
             .await
@@ -394,13 +395,17 @@ fn terminal_flags() -> u8 {
     u8::from(stdout) | (u8::from(terminal) << 1) | (u8::from(ansi) << 2)
 }
 
-fn rendering(args: &[OsString], streams: Option<u8>) -> Environment {
+/// The environment of the command `args`. In a build worker, `caller` holds the terminal flags of the command.
+fn rendering(args: &[OsString], caller: Option<&[u64]>) -> Environment {
     let color = ColorChoice::parse(early_value(args, &surface::COLOR).unwrap_or("auto")).unwrap_or(ColorChoice::Auto);
     // The variables of the terminal. `Variables::of_process` reads those of an operation.
     let env = |name: &str| std::env::var_os(name);
     let human = format(args) == Format::Human;
     let actions = human && env("GITHUB_ACTIONS").is_some_and(|value| value == "true");
-    let flags = streams.unwrap_or_else(terminal_flags);
+    let flags = match caller {
+        Some(&[flags]) => flags,
+        _ => terminal_flags().into(),
+    };
     let (stdout, terminal, ansi) = (flags & 1 != 0, flags & 2 != 0, flags & 4 != 0);
     let live = !actions && ansi && env("TERM").is_none_or(|term| term != "dumb");
     Environment {

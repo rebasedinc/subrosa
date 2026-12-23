@@ -173,14 +173,14 @@ pub(crate) fn caller() -> u32 {
     CALLER.get().map_or_else(std::process::id, |caller| caller.0)
 }
 
-/// Restore the terminal flags of the build caller before dispatch.
-pub(crate) fn build_streams(id: &std::ffi::OsStr) -> Option<u8> {
-    let (process, flags) = id.to_str()?.strip_prefix("build-")?.split_once('-')?;
-    let streams = flags.parse::<u8>().ok().filter(|&v| v < 8)?;
+/// Keeps the caller of this build worker, whose role has the text `id`. Gives the facts of [`build_worker`].
+pub(crate) fn build_caller(id: &std::ffi::OsStr) -> Option<Vec<u64>> {
+    let (process, facts) = id.to_str()?.strip_prefix("build-")?.split_once('-')?;
+    let facts = facts.split('-').map(|fact| fact.parse().ok()).collect::<Option<_>>()?;
     CALLER
         .set((process.parse().ok()?, tokio::sync::watch::Sender::new(())))
         .ok()?;
-    Some(streams)
+    Some(facts)
 }
 
 pub(crate) fn detached() -> bool {
@@ -210,14 +210,15 @@ pub(crate) async fn disconnected() {
     }
 }
 
+/// Runs the command line of this process in a worker, which gets `facts` ([`build_caller`]). Gives its exit code.
+///
 /// Only the caller owns the downstream pipes. The worker sees EOF on its input
 /// when the caller is interrupted or killed, even if the caller cannot send a message.
-pub(crate) async fn build_worker(
-    context: &Context,
-    args: &[OsString],
-    streams: u8,
-) -> io::Result<std::process::ExitCode> {
-    let mut child = worker(args, &format!("build-{}-{streams}", std::process::id()), Stdio::piped())?;
+pub(crate) async fn build_worker(context: &Context, facts: &[u64]) -> io::Result<u8> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let process = u64::from(std::process::id());
+    let words: Vec<_> = std::iter::once(&process).chain(facts).map(u64::to_string).collect();
+    let mut child = worker(&args, &format!("build-{}", words.join("-")), Stdio::piped())?;
     // Child::wait closes standard input. Keep the writer on the interruptible root, even during a blocked write.
     let _caller = child.stdin.take();
     let context = context.clone();
@@ -263,7 +264,7 @@ pub(crate) async fn coordinated(
     })
     .await
     .map_err(|error| io::Error::new(error.kind(), format!("cannot capture the editor reply: {error}")))?;
-    let code = worker_exit(status)?;
+    let code = worker_exit(status)?.into();
     let [stdout, stderr] = captures;
     // Keep the interrupt and deadline active even when the editor stops reading.
     rt::request_io("sr-draft-reply", move || {
@@ -319,7 +320,7 @@ async fn worker_output(
     Ok(status)
 }
 
-fn worker_exit(status: ExitStatus) -> io::Result<std::process::ExitCode> {
+fn worker_exit(status: ExitStatus) -> io::Result<u8> {
     let code = status
         .code()
         .and_then(|value| u8::try_from(value).ok())
@@ -327,7 +328,7 @@ fn worker_exit(status: ExitStatus) -> io::Result<std::process::ExitCode> {
     if code == 130 {
         return Err(io::Error::other("the worker stopped before delivery"));
     }
-    Ok(std::process::ExitCode::from(code))
+    Ok(code)
 }
 
 /// Runs `program` in place of subrosa: the program of `sr run`, or an extension. On Unix the
@@ -1150,15 +1151,34 @@ fn output_pipes(child: &mut tokio::process::Child) -> [Option<Pipe>; 2] {
     ]
 }
 
+/// Writes what `pipe` takes of `rest` now. Ready after the last byte, and when the child closed its end, which is no
+/// failure: it reads what it needs.
+fn feed(cx: &mut Waker<'_>, pipe: &mut Input, rest: &mut &[u8]) -> Poll<()> {
+    while !rest.is_empty() {
+        match Pin::new(&mut *pipe).poll_write(cx, rest) {
+            Poll::Ready(Ok(count)) if count > 0 => *rest = &rest[count..],
+            Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::Interrupted => {}
+            Poll::Ready(_) => break,
+            Poll::Pending => return Poll::Pending,
+        }
+    }
+    Poll::Ready(())
+}
+
+/// Takes the input pipe. Windows needs overlapped writes so a canceled caller can leave.
+fn input_pipe(child: &mut tokio::process::Child) -> Option<Input> {
+    let pipe = child.stdin.take();
+    #[cfg(windows)]
+    let pipe = pipe.map(OverlappedPipe::new);
+    pipe
+}
+
 impl From<(Tree, tokio::process::Child)> for Started {
     fn from((tree, mut child): (Tree, tokio::process::Child)) -> Self {
         Self {
             tree,
             id: child.id(),
-            #[cfg(unix)]
-            input: child.stdin.take(),
-            #[cfg(windows)]
-            input: child.stdin.take().map(OverlappedPipe::new),
+            input: input_pipe(&mut child),
             pipes: output_pipes(&mut child),
             #[cfg(target_os = "linux")]
             child: Running::Command(child),
@@ -1879,20 +1899,12 @@ impl<S: Future<Output = ()>> Supervisor<'_, S> {
         }
     }
 
-    /// Writes what the pipe of the standard input takes now, and closes it after the last byte. A child that closed
-    /// its end takes no more, which is no failure: it reads what it needs.
+    /// Writes what the pipe of the standard input takes now, and closes it when it takes no more.
     fn feed(&mut self, cx: &mut Waker<'_>) {
-        while let Some((pipe, rest)) = &mut self.input {
-            if rest.is_empty() {
-                self.input = None;
-                break;
-            }
-            match Pin::new(pipe).poll_write(cx, rest) {
-                Poll::Ready(Ok(count)) if count > 0 => *rest = &rest[count..],
-                Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::Interrupted => {}
-                Poll::Ready(_) => self.input = None,
-                Poll::Pending => break,
-            }
+        if let Some((pipe, rest)) = &mut self.input
+            && feed(cx, pipe, rest).is_ready()
+        {
+            self.input = None;
         }
     }
 

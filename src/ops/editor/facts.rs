@@ -1044,7 +1044,7 @@ impl Facts {
         let mut named = match &ty {
             Some(ty) => {
                 if enclosing.is_none() {
-                    (enclosing, _) = self.cursor(runtime, holders, (file, text), start).await;
+                    (enclosing, _) = self.cursor(runtime, holders, (file, &tree), start).await;
                 }
                 self.type_items(holders, edition, enclosing, ty)
             }
@@ -1122,7 +1122,7 @@ impl Facts {
             "crate" => local.and_then(own).map(named),
             "self" | "super" => {
                 if enclosing.is_none() {
-                    (*enclosing, _) = self.cursor(runtime, holders, (file, text), start).await;
+                    (*enclosing, _) = self.cursor(runtime, holders, (file, tree), start).await;
                 }
                 let module = enclosing.and_then(|module| match first {
                     "self" => Some(module),
@@ -1243,7 +1243,7 @@ impl Facts {
         let mut missing = holders.is_empty();
         let saved = match holders.is_empty() {
             true => None,
-            false => self.saved_at(runtime, (file, text), start).await,
+            false => self.saved_at(runtime, (file, tree), start).await,
         };
         let saved = saved.as_ref().map(|(bytes, at, _)| (&**bytes, *at));
         let module = saved.and_then(|(_, at)| self.module(holders, at));
@@ -1362,26 +1362,22 @@ impl Facts {
         found
     }
 
-    /// The saved bytes of `file`, the byte of them at the place of byte `at` of its open text `text`, and the lengths of
-    /// the equal ends of both texts.
+    /// The saved bytes of `file`, a byte of them in the module of byte `at` of its open text `tree` ([`enclosed`]), and
+    /// the lengths of the equal ends of both texts.
     async fn saved_at(
         &self,
         runtime: &rt::Context,
-        (file, text): (&Path, &str),
+        (file, tree): (&Path, &rsc_syntax::SyntaxTree<'_>),
         at: usize,
     ) -> Option<(rt::Bytes, usize, (usize, usize))> {
         let (_, read) = runtime.read(file.to_owned()).await;
         let saved = read.ok().and_then(|(_, bytes)| bytes)?;
-        let (head, tail) = common(&saved, text.as_bytes());
-        // New bytes belong to the module of the first changed byte.
-        let at = if at <= head {
-            at
-        } else if at >= text.len() - tail {
-            at + saved.len() - text.len()
-        } else {
-            head
+        let at = match *saved == *tree.source() {
+            true => enclosed(tree, tree, at),
+            false => enclosed(&rsc_syntax::parse(&saved, tree.edition()), tree, at),
         };
-        Some((saved, at, (head, tail)))
+        let ends = common(&saved, tree.source());
+        Some((saved, at, ends))
     }
 
     /// Map the cursor to its saved module. Member lookup also needs the saved file and the lengths of its equal ends.
@@ -1389,13 +1385,13 @@ impl Facts {
         &self,
         runtime: &rt::Context,
         holders: &[(usize, u32)],
-        (file, text): (&Path, &str),
+        (file, tree): (&Path, &rsc_syntax::SyntaxTree<'_>),
         at: usize,
     ) -> (Option<&Definition>, Option<(rt::Bytes, usize, usize)>) {
         if holders.is_empty() {
             return (None, None);
         }
-        let Some((saved, at, (head, tail))) = self.saved_at(runtime, (file, text), at).await else {
+        let Some((saved, at, (head, tail))) = self.saved_at(runtime, (file, tree), at).await else {
             return (None, None);
         };
         (self.module(holders, at), Some((saved, head, tail)))
@@ -1453,7 +1449,8 @@ impl Facts {
     }
 
     /// The module of the crate whose body holds byte `at` of the saved file that `holders` hold: the innermost one, else
-    /// the outermost one in that file, as for a byte after the last token of a module file.
+    /// the outermost one in that file, as for a byte after the last token of a module file. The first result gives it, as
+    /// it gives each local, because a definition has another `DefPathHash` in each compile of its crate.
     fn module(&self, holders: &[(usize, u32)], at: usize) -> Option<&Definition> {
         let at = u32::try_from(at).ok()?;
         let modules: Vec<(&Definition, Place)> = (holders.iter())
@@ -1471,7 +1468,7 @@ impl Facts {
         (modules.iter())
             .filter(|(_, head)| head.start <= at && at <= head.end)
             .min_by_key(size)
-            .or_else(|| modules.iter().max_by_key(size))
+            .or_else(|| modules.iter().rev().max_by_key(size))
             .map(|&(definition, _)| definition)
     }
 
@@ -1953,3 +1950,23 @@ fn docs(text: &str, start: usize) -> String {
     lines.reverse();
     lines.join("\n")
 }
+/// The end of the module of `saved` that the names of the inline modules around byte `at` of `tree` name. A module that
+/// `saved` lacks gives the module around it.
+fn enclosed(saved: &rsc_syntax::SyntaxTree<'_>, tree: &rsc_syntax::SyntaxTree<'_>, at: usize) -> usize {
+    let named = |node: rsc_syntax::SyntaxNode<'_>| match edit::head(node) {
+        (b"mod", Some(name)) if node.kind() == NodeKind::Item => Some(name.to_vec()),
+        _ => None,
+    };
+    let around = (tree.root().descendants()).filter(|node| node.range().start < at && at < node.range().end);
+    let (mut module, mut end) = (saved.root(), saved.source().len());
+    for name in around.filter_map(named) {
+        // A module can be in a function body.
+        let mut inner = module.child_nodes().chain(module.descendants().skip(1));
+        let Some(same) = inner.find(|&node| named(node).as_ref() == Some(&name)) else {
+            break;
+        };
+        (module, end) = (same, same.range().end - 1);
+    }
+    end
+}
+

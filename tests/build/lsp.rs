@@ -2905,14 +2905,14 @@ fn completion_knows_a_member_crate_that_no_item_names() {
 /// functions. A member that fits the place comes first: its name equals the struct field or the `let` that it fills,
 /// or its type is the `bool` that `if` or `||` after an operand expects. The `||` of a closure expects no `bool`.
 /// After an edit that gives a local another value, that local and each local that takes its value have the new type. Each
-/// other local keeps its type, also after a second edit.
+/// other local keeps its type, also after a second edit, and each place keeps its module.
 /// Catches a private field or method of another module or crate, a missing trait method or `Deref` step, a wrong type
 /// after a call or a field, a missing method of a primitive type or of a literal, a wrong group order, a new local with
-/// no type, the saved type of a local with another value, a lost type after an edit in another place, a list in a
-/// comment, a receiver after `:` or in parentheses with no type, a path head `Self`, `self`, `super` or a primitive type
-/// that names nothing, a private function of another module after a type, and a check of the fixture that ends with an
-/// internal error of rustc: with no diagnostic, the forced trimmed print of a binding of a variant or a method item asks
-/// for the trimmed paths.
+/// no type, the saved type of a local with another value, a lost type after an edit in another place, the module of
+/// that edit in place of the module of the cursor, a list in a comment, a receiver after `:` or in parentheses with no
+/// type, a path head `Self`, `self`, `super` or a primitive type that names nothing, a private function of another
+/// module after a type, and a check of the fixture that ends with an internal error of rustc: with no diagnostic, the
+/// forced trimmed print of a binding of a variant or a method item asks for the trimmed paths.
 /// Oracle: the visibility and method rules of the Rust reference applied by hand to the fixture, and the methods that
 /// the documentation of the standard library gives to `Vec`, `[T]`, `slice::Iter`, `String`, `str` and `u32`.
 #[test]
@@ -3140,3 +3140,11 @@ fn failed_check_keeps_facts(root: Scratch) {
     let reason = "a crate that this file needs has errors, so no check covers this file";
     assert!(errors.contains("SR8302") && errors.contains(reason), "{errors}");
 }
+        (
+            103,
+            "mod shapes",
+            "use std::fmt;\n\nmod shapes",
+            area,
+            "self::",
+            ("Square", 22),
+        ),

@@ -1095,7 +1095,7 @@ impl Facts {
         at: usize,
     ) -> Context<'r> {
         let holders = self.files.get(file).map_or(&[][..], Vec::as_slice);
-        let (module, saved) = self.cursor(runtime, holders, (file, text), at).await;
+        let (module, saved) = self.cursor(runtime, holders, (file, tree), at).await;
         let (_, prelude) = self.prelude(holders, edition);
         let prelude = prelude.and_then(|(_, module)| module);
         Context {

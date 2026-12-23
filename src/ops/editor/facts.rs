@@ -108,6 +108,18 @@ pub(crate) struct Symbol {
     pub(crate) container: String,
 }
 
+impl Symbol {
+    /// `definition` with its name at `place`.
+    fn of(definition: &Definition, place: Located) -> Self {
+        Self {
+            name: definition.name.clone(),
+            kind: definition.kind,
+            place,
+            container: (definition.path.rsplit_once("::")).map_or_else(String::new, |(parent, _)| parent.to_owned()),
+        }
+    }
+}
+
 /// An answer of the facts.
 #[derive(Debug)]
 pub(crate) enum Answer {
@@ -1453,12 +1465,7 @@ impl Facts {
             a.cmp(&b)
         });
         found.dedup_by(|a, b| a.2 == b.2);
-        let symbols = found.into_iter().take(SYMBOLS).map(|(_, definition, place)| Symbol {
-            name: definition.name.clone(),
-            kind: definition.kind,
-            place,
-            container: (definition.path.rsplit_once("::")).map_or_else(String::new, |(parent, _)| parent.to_owned()),
-        });
+        let symbols = (found.into_iter().take(SYMBOLS)).map(|(_, definition, place)| Symbol::of(definition, place));
         let symbols = Answer::Symbols(symbols.collect());
         self.edited(runtime, open, Changes::new(), symbols).await
     }

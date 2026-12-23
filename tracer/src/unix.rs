@@ -142,6 +142,34 @@ macro_rules! asking {
     };
 }
 
+/// Defines each hook that forwards its call and records the paths that the call writes. An entry gives the function of
+/// the C library, the result of a call that wrote, the recorder with its paths ([`written`] or [`made`]), and what to
+/// record after such a call.
+macro_rules! writes {
+    ($(
+        $(#[$attribute:meta])*
+        $name:ident($($argument:ident: $type:ty),+) -> $ok:pat => $record:ident($paths:expr) $(, $then:expr)?;
+    )+) => {$(
+        $(#[$attribute])*
+        #[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+        unsafe extern "C" fn $name($($argument: $type),+) -> c_int {
+            type Next = unsafe extern "C" fn($($type),+) -> c_int;
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            const NAME: &CStr =
+                // SAFETY: an identifier holds no NUL byte, and `concat!` adds one at the end.
+                unsafe { CStr::from_bytes_with_nul_unchecked(concat!(stringify!($name), "\0").as_bytes()) };
+            $record($paths, |result| matches!(result, $ok), || {
+                // SAFETY: the type is that of the function, and the caller keeps its contract.
+                let result = unsafe { call(&NEXT, NAME, -1, |next: Next| next($($argument),+)) };
+                $(if matches!(result, $ok) {
+                    $then;
+                })?
+                result
+            })
+        }
+    )+};
+}
+
 use host::{
     AT_EMPTY_PATH, AT_FDCWD, EINPROGRESS, ELF, ELOOP, ENAMETOOLONG, ENOSYS, GLOB_ABORTED, GLOB_ALTDIRFUNC,
     MAP_PRIVATE_ANONYMOUS, O_CLOEXEC, O_CREAT, O_DIRECTORY, O_EXCL, O_TRUNC, PRELOAD, RTLD_NOLOAD, moded,
@@ -2952,26 +2980,7 @@ type Ftw = unsafe extern "C" fn(*const c_char, *const c_void, c_int) -> c_int;
 type FtsOpen = unsafe extern "C" fn(*const *const c_char, c_int, *const c_void) -> *mut c_void;
 type Dlopen = unsafe extern "C" fn(*const c_char, c_int) -> *mut c_void;
 type OnePath = unsafe extern "C" fn(*const c_char) -> c_int;
-type PathMode = unsafe extern "C" fn(*const c_char, c_uint) -> c_int;
 type TwoPaths = unsafe extern "C" fn(*const c_char, *const c_char) -> c_int;
-type AtPath = unsafe extern "C" fn(c_int, *const c_char, c_int) -> c_int;
-type AtTwo = unsafe extern "C" fn(c_int, *const c_char, c_int, *const c_char) -> c_int;
-type AtLink = unsafe extern "C" fn(c_int, *const c_char, c_int, *const c_char, c_int) -> c_int;
-type AtTwoFlags = unsafe extern "C" fn(c_int, *const c_char, c_int, *const c_char, c_uint) -> c_int;
-#[cfg(target_os = "macos")]
-type TwoPathsFlags = unsafe extern "C" fn(*const c_char, *const c_char, c_uint) -> c_int;
-#[cfg(target_os = "macos")]
-type Attributes = unsafe extern "C" fn(*const c_char, *mut c_void, *mut c_void, usize, c_uint) -> c_int;
-type Symlinkat = unsafe extern "C" fn(*const c_char, c_int, *const c_char) -> c_int;
-type Truncate = unsafe extern "C" fn(*const c_char, i64) -> c_int;
-type AtModeFlags = unsafe extern "C" fn(c_int, *const c_char, c_uint, c_int) -> c_int;
-type PathTimes = unsafe extern "C" fn(*const c_char, *const c_void) -> c_int;
-type AtTimes = unsafe extern "C" fn(c_int, *const c_char, *const c_void, c_int) -> c_int;
-#[cfg(target_os = "macos")]
-type CloneAt = unsafe extern "C" fn(c_int, c_int, *const c_char, u32) -> c_int;
-type Template = unsafe extern "C" fn(*mut c_char) -> c_int;
-type TemplateWith = unsafe extern "C" fn(*mut c_char, c_int) -> c_int;
-type TemplateSuffixFlags = unsafe extern "C" fn(*mut c_char, c_int, c_int) -> c_int;
 type TemplateDir = unsafe extern "C" fn(*mut c_char) -> *mut c_char;
 type Getenv = unsafe extern "C" fn(*const c_char) -> *mut c_char;
 type Getcwd = unsafe extern "C" fn(*mut c_char, usize) -> *mut c_char;
@@ -3074,17 +3083,6 @@ unsafe extern "C" fn fopen(path: *const c_char, mode: *const c_char) -> *mut c_v
         // SAFETY: the type is that of `fopen`, the caller keeps its contract, and a served path ends with a NUL
         // byte.
         |_, path| unsafe { call(&NEXT, c"fopen", ptr::null_mut(), |next: Fopen| next(path, mode)) },
-    )
-}
-
-#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
-unsafe extern "C" fn creat(path: *const c_char, mode: c_uint) -> c_int {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    written(
-        [(AT_FDCWD, path)],
-        |&fd| fd >= 0,
-        // SAFETY: the type is that of `creat`, and the caller keeps its contract.
-        || unsafe { call(&NEXT, c"creat", -1, |next: PathMode| next(path, mode)) },
     )
 }
 
@@ -3414,325 +3412,72 @@ unsafe extern "C" fn fts_open(roots: *const *const c_char, options: c_int, compa
     }
 }
 
-#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
-unsafe extern "C" fn mkdir(path: *const c_char, mode: c_uint) -> c_int {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    written(
-        [(AT_FDCWD, path)],
-        |&result| result == 0,
-        // SAFETY: the type is that of `mkdir`, and the caller keeps its contract.
-        || unsafe { call(&NEXT, c"mkdir", -1, |next: PathMode| next(path, mode)) },
-    )
-}
+writes! {
+    creat(path: *const c_char, mode: c_uint) -> 0.. => written([(AT_FDCWD, path)]);
+    mkdir(path: *const c_char, mode: c_uint) -> 0 => written([(AT_FDCWD, path)]);
+    mkdirat(dirfd: c_int, path: *const c_char, mode: c_uint) -> 0 => written([(dirfd, path)]);
+    unlink(path: *const c_char) -> 0 => written([(AT_FDCWD, path)]);
+    unlinkat(dirfd: c_int, path: *const c_char, flags: c_int) -> 0 => written([(dirfd, path)]);
+    rmdir(path: *const c_char) -> 0 => written([(AT_FDCWD, path)]);
+    /// `remove`. glibc and musl remove the path through calls of their own, which pass each other hook. On macOS, the
+    /// hooks of `unlink` and `rmdir` see it.
+    #[cfg(target_os = "linux")]
+    remove(path: *const c_char) -> 0 => written([(AT_FDCWD, path)]);
+    rename(from: *const c_char, to: *const c_char) -> 0 => written([(AT_FDCWD, from), (AT_FDCWD, to)]);
+    renameat(from_dir: c_int, from: *const c_char, to_dir: c_int, to: *const c_char) -> 0
+        => written([(from_dir, from), (to_dir, to)]);
+    /// `renamex_np`, the `rename` of macOS with flags.
+    #[cfg(target_os = "macos")]
+    renamex_np(from: *const c_char, to: *const c_char, flags: c_uint) -> 0
+        => written([(AT_FDCWD, from), (AT_FDCWD, to)]);
+    /// `renameatx_np`, the `renameat` of macOS with flags.
+    #[cfg(target_os = "macos")]
+    renameatx_np(from_dir: c_int, from: *const c_char, to_dir: c_int, to: *const c_char, flags: c_uint) -> 0
+        => written([(from_dir, from), (to_dir, to)]);
+    symlink(target: *const c_char, path: *const c_char) -> 0 => written([(AT_FDCWD, path)]);
+    symlinkat(target: *const c_char, dirfd: c_int, path: *const c_char) -> 0 => written([(dirfd, path)]);
+    /// `link`. The source is linked (`K`): the run reads it, and the link moves its change time.
+    link(from: *const c_char, to: *const c_char) -> 0
+        => written([(AT_FDCWD, to)]), path_event(b'K', AT_FDCWD, from);
+    /// `linkat`, which `std::fs::hard_link` calls. With `AT_EMPTY_PATH`, the source is the open file `from_dir`, whose
+    /// open is in the record. Else the source is linked (`K`), as for `link`.
+    linkat(from_dir: c_int, from: *const c_char, to_dir: c_int, to: *const c_char, flags: c_int) -> 0
+        => written([(to_dir, to)]), if flags & AT_EMPTY_PATH == 0 { path_event(b'K', from_dir, from) };
+    /// `clonefile`: the clone of the file `from` at the new path `to`, with no `open` of either. A clone keeps the
+    /// change time of `from`, so `from` is an input.
+    #[cfg(target_os = "macos")]
+    clonefile(from: *const c_char, to: *const c_char, flags: c_uint) -> 0
+        => written([(AT_FDCWD, to)]), path_event(b'R', AT_FDCWD, from);
+    /// `clonefileat`: as [`clonefile`], with each path relative to its directory.
+    #[cfg(target_os = "macos")]
+    clonefileat(from_dir: c_int, from: *const c_char, to_dir: c_int, to: *const c_char, flags: c_uint) -> 0
+        => written([(to_dir, to)]), path_event(b'R', from_dir, from);
+    /// `fclonefileat`: the clone of an open file at a new path. `std::fs::copy` makes each copy on APFS with it, and
+    /// calls no `open` for the new file. The open of the source is in the record.
+    #[cfg(target_os = "macos")]
+    fclonefileat(source: c_int, dirfd: c_int, path: *const c_char, flags: u32) -> 0 => written([(dirfd, path)]);
+    truncate(path: *const c_char, len: i64) -> 0 => written([(AT_FDCWD, path)]);
 
-#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
-unsafe extern "C" fn mkdirat(dirfd: c_int, path: *const c_char, mode: c_int) -> c_int {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    written(
-        [(dirfd, path)],
-        |&result| result == 0,
-        // SAFETY: the type is that of `mkdirat`, and the caller keeps its contract.
-        || unsafe { call(&NEXT, c"mkdirat", -1, |next: AtPath| next(dirfd, path, mode)) },
-    )
-}
+    // Calls that change the mode or the times of a path. Each moves the change time of the path, which the stamp of an
+    // input holds. So each is a write.
+    chmod(path: *const c_char, mode: c_uint) -> 0 => written([(AT_FDCWD, path)]);
+    fchmodat(dirfd: c_int, path: *const c_char, mode: c_uint, flags: c_int) -> 0 => written([(dirfd, path)]);
+    utimes(path: *const c_char, times: *const c_void) -> 0 => written([(AT_FDCWD, path)]);
+    /// `utimensat`. On Linux, a null path names the open file `dirfd`, as `futimens` does. The hook records nothing for
+    /// it.
+    utimensat(dirfd: c_int, path: *const c_char, times: *const c_void, flags: c_int) -> 0
+        => written([(dirfd, path)]);
+    /// `setattrlist`, which changes the attributes of a path, such as its times or its mode. `std::fs::set_times` calls
+    /// it on macOS.
+    #[cfg(target_os = "macos")]
+    setattrlist(path: *const c_char, list: *mut c_void, buffer: *mut c_void, size: usize, options: c_uint) -> 0
+        => written([(AT_FDCWD, path)]);
 
-#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
-unsafe extern "C" fn unlink(path: *const c_char) -> c_int {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    written(
-        [(AT_FDCWD, path)],
-        |&result| result == 0,
-        // SAFETY: the type is that of `unlink`, and the caller keeps its contract.
-        || unsafe { call(&NEXT, c"unlink", -1, |next: OnePath| next(path)) },
-    )
-}
-
-#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
-unsafe extern "C" fn unlinkat(dirfd: c_int, path: *const c_char, flags: c_int) -> c_int {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    written(
-        [(dirfd, path)],
-        |&result| result == 0,
-        // SAFETY: the type is that of `unlinkat`, and the caller keeps its contract.
-        || unsafe { call(&NEXT, c"unlinkat", -1, |next: AtPath| next(dirfd, path, flags)) },
-    )
-}
-
-#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
-unsafe extern "C" fn rmdir(path: *const c_char) -> c_int {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    written(
-        [(AT_FDCWD, path)],
-        |&result| result == 0,
-        // SAFETY: the type is that of `rmdir`, and the caller keeps its contract.
-        || unsafe { call(&NEXT, c"rmdir", -1, |next: OnePath| next(path)) },
-    )
-}
-
-#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
-unsafe extern "C" fn rename(from: *const c_char, to: *const c_char) -> c_int {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    written(
-        [(AT_FDCWD, from), (AT_FDCWD, to)],
-        |&result| result == 0,
-        // SAFETY: the type is that of `rename`, and the caller keeps its contract.
-        || unsafe { call(&NEXT, c"rename", -1, |next: TwoPaths| next(from, to)) },
-    )
-}
-
-#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
-unsafe extern "C" fn renameat(from_dir: c_int, from: *const c_char, to_dir: c_int, to: *const c_char) -> c_int {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    written(
-        [(from_dir, from), (to_dir, to)],
-        |&result| result == 0,
-        // SAFETY: the type is that of `renameat`, and the caller keeps its contract.
-        || unsafe { call(&NEXT, c"renameat", -1, |next: AtTwo| next(from_dir, from, to_dir, to)) },
-    )
-}
-
-#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
-unsafe extern "C" fn symlink(target: *const c_char, path: *const c_char) -> c_int {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    written(
-        [(AT_FDCWD, path)],
-        |&result| result == 0,
-        // SAFETY: the type is that of `symlink`, and the caller keeps its contract.
-        || unsafe { call(&NEXT, c"symlink", -1, |next: TwoPaths| next(target, path)) },
-    )
-}
-
-/// `link`. The source is linked (`K`): the run reads it, and the link moves its change time.
-#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
-unsafe extern "C" fn link(from: *const c_char, to: *const c_char) -> c_int {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    written(
-        [(AT_FDCWD, to)],
-        |&result| result == 0,
-        || {
-            // SAFETY: the type is that of `link`, and the caller keeps its contract.
-            let result = unsafe { call(&NEXT, c"link", -1, |next: TwoPaths| next(from, to)) };
-            if result == 0 {
-                path_event(b'K', AT_FDCWD, from);
-            }
-            result
-        },
-    )
-}
-
-/// `linkat`, which `std::fs::hard_link` calls. With `AT_EMPTY_PATH`, the source is the open file `from_dir`, whose
-/// open is in the record. Else the source is linked (`K`), as for `link`.
-#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
-unsafe extern "C" fn linkat(
-    from_dir: c_int,
-    from: *const c_char,
-    to_dir: c_int,
-    to: *const c_char,
-    flags: c_int,
-) -> c_int {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    written(
-        [(to_dir, to)],
-        |&result| result == 0,
-        || {
-            // SAFETY: the type is that of `linkat`, and the caller keeps its contract.
-            let result = unsafe {
-                call(&NEXT, c"linkat", -1, |next: AtLink| {
-                    next(from_dir, from, to_dir, to, flags)
-                })
-            };
-            if result == 0 && flags & AT_EMPTY_PATH == 0 {
-                path_event(b'K', from_dir, from);
-            }
-            result
-        },
-    )
-}
-
-#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
-unsafe extern "C" fn symlinkat(target: *const c_char, dirfd: c_int, path: *const c_char) -> c_int {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    written(
-        [(dirfd, path)],
-        |&result| result == 0,
-        // SAFETY: the type is that of `symlinkat`, and the caller keeps its contract.
-        || unsafe { call(&NEXT, c"symlinkat", -1, |next: Symlinkat| next(target, dirfd, path)) },
-    )
-}
-
-#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
-unsafe extern "C" fn truncate(path: *const c_char, len: i64) -> c_int {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    written(
-        [(AT_FDCWD, path)],
-        |&result| result == 0,
-        // SAFETY: the type is that of `truncate`, and the caller keeps its contract.
-        || unsafe { call(&NEXT, c"truncate", -1, |next: Truncate| next(path, len)) },
-    )
-}
-
-/// `remove`. glibc and musl remove the path through calls of their own, which pass each other hook. On macOS, the
-/// hooks of `unlink` and `rmdir` see it.
-#[cfg(target_os = "linux")]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn remove(path: *const c_char) -> c_int {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    written(
-        [(AT_FDCWD, path)],
-        |&result| result == 0,
-        // SAFETY: the type is that of `remove`, and the caller keeps its contract.
-        || unsafe { call(&NEXT, c"remove", -1, |next: OnePath| next(path)) },
-    )
-}
-
-/// `renamex_np`, the `rename` of macOS with flags.
-#[cfg(target_os = "macos")]
-unsafe extern "C" fn renamex_np(from: *const c_char, to: *const c_char, flags: c_uint) -> c_int {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    written(
-        [(AT_FDCWD, from), (AT_FDCWD, to)],
-        |&result| result == 0,
-        // SAFETY: the type is that of `renamex_np`, and the caller keeps its contract.
-        || unsafe { call(&NEXT, c"renamex_np", -1, |next: TwoPathsFlags| next(from, to, flags)) },
-    )
-}
-
-/// `renameatx_np`, the `renameat` of macOS with flags.
-#[cfg(target_os = "macos")]
-unsafe extern "C" fn renameatx_np(
-    from_dir: c_int,
-    from: *const c_char,
-    to_dir: c_int,
-    to: *const c_char,
-    flags: c_uint,
-) -> c_int {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    written(
-        [(from_dir, from), (to_dir, to)],
-        |&result| result == 0,
-        // SAFETY: the type is that of `renameatx_np`, and the caller keeps its contract.
-        || unsafe {
-            call(&NEXT, c"renameatx_np", -1, |next: AtTwoFlags| {
-                next(from_dir, from, to_dir, to, flags)
-            })
-        },
-    )
-}
-
-/// `clonefile`: the clone of the file `from` at the new path `to`, with no `open` of either. A clone keeps the change
-/// time of `from`, so `from` is an input.
-#[cfg(target_os = "macos")]
-unsafe extern "C" fn clonefile(from: *const c_char, to: *const c_char, flags: c_uint) -> c_int {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    written(
-        [(AT_FDCWD, to)],
-        |&result| result == 0,
-        || {
-            // SAFETY: the type is that of `clonefile`, and the caller keeps its contract.
-            let result = unsafe { call(&NEXT, c"clonefile", -1, |next: TwoPathsFlags| next(from, to, flags)) };
-            if result == 0 {
-                path_event(b'R', AT_FDCWD, from);
-            }
-            result
-        },
-    )
-}
-
-/// `clonefileat`: as [`clonefile`], with each path relative to its directory.
-#[cfg(target_os = "macos")]
-unsafe extern "C" fn clonefileat(
-    from_dir: c_int,
-    from: *const c_char,
-    to_dir: c_int,
-    to: *const c_char,
-    flags: c_uint,
-) -> c_int {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    written(
-        [(to_dir, to)],
-        |&result| result == 0,
-        || {
-            // SAFETY: the type is that of `clonefileat`, and the caller keeps its contract.
-            let result = unsafe {
-                call(&NEXT, c"clonefileat", -1, |next: AtTwoFlags| {
-                    next(from_dir, from, to_dir, to, flags)
-                })
-            };
-            if result == 0 {
-                path_event(b'R', from_dir, from);
-            }
-            result
-        },
-    )
-}
-
-/// `fclonefileat`: the clone of an open file at a new path. `std::fs::copy` makes each copy on APFS with it, and
-/// calls no `open` for the new file. The open of the source is in the record.
-#[cfg(target_os = "macos")]
-unsafe extern "C" fn fclonefileat(source: c_int, dirfd: c_int, path: *const c_char, flags: u32) -> c_int {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    written(
-        [(dirfd, path)],
-        |&result| result == 0,
-        // SAFETY: the type is that of `fclonefileat`, and the caller keeps its contract.
-        || unsafe {
-            call(&NEXT, c"fclonefileat", -1, |next: CloneAt| {
-                next(source, dirfd, path, flags)
-            })
-        },
-    )
-}
-
-/// `mkstemp`: the template holds the name of the file after the call.
-#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
-unsafe extern "C" fn mkstemp(template: *mut c_char) -> c_int {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    made(
-        template,
-        |&fd| fd >= 0,
-        // SAFETY: the type is that of `mkstemp`, and the caller keeps its contract.
-        || unsafe { call(&NEXT, c"mkstemp", -1, |next: Template| next(template)) },
-    )
-}
-
-/// `mkostemp`: as [`mkstemp`], with the flags of an open.
-#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
-unsafe extern "C" fn mkostemp(template: *mut c_char, flags: c_int) -> c_int {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    made(
-        template,
-        |&fd| fd >= 0,
-        // SAFETY: the type is that of `mkostemp`, and the caller keeps its contract.
-        || unsafe { call(&NEXT, c"mkostemp", -1, |next: TemplateWith| next(template, flags)) },
-    )
-}
-
-/// `mkstemps`: as [`mkstemp`], with a suffix of `suffix` bytes after the `XXXXXX` of the template.
-#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
-unsafe extern "C" fn mkstemps(template: *mut c_char, suffix: c_int) -> c_int {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    made(
-        template,
-        |&fd| fd >= 0,
-        // SAFETY: the type is that of `mkstemps`, and the caller keeps its contract.
-        || unsafe { call(&NEXT, c"mkstemps", -1, |next: TemplateWith| next(template, suffix)) },
-    )
-}
-
-/// `mkostemps`: as [`mkstemps`], with the flags of an open.
-#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
-unsafe extern "C" fn mkostemps(template: *mut c_char, suffix: c_int, flags: c_int) -> c_int {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    made(
-        template,
-        |&fd| fd >= 0,
-        // SAFETY: the type is that of `mkostemps`, and the caller keeps its contract.
-        || unsafe {
-            call(&NEXT, c"mkostemps", -1, |next: TemplateSuffixFlags| {
-                next(template, suffix, flags)
-            })
-        },
-    )
+    // The template holds the name of the new file after the call. `suffix` counts its bytes after the `XXXXXX`.
+    mkstemp(template: *mut c_char) -> 0.. => made(template);
+    mkostemp(template: *mut c_char, flags: c_int) -> 0.. => made(template);
+    mkstemps(template: *mut c_char, suffix: c_int) -> 0.. => made(template);
+    mkostemps(template: *mut c_char, suffix: c_int, flags: c_int) -> 0.. => made(template);
 }
 
 /// `mkdtemp`: the template holds the name of the directory after the call.
@@ -3744,82 +3489,6 @@ unsafe extern "C" fn mkdtemp(template: *mut c_char) -> *mut c_char {
         |dir: &*mut c_char| !dir.is_null(),
         // SAFETY: the type is that of `mkdtemp`, and the caller keeps its contract.
         || unsafe { call(&NEXT, c"mkdtemp", ptr::null_mut(), |next: TemplateDir| next(template)) },
-    )
-}
-
-// Calls that change the mode or the times of a path. Each moves the change time of the path, which the stamp of an
-// input holds. So each is a write.
-
-#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
-unsafe extern "C" fn chmod(path: *const c_char, mode: c_uint) -> c_int {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    written(
-        [(AT_FDCWD, path)],
-        |&result| result == 0,
-        // SAFETY: the type is that of `chmod`, and the caller keeps its contract.
-        || unsafe { call(&NEXT, c"chmod", -1, |next: PathMode| next(path, mode)) },
-    )
-}
-
-#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
-unsafe extern "C" fn fchmodat(dirfd: c_int, path: *const c_char, mode: c_uint, flags: c_int) -> c_int {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    written(
-        [(dirfd, path)],
-        |&result| result == 0,
-        // SAFETY: the type is that of `fchmodat`, and the caller keeps its contract.
-        || unsafe {
-            call(&NEXT, c"fchmodat", -1, |next: AtModeFlags| {
-                next(dirfd, path, mode, flags)
-            })
-        },
-    )
-}
-
-#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
-unsafe extern "C" fn utimes(path: *const c_char, times: *const c_void) -> c_int {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    written(
-        [(AT_FDCWD, path)],
-        |&result| result == 0,
-        // SAFETY: the type is that of `utimes`, and the caller keeps its contract.
-        || unsafe { call(&NEXT, c"utimes", -1, |next: PathTimes| next(path, times)) },
-    )
-}
-
-/// `utimensat`. On Linux, a null path names the open file `dirfd`, as `futimens` does. The hook records nothing for
-/// it.
-#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
-unsafe extern "C" fn utimensat(dirfd: c_int, path: *const c_char, times: *const c_void, flags: c_int) -> c_int {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    written(
-        [(dirfd, path)],
-        |&result| result == 0,
-        // SAFETY: the type is that of `utimensat`, and the caller keeps its contract.
-        || unsafe { call(&NEXT, c"utimensat", -1, |next: AtTimes| next(dirfd, path, times, flags)) },
-    )
-}
-
-/// `setattrlist`, which changes the attributes of a path, such as its times or its mode. `std::fs::set_times` calls it
-/// on macOS.
-#[cfg(target_os = "macos")]
-unsafe extern "C" fn setattrlist(
-    path: *const c_char,
-    list: *mut c_void,
-    buffer: *mut c_void,
-    size: usize,
-    options: c_uint,
-) -> c_int {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    written(
-        [(AT_FDCWD, path)],
-        |&result| result == 0,
-        // SAFETY: the type is that of `setattrlist`, and the caller keeps its contract.
-        || unsafe {
-            call(&NEXT, c"setattrlist", -1, |next: Attributes| {
-                next(path, list, buffer, size, options)
-            })
-        },
     )
 }
 
@@ -5248,10 +4917,9 @@ mod glibc {
     };
 
     use super::{
-        AT_FDCWD, AtFlagsMode, AtTwoFlags, Call, ENOSYS, Fopen, FtsOpen, Ftw, GLOB_ABORTED, Getenv, Glob, Nftw,
-        Template, TemplateWith, Truncate, call, descriptor, descriptor_metadata, fd_stat, fopen_flags, gap, given,
-        globbed, made, mode, name_event, real::Open, record, replace, served_open, set_errno, socket, stat_call,
-        stat_flags, stat_relative, stat_result, tracing, written,
+        AT_FDCWD, AtFlagsMode, Call, ENOSYS, Fopen, FtsOpen, Ftw, GLOB_ABORTED, Getenv, Glob, Nftw, call, descriptor,
+        descriptor_metadata, fd_stat, fopen_flags, gap, given, globbed, made, mode, name_event, real::Open, record,
+        replace, served_open, set_errno, socket, stat_call, stat_flags, stat_relative, stat_result, tracing, written,
     };
 
     type PathFlags = unsafe extern "C" fn(*const c_char, c_int) -> c_int;
@@ -5375,61 +5043,15 @@ mod glibc {
         )
     }
 
-    /// `renameat2`, which GNU `mv`, `cp`, and `install` call.
-    #[unsafe(no_mangle)]
-    unsafe extern "C" fn renameat2(
-        from_dir: c_int,
-        from: *const c_char,
-        to_dir: c_int,
-        to: *const c_char,
-        flags: c_uint,
-    ) -> c_int {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        written(
-            [(from_dir, from), (to_dir, to)],
-            |&result| result == 0,
-            // SAFETY: the type is that of `renameat2`, and the caller keeps its contract.
-            || unsafe {
-                call(&NEXT, c"renameat2", -1, |next: AtTwoFlags| {
-                    next(from_dir, from, to_dir, to, flags)
-                })
-            },
-        )
-    }
+    writes! {
+        /// `renameat2`, which GNU `mv`, `cp`, and `install` call.
+        renameat2(from_dir: c_int, from: *const c_char, to_dir: c_int, to: *const c_char, flags: c_uint) -> 0
+            => written([(from_dir, from), (to_dir, to)]);
 
-    // The 64-bit names of a program with `_FILE_OFFSET_BITS=64`.
-
-    #[unsafe(no_mangle)]
-    unsafe extern "C" fn truncate64(path: *const c_char, len: i64) -> c_int {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        written(
-            [(AT_FDCWD, path)],
-            |&result| result == 0,
-            // SAFETY: the type is that of `truncate64`, and the caller keeps its contract.
-            || unsafe { call(&NEXT, c"truncate64", -1, |next: Truncate| next(path, len)) },
-        )
-    }
-
-    #[unsafe(no_mangle)]
-    unsafe extern "C" fn mkstemp64(template: *mut c_char) -> c_int {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        made(
-            template,
-            |&fd| fd >= 0,
-            // SAFETY: the type is that of `mkstemp64`, and the caller keeps its contract.
-            || unsafe { call(&NEXT, c"mkstemp64", -1, |next: Template| next(template)) },
-        )
-    }
-
-    #[unsafe(no_mangle)]
-    unsafe extern "C" fn mkostemp64(template: *mut c_char, flags: c_int) -> c_int {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        made(
-            template,
-            |&fd| fd >= 0,
-            // SAFETY: the type is that of `mkostemp64`, and the caller keeps its contract.
-            || unsafe { call(&NEXT, c"mkostemp64", -1, |next: TemplateWith| next(template, flags)) },
-        )
+        // The 64-bit names of a program with `_FILE_OFFSET_BITS=64`.
+        truncate64(path: *const c_char, len: i64) -> 0 => written([(AT_FDCWD, path)]);
+        mkstemp64(template: *mut c_char) -> 0.. => made(template);
+        mkostemp64(template: *mut c_char, flags: c_int) -> 0.. => made(template);
     }
 
     asking!(
@@ -6066,7 +5688,7 @@ mod glibc {
 /// The table of dyld: each function of the C library, and the function of this library that takes its place.
 #[cfg(target_os = "macos")]
 mod interpose {
-    use core::ffi::{CStr, c_char, c_int, c_void};
+    use core::ffi::{CStr, c_void};
 
     #[repr(C)]
     struct Pair {
@@ -6077,555 +5699,47 @@ mod interpose {
     // SAFETY: the table holds addresses of functions, which never change.
     unsafe impl Sync for Pair {}
 
-    unsafe extern "C" {
-        fn open(path: *const c_char, flags: c_int, ...) -> c_int;
-        fn openat();
-        fn fopen();
-        fn creat();
-        fn stat();
-        fn fstat();
-        fn lstat();
-        fn fstatat();
-        fn access();
-        fn faccessat();
-        fn readlink();
-        fn readlinkat();
-        #[link_name = "realpath$DARWIN_EXTSN"]
-        fn realpath();
-        fn opendir();
-        fn scandir();
-        fn fdopendir();
-        fn glob();
-        fn nftw();
-        fn ftw();
-        fn fts_open();
-        fn dlopen();
-        fn mkdir();
-        fn mkdirat();
-        fn unlink();
-        fn unlinkat();
-        fn rmdir();
-        fn rename();
-        fn renameat();
-        fn symlink();
-        fn link();
-        fn linkat();
-        fn symlinkat();
-        fn truncate();
-        fn renamex_np();
-        fn renameatx_np();
-        fn clonefile();
-        fn clonefileat();
-        fn mkostemp();
-        fn mkstemps();
-        fn mkostemps();
-        fn chmod();
-        fn fchmodat();
-        fn utimes();
-        fn utimensat();
-        fn setattrlist();
-        fn fclonefileat();
-        fn mkstemp();
-        fn mkdtemp();
-        fn getenv();
-        fn chdir();
-        fn fchdir();
-        fn connect();
-        fn getaddrinfo();
-        fn execve();
-        fn execv();
-        fn execvp();
-        fn posix_spawn();
-        fn posix_spawnp();
-        fn system();
-        fn popen();
-        fn _exit();
-        fn _Exit();
-        fn socket();
-        fn clock_gettime();
-        fn clock_gettime_nsec_np();
-        fn gettimeofday();
-        fn time();
-        fn timespec_get();
-        fn getentropy();
-        fn arc4random();
-        fn arc4random_buf();
-        fn arc4random_uniform();
-        fn CCRandomGenerateBytes();
-        fn CCRandomCopyBytes();
-        fn bind();
-        fn listen();
-        fn accept();
-        fn close();
-        fn sendto();
-        fn sendmsg();
-        #[link_name = "connect$NOCANCEL"]
-        fn connect_nocancel();
-        #[link_name = "accept$NOCANCEL"]
-        fn accept_nocancel();
-        #[link_name = "close$NOCANCEL"]
-        fn close_nocancel();
-        #[link_name = "sendto$NOCANCEL"]
-        fn sendto_nocancel();
-        #[link_name = "sendmsg$NOCANCEL"]
-        fn sendmsg_nocancel();
-        fn getcwd();
-        fn _NSGetEnviron() -> *mut *const *const c_char;
-        fn fcntl(fd: c_int, command: c_int, ...) -> c_int;
+    /// Defines the table. An entry gives a hook, and the symbol of its original when the hook has another name. dyld needs
+    /// only the address of an original, so no entry gives its type.
+    macro_rules! table {
+        ($($hook:ident $(= $symbol:literal)?),+ $(,)?) => {
+            unsafe extern "C" {
+                $($(#[link_name = $symbol])? static $hook: c_void;)+
+            }
+
+            /// The names of each entry: its hook, then its symbol.
+            const NAMES: [&[&str]; [$(stringify!($hook)),+].len()] = [$(&[stringify!($hook) $(, $symbol)?]),+];
+
+            #[used]
+            #[unsafe(link_section = "__DATA,__interpose")]
+            static TABLE: [Pair; NAMES.len()] =
+                [$(Pair { new: super::$hook as *const c_void, old: &raw const $hook }),+];
+        };
     }
 
-    /// The name of each original of the table, in its order.
-    static NAMES: [&CStr; 88] = [
-        c"open",
-        c"openat",
-        c"fopen",
-        c"creat",
-        c"stat",
-        c"fstat",
-        c"lstat",
-        c"fstatat",
-        c"access",
-        c"faccessat",
-        c"readlink",
-        c"readlinkat",
-        c"realpath$DARWIN_EXTSN",
-        c"opendir",
-        c"scandir",
-        c"fdopendir",
-        c"glob",
-        c"nftw",
-        c"ftw",
-        c"fts_open",
-        c"dlopen",
-        c"mkdir",
-        c"mkdirat",
-        c"unlink",
-        c"unlinkat",
-        c"rmdir",
-        c"rename",
-        c"renameat",
-        c"symlink",
-        c"link",
-        c"linkat",
-        c"symlinkat",
-        c"truncate",
-        c"renamex_np",
-        c"renameatx_np",
-        c"clonefile",
-        c"clonefileat",
-        c"mkostemp",
-        c"mkstemps",
-        c"mkostemps",
-        c"chmod",
-        c"fchmodat",
-        c"utimes",
-        c"utimensat",
-        c"setattrlist",
-        c"fclonefileat",
-        c"mkstemp",
-        c"mkdtemp",
-        c"getenv",
-        c"chdir",
-        c"fchdir",
-        c"connect",
-        c"getaddrinfo",
-        c"execve",
-        c"execv",
-        c"execvp",
-        c"posix_spawn",
-        c"posix_spawnp",
-        c"system",
-        c"popen",
-        c"_exit",
-        c"_Exit",
-        c"socket",
-        c"clock_gettime",
-        c"clock_gettime_nsec_np",
-        c"gettimeofday",
-        c"time",
-        c"timespec_get",
-        c"getentropy",
-        c"arc4random",
-        c"arc4random_buf",
-        c"arc4random_uniform",
-        c"CCRandomGenerateBytes",
-        c"CCRandomCopyBytes",
-        c"bind",
-        c"listen",
-        c"accept",
-        c"close",
-        c"sendto",
-        c"sendmsg",
-        c"connect$NOCANCEL",
-        c"accept$NOCANCEL",
-        c"close$NOCANCEL",
-        c"sendto$NOCANCEL",
-        c"sendmsg$NOCANCEL",
-        c"getcwd",
-        c"_NSGetEnviron",
-        c"fcntl",
-    ];
+    table! {
+        open, openat, fopen, creat, stat, fstat, lstat, fstatat, access, faccessat, readlink, readlinkat,
+        realpath = "realpath$DARWIN_EXTSN", opendir, scandir, fdopendir, glob, nftw, ftw, fts_open, dlopen,
+        mkdir, mkdirat, unlink, unlinkat, rmdir, rename, renameat, renamex_np, renameatx_np, symlink, symlinkat,
+        link, linkat, clonefile, clonefileat, fclonefileat, truncate, chmod, fchmodat, utimes, utimensat, setattrlist,
+        mkstemp, mkostemp, mkstemps, mkostemps, mkdtemp,
+        getenv, environ_hook = "_NSGetEnviron", getcwd, chdir, fchdir, fcntl_hook = "fcntl",
+        execve, execv, execvp, posix_spawn, posix_spawnp, system, popen, _exit, _Exit,
+        clock_gettime, clock_gettime_nsec_np, gettimeofday, time, timespec_get,
+        getentropy, arc4random, arc4random_buf, arc4random_uniform, CCRandomGenerateBytes, CCRandomCopyBytes,
+        getaddrinfo, socket, bind, listen, connect, accept, close, sendto, sendmsg,
+        connect_nocancel = "connect$NOCANCEL", accept_nocancel = "accept$NOCANCEL",
+        close_nocancel = "close$NOCANCEL", sendto_nocancel = "sendto$NOCANCEL",
+        sendmsg_nocancel = "sendmsg$NOCANCEL",
+    }
 
     /// The function of the C library that the table names `name`, or 0. dyld binds the table of this library to the C
     /// library itself.
     pub(crate) fn original(name: &CStr) -> usize {
-        (NAMES.iter().position(|known| *known == name)).map_or(0, |index| TABLE[index].old as usize)
+        let named = |names: &&[&str]| names.last().is_some_and(|known| known.as_bytes() == name.to_bytes());
+        NAMES
+            .iter()
+            .position(named)
+            .map_or(0, |index| TABLE[index].old as usize)
     }
-
-    #[used]
-    #[unsafe(link_section = "__DATA,__interpose")]
-    static TABLE: [Pair; 88] = [
-        Pair {
-            new: super::open as *const c_void,
-            old: open as *const c_void,
-        },
-        Pair {
-            new: super::openat as *const c_void,
-            old: openat as *const c_void,
-        },
-        Pair {
-            new: super::fopen as *const c_void,
-            old: fopen as *const c_void,
-        },
-        Pair {
-            new: super::creat as *const c_void,
-            old: creat as *const c_void,
-        },
-        Pair {
-            new: super::stat as *const c_void,
-            old: stat as *const c_void,
-        },
-        Pair {
-            new: super::fstat as *const c_void,
-            old: fstat as *const c_void,
-        },
-        Pair {
-            new: super::lstat as *const c_void,
-            old: lstat as *const c_void,
-        },
-        Pair {
-            new: super::fstatat as *const c_void,
-            old: fstatat as *const c_void,
-        },
-        Pair {
-            new: super::access as *const c_void,
-            old: access as *const c_void,
-        },
-        Pair {
-            new: super::faccessat as *const c_void,
-            old: faccessat as *const c_void,
-        },
-        Pair {
-            new: super::readlink as *const c_void,
-            old: readlink as *const c_void,
-        },
-        Pair {
-            new: super::readlinkat as *const c_void,
-            old: readlinkat as *const c_void,
-        },
-        Pair {
-            new: super::realpath as *const c_void,
-            old: realpath as *const c_void,
-        },
-        Pair {
-            new: super::opendir as *const c_void,
-            old: opendir as *const c_void,
-        },
-        Pair {
-            new: super::scandir as *const c_void,
-            old: scandir as *const c_void,
-        },
-        Pair {
-            new: super::fdopendir as *const c_void,
-            old: fdopendir as *const c_void,
-        },
-        Pair {
-            new: super::glob as *const c_void,
-            old: glob as *const c_void,
-        },
-        Pair {
-            new: super::nftw as *const c_void,
-            old: nftw as *const c_void,
-        },
-        Pair {
-            new: super::ftw as *const c_void,
-            old: ftw as *const c_void,
-        },
-        Pair {
-            new: super::fts_open as *const c_void,
-            old: fts_open as *const c_void,
-        },
-        Pair {
-            new: super::dlopen as *const c_void,
-            old: dlopen as *const c_void,
-        },
-        Pair {
-            new: super::mkdir as *const c_void,
-            old: mkdir as *const c_void,
-        },
-        Pair {
-            new: super::mkdirat as *const c_void,
-            old: mkdirat as *const c_void,
-        },
-        Pair {
-            new: super::unlink as *const c_void,
-            old: unlink as *const c_void,
-        },
-        Pair {
-            new: super::unlinkat as *const c_void,
-            old: unlinkat as *const c_void,
-        },
-        Pair {
-            new: super::rmdir as *const c_void,
-            old: rmdir as *const c_void,
-        },
-        Pair {
-            new: super::rename as *const c_void,
-            old: rename as *const c_void,
-        },
-        Pair {
-            new: super::renameat as *const c_void,
-            old: renameat as *const c_void,
-        },
-        Pair {
-            new: super::symlink as *const c_void,
-            old: symlink as *const c_void,
-        },
-        Pair {
-            new: super::link as *const c_void,
-            old: link as *const c_void,
-        },
-        Pair {
-            new: super::linkat as *const c_void,
-            old: linkat as *const c_void,
-        },
-        Pair {
-            new: super::symlinkat as *const c_void,
-            old: symlinkat as *const c_void,
-        },
-        Pair {
-            new: super::truncate as *const c_void,
-            old: truncate as *const c_void,
-        },
-        Pair {
-            new: super::renamex_np as *const c_void,
-            old: renamex_np as *const c_void,
-        },
-        Pair {
-            new: super::renameatx_np as *const c_void,
-            old: renameatx_np as *const c_void,
-        },
-        Pair {
-            new: super::clonefile as *const c_void,
-            old: clonefile as *const c_void,
-        },
-        Pair {
-            new: super::clonefileat as *const c_void,
-            old: clonefileat as *const c_void,
-        },
-        Pair {
-            new: super::mkostemp as *const c_void,
-            old: mkostemp as *const c_void,
-        },
-        Pair {
-            new: super::mkstemps as *const c_void,
-            old: mkstemps as *const c_void,
-        },
-        Pair {
-            new: super::mkostemps as *const c_void,
-            old: mkostemps as *const c_void,
-        },
-        Pair {
-            new: super::chmod as *const c_void,
-            old: chmod as *const c_void,
-        },
-        Pair {
-            new: super::fchmodat as *const c_void,
-            old: fchmodat as *const c_void,
-        },
-        Pair {
-            new: super::utimes as *const c_void,
-            old: utimes as *const c_void,
-        },
-        Pair {
-            new: super::utimensat as *const c_void,
-            old: utimensat as *const c_void,
-        },
-        Pair {
-            new: super::setattrlist as *const c_void,
-            old: setattrlist as *const c_void,
-        },
-        Pair {
-            new: super::fclonefileat as *const c_void,
-            old: fclonefileat as *const c_void,
-        },
-        Pair {
-            new: super::mkstemp as *const c_void,
-            old: mkstemp as *const c_void,
-        },
-        Pair {
-            new: super::mkdtemp as *const c_void,
-            old: mkdtemp as *const c_void,
-        },
-        Pair {
-            new: super::getenv as *const c_void,
-            old: getenv as *const c_void,
-        },
-        Pair {
-            new: super::chdir as *const c_void,
-            old: chdir as *const c_void,
-        },
-        Pair {
-            new: super::fchdir as *const c_void,
-            old: fchdir as *const c_void,
-        },
-        Pair {
-            new: super::connect as *const c_void,
-            old: connect as *const c_void,
-        },
-        Pair {
-            new: super::getaddrinfo as *const c_void,
-            old: getaddrinfo as *const c_void,
-        },
-        Pair {
-            new: super::execve as *const c_void,
-            old: execve as *const c_void,
-        },
-        Pair {
-            new: super::execv as *const c_void,
-            old: execv as *const c_void,
-        },
-        Pair {
-            new: super::execvp as *const c_void,
-            old: execvp as *const c_void,
-        },
-        Pair {
-            new: super::posix_spawn as *const c_void,
-            old: posix_spawn as *const c_void,
-        },
-        Pair {
-            new: super::posix_spawnp as *const c_void,
-            old: posix_spawnp as *const c_void,
-        },
-        Pair {
-            new: super::system as *const c_void,
-            old: system as *const c_void,
-        },
-        Pair {
-            new: super::popen as *const c_void,
-            old: popen as *const c_void,
-        },
-        Pair {
-            new: super::_exit as *const c_void,
-            old: _exit as *const c_void,
-        },
-        Pair {
-            new: super::_Exit as *const c_void,
-            old: _Exit as *const c_void,
-        },
-        Pair {
-            new: super::socket as *const c_void,
-            old: socket as *const c_void,
-        },
-        Pair {
-            new: super::clock_gettime as *const c_void,
-            old: clock_gettime as *const c_void,
-        },
-        Pair {
-            new: super::clock_gettime_nsec_np as *const c_void,
-            old: clock_gettime_nsec_np as *const c_void,
-        },
-        Pair {
-            new: super::gettimeofday as *const c_void,
-            old: gettimeofday as *const c_void,
-        },
-        Pair {
-            new: super::time as *const c_void,
-            old: time as *const c_void,
-        },
-        Pair {
-            new: super::timespec_get as *const c_void,
-            old: timespec_get as *const c_void,
-        },
-        Pair {
-            new: super::getentropy as *const c_void,
-            old: getentropy as *const c_void,
-        },
-        Pair {
-            new: super::arc4random as *const c_void,
-            old: arc4random as *const c_void,
-        },
-        Pair {
-            new: super::arc4random_buf as *const c_void,
-            old: arc4random_buf as *const c_void,
-        },
-        Pair {
-            new: super::arc4random_uniform as *const c_void,
-            old: arc4random_uniform as *const c_void,
-        },
-        Pair {
-            new: super::CCRandomGenerateBytes as *const c_void,
-            old: CCRandomGenerateBytes as *const c_void,
-        },
-        Pair {
-            new: super::CCRandomCopyBytes as *const c_void,
-            old: CCRandomCopyBytes as *const c_void,
-        },
-        Pair {
-            new: super::bind as *const c_void,
-            old: bind as *const c_void,
-        },
-        Pair {
-            new: super::listen as *const c_void,
-            old: listen as *const c_void,
-        },
-        Pair {
-            new: super::accept as *const c_void,
-            old: accept as *const c_void,
-        },
-        Pair {
-            new: super::close as *const c_void,
-            old: close as *const c_void,
-        },
-        Pair {
-            new: super::sendto as *const c_void,
-            old: sendto as *const c_void,
-        },
-        Pair {
-            new: super::sendmsg as *const c_void,
-            old: sendmsg as *const c_void,
-        },
-        Pair {
-            new: super::connect_nocancel as *const c_void,
-            old: connect_nocancel as *const c_void,
-        },
-        Pair {
-            new: super::accept_nocancel as *const c_void,
-            old: accept_nocancel as *const c_void,
-        },
-        Pair {
-            new: super::close_nocancel as *const c_void,
-            old: close_nocancel as *const c_void,
-        },
-        Pair {
-            new: super::sendto_nocancel as *const c_void,
-            old: sendto_nocancel as *const c_void,
-        },
-        Pair {
-            new: super::sendmsg_nocancel as *const c_void,
-            old: sendmsg_nocancel as *const c_void,
-        },
-        Pair {
-            new: super::getcwd as *const c_void,
-            old: getcwd as *const c_void,
-        },
-        Pair {
-            new: super::environ_hook as *const c_void,
-            old: _NSGetEnviron as *const c_void,
-        },
-        Pair {
-            new: super::fcntl_hook as *const c_void,
-            old: fcntl as *const c_void,
-        },
-    ];
 }

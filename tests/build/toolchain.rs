@@ -244,9 +244,9 @@ fn sr_run_runs_one_crate_with_the_environment_of_cargo_run() {
 /// Writes into `dir` a dist of the pinned toolchain: its `rustc`, the `rust-std`, the `cargo`, the `rustfmt`, and the
 /// `clippy` of its host, and its `rust-src`, each from the files of the rustup list of the component, with the channel
 /// manifest of its date and its `.sha256` file. As in the manifests of the dist, `rustfmt` and `clippy` are renames of
-/// their `-preview` packages. Gives the host.
+/// their `-preview` packages. `more` names other components of the host. Gives the host.
 #[cfg(unix)]
-fn pinned_dist(dir: &Path) -> String {
+fn pinned_dist(dir: &Path, more: &[&str]) -> String {
     let sysroot = Path::new(pinned::sysroot());
     let verbose = Command::new(sysroot.join("bin/rustc")).arg("-vV").output().unwrap();
     let verbose = String::from_utf8(verbose.stdout).unwrap();
@@ -273,7 +273,7 @@ fn pinned_dist(dir: &Path) -> String {
         ("clippy-preview", host),
         ("rust-src", "*"),
     ];
-    for (component, target) in components {
+    for (component, target) in components.into_iter().chain(more.iter().map(|&name| (name, host))) {
         let (top, list) = match target {
             "*" => (format!("{component}-nightly"), format!("manifest-{component}")),
             _ => (
@@ -342,7 +342,12 @@ fn installing(scratch: &Path, project: &Path, word: &str) -> Command {
 #[test]
 fn a_build_script_and_a_test_run_the_tools_of_the_locked_toolchain() {
     let scratch = scratch::Scratch::new("cargo-of-the-lock").unwrap();
-    pinned_dist(&scratch.join("dist"));
+    let more: &[&str] = if cfg!(feature = "toolchain") {
+        &["rustc-dev"]
+    } else {
+        &[]
+    };
+    pinned_dist(&scratch.join("dist"), more);
     let project = scratch.join("probe");
     let write = |path: &str, text: &str| {
         fs::create_dir_all(project.join(path).parent().unwrap()).unwrap();
@@ -433,7 +438,69 @@ fn a_build_script_and_a_test_run_the_tools_of_the_locked_toolchain() {
         let reply = server.formats(&super::lsp::uri_of(&project.join("src/lib.rs")), "fn  f() {}\n");
         assert!(reply.contains(r#""newText":"fn f() {}\n""#), "{reply}");
         server.close();
+        one_save_gives_the_facts(&scratch, &project);
     }
+}
+
+/// Contract: a toolchain with no `rustc-dev` gives compiler facts after a save in an editor, with no manual step. The
+/// check of the save passes without them. Then the server fetches the component from the dist, builds the fact collector,
+/// and checks again. The component goes after the build. A failed fetch gives its reason in the log and to a request, and
+/// the next save tries again. The `sr test` of the caller fetched nothing. Catches a save that a missing dist fails, a
+/// request with no reason, a second manual step after the fetch, and 400 MB that stay in the store. Oracle: the place of
+/// `one`, counted by hand, and the files of the store.
+#[cfg(all(unix, feature = "toolchain"))]
+fn one_save_gives_the_facts(scratch: &Path, project: &Path) {
+    // The areas of the store with an entry of `rustc-dev`, or with a collector.
+    let library = format!(
+        "{}sr_facts{}",
+        std::env::consts::DLL_PREFIX,
+        std::env::consts::DLL_SUFFIX
+    );
+    let made = || {
+        let mut areas = vec!["components", "files", "drivers"];
+        areas.retain(|area| {
+            let entries = fs::read_dir(scratch.join("store/toolchains-v1").join(area));
+            (entries.into_iter().flatten().flatten()).any(|entry| {
+                entry.file_name().to_str().unwrap().contains("rustc-dev") || entry.path().join(&library).exists()
+            })
+        });
+        areas
+    };
+    assert_eq!(made(), [""; 0]);
+    let text = "pub fn one() -> u8 {\n    1\n}\n\npub fn two() -> u8 {\n    one() + one()\n}\n";
+    fs::write(project.join("src/lib.rs"), text).unwrap();
+    let date = pinned::channel().strip_prefix("nightly-").unwrap();
+    let mut archives = fs::read_dir(scratch.join("dist").join(date))
+        .unwrap()
+        .map(|entry| entry.unwrap().path());
+    let archive = archives
+        .find(|path| path.display().to_string().contains("/rustc-dev-"))
+        .unwrap();
+    let away = scratch.join("away");
+    fs::rename(&archive, &away).unwrap();
+    let mut server = super::lsp::Server::of(installing(scratch, project, "lsp"));
+    server.initialize("utf-8");
+    let uri = super::lsp::uri_of(&project.join("src/lib.rs"));
+    server.saves(&uri, text);
+    let reason = server.pushed("window/logMessage").get("message").text().to_owned();
+    let place = format!(r#"{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":5,"character":5}}}}"#);
+    let reply = server.reply("textDocument/definition", &place);
+    assert!(
+        reason.contains(&archive.display().to_string()) && reply.contains(reason.lines().next().unwrap()),
+        "{reason}\n{reply}"
+    );
+    fs::rename(&away, &archive).unwrap();
+    server.notify(
+        "textDocument/didSave",
+        &format!(r#"{{"textDocument":{{"uri":"{uri}"}}}}"#),
+    );
+    // The check and the fetch of each save, then the check that gives the facts.
+    server.ended(5);
+    let reply = server.reply("textDocument/definition", &place);
+    let range = r#""range":{"start":{"line":0,"character":7},"end":{"line":0,"character":10}}"#;
+    assert!(reply.contains(range), "{reply}");
+    server.close();
+    assert_eq!(made(), ["drivers"]);
 }
 
 /// Contract: each view of a toolchain that subrosa installs holds each component that the root
@@ -448,7 +515,7 @@ fn a_build_script_and_a_test_run_the_tools_of_the_locked_toolchain() {
 #[test]
 fn a_view_holds_the_declared_parts_and_a_lacked_standard_library_names_its_key() {
     let scratch = scratch::Scratch::new("declared-parts").unwrap();
-    let host = pinned_dist(&scratch.join("dist"));
+    let host = pinned_dist(&scratch.join("dist"), &[]);
     let pin = pinned::channel();
     let project = scratch.join("parts");
     fs::create_dir_all(project.join("src")).unwrap();

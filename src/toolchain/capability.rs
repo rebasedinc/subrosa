@@ -104,6 +104,7 @@ const SCHEMA: [(&str, Needs); 16] = [
             nightly: false,
         },
     ),
+    // What the fact collector needs. The collector in the store, which `rustc-dev` built, counts too.
     (
         "rustc-dev",
         Needs::Component {

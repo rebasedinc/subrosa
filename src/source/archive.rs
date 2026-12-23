@@ -628,9 +628,7 @@ impl Writer {
         prepare: impl FnOnce(&Self) -> T,
         receipt: impl FnOnce(T, Vec<PathBuf>),
     ) -> Result<PathBuf, Refused> {
-        self.close()?;
-        #[cfg(windows)]
-        self.link()?;
+        self.end()?;
         let prepared = prepare(&self);
         let root = (self.root.take()).ok_or_else(|| Refused::Io(io::Error::other("no tree")))?;
         match fs::rename(&root, tree) {
@@ -797,6 +795,18 @@ impl Writer {
         Ok(())
     }
 
+    /// Finishes the files and the links of the tree. Gives its temporary directory, which goes when the writer drops.
+    ///
+    /// # Errors
+    ///
+    /// A write fails.
+    pub(crate) fn end(&mut self) -> Result<&Path, Refused> {
+        self.close()?;
+        #[cfg(windows)]
+        self.link()?;
+        Ok(self.root())
+    }
+
     /// Finishes without publication. Gives `take` each file and link, its path after the prefix, tree-digest data,
     /// and temporary path. Then removes the temporary directory.
     ///
@@ -807,9 +817,7 @@ impl Writer {
         mut self,
         mut take: impl FnMut(&str, &Node, &Path) -> Result<(), Refused>,
     ) -> Result<(), Refused> {
-        self.close()?;
-        #[cfg(windows)]
-        self.link()?;
+        self.end()?;
         let root = self.root();
         (self.nodes.iter()).try_for_each(|(path, node)| take(path, node, &root.join(path)))
     }

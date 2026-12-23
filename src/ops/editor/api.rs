@@ -91,6 +91,15 @@ pub(super) fn failed(file: &Path) -> PathBuf {
     file.with_extension("failed")
 }
 
+/// The variables of a compile that the editor starts: `env`, without those that select what the collector writes. Its
+/// output depends only on its inputs.
+pub(super) fn variables(env: &FastMap<String, String>) -> Vec<(OsString, OsString)> {
+    env.iter()
+        .filter(|(name, _)| !matches!(name.as_str(), "RUSTC_BOOTSTRAP" | "SR_FACTS_API"))
+        .map(|(name, value)| (name.into(), value.into()))
+        .collect()
+}
+
 /// Runs each of `jobs` at once, each on a token of the runtime, with `rustc`, which loads the collector at `collector`,
 /// and the variables `env`. A compile that fails leaves its record ([`failed`]). A compile that does not start or end
 /// leaves no file, so a later save tries again.
@@ -139,12 +148,8 @@ async fn one(runtime: &rt::Context, (rustc, collector, env): (&Path, &Path, &Fas
     args.extend([backend, "-o".into(), private.join("libsr_api.rmeta").into()]);
     args.extend(job.args);
     args.push(private.join("sr_api.rs").into());
-    // The output depends only on the metadata, so the compile takes the variables of the editor. A stable compiler takes
-    // the option of the collector only with `RUSTC_BOOTSTRAP`.
-    let mut vars: Vec<(OsString, OsString)> = (env.iter())
-        .filter(|(name, _)| !matches!(name.as_str(), "RUSTC_BOOTSTRAP" | "SR_FACTS_API"))
-        .map(|(name, value)| (name.into(), value.into()))
-        .collect();
+    let mut vars = variables(env);
+    // A stable compiler takes the option of the collector only with `RUSTC_BOOTSTRAP`.
     vars.extend([
         ("RUSTC_BOOTSTRAP".into(), "1".into()),
         ("SR_FACTS_API".into(), job.crates.into()),

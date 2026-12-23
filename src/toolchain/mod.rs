@@ -38,6 +38,7 @@ use crate::{
         Cx, Failure, Query, Value,
         inputs::{self, Digest, DirEntries, EnvOs, PathKind, Probe, RealPath, kind_value, probe},
     },
+    evidence::collected,
     format::{
         lock,
         semver::Version,
@@ -887,13 +888,20 @@ impl Query for Find {
             .to_owned();
         // rustc writes `unknown` when it was built without a commit.
         let date = identity.field("commit-date").filter(|&date| date != "unknown");
-        let components = components.as_deref().map(|bytes| String::from_utf8_lossy(bytes));
+        let mut components = components.map_or_else(String::new, |bytes| String::from_utf8_lossy(&bytes).into_owned());
+        // The store can hold the fact collector of a toolchain with no `rustc-dev` ([`collector::fetch`]).
+        if let Some(store) = cx.store().map(|store| Store::new(store.to_path_buf())) {
+            let library = store.toolchains(&collected::file(&collected::key(&identity.digest())));
+            if cx.get::<PathKind>(&library).await?.is_some() {
+                components.extend(["\nrustc-dev-", &host]);
+            }
+        }
         let gcc_ld = rustlib.join(&host).join("bin").join("gcc-ld");
         let listed = cx.get::<DirEntries>(&gcc_ld).await?;
         let wrappers: Vec<&str> = (listed.as_ref().as_ref()).map_or_else(Vec::new, |entries| {
             entries.into_iter().filter_map(|entry| entry.name.to_str()).collect()
         });
-        let found = (components.as_deref().unwrap_or_default(), wrappers.as_slice());
+        let found = (components.as_str(), wrappers.as_slice());
         let capabilities = Capabilities::of(&release, date, &host, found);
         Ok(Toolchain {
             origin: located.origin,

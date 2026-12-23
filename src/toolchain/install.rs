@@ -62,6 +62,11 @@ const DECODE: f64 = 23e6;
 /// The bytes of the gzip archive of a component for each byte of its xz archive.
 const RATIO: f64 = 1.6;
 
+/// An archive with no directory of a component.
+const NO_COMPONENT: Refused = Refused::Tar(tar::Error {
+    rule: "the archive holds no component",
+});
+
 /// A path of the sysroot of a component, as its record holds it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Item {
@@ -441,7 +446,7 @@ pub(crate) fn no_dist() -> Diagnostic {
 }
 
 /// SR5002: a file effect of the toolchains of the store failed.
-fn stored(error: &io::Error) -> Diagnostic {
+pub(super) fn stored(error: &io::Error) -> Diagnostic {
     Diagnostic::error("SR5002", format!("the store failed: {error}"))
 }
 
@@ -502,6 +507,26 @@ pub(crate) async fn install(
     counts.installed.fetch_add(1, Ordering::Release);
     drop(lock);
     Ok(record)
+}
+
+/// The files of `component` in a private directory of `store`, which goes when the writer drops. No record names them, so
+/// no toolchain has them.
+///
+/// # Errors
+///
+/// Those of [`download`].
+#[cfg(feature = "editor")]
+pub(super) async fn unpacked(
+    runtime: &rt::Context,
+    place: (&Net, &Store, &Location),
+    component: &Component,
+) -> Result<(archive::Writer, PathBuf), Diagnostic> {
+    let end = |extract: Extract| {
+        let mut writer = extract.writer.ok_or(NO_COMPONENT)?;
+        let root = writer.end()?.to_owned();
+        Ok((writer, root))
+    };
+    download(runtime, place, (component, 1), &Counts::default(), end).await
 }
 
 /// What `end` makes of the files of `component`, which come from its archive in `dist`. `downloads` counts the downloads
@@ -711,11 +736,7 @@ impl Extract {
     /// Ends the writer, and moves each file of the component to `files/` under its digest, where no equal file is. The
     /// record of the component.
     fn finish(self) -> Result<Record, Refused> {
-        let Some(writer) = self.writer else {
-            return Err(Refused::Tar(tar::Error {
-                rule: "the archive holds no component",
-            }));
-        };
+        let writer = self.writer.ok_or(NO_COMPONENT)?;
         let (mut made, mut record) = (FastSet::default(), Vec::new());
         writer.take(|path, node, at| {
             let item = match *node {

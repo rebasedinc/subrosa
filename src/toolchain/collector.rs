@@ -1,5 +1,5 @@
 //! The fact collector of a toolchain (`evidence::collected`): one build for each key, beside the other drivers of the
-//! toolchains in the store.
+//! toolchains in the store. Only its build needs `rustc-dev`. A compile that loads it holds the library of rustc.
 
 use std::{
     ffi::OsString,
@@ -7,6 +7,15 @@ use std::{
     time::Duration,
 };
 
+#[cfg(feature = "editor")]
+use super::{Component, MANIFEST, Toolchain, component, install};
+#[cfg(feature = "editor")]
+use crate::{
+    diagnostic::Diagnostic,
+    format::toml,
+    source::{Location, archive},
+    sys::net::client::Net,
+};
 use crate::{
     digest::B3,
     evidence::collected,
@@ -33,6 +42,83 @@ pub(crate) async fn library(
         Some(built) => built.then_some(library),
         None => build(runtime, (rustc, host), &[sysroot.join("lib")], library).await,
     }
+}
+
+/// Gives the store the collector of `toolchain`, which its `rustc` builds with the variables `host`. The build reads
+/// `rustc-dev` from a private directory. `dist` gives that component, as the channel manifest in the sysroot names it.
+/// One process does this work at a time, and `shown` takes its start and its end.
+///
+/// # Errors
+///
+/// SR2001 for a toolchain whose sysroot names no `rustc-dev`, SR5002 for a store that fails, SR8302 for a collector
+/// that does not build, and each error of the download.
+#[cfg(feature = "editor")]
+pub(crate) async fn fetch(
+    runtime: &rt::Context,
+    (net, store, dist): (&Net, &Store, &Location),
+    (toolchain, host): (&Toolchain, &[(OsString, OsString)]),
+    shown: impl AsyncFn(bool),
+) -> Result<(), Diagnostic> {
+    let key = collected::key(&toolchain.identity.digest());
+    let failed = |error: std::io::Error| install::stored(&error);
+    let found = place(runtime, store, &key).await;
+    let (library, built) =
+        found.ok_or_else(|| failed(std::io::Error::other("it has no directory for the fact collector")))?;
+    if built.is_none() {
+        let component = named(runtime, toolchain).await?;
+        shown(true).await;
+        let work = async {
+            let made = |library: &Path| known(library).is_some();
+            // `None` for a collector that a peer built.
+            let Some(lock) = archive::exclusive(runtime, &library, made).await.map_err(failed)? else {
+                return Ok(());
+            };
+            let unpacked = install::unpacked(runtime, (net, store, dist), &component).await;
+            let (files, root) = unpacked.map_err(|mut error| {
+                // The help of a download names commands that do not fetch this component.
+                error.help.clear();
+                error.help("compiler facts need this component one time for each toolchain. The next save tries again")
+            })?;
+            let crates = root.join("lib/rustlib").join(&toolchain.host).join("lib");
+            let search = [toolchain.sysroot.join("lib"), crates];
+            build(runtime, (&toolchain.rustc, host), &search, library.clone()).await;
+            runtime.release(files).await;
+            drop(lock);
+            Ok(())
+        };
+        let ended = work.await;
+        shown(false).await;
+        ended?;
+    }
+    let read = move || match known(&library) {
+        Some(true) => Ok(()),
+        _ => Err((collected::unbuilt(&library))
+            .unwrap_or_else(|| Diagnostic::error("SR8302", "the build of the fact collector did not end"))),
+    };
+    runtime.blocking(0, read).await
+}
+
+/// The component `rustc-dev` of `toolchain`, from the channel manifest in its sysroot.
+///
+/// # Errors
+///
+/// SR2001 for a sysroot that names no such component, as that of a system package.
+#[cfg(feature = "editor")]
+async fn named(runtime: &rt::Context, toolchain: &Toolchain) -> Result<Component, Diagnostic> {
+    let manifest = toolchain.sysroot.join("lib/rustlib").join(MANIFEST);
+    let host = toolchain.host.clone();
+    let read = move || {
+        let bytes = std::fs::read(manifest).ok()?;
+        component(&toml::parse(&bytes).ok()?, "rustc-dev", &host).ok()?
+    };
+    runtime.blocking(1 << 20, read).await.ok_or_else(|| {
+        let message = format!(
+            "compiler facts need `rustc-dev`, and no dist gives it for the toolchain at `{}`: use a toolchain that rustup \
+             or subrosa installs",
+            toolchain.sysroot.display()
+        );
+        Diagnostic::error("SR2001", message)
+    })
 }
 
 /// The path of the collector of `key` in a directory that exists, and what [`known`] gives for it. `None` for a store

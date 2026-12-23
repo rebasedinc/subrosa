@@ -10,12 +10,13 @@ use std::{
 use tokio::sync::{mpsc, oneshot};
 
 use super::{
-    Call, Client, EXIT_FAILED, Encoding, Environment, Failed, Fault, Format, LIMIT, MESSAGE_BYTES, Parsed, Saved,
-    Session, inputs, message, rt,
+    Call, Client, EXIT_FAILED, Encoding, Environment, Failed, Fault, Format, LIMIT, MESSAGE_BYTES, Parsed, Request,
+    Saved, Session, Toolchain, Value, inputs, message, rt,
 };
 use crate::{
     diagnostic::Diagnostic,
     format::json::{self, Writer},
+    ops::editor,
 };
 
 type Incoming = Result<Call, Fault>;
@@ -208,9 +209,9 @@ pub(super) fn log(reason: impl std::fmt::Display) -> String {
     })
 }
 
-/// The messages that begin or end the progress `work` of the saved checks. Each progress has its own token.
-fn progress(work: u32, begin: bool) -> Vec<String> {
-    let token = format!("sr/check/{work}");
+/// The messages that begin or end progress `work` of `title`. Each progress has its own token.
+fn progress(title: &str, work: u32, begin: bool) -> Vec<String> {
+    let token = format!("{title}/{work}");
     let mut texts = Vec::new();
     if begin {
         texts.push(message::request(&token, "window/workDoneProgress/create", |out| {
@@ -227,7 +228,7 @@ fn progress(work: u32, begin: bool) -> Vec<String> {
         out.string(if begin { "begin" } else { "end" });
         if begin {
             out.key("title");
-            out.string("sr check");
+            out.string(title);
         }
         out.object_end();
     }));
@@ -240,8 +241,46 @@ enum Phase {
     Shutdown,
 }
 
-async fn run(client: &mut Client<'_>) -> io::Result<()> {
-    let (mut inbox, writer) = pipes()?;
+/// How a fetch of a fact collector ended.
+type Fetched = Result<(), Vec<Diagnostic>>;
+
+/// Fetches the fact collector of each toolchain that `asked` gives, with progress for a client that shows it, and sends
+/// each end. The log gets each new reason of a failure one time. This work runs beside the messages, so no check and no
+/// answer waits for a download. It stops with the connection.
+async fn fetches(
+    (runtime, request): (&rt::Context, &Request<'_>),
+    writer: mpsc::Sender<Output>,
+    mut asked: rt::Receiver<(Value<Toolchain>, bool)>,
+    ended: rt::Sender<Fetched>,
+) {
+    let (mut work, mut logged) = (0_u32, String::new());
+    while let Some((toolchain, shows)) = asked.next().await {
+        work = work.wrapping_add(1);
+        // A stalled client also stops the messages, which report it.
+        let shown = async |begin| {
+            for text in progress("sr fetch rustc-dev", work, begin)
+                .into_iter()
+                .filter(|_| shows)
+            {
+                drop(send(&writer, text).await);
+            }
+        };
+        let end = Box::pin(editor::collect(runtime, request, &toolchain, shown)).await;
+        let reason = end.as_ref().err().and_then(|errors| errors.first().map(super::logged));
+        // A request that follows the log gets the same reason.
+        ended.send(end);
+        if let Some(reason) = reason.filter(|reason| *reason != logged) {
+            drop(send(&writer, log(&reason)).await);
+            logged = reason;
+        }
+    }
+}
+
+async fn run(
+    client: &mut Client<'_>,
+    (mut inbox, writer): (Inbox, mpsc::Sender<Output>),
+    (asks, mut ended): (rt::Sender<(Value<Toolchain>, bool)>, rt::Receiver<Fetched>),
+) -> io::Result<()> {
     let mut phase = Phase::Start;
     let mut check: Option<Saved<'_>> = None;
     // The progress of the saved checks: its number, and whether the client shows it now.
@@ -253,13 +292,20 @@ async fn run(client: &mut Client<'_>) -> io::Result<()> {
         if client.progress && shown != check.is_some() {
             shown = check.is_some();
             work = work.wrapping_add(u32::from(shown));
-            for text in progress(work, shown) {
+            for text in progress("sr check", work, shown) {
                 send(&writer, text).await?;
             }
         }
         // The compiler runs in other processes. Syntax requests keep their order and deadlines.
         let packet = match &mut check {
-            None => inbox.next().await?,
+            None => match rt::until(ended.next(), inbox.next()).await {
+                Ok(packet) => packet?,
+                Err(end) => {
+                    client.fetched(end.unwrap_or(Ok(())));
+                    check = client.check();
+                    continue;
+                }
+            },
             Some(saved) => match rt::until(saved.next(), inbox.next()).await {
                 Ok(packet) => packet?,
                 Err(None) => {
@@ -274,6 +320,9 @@ async fn run(client: &mut Client<'_>) -> io::Result<()> {
                     }
                     // The progress of the check also covers the public names that completion reads.
                     client.publish(&saved.start).await;
+                    if let Some(toolchain) = client.lacking() {
+                        asks.send((toolchain, client.progress));
+                    }
                     let texts = client.checked(&saved.start, outcome);
                     check = client.check();
                     for text in texts {
@@ -421,8 +470,16 @@ pub(in crate::cli) async fn serve(
 ) -> Result<(), Failed> {
     let inputs = inputs(parsed)?;
     let session = Session::new(runtime);
+    let request = inputs.request();
     let mut client = Client::new(runtime, &session, inputs.request(), Encoding::default());
-    run(&mut client)
-        .await
+    let work = async {
+        let (inbox, writer) = pipes()?;
+        let ((asks, asked), (ends, ended)) = (rt::channel(), rt::channel());
+        let fetches = fetches((runtime, &request), writer.clone(), asked, ends);
+        // The messages hold the sender of each question, so the fetches never end first.
+        let messages = run(&mut client, (inbox, writer), (asks, ended));
+        rt::until(fetches, messages).await.unwrap_or(Ok(()))
+    };
+    work.await
         .map_err(|error| crate::cli::fail(Diagnostic::error("SR8301", error.to_string()), EXIT_FAILED))
 }

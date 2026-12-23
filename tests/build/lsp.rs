@@ -121,8 +121,17 @@ impl Server {
         }
     }
 
+    /// Waits until the server ended `count` pieces of work. Keeps each message that comes before.
+    pub(super) fn ended(&mut self, count: usize) {
+        while self.works.1 < count {
+            if let Some(body) = self.message(120) {
+                self.pushed.push_back(body);
+            }
+        }
+    }
+
     /// Opens the document `uri` with the text `text`, saves it, and waits for its clean check.
-    fn saves(&mut self, uri: &str, text: &str) {
+    pub(super) fn saves(&mut self, uri: &str, text: &str) {
         self.notify("textDocument/didOpen", &opened(uri, text));
         self.notify(
             "textDocument/didSave",
@@ -136,18 +145,23 @@ impl Server {
         self.checked();
     }
 
-    fn call(&mut self, method: &str, params: &str) -> Json {
+    /// The reply to `method` with `params`, also a declined one.
+    pub(super) fn reply(&mut self, method: &str, params: &str) -> String {
         self.send(&format!(
             r#"{{"jsonrpc":"2.0","method":"{method}","id":"pull","params":{params}}}"#
         ));
         // A compiler result can arrive before the reply.
-        let body = loop {
+        loop {
             let body = self.receive();
             if body.contains(r#""id":"pull""#) {
                 break body;
             }
             self.pushed.push_back(body);
-        };
+        }
+    }
+
+    fn call(&mut self, method: &str, params: &str) -> Json {
+        let body = self.reply(method, params);
         assert!(!body.contains(r#""error":{"#), "{body}");
         let reply = Json::parse(&body);
         assert_eq!(reply.get("id").text(), "pull");
@@ -155,7 +169,7 @@ impl Server {
     }
 
     /// The parameters of the next message that the server starts. A cold compile can outlast a syntax reply.
-    fn pushed(&mut self, method: &str) -> Json {
+    pub(super) fn pushed(&mut self, method: &str) -> Json {
         let body = loop {
             if let Some(body) = self.pushed.pop_front().or_else(|| self.message(120)) {
                 break body;
@@ -167,7 +181,7 @@ impl Server {
         Json::parse(params.unwrap_or_else(|| panic!("{body}")))
     }
 
-    fn notify(&mut self, method: &str, params: &str) {
+    pub(super) fn notify(&mut self, method: &str, params: &str) {
         self.send(&format!(r#"{{"jsonrpc":"2.0","method":"{method}","params":{params}}}"#));
     }
 

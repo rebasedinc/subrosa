@@ -21,7 +21,7 @@ use rsc_syntax::{Element, Kind, NodeKind};
 use super::api;
 use crate::{
     diagnostic::Diagnostic,
-    engine::{Engine, Failure, Query, inputs::FileDigest},
+    engine::{Engine, Failure, Query, Value, inputs::FileDigest},
     evidence::{
         Coverage, Known,
         collected::{self, Collected, Definition, Place, Target},
@@ -33,7 +33,7 @@ use crate::{
     project::{self, Edition, config},
     store::Store,
     sys::{fs::EntryKind, rt},
-    toolchain::{Mode, no_dist},
+    toolchain::{Find, Mode, Toolchain, no_dist},
 };
 
 mod calls;
@@ -262,8 +262,10 @@ pub(crate) struct Facts {
     api: Decoded,
     /// The crates that each unit of the plan can name: each extern name with its library, then each crate of the sysroot.
     externs: Externs,
-    /// Each compile of public names whose file the store lacks, with the `rustc` and the collector that run it.
-    jobs: (Vec<api::Job>, Option<(PathBuf, PathBuf)>),
+    /// Each compile of public names whose file the store lacks.
+    jobs: Vec<api::Job>,
+    /// The toolchain of the plan, the path of its fact collector, and whether its checks load it.
+    compiler: Option<(Value<Toolchain>, PathBuf, bool)>,
     /// A saved check ended, so a unit can have a new result in the store.
     checked: bool,
     /// The directory and the edition of each package of the project.
@@ -441,23 +443,19 @@ impl Facts {
             .collect();
         // An editor request selects the toolchain of the project for the host, which the query of the records found.
         let selection = (*self.engine.get::<project::Selected>(runtime, &key.0).await?).clone();
-        let rustc = (self.engine.get::<crate::toolchain::Find>(runtime, &selection).await?)
-            .rustc
-            .clone();
+        let toolchain = self.engine.get::<Find>(runtime, &selection).await?;
         let (store, held, collector) = (
             Store::new(self.store.clone()),
             std::mem::take(&mut self.api),
             lowering.collector,
         );
-        let (externs, api, jobs) = runtime
+        let library = store.toolchains(&collected::file(&collected::key(&toolchain.identity.digest())));
+        self.compiler = Some((toolchain, library, collector.is_some()));
+        (self.externs, self.api, self.jobs) = runtime
             .blocking(0, move || {
                 public(&store, collector.as_ref(), (&linked, &producers), held)
             })
             .await;
-        (self.externs, self.api) = (externs, api);
-        let library = collector
-            .map(|collector| Store::new(self.store.clone()).toolchains(&crate::evidence::collected::file(&collector)));
-        self.jobs = (jobs, library.map(|library| (rustc, library)));
         self.root = root.dir.to_path_buf();
         self.files.clear();
         self.reach.clear();
@@ -527,7 +525,8 @@ impl Facts {
             packages: BTreeMap::new(),
             api: BTreeMap::new(),
             externs: Vec::new(),
-            jobs: (Vec::new(), None),
+            jobs: Vec::new(),
+            compiler: None,
             checked: false,
             editions: Vec::new(),
             key: None,
@@ -540,12 +539,12 @@ impl Facts {
     /// compile wrote (task 14a, D2 step 2). The editor calls it after a saved check, so no read for an answer starts a
     /// compile. A file that exceeds the buffers of the runtime stays out.
     pub(crate) async fn publish(&mut self, runtime: &rt::Context, env: &FastMap<String, String>) {
-        let (jobs, compiler) = std::mem::take(&mut self.jobs);
-        if let Some((rustc, collector)) = &compiler
+        let jobs = std::mem::take(&mut self.jobs);
+        if let Some((toolchain, collector, _)) = &self.compiler
             && !jobs.is_empty()
         {
             let files: Vec<PathBuf> = jobs.iter().map(|job| job.file().to_owned()).collect();
-            api::run(runtime, (rustc, collector, env), jobs).await;
+            api::run(runtime, (&toolchain.rustc, collector, env), jobs).await;
             let read = move || {
                 let decoded = files
                     .into_iter()
@@ -561,7 +560,12 @@ impl Facts {
                 }
             }
         }
-        self.jobs.1 = compiler;
+    }
+
+    /// The toolchain of the checks, when they load no fact collector and [`super::collect`] can give it.
+    pub(crate) fn lacking(&self) -> Option<&Value<Toolchain>> {
+        let (toolchain, _, loaded) = self.compiler.as_ref()?;
+        (!loaded && collected::supports(&toolchain.release)).then_some(toolchain)
     }
 
     /// Takes the end of a saved check: the next read takes the results of the store again.
@@ -826,23 +830,27 @@ impl Facts {
             .collect()
     }
 
-    /// Why the check of a file gave no facts: the collector did not build for its toolchain, with the first error of
-    /// rustc from the record of that build, or the toolchain lacks `rustc-dev`.
+    /// Why the check of a file gave no facts: the toolchain is too old for the collector, the collector did not build
+    /// for it, or no editor has fetched the collector yet.
     async fn factless(&self, runtime: &rt::Context) -> Diagnostic {
-        let record = (self.jobs.1.as_ref()).and_then(|(_, library)| Some(library.parent()?.join(collected::FAILED)));
-        if let Some(record) = record
-            && let (_, Ok((_, Some(bytes)))) = runtime.read(record.clone()).await
-        {
-            let text = String::from_utf8_lossy(&bytes);
-            let first = (text.lines())
-                .find(|line| line.starts_with("error"))
-                .or_else(|| text.lines().next());
-            return declined("the fact collector did not build for this toolchain")
-                .note(first.unwrap_or_default().to_owned())
-                .help(format!("read {}", record.display()));
+        if let Some((toolchain, library, loaded)) = &self.compiler {
+            if !collected::supports(&toolchain.release) {
+                let release = &toolchain.release;
+                return declined(&format!(
+                    "compiler facts need rustc 1.100 or later, and this project uses {release}"
+                ));
+            }
+            let library = library.clone();
+            let unbuilt = runtime.blocking(0, move || collected::unbuilt(&library)).await;
+            if let Some(unbuilt) = unbuilt {
+                return unbuilt;
+            }
+            if !loaded {
+                return declined("the store has no fact collector for this toolchain")
+                    .help("save the file in an editor that uses `sr lsp`, which fetches the collector one time");
+            }
         }
         declined("the check of this file gave no compiler facts")
-            .help("facts need rustc 1.100 or later with `rustc-dev`")
     }
 
     /// The answer of `asked` for local number `local` of the edited function of `file`, whose name holds byte `at` of

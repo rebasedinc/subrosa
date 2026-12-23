@@ -25,6 +25,13 @@ use crate::{
     sys::rt,
     toolchain::Mode,
 };
+#[cfg(feature = "editor")]
+use crate::{
+    source::Location,
+    store::Store,
+    sys::net::client::Net,
+    toolchain::{Toolchain, collector},
+};
 
 /// The kinds of the request of an editor: each kind of `--kind`, as the `--all-targets` check of rust-analyzer. So the
 /// test module of each root package has its test-deps.
@@ -58,6 +65,26 @@ pub(crate) async fn saved(
     early: (&OnceLock<PathBuf>, Arc<Feed>),
 ) -> (PathBuf, Answer<Build>) {
     checked(runtime, request, others, None, Some(early)).await
+}
+
+/// Gives the store the fact collector of `toolchain` ([`collector::fetch`]), with the machine settings and the variables
+/// of `request`. `shown` takes the start and the end of a download.
+#[cfg(feature = "editor")]
+pub(crate) async fn collect(
+    runtime: &rt::Context,
+    request: &Request<'_>,
+    toolchain: &Toolchain,
+    shown: impl AsyncFn(bool),
+) -> Result<(), Vec<Diagnostic>> {
+    let machine = query::machine_of(runtime, request).await?;
+    let dist = project::config::value(&machine.settings, "dist").filter(|dist| !dist.is_empty());
+    let (Some(store), Some(dist)) = (machine.store, dist) else {
+        return Err(vec![crate::toolchain::no_dist()]);
+    };
+    let place = (&Net::new(machine.net), &Store::new(store), &Location::parse(dist));
+    let env = api::variables(&request.env.vars);
+    let fetched = collector::fetch(runtime, place, (toolchain, &env), shown).await;
+    fetched.map_err(|error| vec![error])
 }
 
 async fn checked(

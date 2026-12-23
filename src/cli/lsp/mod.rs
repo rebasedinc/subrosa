@@ -3,6 +3,7 @@
 //! The result of that check replaces the compiler diagnostics that the client shows for its project.
 //! Before that result, a file shows its errors when rustc reports them. A client with work progress sees when the
 //! saved checks start and when the last result is complete.
+//! The first check without compiler facts starts the fetch of the fact collector of its toolchain, beside the messages.
 //! A client that does not pull diagnostics gets one list for each open document: its compiler diagnostics, then the
 //! syntax diagnostics of its version. A change of a watched project file starts the saved check, as a save does.
 
@@ -27,6 +28,7 @@ use super::{EXIT_FAILED, EXIT_USAGE, Environment, Failed, Format, args::Parsed, 
 use crate::{
     diagnostic::Diagnostic,
     digest::B3,
+    engine::Value,
     exec::{Feed, Given},
     format::json::Writer,
     format::rustc::Span,
@@ -40,6 +42,7 @@ use crate::{
     },
     project,
     sys::{fs, rt},
+    toolchain::Toolchain,
 };
 use message::{Call, Fault, object, string};
 use text::{Encoding, Lines};
@@ -358,6 +361,8 @@ struct Client<'s> {
     shown: BTreeMap<PathBuf, Shown>,
     /// The compiler facts of the last request for them.
     facts: Option<Facts>,
+    /// The fetch of the fact collector that the checks lack: the saved document that started it, or why it failed.
+    fetch: Option<Result<String, Vec<Diagnostic>>>,
     /// The number of texts that the documents of the connection had.
     texts: u64,
 }
@@ -379,6 +384,7 @@ impl<'s> Client<'s> {
             saved: Vec::new(),
             shown: BTreeMap::new(),
             facts: None,
+            fetch: None,
             texts: 0,
         }
     }
@@ -445,6 +451,42 @@ impl<'s> Client<'s> {
         if let Ok(mut facts) = read {
             facts.publish(self.runtime, &self.request.env.vars).await;
             self.facts = Some(facts);
+        }
+    }
+
+    /// The toolchain whose fact collector a fetch must give after a check without it. `None` while a fetch runs.
+    fn lacking(&mut self) -> Option<Value<Toolchain>> {
+        let toolchain = self.facts.as_ref()?.lacking()?.clone();
+        if matches!(self.fetch, Some(Ok(_))) {
+            return None;
+        }
+        self.fetch = Some(Ok(self.saved.first()?.clone()));
+        Some(toolchain)
+    }
+
+    /// Takes the end of a fetch. With the collector, the document that started it waits for one more check.
+    fn fetched(&mut self, end: Result<(), Vec<Diagnostic>>) {
+        let started = self.fetch.take().and_then(Result::ok);
+        if let Err(errors) = end {
+            self.fetch = Some(Err(errors));
+            return;
+        }
+        if let Some(facts) = &mut self.facts {
+            facts.checked();
+        }
+        let reader = started.and_then(|uri| self.reader(&uri));
+        self.saved.extend(reader);
+    }
+
+    /// The fault of a declined request for facts. While the checks lack their fact collector, its fetch gives the reason.
+    fn declined(&self, error: Diagnostic) -> Fault {
+        let lacking = self.facts.as_ref().is_some_and(|facts| facts.lacking().is_some());
+        match self.fetch.as_ref().filter(|_| lacking) {
+            Some(Ok(_)) => Fault::failed(
+                "SR8302: `sr` fetches `rustc-dev` for this toolchain, and the check after it gives the compiler facts",
+            ),
+            Some(Err(errors)) => failed(errors),
+            None => failed(&[error]),
         }
     }
 
@@ -843,7 +885,7 @@ impl<'s> Client<'s> {
             document = (&file, saved.as_deref().ok_or(Fault::STALE)?, None);
         }
         let answer = coded.answer(self.runtime, facts, &open, document, self.encoding).await;
-        let answer = answer.map_err(|error| failed(std::slice::from_ref(&error)))?;
+        let answer = answer.map_err(|error| self.declined(error))?;
         render::coded(&answer, self.encoding, self.offsets)
     }
 
@@ -851,7 +893,6 @@ impl<'s> Client<'s> {
     /// that gives that name its new spelling, after the compiler checked the edit in a copy of the project. Each edit
     /// names the version of its open document, so the client declines the edit of a document that changed.
     async fn rename(&mut self, call: &Call) -> Result<String, Fault> {
-        let declined = |error: Diagnostic| failed(std::slice::from_ref(&error));
         let uri = call.uri().ok_or(Fault::PARAMS)?;
         let buffer = self.open.get(uri.as_ref()).ok_or(Fault::STALE)?;
         let [position, new] = object(&call.params, ["position", "newName"]).ok_or(Fault::PARAMS)?;
@@ -868,7 +909,8 @@ impl<'s> Client<'s> {
             .collect();
         let read = Facts::read(self.facts.take(), self.runtime, &self.request, (&buffer.path, &others)).await;
         let facts = self.facts.insert(read.map_err(|errors| failed(&errors))?);
-        let mut target = (facts.renamable(self.runtime, &open, document).await).map_err(declined)?;
+        let target = facts.renamable(self.runtime, &open, document).await;
+        let mut target = target.map_err(|error| self.declined(error))?;
         if call.method == "textDocument/prepareRename" {
             return Ok(render::renamable(&target.name, self.encoding));
         }
@@ -880,13 +922,14 @@ impl<'s> Client<'s> {
             let plan = (buffer.path.as_path(), others.as_slice());
             let wide = held.widened(self.runtime, &self.request, plan, &definition).await;
             let facts = self.facts.insert(wide.map_err(|errors| failed(&errors))?);
-            target = (facts.renamable(self.runtime, &open, document).await).map_err(declined)?;
+            let wide = facts.renamable(self.runtime, &open, document).await;
+            target = wide.map_err(|error| self.declined(error))?;
         }
         let facts = self.facts.as_ref().ok_or(Fault::STALE)?;
         let edit = facts
             .rename(self.runtime, &self.request, target, (&new, self.moves))
             .await;
-        let edit = edit.map_err(declined)?;
+        let edit = edit.map_err(|error| self.declined(error))?;
         let version = |file: &Path| (self.open.values().find(|doc| doc.path == file)).map(|doc| doc.version);
         render::renamed(&edit, self.encoding, version)
     }

@@ -20,7 +20,7 @@ Pending saves in the same directory can share one check.
    | IntelliJ IDEA without the Rust plugin | Install the LSP4IJ plugin. Add a language server from the template in `editors/jetbrains` of the Subrosa repository. |
    | Neovim 0.11 or later | Add `vim.lsp.config('sr', { cmd = { 'sr', 'lsp' }, filetypes = { 'rust' } })` and `vim.lsp.enable('sr')` to your configuration. |
    | Helix | In `languages.toml`, add a language server `sr` with `command = "sr"` and `args = ["lsp"]`, and select it for Rust. |
-   | Vim 9 | Start `sr lsp` from an LSP plugin for Rust files, or use the plugin in the Subrosa repository at `editors/vim`. |
+   | Vim 9 | Start `sr lsp` from an LSP plugin for Rust files. The plugin at `editors/vim` in the Subrosa repository gives diagnostics and quick fixes only. |
 
 4. Open a trusted project and save a Rust file. A save can run build scripts and procedural macros.
    VS Code and Cursor disable the extension in untrusted workspaces.

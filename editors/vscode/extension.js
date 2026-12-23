@@ -130,8 +130,11 @@ function connect() {
   const signatureInformation = { parameterInformation: { labelOffsetSupport: true } };
   const capabilities = {
     window: { workDoneProgress: true },
-    textDocument: { signatureHelp: { signatureInformation } },
-    workspace: { inlayHint: { refreshSupport: true } },
+    textDocument: { rename: { prepareSupport: true }, signatureHelp: { signatureInformation } },
+    workspace: {
+      inlayHint: { refreshSupport: true },
+      workspaceEdit: { documentChanges: true, resourceOperations: ['rename'] },
+    },
   };
   conn.request('initialize', { processId: process.pid, rootUri: null, capabilities }).then((reply) => {
     conn.ready = true;
@@ -173,6 +176,32 @@ async function ask(method, params, token, convert, quiet) {
     }
     return undefined;
   }
+}
+
+// The converted answer of a rename. VS Code shows the message of an `Error` at the name.
+async function rename(method, params, token, convert) {
+  const result = await server?.request(method, params, token).catch((error) => {
+    throw new Error(error.message);
+  });
+  return result && convert(result);
+}
+
+// The edit of a rename: the changes of each document, then the files that move. The server read each open document at its
+// version, and each other file from the disk. A newer text refuses the edit.
+function changes({ documentChanges }) {
+  const all = new vscode.WorkspaceEdit();
+  for (const { textDocument, edits, oldUri, newUri } of documentChanges) {
+    if (oldUri) {
+      all.renameFile(vscode.Uri.parse(oldUri), vscode.Uri.parse(newUri));
+      continue;
+    }
+    const uri = vscode.Uri.parse(textDocument.uri);
+    const shown = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString());
+    const { version } = textDocument;
+    if (version === null ? shown?.isDirty : version !== shown?.version) throw new Error('A file changed during the rename.');
+    all.set(uri, edits.map(edit));
+  }
+  return all;
 }
 
 // Registers each operation that the server gives, one time.
@@ -230,6 +259,10 @@ function register(caps) {
       onDidChangeInlayHints: hinted.event,
       provideInlayHints: (d, r, t) =>
         ask('textDocument/inlayHint', { ...document(d), range: span(r) }, t, (hints) => hints.map(hint), true),
+    }),
+    caps.renameProvider && l.registerRenameProvider(RUST, {
+      prepareRename: (d, p, t) => rename('textDocument/prepareRename', at(d, p), t, range),
+      provideRenameEdits: (d, p, newName, t) => rename('textDocument/rename', { ...at(d, p), newName }, t, changes),
     }),
     caps.workspaceSymbolProvider && l.registerWorkspaceSymbolProvider({
       provideWorkspaceSymbols: (query, t) => ask('workspace/symbol', { query }, t,

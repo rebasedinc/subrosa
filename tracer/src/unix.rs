@@ -41,6 +41,7 @@ mod host {
     /// The clock that stamps a change of a file: `CLOCK_REALTIME_COARSE`.
     pub(crate) const STAMP: c_int = 5;
     pub(crate) const AT_FDCWD: c_int = -100;
+    pub(crate) type Device = u64;
     pub(crate) const AT_EMPTY_PATH: c_int = 0x1000;
     pub(crate) const O_CREAT: c_int = 0o100;
     pub(crate) const O_EXCL: c_int = 0o200;
@@ -90,6 +91,7 @@ mod host {
     /// The clock that stamps a change of a file: `CLOCK_REALTIME`.
     pub(crate) const STAMP: c_int = 0;
     pub(crate) const AT_FDCWD: c_int = -2;
+    pub(crate) type Device = i32;
     pub(crate) const AT_EMPTY_PATH: c_int = 0x400;
     pub(crate) const O_CREAT: c_int = 0x200;
     pub(crate) const O_EXCL: c_int = 0x800;
@@ -142,10 +144,10 @@ macro_rules! asking {
     };
 }
 
-/// Defines each hook that forwards its call and records the paths that the call writes. An entry gives the function of
-/// the C library, the result of a call that wrote, the recorder with its paths ([`written`] or [`made`]), and what to
-/// record after such a call.
-macro_rules! writes {
+/// Defines each hook that forwards its call one time and records the paths of the call. An entry gives the function of
+/// the C library, the result of a call that succeeded, the recorder with its paths ([`written`], [`made`] or
+/// [`scanned`]), and what to record after such a call.
+macro_rules! hooks {
     ($(
         $(#[$attribute:meta])*
         $name:ident($($argument:ident: $type:ty),+) -> $ok:pat => $record:ident($paths:expr) $(, $then:expr)?;
@@ -171,7 +173,7 @@ macro_rules! writes {
 }
 
 use host::{
-    AT_EMPTY_PATH, AT_FDCWD, EINPROGRESS, ELF, ELOOP, ENAMETOOLONG, ENOSYS, GLOB_ABORTED, GLOB_ALTDIRFUNC,
+    AT_EMPTY_PATH, AT_FDCWD, Device, EINPROGRESS, ELF, ELOOP, ENAMETOOLONG, ENOSYS, GLOB_ABORTED, GLOB_ALTDIRFUNC,
     MAP_PRIVATE_ANONYMOUS, O_CLOEXEC, O_CREAT, O_DIRECTORY, O_EXCL, O_TRUNC, PRELOAD, RTLD_NOLOAD, moded,
 };
 
@@ -1563,6 +1565,14 @@ fn refused(dirfd: c_int, path: *const c_char, error: c_int) {
     }
 }
 
+/// Runs `call`, which lists the directory `path`, relative to the directory `dirfd`, and records the listing, or the
+/// lookup that failed.
+fn scanned((dirfd, path): (c_int, *const c_char), ok: impl Fn(&c_int) -> bool, call: impl FnOnce() -> c_int) -> c_int {
+    let result = call();
+    path_event(if ok(&result) { b'L' } else { FAILED }, dirfd, path);
+    result
+}
+
 /// Runs `call`, which makes a file or a directory from the template `template` and writes its name into the template,
 /// and records the write as [`written`] does. The event holds the template before the call, with the tag `-`: a kill
 /// inside the call leaves no name of a file that the call can have made, so the record misses the write. The call
@@ -1716,6 +1726,14 @@ fn selected_event(tag: u8, dirfd: c_int, requested: *const c_char, file: Option<
         Some(_) => gap(),
         None => path_event(tag, dirfd, requested),
     }
+}
+
+/// Asks for the access of `path`, relative to the directory `dirfd`, with `call`, and records the answer.
+fn accessed(dirfd: c_int, path: *const c_char, call: impl Fn(c_int, *const c_char) -> c_int) -> c_int {
+    let observe = |file: Option<&Text<PATH>>, result| {
+        selected_event(if result == 0 { b'S' } else { FAILED }, dirfd, path, file);
+    };
+    served(dirfd, path, |result| result < 0, call, observe)
 }
 
 fn reads(flags: c_int) -> bool {
@@ -2973,7 +2991,6 @@ type Readlink = unsafe extern "C" fn(*const c_char, *mut c_char, usize) -> isize
 type Readlinkat = unsafe extern "C" fn(c_int, *const c_char, *mut c_char, usize) -> isize;
 type Realpath = unsafe extern "C" fn(*const c_char, *mut c_char) -> *mut c_char;
 type Opendir = unsafe extern "C" fn(*const c_char) -> *mut c_void;
-type Scandir = unsafe extern "C" fn(*const c_char, *mut c_void, *const c_void, *const c_void) -> c_int;
 type Fdopendir = unsafe extern "C" fn(c_int) -> *mut c_void;
 type Glob = unsafe extern "C" fn(*const c_char, c_int, *const c_void, *mut c_void) -> c_int;
 type Nftw = unsafe extern "C" fn(*const c_char, *const c_void, c_int, c_int) -> c_int;
@@ -3087,6 +3104,41 @@ unsafe extern "C" fn fopen(path: *const c_char, mode: *const c_char) -> *mut c_v
     )
 }
 
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn freopen(path: *const c_char, mode: *const c_char, stream: *mut c_void) -> *mut c_void {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: the caller keeps the contract of `freopen`.
+    unsafe { reopened((&NEXT, c"freopen"), path, mode, stream) }
+}
+
+/// Calls the `freopen` that `next` names, and records the open. With no path, `stream` takes a new mode for its own file,
+/// which is a gap.
+///
+/// # Safety
+///
+/// As `freopen`.
+unsafe fn reopened(
+    next: (&AtomicUsize, &CStr),
+    path: *const c_char,
+    mode: *const c_char,
+    stream: *mut c_void,
+) -> *mut c_void {
+    type Freopen = unsafe extern "C" fn(*const c_char, *const c_char, *mut c_void) -> *mut c_void;
+    if path.is_null() {
+        gap();
+    }
+    // SAFETY: the type is that of `freopen`, the caller keeps its contract, and a served path ends with a NUL byte.
+    served_open(AT_FDCWD, path, fopen_flags(mode), |_, file| unsafe {
+        // A failed call closes the stream, so a served file that does not exist gets no call.
+        if file != path && real::access(file, F_OK) != 0 {
+            return ptr::null_mut();
+        }
+        call(next.0, next.1, ptr::null_mut(), |next: Freopen| {
+            next(file, mode, stream)
+        })
+    })
+}
+
 /// Record the native reply at the path that supplied it. The reader maps a generated file to its workspace name.
 fn stat_result(
     (dirfd, path): (c_int, *const c_char),
@@ -3190,30 +3242,18 @@ unsafe extern "C" fn fstatat_at(
 #[cfg_attr(target_os = "linux", unsafe(no_mangle))]
 unsafe extern "C" fn access(path: *const c_char, mode: c_int) -> c_int {
     // SAFETY: the caller keeps the contract of `access`, and a served path ends with a NUL byte.
-    served(
-        AT_FDCWD,
-        path,
-        |result| result < 0,
-        |_, path| unsafe { real::access(path, mode) },
-        |file, result| selected_event(if result == 0 { b'S' } else { FAILED }, AT_FDCWD, path, file),
-    )
+    accessed(AT_FDCWD, path, |_, path| unsafe { real::access(path, mode) })
 }
 
 #[cfg_attr(target_os = "linux", unsafe(no_mangle))]
 unsafe extern "C" fn faccessat(dirfd: c_int, path: *const c_char, mode: c_int, flags: c_int) -> c_int {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     // SAFETY: the type is that of `faccessat`, the caller keeps its contract, and a served path ends with a NUL byte.
-    served(
-        dirfd,
-        path,
-        |result| result < 0,
-        |dirfd, path| unsafe {
-            call(&NEXT, c"faccessat", -1, |next: Faccessat| {
-                next(dirfd, path, mode, flags)
-            })
-        },
-        |file, result| selected_event(if result == 0 { b'S' } else { FAILED }, dirfd, path, file),
-    )
+    accessed(dirfd, path, |dirfd, path| unsafe {
+        call(&NEXT, c"faccessat", -1, |next: Faccessat| {
+            next(dirfd, path, mode, flags)
+        })
+    })
 }
 
 #[cfg_attr(target_os = "linux", unsafe(no_mangle))]
@@ -3315,21 +3355,6 @@ unsafe extern "C" fn opendir(path: *const c_char) -> *mut c_void {
     dir
 }
 
-#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
-unsafe extern "C" fn scandir(
-    path: *const c_char,
-    list: *mut c_void,
-    filter: *const c_void,
-    compare: *const c_void,
-) -> c_int {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    // SAFETY: the type is that of `scandir`, and the caller keeps its contract.
-    let count = unsafe { call(&NEXT, c"scandir", -1, |next: Scandir| next(path, list, filter, compare)) };
-    let tag = if count < 0 { FAILED } else { b'L' };
-    path_event(tag, AT_FDCWD, path);
-    count
-}
-
 /// `fdopendir` lists the directory of `fd`. An open that took `fd` with no `O_DIRECTORY` recorded a read. An open with
 /// `O_DIRECTORY` recorded the listing already. Linux keeps that flag for `fd` and for each copy of it, and macOS does
 /// not, so only Linux skips the second record.
@@ -3413,10 +3438,19 @@ unsafe extern "C" fn fts_open(roots: *const *const c_char, options: c_int, compa
     }
 }
 
-writes! {
+hooks! {
+    scandir(path: *const c_char, list: *mut c_void, filter: *const c_void, compare: *const c_void) -> 0..
+        => scanned((AT_FDCWD, path));
     creat(path: *const c_char, mode: c_uint) -> 0.. => written([(AT_FDCWD, path)]);
     mkdir(path: *const c_char, mode: c_uint) -> 0 => written([(AT_FDCWD, path)]);
     mkdirat(dirfd: c_int, path: *const c_char, mode: c_uint) -> 0 => written([(dirfd, path)]);
+    mkfifo(path: *const c_char, mode: c_uint) -> 0 => written([(AT_FDCWD, path)]);
+    mknod(path: *const c_char, mode: c_uint, device: Device) -> 0 => written([(AT_FDCWD, path)]);
+    // macOS has `mkfifoat` and `mknodat` since version 13. dyld of an older version refuses a table that names them.
+    #[cfg(target_os = "linux")]
+    mkfifoat(dirfd: c_int, path: *const c_char, mode: c_uint) -> 0 => written([(dirfd, path)]);
+    #[cfg(target_os = "linux")]
+    mknodat(dirfd: c_int, path: *const c_char, mode: c_uint, device: Device) -> 0 => written([(dirfd, path)]);
     unlink(path: *const c_char) -> 0 => written([(AT_FDCWD, path)]);
     unlinkat(dirfd: c_int, path: *const c_char, flags: c_int) -> 0 => written([(dirfd, path)]);
     rmdir(path: *const c_char) -> 0 => written([(AT_FDCWD, path)]);
@@ -3459,11 +3493,19 @@ writes! {
     fclonefileat(source: c_int, dirfd: c_int, path: *const c_char, flags: u32) -> 0 => written([(dirfd, path)]);
     truncate(path: *const c_char, len: i64) -> 0 => written([(AT_FDCWD, path)]);
 
-    // Calls that change the mode or the times of a path. Each moves the change time of the path, which the stamp of an
-    // input holds. So each is a write.
+    // Calls that change the owner, the mode or the times of a path. Each moves the change time of the path, which the
+    // stamp of an input holds. So each is a write.
+    chown(path: *const c_char, user: c_uint, group: c_uint) -> 0 => written([(AT_FDCWD, path)]);
+    lchown(path: *const c_char, user: c_uint, group: c_uint) -> 0 => written([(AT_FDCWD, path)]);
+    fchownat(dirfd: c_int, path: *const c_char, user: c_uint, group: c_uint, flags: c_int) -> 0
+        => written([(dirfd, path)]);
     chmod(path: *const c_char, mode: c_uint) -> 0 => written([(AT_FDCWD, path)]);
     fchmodat(dirfd: c_int, path: *const c_char, mode: c_uint, flags: c_int) -> 0 => written([(dirfd, path)]);
+    utime(path: *const c_char, times: *const c_void) -> 0 => written([(AT_FDCWD, path)]);
     utimes(path: *const c_char, times: *const c_void) -> 0 => written([(AT_FDCWD, path)]);
+    lutimes(path: *const c_char, times: *const c_void) -> 0 => written([(AT_FDCWD, path)]);
+    #[cfg(target_os = "linux")]
+    futimesat(dirfd: c_int, path: *const c_char, times: *const c_void) -> 0 => written([(dirfd, path)]);
     /// `utimensat`. On Linux, a null path names the open file `dirfd`, as `futimens` does. The hook records nothing for
     /// it.
     utimensat(dirfd: c_int, path: *const c_char, times: *const c_void, flags: c_int) -> 0
@@ -4907,7 +4949,8 @@ mod variadic {
     }
 }
 
-/// glibc-only calls: 64-bit names, `_FORTIFY_SOURCE` opens, `statx`, `secure_getenv`, `execvpe`, and `renameat2`.
+/// glibc-only calls: 64-bit names, `_FORTIFY_SOURCE` opens, `statx`, `eaccess`, `scandirat`, `secure_getenv`, `execvpe`,
+/// and `renameat2`.
 /// Pre-2.33 `stat` calls take a leading version. Also `syscall`, which reaches the kernel past each other hook.
 #[cfg(target_os = "linux")]
 mod glibc {
@@ -4918,9 +4961,10 @@ mod glibc {
     };
 
     use super::{
-        AT_FDCWD, AtFlagsMode, Call, ENOSYS, Fopen, FtsOpen, Ftw, GLOB_ABORTED, Getenv, Glob, Nftw, call, descriptor,
-        descriptor_metadata, fd_stat, fopen_flags, gap, given, globbed, made, mode, name_event, real::Open, record,
-        replace, served_open, set_errno, socket, stat_call, stat_flags, stat_relative, stat_result, tracing, written,
+        AT_FDCWD, AtFlagsMode, Call, ENOSYS, Fopen, FtsOpen, Ftw, GLOB_ABORTED, Getenv, Glob, Nftw, accessed, call,
+        descriptor, descriptor_metadata, fd_stat, fopen_flags, gap, given, globbed, made, mode, name_event, real::Open,
+        record, reopened, replace, scanned, served_open, set_errno, socket, stat_call, stat_flags, stat_relative,
+        stat_result, tracing, written,
     };
 
     type PathFlags = unsafe extern "C" fn(*const c_char, c_int) -> c_int;
@@ -5032,6 +5076,13 @@ mod glibc {
     }
 
     #[unsafe(no_mangle)]
+    unsafe extern "C" fn freopen64(path: *const c_char, mode: *const c_char, stream: *mut c_void) -> *mut c_void {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        // SAFETY: the caller keeps the contract of `freopen64`.
+        unsafe { reopened((&NEXT, c"freopen64"), path, mode, stream) }
+    }
+
+    #[unsafe(no_mangle)]
     unsafe extern "C" fn fopen64(path: *const c_char, mode: *const c_char) -> *mut c_void {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         served_open(
@@ -5044,15 +5095,46 @@ mod glibc {
         )
     }
 
-    writes! {
+    /// `access` for the effective user. GNU `test -r` calls the second name.
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn eaccess(path: *const c_char, mode: c_int) -> c_int {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        // SAFETY: the type is that of `eaccess`, the caller keeps its contract, and a served path ends with a NUL byte.
+        accessed(AT_FDCWD, path, |_, path| unsafe {
+            call(&NEXT, c"eaccess", -1, |next: PathFlags| next(path, mode))
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn euidaccess(path: *const c_char, mode: c_int) -> c_int {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        // SAFETY: as `eaccess`.
+        accessed(AT_FDCWD, path, |_, path| unsafe {
+            call(&NEXT, c"euidaccess", -1, |next: PathFlags| next(path, mode))
+        })
+    }
+
+    hooks! {
+        /// `scandirat`: as `scandir`, relative to a directory.
+        scandirat(
+            dirfd: c_int, path: *const c_char, list: *mut c_void, filter: *const c_void, compare: *const c_void
+        ) -> 0.. => scanned((dirfd, path));
         /// `renameat2`, which GNU `mv`, `cp`, and `install` call.
         renameat2(from_dir: c_int, from: *const c_char, to_dir: c_int, to: *const c_char, flags: c_uint) -> 0
             => written([(from_dir, from), (to_dir, to)]);
 
         // The 64-bit names of a program with `_FILE_OFFSET_BITS=64`.
+        scandir64(path: *const c_char, list: *mut c_void, filter: *const c_void, compare: *const c_void) -> 0..
+            => scanned((AT_FDCWD, path));
+        scandirat64(
+            dirfd: c_int, path: *const c_char, list: *mut c_void, filter: *const c_void, compare: *const c_void
+        ) -> 0.. => scanned((dirfd, path));
+        creat64(path: *const c_char, mode: c_uint) -> 0.. => written([(AT_FDCWD, path)]);
         truncate64(path: *const c_char, len: i64) -> 0 => written([(AT_FDCWD, path)]);
         mkstemp64(template: *mut c_char) -> 0.. => made(template);
         mkostemp64(template: *mut c_char, flags: c_int) -> 0.. => made(template);
+        mkstemps64(template: *mut c_char, suffix: c_int) -> 0.. => made(template);
+        mkostemps64(template: *mut c_char, suffix: c_int, flags: c_int) -> 0.. => made(template);
     }
 
     asking!(
@@ -5395,8 +5477,8 @@ mod glibc {
 
         /// Whether syscall `number` accesses paths, lists directories, changes working directories, or starts
         /// programs. Includes `open`, `stat`, `lstat`, `access`, `execve`, `getdents`, `chdir`, `fchdir`, `rename`,
-        /// `mkdir`, `rmdir`, `creat`, `link`, `unlink`, `symlink`, and `readlink`. Also includes `chroot`,
-        /// `getdents64`, `openat`, `mkdirat`, `newfstatat`, `unlinkat`, `renameat`, `linkat`, `symlinkat`,
+        /// `mkdir`, `rmdir`, `creat`, `link`, `unlink`, `symlink`, and `readlink`. Also includes `mknod`, `chroot`,
+        /// `getdents64`, `openat`, `mkdirat`, `mknodat`, `newfstatat`, `unlinkat`, `renameat`, `linkat`, `symlinkat`,
         /// `readlinkat`, and `faccessat`. Also includes `name_to_handle_at`, `open_by_handle_at`, `renameat2`,
         /// `execveat`, `statx`, `openat2`, and `faccessat2`. Also includes the calls of sockets, which each have their
         /// events in the C library: `socket`, `connect`, `accept`, `sendto`, `sendmsg`, `bind`, `listen`, `accept4`,
@@ -5404,8 +5486,8 @@ mod glibc {
         pub(super) const fn traced(number: c_long) -> bool {
             matches!(
                 number,
-                2 | 4..=6 | 21 | 41..=44 | 46 | 49 | 50 | 59 | 78 | 80..=89 | 161 | 217 | 257 | 258 | 262..=267 | 269
-                    | 288 | 303 | 304 | 307 | 316 | 322 | 332 | 425 | 437 | 439
+                2 | 4..=6 | 21 | 41..=44 | 46 | 49 | 50 | 59 | 78 | 80..=89 | 133 | 161 | 217 | 257..=259 | 262..=267
+                    | 269 | 288 | 303 | 304 | 307 | 316 | 322 | 332 | 425 | 437 | 439
             )
         }
     }
@@ -5428,7 +5510,7 @@ mod glibc {
         pub(super) const DAYTIME: [c_long; 1] = [169];
 
         /// Whether syscall `number` accesses paths, lists directories, changes working directories, or starts
-        /// programs. Includes `mkdirat`, `unlinkat`, `symlinkat`, `linkat`, `renameat`, `faccessat`, `chdir`,
+        /// programs. Includes `mknodat`, `mkdirat`, `unlinkat`, `symlinkat`, `linkat`, `renameat`, `faccessat`, `chdir`,
         /// `fchdir`, `chroot`, `openat`, `getdents64`, `readlinkat`, and `newfstatat`. Also includes `execve`,
         /// `name_to_handle_at`, `open_by_handle_at`, `renameat2`, `execveat`, `statx`, `openat2`, and `faccessat2`.
         /// Also includes the calls of sockets, which each have their events in the C library: `socket`, `bind`,
@@ -5437,7 +5519,7 @@ mod glibc {
         pub(super) const fn traced(number: c_long) -> bool {
             matches!(
                 number,
-                34..=38 | 48..=51 | 56 | 61 | 78..=80 | 198 | 200..=203 | 206 | 211 | 221 | 242 | 264 | 265 | 269 | 276
+                33..=38 | 48..=51 | 56 | 61 | 78..=80 | 198 | 200..=203 | 206 | 211 | 221 | 242 | 264 | 265 | 269 | 276
                     | 281 | 291 | 425 | 437 | 439
             )
         }
@@ -5719,10 +5801,11 @@ mod interpose {
     }
 
     table! {
-        open, openat, fopen, creat, stat, fstat, lstat, fstatat, access, faccessat, readlink, readlinkat,
+        open, openat, fopen, freopen, creat, stat, fstat, lstat, fstatat, access, faccessat, readlink, readlinkat,
         realpath = "realpath$DARWIN_EXTSN", opendir, scandir, fdopendir, glob, nftw, ftw, fts_open, dlopen,
-        mkdir, mkdirat, unlink, unlinkat, rmdir, rename, renameat, renamex_np, renameatx_np, symlink, symlinkat,
-        link, linkat, clonefile, clonefileat, fclonefileat, truncate, chmod, fchmodat, utimes, utimensat, setattrlist,
+        mkdir, mkdirat, mkfifo, mknod, unlink, unlinkat, rmdir, rename, renameat, renamex_np, renameatx_np, symlink,
+        symlinkat, link, linkat, clonefile, clonefileat, fclonefileat, truncate, chown, lchown, fchownat, chmod, fchmodat,
+        utime, utimes, lutimes, utimensat, setattrlist,
         mkstemp, mkostemp, mkstemps, mkostemps, mkdtemp,
         getenv, environ_hook = "_NSGetEnviron", getcwd, chdir, fchdir, fcntl_hook = "fcntl",
         execve, execv, execvp, posix_spawn, posix_spawnp, system, popen, _exit, _Exit,

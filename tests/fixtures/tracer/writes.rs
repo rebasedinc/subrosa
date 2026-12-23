@@ -3,7 +3,7 @@
 // A call that changes a path takes the file `out/<mode>` that the test made. A template call takes `out/<mode>.XXXXXX`,
 // with the suffix `.rs` for the `s` forms.
 use std::{
-    ffi::{CString, c_char, c_int},
+    ffi::{CString, c_char, c_int, c_void},
     fs,
     os::unix::{ffi::OsStrExt, fs::PermissionsExt},
     path::Path,
@@ -19,21 +19,41 @@ const AT_FDCWD: c_int = -2;
 const O_CLOEXEC: c_int = 0o2_000_000;
 #[cfg(target_os = "macos")]
 const O_CLOEXEC: c_int = 0x0100_0000;
+const S_IFIFO: u32 = 0o010_000;
 
 unsafe extern "C" {
     fn symlinkat(target: *const c_char, dirfd: c_int, path: *const c_char) -> c_int;
+    fn fopen(path: *const c_char, mode: *const c_char) -> *mut c_void;
+    fn freopen(path: *const c_char, mode: *const c_char, stream: *mut c_void) -> *mut c_void;
+    fn mkfifo(path: *const c_char, mode: u32) -> c_int;
+    fn mknod(path: *const c_char, mode: u32, device: u64) -> c_int;
     fn truncate(path: *const c_char, len: i64) -> c_int;
     fn mkostemp(template: *mut c_char, flags: c_int) -> c_int;
     fn mkstemps(template: *mut c_char, suffix: c_int) -> c_int;
     fn mkostemps(template: *mut c_char, suffix: c_int, flags: c_int) -> c_int;
     fn remove(path: *const c_char) -> c_int;
+    fn chown(path: *const c_char, user: u32, group: u32) -> c_int;
+    fn lchown(path: *const c_char, user: u32, group: u32) -> c_int;
+    fn fchownat(dirfd: c_int, path: *const c_char, user: u32, group: u32, flags: c_int) -> c_int;
+    fn utime(path: *const c_char, times: *const u8) -> c_int;
     fn utimes(path: *const c_char, times: *const u8) -> c_int;
+    fn lutimes(path: *const c_char, times: *const u8) -> c_int;
     fn utimensat(dirfd: c_int, path: *const c_char, times: *const u8, flags: c_int) -> c_int;
     fn fchmodat(dirfd: c_int, path: *const c_char, mode: u32, flags: c_int) -> c_int;
 }
 
+#[cfg(target_os = "linux")]
+unsafe extern "C" {
+    fn mkfifoat(dirfd: c_int, path: *const c_char, mode: u32) -> c_int;
+    fn mknodat(dirfd: c_int, path: *const c_char, mode: u32, device: u64) -> c_int;
+    fn futimesat(dirfd: c_int, path: *const c_char, times: *const u8) -> c_int;
+}
+
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 unsafe extern "C" {
+    fn creat64(path: *const c_char, mode: u32) -> c_int;
+    fn mkstemps64(template: *mut c_char, suffix: c_int) -> c_int;
+    fn mkostemps64(template: *mut c_char, suffix: c_int, flags: c_int) -> c_int;
     fn renameat2(from_dir: c_int, from: *const c_char, to_dir: c_int, to: *const c_char, flags: u32) -> c_int;
 }
 
@@ -59,6 +79,24 @@ fn main() {
         match mode.as_str() {
             "linkat" => fs::hard_link(&source, &out).map_or(-1, |()| 0),
             "symlinkat" => symlinkat(from, AT_FDCWD, to),
+            "freopen" => {
+                let stream = fopen(c"/dev/null".as_ptr(), c"r".as_ptr());
+                c_int::from(!freopen(to, c"w".as_ptr(), stream).is_null()) - 1
+            }
+            "mkfifo" => mkfifo(to, 0o600),
+            "mknod" => mknod(to, S_IFIFO | 0o600, 0),
+            #[cfg(target_os = "linux")]
+            "mkfifoat" => mkfifoat(AT_FDCWD, to, 0o600),
+            #[cfg(target_os = "linux")]
+            "mknodat" => mknodat(AT_FDCWD, to, S_IFIFO | 0o600, 0),
+            #[cfg(target_os = "linux")]
+            "futimesat" => futimesat(AT_FDCWD, to, ptr::null()),
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            "creat64" => creat64(to, 0o600),
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            "mkstemps64" => mkstemps64(template(".rs"), 3),
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            "mkostemps64" => mkostemps64(template(".rs"), 3, O_CLOEXEC),
             #[cfg(all(target_os = "linux", target_env = "gnu"))]
             "renameat2" => renameat2(AT_FDCWD, from, AT_FDCWD, to, 0),
             #[cfg(target_os = "macos")]
@@ -76,7 +114,13 @@ fn main() {
             "remove" => remove(to),
             "chmod" => fs::set_permissions(&out, fs::Permissions::from_mode(0o600)).map_or(-1, |()| 0),
             "fchmodat" => fchmodat(AT_FDCWD, to, 0o600, 0),
+            // The user and the group stay as they are.
+            "chown" => chown(to, u32::MAX, u32::MAX),
+            "lchown" => lchown(to, u32::MAX, u32::MAX),
+            "fchownat" => fchownat(AT_FDCWD, to, u32::MAX, u32::MAX, 0),
+            "utime" => utime(to, ptr::null()),
             "utimes" => utimes(to, ptr::null()),
+            "lutimes" => lutimes(to, ptr::null()),
             "utimensat" => utimensat(AT_FDCWD, to, ptr::null(), 0),
             "set_times" => fs::set_times(&out, fs::FileTimes::new().set_modified(SystemTime::now())).map_or(-1, |()| 0),
             _ => panic!("{mode}"),

@@ -7328,7 +7328,7 @@ fn a_run_is_pure_only_when_its_trace_shows_each_effect() {
 }
 
 /// Contract: each call of the C library that makes, renames,
-/// links, truncates, or removes a path, or changes its mode or times, is a write of the run. A write outside the store
+/// links, truncates, or removes a path, or changes its owner, mode or times, is a write of the run. A write outside the store
 /// keeps a local result, whose reason names the path. Catches a call with no hook: its write is in no trace, so the run
 /// is tracked and shared, and the late-read check takes the write for one of another writer. Oracle: the
 /// fixture writes one path in each mode, by
@@ -7340,9 +7340,16 @@ fn each_call_that_writes_a_path_is_a_write_of_the_run() {
     let changed = [
         "truncate",
         "remove",
+        "chown",
+        "lchown",
+        "fchownat",
         "chmod",
         "fchmodat",
+        "utime",
         "utimes",
+        "lutimes",
+        #[cfg(target_os = "linux")]
+        "futimesat",
         "utimensat",
         "set_times",
     ];
@@ -7358,13 +7365,29 @@ fn each_call_that_writes_a_path_is_a_write_of_the_run() {
     let root = scratch.write("writes", &files);
     let host: &[&str] = match cfg!(target_os = "macos") {
         true => &["renamex_np", "renameatx_np", "clonefile", "clonefileat"],
-        false if scratch.gnu_fixture() => &["renameat2"],
-        false => &[],
+        false if scratch.gnu_fixture() => &[
+            "mkfifoat",
+            "mknodat",
+            "creat64",
+            "mkstemps64",
+            "mkostemps64",
+            "renameat2",
+        ],
+        false => &["mkfifoat", "mknodat"],
     };
-    let modes = ["linkat", "symlinkat", "mkostemp", "mkstemps", "mkostemps"]
-        .iter()
-        .chain(&changed)
-        .chain(host);
+    let modes = [
+        "linkat",
+        "symlinkat",
+        "freopen",
+        "mkfifo",
+        "mknod",
+        "mkostemp",
+        "mkstemps",
+        "mkostemps",
+    ]
+    .iter()
+    .chain(&changed)
+    .chain(host);
     scratch.plan(&root);
     let (store, workspace) = (scratch.store(), store::workspace(&root));
     let (mut purities, mut expected) = (Vec::new(), Vec::new());
@@ -7388,6 +7411,50 @@ fn each_call_that_writes_a_path_is_a_write_of_the_run() {
         ));
     }
     assert_eq!(purities, expected);
+}
+
+/// Contract: each call of the C library that reads a file, lists a directory, or asks for the access of a path makes the
+/// path an input of the run. So a change of the path runs the script again, and the reason names it. Catches a call with
+/// no hook: the next build then gives the result of other inputs. Also catches a hook of `freopen` that loses the stream
+/// of a `Cargo.toml` of the package that subrosa does not generate. Oracle: the fixture, by hand: each call looks at its
+/// own path.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn each_call_that_looks_at_a_path_makes_it_an_input_of_the_run() {
+    use events::Why;
+    let scratch = Scratch::new();
+    let mut calls = vec![("freopen", "in/freopen/Cargo.toml"), ("scandir", "in/scandir/")];
+    if scratch.gnu_fixture() {
+        calls.extend([
+            ("freopen64", "in/freopen64/Cargo.toml"),
+            ("scandir64", "in/scandir64/"),
+            ("scandirat", "in/scandirat/"),
+            ("scandirat64", "in/scandirat64/"),
+            ("eaccess", "in/eaccess"),
+            ("euidaccess", "in/euidaccess"),
+        ]);
+    }
+    let lines: String = calls.iter().map(|(call, path)| format!("{call} {path}\n")).collect();
+    let files = [
+        ("subrosa.toml", "[package]\nname = \"looks\"\n"),
+        ("build.rs", include_str!("../../tests/fixtures/tracer/looks.rs")),
+        ("src/lib.rs", ""),
+        ("calls", &lines),
+        ("in/freopen/Cargo.toml", "one"),
+        ("in/freopen64/Cargo.toml", "one"),
+    ];
+    let root = scratch.write("looks", &files);
+    for (_, directory) in calls.iter().filter(|(_, path)| path.ends_with('/')) {
+        fs::create_dir(root.join(directory)).unwrap();
+    }
+    scratch.plan(&root);
+    scratch.build(&root);
+    for (_, path) in calls {
+        let new = if path.ends_with('/') { "new" } else { "" };
+        fs::write(root.join(format!("{path}{new}")), "two").unwrap();
+        let (changed, _) = scratch.run(&root, Mode::Build);
+        assert_eq!(reasons(&changed), [("build-script-build", Why::File(path.to_owned()))]);
+    }
 }
 
 /// Contract: each open of the C library that creates a file under the tracer gives the file the mode of its call. The
@@ -7952,7 +8019,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (526, "e964d97f6c048b9b265267456bec4c41ee4f4d174a3119c30b0b86bbd13451b7");
+    const PINNED: (u32, &str) = (527, "4b0e0279eb32a87d7d2dbee8ef53f2b783ad1f5884428adcef10e6fd193cb24a");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),

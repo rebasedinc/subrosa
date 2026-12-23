@@ -10,8 +10,8 @@ use std::{
 use rsc_syntax::{Kind, NodeKind, SyntaxTree};
 
 use super::{
-    Completion, Definition, Facts, Import, Library, Open, Sources, bodies, edit::head, members::significant, own,
-    placed, uses::Uses,
+    Changes, Completion, Definition, Facts, Import, Library, Open, Sources, bodies, edit::head, members::significant,
+    own, placed, uses::Uses,
 };
 use crate::{
     evidence::collected::{Collected, Export, File},
@@ -95,7 +95,8 @@ impl Facts {
         let tree = document
             .and_then(|doc| doc.items(text.as_bytes(), edition))
             .unwrap_or_else(|| rsc_syntax::parse(text.as_bytes(), project::syntax(edition)));
-        let changes = self.drafts(runtime, open).await;
+        let mut changes = Changes::new();
+        self.drafts(runtime, open, &mut changes).await;
         let Some((range, path, place)) = missing(&tree, text, at) else {
             let document = (file, text, &changes);
             return self.method_offers(runtime, document, &tree, edition, at).await;

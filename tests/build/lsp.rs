@@ -2607,10 +2607,11 @@ fn main() {
 
 /// Contract: an unsaved edit that only adds whole statements, imports or items keeps the answers of the code around it,
 /// also when the new statement has no `;` yet. A changed statement, a new local that takes the name of a later receiver,
-/// and a new method that a saved call can mean decline the answers that they can change.
+/// and a new method that a saved call can mean decline the answers that they can change. A hover shows the documentation
+/// of the open text.
 /// Catches a method or the type of a local that declines after each new line of its function, after a new import or after
 /// a new function, in its own document and in another one. Also catches the old target of a call whose receiver names a
-/// new local, and of a call that a new method can take.
+/// new local, and of a call that a new method can take, and the saved documentation in a hover.
 /// Oracle: the line and column of `Square::area`, counted by hand, and the scope rules of Rust.
 #[test]
 fn an_edit_that_only_adds_code_keeps_the_answers() {
@@ -2654,6 +2655,15 @@ fn an_edit_that_only_adds_code_keeps_the_answers() {
     let typed = server.call("textDocument/hover", &name(&main, 1, 9));
     let shown = typed.get("result").get("contents").get("value").text();
     assert_eq!(shown, "```rust\nlet square: Square\n```");
+    let documented = util.replacen("    pub fn area", "    /// The area.\n    pub fn area", 1);
+    server.notify("textDocument/didChange", &changed(&lib, 7, &documented));
+    for place in [name(&lib, 16, 20), name(&main, 2, 27)] {
+        let shown = server.call("textDocument/hover", &place);
+        assert_eq!(
+            shown.get("result").get("contents").get("value").text(),
+            "```rust\nutil::Square\n```\n\n```rust\npub fn area(&self) -> u32\n```\n\n---\n\nThe area."
+        );
+    }
     // The text of each edit, the line of the last `area` in it, and the reason of its decline.
     let receiver = "the type of this receiver can change after the edit";
     let circle = "pub struct Circle;\n\nimpl Circle {\n    pub fn area(&self) -> u32 {\n        3\n    }\n}\n";
@@ -2663,7 +2673,7 @@ fn an_edit_that_only_adds_code_keeps_the_answers() {
         (before("};", "    first"), 16, receiver),
         (after(circle), 15, "the edit can change what this name means"),
     ];
-    for (version, (text, line, reason)) in (7..).zip(&declined) {
+    for (version, (text, line, reason)) in (8..).zip(&declined) {
         server.notify("textDocument/didChange", &changed(&lib, version, text));
         refused(&mut server, "textDocument/definition", name(&lib, *line, 20), reason);
     }

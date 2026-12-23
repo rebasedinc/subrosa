@@ -500,11 +500,11 @@ pub(super) fn attributes(item: SyntaxNode<'_>) -> impl Iterator<Item = SyntaxNod
     item.child_nodes().filter(|node| node.kind() == NodeKind::Attribute)
 }
 
-/// Whether a change of `attribute` keeps each name: an inert attribute, or one of [`NEW`] on an item that the change
-/// adds or removes as a whole (`whole`).
+/// Whether a change of `attribute` keeps each name: a documentation comment, which has no word, an inert attribute, or
+/// one of [`NEW`] on an item that the change adds or removes as a whole (`whole`).
 fn kept(attribute: SyntaxNode<'_>, whole: bool) -> bool {
-    let path = spellings(attribute).next();
-    path.is_some_and(|path| INERT.contains(&path.as_slice()) || whole && NEW.contains(&path.as_slice()))
+    let known = |path: Vec<u8>| INERT.contains(&path.as_slice()) || whole && NEW.contains(&path.as_slice());
+    words(attribute).next().is_none() || spellings(attribute).next().is_some_and(known)
 }
 
 impl Edit {

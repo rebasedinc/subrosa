@@ -606,7 +606,14 @@ impl Facts {
         let (at, inside) = match (position, edit) {
             (Position::Saved { at, inside }, _) => (at, inside),
             (Position::Local { function, local }, Some(edit)) => {
-                let answer = self.local(runtime, (file, text, edit), (function, local), at, asked);
+                let answer = self.local(
+                    runtime,
+                    (file, text, edit),
+                    (function, local),
+                    at,
+                    asked,
+                    (open, &changes),
+                );
                 return answer.await;
             }
             (Position::Local { .. } | Position::Nothing, _) => return Ok(empty(asked)),
@@ -616,7 +623,11 @@ impl Facts {
         {
             self.reaching(runtime, &definition).await?;
         }
-        let answer = self.saved(runtime, (file, text, at), asked, inside, edit).await?;
+        // The hover shows the text of an item in its open document.
+        if matches!(asked, Asked::Hover) {
+            self.drafts(runtime, open, &mut changes).await;
+        }
+        let answer = (self.saved(runtime, (file, text, at), asked, inside, (open, &changes))).await?;
         Ok(self.edited(runtime, open, changes, answer).await)
     }
 
@@ -703,15 +714,16 @@ impl Facts {
     }
 
     /// The answer of `asked` from the facts, for the name at byte `at` of the saved `file` with the open text `text`, in
-    /// the saved files, with the checks of [`Self::target`].
+    /// the saved files, with the checks of [`Self::target`]. `drafts` holds the open documents with their changes.
     async fn saved(
         &self,
         runtime: &rt::Context,
         (file, text, at): (&Path, &str, usize),
         asked: Asked,
         inside: bool,
-        edit: Option<&Edit>,
+        drafts: (&[Open<'_>], &Changes),
     ) -> Result<Answer, Diagnostic> {
+        let edit = edit_of(drafts.1, file);
         let found = self.target(runtime, (file, text, at), asked, inside, edit).await?;
         let Some(&(collected, place, target)) = found.first() else {
             return Ok(empty(asked));
@@ -719,7 +731,7 @@ impl Facts {
         let mut answer = match (asked, target) {
             (Asked::Hover, _) => Answer::Hover(Some((
                 self.located(collected, place),
-                self.hover(runtime, collected, target).await,
+                self.hover(runtime, drafts, collected, target).await?,
             ))),
             (Asked::Definition, Target::Binding(binding)) => Answer::Places(vec![
                 self.located(collected, collected.bindings[binding as usize].place),
@@ -782,13 +794,7 @@ impl Facts {
             match target {
                 Target::Binding(_) => edit.target(None, true, hover)?,
                 Target::Definition(index) => {
-                    let definition = &collected.definitions[index as usize];
-                    edit.target(Some(&definition.name), false, hover)?;
-                    // The hover of a definition of this document that the edit changes shows its saved text.
-                    let place = definition.name_place.map(|place| self.located(collected, place));
-                    if hover && place.is_some_and(|place| place.file == file && edit.place(place).is_none()) {
-                        return Err(declined("the edit changes this definition").help("save the file, then ask again"));
-                    }
+                    edit.target(Some(&collected.definitions[index as usize].name), false, hover)?;
                 }
             }
         }
@@ -842,6 +848,7 @@ impl Facts {
         (function, local): (usize, usize),
         at: usize,
         asked: Asked,
+        drafts: (&[Open<'_>], &Changes),
     ) -> Result<Answer, Diagnostic> {
         let Some(locals) = edit.function(function).map(|function| &function.locals) else {
             return Ok(Answer::Places(Vec::new()));
@@ -863,7 +870,7 @@ impl Facts {
                 let Some(saved) = edit.saved(declared.name.start) else {
                     return Ok(Answer::Hover(None));
                 };
-                let saved = self.saved(runtime, (file, text, saved), Asked::Hover, false, Some(edit));
+                let saved = self.saved(runtime, (file, text, saved), Asked::Hover, false, drafts);
                 match saved.await? {
                     Answer::Hover(Some((_, text))) => Answer::Hover(hovered.and_then(place).map(|place| (place, text))),
                     _ => Answer::Hover(None),
@@ -902,11 +909,10 @@ impl Facts {
         }
     }
 
-    /// How each document of `open` differs from its saved file ([`Self::changes`]).
-    async fn drafts(&mut self, runtime: &rt::Context, open: &[Open<'_>]) -> Changes {
-        let (files, mut changes): (Vec<&Path>, _) = (open.iter().map(|&(path, ..)| path).collect(), Changes::new());
-        self.changes(runtime, open, &files, &mut changes).await;
-        changes
+    /// [`Self::changes`] for each document of `open`.
+    async fn drafts(&mut self, runtime: &rt::Context, open: &[Open<'_>], changes: &mut Changes) {
+        let files: Vec<&Path> = open.iter().map(|&(path, ..)| path).collect();
+        self.changes(runtime, open, &files, changes).await;
     }
 
     /// The directory and the edition of the package of the file `path`.
@@ -1039,18 +1045,24 @@ impl Facts {
     }
 
     /// Markdown for `target` of `collected`, as rust-analyzer shows it: the type of a binding, or the parent path, the
-    /// head and the documentation of a definition. A module shows its name, because its head is the whole module.
-    async fn hover(&self, runtime: &rt::Context, collected: &Collected, target: Target) -> String {
-        let text = async |place: &Located| {
-            let (_, read) = runtime.read(place.file.clone()).await;
-            String::from_utf8(read.ok()?.1?.to_vec()).ok()
-        };
+    /// head and the documentation of a definition, in the text that the documents `open` give with their `changes`. A
+    /// module shows its name, because its head is the whole module.
+    ///
+    /// # Errors
+    ///
+    /// SR8302 when an edit changes the head of the definition.
+    async fn hover(
+        &self,
+        runtime: &rt::Context,
+        (open, changes): (&[Open<'_>], &Changes),
+        collected: &Collected,
+        target: Target,
+    ) -> Result<String, Diagnostic> {
         let definition = match target {
             Target::Binding(index) => {
                 let binding = &collected.bindings[index as usize];
                 let place = self.located(collected, binding.place);
-                let name = text(&place)
-                    .await
+                let name = (self::text(runtime, &[], &place.file).await)
                     .and_then(|text| Some(text.get(place.range)?.to_owned()));
                 // A check with an error gives no type for a binding whose type holds the error.
                 let ty = if binding.ty.is_empty() {
@@ -1058,7 +1070,7 @@ impl Facts {
                 } else {
                     format!(": {}", binding.ty)
                 };
-                return format!("```rust\nlet {}{ty}\n```", name.unwrap_or_default());
+                return Ok(format!("```rust\nlet {}{ty}\n```", name.unwrap_or_default()));
             }
             Target::Definition(index) => &collected.definitions[index as usize],
         };
@@ -1066,14 +1078,22 @@ impl Facts {
         let mut shown = None;
         if let Some(head) = definition.head.filter(|_| definition.kind != "module") {
             let place = self.located(holder, head);
-            shown = text(&place).await.and_then(|text| {
+            let Range { start, end } = place.range;
+            let [first, last] = [start..start + 1, end.saturating_sub(1)..end].map(|range| {
+                let range = Located { range, ..place.clone() };
+                placed(changes, range).map(|place| place.range)
+            });
+            let (Some(Range { start, .. }), Some(Range { end, .. })) = (first, last) else {
+                return Err(declined("the edit changes this definition").help("save the file, then ask again"));
+            };
+            shown = self::text(runtime, open, &place.file).await.and_then(|text| {
                 // A struct, an enum, a union or a variant shows its fields or variants, as rust-analyzer does.
                 let (kind, edition) = (definition.kind, self.edition(&place.file));
                 let end = (matches!(kind, "struct" | "enum" | "union" | "variant"))
-                    .then(|| fields(&text, place.range.end, kind, edition))
+                    .then(|| fields(&text, end, kind, edition))
                     .flatten()
-                    .unwrap_or(place.range.end);
-                let head = place.range.start..end;
+                    .unwrap_or(end);
+                let head = start..end;
                 // The fields of a tuple variant have attributes in the standard library, which its signature leaves out.
                 let variant = (kind == "variant")
                     .then(|| Signature::of(&text, (head.start, head.clone()), (kind, ""), edition))
@@ -1082,7 +1102,7 @@ impl Facts {
                     Some(variant) => variant.label.trim_start_matches("enum ::").to_owned(),
                     None => text.get(head)?.replace("\r\n", "\n"),
                 };
-                let docs = docs(&text, place.range.start);
+                let docs = docs(&text, start);
                 let docs = if docs.is_empty() {
                     docs
                 } else {
@@ -1099,10 +1119,10 @@ impl Facts {
             };
             format!("```rust\n{kind} {}\n```", definition.name)
         });
-        match definition.path.rsplit_once("::") {
+        Ok(match definition.path.rsplit_once("::") {
             Some((parent, _)) => format!("```rust\n{parent}\n```\n\n{shown}"),
             None => shown,
-        }
+        })
     }
 
     /// The names that complete the path before byte `at` of `file`, whose open text is `text`: the public names of a
@@ -1133,12 +1153,14 @@ impl Facts {
         let start = name_start(bytes, end);
         let before = |back: usize| start.checked_sub(back).and_then(|at| bytes.get(at));
         if before(1) == Some(&b'.') && before(2) != Some(&b'.') {
-            let changes = self.drafts(runtime, open).await;
+            let mut changes = Changes::new();
+            self.drafts(runtime, open, &mut changes).await;
             let document = (file, text, &changes);
             return Ok(self.members(runtime, document, start..end, edition, &tree).await);
         }
         let Some((segments, prefix)) = qualified(text, start..end) else {
-            let changes = self.drafts(runtime, open).await;
+            let mut changes = Changes::new();
+            self.drafts(runtime, open, &mut changes).await;
             let document = (file, text, &changes);
             return Ok(self.unqualified(runtime, document, start..end, edition, &tree).await);
         };

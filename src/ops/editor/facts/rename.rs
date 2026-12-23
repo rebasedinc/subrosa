@@ -108,15 +108,20 @@ impl Facts {
         open: &[Open<'_>],
         (file, at): (&Path, usize),
     ) -> Result<Renamable, Diagnostic> {
-        let named: Vec<&Path> = open.iter().map(|&(path, ..)| path).collect();
         let mut changes = Changes::new();
-        self.changes(runtime, open, &named, &mut changes).await;
+        self.drafts(runtime, open, &mut changes).await;
         if let Some((edited, _)) = (changes.iter()).find(|(_, change)| !matches!(change, Change::Same)) {
             let shown = edited.strip_prefix(&self.root).unwrap_or(edited).display();
             return Err(declined(&format!("{shown} has unsaved bytes")).help("save each open document, then rename"));
         }
         let references = Asked::References(true);
-        let saved = self.saved(runtime, (file, opened(open, file), at), references, false, None);
+        let saved = self.saved(
+            runtime,
+            (file, opened(open, file), at),
+            references,
+            false,
+            (open, &changes),
+        );
         let Answer::Places(places) = saved.await? else {
             return Err(declined("no name is at this position"));
         };

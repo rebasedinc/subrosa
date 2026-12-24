@@ -1076,6 +1076,16 @@ class Project:
         history["current"] = history[phase] = leaf, deep
         return leaf, deep
 
+    def open_copy(self, home):
+        """Open a copied store before the timer. On Windows `sr` then sets the access rights of each copied file.
+        A new package has no dependency, so this command reads no record of the project."""
+        with tempfile.TemporaryDirectory(dir=self.work) as scratch:
+            self.run(
+                [*self.tool(home, True), "new", "--lib", Path(scratch) / "empty"],
+                scratch,
+                extra=self.environment(home),
+            )
+
     def run_arm(self, arm, step, folder, group, row):
         phase = step["comparison"]
         resolution = step["group"] in ("resolve", "deps")
@@ -1091,6 +1101,8 @@ class Project:
                 home,
                 symlinks=True,
             )
+            if sr:
+                self.open_copy(home)
         env = self.environment(home)
         env["CARGO_NET_OFFLINE"] = "true"
         if phase == "team-release" and sr:
@@ -1453,6 +1465,8 @@ class Project:
                                 target = group / home.name / "home"
                                 discard(target)
                                 home.rename(target)
+                                if home.name == "sr":
+                                    self.open_copy(target)
                         self.phase(step, folder, group, nonces[phase])
                     except (
                         OSError,

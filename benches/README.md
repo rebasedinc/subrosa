@@ -39,6 +39,10 @@ The `cold` and `trees` groups share `build`. The plan marks prerequisites with `
 For `deep` alone, the runner prepares the initial build and the leaf edit. Only the dependency edit contributes a pair.
 Each concurrent checkout gets a distinct edit and one compiler job. The report records each exit and the last exit.
 
+The runner copies the prepared store for each starting state. Before the timer, Subrosa creates an empty package with each copy.
+On Windows, that command sets the access rights of each copied file. The comparisons exclude this cost.
+A store that another tool restores, such as a CI cache, has the same cost in its first command.
+
 ## Select stable releases
 
 Use the latest stable release available when you select a project. Pin its commit and lock before either tool runs.

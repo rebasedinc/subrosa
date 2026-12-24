@@ -500,13 +500,6 @@ impl Store {
         Ok(physical)
     }
 
-    /// Prevents a collector from measuring a tree as it moves between its sealed and private names.
-    pub(super) fn snapshot_guard(&self) -> io::Result<crate::sys::fs::Lock> {
-        let file = self.run_file()?;
-        file.try_lock_shared()?;
-        Ok(file.into())
-    }
-
     pub(super) fn sealed_charge(
         &self,
         path: &Path,

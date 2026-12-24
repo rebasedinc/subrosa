@@ -1878,13 +1878,13 @@ fn a_slot_of_an_untrusted_operation_is_emptied() {
     fs::remove_dir_all(root).unwrap();
 }
 
-/// Contract: a seal waits for the reservation of another seal, then publishes its slot, also while a collection runs.
-/// Catches a seal that gives up its slot while another seal holds the growth record, or beside a sweep or a pass of the
-/// evictor, so the next edit of its crate compiles with no incremental state. Oracle: `complete_slot` moves the sealed
-/// directory to the stable name of the slot. The test holds the lock of the growth record, as the seal of another
-/// compile does, and the lock of a collection.
+/// Contract: a seal waits for the reservation of another seal, then publishes its slot. While a collection runs, a
+/// compile seals its state, the next one takes it, and one that fails gives it back. Catches a compile that gives up the
+/// state while another seal holds the growth record, or beside a sweep or a pass of the evictor, so the next edit of its
+/// crate compiles from nothing. Oracle: the byte string that the test writes. The test holds the lock of the growth
+/// record, as the seal of another compile does, and the lock of a collection.
 #[test]
-fn a_seal_waits_for_the_reservation_of_another_seal() {
+fn a_compile_keeps_its_state_beside_a_seal_and_a_collection() {
     use std::{
         fs,
         path::Path,
@@ -1899,15 +1899,13 @@ fn a_seal_waits_for_the_reservation_of_another_seal() {
         size: Some(1 << 20),
         free: Some(0),
     };
-    let slot = (operation.slot(
-        store.clone(),
-        (Path::new("one/unit"), "check", true),
-        (None, false),
-        &[],
-        disk,
-        None,
-    ))
-    .unwrap();
+    let take = || {
+        let unit = (Path::new("one/unit"), "check", true);
+        operation
+            .slot(store.clone(), unit, (None, false), &[], disk, None)
+            .unwrap()
+    };
+    let slot = take();
     fs::create_dir_all(&slot.state).unwrap();
     fs::write(slot.state.join("cache"), b"warm").unwrap();
     let _collection = store.run_lock().unwrap();
@@ -1925,8 +1923,13 @@ fn a_seal_waits_for_the_reservation_of_another_seal() {
         growth.unlock().unwrap();
         seal.join().unwrap().unwrap();
     });
-    assert_eq!(fs::read(slot.dir.join("cache")).unwrap(), b"warm");
+    let sealed = slot.dir.join("cache");
+    assert_eq!(fs::read(&sealed).unwrap(), b"warm");
     drop(slot);
+    let failed = take();
+    assert_eq!(fs::read(failed.state.join("cache")).unwrap(), b"warm");
+    drop(failed);
+    assert_eq!(fs::read(sealed).unwrap(), b"warm");
     operation.end(&store, Vec::new(), true).unwrap();
     fs::remove_dir_all(root).unwrap();
 }

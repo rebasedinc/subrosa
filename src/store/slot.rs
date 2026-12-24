@@ -20,7 +20,7 @@ use crate::{
     },
     model::hash::FastMap,
     sys::{
-        fs::{At, Metadata, Tuple, change_now, lock_file, relink, write_whole},
+        fs::{At, Metadata, Tuple, change_now, lock_file, relink, rename_unheld, write_whole},
         rt::Tokens,
     },
 };
@@ -31,7 +31,8 @@ pub(super) const AREA: &str = "incr-v1";
 const DEBUG_NAMES: &str = ".subrosa-dwo";
 
 /// An incremental slot: the private directory of rustc for one worktree, unit, and mode, held through its
-/// crash-released lock.
+/// crash-released lock. A collection removes no held slot, and its scan accepts files that move. So a compile takes,
+/// seals, and returns its state beside a collection, which can then count this tree wrongly until the next one.
 #[derive(Debug)]
 pub(crate) struct Slot {
     /// The published snapshot. Its lock also protects the adjacent compiler links.
@@ -218,10 +219,7 @@ impl Operation {
             let mut settled = Vec::new();
             let mut copied = false;
             let mut original = None;
-            // A collection can take priority. The compile still gets its private directory.
-            if let Ok(_guard) = store.snapshot_guard()
-                && let Ok(old) = store.sealed_charge(&dir, saved)
-            {
+            if let Ok(old) = store.sealed_charge(&dir, saved) {
                 if !bytes.is_empty() {
                     lock.set_len(0).at(&held)?;
                 }
@@ -233,7 +231,7 @@ impl Operation {
                 let restored = if let Some(saved) = restore
                     // A snapshot without the original names cannot restore a reused object's debug file.
                     && (!splits || dir.join(DEBUG_NAMES).is_dir() == split.is_some())
-                    && fs::rename(&dir, &state).is_ok()
+                    && rename_unheld(&dir, &state).is_ok()
                 {
                     let owner = dir.file_name().unwrap_or(name);
                     let mut branches = Branches::default();
@@ -358,9 +356,6 @@ impl Operation {
             tokens,
         };
         let (digest, bytes, files) = contents(&slot.state, name, limit, None, Some(&mut physical), known)?;
-        // The private directory holds the only copy of the state. So a seal goes on beside a collection, whose count of
-        // this tree can then be wrong until the next one.
-        let _guard = slot.store.snapshot_guard();
         slot.store
             .retain_snapshot(slot.disk, Some(paid), bytes, physical, &slot.state, |next| {
                 let stat = slot.dir.with_extension("stat");
@@ -403,7 +398,7 @@ impl Slot {
         file.rewind()
             .and_then(|()| file.write_all(record))
             .at(&self.dir.with_extension("lock"))?;
-        if let Err(error) = fs::rename(&self.state, &self.dir) {
+        if let Err(error) = rename_unheld(&self.state, &self.dir) {
             file.set_len(0)?;
             return Err(error).at(&self.dir);
         }
@@ -506,7 +501,6 @@ impl Drop for Slot {
     fn drop(&mut self) {
         if let Some(paid) = self.paid
             && !*self.published.get_mut()
-            && let Ok(_guard) = self.store.snapshot_guard()
             && let Ok(charge) = self.store.snapshot_charge(&self.state, paid)
         {
             // A collection can charge the private files of the failed attempt. Never return that charge

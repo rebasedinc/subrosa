@@ -124,9 +124,10 @@ pub(super) fn share(
 
 /// Keep the collector out while opening files of a settled predecessor.
 fn hold(store: &Store, previous: &Path) -> Option<crate::sys::fs::Lock> {
-    let guard = store.snapshot_guard().ok()?;
+    let run = store.clean_lock().ok()?;
+    run.try_lock_shared().ok()?;
     let stat = fs::symlink_metadata(previous).ok()?;
-    (stat.is_dir() && stat.modified().ok()? == crate::sys::fs::settled_time()).then_some(guard)
+    (stat.is_dir() && stat.modified().ok()? == crate::sys::fs::settled_time()).then(|| run.into())
 }
 
 /// A collected predecessor may disappear or change names between listing and opening.

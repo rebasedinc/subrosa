@@ -290,10 +290,12 @@ fn the_export_names_each_native_item_with_no_cargo_form() {
 /// Contract: the export loses no need of built files without a word. With a locked nightly, each entry holds the keys
 /// that Cargo reads with `-Z bindeps`, and `rust-toolchain.toml` names the target of each file. A stable Cargo refuses
 /// the whole workspace for `artifact`. So with a locked stable, an entry keeps its library alone, and an entry with no
-/// `lib = true` leaves the manifest and `Cargo.lock`. No Cargo takes a file of the own package, a procedural macro, or
-/// one package by two names. One line names each lost need at its entry, with what to do. Catches an export that loses
-/// the library too, a key or a value that Cargo refuses, a record of `Cargo.lock` that no manifest names, and a line
-/// with no place. Oracle: the keys of RFC 3028, and what stock Cargo refuses, by hand.
+/// `lib = true` leaves the manifest, `Cargo.lock`, and each feature that names it. No Cargo takes a file of the own
+/// package, a procedural macro, or one package by two names, so the first name that stays holds the package. Cargo
+/// accepts an optional second name, so it stays. One line names each lost need at its entry, with what to do. Catches
+/// an export that loses the library too, a key or a value that Cargo refuses, a feature or a record of `Cargo.lock`
+/// that names no entry of a manifest, and a line with no place. Oracle: the keys of RFC 3028, and what stock Cargo
+/// refuses, by hand.
 #[test]
 fn the_export_writes_or_names_each_need_of_built_files() {
     let files = |kinds: &str, target: &str, lib: bool| {
@@ -306,16 +308,26 @@ fn the_export_writes_or_names_each_need_of_built_files() {
     let deps = [
         dep("gen", &files(r#""cdylib:gen""#, r#""host""#, false)),
         dep("kit", &files(r#""bin","bin:kit""#, r#""wasm32-unknown-unknown""#, true)),
-        dep("tool", &files(r#""bin:Un-Pack""#, r#""target""#, false)).replace("normal", "build"),
+        dep(
+            "tool",
+            &(files(r#""bin:Un-Pack""#, r#""target""#, false) + r#","optional":true"#),
+        )
+        .replace("normal", "build"),
         dep("plug", &files(r#""proc-macro""#, "null", false)),
         own("root", "normal", r#"{"member":"root"}"#, ""),
         own("twin", "normal", r#"{"member":"root"}"#, &bin),
         own("app", "test", r#"{"crate":"app"}"#, &bin),
+        own("again", "test", r#"{"member":"root"}"#, ""),
+        own("also", "normal", r#"{"member":"root"}"#, r#","optional":true"#),
     ]
     .join(",");
     let library = r#"{"name":"app","kind":"lib","path":"src/lib.rs","edition":"2021"}"#;
-    let view = read(&view(&deps, "gen 1,kit 1,plug 1,tool 1", library)).unwrap();
-    let native = "[deps]\ngen = 1\nkit = 2\nplug = 3\ntwin = 4\n[build-deps]\ntool = 5\n[test-deps]\napp = 6\n";
+    let features =
+        r#","features":[{"name":"pack","enables":["dep:also","dep:tool","gen/std","kit/std"]}],"feature-groups""#;
+    let view = view(&deps, "gen 1,kit 1,plug 1,tool 1", library).replace(r#","feature-groups""#, features);
+    let view = read(&view).unwrap();
+    let native =
+        "[deps]\ngen = 1\nkit = 2\nplug = 3\ntwin = 4\n[build-deps]\ntool = 5\n[test-deps]\napp = 6\nagain = 7\n";
     let manifests = [("app/subrosa.toml".to_owned(), native.to_owned())];
     let names = names();
     let exported = |channel: &str| {
@@ -342,7 +354,7 @@ fn the_export_writes_or_names_each_need_of_built_files() {
         let export = export(&view, &inputs, &manifests).unwrap();
         let file = |wanted: &str| &export.files.iter().find(|(path, _)| path == wanted).unwrap().1;
         let manifest = file("app/Cargo.toml")
-            .split_once("\n[dependencies]\n")
+            .split_once("\n[features]\n")
             .unwrap()
             .1
             .to_owned();
@@ -362,13 +374,16 @@ fn the_export_writes_or_names_each_need_of_built_files() {
         ("SR3012", message, help.to_owned())
     };
     let split = "move that crate of `app` into a member package of its own";
+    let one = |name: &str| format!("give the package of `{name}` one name in `app/subrosa.toml`");
     let (manifest, locked, toolchain, lines) = exported("nightly-2026-12-05");
     assert_eq!(
         manifest,
-        "gen = { version = \"^1\", artifact = [\"cdylib\"] }\n\
+        "pack = [\"dep:also\", \"dep:tool\", \"gen/std\", \"kit/std\"]\n\n\
+         [dependencies]\nalso = { version = \"0.1.0\", path = \"..\", package = \"root\", optional = true }\n\
+         gen = { version = \"^1\", artifact = [\"cdylib\"] }\n\
          kit = { version = \"^1\", artifact = [\"bin\"], target = \"wasm32-unknown-unknown\", lib = true }\n\
          root = { version = \"0.1.0\", path = \"..\" }\n\n\
-         [build-dependencies]\ntool = { version = \"^1\", artifact = [\"bin:Un-Pack\"], target = \"target\" }\n"
+         [build-dependencies]\ntool = { version = \"^1\", optional = true, artifact = [\"bin:Un-Pack\"], target = \"target\" }\n"
     );
     assert_eq!(locked, ["app", "gen", "kit", "root", "tool"]);
     assert!(
@@ -384,18 +399,17 @@ fn the_export_writes_or_names_each_need_of_built_files() {
                 String::new()
             ),
             left(3, "the artifact dependency `plug`", "build `app` with `sr`"),
-            left(
-                4,
-                "the artifact dependency `twin`",
-                "give the package of `twin` one name in `app/subrosa.toml`"
-            ),
+            left(4, "the dependency `twin`", &one("twin")),
             left(6, "the artifact dependency `app`", split),
+            left(7, "the dependency `again`", &one("again")),
         ]
     );
     let (manifest, locked, toolchain, lines) = exported("1.90.0");
     assert_eq!(
         manifest,
-        "kit = { version = \"^1\" }\nroot = { version = \"0.1.0\", path = \"..\" }\n"
+        "pack = [\"dep:also\", \"kit/std\"]\n\n\
+         [dependencies]\nalso = { version = \"0.1.0\", path = \"..\", package = \"root\", optional = true }\n\
+         kit = { version = \"^1\" }\nroot = { version = \"0.1.0\", path = \"..\" }\n"
     );
     assert_eq!(locked, ["app", "kit", "root"]);
     assert!(toolchain.ends_with("\nchannel = \"1.90.0\"\n"), "{toolchain}");
@@ -409,6 +423,7 @@ fn the_export_writes_or_names_each_need_of_built_files() {
             left(3, "the artifact dependency `plug`", help),
             left(4, "the artifact dependency `twin`", help),
             left(6, "the artifact dependency `app`", split),
+            left(7, "the dependency `again`", &one("again")),
         ]
     );
 }

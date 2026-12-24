@@ -20,5 +20,7 @@ A dependency with `artifact` needs a nightly Cargo.
 | Nightly | Complete, with `artifact`, `target` and `lib`. Cargo needs `bindeps = true` below `[unstable]` in `.cargo/config.toml`, also in each project that depends on this one (`SR3004`). |
 | Stable or beta | Only its library, for an entry with `lib = true`. `SR3012` gives the manifest and line of each dependency that loses its built files. |
 
-No toolchain gets the built files of the same package, a procedural macro, or one package under two names (`SR3012`).
+No toolchain gets the built files of the same package or of a procedural macro (`SR3012`).
+Cargo refuses a package that names one dependency by two names. The export keeps the first name and each optional entry, and leaves out each other entry (`SR3012`).
+A feature loses each item that names an omitted entry.
 A Cargo build fails where a package reads files that the export leaves out. Build that package with Subrosa.

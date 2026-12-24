@@ -11,14 +11,17 @@ use crate::format::state::Decoder;
 /// The seven-byte invocation suffix of a rustc incremental object basename.
 #[must_use]
 pub fn invocation_suffix(name: &[u8]) -> Option<Range<usize>> {
-    let stem = name.strip_suffix(b".rcgu.o")?;
-    let at = stem.len().checked_sub(7)?;
-    (at > 0
-        && stem[at - 1] == b'.'
-        && stem[at..]
-            .iter()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit()))
-    .then_some(at..stem.len())
+    suffix_at(name, name.strip_suffix(b".rcgu.o")?.len().checked_sub(1)?)
+}
+
+/// The invocation suffix that holds the byte `place` of `bytes`, in a name `<crate>.<unit>.<suffix>.rcgu.`.
+fn suffix_at(bytes: &[u8], place: usize) -> Option<Range<usize>> {
+    let places = place.saturating_sub(6).max(1)..=place;
+    places.map(|from| from..from + 7).find(|suffix| {
+        bytes[suffix.start - 1] == b'.'
+            && (bytes.get(suffix.end..)).is_some_and(|rest| rest.starts_with(b".rcgu."))
+            && (bytes[suffix.clone()].iter()).all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+    })
 }
 
 /// Replaces the invocation suffix of each Rust object name of the archive `file` with `0000000`: in its member name, in
@@ -286,17 +289,23 @@ pub(super) fn elf(data: &[u8], wanted: &[u8]) -> Option<Range<usize>> {
     found
 }
 
+/// The place of each load command of the 64-bit little-endian Mach-O file `data`.
+fn commands(data: &[u8]) -> Option<Vec<Range<usize>>> {
+    let end = number(data, 20)?.checked_add(32).filter(|&end| end <= data.len())?;
+    let (mut found, mut at) = (Vec::new(), 32);
+    for _ in 0..number(data, 16)? {
+        let size = number(data, at + 4).filter(|&size| size >= 8)?;
+        let next = at.checked_add(size).filter(|&next| next <= end)?;
+        found.push(std::mem::replace(&mut at, next)..next);
+    }
+    Some(found)
+}
+
 /// The section named `wanted` of the 64-bit little-endian Mach-O object `data`, in its segment.
 pub(super) fn mach(data: &[u8], wanted: &[u8]) -> Option<Range<usize>> {
-    let mut commands = data.get(32..)?.get(..number(data, 20)?)?;
     let mut found = None;
-    for _ in 0..number(data, 16)? {
-        let size = number(commands, 4)?;
-        if size < 8 {
-            return None;
-        }
-        let (command, rest) = commands.split_at_checked(size)?;
-        commands = rest;
+    for command in commands(data)? {
+        let command = data.get(command)?;
         // LC_SEGMENT_64 has one 80-byte header per section after its 72-byte header.
         if number(command, 0)? == 0x19 {
             let bytes = number(command, 64)?.checked_mul(80)?;

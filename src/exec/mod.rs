@@ -563,16 +563,7 @@ async fn execute(
     if let trace::Tracing::Ready(Some(tracer)) = &exec.tracer {
         cx.get::<PathKind>(&tracer.library().to_path_buf()).await?;
     }
-    // Each job of the operation has returned. The command ends the operation, whose flush covers what this run wrote,
-    // unless no command lent it.
-    drop(exec.operation.take());
-    exec.shared.keep(std::mem::take(&mut exec.written));
-    if exec.ends {
-        let shared = Arc::clone(&exec.shared);
-        if let Err(error) = cx.runtime().blocking(0, move || shared.end(Vec::new())).await {
-            errors.push(error);
-        }
-    }
+    errors.extend(exec.end(cx.runtime()).await);
     // The outcome of a run whose input changed holds only in this run, so the next build keys each action again. An
     // input that another writer than the build moved fails it. Times that cannot show that an input stayed
     // fail nothing: a file system with whole seconds gives them to a file written in the 2 s before the run.
@@ -1374,6 +1365,18 @@ impl Exec<'_> {
             Arc::new(Named::of(u, &names, self.lowering.version(unit)))
         });
         Arc::clone(named)
+    }
+
+    /// Lets go of the store operation, whose each job has returned. The command ends it, and its flush covers what this
+    /// run wrote. An executor with no command ends it here.
+    async fn end(&mut self, runtime: &rt::Context) -> Option<Diagnostic> {
+        drop(self.operation.take());
+        self.shared.keep(std::mem::take(&mut self.written));
+        if !self.ends {
+            return None;
+        }
+        let shared = Arc::clone(&self.shared);
+        runtime.blocking(0, move || shared.end(Vec::new())).await.err()
     }
 }
 

@@ -605,12 +605,17 @@ impl<'p> Schedule<'p> {
         let mut entries: Vec<(&str, Vec<u32>)> = Vec::new();
         for index in 0..count {
             let needs = Self::needs(exec, index, exclusive);
-            // No producer wakes an action that does not run.
-            for need in needs.iter().filter(|_| wants(wanted, index)) {
-                dependents[need.action as usize].push((index, need.artifact == Artifact::Metadata));
+            let mut open = 0;
+            for need in &needs {
+                if exec.done.get(need.action as usize).is_none_or(Option::is_none) {
+                    open += 1;
+                    // No producer wakes an action that does not run.
+                    if wants(wanted, index) {
+                        dependents[need.action as usize].push((index, need.artifact == Artifact::Metadata));
+                    }
+                }
             }
-            let open = (needs.iter()).filter(|need| exec.done.get(need.action as usize).is_none_or(Option::is_none));
-            waiting.push(u32::try_from(open.count()).unwrap_or(u32::MAX));
+            waiting.push(open);
             if !goes_on
                 && logged[index].is_some()
                 && let Some(krate) = krate(exec, &names, index)

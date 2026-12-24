@@ -1348,14 +1348,7 @@ pub(super) async fn run_tests(
     {
         errors.extend(failure);
     }
-    drop(exec.operation.take());
-    exec.shared.keep(std::mem::take(&mut exec.written));
-    if exec.ends {
-        let shared = Arc::clone(&exec.shared);
-        if let Err(error) = cx.runtime().blocking(0, move || shared.end(Vec::new())).await {
-            errors.push(error);
-        }
-    }
+    errors.extend(exec.end(cx.runtime()).await);
     match errors.is_empty() {
         true => Ok(exec.scheduled.len()),
         false => Err(errors),

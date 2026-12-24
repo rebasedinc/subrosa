@@ -481,19 +481,22 @@ impl Publication {
         })
     }
 
-    /// Seals the output directory (steps 4 and 5) with the spare tokens of `tokens`: the dep-info file goes, then each
-    /// file becomes read-only. A file with another name, which a later write can reach through that name, gets a file
-    /// of its own.
-    fn seal(&self, store: &Store, admission: (&Tokens, &Budget)) -> std::io::Result<Sealed> {
-        // The dep-info file names the output directory, so it leaves before the seal. A library then builds the same
-        // tree in each directory.
+    /// Removes the files of the output directory that no result holds. The dep-info file names the directory, so a
+    /// library builds the same tree in each directory without it. A link that proves that it links keeps no binary.
+    fn strip(&self, store: &Store) -> std::io::Result<()> {
         if let Some(depinfo) = (self.artifacts.iter()).find(|path| path.extension() == Some(OsStr::new("d"))) {
             std::fs::remove_file(depinfo)?;
         }
-        // A link that proves that it links keeps no binary.
-        if self.miss.proof {
-            std::fs::remove_dir_all(store.path(&self.miss.dir).join(PROOF))?;
+        match self.miss.proof {
+            true => std::fs::remove_dir_all(store.path(&self.miss.dir).join(PROOF)),
+            false => Ok(()),
         }
+    }
+
+    /// Seals the output directory (steps 4 and 5) with the spare tokens of `tokens`: each file becomes read-only. A
+    /// file with another name, which a later write can reach through that name, gets a file of its own.
+    fn seal(&self, store: &Store, admission: (&Tokens, &Budget)) -> std::io::Result<Sealed> {
+        self.strip(store)?;
         let known = (self.released.as_ref(), self.named.as_ref());
         self.miss.operation.seal(
             store,

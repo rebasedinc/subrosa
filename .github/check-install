@@ -1,6 +1,6 @@
 #!/bin/sh
 # Check the signed archives of the directory $1, which hold the commit $2, as a user of this host meets them: update the
-# public release and roll it back, install over it, install on a host with no `sr`, and run a new project.
+# public release and roll it back, install over it, install on a host with no `sr`, and format and run a new project.
 set -eux
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' subrosa.toml | head -n 1)
 expected="subrosa $version ($2)"
@@ -30,11 +30,19 @@ candidate
 test "$(sr --version)" = "$expected"
 
 # A new user.
-export SUBROSA_INSTALL="$work/new" PATH="$PWD/new:$path"
+alone=$PWD/new
+export SUBROSA_INSTALL="$work/new" PATH="$alone:$path"
 candidate
 test "$(sr --version)" = "$expected"
 sr lsp --help >/dev/null
 if sr lint; then exit 1; fi
 sr new hello
 cd hello
+# The native formatter needs no rustfmt, no toolchain and no network.
+printf '\n[format]\nengine = "native"\n' >>subrosa.toml
+printf 'fn   main(){println!("Hello, world!");}\n' >src/main.rs
+PATH="$alone" RUSTUP_HOME="$work/none" sr --offline fmt
+test "$(cat src/main.rs)" = 'fn main() {
+    println!("Hello, world!");
+}'
 test "$(sr run)" = 'Hello, world!'

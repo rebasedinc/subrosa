@@ -120,7 +120,8 @@ A check that passed does not run again. The command does these steps:
    If CI fails, the command names each failed job and stops. `--override` starts the next two steps before CI passes.
 2. It checks the GitHub provenance of each archive and signs its checksum. The private key stays on the Mac.
 3. It starts `pre-release.yml`, which gives each check of the signed archives its own job.
-   Each platform updates the public release, rolls it back and installs the new one. Then it runs a new project.
+   Each platform updates the public release, rolls it back and installs the new one. Then it formats a new project
+   without rustfmt, a toolchain or a network, and runs it.
    At the same time, the Mac runs the full gate, unless the last gate that passed had the same commit.
 4. With release notes and a green CI run, it uploads the files to a draft and compares each checksum.
    Then it publishes the draft, and GitHub creates the tag in the same step.

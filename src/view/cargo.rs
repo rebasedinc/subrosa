@@ -1294,6 +1294,7 @@ fn membership(view: &View) -> String {
         if let Target::External(_, _, Source::Path(path)) = &dep.target
             && matches!(Path::new(path).components().next(), Some(Component::Normal(_)))
             && !view.exclude.iter().any(|dir| Path::new(path).starts_with(dir))
+            && !members().any(|member| member.dir == *path)
         {
             paths.insert(path);
         }
@@ -2237,6 +2238,7 @@ fn locked<'v>(view: &'v View, held: &'v [Held]) -> Vec<Locked<'v>> {
     // The lock of the export of `sr export` names a member in the edges of a record by its name, which no identity of
     // a record is (`resolve::CargoLock`).
     let index = |id: &String| ids.get(id.as_str()).or_else(|| places.get(id.as_str())).copied();
+    let lookup = Lookup::of(view);
     // The index of each record that the lock binds to a member, by the name of the member.
     let mut bound: FastMap<&str, Vec<usize>> = FastMap::default();
     for member in &view.members {
@@ -2248,6 +2250,11 @@ fn locked<'v>(view: &'v View, held: &'v [Held]) -> Vec<Locked<'v>> {
             let named = (package.deps.iter()).filter_map(|dep| match &dep.target {
                 Target::Member(name) => places.get(name.as_str()).copied(),
                 Target::Crate if cargo_edge(dep) => places.get(package.name.as_str()).copied(),
+                // No native lock holds the edge to a member, which an entry can also name by its path.
+                Target::External(_, _, Source::Path(_)) => match binding(view, &lookup, package, dep)? {
+                    (_, Bind::Member(name)) => places.get(name.as_str()).copied(),
+                    (_, Bind::Record(_)) => None,
+                },
                 Target::External(..) | Target::Crate => None,
             });
             Locked {

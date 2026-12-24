@@ -1363,7 +1363,8 @@ fn check(root: &Path, store: &Path, [mode, format]: [&str; 2], keys: &[&str]) ->
 /// export, and a resolve that takes a package of another version. Oracle: the `req` of each dependency in `cargo
 /// metadata --no-deps` of the pinned Cargo, on the Cargo files of the team and on the export, and the rule of Cargo for
 /// a git or a path dependency. Stock Cargo must accept the first export from an empty store under `--locked`, also the
-/// edge of the path package `ext` to the member `base`, which the resolved view names as a member.
+/// edge of the path package `ext` to the member `base`, which the resolved view names as a member. The same holds for
+/// the edge of `app` to `base`, which a hand-written entry names by its path.
 #[test]
 fn a_git_or_path_dependency_keeps_its_version_through_the_import_and_the_export() {
     let dir = scratch::Scratch::new("git-version").unwrap();
@@ -1429,13 +1430,17 @@ fn a_git_or_path_dependency_keeps_its_version_through_the_import_and_the_export(
         assert!(manifest.contains(entry), "{entry}\n{manifest}");
     }
     assert_eq!(reqs(), written);
+    let manifest = manifest.replace("[deps]\n", "[deps]\nbase = { path = \"base\" }\n");
+    fs::write(ws.join("subrosa.toml"), &manifest).unwrap();
     let (code, _, stderr) = native(&dir, &["lock"]);
     assert_eq!(code, Some(0), "{stderr}");
     // The fresh-store export starts after the import store finishes writing to its original path.
     scratch::wait_for_flushes(&dir.join("store"), true).unwrap();
     fs::rename(dir.join("store"), dir.join("import-store")).unwrap();
     let (code, _, stderr) = native(&dir, &["export"]);
-    assert_eq!(code, Some(0), "{stderr}");
+    assert!(code == Some(0) && !stderr.contains("SR3015"), "{stderr}");
+    let root = fs::read_to_string(ws.join("Cargo.toml")).unwrap();
+    assert!(!root.contains("exclude"), "{root}");
     let checked = cargo::consumer(&ws, &dir.join("home"))
         .args(["metadata", "--locked", "--format-version", "1"])
         .output()

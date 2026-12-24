@@ -241,10 +241,15 @@ fn sr_run_runs_one_crate_with_the_environment_of_cargo_run() {
     assert_eq!((app.status.code(), app.stdout), (Some(0), b"hi\n".to_vec()));
 }
 
+/// The target of the guest in a private dist ([`pinned_dist`]).
+#[cfg(unix)]
+const WASM: &str = "wasm32-unknown-unknown";
+
 /// Writes into `dir` a dist of the pinned toolchain: its `rustc`, the `rust-std`, the `cargo`, the `rustfmt`, and the
 /// `clippy` of its host, and its `rust-src`, each from the files of the rustup list of the component, with the channel
 /// manifest of its date and its `.sha256` file. As in the manifests of the dist, `rustfmt` and `clippy` are renames of
-/// their `-preview` packages. `more` names other components of the host. Gives the host.
+/// their `-preview` packages. `more` names other components of the host. A host of the tests can lack the `rust-std` of
+/// [`WASM`], so its one library is empty here, and only a crate without `core` compiles with it. Gives the host.
 #[cfg(unix)]
 fn pinned_dist(dir: &Path, more: &[&str]) -> String {
     let sysroot = Path::new(pinned::sysroot());
@@ -265,6 +270,11 @@ fn pinned_dist(dir: &Path, more: &[&str]) -> String {
         "manifest-version = \"2\"\ndate = \"{date}\"\n\n[pkg.rustc]\nversion = \"{}\"\ngit_commit_hash = \"{commit}\"\n",
         field("release")
     );
+    let (empty, library) = (dir.join("empty"), format!("lib/rustlib/{WASM}/lib/libstd-0.rlib"));
+    fs::create_dir_all(empty.join(&library).parent().unwrap()).unwrap();
+    fs::write(empty.join(&library), "").unwrap();
+    let list = empty.join(format!("lib/rustlib/manifest-rust-std-{WASM}"));
+    fs::write(list, format!("file:{library}\n")).unwrap();
     let components = [
         ("rustc", host),
         ("rust-std", host),
@@ -272,6 +282,7 @@ fn pinned_dist(dir: &Path, more: &[&str]) -> String {
         ("rustfmt-preview", host),
         ("clippy-preview", host),
         ("rust-src", "*"),
+        ("rust-std", WASM),
     ];
     for (component, target) in components.into_iter().chain(more.iter().map(|&name| (name, host))) {
         let (top, list) = match target {
@@ -281,9 +292,10 @@ fn pinned_dist(dir: &Path, more: &[&str]) -> String {
                 format!("manifest-{component}-{target}"),
             ),
         };
+        let from = if target == WASM { &empty } else { sysroot };
         fs::create_dir_all(staged.join(&top)).unwrap();
-        std::os::unix::fs::symlink(sysroot, staged.join(&top).join(component)).unwrap();
-        let listed = fs::read_to_string(sysroot.join("lib/rustlib").join(list)).unwrap();
+        std::os::unix::fs::symlink(from, staged.join(&top).join(component)).unwrap();
+        let listed = fs::read_to_string(from.join("lib/rustlib").join(list)).unwrap();
         let files = (listed.lines()).filter_map(|line| line.strip_prefix("file:"));
         let archive = dist.join(format!("{top}.tar.gz"));
         let made = Command::new("sh")
@@ -510,7 +522,7 @@ fn one_save_gives_the_facts(scratch: &Path, project: &Path) {
 /// --target` of wasmtime `test-programs-artifacts` does, fails with SR5009, whose help gives the line of `[toolchain]
 /// std` with the target added to those that it names. Catches a declared component that the view leaves out, and a
 /// failure whose incidental environment reads displace the E0463 remedy. Oracle: the help by hand from the rules, and a dist that the test writes from
-/// the files of the pinned toolchain, which holds no standard library of `wasm32-unknown-unknown`.
+/// the files of the pinned toolchain.
 #[cfg(unix)]
 #[test]
 fn a_view_holds_the_declared_parts_and_a_lacked_standard_library_names_its_key() {
@@ -557,6 +569,60 @@ fn a_view_holds_the_declared_parts_and_a_lacked_standard_library_names_its_key()
         "{stdout}{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    a_plan_acquires_only_its_targets_and_a_check_embeds_a_complete_module(&scratch, &host);
+}
+
+/// Contract: a request acquires the standard library of a target only when its plan has a crate for that target, and a
+/// check gives a crate the complete file of an artifact entry. `[toolchain] targets` lists the target of `page`, but the
+/// build of `native` needs only the host. The check of `app` acquires the other library, links the module of `page`, and
+/// evaluates its first bytes. Catches a download of each listed target for each request, and a check that gives `app` no
+/// file, or metadata in place of the module. Oracle: the names of the parts in the store, and the first 8 bytes of a
+/// module in the WebAssembly specification.
+#[cfg(unix)]
+fn a_plan_acquires_only_its_targets_and_a_check_embeds_a_complete_module(scratch: &Path, host: &str) {
+    let project = scratch.join("guests");
+    let targets = format!("targets = [\"{host}\", \"{WASM}\"]\n");
+    let entry = format!("page = {{ artifact = \"cdylib\", target = \"{WASM}\" }}");
+    let app = format!("[package]\nname = \"app\"\n\n[deps]\n{entry}\n");
+    let embeds = "const PAGE: &[u8] = include_bytes!(env!(\"CARGO_CDYLIB_FILE_PAGE\"));\n\
+                  const _: () = assert!(matches!(PAGE, [0, b'a', b's', b'm', 1, 0, 0, 0, ..]));\n";
+    for (file, text) in [
+        (
+            "subrosa.toml",
+            super::manifest(&["native", "page", "app"], &targets).as_str(),
+        ),
+        ("native/subrosa.toml", "[package]\nname = \"native\"\n"),
+        ("native/src/lib.rs", ""),
+        (
+            "page/subrosa.toml",
+            "[package]\nname = \"page\"\n\n[crates.page]\nkind = \"cdylib\"\n",
+        ),
+        ("page/src/lib.rs", "#![feature(no_core)]\n#![no_core]\n"),
+        ("app/subrosa.toml", &app),
+        ("app/src/lib.rs", embeds),
+    ] {
+        fs::create_dir_all(project.join(file).parent().unwrap()).unwrap();
+        fs::write(project.join(file), text).unwrap();
+    }
+    let run = |word: &str, package: &str| {
+        let output = installing(scratch, &project, word)
+            .args(["-p", package])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let parts = fs::read_dir(scratch.join("store/toolchains-v1/components")).unwrap();
+        let names = parts.map(|part| part.unwrap().file_name().into_string().unwrap());
+        names
+            .filter(|name| name.contains(WASM) && !name.ends_with(".lock"))
+            .count()
+    };
+    assert_eq!([run("build", "native"), run("check", "app")], [0, 1]);
 }
 
 /// Contract (first-use spec, "The toolchain on the machine"): with no machine key and no dist, a build takes the sysroot

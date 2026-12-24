@@ -939,15 +939,20 @@ fn a_second_run_of_each_reused_unit_matches_its_saved_result() {
         scratch.write(&format!("second/{file}"), text);
     }
     scratch.write("second/subrosa.toml", &root);
+    // The store is beside both worktrees. rustc maps the root away in the names of files, and its crate hash takes in
+    // these names. So `util` has another hash in the second worktree when the store is below the first root.
+    let store = scratch.0.parent().unwrap().join("beside");
+    let option = format!("store={}", store.display());
+    let run = |dir: &str, args: &[&str]| {
+        let mut command = scratch.command(&[&["--set", &option][..], args].concat());
+        let output = command.current_dir(scratch.0.join(dir)).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        output
+    };
     // Each reused unit with what its second run shows, and the summary of a plain run after it.
     let verify = |dir: &str, args: &[&str]| -> (Vec<String>, String) {
-        let run = |more: &[&str]| {
-            let mut command = scratch.command(&[args, more].concat());
-            let output = command.current_dir(scratch.0.join(dir)).output().unwrap();
-            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-            output
-        };
-        let output = String::from_utf8(run(&["--verify-reuse", "--format", "json"]).stdout).unwrap();
+        let output = run(dir, &[args, &["--verify-reuse", "--format", "json"]].concat());
+        let output = String::from_utf8(output.stdout).unwrap();
         let units = records(&output, "verified").into_iter().map(|line| {
             let unit = Json::parse(line);
             let run = if *unit.get("run") == Json::Bool(true) {
@@ -959,7 +964,7 @@ fn a_second_run_of_each_reused_unit_matches_its_saved_result() {
         });
         let mut units: Vec<_> = units.collect();
         units.sort();
-        (units, super::summary(&run(&[])))
+        (units, super::summary(&run(dir, args)))
     };
     let linked = if cfg!(windows) { "unverified" } else { "matched" };
     let built = |saved: Option<&str>| {
@@ -970,14 +975,14 @@ fn a_second_run_of_each_reused_unit_matches_its_saved_result() {
             .collect::<Vec<_>>()
     };
     let reused = "profile=dev · 0 compiled, 5 reused\n".to_owned();
-    assert!(scratch.sr(&["build"]).status.success());
+    run("", &["build"]);
     assert_eq!(verify("", &["build"]), (built(None), reused.clone()));
     // A build script runs once in each worktree, so its run in the second one is no reuse.
     let mut second = built(None);
     second.retain(|unit| !unit.starts_with("run of "));
     assert_eq!(verify("second", &["build"]), (second, reused.clone()));
     for args in [&["check"][..], &["test", "--no-run"]] {
-        assert!(scratch.sr(args).status.success());
+        run("", args);
         let (units, _) = verify("", args);
         assert!(
             units.iter().all(|unit| unit.ends_with(" matched") || cfg!(windows)),
@@ -985,7 +990,7 @@ fn a_second_run_of_each_reused_unit_matches_its_saved_result() {
         );
         assert!(units.len() > 4, "{args:?}: {units:?}");
     }
-    for entry in fs::read_dir(scratch.0.join("store")).unwrap().flatten() {
+    for entry in fs::read_dir(store).unwrap().flatten() {
         if entry.file_name().to_string_lossy().starts_with("results-v") {
             fs::remove_dir_all(entry.path()).unwrap();
         }

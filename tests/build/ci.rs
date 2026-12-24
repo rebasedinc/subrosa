@@ -1191,6 +1191,10 @@ fn a_killed_event_stream_names_its_incomplete_actions() {
     let mark = (names(&logs).into_iter())
         .find_map(|name| name.strip_suffix(".lock").map(str::to_owned))
         .unwrap();
+    // A process that the build starts at the kill can hold the lock of the build until its exec.
+    let lock = fs::File::open(logs.join(format!("{mark}.lock"))).unwrap();
+    lock.lock().unwrap();
+    drop(lock);
     fs::write(logs.join(format!("{mark}.tmp")), "a part of a log").unwrap();
     fs::write(logs.join("interrupted-before-publication.tmp"), []).unwrap();
     let staging = logs.join("live-publication.tmp");

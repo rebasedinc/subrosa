@@ -1323,7 +1323,10 @@ fn programs_that_the_tracer_cannot_enter_run_under_sr() {
 #[test]
 fn a_build_helper_calls_its_system_v_hash_library() {
     let scratch = Scratch::new("sysv");
-    scratch.write("provider.c", "#include <glob.h>\nint glob(const char *p, int f, int (*e)(const char *,int), glob_t *g) { return GLOB_NOSPACE; }\n");
+    scratch.write(
+        "provider.c",
+        "#include <glob.h>\nint glob(const char *p, int f, int (*e)(const char *,int), glob_t *g) { return GLOB_NOSPACE; }\n",
+    );
     scratch.write(
         "probe.c",
         r#"#define _GNU_SOURCE

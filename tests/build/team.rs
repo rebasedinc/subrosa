@@ -544,7 +544,12 @@ fn registry_paths_survive_a_fresh_team_restore() {
             .unwrap()
             .0;
         let checksum = "1".repeat(64);
-        s.write("subrosa.lock", &format!("{pin}[member.util]\ndir=\"util\"\nrequires.deps=[{{key=\"deps.leaf\", version=\"^1\"}}]\n\n[package.\"leaf 1\"]\nversion=\"1.0.0\"\nsha256=\"{checksum}\"\n"));
+        s.write(
+            "subrosa.lock",
+            &format!(
+                "{pin}[member.util]\ndir=\"util\"\nrequires.deps=[{{key=\"deps.leaf\", version=\"^1\"}}]\n\n[package.\"leaf 1\"]\nversion=\"1.0.0\"\nsha256=\"{checksum}\"\n"
+            ),
+        );
         s.write("util/subrosa.toml", "[package]\nname=\"util\"\n[deps]\nleaf=\"1\"\n");
         s.write("registry/config.json", r#"{"dl":"https://static.crates.io/crates"}"#);
         s.write("registry/le/af/leaf", &registry_line("leaf", "", '1'));
@@ -623,8 +628,10 @@ fn a_large_tool_checks_the_signed_artifact_before_launch() {
             &format!("{tree}/Cargo.toml"),
             "[package]\nname='probe'\nversion='1.0.0'\nedition='2021'\n",
         );
-        s.write(&format!("{tree}/src/main.rs"),
-            "static DATA: [u8; 2 << 20] = [37; 2 << 20];\nfn main() { println!(\"probe {}\", std::hint::black_box(&DATA)[0]); }\n");
+        s.write(
+            &format!("{tree}/src/main.rs"),
+            "static DATA: [u8; 2 << 20] = [37; 2 << 20];\nfn main() { println!(\"probe {}\", std::hint::black_box(&DATA)[0]); }\n",
+        );
         s
     };
     let first = checkout("team-tool");

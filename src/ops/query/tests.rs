@@ -166,7 +166,12 @@ fn feature_policies_name_exact_requests_without_compiler_work() {
             } else {
                 ""
             };
-            scratch.write("subrosa.toml", &format!("[package]\nname = \"a\"\n{publication}\n[features]\nfast = []\nsmall = []\ndefault = [\"fast\"]\n\n[policy]\nfeatures = {policy}\n"));
+            scratch.write(
+                "subrosa.toml",
+                &format!(
+                    "[package]\nname = \"a\"\n{publication}\n[features]\nfast = []\nsmall = []\ndefault = [\"fast\"]\n\n[policy]\nfeatures = {policy}\n"
+                ),
+            );
             let loaded = declared(&scratch.request());
             let loaded = loaded.result.unwrap();
             let contexts = crate::plan::contexts(&loaded.project, Some("thumbv7em-none-eabi")).unwrap();
@@ -1655,7 +1660,10 @@ fn feature_group_contexts_and_conflicts_follow_required_units() {
             .as_slice()
         )]
     );
-    scratch.write("a/subrosa.toml", "[package]\nname = \"a\"\n\n[features]\nfast = []\nsmall = []\ndefault = [\"fast\", \"small\"]\n\n[feature-groups]\nbackend = [\"fast\", \"small\"]\n");
+    scratch.write(
+        "a/subrosa.toml",
+        "[package]\nname = \"a\"\n\n[features]\nfast = []\nsmall = []\ndefault = [\"fast\", \"small\"]\n\n[feature-groups]\nbackend = [\"fast\", \"small\"]\n",
+    );
     let b = crate::plan::Request {
         packages: vec!["b".to_owned()],
         ..crate::plan::Request::default()
@@ -1961,7 +1969,10 @@ fn roles_platforms_and_optional_features_select_the_edges_that_apply() {
             format!("mac/mac Test Target {target} test [] <- [mac=mac]"),
         ]
     );
-    scratch.write("subrosa.toml", "[package]\nname = \"app\"\ndiscover = []\n\n[deps]\ncore2 = { path = \"vendor/core2\", default-features = false }\n\n[crates.app]\nkind = \"lib\"\npath = \"src/lib.rs\"\ndeps = { extra = { path = \"vendor/core2\", default-features = false, features = [\"std\"] } }\n\n[crates.file]\nkind = \"cdylib\"\npath = \"src/lib.rs\"\n");
+    scratch.write(
+        "subrosa.toml",
+        "[package]\nname = \"app\"\ndiscover = []\n\n[deps]\ncore2 = { path = \"vendor/core2\", default-features = false }\n\n[crates.app]\nkind = \"lib\"\npath = \"src/lib.rs\"\ndeps = { extra = { path = \"vendor/core2\", default-features = false, features = [\"std\"] } }\n\n[crates.file]\nkind = \"cdylib\"\npath = \"src/lib.rs\"\n",
+    );
     let file = Request {
         kinds: vec![CrateKind::Cdylib],
         isolated: true,

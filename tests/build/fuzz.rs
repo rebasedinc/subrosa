@@ -1414,7 +1414,8 @@ fn machine_lease_a_campaign_gets_a_reproducible_command() {
             ),
             (
                 owned(&["parse exit 0 50 1 7"]),
-                "<runs> corpus/parse -artifact_prefix=<found>/ -print_final_stats=1 -runs=50 -seed=7 -reload=0 | ".to_owned(),
+                "<runs> corpus/parse -artifact_prefix=<found>/ -print_final_stats=1 -runs=50 -seed=7 -reload=0 | "
+                    .to_owned(),
             ),
             (
                 owned(&["parse exit 0 1000 1 5"]),

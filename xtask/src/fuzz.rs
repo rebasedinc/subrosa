@@ -296,8 +296,10 @@ mod tests {
         let path = format!("{:?}", blob.to_str().unwrap());
         let records = [
             r#"{"type":"actions","crates":["boom","lex"]}"#.to_owned(),
-            r#"{"type":"diagnostic","reason":"compiler-message","crate":"boom","message":{"message":"unused","code":{"code":"dead_code"},"children":[{"message":"note"}],"rendered":"warning: unused\n"}}"#.to_owned(),
-            r#"{"type":"diagnostic","severity":"error","code":"SR5062","message":"the campaign failed","notes":["its seed is 1"],"help":["fix the cause"]}"#.to_owned(),
+            r#"{"type":"diagnostic","reason":"compiler-message","crate":"boom","message":{"message":"unused","code":{"code":"dead_code"},"children":[{"message":"note"}],"rendered":"warning: unused\n"}}"#
+                .to_owned(),
+            r#"{"type":"diagnostic","severity":"error","code":"SR5062","message":"the campaign failed","notes":["its seed is 1"],"help":["fix the cause"]}"#
+                .to_owned(),
             format!(
                 r#"{{"type":"test","package":"subrosa-fuzz","crate":"boom","counters":{{"runs":5}},"found":[{{"kind":"crash","blob":"b3","path":{path}}}]}}"#
             ),

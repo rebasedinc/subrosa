@@ -102,7 +102,10 @@ fn failed_build_code_names_the_missing_shell_variable() {
         "util/subrosa.toml",
         "[package]\nname = 'util'\n[crates.util]\nkind = 'proc-macro'\n",
     );
-    scratch.write("util/src/lib.rs", "#[proc_macro] pub fn emit(_: proc_macro::TokenStream) -> proc_macro::TokenStream { std::env::var(\"MACRO_INPUT\").unwrap(); proc_macro::TokenStream::new() }");
+    scratch.write(
+        "util/src/lib.rs",
+        "#[proc_macro] pub fn emit(_: proc_macro::TokenStream) -> proc_macro::TokenStream { std::env::var(\"MACRO_INPUT\").unwrap(); proc_macro::TokenStream::new() }",
+    );
     scratch.write("app/src/main.rs", "util::emit!(); fn main() {}");
     let check = || {
         scratch
@@ -128,7 +131,10 @@ fn failed_build_code_names_the_missing_shell_variable() {
             "{error}"
         );
         if name == "SCRIPT_INPUT" {
-            scratch.write("util/build.rs", "fn main() { println!(\"cargo::rerun-if-env-changed=SCRIPT_INPUT\"); std::env::var(\"SCRIPT_INPUT\").unwrap(); }");
+            scratch.write(
+                "util/build.rs",
+                "fn main() { println!(\"cargo::rerun-if-env-changed=SCRIPT_INPUT\"); std::env::var(\"SCRIPT_INPUT\").unwrap(); }",
+            );
         }
     }
     scratch.root(&["app", "util"], "[env]\nMACRO_INPUT = 'supplied'\n");
@@ -1813,7 +1819,9 @@ fn a_cold_fetch_fits_the_child_file_limit() {
         );
         scratch.write(
             &format!("registry/{name}/ti/ny/tiny"),
-            &format!("{{\"name\":\"tiny\",\"vers\":\"0.1.0\",\"deps\":[],\"cksum\":\"{checksum}\",\"features\":{{}},\"yanked\":false}}\n"),
+            &format!(
+                "{{\"name\":\"tiny\",\"vers\":\"0.1.0\",\"deps\":[],\"cksum\":\"{checksum}\",\"features\":{{}},\"yanked\":false}}\n"
+            ),
         );
         fs::write(scratch.0.join(format!("registry/{name}/tiny-0.1.0.crate")), &archive).unwrap();
         expected.push(format!("tiny-0.1.0-{}", hash.digits(32)));

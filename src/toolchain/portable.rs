@@ -291,7 +291,11 @@ fn library(arm: bool, minor: u8, lib: &str) -> (String, String) {
             } else {
                 (".data", "object")
             };
-            writeln!(asm, "{section}\n.balign 8\n.globl s{serial}\n.type s{serial},%{kind}\n.symver s{serial},{name}{at}{version},remove").unwrap_or_default();
+            writeln!(
+                asm,
+                "{section}\n.balign 8\n.globl s{serial}\n.type s{serial},%{kind}\n.symver s{serial},{name}{at}{version},remove"
+            )
+            .unwrap_or_default();
             if size == 0 {
                 writeln!(asm, "s{serial}: .quad 0").unwrap_or_default();
             } else {

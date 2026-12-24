@@ -163,7 +163,8 @@ impl Registry {
             request.body = Some(document.into_bytes().into());
             head(&mut self.net.fetch(request), 201).await?;
             Ok(true)
-        }).await
+        })
+        .await
     }
 }
 

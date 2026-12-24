@@ -1670,7 +1670,9 @@ fn a_new_worktree_keeps_the_debug_names_of_its_reused_objects() {
             )
             .unwrap();
         }
-        main.push_str("fn main() { println!(\"{}\", m0::value()+m1::value()+m2::value()+m3::value()+m4::value()+m5::value()); }\n");
+        main.push_str(
+            "fn main() { println!(\"{}\", m0::value()+m1::value()+m2::value()+m3::value()+m4::value()+m5::value()); }\n",
+        );
         fs::write(root.join("src/main.rs"), main).unwrap();
         let built = scratch.command(&["build"]).current_dir(root).output().unwrap();
         assert_eq!(

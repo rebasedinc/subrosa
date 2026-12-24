@@ -2803,7 +2803,8 @@ fn an_export_gives_cargo_the_workspace_and_its_lock() {
     };
     let profiles = [
         format!("\n[profile.dev]\n{}", class("0", "true", true)),
-        "\n[profile.dev.package.\"*\"]\nopt-level = 2\ndebug = \"line-tables-only\"\noverflow-checks = false\n".to_owned(),
+        "\n[profile.dev.package.\"*\"]\nopt-level = 2\ndebug = \"line-tables-only\"\noverflow-checks = false\n"
+            .to_owned(),
         format!("\n[profile.release]\n{}", class("3", "false", false)),
         concat!(
             "\n[profile.dist]\ninherits = \"release\"\nopt-level = 3\ndebug = false\nlto = \"fat\"\ncodegen-units = 1\n",
@@ -2813,7 +2814,8 @@ fn an_export_gives_cargo_the_workspace_and_its_lock() {
         .to_owned(),
         format!("\n[profile.test]\n{}", class("0", "true", true)),
         // Cargo merges the tables of `dev` into `test`, so `test` writes each key that they write.
-        "\n[profile.test.package.\"*\"]\nopt-level = 1\ndebug = \"line-tables-only\"\noverflow-checks = true\n".to_owned(),
+        "\n[profile.test.package.\"*\"]\nopt-level = 1\ndebug = \"line-tables-only\"\noverflow-checks = true\n"
+            .to_owned(),
         format!("\n[profile.bench]\n{}", class("3", "false", false)),
         format!(
             "\n[profile.profiling]\ninherits = \"release\"\n{}",
@@ -4284,8 +4286,14 @@ fn an_import_writes_the_default_profile_of_nextest_into_test() {
     threads.push(cache.to_owned());
     let rail = [
         "\n[test]\ntimeout = 120\nslow = 30\n".to_owned(),
-        format!("\n[test.groups.cache-subprocess]\ntests = [{}]\nthreads = 4\n", quoted(&threads)),
-        format!("\n[test.groups.integration-subprocess]\ntests = [{}]\nthreads = 10\n", quoted(&integration)),
+        format!(
+            "\n[test.groups.cache-subprocess]\ntests = [{}]\nthreads = 4\n",
+            quoted(&threads)
+        ),
+        format!(
+            "\n[test.groups.integration-subprocess]\ntests = [{}]\nthreads = 10\n",
+            quoted(&integration)
+        ),
         group(1, "cores = \"all\"\ntimeout = 360\nslow = 60\n"),
         group(2, "timeout = 300\nslow = 60\n"),
         group(3, "timeout = 1200\nslow = 60\n"),
@@ -6747,12 +6755,30 @@ fn importing_supply_policy_preserves_requirements_and_reports_each_leaf() {
     let scratch = scratch::Scratch::new("import-supply-policy").unwrap();
     let root = scratch.join("workspace");
     let deny = include_str!("../deny.toml")
-        .replace("[bans.std-replacements]", "[bans.std-replacements]\nrust-version='1.69'\nignore-rust-version='transitive'\nignore=[{crate='once_cell@1.21.4',reason='keep the fallible API'}]")
-        .replace("[graph]", "[graph]\nfeatures=['example/extra']\nexclude-dev=true\nexclude-unpublished=true\nexclude=['other@1.0.0']")
-        .replace("[sources]", "[sources]\nrequired-git-spec='tag'\nunused-allowed-org='deny'\nprivate=['https://example.org/team']")
-        .replace("[licenses]", "[licenses]\nclarify=[{crate='legacy@1.2.0', expression='MIT', license-files=[{path='LICENSE',hash=1},{path='NOTICE',hash=2}]}]\nprivate={ignore=true,ignore-sources=['https://example.org/private']}")
-        .replace("[advisories]", "[advisories]\nmaximum-db-staleness='PT129600.25S'\ndisable-yank-checking=true\nignore-expiry='2027-12-31'\nignore=[{id='RUSTSEC-2026-0013',reason='timed',expiry='P30D'},{id='RUSTSEC-2026-0010',reason='unreachable',expiry='2028-02-29'},{id='RUSTSEC-2026-0011',reason='disabled'},{id='RUSTSEC-2026-0012',expiry='2029-01-01'},'legacy@1.0.1']")
-        .replace("[bans]", "[bans]\nallow=['example@1.0.0']\nallow-workspace=true\nworkspace-default-features='warn'\nexternal-default-features='deny'")
+        .replace(
+            "[bans.std-replacements]",
+            "[bans.std-replacements]\nrust-version='1.69'\nignore-rust-version='transitive'\nignore=[{crate='once_cell@1.21.4',reason='keep the fallible API'}]",
+        )
+        .replace(
+            "[graph]",
+            "[graph]\nfeatures=['example/extra']\nexclude-dev=true\nexclude-unpublished=true\nexclude=['other@1.0.0']",
+        )
+        .replace(
+            "[sources]",
+            "[sources]\nrequired-git-spec='tag'\nunused-allowed-org='deny'\nprivate=['https://example.org/team']",
+        )
+        .replace(
+            "[licenses]",
+            "[licenses]\nclarify=[{crate='legacy@1.2.0', expression='MIT', license-files=[{path='LICENSE',hash=1},{path='NOTICE',hash=2}]}]\nprivate={ignore=true,ignore-sources=['https://example.org/private']}",
+        )
+        .replace(
+            "[advisories]",
+            "[advisories]\nmaximum-db-staleness='PT129600.25S'\ndisable-yank-checking=true\nignore-expiry='2027-12-31'\nignore=[{id='RUSTSEC-2026-0013',reason='timed',expiry='P30D'},{id='RUSTSEC-2026-0010',reason='unreachable',expiry='2028-02-29'},{id='RUSTSEC-2026-0011',reason='disabled'},{id='RUSTSEC-2026-0012',expiry='2029-01-01'},'legacy@1.0.1']",
+        )
+        .replace(
+            "[bans]",
+            "[bans]\nallow=['example@1.0.0']\nallow-workspace=true\nworkspace-default-features='warn'\nexternal-default-features='deny'",
+        )
         .replace("crate = \"rscrypto\"", "crate = 'rscrypto:>=0.1'")
         .replace("crate = \"cmake\"", "crate = 'cmake', use-instead='native'")
         .replace("allow-git = [", "allow-git = [\"file:///local/policy-fixture\", ")
@@ -6995,7 +7021,12 @@ fn pending_advisory_review_preserves_the_yank_policy() {
         assert!(err.contains(expected), "{err}");
     }
     let text = fs::read_to_string(ws.join("subrosa.toml")).unwrap();
-    assert!(text.contains(r#"rule = "RUSTSEC-2026-9997", reason = "imported from .cargo/audit.toml. Review before use", expires = 1970-01-01"#), "{text}");
+    assert!(
+        text.contains(
+            r#"rule = "RUSTSEC-2026-9997", reason = "imported from .cargo/audit.toml. Review before use", expires = 1970-01-01"#
+        ),
+        "{text}"
+    );
     assert!(
         text.contains(
             r#"".cargo/audit.toml" = "[advisories]\nignore=['RUSTSEC-2026-9997']\n[yanked]\nenabled=false\n""#

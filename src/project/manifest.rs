@@ -3569,7 +3569,9 @@ impl<'d, 'a> Cx<'d, 'a> {
             } else if let Some(suggestion) = closest(&key.name, allowed.iter().map(|known| known.name)) {
                 error = error.help(format!("did you mean `{suggestion}`?"));
             } else if allowed == REQUIREMENT && has(DEP, &key.name) {
-                error = error.help("put features and the other use keys where the dependency is used, because this table holds only a version and a source");
+                error = error.help(
+                    "put features and the other use keys where the dependency is used, because this table holds only a version and a source",
+                );
             }
             self.read.push(error);
         }

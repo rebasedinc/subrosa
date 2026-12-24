@@ -58,12 +58,17 @@ fn view(deps: &str, bound: &str, crates: &str) -> String {
         r#"{"type":"view","root":"/r","store":"/s","missing":["compiler-facts"]}"#.to_owned(),
         r#"{"type":"workspace","members":["app"],"exclude":["app/tests/fixture"],"unexcluded":["!app/tests/fixture"]}"#
             .to_owned(),
-        r#"{"type":"package","name":"root","dir":"","domain":"default","version":"0.1.0","publish":[],"edition":"2021","crates":[{"name":"root","kind":"bin","path":"src/main.rs","edition":"2021","test":true}]}"#.to_owned(),
+        r#"{"type":"package","name":"root","dir":"","domain":"default","version":"0.1.0","publish":[],"edition":"2021","crates":[{"name":"root","kind":"bin","path":"src/main.rs","edition":"2021","test":true}]}"#
+            .to_owned(),
         format!(
             r#"{{"type":"package","name":"app","dir":"app","domain":"default","version":"0.1.0","publish":[],"edition":"2021","crates":[{crates}],"deps":[{deps}],"feature-groups":[{{"name":"mode","features":["a","b"]}}],"feature-policy":"each","test-feature-policy":["a"],"replaced":["app-check"]}}"#
         ),
         format!(r#"{{"type":"member","domain":"default","name":"app","deps":[{}]}}"#, {
-            let ids: Vec<String> = bound.split(',').filter(|id| !id.is_empty()).map(|id| format!("\"{id}\"")).collect();
+            let ids: Vec<String> = bound
+                .split(',')
+                .filter(|id| !id.is_empty())
+                .map(|id| format!("\"{id}\""))
+                .collect();
             ids.join(",")
         }),
     ]
@@ -513,13 +518,16 @@ fn the_export_binds_the_edge_of_a_record_to_a_member() {
     let lines = [
         r#"{"type":"view","root":"/r","store":"/s"}"#.to_owned(),
         r#"{"type":"workspace","members":["app","base"]}"#.to_owned(),
-        r#"{"type":"package","name":"app","dir":"app","domain":"default","version":"0.1.0","publish":[],"edition":"2021","crates":[{"name":"app","kind":"lib","path":"src/lib.rs","edition":"2021"}]}"#.to_owned(),
-        r#"{"type":"package","name":"base","dir":"base","domain":"default","version":"1.2.0","publish":[],"edition":"2021","crates":[{"name":"base","kind":"lib","path":"src/lib.rs","edition":"2021"}]}"#.to_owned(),
+        r#"{"type":"package","name":"app","dir":"app","domain":"default","version":"0.1.0","publish":[],"edition":"2021","crates":[{"name":"app","kind":"lib","path":"src/lib.rs","edition":"2021"}]}"#
+            .to_owned(),
+        r#"{"type":"package","name":"base","dir":"base","domain":"default","version":"1.2.0","publish":[],"edition":"2021","crates":[{"name":"base","kind":"lib","path":"src/lib.rs","edition":"2021"}]}"#
+            .to_owned(),
         r#"{"type":"member","domain":"default","name":"app","deps":["user 1","helper"]}"#.to_owned(),
         format!(
             r#"{{"type":"record","domain":"default","id":"user 1","name":"user","version":"1.0.0","source":{{"registry":"crates-io"}},"checksum":"sha256:{a}","deps":["base"]}}"#
         ),
-        r#"{"type":"record","domain":"default","id":"helper","name":"helper","version":"0.1.0","source":{"path":"helper"},"checksum":null,"deps":["base"]}"#.to_owned(),
+        r#"{"type":"record","domain":"default","id":"helper","name":"helper","version":"0.1.0","source":{"path":"helper"},"checksum":null,"deps":["base"]}"#
+            .to_owned(),
     ];
     let view = read(&(lines.join("\n") + "\n")).unwrap();
     let (names, settings, held) = (names(), Settings::default(), HeldLock::default());
@@ -713,8 +721,10 @@ fn the_export_keeps_a_cargo_lock_with_a_member_beside_a_registry_package_of_its_
     let lines = [
         r#"{"type":"view","root":"/r","store":"/s"}"#.to_owned(),
         r#"{"type":"workspace","members":["app"]}"#.to_owned(),
-        r#"{"type":"package","name":"root","dir":"","domain":"default","version":"0.1.0","publish":[],"edition":"2021","crates":[{"name":"root","kind":"lib","path":"src/lib.rs","edition":"2021"}],"deps":[{"name":"app","class":"normal","target":{"member":"app"}}]}"#.to_owned(),
-        r#"{"type":"package","name":"app","dir":"app","domain":"default","version":"0.1.0","publish":[],"edition":"2021","crates":[{"name":"app","kind":"lib","path":"src/lib.rs","edition":"2021"}],"deps":[{"name":"base","class":"normal","target":{"external":{"name":"base","version":"^1","source":{"registry":"crates-io"}}}}]}"#.to_owned(),
+        r#"{"type":"package","name":"root","dir":"","domain":"default","version":"0.1.0","publish":[],"edition":"2021","crates":[{"name":"root","kind":"lib","path":"src/lib.rs","edition":"2021"}],"deps":[{"name":"app","class":"normal","target":{"member":"app"}}]}"#
+            .to_owned(),
+        r#"{"type":"package","name":"app","dir":"app","domain":"default","version":"0.1.0","publish":[],"edition":"2021","crates":[{"name":"app","kind":"lib","path":"src/lib.rs","edition":"2021"}],"deps":[{"name":"base","class":"normal","target":{"external":{"name":"base","version":"^1","source":{"registry":"crates-io"}}}}]}"#
+            .to_owned(),
         r#"{"type":"member","domain":"default","name":"root","deps":[]}"#.to_owned(),
         r#"{"type":"member","domain":"default","name":"app","deps":["base 1"]}"#.to_owned(),
         format!(

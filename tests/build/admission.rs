@@ -912,7 +912,12 @@ fn hold(ready: &str, release: &str) {
     }
 }
 "#;
-    inner.write("util/build.rs", &format!("{support}\nfn main() {{ let bytes = fill(128); hold({heavy:?}, {release:?}); std::hint::black_box(bytes); }}"));
+    inner.write(
+        "util/build.rs",
+        &format!(
+            "{support}\nfn main() {{ let bytes = fill(128); hold({heavy:?}, {release:?}); std::hint::black_box(bytes); }}"
+        ),
+    );
     let mut args = vec!["--set".to_owned(), format!("store={}", inner.0.join("store").display())];
     for (key, value) in pinned::keys(pinned::channel(), pinned::sysroot()) {
         args.extend(["--set".to_owned(), format!("{key}={value}")]);

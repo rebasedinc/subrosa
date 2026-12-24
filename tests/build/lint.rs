@@ -11,8 +11,14 @@ fn native_lint_checks_unbuilt_source() {
         "subrosa.toml",
         "[package]\nname='fixture'\n[lints]\n'workspace::a'='deny'\n",
     );
-    scratch.write("src/lib.rs", "#[allow(dead_code)]\nfn a() {}\n#[expect(dead_code)]\nfn b() { missing(); }\n// #[allow(dead_code)]\nmacro_rules! m { () => { #[allow(dead_code)] fn f() {} }; }\n");
-    scratch.write("subrosa.rules", "v1 workspace::a attribute allow => Use an expectation.\nv1 workspace::b attribute expect without(reason) => Give a reason.\n");
+    scratch.write(
+        "src/lib.rs",
+        "#[allow(dead_code)]\nfn a() {}\n#[expect(dead_code)]\nfn b() { missing(); }\n// #[allow(dead_code)]\nmacro_rules! m { () => { #[allow(dead_code)] fn f() {} }; }\n",
+    );
+    scratch.write(
+        "subrosa.rules",
+        "v1 workspace::a attribute allow => Use an expectation.\nv1 workspace::b attribute expect without(reason) => Give a reason.\n",
+    );
     let args = ["lint", "--offline", "--format", "json"];
     let (code, out) = scratch.sr_in("native", &args);
     assert_eq!(code, Some(1), "{out}");
@@ -460,7 +466,10 @@ fn native_lint_catalog_reports_historical_settings() {
 #[test]
 fn native_lint_catalog_keeps_forbidden_groups() {
     let scratch = Scratch(super::scratch::Scratch::new("lint-group").unwrap());
-    scratch.write("Cargo.toml", "[workspace]\nmembers=['a','b']\nresolver='3'\n[workspace.lints.clippy]\ncargo={level='forbid',priority=-1}\nnegative_feature_names='allow'\n");
+    scratch.write(
+        "Cargo.toml",
+        "[workspace]\nmembers=['a','b']\nresolver='3'\n[workspace.lints.clippy]\ncargo={level='forbid',priority=-1}\nnegative_feature_names='allow'\n",
+    );
     for (dir, policy) in [
         ("a", "[lints]\nworkspace=true\n"),
         ("b", "[lints.clippy]\nnegative_feature_names='warn'\n"),
@@ -541,7 +550,10 @@ fn native_lint_comparison_distinguishes_a_forbidden_group_from_a_rule() {
 #[test]
 fn native_lint_comparison_reads_cargo_flags() {
     let scratch = Scratch(super::scratch::Scratch::new("lint-trial-flags").unwrap());
-    scratch.write("Cargo.toml", "[package]\nname='fixture'\nversion='1.0.0'\nedition='2024'\n[features]\nno-std=[]\n[lints.clippy]\nnegative_feature_names='warn'\n");
+    scratch.write(
+        "Cargo.toml",
+        "[package]\nname='fixture'\nversion='1.0.0'\nedition='2024'\n[features]\nno-std=[]\n[lints.clippy]\nnegative_feature_names='warn'\n",
+    );
     scratch.write("src/lib.rs", "");
     let config = ".cargo/config.toml";
     let check = |outcome: &str, origin: &str| {
@@ -598,7 +610,10 @@ fn native_lint_comparison_reads_cargo_flags() {
     scratch.write(".cargo/config", "");
     check("warning", "Cargo.toml");
     // An earlier forbid survives the same flag's later allow. Keep its original file.
-    scratch.write("Cargo.toml", "[package]\nname='fixture'\nversion='1.0.0'\nedition='2024'\n[features]\nno-std=[]\n[lints.clippy]\nnegative_feature_names='forbid'\n");
+    scratch.write(
+        "Cargo.toml",
+        "[package]\nname='fixture'\nversion='1.0.0'\nedition='2024'\n[features]\nno-std=[]\n[lints.clippy]\nnegative_feature_names='forbid'\n",
+    );
     scratch.write(
         ".cargo/config",
         "[build]\nrustflags=['-Aclippy::negative_feature_names']",
@@ -950,7 +965,10 @@ fn native_lint_replay_keeps_each_invoking_root() {
 fn native_lint_comparison_checks_the_root_clippy_configuration() {
     let scratch = Scratch(super::scratch::Scratch::new("lint-root-config").unwrap());
     scratch.write("Cargo.toml", "[workspace]\nmembers=['a']\nresolver='3'\n");
-    scratch.write("a/Cargo.toml", "[package]\nname='a'\nversion='1.0.0'\nedition='2024'\n[features]\nno-std=[]\n[lints.clippy]\nnegative_feature_names='warn'\n");
+    scratch.write(
+        "a/Cargo.toml",
+        "[package]\nname='a'\nversion='1.0.0'\nedition='2024'\n[features]\nno-std=[]\n[lints.clippy]\nnegative_feature_names='warn'\n",
+    );
     scratch.write("a/src/lib.rs", "");
     scratch.write("a/clippy.toml", "disallowed-names=['foo']\n");
     for config in ["clippy.toml", ".clippy.toml"] {
@@ -1109,7 +1127,9 @@ fn native_lint_comparison_visits_features_in_cargo_order() {
         let mut text = package(member);
         if member == "z" {
             // Cargo sorts by the original target key. Formatting it first would visit x before m.
-            text.push_str("[target.'cfg( windows )'.dependencies]\npkg_m={path='../m'}\n[target.'cfg(unix)'.dependencies]\npkg_x={path='../x'}\n");
+            text.push_str(
+                "[target.'cfg( windows )'.dependencies]\npkg_m={path='../m'}\n[target.'cfg(unix)'.dependencies]\npkg_x={path='../x'}\n",
+            );
         }
         scratch.write(&format!("{member}/Cargo.toml"), &text);
         scratch.write(&format!("{member}/src/lib.rs"), "");

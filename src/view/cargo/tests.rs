@@ -479,10 +479,14 @@ fn the_published_manifest_is_the_cargo_view_of_the_package() {
             r#"{{"type":"package","name":"app","dir":"app","domain":"default","version":"0.1.0","publish":["crates-io"],"edition":"2021","rust-version":"1.70","license":"MIT","description":"An app.","homepage":"https://app.test","documentation":"https://docs.rs/app","keywords":["cli","tool"],"categories":["command-line-utilities"],"readme":"../README.md","license-file":"../LICENSE","metadata":{{"docs":{{"rs":{{"all-features":true,"rustdoc-args":["--cfg","docsrs"]}}}},"release":{{"date":{{"$__toml_private_datetime":"1979-05-27T07:32:00Z"}},"notes":[{{"title":"a"}}],"quote":"say \"hi\""}},"flag":true}},"crates":[{{"name":"app","kind":"lib","path":"src/lib.rs","edition":"2021","test":true,"doctest":true,"doc":true}},{{"name":"app","kind":"bin","path":"src/main.rs","edition":"2021","test":true,"doc":true}},{{"name":"demo","kind":"example","path":"examples/demo.rs","edition":"2021"}}],"deps":[{}],"features":[{{"name":"fast","enables":["x/f"]}}]}}"#,
             deps.join(",")
         ),
-        r#"{"type":"package","name":"util","dir":"util","domain":"default","version":"0.3.1","publish":["crates-io"],"edition":"2021"}"#.to_owned(),
-        r#"{"type":"package","name":"helper","dir":"helper","domain":"default","version":"0.1.0","publish":[],"edition":"2021"}"#.to_owned(),
-        r#"{"type":"package","name":"fixtures","dir":"fixtures","domain":"default","version":"0.2.0","publish":["crates-io"],"edition":"2021"}"#.to_owned(),
-        r#"{"type":"package","name":"cycle","dir":"cycle","domain":"default","version":"0.4.0","publish":["crates-io"],"edition":"2021","deps":[{"name":"app","class":"normal","target":{"member":"app"}}]}"#.to_owned(),
+        r#"{"type":"package","name":"util","dir":"util","domain":"default","version":"0.3.1","publish":["crates-io"],"edition":"2021"}"#
+            .to_owned(),
+        r#"{"type":"package","name":"helper","dir":"helper","domain":"default","version":"0.1.0","publish":[],"edition":"2021"}"#
+            .to_owned(),
+        r#"{"type":"package","name":"fixtures","dir":"fixtures","domain":"default","version":"0.2.0","publish":["crates-io"],"edition":"2021"}"#
+            .to_owned(),
+        r#"{"type":"package","name":"cycle","dir":"cycle","domain":"default","version":"0.4.0","publish":["crates-io"],"edition":"2021","deps":[{"name":"app","class":"normal","target":{"member":"app"}}]}"#
+            .to_owned(),
         concat!(
             r#"{"type":"member","domain":"default","name":"app","deps":["internal 1 (registry corp)","low 1","one 1","#,
             r#""tilde 1","x 1"],"binds":[{"record":"one 1"},{"record":"tilde 1"},{"record":"low 1"},"#,

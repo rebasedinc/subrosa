@@ -3496,8 +3496,7 @@ fn a_group_of_test_names_takes_no_custom_harness() {
 #[test]
 fn a_run_of_one_process_takes_the_threads_of_its_group() {
     let scratch = Scratch::new("group-doctests");
-    let mut library =
-        "static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);\n\n\
+    let mut library = "static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);\n\n\
                        pub fn at_most() {\n    let dir = std::path::PathBuf::from(std::env::var(\"MARKS\").unwrap());\n    \
                        let most: usize = std::env::var(\"MOST\").unwrap().parse().unwrap();\n    \
                        let (process, next) = (std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));\n    \
@@ -3507,7 +3506,7 @@ fn a_run_of_one_process_takes_the_threads_of_its_group() {
                        let running = std::fs::read_dir(&dir).unwrap().count();\n    \
                        std::fs::remove_file(&mark).unwrap();\n    \
                        assert!(running <= most, \"{running} doctests ran at once, above {most}\");\n}\n"
-            .to_owned();
+        .to_owned();
     for name in ["one", "two", "three", "four"] {
         writeln!(
             library,

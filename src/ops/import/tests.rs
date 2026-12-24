@@ -512,7 +512,11 @@ fn cargo_workspace_members_inherit_their_root_settings() {
         ]
     );
     assert_eq!(
-        (read("subrosa.toml"), read("vendored/subrosa.toml"), read("vendor/keep/subrosa.toml")),
+        (
+            read("subrosa.toml"),
+            read("vendored/subrosa.toml"),
+            read("vendor/keep/subrosa.toml")
+        ),
         (
             "[workspace]\nmembers = [\"vendor/keep\", \"vendored\"]\ndefault-members = [\"p\"]\npublish = true\n\n\
              [workspace.deps]\ntool = { path = \"tool\" }\nside = { path = \"vendor/side\" }\n\
@@ -2189,11 +2193,21 @@ fn a_patch_of_the_configuration_names_the_package_that_cargo_builds() {
         ),
         (
             ".cargo/config.toml",
-            "[patch.crates-io]\nalpha = { path = \"alpha\" }\nb = { path = \"b\" }\nc = { path = \"vendor/c\" }\n".to_owned(),
+            "[patch.crates-io]\nalpha = { path = \"alpha\" }\nb = { path = \"b\" }\nc = { path = \"vendor/c\" }\n"
+                .to_owned(),
         ),
-        ("a/Cargo.toml", package("a") + "\n[dependencies]\nalpha = \"2\"\nb = \"3\"\nc = \"0.1\"\n"),
-        ("alpha/Cargo.toml", "[package]\nname = \"alpha\"\nversion.workspace = true\nedition = \"2021\"\n".to_owned()),
-        ("b/Cargo.toml", package("b").replace("version = \"0.1.0\"", "version.workspace = true")),
+        (
+            "a/Cargo.toml",
+            package("a") + "\n[dependencies]\nalpha = \"2\"\nb = \"3\"\nc = \"0.1\"\n",
+        ),
+        (
+            "alpha/Cargo.toml",
+            "[package]\nname = \"alpha\"\nversion.workspace = true\nedition = \"2021\"\n".to_owned(),
+        ),
+        (
+            "b/Cargo.toml",
+            package("b").replace("version = \"0.1.0\"", "version.workspace = true"),
+        ),
         ("c/Cargo.toml", package("c")),
         ("vendor/c/Cargo.toml", package("c")),
     ] {
@@ -2486,8 +2500,15 @@ fn legacy_replacements_keep_their_selected_package() {
         .filter(|line| line.message.contains("`replace`") || line.code == "SR3005")
         .map(|line| (line.code, line.message.as_str(), line.notes.join("\n")))
         .collect();
-    assert_eq!(lines, [("SR3004", "Cargo.toml: `replace` is not imported as written",
-        "a root `[patch]` participates in resolution. A legacy replacement only changes the source of one selected version".to_owned())]);
+    assert_eq!(
+        lines,
+        [(
+            "SR3004",
+            "Cargo.toml: `replace` is not imported as written",
+            "a root `[patch]` participates in resolution. A legacy replacement only changes the source of one selected version"
+                .to_owned()
+        )]
+    );
     let native = files["subrosa.toml"].clone();
     let patches = native.split("[patch]\n").nth(1).unwrap().split("\n[").next().unwrap();
     assert_eq!(
@@ -3702,7 +3723,8 @@ fn cargo_fuzz_init_imports_as_fuzz_crates() {
     ) + lints;
     let lines = [
         rev,
-        "SR3004 fuzz/Cargo.toml: git patch `libfuzzer-sys` is not imported as written native needs one reference, so the import pins `branch = \"HEAD\"`".to_owned(),
+        "SR3004 fuzz/Cargo.toml: git patch `libfuzzer-sys` is not imported as written native needs one reference, so the import pins `branch = \"HEAD\"`"
+            .to_owned(),
         named("fuzz_target_1"),
         named("second"),
     ];
@@ -3728,10 +3750,15 @@ fn cargo_fuzz_init_imports_as_fuzz_crates() {
         format!("{parser}\n[workspace]\nexclude = [\"fuzz\"]\n\n[patch.crates-io]\nlog = {{ path = \"log\" }}\n");
     let (found, [root, written, locked, _], _) =
         import("fuzz-excluded", [&excluded, &fuzz.replace("<workspace>", ""), &lock]);
-    assert_eq!(found, [
-        named("fuzz_target_1"), named("second"),
-        "SR6013 the `[patch]` entry `log` matches nothing in the resolved graph subrosa.toml, domain `default`, package `log`, replacement { domain = \"default\", from = \"crates-io\", path = \"log\" } no selected dependency requires this replacement in this domain".to_owned(),
-    ]);
+    assert_eq!(
+        found,
+        [
+            named("fuzz_target_1"),
+            named("second"),
+            "SR6013 the `[patch]` entry `log` matches nothing in the resolved graph subrosa.toml, domain `default`, package `log`, replacement { domain = \"default\", from = \"crates-io\", path = \"log\" } no selected dependency requires this replacement in this domain"
+                .to_owned(),
+        ]
+    );
     assert_eq!(
         root,
         format!(

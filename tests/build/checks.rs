@@ -209,10 +209,13 @@ fn a_nested_build_of_a_builder_crate_gives_its_recipe() {
         .replace("\"util\", \"app\"", "\"util\", \"app\", \"builder\"");
     scratch.write("subrosa.toml", &root);
     scratch.write("builder/subrosa.toml", "[package]\nname = \"substrate-wasm-builder\"\n");
-    scratch.write("builder/src/lib.rs", "pub fn build() {\n    let manifest = std::path::PathBuf::from(std::env::var(\"OUT_DIR\").unwrap()).join(\"wbuild/util/Cargo.toml\");\n    \
+    scratch.write(
+        "builder/src/lib.rs",
+        "pub fn build() {\n    let manifest = std::path::PathBuf::from(std::env::var(\"OUT_DIR\").unwrap()).join(\"wbuild/util/Cargo.toml\");\n    \
         let status = std::process::Command::new(std::env::var(\"CARGO\").unwrap())\n        \
         .args([\"build\", \"--manifest-path\"]).arg(manifest)\n        \
-        .args([\"--target\", \"wasm32v1-none\", \"--release\"]).status().unwrap();\n    assert!(status.success());\n}\n");
+        .args([\"--target\", \"wasm32v1-none\", \"--release\"]).status().unwrap();\n    assert!(status.success());\n}\n",
+    );
     scratch.write(
         "util/subrosa.toml",
         "[package]\nname = \"util\"\n\n[build-deps]\nrenamed = { package = \"substrate-wasm-builder\" }\n",

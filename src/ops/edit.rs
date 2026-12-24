@@ -2867,8 +2867,9 @@ impl Document {
         let parsed = self.parsed()?;
         let enables = |table: &toml::Table<'_>| {
             (parsed.entries(table)).any(|(_, node)| match &node.value {
-                Value::Array(array) => (parsed.items(array))
-                    .any(|item| matches!(&item.value, Value::String(text) if project::Entry::expand(text).any(|entry| entry == project::Entry::Dep(name)))),
+                Value::Array(array) => (parsed.items(array)).any(|item| {
+                    matches!(&item.value, Value::String(text) if project::Entry::expand(text).any(|entry| entry == project::Entry::Dep(name)))
+                }),
                 _ => false,
             })
         };

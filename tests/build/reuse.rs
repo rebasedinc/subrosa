@@ -1009,8 +1009,14 @@ fn an_edit_of_a_helper_compiles_only_the_test_crates_that_read_it() {
         .map(|name| format!("\n[crates.{name}]\nkind = \"test\"\npath = \"tests/{name}.rs\"\n"));
     let files = [
         ("helper/subrosa.toml", "[package]\nname = \"helper\"\n".to_owned()),
-        ("helper/src/main.rs", "fn main() {\n    print!(\"{}\", include_str!(\"../text\"));\n}\n".to_owned()),
-        ("size/subrosa.toml", "[package]\nname = \"size\"\n\n[crates.size]\nkind = \"proc-macro\"\n".to_owned()),
+        (
+            "helper/src/main.rs",
+            "fn main() {\n    print!(\"{}\", include_str!(\"../text\"));\n}\n".to_owned(),
+        ),
+        (
+            "size/subrosa.toml",
+            "[package]\nname = \"size\"\n\n[crates.size]\nkind = \"proc-macro\"\n".to_owned(),
+        ),
         (
             "size/src/lib.rs",
             "#[proc_macro]\npub fn size(_: proc_macro::TokenStream) -> proc_macro::TokenStream {\n    \

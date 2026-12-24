@@ -541,7 +541,10 @@ impl Scratch {
                 .find(|(name, _)| Path::new(name).extension().is_none_or(|extension| extension == "exe"))
                 .unwrap();
             let program = compiler.store().path(&done.dir).join(file);
-            (fs::read(&program).unwrap(), fs::metadata(&program).unwrap().permissions())
+            (
+                fs::read(&program).unwrap(),
+                fs::metadata(&program).unwrap().permissions(),
+            )
         });
         let sysroot = self.dir.join("toolchain");
         let bin = sysroot.join("bin");
@@ -4026,7 +4029,10 @@ fn a_macos_build_script_that_asks_xcrun_for_the_sdk_keeps_its_result() {
     fs::write(root.join("build.rs"), script("ask(&[\"--find\", \"clang\"]);")).unwrap();
     scratch.run(&root, Mode::Build);
     let (fourth, _) = scratch.run(&root, Mode::Build);
-    let gap = Why::Impure("package `asks` has missing process records. `build_script_build` started `/usr/bin/xcrun`. macOS System Integrity Protection (SIP) can remove DYLD_INSERT_LIBRARIES and hide child processes".to_owned());
+    let gap = Why::Impure(
+        "package `asks` has missing process records. `build_script_build` started `/usr/bin/xcrun`. macOS System Integrity Protection (SIP) can remove DYLD_INSERT_LIBRARIES and hide child processes"
+            .to_owned(),
+    );
     assert_eq!(reasons(&fourth), [("build-script-build", gap)]);
 }
 
@@ -7338,7 +7344,8 @@ fn a_run_is_pure_only_when_its_trace_shows_each_effect() {
     let (second, _) = scratch.build(&root);
     let store = scratch.store();
     let gap = if cfg!(target_os = "macos") {
-        "package `tool` has missing process records. `build_script_build` started `/bin/sh`. macOS System Integrity Protection (SIP) can remove DYLD_INSERT_LIBRARIES and hide child processes".to_owned()
+        "package `tool` has missing process records. `build_script_build` started `/bin/sh`. macOS System Integrity Protection (SIP) can remove DYLD_INSERT_LIBRARIES and hide child processes"
+            .to_owned()
     } else {
         "`static` wrote no record".to_owned()
     };
@@ -8590,20 +8597,37 @@ fn main() {
 fn artifact_selection_rejects_ambiguity_and_unavailable_files() {
     let mut scratch = Scratch::new();
     scratch.request.packages = vec!["app".to_owned()];
-    let root = scratch.write("selection", &[
-        ("subrosa.toml", "[workspace]\nmembers = [\"plugins\", \"mac\", \"kit\", \"app\"]\n"),
-        ("plugins/subrosa.toml", "[package]\nname = \"plugins\"\ndiscover = []\n\n[features]\ngated = []\nother = []\ndefault = [\"other\"]\n\n[crates.plugins]\nkind = \"cdylib\"\npath = \"one.rs\"\n\n[crates.extra]\nkind = \"cdylib\"\npath = \"two.rs\"\nrequires = [\"gated\", \"other\"]\n"),
-        ("plugins/one.rs", ""), ("plugins/two.rs", ""),
-        ("mac/subrosa.toml", "[package]\nname = \"mac\"\n\n[crates.mac]\nkind = \"proc-macro\"\n"),
-        ("mac/src/lib.rs", ""),
-        ("kit/subrosa.toml", "[package]\nname = \"kit\"\n\n[crates.cat]\nkind = \"bin\"\npath = \"cat.rs\"\n\n[crates.kit-cat]\nkind = \"bin\"\npath = \"kit-cat.rs\"\n"),
-        ("kit/cat.rs", "fn main() {}\n"), ("kit/kit-cat.rs", "fn main() {}\n"),
-        ("app/subrosa.toml", "[package]\nname = \"app\"\n"),
-        ("app/src/main.rs", "fn main() {}\n"),
-        ("app/local.rs", ""),
-        ("app/other.rs", ""),
-        ("app/tool.rs", "fn main() {}\n"),
-    ]);
+    let root = scratch.write(
+        "selection",
+        &[
+            (
+                "subrosa.toml",
+                "[workspace]\nmembers = [\"plugins\", \"mac\", \"kit\", \"app\"]\n",
+            ),
+            (
+                "plugins/subrosa.toml",
+                "[package]\nname = \"plugins\"\ndiscover = []\n\n[features]\ngated = []\nother = []\ndefault = [\"other\"]\n\n[crates.plugins]\nkind = \"cdylib\"\npath = \"one.rs\"\n\n[crates.extra]\nkind = \"cdylib\"\npath = \"two.rs\"\nrequires = [\"gated\", \"other\"]\n",
+            ),
+            ("plugins/one.rs", ""),
+            ("plugins/two.rs", ""),
+            (
+                "mac/subrosa.toml",
+                "[package]\nname = \"mac\"\n\n[crates.mac]\nkind = \"proc-macro\"\n",
+            ),
+            ("mac/src/lib.rs", ""),
+            (
+                "kit/subrosa.toml",
+                "[package]\nname = \"kit\"\n\n[crates.cat]\nkind = \"bin\"\npath = \"cat.rs\"\n\n[crates.kit-cat]\nkind = \"bin\"\npath = \"kit-cat.rs\"\n",
+            ),
+            ("kit/cat.rs", "fn main() {}\n"),
+            ("kit/kit-cat.rs", "fn main() {}\n"),
+            ("app/subrosa.toml", "[package]\nname = \"app\"\n"),
+            ("app/src/main.rs", "fn main() {}\n"),
+            ("app/local.rs", ""),
+            ("app/other.rs", ""),
+            ("app/tool.rs", "fn main() {}\n"),
+        ],
+    );
     let (set, counts) = scratch.set();
     let request = scratch.request(&root, &set, &counts);
     let cases = [
@@ -8681,7 +8705,11 @@ fn artifact_selection_rejects_ambiguity_and_unavailable_files() {
             );
         }
     }
-    fs::write(root.join("app/subrosa.toml"), "[package]\nname = \"app\"\n\n[features]\nextra = []\n\n[cfg]\nselected = []\n\n[crates.other]\nkind = \"cdylib\"\npath = \"other.rs\"\n\n[crates.local]\nkind = [\"cdylib\", \"lib\"]\npath = \"local.rs\"\n\n[crates.tool]\nkind = \"bin\"\npath = \"tool.rs\"\n\n[crates.app.deps]\nlocal = { artifact = \"cdylib\", target = \"host\", lib = true, cfg = [\"selected\"] }\ntool = { artifact = \"bin:tool\", target = \"host\", cfg = [\"selected\"] }\n").unwrap();
+    fs::write(
+        root.join("app/subrosa.toml"),
+        "[package]\nname = \"app\"\n\n[features]\nextra = []\n\n[cfg]\nselected = []\n\n[crates.other]\nkind = \"cdylib\"\npath = \"other.rs\"\n\n[crates.local]\nkind = [\"cdylib\", \"lib\"]\npath = \"local.rs\"\n\n[crates.tool]\nkind = \"bin\"\npath = \"tool.rs\"\n\n[crates.app.deps]\nlocal = { artifact = \"cdylib\", target = \"host\", lib = true, cfg = [\"selected\"] }\ntool = { artifact = \"bin:tool\", target = \"host\", cfg = [\"selected\"] }\n",
+    )
+    .unwrap();
     scratch.request.features = crate::plan::Listed::new(vec!["extra".to_owned()]);
     let request = scratch.request(&root, &set, &counts);
     let planned = rt::Runtime::new()

@@ -686,7 +686,9 @@ async fn respond(
     );
     if RUN_ONLY && !surface_only && command != ["ci", "verify"] && !(command == ["test"] && parsed.flag("run-bundle")) {
         let error = Diagnostic::error("SR0019", format!("this build of subrosa does not run `{named}`"))
-            .note("the run-only build for riscv64gc, powerpc64le, and s390x Linux runs only `sr test --run-bundle` and `sr ci verify`")
+            .note(
+                "the run-only build for riscv64gc, powerpc64le, and s390x Linux runs only `sr test --run-bundle` and `sr ci verify`",
+            )
             .help("bundle the tests with `sr test --bundle --target <triple>` on a host of a full release");
         return Err(fail(error, EXIT_USAGE));
     }

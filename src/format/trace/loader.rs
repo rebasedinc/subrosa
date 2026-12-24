@@ -201,7 +201,8 @@ mod tests {
     /// A new library in an earlier search directory must invalidate the result. A child's load cannot qualify its parent.
     #[test]
     fn dyld_keeps_the_failed_search_and_the_image_of_the_compiler() {
-        let log=b"dyld[1]: find path \"/backend\"\ndyld[1]: possible path(original path on disk): \"/backend\"\ndyld[1]: found: dylib-from-disk: \"/backend\"\ndyld[1]: <12345678-1234-1234-1234-123456789abc> /backend\ndyld[1]: possible path(rpath expansion): \"/first/helper\"\ndyld[1]: possible path(rpath expansion): \"/second/helper\"\ndyld[1]: found: dylib-from-disk: \"/second/helper\"\ndyld[2]: possible path(original path on disk): \"/unrelated\"\n";
+        let log =
+            b"dyld[1]: find path \"/backend\"\ndyld[1]: possible path(original path on disk): \"/backend\"\ndyld[1]: found: dylib-from-disk: \"/backend\"\ndyld[1]: <12345678-1234-1234-1234-123456789abc> /backend\ndyld[1]: possible path(rpath expansion): \"/first/helper\"\ndyld[1]: possible path(rpath expansion): \"/second/helper\"\ndyld[1]: found: dylib-from-disk: \"/second/helper\"\ndyld[2]: possible path(original path on disk): \"/unrelated\"\n";
         let backend = Path::new("/backend");
         assert_eq!(
             dyld(log, backend, 1),
@@ -221,7 +222,8 @@ mod tests {
     /// A truncated glibc search cannot qualify a compile. The complete search observes the loader cache and each candidate.
     #[test]
     fn glibc_requires_the_complete_load_of_the_selected_library() {
-        let log=b" 1: initialize program: /rustc\n 1: file=/backend [0]; dynamically loaded by /rustc [0]\n 1: trying file=/first/helper\n 1: trying file=/second/helper\n 1: calling init: /backend\n";
+        let log =
+            b" 1: initialize program: /rustc\n 1: file=/backend [0]; dynamically loaded by /rustc [0]\n 1: trying file=/first/helper\n 1: trying file=/second/helper\n 1: calling init: /backend\n";
         let backend = Path::new("/backend");
         assert_eq!(glibc(log, backend, 1), None);
         let complete = [&log[..], b" 1: calling fini: /backend [0]\n"].concat();

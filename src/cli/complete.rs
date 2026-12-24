@@ -207,7 +207,9 @@ fn fish(paths: &[Path], value_options: &[(Vec<String>, Vec<&str>)]) -> String {
     writeln!(out, "function __{PROGRAM}_path").unwrap_or_default();
     out.push_str("    set -l tokens (commandline -opc)\n");
     writeln!(out, "    set -l path {PROGRAM}\n    set -l skip 0").unwrap_or_default();
-    out.push_str("    for word in $tokens[2..-1]\n        if test $skip -eq 1\n            set skip 0\n            continue\n        end\n");
+    out.push_str(
+        "    for word in $tokens[2..-1]\n        if test $skip -eq 1\n            set skip 0\n            continue\n        end\n",
+    );
     out.push_str("        switch $word\n");
     let names = spellings(value_options, " ");
     writeln!(out, "            case {names}\n                set skip 1").unwrap_or_default();
@@ -274,7 +276,9 @@ fn powershell(paths: &[Path], value_options: &[(Vec<String>, Vec<&str>)]) -> Str
     out.push_str(
         "    $tokens = @($commandAst.CommandElements | Select-Object -Skip 1 | ForEach-Object { $_.ToString() })\n",
     );
-    out.push_str("    if ($wordToComplete -ne '' -and $tokens.Count -gt 0) { $tokens = @($tokens | Select-Object -SkipLast 1) }\n");
+    out.push_str(
+        "    if ($wordToComplete -ne '' -and $tokens.Count -gt 0) { $tokens = @($tokens | Select-Object -SkipLast 1) }\n",
+    );
     out.push_str("    $known = @(");
     out.push_str(
         &paths

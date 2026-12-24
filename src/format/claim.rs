@@ -76,7 +76,8 @@ mod tests {
     /// Oracle: the version-1 state bytes below encode `out/a`, `liba.rmeta`, and the bytes 0 through 31.
     #[test]
     fn a_claim_names_one_output_file() {
-        let bytes = b"sr-claim\x01\x05out/a\x0aliba.rmeta\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f";
+        let bytes =
+            b"sr-claim\x01\x05out/a\x0aliba.rmeta\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f";
         let metadata = Metadata {
             dir: "out/a".to_owned(),
             name: "liba.rmeta".to_owned(),

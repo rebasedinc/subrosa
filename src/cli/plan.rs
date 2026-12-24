@@ -1261,8 +1261,9 @@ async fn build(
         super::written(stdout, stderr);
         let warning = match page.as_deref().map(crate::sys::process::open) {
             None => Some(
-                Diagnostic::warning("SR4028", "no page to open: the request documents no root crate")
-                    .help("the root crates are the library and the binaries of each package that the request names. A crate with `doc = false` is no root crate"),
+                Diagnostic::warning("SR4028", "no page to open: the request documents no root crate").help(
+                    "the root crates are the library and the binaries of each package that the request names. A crate with `doc = false` is no root crate",
+                ),
             ),
             Some(Ok(())) => None,
             Some(Err((Some(program), error))) => Some(

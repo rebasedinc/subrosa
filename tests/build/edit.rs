@@ -1081,7 +1081,10 @@ fn preinstantiate_previews_only_the_selected_methods_and_keeps_the_dependency() 
         "util/subrosa.toml",
         "[package]\nname = \"util\"\n\n[features]\nread = []\n",
     );
-    scratch.write("util/src/lib.rs", "pub struct Store;\nimpl Store {\n    #[cfg(feature = \"read\")]\n    pub async fn read(&self) -> usize { 42 }\n    pub async fn unused(&self) {}\n}\n");
+    scratch.write(
+        "util/src/lib.rs",
+        "pub struct Store;\nimpl Store {\n    #[cfg(feature = \"read\")]\n    pub async fn read(&self) -> usize { 42 }\n    pub async fn unused(&self) {}\n}\n",
+    );
     let command = ["preinstantiate", "app/src/main.rs", "api_util::Store::read/1"];
     let output = scratch.sr(&[&["--format", "json"][..], &command].concat());
     assert_eq!(output.status.code(), Some(0));
@@ -1581,7 +1584,8 @@ fn sr_fix_rolls_back_a_round_that_adds_an_error() {
         found("SR5040"),
         [(
             "the fixes of round 1 add errors to the required check, so subrosa rolled them back".to_owned(),
-            "subject: feature:loud: `subject` has errors\nsubject: SR4016: unused dependencies of package `subject` are unverified".to_owned()
+            "subject: feature:loud: `subject` has errors\nsubject: SR4016: unused dependencies of package `subject` are unverified"
+                .to_owned()
         )]
     );
     assert_eq!((found("SR4019").len(), found("SR4017").len()), (1, 1), "{stdout}");

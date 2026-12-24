@@ -198,7 +198,8 @@ fn machine_lease_a_build_script_takes_each_free_slot_beside_a_compile() {
         if !held.is_empty() {
             assert_ne!(unsafe { ReleaseSemaphore(handle.as_raw_handle(), held.len().try_into().unwrap(), std::ptr::null_mut()) }, 0);
         }
-    };"#.to_owned();
+    };"#
+    .to_owned();
     let script = r#"use std::{path::Path, time::{Duration, Instant}};
 
 fn main() {

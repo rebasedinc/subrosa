@@ -181,7 +181,9 @@ fn initialize(encoding: Encoding, versioned: bool, runs: bool) -> String {
         out.raw(r#"{"prepareProvider":true}"#);
     }
     out.key("semanticTokensProvider");
-    out.raw(r#"{"legend":{"tokenTypes":["keyword","comment","string","number","typeParameter"],"tokenModifiers":[]},"full":true}"#);
+    out.raw(
+        r#"{"legend":{"tokenTypes":["keyword","comment","string","number","typeParameter"],"tokenModifiers":[]},"full":true}"#,
+    );
     out.key("workspace");
     out.raw(r#"{"workspaceFolders":{"supported":true,"changeNotifications":false}}"#);
     out.object_end();
@@ -214,7 +216,9 @@ const REFRESHES: [(&str, &str); 2] = [
 fn watch() -> String {
     message::request("sr/watch", "client/registerCapability", |out| {
         out.key("registrations");
-        out.raw(r#"[{"id":"sr/watch","method":"workspace/didChangeWatchedFiles","registerOptions":{"watchers":[{"globPattern":"**/{subrosa.toml,subrosa.lock,subrosa.rules,Cargo.toml,Cargo.lock}"}]}}]"#);
+        out.raw(
+            r#"[{"id":"sr/watch","method":"workspace/didChangeWatchedFiles","registerOptions":{"watchers":[{"globPattern":"**/{subrosa.toml,subrosa.lock,subrosa.rules,Cargo.toml,Cargo.lock}"}]}}]"#,
+        );
     })
 }
 

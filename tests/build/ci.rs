@@ -1918,7 +1918,10 @@ fn cargo_ci_checks_every_member_and_verifies_cached_passes() {
         matches!(&errors[..], [line] if Json::parse(line).get("code").text() == "SR6008"),
         "{missing}"
     );
-    scratch.write("ws/Cargo.lock", "version = 4\n\n[[package]]\nname = \"first\"\nversion = \"1.0.0\"\n\n[[package]]\nname = \"second\"\nversion = \"1.0.0\"\n");
+    scratch.write(
+        "ws/Cargo.lock",
+        "version = 4\n\n[[package]]\nname = \"first\"\nversion = \"1.0.0\"\n\n[[package]]\nname = \"second\"\nversion = \"1.0.0\"\n",
+    );
     git::run(&ws, &["init", "-q"]);
     git::run(&ws, &["add", "."]);
     git::run(&ws, &["commit", "-qm", "Cargo inputs"]);
@@ -2480,7 +2483,12 @@ fn supply_chain_rechecks_the_archive_and_the_expiry() {
     )
     .unwrap();
     let check = |file: &str, hash: &str, extra: &str| {
-        scratch.root(&["util"],&format!("[policy]\nrequired=[\"supply-chain\"]\n[policy.supply-chain]\nsnapshot={{source=\"{file}\",sha256=\"{hash}\"}}\n{extra}"));
+        scratch.root(
+            &["util"],
+            &format!(
+                "[policy]\nrequired=[\"supply-chain\"]\n[policy.supply-chain]\nsnapshot={{source=\"{file}\",sha256=\"{hash}\"}}\n{extra}"
+            ),
+        );
         let output = scratch.sr(&["ci", "--format", "json"]);
         let stdout = String::from_utf8(output.stdout).unwrap();
         let diagnostics = records(&stdout, "diagnostic")
@@ -2577,10 +2585,13 @@ fn full_lock_keeps_native_solutions_out_of_the_cargo_comparison() {
          sha256 = \"9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801\"\n",
     );
     let audit = |policy: &str, code, evidence: &str| {
-        scratch.root(&["util"], &format!(
-            "{policy}\n[policy.supply-chain]\nscope='full-lock'\ncargo-policy={{}}\n\
+        scratch.root(
+            &["util"],
+            &format!(
+                "{policy}\n[policy.supply-chain]\nscope='full-lock'\ncargo-policy={{}}\n\
              snapshot={{source='snapshot.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}}\n"
-        ));
+            ),
+        );
         let index = format!("index={}", scratch.0.join("registry").display());
         let out = scratch.sr(&["audit", "--set", &index]);
         let stderr = String::from_utf8(out.stderr).unwrap();
@@ -2647,7 +2658,12 @@ fn full_lock_checks_an_unlinked_registry_version() {
     );
     scratch.write("harness/src/lib.rs", "");
     let check = |scope| {
-        scratch.root(&["util","harness"],&format!("[domains.fuzz]\nroot='harness'\nmembers=['harness']\n[policy]\nrequired=['supply-chain']\n[policy.supply-chain]\nscope='{scope}'\nsnapshot={{source='snapshot.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}}\ndeny=[{{package='cfg-if',reason='disallowed by the team'}}]\n"));
+        scratch.root(
+            &["util", "harness"],
+            &format!(
+                "[domains.fuzz]\nroot='harness'\nmembers=['harness']\n[policy]\nrequired=['supply-chain']\n[policy.supply-chain]\nscope='{scope}'\nsnapshot={{source='snapshot.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}}\ndeny=[{{package='cfg-if',reason='disallowed by the team'}}]\n"
+            ),
+        );
         let index = format!("index={}", scratch.0.join("registry").display());
         let out = scratch.sr(&["ci", "--set", &index, "--format", "json"]);
         let text = String::from_utf8(out.stdout).unwrap();
@@ -2776,7 +2792,10 @@ fn a_build_scan_follows_dependencies_and_rechecks_changed_files() {
     );
     scratch.write("helper/src/lib.rs", "#![no_std]\n// Rust inner attribute\n");
     scratch.write("helper/sample.py", "print(1)\n");
-    scratch.write("Cargo.lock", "version=4\n[[package]]\nname='tool'\nversion='1.0.0'\ndependencies=['helper']\n[[package]]\nname='helper'\nversion='1.0.0'\n");
+    scratch.write(
+        "Cargo.lock",
+        "version=4\n[[package]]\nname='tool'\nversion='1.0.0'\ndependencies=['helper']\n[[package]]\nname='helper'\nversion='1.0.0'\n",
+    );
     fs::write(
         scratch.0.join("fixed.gz"),
         include_bytes!("../fixtures/advisory/fixed.tar.gz"),
@@ -2844,11 +2863,16 @@ fn a_changed_script_cancels_the_bypass_and_checks_the_file() {
     )
     .unwrap();
     let original = "0".repeat(64);
-    scratch.root(&["tool"], &format!(r#"[policy.supply-chain]
+    scratch.root(
+        &["tool"],
+        &format!(
+            r#"[policy.supply-chain]
 scope='full-lock'
 snapshot={{source='fixed.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}}
 cargo-policy={{ 'deny.toml'="[bans.build]\ninclude-workspace=true\nbypass=[{{crate='tool',build-script='{original}',allow=[{{path='generator',checksum='{original}'}}]}}]\n" }}
-"#));
+"#
+        ),
+    );
     let (code, out) = scratch.sr_in("audit", &["audit", "--offline", "--deny-exit-code", "--format", "json"]);
     assert_eq!(code, Some(2), "{out}");
     let findings: Vec<_> = records(&out, "diagnostic")
@@ -2905,7 +2929,10 @@ fn audit_preserves_cargo_deny_exit_bits_on_request() {
 #[test]
 fn full_lock_scopes_duplicate_exemptions_to_the_configured_targets() {
     let scratch = Scratch::new("supply-target-exemption");
-    scratch.write("app/subrosa.toml", "[package]\nname='app'\nversion='1.0.0'\nlicense='MIT'\n[deps]\nremote={package='cfg-if',version='1',registry='crates-io',when='cfg(windows)'}\n");
+    scratch.write(
+        "app/subrosa.toml",
+        "[package]\nname='app'\nversion='1.0.0'\nlicense='MIT'\n[deps]\nremote={package='cfg-if',version='1',registry='crates-io',when='cfg(windows)'}\n",
+    );
     scratch.write("util/subrosa.toml", "[package]\nname='cfg-if'\nversion='1.0.4'\n");
     scratch.write("registry/config.json", r#"{"dl":"{crate}-{version}.crate"}"#);
     scratch.write("registry/cf/g-/cfg-if", super::sources::CFG_IF);
@@ -2925,7 +2952,12 @@ fn full_lock_scopes_duplicate_exemptions_to_the_configured_targets() {
         "[[package]]\nname='cfg-if'\nversion='1.0.4'\nsource='registry+https://github.com/rust-lang/crates.io-index'\n",
         "checksum='9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801'\n"));
     let check = |target, skip_forwarded| {
-        scratch.root(&["app", "util"], &format!("[policy]\nrequired=['supply-chain']\n[policy.supply-chain]\nscope='full-lock'\nduplicates='deny'\nskip-forwarded-duplicates={skip_forwarded}\ntargets=['{target}']\nskip-duplicates=[{{package='app',depth=2}}]\nsnapshot={{source='snapshot.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}}\n"));
+        scratch.root(
+            &["app", "util"],
+            &format!(
+                "[policy]\nrequired=['supply-chain']\n[policy.supply-chain]\nscope='full-lock'\nduplicates='deny'\nskip-forwarded-duplicates={skip_forwarded}\ntargets=['{target}']\nskip-duplicates=[{{package='app',depth=2}}]\nsnapshot={{source='snapshot.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}}\n"
+            ),
+        );
         let index = format!("index={}", scratch.0.join("registry").display());
         let result = scratch.sr(&["ci", "--set", &index, "--format", "json"]);
         let stdout = String::from_utf8(result.stdout).unwrap();
@@ -2978,14 +3010,24 @@ fn a_locked_git_member_keeps_its_license_check_offline() {
         "util/subrosa.toml",
         "[package]\nname='util'\nversion='1.0.0'\nlicense='MIT'\n",
     );
-    scratch.write("Cargo.lock", &format!("version=4\n[[package]]\nname='util'\nversion='1.0.0'\ndependencies=['nested']\n[[package]]\nname='nested'\nversion='1.0.0'\nsource='git+{url}#{revision}'\n"));
+    scratch.write(
+        "Cargo.lock",
+        &format!(
+            "version=4\n[[package]]\nname='util'\nversion='1.0.0'\ndependencies=['nested']\n[[package]]\nname='nested'\nversion='1.0.0'\nsource='git+{url}#{revision}'\n"
+        ),
+    );
     fs::write(
         scratch.0.join("fixed.gz"),
         include_bytes!("../fixtures/advisory/fixed.tar.gz"),
     )
     .unwrap();
     let audit = |licenses: &str, args: &[&str]| {
-        scratch.root(&["util"], &format!("[policy.supply-chain]\nscope='full-lock'\ngit=['{url}']\nlicenses={licenses}\nsnapshot={{source='fixed.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}}\n"));
+        scratch.root(
+            &["util"],
+            &format!(
+                "[policy.supply-chain]\nscope='full-lock'\ngit=['{url}']\nlicenses={licenses}\nsnapshot={{source='fixed.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}}\n"
+            ),
+        );
         scratch.sr_in("audit", args)
     };
     let (code, out) = audit("['MIT','ISC']", &["audit", "--format", "json"]);
@@ -3018,7 +3060,12 @@ fn a_shared_git_tree_keeps_each_linked_origin() {
     git::run(&first, &["commit", "-qm", "fixture"]);
     git::run(&scratch.0, &["clone", "-q", "first", "second"]);
     let (first, second) = (git::file_url(&first), git::file_url(&scratch.0.join("second")));
-    scratch.write("consumer/subrosa.toml", &format!("[package]\nname='consumer'\nversion='1.0.0'\nlicense='MIT'\n[deps]\nleft={{package='upstream',git='{first}',branch='main'}}\nright={{package='upstream',git='{second}',branch='main'}}\n"));
+    scratch.write(
+        "consumer/subrosa.toml",
+        &format!(
+            "[package]\nname='consumer'\nversion='1.0.0'\nlicense='MIT'\n[deps]\nleft={{package='upstream',git='{first}',branch='main'}}\nright={{package='upstream',git='{second}',branch='main'}}\n"
+        ),
+    );
     scratch.write(
         "consumer/src/lib.rs",
         "pub fn both() { left::value(); right::value(); }\n",
@@ -3028,7 +3075,12 @@ fn a_shared_git_tree_keeps_each_linked_origin() {
         include_bytes!("../fixtures/advisory/fixed.tar.gz"),
     )
     .unwrap();
-    scratch.root(&["consumer"], &format!("[policy]\nduplicates='warn'\nrequired=['supply-chain']\n[policy.supply-chain]\ngit=['{first}','https://github.com/example/unused']\nrequired-git-spec='tag'\nunused-allowed-source='deny'\ngit-organizations=['github.com/unused']\nunused-allowed-org='deny'\nsnapshot={{source='fixed.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}}\n"));
+    scratch.root(
+        &["consumer"],
+        &format!(
+            "[policy]\nduplicates='warn'\nrequired=['supply-chain']\n[policy.supply-chain]\ngit=['{first}','https://github.com/example/unused']\nrequired-git-spec='tag'\nunused-allowed-source='deny'\ngit-organizations=['github.com/unused']\nunused-allowed-org='deny'\nsnapshot={{source='fixed.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}}\n"
+        ),
+    );
     let output = scratch.sr(&["ci", "--format", "json"]);
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert_eq!(output.status.code(), Some(1), "{stdout}");
@@ -3626,7 +3678,10 @@ fn full_lock_follows_external_cargo_paths() {
         "snapshot={source='snapshot.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}\n",
         "unknown-registries='allow'\ndeny=[{package='external',reason='replace this crate'}]\n",
     ));
-    scratch.write("util/subrosa.toml", "[package]\nname='util'\nversion='1.0.0'\nlicense='MIT'\n[deps]\nother={package='external',path='../../external'}\n");
+    scratch.write(
+        "util/subrosa.toml",
+        "[package]\nname='util'\nversion='1.0.0'\nlicense='MIT'\n[deps]\nother={package='external',path='../../external'}\n",
+    );
     scratch.write(
         "../external/Cargo.toml",
         "[package]\nname='external'\nversion='1.2.3'\nlicense='MIT'\n",
@@ -3666,7 +3721,12 @@ fn full_lock_follows_external_cargo_paths() {
         "[package]\nname='external'\nversion='1.2.3'\nlicense='ISC'\n",
     );
     let check = |path: &str, version: &str, patch: &str, expected: &[&str]| {
-        scratch.write("subrosa.toml", &format!("{policy}external-paths=['{path}']\nallow-workspace=true\nallow=[{{package='external',version='{version}'}}]\nexceptions=[{{package='external',version='{version}',rule='license:ISC',reason='reviewed',expires=2999-01-01}}]\n{patch}"));
+        scratch.write(
+            "subrosa.toml",
+            &format!(
+                "{policy}external-paths=['{path}']\nallow-workspace=true\nallow=[{{package='external',version='{version}'}}]\nexceptions=[{{package='external',version='{version}',rule='license:ISC',reason='reviewed',expires=2999-01-01}}]\n{patch}"
+            ),
+        );
         let (code, stdout) = scratch.sr_in("audit", &["audit", "--offline", "--format", "json"]);
         assert_eq!(code, Some(i32::from(!expected.is_empty())), "{stdout}");
         let messages: Vec<_> = records(&stdout, "diagnostic")
@@ -3836,7 +3896,12 @@ fn signed_advisories_protect_a_warm_build_and_preserve_the_last_complete_set() {
     };
     let publish = |number, first: &str, second: &str, status| {
         let revision = "a".repeat(40);
-        scratch.write("proposal", &format!("subrosa-advisories-v1 ci {number} 1 32503680000\nhttps://team.example/one {revision} {first}\nhttps://team.example/two {revision} {second}\n"));
+        scratch.write(
+            "proposal",
+            &format!(
+                "subrosa-advisories-v1 ci {number} 1 32503680000\nhttps://team.example/one {revision} {first}\nhttps://team.example/two {revision} {second}\n"
+            ),
+        );
         let result = command(&["audit", "--publish-advisories", "proposal"])
             .env("SUBROSA_ADVISORY_SIGNING_KEY", "01".repeat(32))
             .output()

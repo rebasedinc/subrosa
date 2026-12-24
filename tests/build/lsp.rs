@@ -379,7 +379,12 @@ fn draft_and_saved_bytes_follow_the_negotiated_encoding() {
     for (encoding, start, end) in [("utf-16", 7, 26), ("utf-8", 9, 28)] {
         let mut server = Server::new(&root);
         server.initialize(encoding);
-        server.notify("textDocument/didOpen",&format!(r#"{{"textDocument":{{"uri":"{uri}","languageId":"rust","version":7,"text":"/*🦀*/ #[allow(dead_code)] fn f() {{}}\n"}}}}"#));
+        server.notify(
+            "textDocument/didOpen",
+            &format!(
+                r#"{{"textDocument":{{"uri":"{uri}","languageId":"rust","version":7,"text":"/*🦀*/ #[allow(dead_code)] fn f() {{}}\n"}}}}"#
+            ),
+        );
         let first = server.call("textDocument/diagnostic", &doc);
         let report = first.get("result");
         let [item] = report.get("items").items() else {
@@ -431,7 +436,12 @@ fn draft_and_saved_bytes_follow_the_negotiated_encoding() {
             assert_eq!(edit.get("newText").text(), "\n");
         }
         let stop = end + 1;
-        server.notify("textDocument/didChange",&format!(r#"{{"textDocument":{{"uri":"{uri}","version":8}},"contentChanges":[{{"range":{{"start":{{"line":0,"character":{start}}},"end":{{"line":0,"character":{stop}}}}},"text":""}}]}}"#));
+        server.notify(
+            "textDocument/didChange",
+            &format!(
+                r#"{{"textDocument":{{"uri":"{uri}","version":8}},"contentChanges":[{{"range":{{"start":{{"line":0,"character":{start}}},"end":{{"line":0,"character":{stop}}}}},"text":""}}]}}"#
+            ),
+        );
         let cleared = server.call("textDocument/diagnostic", &pull);
         assert_eq!(cleared.get("result").get("kind").text(), "full");
         assert_eq!(cleared.get("result").get("items"), &Json::Array(vec![]));
@@ -538,7 +548,9 @@ fn rejects_invalid_messages_and_expired_documents() {
     server.initialize("utf-16");
     server.send(r#"{"jsonrpc":"2.0","method":"sr/unknown","id":7}"#);
     assert!(server.receive().contains(r#""code":-32601"#));
-    server.send(r#"{"jsonrpc":"2.0","method":"textDocument/diagnostic","params":{"textDocument":{"uri":"file:///closed.rs"}},"id":9}"#);
+    server.send(
+        r#"{"jsonrpc":"2.0","method":"textDocument/diagnostic","params":{"textDocument":{"uri":"file:///closed.rs"}},"id":9}"#,
+    );
     assert!(server.receive().contains(r#""code":-32801"#));
     server.close();
     for bytes in [
@@ -600,7 +612,12 @@ fn trial_syntax_tracks_includes_and_multiline_ranges() {
     assert_eq!(first.get("data").get("end"), &Json::Number(4));
     let uri = uri(&root, "src/lib.rs");
     let doc = format!(r#"{{"textDocument":{{"uri":"{uri}"}}}}"#);
-    server.notify("textDocument/didOpen",&format!(r#"{{"textDocument":{{"uri":"{uri}","languageId":"rust","version":2,"text":"fn a() {{\r\n    42\r\n}}\r\n"}}}}"#));
+    server.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}","languageId":"rust","version":2,"text":"fn a() {{\r\n    42\r\n}}\r\n"}}}}"#
+        ),
+    );
     assert_eq!(
         server
             .call("textDocument/semanticTokens/full", &doc)
@@ -671,7 +688,12 @@ fn saved_and_repaired(trial: bool) {
     };
     let mut server = Server::new(&root);
     server.initialize("utf-16");
-    server.notify("textDocument/didOpen",&format!(r#"{{"textDocument":{{"uri":"{uri}","languageId":"rust","version":1,"text":"pub fn f() {{ let _: u8 = false; }}\n"}}}}"#));
+    server.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}","languageId":"rust","version":1,"text":"pub fn f() {{ let _: u8 = false; }}\n"}}}}"#
+        ),
+    );
     let syntax = server.call("textDocument/diagnostic", &doc);
     assert_eq!(syntax.get("result").get("items"), &Json::Array(vec![]));
     server.notify("textDocument/didSave", &doc);
@@ -783,7 +805,12 @@ fn a_save_replaces_the_compiler_result_of_each_file() {
     let mut server = Server::new(&root);
     server.initialize("utf-16");
     // The check of each later save includes the package of this open document. Its result stays.
-    server.notify("textDocument/didOpen",&format!(r#"{{"textDocument":{{"uri":"{second}","languageId":"rust","version":1,"text":"pub fn g() -> u8 {{ false }}\n"}}}}"#));
+    server.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{second}","languageId":"rust","version":1,"text":"pub fn g() -> u8 {{ false }}\n"}}}}"#
+        ),
+    );
     server.notify(
         "textDocument/didSave",
         &format!(r#"{{"textDocument":{{"uri":"{second}"}}}}"#),
@@ -799,7 +826,12 @@ fn a_save_replaces_the_compiler_result_of_each_file() {
     mismatch(&mut server, &other, Json::Null);
     server.checked();
     // The document opens with the bytes of the result and keeps it. An edit clears it.
-    server.notify("textDocument/didOpen",&format!(r#"{{"textDocument":{{"uri":"{other}","languageId":"rust","version":1,"text":"pub fn g() -> u8 {{ false }}\n"}}}}"#));
+    server.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{other}","languageId":"rust","version":1,"text":"pub fn g() -> u8 {{ false }}\n"}}}}"#
+        ),
+    );
     let symbols = server.call("textDocument/documentSymbol", &there);
     assert_eq!(symbols.get("result").items()[0].get("name").text(), "g");
     assert!(server.pushed.is_empty());
@@ -1116,7 +1148,12 @@ fn a_saved_document_gets_the_checked_edit_of_its_version() {
     };
     let mut server = Server::new(&root);
     server.initialize("utf-16");
-    server.notify("textDocument/didOpen",&format!(r#"{{"textDocument":{{"uri":"{uri}","languageId":"rust","version":1,"text":"pub fn f() -> u8 {{ let mut x = 1; x }}\n"}}}}"#));
+    server.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}","languageId":"rust","version":1,"text":"pub fn f() -> u8 {{ let mut x = 1; x }}\n"}}}}"#
+        ),
+    );
     server.notify("textDocument/didSave", &doc);
     let result = server.pushed(PUBLISH);
     let [warning] = result.get("diagnostics").items() else {
@@ -1153,7 +1190,12 @@ fn a_saved_document_gets_the_checked_edit_of_its_version() {
     let elsewhere = server.call("textDocument/codeAction", &at(0, 3));
     assert_eq!(elsewhere.get("result"), &Json::Array(vec![]));
     // The edit applies to version 1 only. Version 2 has no checked edit before its own save.
-    server.notify("textDocument/didChange",&format!(r#"{{"textDocument":{{"uri":"{uri}","version":2}},"contentChanges":[{{"range":{{"start":{{"line":0,"character":23}},"end":{{"line":0,"character":27}}}},"text":""}}]}}"#));
+    server.notify(
+        "textDocument/didChange",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}","version":2}},"contentChanges":[{{"range":{{"start":{{"line":0,"character":23}},"end":{{"line":0,"character":27}}}},"text":""}}]}}"#
+        ),
+    );
     assert_eq!(server.pushed(PUBLISH).get("diagnostics"), &Json::Array(vec![]));
     let stale = server.call("textDocument/codeAction", &at(23, 24));
     assert_eq!(stale.get("result"), &Json::Array(vec![]));
@@ -1238,7 +1280,12 @@ fn a_saved_syntax_error_appears_one_time() {
     let doc = format!(r#"{{"textDocument":{{"uri":"{uri}"}}}}"#);
     let mut server = Server::new(&root);
     server.initialize("utf-16");
-    server.notify("textDocument/didOpen",&format!(r#"{{"textDocument":{{"uri":"{second}","languageId":"rust","version":1,"text":"pub fn g() -> u8 {{ false }}\n"}}}}"#));
+    server.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{second}","languageId":"rust","version":1,"text":"pub fn g() -> u8 {{ false }}\n"}}}}"#
+        ),
+    );
     server.notify(
         "textDocument/didSave",
         &format!(r#"{{"textDocument":{{"uri":"{second}"}}}}"#),
@@ -1247,7 +1294,12 @@ fn a_saved_syntax_error_appears_one_time() {
     assert_eq!(shown.get("uri").text(), second);
     assert_eq!(shown.get("diagnostics").items().len(), 1);
     server.checked();
-    server.notify("textDocument/didOpen",&format!(r#"{{"textDocument":{{"uri":"{uri}","languageId":"rust","version":1,"text":"pub fn f() {{ let _: u8 = ; }}\n"}}}}"#));
+    server.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}","languageId":"rust","version":1,"text":"pub fn f() {{ let _: u8 = ; }}\n"}}}}"#
+        ),
+    );
     let syntax = server.call("textDocument/diagnostic", &doc);
     let [error] = syntax.get("result").get("items").items() else {
         panic!("{syntax:?}")
@@ -1310,11 +1362,12 @@ fn refused(server: &mut Server, method: &str, params: String, reason: &str) {
 #[test]
 fn a_saved_check_answers_navigation_and_hover() {
     let root = Scratch::new("lsp-facts");
-    let util = "pub struct Point {\n    pub x: u8,\n}\n\nimpl Point {\n    pub fn double(&self) -> u8 {\n        self.x * 2\n    }\n\n\
+    let util =
+        "pub struct Point {\n    pub x: u8,\n}\n\nimpl Point {\n    pub fn double(&self) -> u8 {\n        self.x * 2\n    }\n\n\
                 \x20   pub fn next(&self) -> Self {\n        Self { x: self.x + 1 }\n    }\n}\n\n\
                 /// Makes a point.\n// A plain comment.\npub fn make(x: u8) -> Point {\n    Point { x: x + 1 }\n}\n\
                 /* é😀 */ pub fn wide() {}\npub async fn wait(n: u8) -> u8 {\n    n\n}\n"
-        .replace('\n', "\r\n");
+            .replace('\n', "\r\n");
     let util = util.as_str();
     let app = "use util::make;\n\nfn main() {\n    let point = make(1);\n    println!(\"{}\", point.double());\n    util::wide();\n}\n";
     root.write("util/src/lib.rs", util);

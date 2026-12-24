@@ -239,7 +239,11 @@ fn probe_registry(scratch: &Scratch) -> (String, std::sync::Arc<std::sync::Mutex
     ];
     let mut index = String::new();
     for (version, digest) in &versions {
-        writeln!(index,r#"{{"name":"probe","vers":"{version}","deps":[],"cksum":"{digest}","features":{{}},"yanked":false,"pubtime":"2025-01-01T00:00:00Z"}}"#).unwrap();
+        writeln!(
+            index,
+            r#"{{"name":"probe","vers":"{version}","deps":[],"cksum":"{digest}","features":{{}},"yanked":false,"pubtime":"2025-01-01T00:00:00Z"}}"#
+        )
+        .unwrap();
     }
     scratch.write("registry/pr/ob/probe", &index);
     let download = scratch.0.join("registry/dl");
@@ -3180,7 +3184,8 @@ fn an_import_keeps_the_versions_of_cargo_lock() {
     // At most 8 moved versions get the proof of their cause: the ninth move has none.
     let (mut cargo_lock, mut deps) = (app.to_owned(), String::new());
     let mut expected =
-        "wrote subrosa.toml\nwrote subrosa.lock\nsubrosa.lock: added alpha 1 1.1.0\nsubrosa.lock: added beta 0.3 0.3.1\n".to_owned();
+        "wrote subrosa.toml\nwrote subrosa.lock\nsubrosa.lock: added alpha 1 1.1.0\nsubrosa.lock: added beta 0.3 0.3.1\n"
+            .to_owned();
     for n in 1..=9 {
         let name = format!("p{n}");
         let line = |version: &str, last: char| {
@@ -3466,8 +3471,7 @@ fn an_inventory_names_each_locked_package_for_dependency_tools() {
             );
             format!(
                 r#"{{"name":"{}","SPDXID":"SPDXRef-Package-{at}","versionInfo":"{}","downloadLocation":"NOASSERTION","filesAnalyzed":false{checksums}{refs}{notes}}}"#,
-                item.name,
-                item.version
+                item.name, item.version
             )
         })
         .collect();
@@ -4412,10 +4416,14 @@ fn an_imported_ban_does_not_change_the_lock_before_opt_in() {
             "project/Cargo.toml",
             "[package]\nname='app'\nversion='1.0.0'\nedition='2021'\n[dependencies]\nalpha='=1.0.0'\n",
         );
-        scratch.write("project/Cargo.lock", &format!(
-            "version=4\n[[package]]\nname='app'\nversion='1.0.0'\ndependencies=['alpha']\n\
-             [[package]]\nname='alpha'\nversion='1.0.0'\nsource='registry+https://github.com/rust-lang/crates.io-index'\nchecksum='{}'\n", checksum('1')
-        ));
+        scratch.write(
+            "project/Cargo.lock",
+            &format!(
+                "version=4\n[[package]]\nname='app'\nversion='1.0.0'\ndependencies=['alpha']\n\
+             [[package]]\nname='alpha'\nversion='1.0.0'\nsource='registry+https://github.com/rust-lang/crates.io-index'\nchecksum='{}'\n",
+                checksum('1')
+            ),
+        );
         scratch.write(
             "project/deny.toml",
             &format!("[bans]\ndeny=[{{crate='alpha',reason='team decision'}}]\n{extra}"),
@@ -4649,7 +4657,10 @@ fn an_optional_patch_joins_the_lock_only_after_activation() {
     scratch.write("project/app/src/lib.rs", "");
     scratch.write("alpha/Cargo.toml", "[package]\nname='alpha'\nversion='1.8.0'\n");
     scratch.write("alpha/src/lib.rs", "");
-    scratch.write("beta/Cargo.toml","[package]\nname='beta'\nversion='0.3.1'\n[dependencies]\nalpha={version='1',optional=true}\n[features]\nextra=['dep:alpha']\n");
+    scratch.write(
+        "beta/Cargo.toml",
+        "[package]\nname='beta'\nversion='0.3.1'\n[dependencies]\nalpha={version='1',optional=true}\n[features]\nextra=['dep:alpha']\n",
+    );
     scratch.write("beta/src/lib.rs", "");
     let tools = |extra: &str| {
         scratch.write(
@@ -5437,7 +5448,9 @@ fn the_resolved_view_gives_each_record_of_the_lock() {
     let human = scratch.sr("none", &["query", "--view", "resolved"]);
     let human = text(&human.stdout);
     assert!(
-        human.ends_with("domain default\n  alpha 1.1.0  registry crates-io\n  beta 0.3.1  registry crates-io\n  dep 1.2.3  path ../vendor/dep\n"),
+        human.ends_with(
+            "domain default\n  alpha 1.1.0  registry crates-io\n  beta 0.3.1  registry crates-io\n  dep 1.2.3  path ../vendor/dep\n"
+        ),
         "{human}"
     );
     let scoped = scratch.sr("none", &["query", "--view", "resolved", "--field", "deps"]);

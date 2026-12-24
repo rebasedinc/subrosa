@@ -2,7 +2,8 @@
 //! Only the connection owns the editable document, the prior diagnostic report and one saved project check.
 //! The result of that check replaces the compiler diagnostics that the client shows for its project.
 //! Before that result, a file shows its errors when rustc reports them. A client with work progress sees when the
-//! saved checks start and when the last result is complete.
+//! saved checks start and when the last result is complete. A crate whose compile did not reach its lints shows what rsc
+//! finds in it, as notes.
 //! The first check without compiler facts starts the fetch of the fact collector of its toolchain, beside the messages.
 //! A client that does not pull diagnostics gets one list for each open document: its compiler diagnostics, then the
 //! syntax diagnostics of its version. A change of a watched project file starts the saved check, as a save does.
@@ -244,9 +245,39 @@ struct Buffer<'s> {
     charge: rt::Reservation,
 }
 
-/// The root, the build or the errors of its request, and the saved bytes of the documents and of each file that a
-/// diagnostic names. The root is empty when the request fails before its discovery.
-type Checked = (PathBuf, Result<Build, Vec<Diagnostic>>, BTreeMap<PathBuf, rt::Bytes>);
+/// The root, the build or the errors of its request, the saved bytes of the documents and of each file that a
+/// diagnostic or a note names, and the notes. The root is empty when the request fails before its discovery.
+type Checked = (
+    PathBuf,
+    Result<Build, Vec<Diagnostic>>,
+    BTreeMap<PathBuf, rt::Bytes>,
+    Notes,
+);
+
+/// A finding of rsc for which the compiler gave no verdict: its range, its rule and its message.
+type Note = (Range<usize>, String, String);
+/// The notes of each file, with the digest of the bytes that they read.
+type Notes = BTreeMap<PathBuf, (B3, Vec<Note>)>;
+
+/// What rsc finds in each crate below `root` whose compile did not reach its lints in `build`, for example after a type
+/// error. The compiler decides each other crate, so a build that passed has no note.
+#[cfg(feature = "toolchain")]
+async fn notes(runtime: &rt::Context, request: &Request<'_>, root: &Path, build: &Build) -> Notes {
+    let mut notes = Notes::new();
+    if build.passed() {
+        return notes;
+    }
+    let found = crate::ops::lint::crates(runtime, request, Some(build)).await.result;
+    // The check itself reports a project that does not load.
+    for (found, compared) in found.unwrap_or_default() {
+        for file in (found.report.files.iter()).filter(|file| compared.is_none() && !file.findings.is_empty()) {
+            let hits = file.findings.iter();
+            let hits = hits.map(|hit| (hit.range.0..hit.range.1, hit.rule.clone(), hit.message.clone()));
+            notes.insert(root.join(&file.path), (file.digest, hits.collect()));
+        }
+    }
+    notes
+}
 
 /// The diagnostics of one file: those that rustc located in it, and the coded errors of the project.
 type Listed<'b> = (Vec<(Span, &'b Given)>, Vec<&'b Diagnostic>);
@@ -524,7 +555,12 @@ impl<'s> Client<'s> {
             let located = (build.iter().flat_map(|build| &build.report.rendered))
                 .filter_map(|given| Some(root.join(given.reported.primary()?.file)));
             let sources = (coded(&build).iter()).filter_map(|error| Some(root.join(&error.source.as_ref()?.name)));
-            let mut named: BTreeSet<PathBuf> = located.chain(sources).collect();
+            let mut notes = Notes::new();
+            #[cfg(feature = "toolchain")]
+            if let Ok(build) = &build {
+                notes = self::notes(runtime, &request, &root, build).await;
+            }
+            let mut named: BTreeSet<PathBuf> = located.chain(sources).chain(notes.keys().cloned()).collect();
             named.retain(|file| !paths.contains(file));
             let mut files = BTreeMap::new();
             for file in paths.into_iter().chain(named.into_iter().take(FILES)) {
@@ -539,7 +575,8 @@ impl<'s> Client<'s> {
                     files.insert(file, bytes);
                 }
             }
-            (root, build, files)
+            notes.retain(|file, (digest, _)| files.get(file).is_some_and(|bytes| B3::of(bytes) == *digest));
+            (root, build, files, notes)
         };
         Some(Saved {
             start: start.to_owned(),
@@ -573,7 +610,7 @@ impl<'s> Client<'s> {
                     saved.files.insert(file, bytes);
                 }
             }
-            self.show(root, (file, saved.files.get(file)), (spans, &[]), false, &mut out);
+            self.show(root, (file, saved.files.get(file)), (spans, &[], &[]), false, &mut out);
         }
         out
     }
@@ -609,7 +646,7 @@ impl<'s> Client<'s> {
         &mut self,
         root: &Path,
         (file, saved): (&Path, Option<&rt::Bytes>),
-        (spans, errors): (&[(Span, &Given)], &[&Diagnostic]),
+        (spans, errors, notes): (&[(Span, &Given)], &[&Diagnostic], &[Note]),
         complete: bool,
         out: &mut Vec<String>,
     ) -> bool {
@@ -626,7 +663,7 @@ impl<'s> Client<'s> {
             };
             let bytes = B3::of(text.as_bytes());
             let lines = Lines::new(text, self.encoding);
-            let items = render::listed(&lines, (file, version, bytes), spans, errors).ok()?;
+            let items = render::listed(&lines, (file, version, bytes), (spans, errors, notes)).ok()?;
             Some((uri, version, bytes, items))
         };
         let Some((uri, version, bytes, items)) = list() else {
@@ -655,11 +692,14 @@ impl<'s> Client<'s> {
     }
 
     /// The messages of a finished check from `start`. Each file that a diagnostic names gets its list:
-    /// the diagnostics of rustc, and the coded errors of the project with their ranges.
+    /// the diagnostics of rustc, the coded errors of the project with their ranges, and the notes.
     /// The lists replace the earlier result of the project. A document with other bytes than the saved file gets no
     /// list, and a failed check gives no clean result.
-    fn checked(&mut self, start: &Path, (root, build, files): Checked) -> Vec<String> {
+    fn checked(&mut self, start: &Path, (root, build, files, notes): Checked) -> Vec<String> {
         let (mut named, mut failure) = self.located(&root, build.iter().flat_map(|build| &build.report.rendered));
+        for file in notes.keys() {
+            named.entry(file.clone()).or_default();
+        }
         // The first coded error that no file lists gives the reason of a failure.
         let mut unlisted = None;
         for error in coded(&build) {
@@ -673,7 +713,8 @@ impl<'s> Client<'s> {
         for (file, (spans, errors)) in &named {
             let error =
                 !errors.is_empty() || (spans.iter()).any(|(_, given)| given.denied || given.reported.is_error());
-            if self.show(&root, (file, files.get(file)), (spans, errors), true, &mut out) {
+            let notes = notes.get(file).map_or(&[][..], |(_, notes)| notes);
+            if self.show(&root, (file, files.get(file)), (spans, errors, notes), true, &mut out) {
                 failure |= error;
                 listed.insert(file.as_path());
             } else {

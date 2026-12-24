@@ -136,13 +136,12 @@ impl Diagnostics<'_, '_> {
     }
 }
 
-/// The array of diagnostics of one file after a saved check: those that rustc located in it, then the coded errors
-/// of the project. The caller supplies the bytes of that file in `lines`. Only an open document has a version.
+/// The array of diagnostics of one file after a saved check: those that rustc located in it, the coded errors of the
+/// project, then the notes. The caller supplies the bytes of that file in `lines`. Only an open document has a version.
 pub(super) fn listed(
     lines: &Lines<'_>,
     (path, version, digest): (&Path, Option<i32>, B3),
-    spans: &[(Span, &Given)],
-    coded: &[&Diagnostic],
+    (spans, coded, notes): (&[(Span, &Given)], &[&Diagnostic], &[super::Note]),
 ) -> Result<String, Fault> {
     let mut out = Writer::new();
     out.array_start();
@@ -171,7 +170,11 @@ pub(super) fn listed(
         out.key("digest");
         out.display(digest);
         out.key("coverage");
-        out.string(if source == "rustc" { "compiler" } else { "project" });
+        out.string(match source {
+            "rustc" => "compiler",
+            "rsc" => "provisional",
+            _ => "project",
+        });
         out.key("start");
         out.u64(range.start as u64);
         out.key("end");
@@ -196,6 +199,16 @@ pub(super) fn listed(
         if let Some(label) = error.located() {
             let severity = if error.severity == Severity::Error { 1 } else { 2 };
             item(label.span.clone(), "sr", severity, Some(error.code), &error.message)?;
+        }
+    }
+    for (range, rule, message) in notes {
+        // The compiler gives some lints before the error that stops it.
+        let given = |(span, given): &(Span, &Given)| {
+            given.reported.code() == Some(rule.as_str())
+                && (span.start, span.end) == (range.start as u64, range.end as u64)
+        };
+        if !spans.iter().any(given) {
+            item(range.clone(), "rsc", 3, Some(rule), message)?;
         }
     }
     out.array_end();

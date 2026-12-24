@@ -1165,6 +1165,63 @@ fn a_saved_document_gets_the_checked_edit_of_its_version() {
     server.close();
 }
 
+/// Contract: after a save, a crate whose compile did not reach its lints shows what rsc finds in it, as notes. The notes
+/// repeat no lint that the compiler gave, they give no quick fix, and they leave when the compiler gives its lints.
+/// Catches a type error that hides each lint of its crate, a lint that shows two times, an edit that only rsc proposes,
+/// and a note for a crate that the compiler decides.
+/// Oracle: the pinned Clippy gives `unreadable_literal` before type checking and `needless_return` after it. Each byte
+/// range is counted by hand in the source.
+#[test]
+fn a_crate_with_a_type_error_shows_its_lints_as_notes() {
+    let root = Scratch::new("lsp-notes");
+    root.root(&["util", "app"], "\n[lints.clippy]\nunreadable_literal = \"warn\"\n");
+    root.write("app/src/main.rs", "fn main() {\n    util::f();\n}\n");
+    let text = |last: &str| {
+        format!(
+            "pub const LIMIT: i32 = 1000000;\n\npub fn f() -> i32 {{\n    return 1;\n}}\n\npub fn g() -> u8 {{\n    {last}\n}}\n"
+        )
+    };
+    let (wrong, right) = (text("false"), text("0"));
+    root.write("util/src/lib.rs", &wrong);
+    let lib = uri(&root, "util/src/lib.rs");
+    let mut server = Server::new(&root);
+    server.initialize("utf-16");
+    server.notify("textDocument/didOpen", &opened(&lib, &wrong));
+    // The last list of the document after a save.
+    let saves = |server: &mut Server, expected: &[(&str, u64, &str, u64, u64)]| {
+        let doc = format!(r#"{{"textDocument":{{"uri":"{lib}"}}}}"#);
+        server.notify("textDocument/didSave", &doc);
+        let mut last = server.pushed(PUBLISH);
+        server.checked();
+        while !server.pushed.is_empty() {
+            last = server.pushed(PUBLISH);
+        }
+        let number = |value: &Json| match value {
+            Json::Number(number) => *number,
+            other => panic!("{other:?}"),
+        };
+        let items = last.get("diagnostics").items().iter().map(|item| {
+            let (severity, data) = (number(item.get("severity")), item.get("data"));
+            let (start, end) = (number(data.get("start")), number(data.get("end")));
+            (item.get("source").text(), severity, item.get("code").text(), start, end)
+        });
+        let mut items: Vec<_> = items.collect();
+        items.sort_unstable();
+        assert_eq!(items, expected);
+    };
+    let literal = ("rustc", 2, "clippy::unreadable_literal", 23, 30);
+    let note = ("rsc", 3, "clippy::needless_return", 57, 65);
+    saves(&mut server, &[note, ("rustc", 1, "E0308", 93, 98), literal]);
+    let fixes = actions(&mut server, &lib, (3, 4), "");
+    assert_eq!(fixes.get("result"), &Json::Array(vec![]));
+
+    root.write("util/src/lib.rs", &right);
+    server.notify("textDocument/didChange", &changed(&lib, 2, &right));
+    assert_eq!(server.pushed(PUBLISH).get("diagnostics"), &Json::Array(vec![]));
+    saves(&mut server, &[("rustc", 2, "clippy::needless_return", 57, 65), literal]);
+    server.close();
+}
+
 /// A saved syntax error appears one time. rsc shows it, and the saved check does not repeat it from rustc.
 /// Catches the second copy of one syntax error, which rustc reports with no code.
 /// Oracle: `;` follows `=` at byte 25, where an expression must start, read by hand.

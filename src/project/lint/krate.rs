@@ -12,12 +12,11 @@ use rsc_lint::{
     Level,
     clippy::{
         LevelLimit,
-        config::ClippyConfig,
+        config::{ClippyConfig, Severity},
         verified::{self, Package},
     },
     resolve::{Crate, Input},
 };
-use rsc_syntax::{NodeKind, SyntaxNode};
 
 use super::{
     Cx, Edition, Failure, Load, Query, Root, RustSources,
@@ -215,38 +214,34 @@ fn check(inputs: &Inputs, config: &[u8], sources: &Sources) -> Result<Result<Rep
             levels.insert(row.entry.name, level);
         }
     }
-    let visibility = scope.compiler_setting(inputs.visibility.as_ref(), "allow");
-    let visibility = effective(visibility)?.unwrap_or(Level::Allow);
+    if let Some(level) = effective(scope.compiler_setting(inputs.visibility.as_ref(), "allow"))? {
+        levels.insert(UNREACHABLE_PUB, level);
+    }
     // The driver applies the cap after each source attribute.
     let cap = effective(scope.limiter(LevelLimit::Cap))?.unwrap_or(Level::Forbid);
+    let (config, problems) = ClippyConfig::read(config);
     let package = Package {
         minor: inputs.minimum.0,
         patch: inputs.minimum.1,
-        config: &ClippyConfig::read(config).0,
+        config: &config,
         crates: &externs,
         macros: &macros,
     };
     let mut partial = (facts.partial()).map(|cause| format!("rsc cannot decide each {cause} of the crate"));
     let paths: Vec<&str> = facts.files().map(|(path, _)| path).collect();
     let mut files: BTreeMap<&str, Vec<Finding>> = paths.iter().map(|&path| (path, Vec::new())).collect();
-    let rules = verified::check_crate(&facts, &package, |entry| {
-        levels.get(entry.name).copied().unwrap_or(entry.default)
-    });
-    // rsc reads the level of a rustc lint from no attribute. One that can change it leaves the lint to the compiler.
-    let named = |lint: &str| {
-        let names = |node: SyntaxNode<'_>| {
-            node.kind() == NodeKind::Attribute && String::from_utf8_lossy(node.text()).contains(lint)
-        };
-        (facts.files()).any(|(_, tree)| tree.root().descendants().any(names))
+    let error = problems.iter().find(|problem| problem.severity == Severity::Error);
+    let rules = match (&inputs.config, error) {
+        // The driver runs no lint after an error of its configuration.
+        (Some(path), Some(error)) => {
+            partial = Some(format!("{path} at {:?} — {}", error.range, error.message));
+            Vec::new()
+        }
+        _ => verified::check_crate(&facts, &package, |entry| {
+            levels.get(entry.name).copied().unwrap_or(entry.default)
+        }),
     };
-    let mut unreachable = Vec::new();
-    if named(UNREACHABLE_PUB) || visibility != Level::Allow && named("warnings") {
-        partial.get_or_insert_with(|| format!("rsc reads no level of `{UNREACHABLE_PUB}` from an attribute"));
-    } else if visibility != Level::Allow {
-        unreachable = verified::unreachable_pub(&facts);
-    }
-    let unreachable = (unreachable.into_iter()).map(|(file, report)| (file, Ok((visibility, report.finding))));
-    for (file, found) in rules.into_iter().chain(unreachable) {
+    for (file, found) in rules {
         let (level, hit) = match found {
             Ok(found) => found,
             Err(error) => {

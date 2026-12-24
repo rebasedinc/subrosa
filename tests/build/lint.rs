@@ -1369,14 +1369,14 @@ fn native_lint_comparison_shares_feature_links() {
 
 /// Contract: a check with Clippy compiles each first-party crate once. The facts of a crate that passed and the
 /// provisional result of rsc for each crate then need no process. The levels come from `[lints]` and the source, the
-/// thresholds from `clippy.toml`, the format macros from the libraries, and the code from the features of the check. The
-/// compiler decides: `--check` names each finding on which the two differ, such as a rule that rsc lacks. A denied
-/// finding does not fail that comparison, and a compile that did not reach its lints does. rsc gives no
-/// `unreachable_pub` where an attribute can change its level, and it says so.
-/// Catches a second compile for the facts or for rsc, and a finding in inactive code or under an `allow`. Also a level,
-/// a range or a safe edit that differs from the compiler, a result that an edit leaves behind, an edit that lints each
-/// other crate again, a changed `[toolchain]` that makes `sr lint` start or fetch a compiler, and an error in one crate
-/// that takes the comparison from a crate that does not need it.
+/// thresholds and the disallowed items from `clippy.toml`, the format macros from the libraries, and the code from the
+/// features of the check. An attribute also sets the level of `unreachable_pub`, a lint of rustc. The compiler decides:
+/// `--check` names each finding on which the two differ, such as a call of a disallowed function of the crate itself. A
+/// denied finding does not fail that comparison, and a compile that did not reach its lints does.
+/// Catches a second compile for the facts or for rsc, and a finding in inactive code, under an `allow` or after an
+/// error in `clippy.toml`. Also a level, a range or a safe edit that differs from the compiler, a result that an edit
+/// leaves behind, an edit that lints each other crate again, a changed `[toolchain]` that makes `sr lint` start or
+/// fetch a compiler, and an error in one crate that takes the comparison from a crate that does not need it.
 /// Oracle: the pinned Clippy and rustc through the comparison, and each byte range counted by hand in the source.
 #[test]
 fn native_lint_shares_one_result_for_each_checked_crate() {
@@ -1399,7 +1399,8 @@ fn native_lint_shares_one_result_for_each_checked_crate() {
     scratch.root(&["util", "app", "free"], lints);
     scratch.write(
         "clippy.toml",
-        "disallowed-names = [\"bar\"]\ntoo-many-arguments-threshold = 0\n",
+        "disallowed-methods = [\"util::inner::hidden\", \"std::process::exit\"]\ndisallowed-names = [\"bar\"]\n\
+         too-many-arguments-threshold = 0\n",
     );
     scratch.write("free/subrosa.toml", "[package]\nname = \"free\"\n");
     scratch.write(
@@ -1451,27 +1452,26 @@ fn native_lint_shares_one_result_for_each_checked_crate() {
         r#"[{"rule":"unreachable_pub","level":"warn","message":"unreachable `pub` item","start":0,"end":15,"edits":[{"start":0,"end":3,"applicability":"MachineApplicable","replacement":"pub(crate)"}]}]"#,
     );
     let shown = Json::parse(
-        r#"[{"rule":"clippy::unreadable_literal","level":"warn","message":"long literal lacking separators","start":35,"end":42,"edits":[{"start":35,"end":42,"applicability":"MaybeIncorrect","replacement":"1_000_000"}]},{"rule":"clippy::too_many_arguments","level":"warn","message":"this function has too many arguments (1/0)","start":45,"end":70,"edits":[]},{"rule":"clippy::needless_return","level":"warn","message":"unneeded `return` statement","start":98,"end":108,"edits":[{"start":98,"end":108,"applicability":"MachineApplicable","replacement":"bar"},{"start":108,"end":109,"applicability":"MachineApplicable","replacement":""}]}]"#,
+        r#"[{"rule":"clippy::unreadable_literal","level":"warn","message":"long literal lacking separators","start":35,"end":42,"edits":[{"start":35,"end":42,"applicability":"MaybeIncorrect","replacement":"1_000_000"}]},{"rule":"clippy::too_many_arguments","level":"warn","message":"this function has too many arguments (1/0)","start":45,"end":70,"edits":[]},{"rule":"clippy::disallowed_names","level":"warn","message":"use of a disallowed/placeholder name `bar`","start":54,"end":57,"edits":[]},{"rule":"clippy::needless_return","level":"warn","message":"unneeded `return` statement","start":98,"end":108,"edits":[{"start":98,"end":108,"applicability":"MachineApplicable","replacement":"bar"},{"start":108,"end":109,"applicability":"MachineApplicable","replacement":""}]}]"#,
     );
     let denied = Json::parse(
-        r#"[{"rule":"clippy::uninlined_format_args","level":"warn","message":"variables can be used directly in the `format!` string","start":74,"end":96,"edits":[{"start":87,"end":87,"applicability":"MachineApplicable","replacement":"code"},{"start":89,"end":95,"applicability":"MachineApplicable","replacement":""}]},{"rule":"clippy::needless_return","level":"deny","message":"unneeded `return` statement","start":154,"end":171,"edits":[{"start":154,"end":171,"applicability":"MachineApplicable","replacement":"util::f(1)"},{"start":171,"end":172,"applicability":"MachineApplicable","replacement":""}]}]"#,
+        r#"[{"rule":"clippy::uninlined_format_args","level":"warn","message":"variables can be used directly in the `format!` string","start":74,"end":96,"edits":[{"start":87,"end":87,"applicability":"MachineApplicable","replacement":"code"},{"start":89,"end":95,"applicability":"MachineApplicable","replacement":""}]},{"rule":"clippy::disallowed_methods","level":"warn","message":"use of a disallowed method `std::process::exit`","start":102,"end":120,"edits":[]},{"rule":"clippy::needless_return","level":"deny","message":"unneeded `return` statement","start":154,"end":171,"edits":[{"start":154,"end":171,"applicability":"MachineApplicable","replacement":"util::f(1)"},{"start":171,"end":172,"applicability":"MachineApplicable","replacement":""}]}]"#,
     );
     let none = Json::Array(Vec::new());
     let (inside, outside) = ("util/src/inner.rs", "util/src/lib.rs");
     let (program, free) = ("app/src/main.rs", "free/src/lib.rs");
     let all = |inner| BTreeMap::from([(inside, inner), (outside, &shown), (program, &denied), (free, &none)]);
     assert_eq!(findings(&checked), all(&hidden));
-    let lacks = r#"{"path":"util/src/lib.rs","rule":"clippy::disallowed_names","level":"warn","message":"use of a disallowed/placeholder name `bar`","start":54,"end":57,"edits":[]}"#;
-    let [util, app, clean] = [(4, lacks), (2, ""), (0, "")].map(|(agreed, compiler)| {
+    let lacks = r#"{"path":"util/src/lib.rs","rule":"clippy::disallowed_methods","level":"warn","message":"use of a disallowed method `util::inner::hidden`","start":77,"end":90,"edits":[]}"#;
+    let [util, app, clean] = [(5, lacks), (3, ""), (0, "")].map(|(agreed, compiler)| {
         Json::parse(&format!(r#"{{"agreed":{agreed},"native":[],"compiler":[{compiler}]}}"#))
     });
-    let unread = Json::Text("rsc reads no level of `unreachable_pub` from an attribute".to_owned());
     let each = |[util, app]: [_; 2]| {
         let whole = &Json::Null;
         BTreeMap::from([
             (outside, (whole, util)),
             (program, (whole, app)),
-            (free, (&unread, &clean)),
+            (free, (whole, &clean)),
         ])
     };
     assert_eq!(compared(&checked), each([&util, &app]));
@@ -1514,4 +1514,17 @@ fn native_lint_shares_one_result_for_each_checked_crate() {
     messages.sort_unstable();
     let unreached = [program, outside].map(|source| format!("the check did not reach the lints of `{source}`"));
     assert_eq!(messages, unreached);
+
+    // The driver runs no lint after an error in `clippy.toml`. rsc then gives no finding, and it names that error.
+    scratch.write(
+        "clippy.toml",
+        "disallowed-methods = [{ path = \"util::f\", reasn = \"old\" }]\n",
+    );
+    let (work, crates, _) = run(&lint);
+    let sources = [outside, program, free];
+    let empty = BTreeMap::from(sources.map(|path| (path, &none)));
+    assert_eq!((work, findings(&crates)), ((Some(0), [3, 0, 0]), empty));
+    let error = Json::Text("clippy.toml at 42..47 — unknown key".to_owned());
+    let stopped = sources.map(|source| (source, (&error, &Json::Null)));
+    assert_eq!(compared(&crates), BTreeMap::from(stopped));
 }

@@ -1122,8 +1122,9 @@ fn a_target_view_keeps_each_dependency_that_can_apply() {
 
 /// Artifact paths use the compiler's target file name and require that target's installed standard library.
 /// Catches a host suffix or library used for a foreign artifact, and a missing capability hidden by cached facts.
-/// Also catches malformed file names and unrelated files accepted as the standard library.
-/// Oracle: the fixture compiler names `___.wasm`. Its target library directory starts empty, gains std, then loses it.
+/// Also catches malformed file names, unrelated files accepted as the standard library, and a bare-metal target refused
+/// for its missing `std`.
+/// Oracle: the fixture compiler names `___.wasm`. Its target library directory starts empty, gains `core`, then loses it.
 #[cfg(unix)]
 #[test]
 fn artifact_files_require_the_selected_targets_libraries() {
@@ -1171,18 +1172,18 @@ fn artifact_files_require_the_selected_targets_libraries() {
         "the selected toolchain lacks `target:wasm32-unknown-unknown`".to_owned(),
     )];
     assert_eq!(failure(), missing);
-    for name in ["libstd-fixture.so", "libother-fixture.rlib"] {
+    for name in ["libcore-fixture.so", "libother-fixture.rlib"] {
         scratch.write(&format!("{library}/{name}"), "");
     }
     assert_eq!(failure(), missing);
-    scratch.write(&format!("{library}/libstd-fixture.rlib"), "");
+    scratch.write(&format!("{library}/libcore-fixture.rlib"), "");
     let (invocations, _, _) = lowered(&scratch, &request, Mode::Check);
     let variable = "CARGO_CDYLIB_FILE_WEB=<web Cdylib>/web.wasm";
     assert!(
         invocations.iter().any(|invocation| invocation.contains(variable)),
         "{invocations:?}"
     );
-    fs::remove_file(dir.join("libstd-fixture.rlib")).unwrap();
+    fs::remove_file(dir.join("libcore-fixture.rlib")).unwrap();
     assert_eq!(failure(), missing);
     for response in [
         String::new(),
@@ -1236,7 +1237,7 @@ fn a_cdylib_that_is_not_the_library_is_a_root_only_on_request() {
     // The fixture `rustc` names the file of a wasm crate, and the wasm target holds its standard library.
     scratch.write("opt/rust/bin/rustc.wasm32-unknown-unknown", "target_family=\"wasm\"\n");
     let library = "opt/rust/lib/rustlib/wasm32-unknown-unknown/lib";
-    scratch.write(&format!("{library}/libstd-fixture.rlib"), "");
+    scratch.write(&format!("{library}/libcore-fixture.rlib"), "");
     let script = fs::read_to_string(scratch.root.join("opt/rust/bin/rustc")).unwrap();
     let named = format!(
         "if [ \"$1\" = - ]; then printf '___.wasm\\n%s\\n' '{}'; exit; fi\n",
@@ -2701,7 +2702,7 @@ fn a_plan_for_an_undeclared_target_is_ts4005() {
     scratch.write("vendor/gen/src/main.rs", "");
     // The fixture `rustc` names each binary of the target, and the target holds its standard library.
     let library = "opt/rust/lib/rustlib/thumbv7em-none-eabi/lib";
-    scratch.write(&format!("{library}/libstd-fixture.rlib"), "");
+    scratch.write(&format!("{library}/libcore-fixture.rlib"), "");
     let script = fs::read_to_string(scratch.root.join("opt/rust/bin/rustc")).unwrap();
     let named = format!(
         "if [ \"$1\" = - ]; then printf '___\\n%s\\n' '{}'; exit; fi\n",

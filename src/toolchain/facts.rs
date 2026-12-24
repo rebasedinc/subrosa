@@ -259,13 +259,14 @@ impl Query for ArtifactName {
             return Ok((prefix.to_owned(), extension.to_owned()));
         }
         let listed = cx.get::<DirEntries>(&dir).await?;
-        let has_std = listed.as_ref().as_ref().is_some_and(|entries| {
+        // A bare-metal target has `core` and no `std`.
+        let has_core = listed.as_ref().as_ref().is_some_and(|entries| {
             entries.into_iter().any(|entry| {
                 let name = entry.name.as_encoded_bytes();
-                name.starts_with(b"libstd-") && name.ends_with(b".rlib")
+                name.starts_with(b"libcore-") && name.ends_with(b".rlib")
             })
         });
-        if !has_std {
+        if !has_core {
             let message = format!("the selected toolchain lacks `target:{target}`");
             return Err(vec![Diagnostic::error("SR2003", message).help(format!(
                 "install the standard library for `{target}` in this toolchain"

@@ -1857,31 +1857,47 @@ fn a_dependency_on_itself_compares_by_its_crate() {
 }
 
 /// Contract: a dependency of a package on itself names its library, whose name can differ from the name of the
-/// package. Catches an entry that names the package, which no crate, member, or shared requirement matches, so the load
-/// of the import fails with SR1006 (servo `components/net`). Oracle: the manifest of servo `components/net` at v0.8.0,
-/// cut to its library, a feature, and its dependency on itself.
+/// package. A `[lib]` that repeats the default name of Cargo gives no other name, so a feature can name the package.
+/// Catches an entry that names no crate, member, or shared requirement, so the load of the import fails with SR1006
+/// (servo `components/net`), and a lost entry, so it fails with SR1013 (agave `rpc`). Oracle: the manifests of servo
+/// `components/net` at v0.8.0 and agave `rpc` at 5bb304027, cut to the library, a feature, and the dependency on itself.
 #[test]
 fn a_dependency_on_itself_names_its_library() {
-    let root = crate::scratch::Scratch::new("import-itself-lib").unwrap();
-    fs::create_dir_all(root.join("src")).unwrap();
-    fs::write(root.join("src/lib.rs"), "").unwrap();
-    let manifest = "[package]\nname = \"servo-net\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n\n\
-                    [lib]\nname = \"net\"\n\n[features]\ntest-util = []\n\n\
-                    [dev-dependencies]\nnet = { package = \"servo-net\", path = \".\", features = [\"test-util\"] }\n";
-    fs::write(root.join("Cargo.toml"), manifest).unwrap();
-    let set = [("index", ""), ("dist", "")].map(|(key, value)| (key.to_owned(), value.to_owned()));
-    let imported = Runtime::new()
-        .unwrap()
-        .run(async |runtime| super::import(runtime, &root, &Default::default(), &set).await)
-        .unwrap();
-    let codes: Vec<&str> = imported.report.iter().map(|line| line.code).collect();
-    let written = fs::read_to_string(root.join("subrosa.toml")).unwrap_or_default();
-    fs::remove_dir_all(&root).unwrap_or_default();
-    assert_eq!(
-        (codes, written.contains("[test-deps]\nnet = [\"test-util\"]\n")),
-        (Vec::<&str>::new(), true),
-        "{written}"
-    );
+    for (package, tables, entry) in [
+        (
+            "servo-net",
+            "[lib]\nname = \"net\"\n\n[features]\ntest-util = []\n\n\
+             [dev-dependencies]\nnet = { package = \"servo-net\", path = \".\", features = [\"test-util\"] }\n",
+            "net = [\"test-util\"]",
+        ),
+        (
+            "solana-rpc",
+            "[lib]\nname = \"solana_rpc\"\n\n[features]\nutils = []\ndev = [\"solana-rpc/utils\"]\n\n\
+             [dev-dependencies]\nsolana-rpc = { path = \".\", features = [\"dev\"] }\n",
+            "solana-rpc = [\"dev\"]",
+        ),
+    ] {
+        let root = crate::scratch::Scratch::new("import-itself-lib").unwrap();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("src/lib.rs"), "").unwrap();
+        let manifest = format!(
+            "[package]\nname = \"{package}\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n\n{tables}"
+        );
+        fs::write(root.join("Cargo.toml"), manifest).unwrap();
+        let set = [("index", ""), ("dist", "")].map(|(key, value)| (key.to_owned(), value.to_owned()));
+        let imported = Runtime::new()
+            .unwrap()
+            .run(async |runtime| super::import(runtime, &root, &Default::default(), &set).await)
+            .unwrap();
+        let codes: Vec<&str> = imported.report.iter().map(|line| line.code).collect();
+        let written = fs::read_to_string(root.join("subrosa.toml")).unwrap_or_default();
+        fs::remove_dir_all(&root).unwrap_or_default();
+        assert_eq!(
+            (codes, written.contains(&format!("[test-deps]\n{entry}\n"))),
+            (Vec::<&str>::new(), true),
+            "{written}"
+        );
+    }
 }
 
 /// Contract: `build-override` becomes `[profile.<name>.host]`, `package."*"` becomes `[profile.<name>.packages."*"]`,

@@ -646,6 +646,16 @@ pub(super) fn read(relative: &Path, bytes: &[u8]) -> Result<CargoManifest, Failu
             ..dep
         }));
     }
+    // A dependency of a package on itself has the name of the package, and it names the library. Cargo gives a library
+    // this name, with `_` for each `-`, so a `[lib]` that repeats it gives no other name.
+    if let Some(CargoPackage { name, .. }) = &manifest.package
+        && manifest.deps.iter().any(|dep| dep.name == *name)
+    {
+        let default = name.replace('-', "_");
+        for target in (manifest.targets.iter_mut()).filter(|target| target.kind.rust_library()) {
+            target.name.take_if(|name| *name == default);
+        }
+    }
     if reader.errors.is_empty() {
         Ok(manifest)
     } else {

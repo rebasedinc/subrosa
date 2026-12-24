@@ -492,7 +492,8 @@ pub struct Fmt {
     pub rewritten: Vec<String>,
     /// The diff of each crate root that drifts, as `rustfmt --check` prints it.
     pub diffs: Vec<Vec<u8>>,
-    /// SR1020 for each configuration of rustfmt above the root, which `cargo fmt` would read.
+    /// SR1020 for each configuration of rustfmt above the root, which `cargo fmt` would read. With the native formatter,
+    /// SR8203 for each configuration below it with keys without an effect.
     pub warnings: Vec<Diagnostic>,
 }
 
@@ -513,13 +514,14 @@ pub async fn fmt(runtime: &rt::Context, request: &Request<'_>, check: bool) -> A
 /// `sr fmt --stdin`: `text` formatted as `sr fmt` formats the file `path` of the project containing `request.start`:
 /// with the formatter of the project, and the edition and the configuration of the crate root that holds `path`, in the
 /// nearest directory above it. `path` is absolute and lexical, and a directory stands for a file in it. Outside a
-/// project, the native formatter takes the nearest settings, with no store. SR4003 when no crate root holds `path`, and
-/// with rustfmt SR5001 when no store is configured.
+/// project, the native formatter takes the nearest settings, with no store. The native formatter also gives SR8203 for
+/// the keys without an effect. SR4003 when no crate root holds `path`, and with rustfmt SR5001 when no store is
+/// configured.
 pub async fn fmt_text(
     runtime: &rt::Context,
     request: &Request<'_>,
     (path, text): (&Path, Vec<u8>),
-) -> Answer<crate::sys::rt::Bytes> {
+) -> Answer<(crate::sys::rt::Bytes, Option<Diagnostic>)> {
     let mut engine = Engine::new(runtime, request.env.clone());
     let mut cx = crate::engine::At {
         runtime,
@@ -537,7 +539,8 @@ pub async fn fmt_text(
             return session.fmt_text_native(runtime, root, (path, text)).await;
         }
         let store = session.store("format")?;
-        session.fmt_text(runtime, (root, &store), (path, text)).await
+        let text = session.fmt_text(runtime, (root, &store), (path, text)).await?;
+        Ok((text, None))
     })
     .await
 }

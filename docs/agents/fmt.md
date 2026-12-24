@@ -7,6 +7,7 @@ The editor and `sr fmt` use the nearest configuration from the crate root's dire
 `SR2005` reports a missing rustfmt. `SR5019` reports a rustfmt failure, such as a syntax error.
 With the native formatter, `SR8202` names each unsupported setting or edition and gives the next step. `SR8201` reports a file that it cannot format.
 `SR9004` reports a layout that would change the program, which is a bug in Subrosa. With each of these codes, `sr fmt` writes no file.
+The warning `SR8203` names settings that rustfmt ignores too: an unknown one, or a nightly one on a stable toolchain. The exit code stays the same.
 To format the rest of a file, put `#[rustfmt::skip]` on the named item.
 
 Inspect each `format` record by `package`, `crate`, `kind` and `path`.

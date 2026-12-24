@@ -1044,11 +1044,12 @@ pub(crate) const RUSTFMT: ToolConfig = ToolConfig {
     note: "subrosa formats each crate with the nearest configuration from the directory of its root up to the root",
 };
 
+/// What the nearest rustfmt configuration gives a file: the edition, the options, and SR8203 for the keys without an
+/// effect.
+pub(crate) type FormatSettings = (rsc_syntax::Edition, rsc_fmt::Options, Option<Diagnostic>);
+
 /// Return settings only for a file outside a project. A broken manifest still belongs to discovery.
-pub(crate) async fn buffer_settings(
-    cx: &mut impl Reads,
-    start: &Path,
-) -> Result<Option<(rsc_syntax::Edition, rsc_fmt::Options)>, Failure> {
+pub(crate) async fn buffer_settings(cx: &mut impl Reads, start: &Path) -> Result<Option<FormatSettings>, Failure> {
     let start = super::absolute_start(start)?;
     if let Some(root) = Discover::locate(cx, &start).await? {
         if root.trial.is_some() {
@@ -1057,19 +1058,22 @@ pub(crate) async fn buffer_settings(
         return Ok(None);
     }
 
-    format_settings(cx, start.ancestors(), None).await.map(Some)
+    // No project selects a nightly toolchain for the file.
+    format_settings(cx, start.ancestors(), (None, false)).await.map(Some)
 }
 
-/// The edition and the options of a file of the crate edition `edition`, from the nearest rustfmt configuration in
-/// `dirs`. As `cargo fmt`, a crate ignores the key `edition`. A file with no crate takes the edition of that key, else
-/// Rust 2024. SR8202 names each key that the native formatter does not read, and the way to give up that key.
+/// The settings of a file of the crate edition `edition` from the nearest rustfmt configuration in `dirs`, for a
+/// project whose toolchain is a nightly when `nightly` holds. As `cargo fmt`, a crate ignores the key `edition`. A file
+/// with no crate takes the edition of that key, else Rust 2024. SR8202 names each key that the native formatter does
+/// not read, and the way to give up that key.
 pub(crate) async fn format_settings<'d>(
     cx: &mut impl Reads,
     dirs: impl Iterator<Item = &'d Path>,
-    edition: Option<rsc_syntax::Edition>,
-) -> Result<(rsc_syntax::Edition, rsc_fmt::Options), Failure> {
+    (edition, nightly): (Option<rsc_syntax::Edition>, bool),
+) -> Result<FormatSettings, Failure> {
     use rsc_syntax::Edition::{E2015, E2018, E2024};
-    let mut settings = rsc_fmt::Settings::default();
+    let mut settings = rsc_fmt::Settings::new(nightly);
+    let mut warning = None;
     for dir in dirs {
         let Some(path) = RUSTFMT.at_root(cx, dir).await? else {
             continue;
@@ -1095,6 +1099,14 @@ pub(crate) async fn format_settings<'d>(
                     .label(node.span.range(), reason)
             };
             match settings.set(&key.name, value) {
+                // rustfmt prints a line for each key and each crate root. One warning names all keys of the file.
+                Err(reason) if reason.is_warning() => {
+                    let ignored = warning.unwrap_or_else(|| {
+                        Diagnostic::warning("SR8203", format!("`{file}` has keys without an effect"))
+                            .help("correct or remove these keys: rustfmt ignores them too")
+                    });
+                    warning = Some(ignored.note(format!("`{}` {reason}", key.name)));
+                }
                 Err(reason) => refused.push(migration(reason, report(&reason.to_string()))),
                 Ok(()) if edition.is_none() && key.name == "edition" => {
                     if matches!(settings.edition(), Some(E2015 | E2018)) {
@@ -1110,19 +1122,14 @@ pub(crate) async fn format_settings<'d>(
         break;
     }
     let edition = edition.or_else(|| settings.edition()).unwrap_or(E2024);
-    Ok((edition, settings.options(edition)))
+    Ok((edition, settings.options(edition), warning))
 }
 
 /// The way to give up a key that the native formatter does not read, in `report`.
 fn migration(refusal: rsc_fmt::Refusal, report: Diagnostic) -> Diagnostic {
     use rsc_fmt::{Migration, Refusal};
-    let Refusal::Unsupported { nightly, migration, .. } = refusal else {
+    let Refusal::Unsupported { migration, .. } = refusal else {
         return report;
-    };
-    let report = if nightly {
-        report.note("only a nightly rustfmt reads this key")
-    } else {
-        report
     };
     report
         .help(match migration {

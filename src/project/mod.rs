@@ -37,7 +37,7 @@ pub(crate) use discover::{
     cargo_project, display, inside, lexical, names_member, takes,
 };
 use discover::{Discover, Globbed, Members, Shape};
-pub(crate) use discover::{buffer_settings, format_settings};
+pub(crate) use discover::{FormatSettings, buffer_settings, format_settings};
 pub(crate) use manifest::{
     BUILTIN_PROFILES, DEBUG, DUPLICATES, LTO, ManifestKey, OPT_LEVEL, PANIC, REQUIRED, ROOT_ONLY, SPLIT_DEBUGINFO,
     TABLES, THIRD_PARTY, TOP, between, fixture, rooted, schema, valid_channel,

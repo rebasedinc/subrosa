@@ -118,7 +118,8 @@ pub(super) async fn stdin(
     };
     let operation = Operation::start("Formatting", format, environment, &inputs.counts);
     let answer = query::fmt_text(runtime, &request, (&named, text)).await;
-    let (text, _) = operation.answer(answer, (stdout, stderr))?;
+    let ((text, warning), _) = operation.answer(answer, (stdout, stderr))?;
+    super::reports(warning.as_slice(), format, environment, (stdout, stderr));
     // A closed output ends the result. It is not a failure.
     drop(match format {
         Format::Human => stdout.write_all(&text),

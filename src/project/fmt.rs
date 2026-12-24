@@ -15,8 +15,9 @@ use crate::{
     format::state::persist,
     model::hash::FastMap,
     project::{
-        self, Edition, Load, Resolve, Root, RustSources,
+        self, Edition, FormatSettings, Load, Manifest, Resolve, Root, RustSources,
         modules::{Children, declared, module_dir},
+        role,
     },
     sys::{
         fs::{normal, slashed},
@@ -44,9 +45,16 @@ pub(crate) struct Native {
     pub(crate) files: Vec<(String, B3, String)>,
     /// The diff of each crate root that drifts, in the order of the roots, as `rustfmt --check` prints it.
     pub(crate) diffs: Vec<String>,
+    /// SR8203 for each rustfmt configuration with keys without an effect. A warm check reads no configuration.
+    pub(crate) warnings: Vec<Diagnostic>,
 }
 
-persist!(Native { roots, files, diffs });
+persist!(Native {
+    roots,
+    files,
+    diffs,
+    warnings
+});
 
 /// The check of one file, which [`Natively`] keeps while the file and the sources of its package stay the same.
 pub(crate) struct Checked;
@@ -121,9 +129,13 @@ impl Query for Natively {
     type Value = Native;
 
     async fn compute(cx: &mut Cx<'_>, root: &Root) -> Result<Native, Failure> {
+        let mut native = Native::default();
         let mut roots = Vec::new();
         for (dir, file, edition, format) in crate_roots(cx, root).await? {
-            let options = settings(cx, root, &format.path, edition).await?;
+            let (_, options, warning) = settings(cx, root, &format.path, edition).await?;
+            native
+                .warnings
+                .extend(warning.filter(|warning| !native.warnings.contains(warning)));
             let pending = Pending {
                 package: root.dir.join(&dir),
                 dir,
@@ -137,7 +149,6 @@ impl Query for Natively {
         }
         let mut checked = check_all(cx, roots.iter().map(|(_, pending)| pending.clone()).collect()).await?;
         // A file that two crate roots declare drifts once, for the first root, as `cargo fmt` prints it.
-        let mut native = Native::default();
         let mut seen = BTreeSet::new();
         for (mut format, pending) in roots {
             let mut diff = String::new();
@@ -311,16 +322,11 @@ fn parallel<T: Sync, R: Send>(work: &[T], threads: usize, check: impl Fn(&T) -> 
     done.into_iter().map(|(_, result)| result).collect()
 }
 
-/// The edition and the options of the crate root that holds the file `path` of the project at `root`, as the native
-/// check formats that file. SR4003 when no crate root holds it.
-pub(crate) async fn held(
-    cx: &mut impl Reads,
-    root: &Root,
-    path: &Path,
-) -> Result<(rsc_syntax::Edition, rsc_fmt::Options), Failure> {
+/// The settings of the crate root that holds the file `path` of the project at `root`, as the native check formats that
+/// file. SR4003 when no crate root holds it.
+pub(crate) async fn held(cx: &mut impl Reads, root: &Root, path: &Path) -> Result<FormatSettings, Failure> {
     let (edition, format) = for_roots(root, path, crate_roots(cx, root).await?)?;
-    let options = settings(cx, root, &format.path, edition).await?;
-    Ok((project::syntax(edition), options))
+    settings(cx, root, &format.path, edition).await
 }
 
 /// Select the same crate as standard input without loading unrelated packages in an editor.
@@ -345,15 +351,15 @@ fn for_roots(root: &Root, path: &Path, roots: Vec<CrateRoot>) -> Result<(Edition
     Ok((edition, format))
 }
 
-/// The options of the crate root `shown`, relative to the root, with `/`: the nearest rustfmt configuration from its
-/// directory up to the root, as the editor reads it. SR8202 for an edition outside launch, or a key that the native
-/// formatter does not read.
+/// The settings of the crate root `shown`, relative to the root, with `/`: the nearest rustfmt configuration from its
+/// directory up to the root, as the editor reads it. The root `[toolchain] channel` decides whether nightly keys count.
+/// SR8202 for an edition outside launch, or a key that the native formatter does not read.
 pub(crate) async fn settings(
     cx: &mut impl Reads,
     root: &Root,
     shown: &str,
     edition: Edition,
-) -> Result<rsc_fmt::Options, Failure> {
+) -> Result<FormatSettings, Failure> {
     if matches!(edition, Edition::E2015 | Edition::E2018) {
         let message = format!("`{shown}` uses Rust {}, which requires rustfmt", edition.as_str());
         return Err(vec![
@@ -364,8 +370,11 @@ pub(crate) async fn settings(
         .dir
         .join(Path::new(shown).parent().unwrap_or_else(|| Path::new("")));
     let dirs = dir.ancestors().take_while(|parent| parent.starts_with(&root.dir));
-    let (_, options) = project::format_settings(cx, dirs, Some(project::syntax(edition))).await?;
-    Ok(options)
+    let manifest = (root.native(), PathBuf::new(), role(root, Path::new("")));
+    let draft = cx.get::<Manifest>(&manifest).await?;
+    let toolchain = (*draft).as_ref().and_then(|draft| draft.settings.toolchain.as_ref());
+    let nightly = project::nightly(toolchain).is_none();
+    project::format_settings(cx, dirs, (Some(project::syntax(edition)), nightly)).await
 }
 
 /// The root file of each crate of each member of the project at `root`, once for each file: its package directory
@@ -402,13 +411,13 @@ fn append_roots(cx: &impl Reads, package: &project::Package, roots: &mut Vec<Cra
     }
 }
 
-/// The bytes of `source`, formatted with its Rust edition and `options` on the compute worker, with no store and no
-/// process. A refusal of the formatter shows its place in `source`.
+/// The bytes of `source`, formatted with its settings on the compute worker, with no store and no process, and the
+/// warning of the settings. A refusal of the formatter shows its place in `source`.
 pub(crate) async fn format_buffer(
     runtime: &rt::Context,
     (path, source): (&Path, Vec<u8>),
-    (edition, options): (rsc_syntax::Edition, rsc_fmt::Options),
-) -> Result<rt::Bytes, Failure> {
+    (edition, options, warning): FormatSettings,
+) -> Result<(rt::Bytes, Option<Diagnostic>), Failure> {
     let budget = runtime.buffers().clone();
     let name = slashed(path);
     let format = move || {
@@ -421,7 +430,7 @@ pub(crate) async fn format_buffer(
             })
             .map_err(|error| vec![refused(error, &name, &source)])
     };
-    runtime.compute(format).await
+    Ok((runtime.compute(format).await?, warning))
 }
 
 /// The refusal of the formatter for the text `source` of the file `name`.

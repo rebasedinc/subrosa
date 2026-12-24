@@ -115,9 +115,10 @@ impl Workspace {
         };
         let formatter = match holder {
             Ok((_, format)) if *cx.get::<project::SelectsNative>(&root).await? => {
+                // `sr fmt` shows the warning for the keys without an effect.
                 project::fmt::settings(cx, &root, &format.path, edition)
                     .await
-                    .map(Formatter::Native)
+                    .map(|(_, options, _)| Formatter::Native(options))
             }
             Ok((_, format)) => Rustfmt::open(cx, &root, &selection, format)
                 .await

@@ -2034,6 +2034,14 @@ pub(super) const CODES: &[Code] = &[
                       select rustfmt with `[format] engine = \"rustfmt\"` in the root `subrosa.toml`.",
     },
     Code {
+        code: "SR8203",
+        summary: "formatter settings without an effect",
+        explanation: "The native formatter ignores some keys of `rustfmt.toml` or `.rustfmt.toml`, as rustfmt does. The \
+                      notes name each key and the reason: rustfmt 1.12.0 has no such option, or only a nightly \
+                      toolchain reads it. Correct or remove the key. A nightly key has an effect with a nightly \
+                      `[toolchain] channel` and `[format] engine = \"rustfmt\"` in the root `subrosa.toml`.",
+    },
+    Code {
         code: "SR9001",
         summary: "internal error",
         explanation: "subrosa reached a state its own checks rule out. This is a bug in subrosa, not a problem with \

@@ -307,9 +307,9 @@ fn sr_fmt_stdin_formats_a_standalone_buffer_offline() {
     }
     for (config, key, reason) in [
         (
-            "wrap_comments = true",
-            "wrap_comments",
-            "must be `false` for the native formatter",
+            "max_width = 5",
+            "max_width",
+            "must be a number from 10 for the native formatter",
         ),
         ("edition = '2018'", "edition", "requires rustfmt"),
         (
@@ -497,9 +497,11 @@ fn sr_fmt_shows_the_row_of_each_refused_file() {
 
 /// Contract (spec, "Incremental"): a warm native `sr fmt --check` with no change reads no file and formats nothing
 /// again. After an edit of one module it formats that file alone, and gives the diff of a clean run. A change
-/// of a setting reads and formats the files of its crate root again, and no other. Catches a check that keeps no state,
-/// a check that reads each file again for one edit, and a record that a setting does not key. Oracle: the files of the
-/// fixture, by hand, and the trace, which has a span for each file that a run reads and for each query that it computes.
+/// of a setting reads and formats the files of its crate root again, and no other. Each run gives the warning SR8203 of
+/// the settings, also a run that reads no configuration. Catches a check that keeps no state, a check that reads each
+/// file again for one edit, a record that a setting does not key, a warning that only the cold run gives, and one that
+/// stays after its key is gone. Oracle: the files of the fixture, by hand, and the trace, which has a span for each file
+/// that a run reads and for each query that it computes. Rustfmt has no option `widths`.
 #[test]
 fn a_warm_native_check_reads_only_the_changed_files() {
     let scratch = Scratch::new("fmt-warm");
@@ -509,14 +511,14 @@ fn a_warm_native_check_reads_only_the_changed_files() {
         "mod inner;\npub fn greet() -> &'static str {\n    \"hi\"\n}\n",
     );
     scratch.write("util/src/inner.rs", "pub fn   x() {}\n");
-    scratch.write("util/rustfmt.toml", "max_width = 100\n");
+    scratch.write("util/rustfmt.toml", "max_width = 100\nwidths = 1\n");
     age(&scratch.0);
     // An edit keeps the stat of each other file, and is older than the run, so the run trusts its stat.
     let edit = |file: &str, text: &str| {
         scratch.write(file, text);
         age(&scratch.0.join(file));
     };
-    // The files that a run read, and whether it computed the check of the project.
+    // The warnings of a run, the files that it read, and whether it computed the check of the project.
     let run = || {
         let trace = scratch.0.join("trace.json");
         let mut command = scratch.command(&["--trace", trace.to_str().unwrap(), "fmt", "--check"]);
@@ -525,36 +527,42 @@ fn a_warm_native_check_reads_only_the_changed_files() {
         fs::remove_file(&trace).unwrap();
         let read = text.matches("\"name\":\"read\"").count();
         let computed = text.contains("\"name\":\"NativeFormatted\"");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let warned = stderr.matches("warning[SR8203]: ").count();
         (
             output.status.code(),
             String::from_utf8(output.stdout).unwrap(),
+            warned,
             read,
             computed,
         )
     };
-    let (code, cold, _, computed) = run();
-    assert_eq!((code, computed), (Some(1), true), "{cold}");
+    let (code, cold, warned, _, computed) = run();
+    assert_eq!((code, warned, computed), (Some(1), 1, true), "{cold}");
     // The reads of discovery come before the state, so they are the same in each run.
-    let (code, warm, found, computed) = run();
-    assert_eq!((code, warm, computed), (Some(1), cold, false));
+    let (code, warm, warned, found, computed) = run();
+    assert_eq!((code, warm, warned, computed), (Some(1), cold, 1, false));
     edit("util/src/inner.rs", "pub fn   y() {}\n");
     // The edited file, and the configuration of its crate root, which the settings of each crate root read again.
-    let (code, edited, read, computed) = run();
-    assert_eq!((code, read - found, computed), (Some(1), 2, true));
+    let (code, edited, warned, read, computed) = run();
+    assert_eq!((code, warned, read - found, computed), (Some(1), 1, 2, true));
     assert_eq!(
         edited,
         "Diff in util/src/inner.rs:1:\n-pub fn   y() {}\n+pub fn y() {}\n \n"
     );
     // The configuration and both files of `util`, not the binary of `app`.
     edit("util/rustfmt.toml", "max_width = 120\n");
-    let (code, _, read, computed) = run();
-    assert_eq!((code, read - found, computed), (Some(1), 3, true));
+    let (code, _, warned, read, computed) = run();
+    assert_eq!((code, warned, read - found, computed), (Some(1), 0, 3, true));
 }
 
 /// Contract: the settings of rustfmt select the native layout of a buffer. SR8202 names each key that the native
-/// formatter does not read, with the values that it supports and the way to give up the key. Catches a value that does
-/// not reach the layout, a key that hides behind another one, and a key without a next step. Oracle: pinned rustfmt
-/// gives each expected text, and it reads value names without regard to case.
+/// formatter does not read, with the values that it supports and the way to give up the key. Rustfmt ignores an unknown
+/// key and, on a stable toolchain, a nightly key. One warning SR8203 names these keys, and the buffer gets its layout.
+/// Catches a value that does not reach the layout, a key that hides behind another one, a key without a next step, a
+/// nightly key that stops a stable project, and one that a nightly project loses with only a warning. Oracle: pinned
+/// rustfmt gives each expected text, and it reads value names without regard to case. Rustfmt 1.11.0 of the stable
+/// channel prints a warning for each ignored key and formats the file.
 #[test]
 fn sr_fmt_stdin_reads_the_settings_of_rustfmt() {
     let dir = super::scratch::Scratch::new("stdin-width").unwrap();
@@ -589,10 +597,32 @@ fn sr_fmt_stdin_reads_the_settings_of_rustfmt() {
         let (code, text, error) = run(input);
         assert_eq!((code, text.as_str()), (Some(0), expected), "{config}: {error}");
     }
+    // No project names a toolchain for this buffer, so it counts as stable.
+    let ignored = [
+        ("indent_style = 'Visual'", "has an effect only with a nightly toolchain"),
+        (
+            "imports_granularity = 'Crate'",
+            "has an effect only with a nightly toolchain",
+        ),
+        ("widths = 1", "is not an option of rustfmt 1.12.0"),
+    ];
+    fs::write(
+        &settings,
+        format!("max_width = 120\n{}", ignored.map(|(line, _)| line).join("\n")),
+    )
+    .unwrap();
+    let (code, text, error) = run(vertical);
+    assert_eq!((code, text.as_str()), (Some(0), flat), "{error}");
+    assert_eq!(error.matches("warning[SR8203]: ").count(), 1, "{error}");
+    assert!(error.contains("rustfmt.toml` has keys without an effect"), "{error}");
+    for (line, reason) in ignored {
+        let key = line.split(' ').next().unwrap();
+        assert!(error.contains(&format!("`{key}` {reason}")), "{error}");
+    }
     let refused = [
         (
-            "max_width = 300",
-            "a number from 10 through 250",
+            "max_width = 5",
+            "a number from 10 for the native formatter",
             "remove the key to take the native layout",
         ),
         (
@@ -610,10 +640,12 @@ fn sr_fmt_stdin_reads_the_settings_of_rustfmt() {
             "`\"Preserve\"` for the native formatter",
             "run rustfmt with this key once more",
         ),
-        ("widths = 1", "is not an option of rustfmt 1.12.0", ""),
     ];
-    fs::write(&settings, refused.map(|(line, ..)| line).join("\n")).unwrap();
-    let (code, text, error) = run(flat);
+    let nightly = Scratch::new("stdin-nightly");
+    nightly.root(&["util"], NATIVE);
+    nightly.write("util/rustfmt.toml", &refused.map(|(line, ..)| line).join("\n"));
+    let mut command = nightly.command(&["fmt", "--stdin", "util/src/lib.rs"]);
+    let (code, text, error) = formatted(&mut command, flat.as_bytes());
     assert_eq!((code, text.as_str()), (Some(1), ""), "{error}");
     let reports: Vec<&str> = error.split("error[SR8202]: ").skip(1).collect();
     assert_eq!(reports.len(), refused.len(), "{error}");

@@ -582,6 +582,7 @@ impl Session {
         }
         let warnings = (project::RUSTFMT.above(&root.dir).into_iter())
             .map(|(_, warning)| warning)
+            .chain(native.warnings.iter().cloned())
             .collect();
         Ok(Fmt {
             formats: crate::exec::Formats {
@@ -616,7 +617,7 @@ impl Session {
         runtime: &rt::Context,
         root: &Root,
         (path, text): (&Path, Vec<u8>),
-    ) -> Result<crate::sys::rt::Bytes, Vec<Diagnostic>> {
+    ) -> Result<(crate::sys::rt::Bytes, Option<Diagnostic>), Vec<Diagnostic>> {
         let mut cx = crate::engine::At {
             runtime,
             engine: &mut self.engine,

@@ -69,26 +69,23 @@
 //! source.
 //!
 //! Subrosa builds this file with `rustc --crate-type dylib -L <sysroot>/lib` once for each toolchain. It compiles
-//! against the compiler API of 1.100 and later: `cfg(version("1.102"))` selects each form that changed in 1.102.
-#![feature(rustc_private, cfg_version)]
+//! against the compiler API of 1.100 and later. Two nightlies of one release can have two forms of that API, so the
+//! source takes each form where it can. `cfg(version("1.102"))` selects a name that 1.102 changed.
+#![feature(rustc_private, cfg_version, fn_delegation)]
 extern crate rustc_codegen_llvm;
 extern crate rustc_codegen_ssa;
 extern crate rustc_data_structures;
 extern crate rustc_driver;
 extern crate rustc_hir;
-extern crate rustc_metadata;
 extern crate rustc_middle;
-extern crate rustc_session;
 extern crate rustc_span;
-extern crate rustc_structures;
 
 use std::{
-    any::Any,
     collections::{HashMap, HashSet},
     sync::{Arc, OnceLock},
 };
 
-use rustc_codegen_ssa::{CompiledModules, CrateInfo, TargetConfig, traits::CodegenBackend};
+use rustc_codegen_ssa::traits::CodegenBackend;
 use rustc_data_structures::sync::par_fns;
 use rustc_hir::{
     self as hir, HirId,
@@ -96,13 +93,8 @@ use rustc_hir::{
     def_id::{CRATE_DEF_ID, CrateNum, DefId, LOCAL_CRATE, LocalModId},
     intravisit::{self, Visitor},
 };
-use rustc_metadata::{EncodedMetadata, creader::MetadataLoaderDyn};
-#[cfg(version("1.102"))]
-use rustc_middle::dep_graph::IncrCompSession;
-use rustc_middle::dep_graph::{DepKind, DepNode, DepNodeIndex};
-#[cfg(not(version("1.102")))]
-use rustc_middle::dep_graph::WorkProductMap;
 use rustc_middle::{
+    dep_graph::{DepKind, DepNode, DepNodeIndex},
     hir::nested_filter,
     ty::{
         self, Clause, Ty, TyCtxt, TypeVisitableExt, TypeckResults,
@@ -111,14 +103,7 @@ use rustc_middle::{
     },
     util::Providers,
 };
-#[cfg(not(version("1.102")))]
-use rustc_session::IncrCompSession;
-use rustc_session::{
-    CodegenBackendInit, EarlySession, Session,
-    config::{OutputFilenames, PrintRequest},
-};
 use rustc_span::{Ident, RelativeBytePos, SourceFile, Span, fatal_error::catch_fatal_errors};
-use rustc_structures::CrateType;
 
 /// The most definitions, references, bindings and exports of one crate. A larger crate writes no facts.
 const LIMIT: usize = 1 << 22;
@@ -332,7 +317,7 @@ struct Ref {
 /// the forced print asks for the trimmed paths of the crate, and rustc then ends a compile that emits no diagnostic with
 /// an internal error.
 fn printed<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> String {
-    let alone = ty.walk().all(|arg| match arg.as_type().map(|part| *part.kind()) {
+    let alone = ty.walk().all(|arg| match arg.as_type().map(|part| part.kind().clone()) {
         Some(
             ty::FnDef(..)
             | ty::Foreign(_)
@@ -747,7 +732,7 @@ impl<'tcx> Facts<'tcx> {
             return self.typed(record.0);
         }
         let next = depth + 1;
-        match *ty.kind() {
+        match ty.kind().clone() {
             ty::Param(param) => match scope {
                 Scope::Signature => {
                     record.u64(1);
@@ -1228,84 +1213,13 @@ impl Writer {
     }
 }
 
+/// The LLVM backend with the queries of this file. The delegation gives it each other method with the signature that the
+/// trait has in this release of the compiler.
 struct Backend(Box<dyn CodegenBackend>);
 
 impl CodegenBackend for Backend {
-    fn name(&self) -> &'static str {
-        self.0.name()
-    }
-    fn target_cpu(&self, sess: &Session) -> String {
-        self.0.target_cpu(sess)
-    }
-    fn codegen_crate<'tcx>(&self, tcx: TyCtxt<'tcx>) -> Box<dyn Any> {
-        self.0.codegen_crate(tcx)
-    }
-    #[cfg(version("1.102"))]
-    fn join_codegen(
-        &self,
-        ongoing: Box<dyn Any>,
-        sess: &Session,
-        incr: Option<&mut IncrCompSession>,
-        info: &CrateInfo,
-    ) -> CompiledModules {
-        self.0.join_codegen(ongoing, sess, incr, info)
-    }
-    #[cfg(not(version("1.102")))]
-    fn join_codegen(
-        &self,
-        ongoing: Box<dyn Any>,
-        sess: &Session,
-        incr: Option<&IncrCompSession>,
-        outputs: &OutputFilenames,
-        info: &CrateInfo,
-    ) -> (CompiledModules, WorkProductMap) {
-        self.0.join_codegen(ongoing, sess, incr, outputs, info)
-    }
-    #[cfg(version("1.102"))]
-    fn init(&mut self, sess: &EarlySession) -> (CodegenBackendInit, TargetConfig) {
-        self.0.init(sess)
-    }
-    #[cfg(not(version("1.102")))]
-    fn init(&mut self, sess: &EarlySession) -> CodegenBackendInit {
-        self.0.init(sess)
-    }
-    #[cfg(not(version("1.102")))]
-    fn target_config(&self, sess: &EarlySession) -> TargetConfig {
-        self.0.target_config(sess)
-    }
-    #[cfg(not(version("1.102")))]
-    fn print_pass_timings(&self) {
-        self.0.print_pass_timings()
-    }
-    #[cfg(not(version("1.102")))]
-    fn print_statistics(&self) {
-        self.0.print_statistics()
-    }
-    #[cfg(not(version("1.102")))]
-    fn print_statistics_json(&self) -> String {
-        self.0.print_statistics_json()
-    }
-    fn print(&self, req: &PrintRequest, out: &mut String, sess: &Session) {
-        self.0.print(req, out, sess)
-    }
-    fn supported_crate_types(&self, sess: &Session) -> Vec<CrateType> {
-        self.0.supported_crate_types(sess)
-    }
-    fn print_passes(&self) {
-        self.0.print_passes()
-    }
-    fn print_version(&self) {
-        self.0.print_version()
-    }
-    fn has_zstd(&self) -> bool {
-        self.0.has_zstd()
-    }
-    fn has_mnemonic(&self, sess: &Session, mnemonic: &str) -> bool {
-        self.0.has_mnemonic(sess, mnemonic)
-    }
-    fn metadata_loader(&self) -> Box<MetadataLoaderDyn> {
-        self.0.metadata_loader()
-    }
+    reuse CodegenBackend::* { self.0 }
+
     fn provide(&self, providers: &mut Providers) {
         self.0.provide(providers);
         #[cfg(version("1.102"))]
@@ -1317,20 +1231,6 @@ impl CodegenBackend for Backend {
         let query = &mut providers.queries.check_private_in_public;
         PRIVATE.get_or_init(|| *query);
         *query = private;
-    }
-    #[cfg(version("1.102"))]
-    fn post_codegen_metrics(&self, sess: &Session, outputs: &OutputFilenames) {
-        self.0.post_codegen_metrics(sess, outputs)
-    }
-    fn link(
-        &self,
-        sess: &Session,
-        modules: CompiledModules,
-        info: CrateInfo,
-        metadata: EncodedMetadata,
-        outputs: &OutputFilenames,
-    ) {
-        self.0.link(sess, modules, info, metadata, outputs)
     }
 }
 

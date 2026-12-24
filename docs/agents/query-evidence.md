@@ -9,7 +9,7 @@ Repeat `--fact KIND` to request specific facts.
 
 - Defaults are `unused-externs`, `check-cfg`, `unreachable-pub`, `dead-code`, `env-reads` and `unsafe-sites`.
 - Additional kinds are `loaded-externs`, `items`, `references`, `retentions` and `macro-provenance`.
-- A check collects `items` and `references` after the [editor](../people/use-the-editor.md) built the fact collector of the toolchain.
+- A check collects `items` and `references` after `sr lsp` or `sr query code` built the fact collector of the toolchain.
 
 Require exit 0 and `evidence` records with `schema=1` for every requested unit.
 Match `unit`, `package`, `crate`, `target` and `producer` to the requested inputs.

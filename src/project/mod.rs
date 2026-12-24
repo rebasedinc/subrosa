@@ -1820,6 +1820,7 @@ pub const QUERIES: &[Kind] = &[
     Kind::of::<import::CargoMember>(),
     Kind::of::<import::CargoPaths>(),
     Kind::of::<import::TrialLowering>(),
+    Kind::of::<import::KeepsCargoLock>(),
     Kind::of::<inputs::EnvNames>(),
     Kind::of::<cargo::DependencyWorkspace>(),
     Kind::of::<ReplacedTests>(),

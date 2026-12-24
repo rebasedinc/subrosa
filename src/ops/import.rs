@@ -157,15 +157,14 @@ pub(crate) async fn trial_native(
     }
     let last: FastSet<&str> = std::str::from_utf8(held).unwrap_or_default().lines().collect();
     let mut files = Vec::new();
-    for (index, ((path, text), line)) in lowering.files.iter().zip(stamp.lines()).enumerate() {
+    for (index, ((path, _), line)) in lowering.files.iter().zip(stamp.lines()).enumerate() {
         let target = native.join(path);
         if last.contains(line) {
             if !locked || !path.ends_with(".lock") {
                 continue;
             }
-            if let Some(bytes) = engine.read(runtime, &target).await?
-                && resolve::keeps_cargo_lock(path, text.as_bytes(), &bytes)?
-            {
+            let lock = (root.dir.to_path_buf(), path.clone(), target.clone());
+            if *engine.get::<import::KeepsCargoLock>(runtime, &lock).await? {
                 continue;
             }
         }

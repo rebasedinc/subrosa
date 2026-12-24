@@ -129,6 +129,26 @@ impl Query for TrialLowering {
     }
 }
 
+/// Whether a trial lock keeps the package versions of its translation ([`crate::resolve::keeps_cargo_lock`]). The key
+/// holds the root, the path of the lock in the [`Lowering`], and the trial lock. An unchanged trial reads no lock.
+#[derive(Debug)]
+pub(crate) struct KeepsCargoLock;
+
+impl Query for KeepsCargoLock {
+    const NAME: &'static str = "KeepsCargoLock";
+    type Key = (PathBuf, String, PathBuf);
+    type Value = bool;
+
+    async fn compute(cx: &mut Cx<'_>, (root, file, completed): &Self::Key) -> Result<bool, Failure> {
+        let lowering = cx.get::<TrialLowering>(root).await?;
+        let translated = lowering.files.iter().find(|(path, _)| path == file);
+        let (Some((_, cargo)), Some(completed)) = (translated, cx.read(completed).await?) else {
+            return Ok(false);
+        };
+        crate::resolve::keeps_cargo_lock(file, cargo.as_bytes(), &completed)
+    }
+}
+
 /// Translate the Cargo lock below `root` at `relative`. Each path patch uses the project root as its base.
 ///
 /// # Errors

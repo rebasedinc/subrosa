@@ -148,28 +148,56 @@ fn failed_build_code_names_the_missing_shell_variable() {
 }
 
 /// Contract (the environment of Cargo): a build script gets the home of the user from the host, `HOME` on Unix and
-/// `USERPROFILE` on Windows, as under Cargo. Catches a script that finds no home directory: risc0-build 5.0.0-rc.1
-/// panics with "Could not determine home directory" (task 07, defect 15). Oracle: the variable of the host that runs
-/// `sr`, which the root `[env]` also gives the script under another name.
+/// `USERPROFILE` on Windows, and the homes of Cargo and rustup, as below Cargo. They are the defaults when the host sets
+/// none, as rustup gives them to Cargo, so a build below Cargo reuses each result of a shell. Catches a script that
+/// finds no home directory: risc0-build 5.0.0-rc.1 panics with "Could not determine home directory" (task 07, defect
+/// 15). Catches a nested `rustup run nightly` that finds no toolchain, because the image `rust:1` keeps both homes in
+/// `/usr/local`. Catches scripts that run again below Cargo. Oracle: the homes of the host, as literals in the script.
 #[test]
-fn a_build_script_gets_the_home_of_the_user() {
+fn a_build_script_gets_the_homes_of_the_user() {
     let scratch = Scratch::new("script-home");
-    let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    let home = std::env::var(name).unwrap();
+    let user = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    let home = PathBuf::from(std::env::var_os(user).unwrap());
+    let homes = |base: &Path, [cargo, rustup]: [&str; 2]| {
+        [
+            (user, home.clone()),
+            ("CARGO_HOME", base.join(cargo)),
+            ("RUSTUP_HOME", base.join(rustup)),
+        ]
+    };
+    let script = |homes: &[(&str, PathBuf)]| {
+        let equal = |(name, home): &(&str, PathBuf)| {
+            format!(
+                "    assert_eq!(std::env::var(\"{name}\").unwrap(), r\"{}\");\n",
+                home.display()
+            )
+        };
+        let checks: String = homes.iter().map(equal).collect();
+        scratch.write("build.rs", &format!("fn main() {{\n{checks}}}\n"));
+    };
+    let check = |homes: &[(&str, PathBuf)]| {
+        let answer = scratch
+            .command(&["check"])
+            .envs(homes.iter().cloned())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&answer.stderr);
+        assert_eq!(answer.status.code(), Some(0), "{stderr}");
+        summary(&answer)
+    };
     scratch.write("src/lib.rs", "");
-    scratch.write(
-        "build.rs",
-        &format!(
-            "fn main() {{\n    assert_eq!(std::env::var(\"{name}\").ok(), std::env::var(\"SR_HOME\").ok());\n}}\n"
-        ),
-    );
     let manifest = format!(
-        "[package]\nname = \"sample\"\n[toolchain]\nchannel = \"{}\"\n[env]\nSR_HOME = '{home}'\n",
+        "[package]\nname = \"sample\"\n[toolchain]\nchannel = \"{}\"\n",
         pinned::channel()
     );
     scratch.write("subrosa.toml", &manifest);
-    let answer = scratch.sr(&["check"]);
-    assert_eq!(answer.status.code(), Some(0));
+    let defaults = homes(&home, [".cargo", ".rustup"]);
+    script(&defaults);
+    check(&[]);
+    assert_eq!(check(&defaults), "profile=dev · 0 compiled, 3 reused\n");
+    let elsewhere = homes(&scratch.0, ["cargo", "rustup"]);
+    script(&elsewhere);
+    check(&elsewhere);
 }
 
 /// A build script can read a project variable by enumerating its environment.

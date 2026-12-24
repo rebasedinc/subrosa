@@ -69,7 +69,7 @@ use crate::{
     digest::{self, B3},
     engine::{
         Cx, Engine, Failure, Query,
-        inputs::{Drift, EnvOs, PathKind, Probe, RealPath},
+        inputs::{Drift, EnvOs, Home, PathKind, Probe, RealPath},
     },
     format::{
         events::{End, Kind, Log},
@@ -820,6 +820,12 @@ async fn scope<'p>(
         if let Some(value) = &*value {
             host.push((OsString::from(name), value.clone()));
         }
+    }
+    // A nested `cargo +nightly` finds its toolchain in these homes, which an image can keep elsewhere. rustup gives
+    // Cargo both, also at their defaults. So a build from a shell and one below Cargo agree.
+    for (name, dir) in [("CARGO_HOME", ".cargo"), ("RUSTUP_HOME", ".rustup")] {
+        let home = (*cx.get::<Home>(&(name.to_owned(), dir.to_owned())).await?).clone();
+        host.extend(home.map(|home| (OsString::from(name), home.into_os_string())));
     }
     let outline = cx.get::<project::Load>(root).await?;
     #[cfg(windows)]

@@ -491,7 +491,9 @@ fn extra_dep(scratch: &Scratch) {
 /// feature on its own edge, it passes, and a second run compiles nothing. A package that builds through a root
 /// `[patch]` alone fails too. Catches the verification in the domain of the workspace, one scratch root for each
 /// workspace, whose lock replays the old archive, a staged version reported as delisted, a copied published checksum,
-/// and a `[patch]` copied into the scratch root. Oracle: rustc, which takes `dep::extra` only with the feature, and the contract of the design.
+/// and a `[patch]` copied into the scratch root. Also catches a consumer of an edition that the toolchain of the project
+/// does not know, which fails each package of a project on Rust 1.84 or older. Oracle: rustc, which takes `dep::extra`
+/// only with the feature and the edition 2024 only from 1.85, and the contract of the design.
 #[test]
 fn the_verification_builds_the_archive_as_each_consumer_does() {
     let scratch = Scratch::new("package-verify");
@@ -543,6 +545,11 @@ fn the_verification_builds_the_archive_as_each_consumer_does() {
         (output.status.code(), stderr)
     };
     assert_eq!(package().0, Some(0));
+    let mut packaged = fs::read_dir(scratch.0.join("target/package"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path());
+    let consumer = packaged.find(|path| path.is_dir()).unwrap().join("subrosa.toml");
+    assert!(fs::read_to_string(consumer).unwrap().contains("\nedition = \"2015\"\n"));
     let archive = scratch.0.join("target/package/app-0.1.0.crate");
     let passed = fs::read(&archive).unwrap();
     // The copied lock also prefers the same version with the checksum of its older published archive.

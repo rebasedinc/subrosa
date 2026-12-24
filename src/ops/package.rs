@@ -368,7 +368,8 @@ fn verify_name(asked: &[Archived]) -> &'static str {
 }
 
 /// The `subrosa.toml` of the scratch root: an empty `[workspace]`, and the package
-/// `verify` with one edge for each package of the request, `asked`, at its exact version, in its registry. A package
+/// `verify` with one edge for each package of the request, `asked`, at its exact version, in its registry. Its crate is
+/// empty and takes the first edition, which each toolchain of a project knows. A package
 /// with binaries is an artifact need, with its library when it has one, as `binaries` says. It copies the `[toolchain]
 /// channel`, the `[registries]`, and the `[policy]` of the root at `real`.
 async fn scratch_manifest(
@@ -383,7 +384,7 @@ async fn scratch_manifest(
         .await
         .unwrap_or_default();
     let mut text = format!(
-        "[workspace]\n\n[package]\nname = \"{}\"\nversion = \"0.0.0\"\n\n[deps]\n",
+        "[workspace]\n\n[package]\nname = \"{}\"\nversion = \"0.0.0\"\nedition = \"2015\"\n\n[deps]\n",
         verify_name(asked)
     );
     for ((archive, _), &(library, binary)) in asked.iter().zip(binaries) {

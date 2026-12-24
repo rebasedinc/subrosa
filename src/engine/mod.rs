@@ -873,11 +873,10 @@ impl Cx<'_> {
         Ok(Prefetch { files, dirs })
     }
 
-    /// A batch can precede publication of a generated directory. Read the new entry after a write.
-    pub(crate) fn native_ahead(&mut self, path: &Path) -> Option<Option<B3>> {
+    /// The reply that a batch took ahead for the computing input, unless the run wrote its path since.
+    pub(crate) fn native_ahead(&mut self) -> Option<Option<B3>> {
         let reply = self.engine.natives.remove(&self.node)?;
-        let written = &self.engine.written;
-        (!written.contains(path) && path.parent().is_none_or(|dir| !written.contains(dir))).then_some(reply)
+        (!self.engine.rewrote(self.node)).then_some(reply)
     }
 
     /// Keeps the results of `prefetch` for readers, and drops unconsumed results of earlier prefetches.
@@ -2298,10 +2297,18 @@ impl Engine {
         d.rest().is_empty().then_some(reply)
     }
 
-    /// Check one stamp. Take the stat here when the batch did not supply it.
+    /// Whether this run wrote the path of the input `id`, or its directory. A reply that a batch took ahead can be older
+    /// than that write, so it answers for no such input.
+    fn rewrote(&self, id: NodeId) -> bool {
+        !self.written.is_empty()
+            && (self.path_of(&self.records[id]))
+                .is_some_and(|path| path.ancestors().take(2).any(|at| self.written.contains(at)))
+    }
+
+    /// Check one stamp. Take the stat here when the batch did not supply it, or when the run wrote the path since.
     async fn verify_stamp(&mut self, runtime: &rt::Context, id: NodeId, row: Id<Stamp>) -> bool {
         let mut reply = self.ahead.get_mut(row.index()).map_or(Ahead::Unknown, std::mem::take);
-        if matches!(reply, Ahead::Unknown | Ahead::Next(_)) {
+        if matches!(reply, Ahead::Unknown | Ahead::Next(_)) || self.rewrote(id) {
             let Some(path) = self.path_of(&self.records[id]) else {
                 return false;
             };
@@ -2371,7 +2378,7 @@ impl Engine {
         let kind = self.kinds[usize::from(record.kind)];
         let green = match &record.value {
             Slot::Empty | Slot::Failed(..) => false,
-            _ if kind.verify_value => self.native_same.contains(id),
+            _ if kind.verify_value => self.native_same.contains(id) && !self.rewrote(id),
             _ if kind.input => match record.stamp {
                 Some(row) => self.verify_stamp(runtime, id, row).await,
                 None => false,

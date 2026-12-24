@@ -1203,7 +1203,7 @@ impl Query for NativeMetadata {
     type Value = Option<B3>;
 
     async fn compute(cx: &mut Cx<'_>, key: &Self::Key) -> Result<Option<B3>, Failure> {
-        let reply = match cx.native_ahead(&key.0) {
+        let reply = match cx.native_ahead() {
             Some(reply) => reply,
             None => {
                 let (path, call) = key.clone();

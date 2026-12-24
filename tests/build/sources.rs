@@ -1,6 +1,7 @@
 //! The sources of a build: registries, indexes, git, vendoring, and the private copies of dependency packages.
 
 use super::Scratch;
+use super::age;
 use super::cargo;
 use super::git;
 use super::live;
@@ -341,6 +342,33 @@ fn a_take_refuses_a_result_whose_run_directory_is_gone() {
     assert_eq!(word_build(&scratch, &root), (finished(1), "same".to_owned()));
     subrosa::sys::fs::remove_protected(&earlier).unwrap();
     assert_eq!(word_build(&scratch, &root), (finished(2), "same".to_owned()));
+}
+
+/// Contract: a build script can write a source file of its package, as code generators do. After an edit of the input of
+/// the script, one build prints the new text. The source is an hour old before the edit, so a build trusts the stat that
+/// it takes at its start. Catches a stat that is older than the write of the script: the compile then keeps the old text.
+/// Oracle: the word of the edit.
+#[test]
+fn a_source_that_a_build_script_writes_reaches_the_compile_of_its_package() {
+    let scratch = Scratch::new("script-source");
+    let manifest = format!(
+        "[package]\nname = \"app\"\n[toolchain]\nchannel = \"{}\"\n",
+        pinned::channel()
+    );
+    scratch.write("subrosa.toml", &manifest);
+    let script = "fn main() {\n    println!(\"cargo::rerun-if-changed=word.txt\");\n    \
+                  std::fs::write(\"src/word.rs\", std::fs::read(\"word.txt\").unwrap()).unwrap();\n}\n";
+    scratch.write("build.rs", script);
+    scratch.write(
+        "src/main.rs",
+        "mod word;\n\nfn main() {\n    print!(\"{}\", word::WORD);\n}\n",
+    );
+    for word in ["one", "two"] {
+        scratch.write("word.txt", &format!("pub const WORD: &str = \"{word}\";\n"));
+        assert_eq!(word_build(&scratch, &scratch.0).1, word);
+        age(&scratch.0.join("src"));
+        assert_eq!(word_build(&scratch, &scratch.0).1, word);
+    }
 }
 
 /// Contract: two worktrees that share a store each get their own observable package paths. A proc macro is code of

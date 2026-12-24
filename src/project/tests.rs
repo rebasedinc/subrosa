@@ -1297,7 +1297,8 @@ fn a_feature_name_is_valid_in_each_project_form_or_in_none() {
 /// Contract: what a package requests of its targets matches what
 /// they declare. A member has each feature that a dependency requests of it,
 /// through its features or through `x/f`. A crate of the same package has no
-/// features. The `cfg` names of a dependency are bare cfgs that the package of
+/// features, but a test dependency on it takes the features of the package. The
+/// `cfg` names of a dependency are bare cfgs that the package of
 /// the target declares. Registry targets wait for resolution. Catches a request
 /// checked against the wrong package, a valued cfg passed as bare, and a
 /// registry dependency rejected because facts are missing.
@@ -1332,6 +1333,10 @@ fn requests_match_what_targets_declare() {
                     "`app-macros` is a crate of this package, which has no features of its own",
                 ),
             ],
+        ),
+        (
+            "[test-deps]\napp-macros = [\"on\"]\n\n[features]\non = [\"app-macros/off\", \"app-macros/z\"]\noff = []\n",
+            &[("SR1013", "member `app` has no feature `z`")],
         ),
         (
             "[deps]\ncore = { cfg = [\"slow\", \"backend\"] }\napp-macros = { cfg = [\"untraced\"] }\n",

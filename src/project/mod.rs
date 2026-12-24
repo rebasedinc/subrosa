@@ -3240,8 +3240,7 @@ impl Resolver<'_, '_> {
         Ok(())
     }
 
-    /// The dependencies of `package`, each with the target of its entry, and a check of each feature that a reference
-    /// of the package names on a member.
+    /// The dependencies of `package`, each with the target of its entry.
     async fn deps(
         &mut self,
         (draft, package): (&Draft, &PackageDraft),
@@ -3305,26 +3304,6 @@ impl Resolver<'_, '_> {
                 target,
                 spec: (spec != DEFAULT_SPEC).then(|| Box::new(spec)),
             });
-        }
-        for reference in &package.refs {
-            self.cx.cooperate().await;
-            let Some(feature) = &reference.feature else {
-                continue;
-            };
-            let name = self.cx.intern(&reference.name)?;
-            let target = deps.iter().find(|dep| dep.name == name).map(|dep| &dep.target);
-            match target {
-                Some(Target::Crate(_)) => errors.push(crateless(draft, &reference.name, reference.span)),
-                Some(&Target::Member(member)) => {
-                    let member = self.cx.names().read().text(member).to_owned();
-                    let member = self.offers(&member).await?;
-                    let names = self.cx.names().read();
-                    errors.extend(
-                        member.and_then(|member| missing_feature(draft, &names, &member, feature, reference.span)),
-                    );
-                }
-                _ => {}
-            }
         }
         Ok(deps)
     }
@@ -3418,7 +3397,7 @@ impl Resolver<'_, '_> {
         })
     }
 
-    /// Checks what `dep` requests of its target:
+    /// Checks what `dep` requests of its target. The first entry of a name also checks each `x/f` of the features:
     /// - A crate of the same package has no features of its own. A test dependency on it names features of the package.
     /// - A member has each feature requested of it.
     /// - Each `cfg` name is a bare cfg that the package of the target declares.
@@ -3432,7 +3411,15 @@ impl Resolver<'_, '_> {
         target: &Target,
         errors: &mut Vec<Diagnostic>,
     ) -> Result<(), Failure> {
-        if dep.features.is_empty() && dep.cfg.is_empty() {
+        let first =
+            (package.uses.iter().find(|entry| entry.name == dep.name)).is_some_and(|entry| std::ptr::eq(entry, dep));
+        let forwarded = (package.refs.iter())
+            .filter(|reference| first && reference.name == dep.name)
+            .filter_map(|reference| Some((reference.feature.as_ref()?, reference.span)));
+        let features: Vec<_> = (dep.features.iter().map(|(feature, span)| (feature, *span)))
+            .chain(forwarded)
+            .collect();
+        if features.is_empty() && dep.cfg.is_empty() {
             return Ok(());
         }
         let member;
@@ -3443,31 +3430,21 @@ impl Resolver<'_, '_> {
                 let Some(owner) = self.offers(&name).await? else {
                     return Ok(());
                 };
-                let names = self.cx.names().read();
-                errors.extend(
-                    (dep.features.iter())
-                        .filter_map(|(feature, span)| missing_feature(draft, &names, &owner, feature, *span)),
-                );
                 member = owner;
                 &*member
             }
             Target::Crate(_) => {
                 local = Offers::of(package, self.cx.names()).map_err(resource)?;
-                // A test dependency on a crate of this package enables features of this package for its tests.
-                if dep.class == DepClass::Test {
-                    let names = self.cx.names().read();
-                    errors.extend(
-                        (dep.features.iter())
-                            .filter_map(|(feature, span)| missing_feature(draft, &names, &local, feature, *span)),
-                    );
-                } else {
-                    errors.extend(dep.features.iter().map(|&(_, span)| crateless(draft, &dep.name, span)));
-                }
                 &local
             }
             Target::External(_) => return Ok(()),
         };
         let names = self.cx.names().read();
+        let bare = matches!(target, Target::Crate(_)) && dep.class != DepClass::Test;
+        errors.extend(features.into_iter().filter_map(|(feature, span)| match bare {
+            true => Some(crateless(draft, &dep.name, span)),
+            false => missing_feature(draft, &names, owner, feature, span),
+        }));
         let owner_name = names.text(owner.name);
         for (name, span) in &dep.cfg {
             let Some(message) = undeclared(owner_name, &owner.cfgs, name, &names) else {

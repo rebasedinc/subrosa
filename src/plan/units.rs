@@ -2621,8 +2621,8 @@ impl Walk {
                 dep: dep.name,
                 by,
             };
-            // A crate of this package takes its package's features, also on another target, and the features that a
-            // test dependency on it names, as a dependency of a Cargo package on itself gives them to its tests.
+            // A crate of this package takes its package's features, also on another target. The features that a test
+            // dependency on it requests reach the tests, as a dependency of a Cargo package on itself gives them.
             if own.is_some() {
                 for at in 0..self.nodes[node].features.len() {
                     let (feature, cause) = self.nodes[node].features[at];
@@ -2632,15 +2632,11 @@ impl Walk {
                     let cfg = self.nodes[node].cfg[at];
                     self.cfg(to, cfg);
                 }
-                for &feature in &spec.features {
-                    self.enable(to, feature, cause(None));
-                }
-                continue;
             }
             for &feature in &spec.features {
                 self.enable(to, feature, cause(None));
             }
-            if spec.default_features {
+            if own.is_none() && spec.default_features {
                 self.enable(to, self.default, cause(None));
             }
             let weak: Vec<_> = self.nodes[node]

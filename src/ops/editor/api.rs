@@ -8,7 +8,6 @@ use std::{
     cell::RefCell,
     ffi::OsString,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 use crate::{
@@ -16,14 +15,9 @@ use crate::{
     evidence::collected::{self, Collected},
     model::hash::FastMap,
     source::archive,
-    sys::{
-        process::{self, ProcessSpec, Status},
-        rt,
-    },
+    sys::rt,
+    toolchain::collector::{self, DEADLINE},
 };
-
-/// The longest compile of one set of public names.
-const DEADLINE: Duration = Duration::from_secs(120);
 
 /// The directory below the toolchain area of the store of the public names of the `.rmeta` with the digest `rmeta`, or of
 /// the sysroot for `None`, beside the collector of `collector`. The store keeps or removes them with the collector.
@@ -105,8 +99,8 @@ pub(super) fn failed(dir: &Path) -> PathBuf {
     dir.with_extension("failed")
 }
 
-/// The variables of a compile that the editor starts: `env`, without those that select what the collector writes. Its
-/// output depends only on its inputs.
+/// The variables of a compile that a reader of facts starts: `env`, without those that select what the collector writes.
+/// Its output depends only on its inputs.
 pub(super) fn variables(env: &FastMap<String, String>) -> Vec<(OsString, OsString)> {
     env.iter()
         .filter(|(name, _)| !matches!(name.as_str(), "RUSTC_BOOTSTRAP" | "SR_FACTS_API"))
@@ -130,7 +124,7 @@ pub(super) async fn run(runtime: &rt::Context, compiler: (&Path, &Path, &FastMap
 
 /// Processes that need the same names at the same time run one compile. The others wait until it ends, also when its
 /// process stops. At the deadline of a compile, a process that still waits runs its own.
-async fn one(runtime: &rt::Context, (rustc, collector, env): (&Path, &Path, &FastMap<String, String>), job: Job) {
+async fn one(runtime: &rt::Context, (rustc, library, env): (&Path, &Path, &FastMap<String, String>), job: Job) {
     let (dir, source) = (job.dir.clone(), job.source);
     let area = dir.parent().map(Path::to_owned).unwrap_or_default();
     // The lock below gives the first error of an area that this process cannot make.
@@ -140,61 +134,26 @@ async fn one(runtime: &rt::Context, (rustc, collector, env): (&Path, &Path, &Fas
     if matches!(lock, Ok(Ok(None) | Err(_))) {
         return;
     }
-    let private = runtime
-        .blocking(0, move || {
-            let private = crate::sys::fs::unique(&dir.with_extension("build"));
-            std::fs::create_dir(&private).ok()?;
-            std::fs::write(private.join("sr_api.rs"), source).ok()?;
-            Some(private)
-        })
-        .await;
-    let Some(private) = private else { return };
     let mut backend = OsString::from("-Zcodegen-backend=");
-    backend.push(collector);
+    backend.push(library);
     let mut args: Vec<OsString> = [
         "--edition=2021",
         "--crate-name=sr_api",
         "--crate-type=lib",
         "--emit=metadata",
         "--cap-lints=allow",
+        "-o",
+        "libsr_api.rmeta",
     ]
     .map(Into::into)
     .into();
-    args.extend([backend, "-o".into(), private.join("libsr_api.rmeta").into()]);
+    args.push(backend);
     args.extend(job.args);
-    args.push(private.join("sr_api.rs").into());
     let mut vars = variables(env);
-    // A stable compiler takes the option of the collector only with `RUSTC_BOOTSTRAP`.
-    vars.extend([
-        ("RUSTC_BOOTSTRAP".into(), "1".into()),
-        ("SR_FACTS_API".into(), job.crates.into()),
-    ]);
-    let spec = ProcessSpec {
-        stdout: false,
-        deadline: Some(DEADLINE),
-        ..ProcessSpec::new(rustc.to_path_buf(), args, vars, private.clone())
-    };
-    let ran = match runtime.tokens().acquire().await {
-        Ok(token) => process::run(runtime, &spec, &token, std::future::pending(), |_| {}).await,
-        Err(error) => Err(error),
-    };
-    let dir = job.dir;
-    runtime
-        .blocking(0, move || {
-            match ran {
-                Ok(result) if result.status == Status::Exited(0) => drop(publish(&private, &dir)),
-                Ok(result) => {
-                    use std::io::Read;
-                    let mut record = format!("rustc stopped: {}\n", result.status.ended(Some(DEADLINE))).into_bytes();
-                    // An unreadable capture leaves only the first line.
-                    drop((result.stderr.reader()).and_then(|errors| errors.take(64 << 10).read_to_end(&mut record)));
-                    drop(std::fs::write(failed(&dir), record));
-                }
-                Err(_) => {}
-            }
-            drop(std::fs::remove_dir_all(&private));
-        })
-        .await;
+    vars.push(("SR_FACTS_API".into(), job.crates.into()));
+    let (private, record) = (dir.with_extension("build"), failed(&dir));
+    let publish = move |private: &Path| publish(private, &dir);
+    collector::compiled(runtime, (rustc, vars), (private, source, args), (record, publish)).await;
 }
 
 /// Moves the public names that a compile wrote in `private` to `dir`, in the place of a damaged file. A peer that waited

@@ -3,6 +3,7 @@
 
 use std::{
     ffi::OsString,
+    io::{self, Read},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -26,8 +27,8 @@ use crate::{
     },
 };
 
-/// The longest build of the collector.
-const DEADLINE: Duration = Duration::from_secs(300);
+/// The longest compile of [`compiled`].
+pub(crate) const DEADLINE: Duration = Duration::from_secs(300);
 
 /// The collector of `key`, which the `rustc` of `sysroot` builds with the variables `host` when the store lacks it.
 /// `None` when it does not build. Each check then collects no facts, and its other outputs stay the same.
@@ -149,69 +150,80 @@ fn known(library: &Path) -> Option<bool> {
 
 /// Builds the collector at `library` with `rustc`, the variables `host` and the crates of the directories `search`.
 /// `None` when it does not build. The record of the failure stays beside the library, so no later check builds it again.
-///
-/// Two builds can run at one time, also in one process. Each one builds in a private directory, because rustc writes
-/// its intermediate objects beside the output under names that only the crate name sets. One rename publishes it.
 async fn build(
     runtime: &rt::Context,
     (rustc, host): (&Path, &[(OsString, OsString)]),
     search: &[PathBuf],
     library: PathBuf,
 ) -> Option<PathBuf> {
-    let dir = library.parent()?.to_path_buf();
-    let private = crate::sys::fs::unique(&dir.join("build"));
-    let (source, built) = (private.join("sr_facts.rs"), private.join("sr_facts.tmp"));
-    let at = source.clone();
-    runtime
-        .blocking(collected::SOURCE.len(), move || {
-            std::fs::create_dir(at.parent()?).ok()?;
-            std::fs::write(&at, collected::SOURCE).ok()
-        })
-        .await?;
     let mut args: Vec<OsString> = [
         "--edition=2024",
         "--crate-name=sr_facts",
         "--crate-type=dylib",
         "-Cprefer-dynamic",
         "-Copt-level=2",
+        "-o",
+        "sr_facts.tmp",
     ]
     .map(Into::into)
     .into();
     args.extend(search.iter().flat_map(|dir| ["-L".into(), dir.into()]));
-    args.extend(["-o".into(), built.clone().into(), source.into()]);
-    // The collector uses the compiler crates, which a stable compiler gives only with `RUSTC_BOOTSTRAP`.
-    let mut env = host.to_vec();
-    env.push(("RUSTC_BOOTSTRAP".into(), "1".into()));
+    let at = library.clone();
+    let publish = move |private: &Path| std::fs::rename(private.join("sr_facts.tmp"), at);
+    compiled(
+        runtime,
+        (rustc, host.to_vec()),
+        (library.with_file_name("build"), collected::SOURCE.to_owned(), args),
+        (library.with_file_name(collected::FAILED), publish),
+    )
+    .await;
+    // A peer can publish first. Windows then refuses to replace the library while a compile maps it.
+    runtime.blocking(0, move || library.exists().then_some(library)).await
+}
+
+/// Compiles the crate `source` with `rustc`, the variables `vars` and the arguments `args`, in a new directory beside
+/// `dir`: rustc names its intermediate objects by the crate alone. `publish` takes that directory after a compile that
+/// passed. One that failed leaves `record`: how it stopped, and the start of the errors of rustc. One that did not start
+/// or end leaves neither, so a later request tries again.
+pub(crate) async fn compiled(
+    runtime: &rt::Context,
+    (rustc, mut vars): (&Path, Vec<(OsString, OsString)>),
+    (dir, source, mut args): (PathBuf, String, Vec<OsString>),
+    (record, publish): (PathBuf, impl FnOnce(&Path) -> io::Result<()> + Send + 'static),
+) {
+    let private = crate::sys::fs::unique(&dir);
+    let at = private.clone();
+    let begin = move || {
+        std::fs::create_dir(&at)?;
+        std::fs::write(at.join("source.rs"), source)
+    };
+    let begun = runtime.blocking(collected::SOURCE.len(), begin).await;
+    args.push("source.rs".into());
+    // A stable compiler takes the crates of the compiler, and the option of the collector, only with this variable.
+    vars.push(("RUSTC_BOOTSTRAP".into(), "1".into()));
     let spec = ProcessSpec {
         stdout: false,
         deadline: Some(DEADLINE),
-        ..ProcessSpec::new(rustc.to_path_buf(), args, env, private.clone())
+        ..ProcessSpec::new(rustc.to_path_buf(), args, vars, private.clone())
     };
-    let ran = match runtime.tokens().acquire().await {
+    let ran = match begun.and(runtime.tokens().acquire().await) {
         Ok(token) => process::run(runtime, &spec, &token, std::future::pending(), |_| {}).await,
         Err(error) => Err(error),
     };
-    let publish = move || {
-        let published = match ran {
-            // A peer can publish first. Windows then refuses to replace the library while a compile maps it.
-            Ok(result) if result.status == Status::Exited(0) => {
-                (std::fs::rename(&built, &library).is_ok() || library.exists()).then_some(library)
-            }
+    let end = move || {
+        match ran {
+            // A reader finds nothing after a failed publication, and a later request tries again.
+            Ok(result) if result.status == Status::Exited(0) => drop(publish(&private)),
             Ok(result) => {
-                use std::io::Read;
-                let mut record = format!("rustc stopped: {}\n", result.status.ended(Some(DEADLINE))).into_bytes();
-                // The record keeps the start of the errors of rustc. An unreadable capture leaves only the first line.
-                drop((result.stderr.reader()).and_then(|errors| errors.take(64 << 10).read_to_end(&mut record)));
-                // Without the record, the next check builds it again, which costs only time.
-                drop(std::fs::write(dir.join(collected::FAILED), record));
-                None
+                let mut text = format!("rustc stopped: {}\n", result.status.ended(Some(DEADLINE))).into_bytes();
+                // An unreadable capture leaves only the first line, and a lost record costs one more compile.
+                drop((result.stderr.reader()).and_then(|errors| errors.take(64 << 10).read_to_end(&mut text)));
+                drop(std::fs::write(record, text));
             }
-            // The process did not start or end, so a later check tries again.
-            Err(_) => None,
-        };
-        // A directory that a kill leaves costs its objects until a sweep removes the key directory.
+            Err(_) => {}
+        }
+        // A directory that stays costs its objects until a sweep removes the directory above it.
         drop(std::fs::remove_dir_all(&private));
-        published
     };
-    runtime.blocking(0, publish).await
+    runtime.blocking(0, end).await;
 }

@@ -9,6 +9,7 @@ use super::old_rustc;
 use super::owned;
 use super::pinned;
 use super::records;
+use super::sources::registry_tree;
 use super::unused_externs;
 use super::unused_findings;
 use std::fmt::Write as _;
@@ -231,6 +232,51 @@ fn a_wrong_artifact_variable_gives_the_names_that_the_crate_gets() {
     let stderr = String::from_utf8(scratch.sr(&["build"]).stderr).unwrap();
     let note = "`app` gets these artifact variables: `CARGO_BIN_DIR_TOOL`, `CARGO_BIN_FILE_TOOL_encoder`";
     assert!(stderr.contains(note), "{stderr}");
+}
+
+/// Contract: after `sr fetch`, a build needs no network. The store holds the one package of `subrosa.lock`, and no index
+/// of a registry. The lock of Cargo also holds `twig`, because `leaf` names it as `twig?/std`.
+/// Catches SR7007 for the warning of a nested build, which resolved the lock of Cargo from that index.
+/// Oracle: the help of SR7007, and the two packages by hand.
+#[test]
+fn a_nested_build_needs_no_index_of_a_registry() {
+    let scratch = Scratch::new("nested-offline");
+    scratch.root(&["util"], "");
+    scratch.write(
+        "util/subrosa.toml",
+        "[package]\nname = \"util\"\n\n[deps]\nleaf = \"1\"\n",
+    );
+    scratch.write("util/src/lib.rs", "");
+    scratch.write(
+        "util/build.rs",
+        "fn main() {\n    let _ = std::process::Command::new(\"cargo\").args([\"check\", \"--offline\"]).status();\n}\n",
+    );
+    let pin = include_str!("../../subrosa.lock")
+        .split_once("[member.subrosa]")
+        .unwrap()
+        .0;
+    scratch.write(
+        "subrosa.lock",
+        &format!(
+            "{pin}[member.util]\ndir = \"util\"\nrequires.deps = [{{ key = \"deps.leaf\", version = \"^1\" }}]\n\n\
+             [package.\"leaf 1\"]\nversion = \"1.0.0\"\nsha256 = \"{}\"\n",
+            "1".repeat(64)
+        ),
+    );
+    let leaf = registry_tree("leaf", '1');
+    scratch.write(
+        &format!("{leaf}/Cargo.toml"),
+        "[package]\nname = \"leaf\"\nversion = \"1.0.0\"\nedition = \"2021\"\n\n\
+         [dependencies]\ntwig = { version = \"1\", optional = true }\n\n[features]\ndefault = [\"twig?/std\"]\n",
+    );
+    scratch.write(&format!("{leaf}/src/lib.rs"), "");
+    let output = scratch.sr(&["build", "--offline"]);
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(
+        stderr.contains("warning[SR5011]: the build script of `util` runs a nested build of Cargo"),
+        "{stderr}"
+    );
 }
 
 /// Contract: a generated wasm runtime uses its builder's actual dependency name.

@@ -355,7 +355,7 @@ impl Exec<'_> {
             let query = OsString::from(
                 view::cargo::Ask::Metadata {
                     selection: Default::default(),
-                    deps: true,
+                    deps: false,
                     at: String::new(),
                 }
                 .text(),

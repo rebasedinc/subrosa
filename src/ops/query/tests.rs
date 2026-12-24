@@ -1993,6 +1993,101 @@ fn roles_platforms_and_optional_features_select_the_edges_that_apply() {
     );
 }
 
+/// Contract: one build can hold several products of one package. Each takes its own target, features, flags, and
+/// settings, and links a library and runs a build script of its own features. A proc macro serves each from the host. A
+/// request for the native library plans no unit of the guest, and a condition ends the chain of a package that takes its
+/// own program. Catches a feature or a flag of the native product in a `no_std` guest, whose compile then fails, one
+/// build script for both products, and a guest that each request builds. Oracle: the fixture, by hand.
+#[cfg(unix)]
+#[test]
+fn each_product_of_a_package_takes_its_own_context() {
+    use crate::{plan::Request, project::CrateKind};
+    let scratch = planning(&[
+        (
+            "subrosa.toml",
+            "[workspace]\nmembers = [\"kit\", \"mac\", \"app\", \"nested\"]\n\n[profile.dev.packages.kit]\nopt-level = 2\n\n\
+             [target.thumbv7em-none-eabi]\nrustflags = [\"-Crelro-level=off\"]\n",
+        ),
+        (
+            "kit/subrosa.toml",
+            "[package]\nname = \"kit\"\n\n[features]\nguest = []\nhost = []\n\n[deps]\nmac = true\n\n\
+             [crates.guest]\nkind = \"bin\"\npath = \"src/guest.rs\"\n",
+        ),
+        ("kit/build.rs", ""),
+        ("kit/src/lib.rs", ""),
+        ("kit/src/guest.rs", ""),
+        (
+            "mac/subrosa.toml",
+            "[package]\nname = \"mac\"\n\n[crates.mac]\nkind = \"proc-macro\"\n",
+        ),
+        ("mac/src/lib.rs", ""),
+        (
+            "app/subrosa.toml",
+            "[package]\nname = \"app\"\n\n[deps]\nkit = { features = [\"host\"] }\n\
+             program = { package = \"kit\", artifact = \"bin:guest\", target = \"thumbv7em-none-eabi\", features = [\"guest\"] }\n",
+        ),
+        ("app/src/main.rs", ""),
+        (
+            "nested/subrosa.toml",
+            "[package]\nname = \"nested\"\n\n[deps]\n\
+             inner = { artifact = \"bin\", target = \"thumbv7em-none-eabi\", when = \"cfg(unix)\" }\n\n\
+             [crates.inner]\nkind = \"bin\"\npath = \"src/inner.rs\"\n",
+        ),
+        ("nested/src/lib.rs", ""),
+        ("nested/src/inner.rs", ""),
+    ]);
+    let (host, guest) = ("x86_64-unknown-test", "thumbv7em-none-eabi");
+    install(&scratch, guest, "");
+    let request = |package: &str, kind: CrateKind| Request {
+        packages: vec![package.to_owned()],
+        kinds: vec![kind],
+        ..Request::default()
+    };
+    let app = request("app", CrateKind::Bin);
+    let script = "kit/build-script-build Build Host";
+    let mac = format!("mac/mac ProcMacro Host {host} [] <- []");
+    assert_eq!(
+        described(&scratch, &app),
+        [
+            format!("app/app Bin Target {host} [] <- [kit=kit, file program=guest]"),
+            format!("{script} {host} [guest from app.program] <- []"),
+            format!("{script} {host} [host from app.kit] <- []"),
+            format!("kit/guest Bin Target {guest} [guest from app.program] <- [run, kit=kit, mac=mac]"),
+            format!("kit/kit Lib Target {guest} [guest from app.program] <- [run, mac=mac]"),
+            format!("kit/kit Lib Target {host} [host from app.kit] <- [run, mac=mac]"),
+            mac.clone(),
+        ]
+    );
+    assert_eq!(
+        codegen(&scratch, &app),
+        [
+            "app/app Bin Target: 0 full off auto unwind overflow assert []",
+            "kit/build-script-build Build Host: 2 none off auto unwind overflow assert []",
+            "kit/build-script-build Build Host: 2 none off auto unwind overflow assert []",
+            "kit/guest Bin Target: 2 full off auto unwind overflow assert [-Crelro-level=off]",
+            "kit/kit Lib Target: 2 full off auto unwind overflow assert [-Crelro-level=off]",
+            "kit/kit Lib Target: 2 full off auto unwind overflow assert []",
+            "mac/mac ProcMacro Host: 0 none off auto unwind overflow assert []",
+        ]
+    );
+    assert_eq!(
+        described(&scratch, &request("kit", CrateKind::Lib)),
+        [
+            format!("{script} {host} [] <- []"),
+            format!("kit/kit Lib Target {host} [] <- [run, mac=mac]"),
+            mac,
+        ]
+    );
+    assert_eq!(
+        described(&scratch, &request("nested", CrateKind::Lib)),
+        [
+            format!("nested/inner Bin Target {guest} [] <- [nested=nested]"),
+            format!("nested/nested Lib Target {guest} [] <- []"),
+            format!("nested/nested Lib Target {host} [] <- [file inner=inner]"),
+        ]
+    );
+}
+
 /// Contract: unit IDs contain neither absolute paths nor member directories.
 /// Workspace copies with moved members therefore have equal IDs. Unchanged warm plans recompute nothing, start no
 /// process, and leave state unchanged. Loaded units retain host/target roles, causes, build-script runs,

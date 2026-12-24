@@ -892,6 +892,107 @@ fn a_case_whose_socket_reaches_past_its_tree_is_never_reused() {
     assert_eq!(explain(&scratch, "connects").get("result").text(), "external-socket");
 }
 
+/// Contract: `--verify-reuse` of `sr build`, `sr check` and `sr test --no-run` runs each reused compile and build script
+/// again beside its saved result, and equal results match. That holds for a library, a program, a proc macro and a
+/// build script, and in a second worktree, whose results came from the first. The next build still reuses each saved
+/// result. A unit with no saved record stays unverified, and it fails nothing. Catches a name of the output directory
+/// or of a compiler session that counts as a difference, a reused unit that the answer leaves out, a second run that
+/// replaces a saved result, and a missing record that reads as a match. Oracle: the units of the fixture, by hand. A
+/// Windows linker digests the names of its directory into each linked file, so such a file stays unverified there.
+#[test]
+fn a_second_run_of_each_reused_unit_matches_its_saved_result() {
+    let scratch = Scratch::new("verify-build");
+    scratch.root(&["util", "mac", "app"], "");
+    scratch.repeatable();
+    let files = [
+        (
+            "mac/subrosa.toml",
+            "[package]\nname = \"mac\"\n\n[crates.mac]\nkind = \"proc-macro\"\n",
+        ),
+        (
+            "mac/src/lib.rs",
+            "#[proc_macro]\npub fn one(_: proc_macro::TokenStream) -> proc_macro::TokenStream {\n    \"1\".parse().unwrap()\n}\n",
+        ),
+        (
+            "app/subrosa.toml",
+            "[package]\nname = \"app\"\n\n[deps]\nmac = true\nutil = true\n",
+        ),
+        (
+            "app/src/main.rs",
+            "fn main() {\n    println!(\"{} {}\", util::greet(), mac::one!());\n}\n",
+        ),
+        ("util/subrosa.toml", "[package]\nname = \"util\"\n"),
+        ("util/value.txt", "hi"),
+        (
+            "util/build.rs",
+            "fn main() {\n    let out = std::env::var(\"OUT_DIR\").unwrap();\n    std::fs::copy(\"value.txt\", \
+             format!(\"{out}/value.txt\")).unwrap();\n}\n",
+        ),
+        (
+            "util/src/lib.rs",
+            "pub fn greet() -> &'static str {\n    include_str!(concat!(env!(\"OUT_DIR\"), \"/value.txt\"))\n}\n",
+        ),
+    ];
+    let root = fs::read_to_string(scratch.0.join("subrosa.toml")).unwrap();
+    for (file, text) in files {
+        scratch.write(file, text);
+        scratch.write(&format!("second/{file}"), text);
+    }
+    scratch.write("second/subrosa.toml", &root);
+    // Each reused unit with what its second run shows, and the summary of a plain run after it.
+    let verify = |dir: &str, args: &[&str]| -> (Vec<String>, String) {
+        let run = |more: &[&str]| {
+            let mut command = scratch.command(&[args, more].concat());
+            let output = command.current_dir(scratch.0.join(dir)).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            output
+        };
+        let output = String::from_utf8(run(&["--verify-reuse", "--format", "json"]).stdout).unwrap();
+        let units = records(&output, "verified").into_iter().map(|line| {
+            let unit = Json::parse(line);
+            let run = if *unit.get("run") == Json::Bool(true) {
+                "run of "
+            } else {
+                ""
+            };
+            format!("{run}{} {}", unit.get("crate").text(), unit.get("outcome").text())
+        });
+        let mut units: Vec<_> = units.collect();
+        units.sort();
+        (units, super::summary(&run(&[])))
+    };
+    let linked = if cfg!(windows) { "unverified" } else { "matched" };
+    let built = |saved: Option<&str>| {
+        ["app", "build-script-build", "mac"]
+            .map(|krate| format!("{krate} {}", saved.unwrap_or(linked)))
+            .into_iter()
+            .chain(["run of build-script-build", "util"].map(|unit| format!("{unit} {}", saved.unwrap_or("matched"))))
+            .collect::<Vec<_>>()
+    };
+    let reused = "profile=dev · 0 compiled, 5 reused\n".to_owned();
+    assert!(scratch.sr(&["build"]).status.success());
+    assert_eq!(verify("", &["build"]), (built(None), reused.clone()));
+    // A build script runs once in each worktree, so its run in the second one is no reuse.
+    let mut second = built(None);
+    second.retain(|unit| !unit.starts_with("run of "));
+    assert_eq!(verify("second", &["build"]), (second, reused.clone()));
+    for args in [&["check"][..], &["test", "--no-run"]] {
+        assert!(scratch.sr(args).status.success());
+        let (units, _) = verify("", args);
+        assert!(
+            units.iter().all(|unit| unit.ends_with(" matched") || cfg!(windows)),
+            "{args:?}: {units:?}"
+        );
+        assert!(units.len() > 4, "{args:?}: {units:?}");
+    }
+    for entry in fs::read_dir(scratch.0.join("store")).unwrap().flatten() {
+        if entry.file_name().to_string_lossy().starts_with("results-v") {
+            fs::remove_dir_all(entry.path()).unwrap();
+        }
+    }
+    assert_eq!(verify("", &["build"]), (built(Some("unverified")), reused));
+}
+
 /// The verification of reuse, on each host where a test can reach a server through calls of the kernel that no hook of
 /// the tracer sees ([`verification::UNSEEN`]).
 #[cfg(any(
@@ -1111,6 +1212,87 @@ fn answer() -> [u8; 1] {
         assert_eq!(differed[0].get("message").text(), message);
         let (_, [first, last]) = outputs(&scratch.0, &differed[0]);
         assert!(first.contains(failure) && !last.contains("panicked"), "{first}\n{last}");
+    }
+
+    /// The build script of [`a_second_run_that_differs_keeps_the_saved_result`]: it writes the answer of the server, and
+    /// fails for the answer `c`.
+    const WRITES: &str = r#"
+fn main() {
+    println!("cargo::rerun-if-env-changed=ANSWER_PORT\ncargo::rerun-if-env-changed=ROUND");
+    let answer = answer();
+    assert_ne!(&answer, b"c", "the server is busy");
+    let out = std::env::var("OUT_DIR").unwrap();
+    std::fs::write(format!("{out}/answer"), [b"is ", &answer[..]].concat()).unwrap();
+    println!("cargo::rustc-env=ANSWER={}", answer[0]);
+}
+"#;
+
+    /// Contract: a second run of `sr build --verify-reuse` that gives another result than the saved one is SR5084, which
+    /// names each difference and both directories. A second run that fails is SR5084 too. The command fails, and the
+    /// saved result stays: the next build reuses it. The build script asks a server through calls that the tracer does
+    /// not see, so its result stands after the server changes its answer. Catches a second run that ends with the saved
+    /// result, a difference with no name, a failure that reads as an error of the build, and a second result that takes
+    /// the place of the saved one. Oracle: the answers of the server, set by hand.
+    #[test]
+    fn a_second_run_that_differs_keeps_the_saved_result() {
+        let scratch = Scratch::new("verify-differs");
+        scratch.repeatable();
+        scratch.write("util/build.rs", &format!("{UNSEEN}{WRITES}"));
+        let (port, answers) = serve();
+        let answer = |given: &[u8]| *answers.lock().unwrap() = given.to_vec();
+        let build = |args: &[&str]| {
+            let mut command = scratch.command(&[&["--format", "json", "build"][..], args].concat());
+            let output = command.env("ANSWER_PORT", &port).env("ROUND", "1").output().unwrap();
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            let one = |kind: &str| records(&stdout, kind).first().map(|line| Json::parse(line));
+            let counts = one("verification").map(|counts| {
+                ["matched", "differed", "unverified"].map(|key| match counts.get(key) {
+                    Json::Number(count) => *count,
+                    other => panic!("{key}: {other:?}"),
+                })
+            });
+            (output.status.code(), counts, one("diagnostic"))
+        };
+        let verify = &["--verify-reuse"][..];
+        assert_eq!(build(&[]), (Some(0), None, None));
+        answer(b"b");
+        assert_eq!(build(&[]), (Some(0), None, None));
+        let (code, counts, error) = build(verify);
+        assert_eq!((code, counts), (Some(1), Some([3, 1, 0])), "{error:?}");
+        let error = error.unwrap();
+        let message = "a second run of the build script of `util` gave another result";
+        assert_eq!(
+            (error.get("code").text(), error.get("message").text()),
+            ("SR5084", message)
+        );
+        let notes = error.get("notes").texts();
+        let (file, place) = notes[0].split_once("` differs at ").unwrap();
+        let file = file.trim_start_matches('`');
+        assert!(file.ends_with("/out/answer"), "{file}");
+        assert_eq!(
+            [place, notes[1]],
+            ["byte 3", "the directives of the build script differ"]
+        );
+        let written = notes[2..].iter().map(|note| {
+            let dir = note.split('`').nth(1).unwrap();
+            (
+                note.split_once(" result").unwrap().0,
+                fs::read_to_string(format!("{dir}/{file}")).unwrap(),
+            )
+        });
+        let texts = [("the saved", "is a".to_owned()), ("the second", "is b".to_owned())];
+        assert_eq!(written.collect::<Vec<_>>(), texts);
+        answer(b"c");
+        let (code, counts, error) = build(verify);
+        assert_eq!((code, counts), (Some(1), Some([3, 1, 0])), "{error:?}");
+        let error = error.unwrap();
+        let first = error.get("notes").texts()[0].to_owned();
+        assert!(
+            error.get("code").text() == "SR5084" && first.starts_with("the second run failed: "),
+            "{first}"
+        );
+        answer(b"a");
+        assert_eq!(build(verify), (Some(0), Some([4, 0, 0]), None));
     }
 
     /// The cases of [`a_verification_runs_a_run_of_one_process_again`]. `asks` passes when the answer is `a`, and looks

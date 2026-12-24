@@ -145,12 +145,17 @@ impl Live {
                     let publishing = reader
                         .as_ref()
                         .is_some_and(|feed| feed.publishing_docs.load(Ordering::Relaxed) != 0);
+                    let repeating = (reader.as_ref().map(|feed| feed.repeating.load(Ordering::Relaxed)))
+                        .filter(|&units| units > 0)
+                        .map(|units| format!("Verifying {}", super::term::count(units, "reused unit")));
                     let new_phase =
                         publishing && last_checkpoint != PUBLISHING_DOCS && now - started >= FIRST_CHECKPOINT;
                     if environment.plain_progress && (now >= next_checkpoint || new_phase) {
                         next_checkpoint = now + CHECKPOINT_INTERVAL;
                         let detail = if publishing {
                             PUBLISHING_DOCS.to_owned()
+                        } else if let Some(repeating) = repeating.clone() {
+                            repeating
                         } else if completed_tests > 0 {
                             format!("{} completed", super::term::count(completed_tests, "test"))
                         } else if let Some(header) = header {
@@ -172,12 +177,13 @@ impl Live {
                         }
                     }
                     if environment.live && now - started >= DELAY {
-                        let mut text = match (completed_tests, header) {
+                        let line = || match (completed_tests, header) {
                             (0, Some(_)) if publishing && seen.running.is_empty() => PUBLISHING_DOCS.to_owned(),
                             (0, Some(header)) => seen.line(verb, header),
                             (0, None) => counted(verb, &counts, now - started),
                             (n, _) => format!("{verb}  {} completed", super::term::count(n, "test")),
                         };
+                        let mut text = repeating.unwrap_or_else(line);
                         if header.is_none() {
                             for wait in crate::sys::rt::waiting() {
                                 write!(text, " · {} waiting for {}", wait.count, wait.reason.name())

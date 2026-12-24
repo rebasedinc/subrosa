@@ -1,6 +1,7 @@
 # sr test --locked --verify-reuse
 
 Compare eligible passes with fresh outcomes. Verification can reuse binaries.
+To verify those first, add `--no-run` and apply [the rules of a build](build-inputs.md).
 
 1. For a [Cargo trial](cargo-trial.md), require a trusted checkout with a matching committed `Cargo.lock` and no `subrosa.toml`.
    Keep the directory, inputs, toolchain and [build options](build-inputs.md) fixed.

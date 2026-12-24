@@ -69,12 +69,12 @@ pub(crate) use tree::rename_over;
 use tree::write_new;
 pub(crate) use tree::{
     DraftSources, OUTSIDE, WorkspaceCopy, checkout, collapse, copy_candidate, copy_stored, copy_workspace, entries,
-    git_dir, mirror, place, publish_indexes, relative, stamp,
+    equal_bytes, git_dir, mirror, place, publish_indexes, relative, stamp,
 };
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use tree::{NEW, SWAP, rename_flagged};
 #[cfg(target_os = "macos")]
-pub(crate) use tree::{clone_dir, equal_bytes, separate};
+pub(crate) use tree::{clone_dir, separate};
 
 use std::{
     fs, io,

@@ -22,6 +22,7 @@ A shadow job runs alongside the required job until the team accepts its results.
 | Required native checks | Set `[policy] required` to the checks the project needs. Run `sr ci --locked`. Keep any external check without equivalent coverage. |
 | Changes since a base | Unsharded `sr ci --locked --since <base>...` uses the merge base. Fetch the base commit. Use `sr check --since <base>... --plan` to inspect selection. |
 | Verify a reused test pass | Use `sr test --verify-reuse` or `sr ci --verify-reuse` at the frequency the team chooses. |
+| Verify a reused compile | Use `sr build --verify-reuse` or `sr test --no-run --verify-reuse`. A difference gives SR5084. |
 | JUnit | Run `sr test --locked --junit <file>` for the intended scope. Preserve the upload on failure. Configure the CI reporter to read that path. |
 | Coverage | Use `sr test --locked --coverage lcov` for an lcov consumer. Keep another step for Cobertura or minimum coverage when required. |
 | Machine-readable output | Read one record per line from `sr --format json ci --locked`. Use the process exit status for the job result. |

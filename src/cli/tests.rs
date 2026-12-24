@@ -402,11 +402,11 @@ fn the_reference_pages_hold_each_command_code_key_and_variable() {
     for (page, expected) in [
         (
             "commands",
-            "b3:543a2fefbf64ebfc3efca4a4a89383d38f733228766de9c857843ed227b064b9",
+            "b3:11527157021b2eaec22d8ece024cc84ae7ccf5ae18baccfbab89c703203b8aa5",
         ),
         (
             "codes",
-            "b3:85ddf7be2ea88d0bbaa9bf2b743ab805070f33bbe214ddb18e1b5e98b8ffd654",
+            "b3:2d03173fd75468efe945241d9b8ff621f62f8b0ad8ef6e26ed8a847dfb48b7b9",
         ),
         (
             "manifest-keys",

@@ -12,7 +12,7 @@ The tests of an undeclared file do not run. It gives `SR5015`, also when `tests/
   `kind:doctest` selects documentation tests. Match any term per key and all keys. Exclusions (`!` prefix) win. Quote shell metacharacters.
 - `--failed` selects failures and tests without recorded outcomes (`SR5028`). `--since REV` selects affected units. `REV...` uses the merge base.
 - `--no-run` builds test binaries without executing tests or compiling doctests.
-  Combining it with `--no-capture`, `--junit`, `--failed`, `--seed`, `--fixture`, `--verify-reuse`, `--bless` or `--coverage` gives `SR0005`.
+  Combining it with `--no-capture`, `--junit`, `--failed`, `--seed`, `--fixture`, `--bless` or `--coverage` gives `SR0005`.
 - `--seed HEX` takes 1–16 hex digits. `--no-capture` shows libtest output. `--junit FILE` writes a report.
   `--coverage` writes `lcov`, `json` or `html` under `target/`.
 - On Linux, running tests keep their trace records in `/dev/shm/sr-<uid>`, or in the store with less than 256 MiB free there.
@@ -71,6 +71,7 @@ For a single run, repeat `--fixture NAME=PACKAGE/BIN` to add programs for all se
    `SR5047` means no match. A build failure (`SR5003`) can follow a zero-case summary. Coverage remains unknown.
    `SR5072` needs two failures alone and a pass after the named test with the same seed. Keep the failure.
 5. For `--verify-reuse`, apply [the verification rules](verify-test-reuse.md).
+   With `--no-run`, it verifies the reused compiles instead, under [the rules of a build](build-inputs.md).
 
 ## Split or bundle tests
 

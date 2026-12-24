@@ -15,7 +15,7 @@ pub fn invocation_suffix(name: &[u8]) -> Option<Range<usize>> {
 }
 
 /// The invocation suffix that holds the byte `place` of `bytes`, in a name `<crate>.<unit>.<suffix>.rcgu.`.
-fn suffix_at(bytes: &[u8], place: usize) -> Option<Range<usize>> {
+pub(super) fn suffix_at(bytes: &[u8], place: usize) -> Option<Range<usize>> {
     let places = place.saturating_sub(6).max(1)..=place;
     places.map(|from| from..from + 7).find(|suffix| {
         bytes[suffix.start - 1] == b'.'
@@ -287,6 +287,47 @@ pub(super) fn elf(data: &[u8], wanted: &[u8]) -> Option<Range<usize>> {
         }
     }
     found
+}
+
+/// Each digest that a linker writes into the file `data` over its other bytes: the UUID and the code signature of a
+/// 64-bit little-endian Mach-O file, and the build ID of such an ELF file. None for each other file.
+pub(super) fn digests(data: &[u8]) -> Vec<Range<usize>> {
+    match data {
+        [0xcf, 0xfa, 0xed, 0xfe, ..] => commands(data)
+            .into_iter()
+            .flatten()
+            .filter_map(|at| match number(data, at.start)? {
+                // LC_UUID
+                0x1b => Some(at.start + 8..at.end),
+                // LC_CODE_SIGNATURE
+                0x1d => {
+                    let start = number(data, at.start + 8)?;
+                    Some(start..start.checked_add(number(data, at.start + 12)?)?)
+                }
+                _ => None,
+            })
+            .collect(),
+        // The header and the name of the note take 16 bytes.
+        [0x7f, b'E', b'L', b'F', 2, 1, ..] => (elf(data, b".note.gnu.build-id\0").into_iter())
+            .map(|note| note.start.saturating_add(16)..note.end)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The ID of the split debug file `data` of a Rust unit in DWARF 4. LLVM digests the unit and the name of the file
+/// into it. None for another layout.
+pub(super) fn split_id(data: &[u8]) -> Option<Range<usize>> {
+    // The first abbreviation: the producer, the language, the name, and the file name of the unit, then its ID.
+    const UNIT: &[u8] = b"\x01\x11\x01\x25\x82\x3e\x13\x05\x03\x82\x3e\xb0\x42\x82\x3e\xb1\x42\x07\0\0";
+    if !data.get(elf(data, b".debug_abbrev.dwo\0")?)?.starts_with(UNIT) {
+        return None;
+    }
+    // The header takes 11 bytes, and the language takes two. Each other value before the ID is a LEB128 number.
+    let past = |at: usize| Some(at + data.get(at..)?.iter().position(|&byte| byte < 0x80)? + 1);
+    let language = past(past(elf(data, b".debug_info.dwo\0")?.start + 11)?)?;
+    let id = past(past(language + 2)?)?;
+    Some(id..id + 8)
 }
 
 /// The place of each load command of the 64-bit little-endian Mach-O file `data`.

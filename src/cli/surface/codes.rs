@@ -1620,6 +1620,17 @@ pub(super) const CODES: &[Code] = &[
         explanation: "`sr why reuse` needs one matching case when you supply a selector. List recorded cases with `sr why reuse`. Combine `package:`, `crate:`, `kind:` and `test:` terms to identify one case.",
     },
     Code {
+        code: "SR5084",
+        summary: "a reused result that a second run did not repeat",
+        explanation: "`--verify-reuse` of `sr build`, `sr check` and `sr test --no-run` runs each reused compile and \
+                      build script again beside its saved result. The second run failed, or it gave other files, \
+                      inputs, diagnostics or directives. So a build script, a proc macro or a tool gives more than \
+                      one result for equal inputs, or it reads an input that subrosa does not observe. The notes \
+                      name each difference and both directories. The saved result stays, and the command fails. Give \
+                      the tool a fixed order, time and seed. Declare each file and variable that a build script \
+                      reads.",
+    },
+    Code {
         code: "SR6001",
         summary: "a registry serves no publish time",
         explanation: "`[policy] min-publish-age` holds back each version that is newer than its span. \

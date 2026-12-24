@@ -22,6 +22,7 @@ use super::{
     runner::{self, Class, Slots, Tested, Tests},
     store_error,
     trace::{self, TRACED, Tracing},
+    verify::Verdict,
 };
 use crate::{
     diagnostic::Diagnostic,
@@ -232,6 +233,8 @@ enum Finished {
     Metadata(usize, std::io::Result<Released>),
     /// A publication, with the invocation and observed digests of the run.
     Published(usize, B3, B3, std::io::Result<Stage>),
+    /// The output directory of a second run, and its comparison with the saved result.
+    Compared(usize, (String, std::io::Result<(Verdict, u64)>)),
     /// Cleanup or a script watch ended.
     Removed,
     Tested(usize, Tested),
@@ -251,6 +254,7 @@ impl Finished {
             | Self::Ran(index, ..)
             | Self::Metadata(index, ..)
             | Self::Published(index, ..)
+            | Self::Compared(index, _)
             | Self::Tested(index, _)
             | Self::Documented(index, ..) => Some(*index),
             Self::Removed | Self::Room(_) => None,
@@ -682,7 +686,7 @@ impl<'p> Schedule<'p> {
                     }
                     Runs::Doc(_) => false,
                 };
-                let done = runs == Runs::Action && exec.done[index].is_some();
+                let done = runs == Runs::Action && exec.done[index].is_some() && !exec.again.contains_key(&index);
                 Node {
                     runs,
                     phase: if done { Phase::Done } else { Phase::Waiting(needs) },
@@ -1044,7 +1048,8 @@ impl<'p> Schedule<'p> {
             node.publisher = Weak::new();
             node.duration = 0;
             node.front = 0;
-            if node.runs == Runs::Action {
+            // The saved result of a second run stays the input of each consumer.
+            if node.runs == Runs::Action && !exec.again.contains_key(&index) {
                 exec.done[index] = None;
                 exec.released[index] = None;
                 exec.closures.borrow_mut()[index] = [None; 2];
@@ -1754,7 +1759,17 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             }
             Stepped::Given => {}
             Stepped::Doc(index, next) => self.doc(index, next),
-            Stepped::Failed(index, failure) => {
+            Stepped::Failed(index, mut failure) => {
+                // A build script that fails in a second run gives another result, which is no error of the build.
+                if let Some(again) = self.exec.again.get_mut(&index)
+                    && self.unpublished.dirs[index].is_some()
+                    && let Some(error) = failure.pop_if(|error| matches!(error.code, "SR5009" | "SR5011"))
+                {
+                    let mut shown = vec![format!("the second run failed: {}", error.message)];
+                    shown.extend(error.notes.iter().cloned());
+                    let dir = self.unpublished.dirs[index].take();
+                    again.compared = dir.map(|dir| (dir, Ok((Verdict::Differed(shown), 0))));
+                }
                 let rejected = self.exec.rejected.remove(&index);
                 let failure = PendingFailure {
                     process: rejected.is_some(),
@@ -2055,6 +2070,17 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 self.unpublished.dirs[index] = None;
                 self.fail(index, [store_error(&error)]);
             }
+            Finished::Compared(index, compared) => {
+                // The report names the directory of a result that differs.
+                if matches!(compared.1, Ok((Verdict::Differed(_), _))) {
+                    self.unpublished.dirs[index] = None;
+                }
+                self.discard(index);
+                if let Some(again) = self.exec.again.get_mut(&index) {
+                    again.compared = Some(compared);
+                }
+                self.schedule.done(index, End::Ran);
+            }
         }
     }
 
@@ -2182,6 +2208,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 || result.memory.oom
                 || !result.stderr.complete()
                 || !refused.is_empty()
+                || self.exec.again.contains_key(&index)
             {
                 return false;
             }
@@ -3165,6 +3192,15 @@ impl<'p> Exec<'p> {
                             found,
                             (verified, released, named, self.shares(index)),
                         );
+                        if let Some(again) = self.again.get(&index) {
+                            let (store, saved) = (self.store.clone(), Arc::clone(&again.saved));
+                            let compare = move || (publication.miss.dir.clone(), publication.compare(&store, &saved));
+                            let work = async move {
+                                let _token = token;
+                                Finished::Compared(index, runtime.blocking(usize::MAX, compare).await)
+                            };
+                            return Stepped::Publish(index, Box::pin(work));
+                        }
                         let work = self.publish(runtime, publication, Some(token), record);
                         Stepped::Publish(
                             index,

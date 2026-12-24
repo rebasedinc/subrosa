@@ -11,7 +11,7 @@ pub(super) use crate::format::json::line;
 use crate::{
     diagnostic::Diagnostic,
     digest::{B3, Sha256},
-    exec::{Case, CaseReport, Format, Given, Header, Merged, Placed, Tested},
+    exec::{Case, CaseReport, Format, Given, Header, Merged, Placed, Tested, Verdict, Verified},
     format::{
         events::{self, Kind},
         json::{Event, Reader, Str, Writer},
@@ -276,6 +276,55 @@ pub(super) fn build(profile: &str, ran: usize, reused: usize, failed: &[String])
         w.u64(reused as u64);
         w.key("failed");
         w.strings(failed);
+    })
+}
+
+/// A reused unit that `--verify-reuse` of a build ran again: its saved result, and what the second run shows.
+pub(super) fn repeated(one: &Verified) -> String {
+    record(|w| {
+        w.key("type");
+        w.string("verified");
+        w.key("package");
+        w.string(&one.named.package);
+        w.key("crate");
+        w.string(&one.named.krate);
+        w.key("kind");
+        w.string(one.named.kind.as_str());
+        w.key("run");
+        w.bool(one.run);
+        w.key("result");
+        w.string(&one.saved.to_string_lossy());
+        w.key("outcome");
+        match &one.verdict {
+            Verdict::Matched => w.string("matched"),
+            Verdict::Differed(differences) => {
+                w.string("differed");
+                w.key("differences");
+                w.strings(differences);
+                if let Some(again) = &one.again {
+                    w.key("second");
+                    w.string(&again.to_string_lossy());
+                }
+            }
+            Verdict::Unverified(reason) => {
+                w.string("unverified");
+                w.key("reason");
+                w.string(reason);
+            }
+        }
+    })
+}
+
+/// The summary of `--verify-reuse` of a build: the units by outcome, the bytes that compared, and the microseconds of the
+/// second runs.
+pub(super) fn verification(counts: &[(&str, u64)]) -> String {
+    record(|w| {
+        w.key("type");
+        w.string("verification");
+        for (name, count) in counts {
+            w.key(name);
+            w.u64(*count);
+        }
     })
 }
 

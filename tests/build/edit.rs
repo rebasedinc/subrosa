@@ -61,6 +61,7 @@ fn a_library_draft_protects_saved_generator_output() {
         locked: false,
         held: None,
         worker: Default::default(),
+        verify_reuse: false,
     };
     let edit = subrosa::format::edits::Edit {
         path: path.to_owned(),

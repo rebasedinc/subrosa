@@ -46,6 +46,7 @@ fn restored_msvc_state_rechecks_the_embedded_linker_capability() {
             locked: false,
             held: None,
             worker: Default::default(),
+            verify_reuse: false,
         };
         let producer = fs::read(std::env::var_os("SUBROSA_TEST_MSVC_STATE").unwrap()).unwrap();
         let declared = || {

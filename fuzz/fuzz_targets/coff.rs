@@ -1,11 +1,12 @@
 //! COFF object normalization, and the normalization of a GNU, BSD, or COFF Rust archive with ELF, Mach-O, or COFF link
-//! metadata, stay byte-exact on repetition. An executable inventory must bind each edge to a package.
+//! metadata, stay byte-exact on repetition. An executable inventory must bind each edge to a package. The comparison of
+//! two linked files names only a byte that differs.
 
 #![no_main]
 
 use std::io::Cursor;
 
-use subrosa::format::{archive, auditable, coff};
+use subrosa::format::{archive, auditable, coff, repeat};
 
 fn run(data: &[u8]) {
     if let Some(inventory) = auditable::read(data) {
@@ -17,6 +18,10 @@ fn run(data: &[u8]) {
         }
     }
     let _ = archive::invocation_suffix(data);
+    let (first, second) = data.split_at(data.len() / 2);
+    let differs = repeat::difference(first, &second[..first.len()], &mut Vec::new());
+    assert!(differs.is_none_or(|at| first[at] != second[at]));
+    let _ = repeat::split(first, second);
     stable(data, |bytes| coff::stabilize(bytes).is_ok());
     stable(data, |bytes| archive::stabilize(&mut Cursor::new(bytes)).is_ok());
 }

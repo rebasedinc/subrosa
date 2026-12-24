@@ -1,0 +1,104 @@
+//! The comparison of two files that two runs of one action wrote. A compile names its output directory, its incremental
+//! slot, and its objects in some files, and each run has names of its own. A linker then digests the file with those
+//! names in it.
+
+use super::archive::{digests, split_id, suffix_at};
+
+/// The names that two runs give their own directories: that of the first run, and that of the second in one length.
+pub type Names = Vec<(Vec<u8>, Vec<u8>)>;
+
+/// The first byte that differs between `first` and `second` and that no name of a run explains: a name of `names`, or
+/// the invocation suffix of an object. A digest of a linked file can differ only beside such a name. The files beside
+/// a program, such as its debug symbols, name it by that digest, so `names` takes the digest too.
+pub fn difference(first: &[u8], second: &[u8], names: &mut Names) -> Option<usize> {
+    let length = first.len().min(second.len());
+    if first.len() != second.len() {
+        return Some(mismatch(&first[..length], &second[..length], 0).unwrap_or(length));
+    }
+    let (digests, known) = (digests(first), names.len());
+    let (mut at, mut named, mut digested) = (0, false, None);
+    while let Some(place) = mismatch(first, second, at) {
+        if let Some(end) = name(first, second, place, &names[..known]) {
+            (at, named) = (end, true);
+            continue;
+        }
+        let Some(digest) = digests.iter().find(|digest| digest.contains(&place)) else {
+            return Some(place);
+        };
+        digested.get_or_insert(place);
+        at = digest.end.min(length);
+        // A signature holds one digest for each page, and no other file names it.
+        if digest.len() <= 32 {
+            names.push((first[digest.start..at].to_vec(), second[digest.start..at].to_vec()));
+        }
+    }
+    digested.filter(|_| !named)
+}
+
+/// The IDs of the split debug files `first` and `second`, for `names`. Each object names such a file by its ID, and the
+/// ID follows the file name, which differs in each run.
+#[must_use]
+pub fn split(first: &[u8], second: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    let id = |data: &[u8]| data.get(split_id(data)?).map(<[u8]>::to_vec);
+    id(first).zip(id(second))
+}
+
+/// Whether the names of a run can change any byte of the file `data`, so no rule here covers it. A Windows linker
+/// digests the names into the program and its PDB. A Linux linker sorts the name of each split debug file among the
+/// strings of the program. A file with split debug files in it names the IDs of them, which `names` must hold.
+#[must_use]
+pub fn opaque(data: &[u8], names: &Names) -> bool {
+    match data {
+        [b'M', b'Z', ..] => true,
+        // An executable file or a shared library.
+        [0x7f, b'E', b'L', b'F', ..] if matches!(data.get(16), Some(2 | 3)) => holds(data, b".dwo\0"),
+        _ => {
+            // The name of a directory is longer than an ID.
+            let known = names.iter().any(|(id, _)| id.len() == 8);
+            data.starts_with(b"Microsoft C/C++ MSF") || !known && holds(data, b".debug_info.dwo\0")
+        }
+    }
+}
+
+/// Whether `data` holds `wanted`, which is not empty.
+#[must_use]
+pub(crate) fn holds(data: &[u8], wanted: &[u8]) -> bool {
+    data.windows(wanted.len()).any(|at| at == wanted)
+}
+
+/// The file name `name` with zeros for its invocation suffix.
+#[must_use]
+pub fn stable(name: &str) -> String {
+    let mut stable = name.to_owned();
+    let last = name.find(".rcgu.").and_then(|end| end.checked_sub(1));
+    if let Some(suffix) = last.and_then(|last| suffix_at(name.as_bytes(), last)) {
+        stable.replace_range(suffix, "0000000");
+    }
+    stable
+}
+
+/// The end of the name that both files hold at `place`.
+fn name(first: &[u8], second: &[u8], place: usize, names: &[(Vec<u8>, Vec<u8>)]) -> Option<usize> {
+    let directory = names.iter().find_map(|(one, two)| {
+        let from = ((place + 1).saturating_sub(one.len())..=place)
+            .find(|&from| first[from..].starts_with(one) && second[from..].starts_with(two))?;
+        Some(from + one.len())
+    });
+    directory.or_else(|| {
+        let suffix = suffix_at(first, place)?;
+        (suffix_at(second, place)? == suffix).then_some(suffix.end)
+    })
+}
+
+/// The first place from `at` where `first` and `second`, of one length, hold another byte.
+fn mismatch(first: &[u8], second: &[u8], at: usize) -> Option<usize> {
+    const BLOCK: usize = 4096;
+    let block = (at..first.len()).step_by(BLOCK).find(|&from| {
+        let to = first.len().min(from + BLOCK);
+        first[from..to] != second[from..to]
+    })?;
+    (block..first.len()).find(|&at| first[at] != second[at])
+}
+
+#[cfg(test)]
+mod tests;

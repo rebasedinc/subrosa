@@ -17,7 +17,7 @@ use crate::{
     digest::B3,
     exec::{
         Campaign, Case, Class, Coverage, Feed, Fresh, Fuzz, Harness, Merged, Minimized, Report, Run, Skipped, Tested,
-        Tests,
+        Tests, Verdict, Verified,
     },
     format::{
         events::{End, Kind},
@@ -176,7 +176,7 @@ pub(super) async fn plan(
     environment: Environment,
     (stdout, stderr): (&mut impl Write, &mut String),
 ) -> Result<(), Failed> {
-    candidate(parsed)?;
+    candidate(parsed, ci.is_some())?;
     let planning = parsed.flag("plan");
     if (parsed.options.iter()).any(|(opt, _)| matches!(opt.long, "all-contexts" | "msrv")) {
         let set = match parsed.flag("msrv") {
@@ -637,7 +637,7 @@ pub(super) async fn test(
     environment: Environment,
     (stdout, stderr): (&mut impl Write, &mut String),
 ) -> Result<(), Failed> {
-    candidate(parsed)?;
+    candidate(parsed, !parsed.flag("no-run"))?;
     unrun(parsed)?;
     let mut wanted = tests(parsed, class)?;
     wanted.selected = ci
@@ -661,7 +661,6 @@ fn unrun(parsed: &Parsed) -> Result<(), Failed> {
         "seed",
         "unset-env",
         "fixture",
-        "verify-reuse",
         "bless",
         "coverage",
     ];
@@ -987,6 +986,8 @@ async fn build(
         locked: parsed.flag("locked"),
         held: ci.map(|(ci, _)| &ci.held),
         worker: environment.worker,
+        // In `sr ci`, the option verifies the passes of the tests alone.
+        verify_reuse: ci.is_none() && parsed.flag("verify-reuse"),
         ..inputs.request()
     };
     // `sr fuzz` names its own work, as `sr doc` does.
@@ -1332,26 +1333,31 @@ async fn edits(runtime: &rt::Context, parsed: &Parsed) -> Result<Option<Vec<crat
         .map_err(|(line, cause)| invalid(format!("line {line} of the edit set holds no edit: {cause}")))
 }
 
-/// SR0006 for `--accept` with no `--edits`, and SR0005 for `--edits` with an option of other work.
-fn candidate(parsed: &Parsed) -> Result<(), Failed> {
+/// SR0006 for `--accept` with no `--edits`, and SR0005 for `--edits` with an option of other work. SR0005 too for
+/// `--verify-reuse` of the build of one plan with an option of another build.
+fn candidate(parsed: &Parsed, runs: bool) -> Result<(), Failed> {
     if parsed.flag("accept") && !parsed.flag("edits") {
         let error = Diagnostic::error("SR0006", "`--accept` needs `--edits`").help("give the edit set with `--edits`");
         return Err(fail(error, EXIT_USAGE));
     }
-    match ["plan", "since", "all-contexts", "msrv"]
-        .into_iter()
-        .find(|long| parsed.flag("edits") && parsed.flag(long))
-    {
-        Some(long) => {
-            let error = Diagnostic::error(
-                "SR0005",
-                format!("`--edits` checks one candidate, and `--{long}` other work"),
-            )
-            .help("give one of them");
-            Err(fail(error, EXIT_USAGE))
+    let edits = (
+        "edits",
+        "checks one candidate",
+        ["plan", "since", "all-contexts", "msrv"],
+    );
+    let repeat = (
+        "verify-reuse",
+        "verifies one build of the saved files",
+        ["plan", "edits", "all-contexts", "msrv"],
+    );
+    for (long, work, others) in std::iter::once(edits).chain((!runs).then_some(repeat)) {
+        if let Some(other) = others.iter().find(|other| parsed.flag(long) && parsed.flag(other)) {
+            let error = Diagnostic::error("SR0005", format!("`--{long}` {work}, and `--{other}` other work"))
+                .help("give one of them");
+            return Err(fail(error, EXIT_USAGE));
         }
-        None => Ok(()),
     }
+    Ok(())
 }
 
 /// The errors of `sr fuzz` in `wanted` for the report `report`. Each named crate that `requires`
@@ -1513,6 +1519,46 @@ fn finished(
             super::emit(stdout, record.as_bytes());
         }
     }
+    let repeated = report.verified.as_ref().map_or(&[][..], |(repeated, _)| repeated);
+    if let Some((_, elapsed)) = &report.verified {
+        let bytes = repeated.iter().map(|one| one.bytes).sum();
+        let of = |wanted: fn(&Verdict) -> bool| repeated.iter().filter(|one| wanted(&one.verdict)).count();
+        let [matched, differed, unverified] = [
+            of(|verdict| matches!(verdict, Verdict::Matched)),
+            of(|verdict| matches!(verdict, Verdict::Differed(_))),
+            of(|verdict| matches!(verdict, Verdict::Unverified(_))),
+        ];
+        match format {
+            Format::Human => {
+                for one in repeated {
+                    if let Verdict::Unverified(reason) = &one.verdict {
+                        writeln!(stderr, "Unverified {}: {reason}", one.action()).unwrap_or_default();
+                    }
+                }
+                writeln!(
+                    stderr,
+                    "Ran {} again in {} · {matched} matched · {differed} differed · {unverified} unverified · {bytes} \
+                     bytes compared",
+                    count(repeated.len(), "reused unit"),
+                    super::term::duration(*elapsed)
+                )
+                .unwrap_or_default();
+            }
+            Format::Json => {
+                for one in repeated {
+                    super::emit(stdout, records::repeated(one).as_bytes());
+                }
+                let counts = [
+                    ("matched", matched as u64),
+                    ("differed", differed as u64),
+                    ("unverified", unverified as u64),
+                    ("bytes", bytes),
+                    ("us", rt::micros(*elapsed)),
+                ];
+                super::emit(stdout, records::verification(&counts).as_bytes());
+            }
+        }
+    }
     let ran_tests = runs(report);
     let mut reuse = query::reuse::Summary::default();
     for case in ran_tests.iter().flat_map(|tested| tested.reports()) {
@@ -1647,6 +1693,7 @@ fn finished(
     // The reports of a coverage run are written also when a test failed, as the JUnit report is.
     // A verified pass whose fresh run differed fails the run too.
     let mut failing = differed(&ran_tests, &dir);
+    failing.extend(repeated.iter().filter_map(Verified::error));
     for diagnostic in merged.iter().flat_map(|merged| &merged.diagnostics) {
         match diagnostic.severity {
             crate::diagnostic::Severity::Error => failing.push(diagnostic.clone()),

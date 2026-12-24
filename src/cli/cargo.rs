@@ -143,6 +143,7 @@ pub(super) async fn run(runtime: &rt::Context, args: &[OsString]) -> ExitCode {
             locked: words.iter().any(|arg| matches!(*arg, "--locked" | "--frozen")),
             held: None,
             worker: query::Worker::Never,
+            verify_reuse: false,
         };
         let facts = query::cargo_facts(runtime, &request, &ask).await;
         diagnostics(&facts.warnings);

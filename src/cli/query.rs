@@ -62,6 +62,7 @@ impl Inputs {
             locked: false,
             held: None,
             worker: query::Worker::Never,
+            verify_reuse: false,
         }
     }
 }

@@ -63,6 +63,7 @@ impl Scratch {
             locked: false,
             held: None,
             worker: Default::default(),
+            verify_reuse: false,
         }
     }
 

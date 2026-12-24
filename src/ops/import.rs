@@ -328,6 +328,7 @@ pub(crate) async fn preview(
         locked: false,
         held: None,
         worker: query::Worker::Never,
+        verify_reuse: false,
     };
     let Some(store) = query::machine_of(runtime, &request).await?.store else {
         let error = Diagnostic::error(
@@ -982,6 +983,7 @@ async fn plan(
         locked: false,
         held: None,
         worker: query::Worker::Never,
+        verify_reuse: false,
     };
     // Recover an interrupted import before reading the files of the team.
     // The state directory, and a new store with it, comes before the first listing, so the lock of the acceptance sees
@@ -1250,6 +1252,7 @@ async fn write(
         locked: false,
         held: None,
         worker: query::Worker::Never,
+        verify_reuse: false,
     };
     let written: Vec<String> = (translation.files.iter())
         .map(|(dir, _)| project::display(Path::new(dir), crate::MANIFEST))

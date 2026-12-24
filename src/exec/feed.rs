@@ -51,6 +51,8 @@ pub struct Feed {
     pub workspace: OnceLock<PathBuf>,
     /// Active operations that place the public documentation tree or publish its indexes.
     pub(crate) publishing_docs: AtomicUsize,
+    /// The reused units that `--verify-reuse` of a build runs again, once the build ended.
+    pub(crate) repeating: AtomicUsize,
     queue: Mutex<Queue>,
     /// What wakes a reader of each record: a record in an empty queue, a diagnostic, or the end.
     records: Condvar,

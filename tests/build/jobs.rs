@@ -765,6 +765,7 @@ fn a_command_and_its_worker_build_one_state_of_the_project() {
             locked: false,
             held: None,
             worker,
+            verify_reuse: false,
         };
         let (plan, mode) = (subrosa::plan::Request::default(), subrosa::toolchain::Mode::Check);
         rt::Runtime::new()

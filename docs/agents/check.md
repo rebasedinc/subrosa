@@ -7,6 +7,7 @@ Check success does not establish that the program links or runs.
 - `--plan` lists units and actions. Add `--explain` for inputs and causes. Neither proves a successful check.
 - `--all-contexts` checks declared feature contexts. `--msrv` checks packages declaring `rust-version` with that exact compiler.
   Choose one. Omit explicit feature, isolation, kind and sanitizer flags in either mode. Inspect results for every required context.
+- `--verify-reuse` runs each reused unit again. Apply [the verification rules](build-inputs.md).
 - `--edits FILE` requests a candidate from JSON Lines. Use `-` for stdin.
   `--accept` can change project files after a pass. Confirm write authority separately.
 

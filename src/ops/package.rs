@@ -309,6 +309,7 @@ async fn verify(
         locked: false,
         held: None,
         worker: Worker::Never,
+        verify_reuse: false,
     };
     let (mut session, start) = Session::start(runtime, &inner).await?;
     let store = session.store("verify")?;

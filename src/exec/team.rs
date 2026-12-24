@@ -35,7 +35,7 @@ pub(super) struct Policy {
     host: Option<B3>,
     /// The team key and compiler identity, further restricted to one locked tool graph.
     tool: Option<(B3, Arc<Vec<PathBuf>>)>,
-    offline: bool,
+    pub(super) offline: bool,
     sample: std::num::NonZeroU32,
     tools: Arc<Vec<PathBuf>>,
     #[cfg(windows)]

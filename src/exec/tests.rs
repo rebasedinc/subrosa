@@ -344,6 +344,7 @@ impl Scratch {
             locked: false,
             held: None,
             worker: Default::default(),
+            verify_reuse: false,
         }
     }
 
@@ -8118,7 +8119,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (536, "6d27ac67ac23bc4d503743593dc8b097db1a6bb1fc69f8fbfce67cb70f780036");
+    const PINNED: (u32, &str) = (537, "467af882da06831e058375080cd18374c1d68a1bd5c8890a196731348b094bea");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),

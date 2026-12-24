@@ -174,6 +174,8 @@ pub(super) struct Exec<'p> {
     pub(super) tracer: trace::Tracing,
     /// Why the earlier result of each unit was not tracked, by whether the action runs its build script.
     pub(super) impure: FastMap<(B3, bool), String>,
+    /// Each action that runs a second time beside its saved result, which `done` holds.
+    pub(super) again: FastMap<usize, super::verify::Again>,
     /// The Cargo identity of the unit of each action that gave a diagnostic, by the action.
     pub(super) identities: RefCell<FastMap<usize, Arc<super::Named>>>,
     /// The sources of each running action for JSON records, from the digests that keying took from the newest path set.
@@ -426,16 +428,16 @@ pub(super) struct Publication {
     pub(super) miss: Miss,
     pub(super) observed: Observed,
     artifacts: Vec<PathBuf>,
-    diagnostics: Vec<Reported>,
+    pub(super) diagnostics: Vec<Reported>,
     /// What a run of a build script discovered. Its tree is its one artifact, with an empty name.
-    found: Option<Found>,
+    pub(super) found: Option<Found>,
     /// The microseconds that its process ran, and those before the metadata of its compile was ready.
     duration: u64,
     front: u64,
     /// Whether its inputs held while it ran. Only then, and only for a run that is not impure, does
     /// its key get a result record.
-    verified: bool,
-    purity: Purity,
+    pub(super) verified: bool,
+    pub(super) purity: Purity,
     /// The name and digest of its `.rmeta` file, which its release hashed.
     released: Option<(String, B3)>,
     /// The action key of a final link, which names each of its files of more than one leaf.
@@ -483,7 +485,7 @@ impl Publication {
 
     /// Removes the files of the output directory that no result holds. The dep-info file names the directory, so a
     /// library builds the same tree in each directory without it. A link that proves that it links keeps no binary.
-    fn strip(&self, store: &Store) -> std::io::Result<()> {
+    pub(super) fn strip(&self, store: &Store) -> std::io::Result<()> {
         if let Some(depinfo) = (self.artifacts.iter()).find(|path| path.extension() == Some(OsStr::new("d"))) {
             std::fs::remove_file(depinfo)?;
         }
@@ -743,6 +745,20 @@ impl Exec<'_> {
                 prediction: invocation,
                 sets: Vec::new(),
                 checked: Vec::new(),
+            }));
+        }
+        // No saved result ends a second run. Its claim and its directory take a name of their own.
+        if let Some(again) = self.again.get(&index) {
+            let now = self.now(cx, index, &again.saved.observed.path_set()).await?;
+            let mut key = Encoder::new(Domain::Fingerprint);
+            key.str("second run");
+            key.str(&self.shared.id);
+            key.u64(index as u64);
+            return Ok(Err(Keyed {
+                invocation,
+                prediction: key.finish(),
+                sets: Vec::new(),
+                checked: vec![now],
             }));
         }
         let recall = self.recall(index);
@@ -1014,7 +1030,9 @@ impl Exec<'_> {
     /// whose result serves its workspace alone takes its claim in that workspace ([`Exec::bound_key`]).
     pub(super) async fn cached(&mut self, cx: &mut Cx<'_>, index: usize) -> Result<Result<Done, B3>, Failed> {
         let identity = self.identity(index);
-        let slot = self.lowering.slot_unit(self.units, &self.names.read(), index).is_some();
+        // A second run claims its prediction too, which no other run has ([`Exec::lookup`]).
+        let slot =
+            self.again.contains_key(&index) || self.lowering.slot_unit(self.units, &self.names.read(), index).is_some();
         let impure = self.impure.contains_key(&identity);
         let mut invocation = self.invocation(index);
         // A ready archive needs no prediction. Reuse a previous metadata result only if its inputs still match.
@@ -1178,6 +1196,9 @@ impl Exec<'_> {
                     }
                     plan.unit = key.finish();
                 }
+                if self.again.contains_key(&index) {
+                    plan.mode = super::verify::AGAIN;
+                }
                 // The next save continues from the state of a rename check, so that check takes the slot of the saved
                 // workspace. A state that names its worktree stays in the slot of the copy.
                 let saved = (self.candidate.as_ref().filter(|_| plan.seed)).and_then(|view| view.rename.as_deref());
@@ -1307,7 +1328,7 @@ impl Exec<'_> {
                     let out = plan.through.then_some(dir.as_str());
                     let slot = operation.slot(
                         store,
-                        (&place, plan.mode, plan.seed),
+                        (&place, plan.mode, plan.seed && plan.mode != super::verify::AGAIN),
                         (out, plan.split),
                         &libraries,
                         disk,

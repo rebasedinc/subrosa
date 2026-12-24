@@ -26,6 +26,7 @@ pub mod lock;
 pub mod log;
 pub mod native;
 pub mod record;
+pub mod repeat;
 pub mod response;
 pub mod rustc;
 pub mod rustdoc;

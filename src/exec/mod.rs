@@ -27,6 +27,7 @@ mod run;
 mod runner;
 mod schedule;
 mod trace;
+mod verify;
 mod why;
 
 pub(crate) use action::Recall;
@@ -60,6 +61,8 @@ pub use runner::{
 };
 pub(crate) use runner::{Runs, chosen, corpus, histories, inputs, last_runs};
 pub(crate) use trace::{TRACED, probing};
+pub(crate) use verify::Repeated;
+pub use verify::{Verdict, Verified};
 pub(crate) use why::{lines, plan_lines};
 
 use crate::{
@@ -262,6 +265,8 @@ pub struct Report {
     pub unsaid: Vec<String>,
     /// Each action whose key already had another tree: the action, and the tree digests of the record and of the run.
     pub findings: Vec<(usize, B3, B3)>,
+    /// What the second run of each reused action shows, in plan order, and the time of those runs (`--verify-reuse`).
+    pub verified: Option<(Vec<Verified>, std::time::Duration)>,
     /// The warnings of the run itself: SR5012 for each action whose input changed while it ran, and SR5078 one time in
     /// a command for the code of others that started with no write rule.
     pub warnings: Vec<Diagnostic>,
@@ -982,6 +987,7 @@ async fn scope<'p>(
         unruled: std::cell::Cell::new(false),
         tracer: trace::Tracing::Unneeded,
         impure: FastMap::default(),
+        again: FastMap::default(),
         identities: std::cell::RefCell::default(),
         bases: FastMap::default(),
         rejected: FastMap::default(),

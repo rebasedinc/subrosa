@@ -28,4 +28,18 @@ Suppose four tests ran. If three matched and one remains unconfirmed, Subrosa ve
 Zero verified means Subrosa made no comparison.
 If a result differs, stop and keep the files that Subrosa names.
 
+## Verify the reused compiles
+
+The commands above can run test programs that an earlier command compiled.
+Run each reused compile and build script again, and compare the files with the saved ones:
+
+```sh
+sr test --locked --no-run --verify-reuse
+```
+
+`sr build` and `sr check` take the same option.
+Subrosa counts the units that matched, differed or stayed unverified, and it names the reason for each unverified unit.
+If a unit differs, the command fails with `SR5084` and names both results. The saved result stays.
+A build script that writes the time is a common cause.
+
 [Find out why a test ran again](explain-test-reuse.md) · [Change a test input without editing Rust](change-a-test-input.md)

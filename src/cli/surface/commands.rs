@@ -397,6 +397,12 @@ const VERIFY_REUSE: Opt = Opt {
     summary: "Run each test whose recorded pass would stand for its run, and compare the two outcomes",
 };
 
+/// `--verify-reuse` of a build, which `sr test --no-run` is too.
+const VERIFY_BUILD: Opt = Opt {
+    summary: "Run each reused compile and build script again, and compare the result with the saved one",
+    ..VERIFY_REUSE
+};
+
 /// `--sanitize`: the sanitizer of each unit of the target, with the toolchain of the `nightly` role.
 const SANITIZE: Opt = Opt {
     long: "sanitize",
@@ -561,8 +567,8 @@ const PLAN: [Opt; 16] = [
     SANITIZE,
 ];
 
-/// The options of `sr build`: those of a plan request, and `--deps`.
-const BUILD: [Opt; 18] = [
+/// The options of `sr build`: those of a plan request, `--deps`, and `--verify-reuse`.
+const BUILD: [Opt; 19] = [
     PLAN[0],
     PLAN[1],
     PLAN[2],
@@ -595,6 +601,7 @@ const BUILD: [Opt; 18] = [
         repeatable: false,
         summary: "Emit Cargo compiler messages for external tools",
     },
+    VERIFY_BUILD,
 ];
 
 /// The options of `sr doc`: those of a plan request but `--kind` and `--since`, `--no-deps`,
@@ -639,9 +646,9 @@ const DOC: [Opt; 16] = [
     },
 ];
 
-/// The options of `sr check`: those of a plan request, `--all-contexts`, `--msrv`, and those
-/// of a candidate.
-const CHECK: [Opt; 20] = [
+/// The options of `sr check`: those of a plan request, `--all-contexts`, `--msrv`, those of a candidate, and
+/// `--verify-reuse`.
+const CHECK: [Opt; 21] = [
     PLAN[0],
     PLAN[1],
     PLAN[2],
@@ -676,6 +683,7 @@ const CHECK: [Opt; 20] = [
     },
     CANDIDATE[0],
     CANDIDATE[1],
+    VERIFY_BUILD,
 ];
 
 /// `--edits` and `--accept` of `sr check` and `sr test`.
@@ -825,7 +833,11 @@ const TEST: &[Opt] = &[
         summary: "Build a binary with default features and give tests its path in this variable",
     },
     UNSET_ENV,
-    VERIFY_REUSE,
+    Opt {
+        summary: "Run each test whose recorded pass would stand for its run, and compare the two outcomes. With \
+                  `--no-run`, run each reused compile again instead",
+        ..VERIFY_REUSE
+    },
     CANDIDATE[0],
     CANDIDATE[1],
     Opt {

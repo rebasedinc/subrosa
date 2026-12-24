@@ -910,6 +910,14 @@ impl Session {
                 outcome = Err(errors);
             }
         }
+        if request.verify_reuse && !testing && outcome.is_ok() && report.failed.is_empty() && stale.is_none() {
+            self.engine.lend(report);
+            let repeated = self.engine.get::<crate::exec::Repeated>(runtime, &key);
+            if let Err(errors) = crate::ops::store::beside(runtime, evicting, &room, repeated).await {
+                outcome = Err(errors);
+            }
+            report = self.engine.reclaim::<crate::exec::Report>().unwrap_or_default();
+        }
         if !report.fresh
             && let Ok(outcome) = &outcome
         {

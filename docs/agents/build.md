@@ -5,6 +5,7 @@ Produce artifacts with `sr --format json build --locked` and the [shared options
 - `--kind KIND` selects a root crate kind. Defaults include libraries and binaries.
 - `--deps` builds third-party units only. `--since REV` limits work to affected units. Use `REV...` for the merge base.
 - Use `--message-format json` for tools that expect Cargo compiler messages.
+- `--verify-reuse` runs each reused unit again. Apply [the verification rules](build-inputs.md).
 - `--plan` lists units and actions without running them. `--explain` adds feature causes, requirements, keys and environment.
   Match `action.unit` to `unit.index`. Redact sensitive inputs. A plan gives no evidence of execution or reuse.
 

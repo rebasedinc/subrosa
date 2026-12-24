@@ -77,6 +77,8 @@ pub struct Request<'a> {
     pub held: Option<&'a Held>,
     /// The part of the build worker in the command.
     pub worker: Worker,
+    /// `--verify-reuse` of a build that runs no test: each reused action runs again beside its saved result.
+    pub verify_reuse: bool,
 }
 
 /// The part of the build worker in a command. The worker is a second process of the command, which can leave a running

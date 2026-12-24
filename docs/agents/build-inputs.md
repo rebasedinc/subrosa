@@ -42,3 +42,23 @@ Keep stderr and exit status. Parse every stdout JSON line by `type`. Reject malf
 - For an ordinary build phase, require `build.failed=[]`. Report `profile`, `compiled` and `reused`. Unit counts describe compiler work.
 - Require exit 0, no errors and the requested outputs. Exit 1 can indicate failure and 2 incorrect usage. Programs can return their own codes.
 - On `SR5004`, report the worker or process error. On `SR6008`, check the lock. On `SR5003`, report a build failure. Neither establishes test coverage.
+
+## Verify reused units
+
+`sr --format json build --locked --verify-reuse` runs each reused compile and build script again beside its saved result.
+`check` and `test --no-run` take the same option. Combining it with `--plan`, `--edits`, `--all-contexts` or `--msrv` gives `SR0005`.
+The second runs change no saved result and no file in `target/`.
+
+1. Build once and require success. Repeat the command with `--verify-reuse` and the same inputs.
+2. Read one `verified` record for each reused unit. Match `package`, `crate`, `kind` and `run`, which marks the run of a build script.
+   `outcome` is `matched`, `differed` or `unverified`. `result` names the saved directory.
+   A difference adds `differences` and the kept `second` directory. Each file in `differences` is a path below both directories.
+   When the second run fails, `differences` holds its error. After a failed compile, `second` is absent.
+   An unverified unit adds `reason`.
+3. Read the final `verification` counts: `matched`, `differed`, `unverified`, compared `bytes` and `us` of the second runs.
+
+- On `SR5084` or positive `differed`, stop. Keep both directories. Investigate before trusting the saved result.
+- Report full agreement only on exit 0 with `matched > 0`, `differed = 0` and `unverified = 0`.
+- An unverified unit fails nothing and proves nothing. Causes include a changed input, an incomplete trace, a team store result, a Windows link
+  and a Linux link with split debug files.
+- A unit that compiled in this command has no record.

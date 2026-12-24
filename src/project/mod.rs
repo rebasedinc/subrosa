@@ -2025,7 +2025,7 @@ impl Query for ProjectTools {
 /// is small, so name lookups stay green when a manifest changes in other
 /// places.
 #[derive(Debug)]
-struct PackageName;
+pub(crate) struct PackageName;
 
 impl Query for PackageName {
     const NAME: &'static str = "PackageName";
@@ -2047,6 +2047,17 @@ impl Query for PackageName {
             .map(|package| cx.intern(&package.name))
             .transpose()
     }
+}
+
+/// Whether discovery finds crates of `kind` in the package in `dir`. A package with no `discover` finds each kind.
+pub(crate) async fn discovers(cx: &mut Cx<'_>, root: &Root, dir: &Path, kind: CrateKind) -> Result<bool, Failure> {
+    let draft = cx
+        .get::<Manifest>(&(root.native(), dir.to_path_buf(), role(root, dir)))
+        .await?;
+    let kinds = (draft.as_ref().as_ref())
+        .and_then(|draft| draft.package.as_ref())
+        .and_then(|package| package.discover.as_ref());
+    Ok(kinds.is_none_or(|kinds| kinds.contains(&kind)))
 }
 
 /// The attributes that name `unused_crate_dependencies` and the first direct `#![feature(...)]` of a crate root.

@@ -3,8 +3,8 @@
 Run `sr --format json test --locked [SELECTOR...] [-- ARGS...]` with the [shared options](build-inputs.md).
 Pass harness arguments after `--`. The default selection includes library doctests.
 A native package has one integration test crate, `tests/main.rs`, unless it sets `test-layout = "cargo"`.
-Declare each other file of `tests/` there as a module, or as a crate in `[crates]`. An undeclared file gives `SR5015`.
-Without `tests/main.rs`, no message names the other files, and their tests do not run.
+Declare each other file of `tests/` there as a module, or as a crate in `[crates]`.
+The tests of an undeclared file do not run. It gives `SR5015`, also when `tests/main.rs` does not exist.
 
 ## Select
 

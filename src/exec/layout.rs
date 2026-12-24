@@ -10,11 +10,11 @@ use crate::{
     digest::{self, B3},
     engine::{Cx, Failure, Query, inputs::DirEntries},
     format::state::{Decoder, Persist, Writer, persist},
-    model::hash::FastMap,
-    plan::{Lowered, Plan, Request},
+    model::{Sym, hash::FastMap},
+    plan::{Lowered, Plan, Request, Unit},
     project::{self, CrateKind, Root},
     store::{self, Look, Store},
-    sys::fs::EntryKind,
+    sys::fs::{EntryKind, normal, slashed},
     toolchain::Mode,
 };
 
@@ -43,7 +43,7 @@ pub(crate) struct Tested {
 pub(crate) enum Notice {
     /// A package that keeps the test layout of Cargo, with the number of its test crates in the build.
     Cargo { package: String, crates: u64 },
-    /// A file of `tests/`, relative to the root, that no compile of its package reads.
+    /// A Rust file of `tests/`, relative to the root, that no compile of its package reads.
     Unread(String),
 }
 
@@ -65,9 +65,7 @@ impl Notice {
                     .file_stem()
                     .map(|stem| stem.to_string_lossy().into_owned());
                 Diagnostic::warning("SR5015", format!("no compile reads `{file}`"))
-                    .note(
-                        "each file of `tests/` but `main.rs` is a module of the test crate, so a `mod` item builds it",
-                    )
+                    .note("`tests/main.rs` is the one test crate of a package, and each other file is a module of it")
                     .note("a cfg can exclude the `mod` item in this build")
                     .help(format!(
                         "add `mod {};` to `tests/main.rs`, or declare the file as a crate in `[crates]`",
@@ -85,104 +83,109 @@ impl Query for TestLayout {
 
     async fn compute(cx: &mut Cx<'_>, key: &Self::Key) -> Result<Tested, Failure> {
         let (root, request, (mode, store)) = key;
+        let mut tested = Tested::default();
+        if !request.kinds.contains(&CrateKind::Test) {
+            return Ok(tested);
+        }
         let outcome = cx.get::<Built>(key).await?;
         let units = cx.get::<Plan>(&Plan::key(root, request)).await?;
         let lowering = cx.get::<Lowered>(&(root.clone(), request.clone(), *mode)).await?;
+        let outline = cx.get::<project::Load>(root).await?;
+        let selected = request.root_packages(None, outline.settings.default_members.as_deref())?;
         let previous = cx.previous::<Self>().await;
         let known: FastMap<(B3, B3), &[String]> = (previous.iter())
             .flat_map(|tested| tested.read.iter().map(|(digests, files)| (*digests, files.as_slice())))
             .collect();
-        // The compile of each test crate of a member, by the directory of its package.
-        let mut packages: Vec<(String, Vec<usize>)> = Vec::new();
+        // The compiles of each member, by its directory. Those of its test crates come first, because they read most
+        // files of `tests/`.
+        let mut members: FastMap<Sym, Vec<usize>> = FastMap::default();
         for index in 0..lowering.len() {
             let (unit, run) = lowering.unit(index);
             let u = &units.units[unit];
-            if run || u.kind != CrateKind::Test || !u.member() {
-                continue;
-            }
-            let dir = cx.names().read().text(u.dir).to_owned();
-            match packages.iter_mut().find(|(known, _)| *known == dir) {
-                Some((_, actions)) => actions.push(index),
-                None => packages.push((dir, vec![index])),
+            if !run && u.member() {
+                let compiles = members.entry(u.dir).or_default();
+                let at = if u.kind == CrateKind::Test { 0 } else { compiles.len() };
+                compiles.insert(at, index);
             }
         }
         let store = Store::new(store.clone());
-        let mut tested = Tested::default();
-        for (dir, actions) in packages {
-            let package = cx.get::<project::Resolve>(&(root.clone(), PathBuf::from(&dir))).await?;
-            let (name, native, cargo, roots) = {
+        for dir in outline.packages.iter() {
+            let key = (root.clone(), dir.to_path_buf());
+            let name = *cx.get::<project::PackageName>(&key).await?;
+            let name = name
+                .map(|name| cx.names().read().text(name).to_owned())
+                .unwrap_or_default();
+            let top = cx.get::<DirEntries>(&root.dir.join(dir)).await?;
+            let tests = (top.iter().flatten()).any(|entry| entry.kind == EntryKind::Dir && entry.name == "tests");
+            if !tests || !(selected.is_empty() || selected.contains(&name)) {
+                continue;
+            }
+            let package = cx.get::<project::Resolve>(&key).await?;
+            let listing = cx.get::<DirEntries>(&root.dir.join(dir).join("tests")).await?;
+            let (compiles, cargo, mut modules) = {
                 let names = cx.names().read();
-                let name = names.text(package.name).to_owned();
+                let dir = names.get(slashed(dir).as_bytes());
+                let compiles = dir.and_then(|dir| members.remove(&dir)).unwrap_or_default();
+                let built: Vec<&Unit> = (compiles.iter())
+                    .map(|&index| &units.units[lowering.unit(index).0])
+                    .filter(|u| u.test_binary())
+                    .collect();
                 // Native discovery finds `tests/main.rs` alone, named for the package. Each other discovered test
                 // crate comes from the test layout of Cargo.
-                let tests = (package.crates.iter()).filter(|krate| krate.kind == CrateKind::Test && krate.discovered);
-                let (native, cargo): (Vec<_>, Vec<_>) = tests
-                    .partition(|krate| (names.text(krate.name), names.text(krate.path)) == (&name, "tests/main.rs"));
-                let roots: Vec<String> = (package.crates.iter())
-                    .map(|krate| names.text(krate.path).to_owned())
+                let cargo = (package.crates.iter())
+                    .filter(|krate| krate.kind == CrateKind::Test && krate.discovered)
+                    .any(|krate| (names.text(krate.name), names.text(krate.path)) != (&name, "tests/main.rs"));
+                let cargo = cargo.then(|| built.iter().filter(|u| u.kind == CrateKind::Test).count());
+                // A crate with tests that the plan leaves out can read each file.
+                let whole = (package.crates.iter())
+                    .filter(|krate| krate.test || krate.kind == CrateKind::Test)
+                    .all(|krate| built.iter().any(|u| u.path == krate.path));
+                let modules: Vec<String> = (listing.iter().flatten())
+                    .filter(|entry| whole && entry.kind == EntryKind::File)
+                    .filter_map(|entry| entry.name.to_str())
+                    .filter(|name| name.ends_with(".rs") && !name.starts_with('.'))
+                    .map(|name| format!("tests/{name}"))
+                    .filter(|path| !package.crates.iter().any(|krate| names.text(krate.path) == path))
                     .collect();
-                (name, !native.is_empty(), !cargo.is_empty(), roots)
+                (compiles, cargo, modules)
             };
-            if cargo {
-                let crates = u64::try_from(actions.len()).unwrap_or(u64::MAX);
-                tested.notices.push(Notice::Cargo { package: name, crates });
+            if let Some(crates) = cargo {
+                if crates > 0 {
+                    let crates = u64::try_from(crates).unwrap_or(u64::MAX);
+                    tested.notices.push(Notice::Cargo { package: name, crates });
+                }
                 continue;
             }
-            if !native {
-                continue;
-            }
-            let listing = cx.get::<DirEntries>(&root.dir.join(&dir).join("tests")).await?;
-            let modules: Vec<String> = (listing.iter().flatten())
-                .filter(|entry| entry.kind == EntryKind::File)
-                .filter_map(|entry| Some(format!("tests/{}", entry.name.to_str()?)))
-                .filter(|path| path.ends_with(".rs") && !roots.contains(path))
-                .collect();
-            if modules.is_empty() {
-                continue;
-            }
-            let start = tested.read.len();
-            let mut whole = true;
-            for index in actions {
-                // An action with no result proves no file unread.
-                let Some(done) = &outcome.actions[index] else {
-                    whole = false;
-                    continue;
-                };
-                let digests = (done.invocation, done.observed);
-                let files = match known.get(&digests) {
-                    Some(files) => Some(files.to_vec()),
-                    None => {
-                        let (store, prefix) = (store.clone(), tests_of(&dir));
+            for index in compiles {
+                if modules.is_empty() {
+                    break;
+                }
+                let digests = (outcome.actions[index].as_ref()).map(|done| (done.invocation, done.observed));
+                let files = match digests {
+                    Some(digests) if let Some(files) = known.get(&digests) => Some(files.to_vec()),
+                    Some(digests) => {
+                        let (store, prefix) = (store.clone(), project::display(dir, "tests/"));
                         let workspace = store::workspace(&root.dir);
                         let files = move || observed(&store, digests, &workspace, &prefix);
                         cx.runtime().blocking(0, files).await
                     }
+                    None => None,
                 };
-                match files {
-                    Some(files) => tested.read.push((digests, files)),
-                    // A run with no record proves no file unread.
-                    None => whole = false,
+                match digests.zip(files) {
+                    Some(read) => {
+                        modules.retain(|module| !read.1.contains(module));
+                        tested.read.push(read);
+                    }
+                    // An action with no result, or with no record of its run, proves no file unread.
+                    None => modules.clear(),
                 }
             }
-            for module in modules.into_iter().filter(|_| whole) {
-                if !tested.read[start..].iter().any(|(_, files)| files.contains(&module)) {
-                    let file = match dir.as_str() {
-                        "" => module,
-                        dir => format!("{dir}/{module}"),
-                    };
-                    tested.notices.push(Notice::Unread(file));
-                }
+            if !modules.is_empty() && project::discovers(cx, root, dir, CrateKind::Test).await? {
+                let unread = (modules.iter()).map(|module| Notice::Unread(project::display(dir, module)));
+                tested.notices.extend(unread);
             }
         }
         Ok(tested)
-    }
-}
-
-/// The prefix of the paths of the `tests/` directory of the package in `dir`, relative to the root with `/`.
-fn tests_of(dir: &str) -> String {
-    match dir {
-        "" => "tests/".to_owned(),
-        dir => format!("{dir}/tests/"),
     }
 }
 
@@ -191,12 +194,11 @@ fn tests_of(dir: &str) -> String {
 fn observed(store: &Store, digests: (B3, B3), workspace: &str, prefix: &str) -> Option<Vec<String>> {
     let recorded = super::recorded(store, digests, workspace)?;
     let package = prefix.strip_suffix("tests/").unwrap_or_default();
-    // A file whose name is not UTF-8 is no crate (SR5067).
+    // A `#[path]` of a module of the library can hold `..`, as `src/../tests/common.rs`.
     let files = (recorded.observed.paths.iter())
-        .filter_map(|(path, look, _)| {
-            path.to_str()
-                .filter(|path| *look == Look::Content && path.starts_with(prefix))
-        })
+        .filter(|(_, look, _)| *look == Look::Content)
+        .map(|(path, ..)| slashed(&normal(Path::new(path))))
+        .filter(|path| path.starts_with(prefix))
         .filter_map(|path| path.strip_prefix(package).map(str::to_owned))
         .collect();
     Some(files)

@@ -1222,6 +1222,67 @@ fn a_package_links_one_test_binary_and_the_layout_of_cargo_one_for_each_file() {
     assert_eq!(warned(&edited), [legacy]);
 }
 
+/// Contract: a Rust file of `tests/` that no compile of its package reads warns with SR5015, also in a package without
+/// `tests/main.rs` or without any crate. A file that a declared test crate or the test harness of the library reads
+/// gets no warning. Neither does a hidden file, a file of a package whose `discover` leaves tests out, or a file that
+/// a crate with a disabled required feature can hold. A request names only the files of its packages. Catches test
+/// files that never run and give no message, and warnings for correct packages. Oracle: the files below.
+#[test]
+fn a_test_file_that_no_compile_reads_is_named_without_a_test_crate() {
+    let mut scratch = Scratch::new();
+    scratch.request.kinds = vec![crate::project::CrateKind::Test];
+    let files = [
+        (
+            "subrosa.toml",
+            "[workspace]\nmembers = [\"bare\", \"gated\", \"library\", \"listed\"]\n",
+        ),
+        ("bare/subrosa.toml", "[package]\nname = \"bare\"\n"),
+        ("bare/tests/alone.rs", "#[test]\nfn alone() {}\n"),
+        (
+            "gated/subrosa.toml",
+            "[package]\nname = \"gated\"\n\n[features]\ngpu = []\n\n[crates.gpu]\nkind = \"test\"\n\
+             path = \"tests/gpu.rs\"\nrequires = [\"gpu\"]\n",
+        ),
+        ("gated/tests/main.rs", "#[test]\nfn one() {}\n"),
+        ("gated/tests/gpu.rs", "mod device;\n"),
+        ("gated/tests/device.rs", ""),
+        (
+            "library/subrosa.toml",
+            "[package]\nname = \"library\"\n\n[crates.declared]\nkind = \"test\"\npath = \"tests/declared.rs\"\n",
+        ),
+        (
+            "library/src/lib.rs",
+            "#[cfg(test)]\n#[path = \"../tests/inner.rs\"]\nmod inner;\n",
+        ),
+        ("library/tests/.hidden.rs", ""),
+        ("library/tests/alone.rs", "#[test]\nfn alone() {}\n"),
+        ("library/tests/declared.rs", "mod module;\n"),
+        ("library/tests/inner.rs", ""),
+        ("library/tests/module.rs", ""),
+        (
+            "listed/subrosa.toml",
+            "[package]\nname = \"listed\"\ndiscover = [\"lib\"]\n",
+        ),
+        ("listed/src/lib.rs", ""),
+        ("listed/tests/notes.rs", ""),
+    ];
+    let root = scratch.write("silent", &files);
+    scratch.plan(&root);
+    let unread = |package: &str| ("SR5015", format!("no compile reads `{package}/tests/alone.rs`"));
+    for (packages, expected) in [
+        (Vec::new(), vec![unread("bare"), unread("library")]),
+        (vec!["library".to_owned()], vec![unread("library")]),
+    ] {
+        scratch.request.packages = packages;
+        let (build, _) = scratch.run(&root, Mode::Check);
+        build.outcome.unwrap();
+        let warnings: Vec<_> = (build.warnings.into_iter())
+            .map(|warning| (warning.code, warning.message.clone()))
+            .collect();
+        assert_eq!(warnings, expected);
+    }
+}
+
 /// Contract: an action that runs again for a key with a record keeps that record, which
 /// wins. A nondeterminism finding holds both the record's tree and the run's tree. It is no error, and the outcome
 /// takes the winner. A binary names objects by path, so a link in another directory produces another tree. On Linux

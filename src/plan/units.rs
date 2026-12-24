@@ -3180,12 +3180,13 @@ impl Walk {
         // Tests, benches, test harnesses, and all their linked crates unwind. libtest requires unwinding, and
         // unwinding crates cannot link aborting crates. A binary that a test runs links no harness, so it and its
         // crates keep the panic of the profile, as in Cargo. A crate can then build both ways. Each target thus has
-        // six sets: its classes, then its classes unwound.
+        // six sets: its classes, then its classes unwound. A target that aborts by default aborts in each set.
         let mut codegen = initial.map(|plan| plan.codegen.clone()).unwrap_or_default();
-        let settings: Vec<Id<Codegen>> = (targets.into_iter())
-            .flat_map(|classes| {
+        let settings: Vec<Id<Codegen>> = (targets.into_iter().zip(&self.facts))
+            .flat_map(|(classes, facts)| {
+                let aborts = facts.has("panic", Some("abort"));
                 let unwound = classes.clone().map(|codegen| Codegen {
-                    panic: Some("unwind"),
+                    panic: Some(if aborts { "abort" } else { "unwind" }),
                     ..codegen
                 });
                 classes.into_iter().chain(unwound)

@@ -3069,7 +3069,10 @@ fn codegen(scratch: &Scratch, request: &crate::plan::Request) -> Vec<String> {
 /// share each unit. The built-in `profiling` is `release` with line tables and frame pointers in each class. Catches
 /// incorrect classes or layer order, missing inheritance, and flags replacing rather than adding. Catches aborting
 /// host/test units and unwinding test-required binaries. Also catches profile names in IDs and omitted settings.
-/// Oracle: the built-in table and the precedence of profiles, applied by hand to the fixture.
+/// On a target that aborts by default, each target unit aborts, a test and a profile with `panic = "unwind"` too.
+/// Catches a test for WebAssembly that no prebuilt library links.
+/// Oracle: the built-in table and the precedence of profiles, applied by hand to the fixture. For WebAssembly, `cargo
+/// test --no-run -v` with `panic = "unwind"` gives no `-C panic`, and `rustc --print cfg` names `panic="abort"`.
 #[cfg(unix)]
 #[test]
 fn each_unit_takes_the_settings_of_its_class() {
@@ -3079,6 +3082,7 @@ fn each_unit_takes_the_settings_of_its_class() {
                     [profile.dev]\ndebug-assertions = false\nrustflags = [\"-Zshare-generics\"]\n\n\
                     [profile.dev.deps]\nopt-level = 3\n\n[profile.dev.host]\nopt-level = 1\nrustflags = [\"-Zthreads=2\"]\n\n\
                     [profile.fast]\ninherits = \"release\"\npanic = \"abort\"\ncodegen-units = 8\n\n\
+                    [profile.web]\ninherits = \"release\"\npanic = \"unwind\"\n\n\
                     [profile.faster]\ninherits = \"fast\"\ncodegen-units = 4\n\n[profile.faster.deps]\ndebug = \"line-tables\"\n";
     let scratch = planning(&[
         ("subrosa.toml", manifest),
@@ -3144,6 +3148,27 @@ fn each_unit_takes_the_settings_of_its_class() {
             "num/num Lib Host: 0 none off auto unwind []",
             "num/num Lib Target: 3 line-tables off 4 abort []",
             "num/num Lib Target: 3 line-tables off 4 unwind []",
+        ]
+    );
+    scratch.write(
+        "opt/rust/bin/rustc.wasm32-unknown-unknown",
+        "panic=\"abort\"\ntarget_family=\"wasm\"\n",
+    );
+    let web = Request {
+        target: Some("wasm32-unknown-unknown".to_owned()),
+        ..profile("web", &[CrateKind::Lib, CrateKind::Test])
+    };
+    assert_eq!(
+        codegen(&scratch, &web),
+        [
+            "app/app Bin Target test: 3 none off auto abort []",
+            "app/app Bin Target: 3 none off auto abort []",
+            "app/app Lib Target test: 3 none off auto abort []",
+            "app/app Lib Target: 3 none off auto abort []",
+            "app/app Test Target test: 3 none off auto abort []",
+            "app/build-script-build Build Host: 0 none off auto unwind []",
+            "num/num Lib Host: 0 none off auto unwind []",
+            "num/num Lib Target: 3 none off auto abort []",
         ]
     );
     let ids = |name: &str| {

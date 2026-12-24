@@ -286,17 +286,18 @@ pub(super) fn targets(
                 .chain(deep)
                 .map(|flag| cx.intern(flag))
                 .collect::<Result<_, _>>()?;
-            let panic = if facts.has("panic", Some("abort")) {
-                "abort"
-            } else {
-                "unwind"
-            };
+            let aborts = facts.has("panic", Some("abort"));
             // Older Linux compilers reuse split debug names across edits. Keep their default debug data in each object.
             let embedded = (!unique_dwo && facts.has("target_os", Some("linux")))
                 .then(|| facts.split_debuginfo(Some("off")))
                 .flatten();
             let mut classes = classes.clone().map(|mut codegen| {
-                codegen.panic.get_or_insert(panic);
+                // `unwind` is the default of the target, as in Cargo. The libraries of a target that aborts cannot unwind.
+                codegen.panic = if aborts {
+                    Some("abort")
+                } else {
+                    codegen.panic.or(Some("unwind"))
+                };
                 codegen.split_debuginfo = facts.split_debuginfo(codegen.split_debuginfo).or(embedded);
                 codegen.linker = linker;
                 codegen.rustflags.extend_from_slice(&flags);

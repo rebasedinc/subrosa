@@ -52,13 +52,7 @@ impl Key {
         out.bool(source.expression);
         match self {
             Self::Syntax => out.str("syntax"),
-            Self::Format(options) => {
-                out.str("format");
-                out.u8(options.style_edition as u8);
-                out.u64(options.width.max_width() as u64);
-                out.u8(options.width.heuristics() as u8);
-                out.u8(options.newline_style as u8);
-            }
+            Self::Format(options) => out.str(&format!("format {options:?}")),
             Self::Lint(policy) => {
                 out.str("lint");
                 out.digest(&policy);

@@ -543,7 +543,12 @@ fn module_layout_uses_crate_settings() {
     };
     let unix = layout("newline_style='Unix'", "pub fn answer() -> u8 {\n    7\n}\n");
     let windows = layout("newline_style='Windows'", "pub fn answer() -> u8 {\r\n    7\r\n}\r\n");
+    let tabs = layout(
+        "newline_style='Unix'\nhard_tabs=true",
+        "pub fn answer() -> u8 {\n\t7\n}\n",
+    );
     assert_ne!(unix, windows);
+    assert_ne!(unix, tabs);
     // The native formatter takes no other `brace_style`, so a root with no `engine` runs rustfmt.
     root.write("subrosa.toml", &manifest);
     layout(

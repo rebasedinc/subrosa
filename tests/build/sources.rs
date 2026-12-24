@@ -290,6 +290,11 @@ fn word_build(scratch: &Scratch, root: &Path) -> (String, String) {
     (summary(&built), word_printed(root))
 }
 
+/// The summary of a build of three actions that runs `compiled` of them.
+fn finished(compiled: usize) -> String {
+    format!("profile=dev · {compiled} compiled, {} reused\n", 3 - compiled)
+}
+
 /// What the program of the workspace `root` prints, or what it says when it fails.
 fn word_printed(root: &Path) -> String {
     let app = format!("target/debug/app{}", std::env::consts::EXE_SUFFIX);
@@ -308,7 +313,6 @@ fn word_printed(root: &Path) -> String {
 fn a_program_reads_the_run_directory_that_its_result_names_after_a_sweep() {
     let scratch = Scratch::new("run-directory");
     let [one, two] = ["one", "two"].map(|name| scratch.0.parent().unwrap().join(name));
-    let finished = |compiled: usize| format!("profile=dev · {compiled} compiled, {} reused\n", 3 - compiled);
     word_program(&one);
     word_program(&two);
     assert_eq!(word_build(&scratch, &one), (finished(3), "same".to_owned()));
@@ -333,7 +337,6 @@ fn a_program_reads_the_run_directory_that_its_result_names_after_a_sweep() {
 fn a_take_refuses_a_result_whose_run_directory_is_gone() {
     let scratch = Scratch::new("run-again");
     let root = scratch.0.parent().unwrap().join("one");
-    let finished = |compiled: usize| format!("profile=dev · {compiled} compiled, {} reused\n", 3 - compiled);
     word_program(&root);
     assert_eq!(word_build(&scratch, &root), (finished(3), "same".to_owned()));
     let run = |dir: &PathBuf| dir.join("debug/build").is_dir();
@@ -345,9 +348,11 @@ fn a_take_refuses_a_result_whose_run_directory_is_gone() {
 }
 
 /// Contract: a build script can write a source file of its package, as code generators do. After an edit of the input of
-/// the script, one build prints the new text. The source is an hour old before the edit, so a build trusts the stat that
-/// it takes at its start. Catches a stat that is older than the write of the script: the compile then keeps the old text.
-/// Oracle: the word of the edit.
+/// the script, one build prints the new text, also when the edit restores an earlier text or the source is gone. The
+/// source is an hour old before the edit, so a build trusts the stat that it takes at its start. Catches a stat that is
+/// older than the write of the script, and a saved run of the script that leaves the source of a later run in place: the
+/// compile then keeps the old text. Catches also a run that its own write makes stale: each build then runs it again.
+/// Oracle: the word of the edit, and no action after no edit.
 #[test]
 fn a_source_that_a_build_script_writes_reaches_the_compile_of_its_package() {
     let scratch = Scratch::new("script-source");
@@ -363,12 +368,14 @@ fn a_source_that_a_build_script_writes_reaches_the_compile_of_its_package() {
         "src/main.rs",
         "mod word;\n\nfn main() {\n    print!(\"{}\", word::WORD);\n}\n",
     );
-    for word in ["one", "two"] {
+    for word in ["one", "two", "one"] {
         scratch.write("word.txt", &format!("pub const WORD: &str = \"{word}\";\n"));
         assert_eq!(word_build(&scratch, &scratch.0).1, word);
         age(&scratch.0.join("src"));
-        assert_eq!(word_build(&scratch, &scratch.0).1, word);
+        assert_eq!(word_build(&scratch, &scratch.0), (finished(0), word.to_owned()));
     }
+    fs::remove_file(scratch.0.join("src/word.rs")).unwrap();
+    assert_eq!(word_build(&scratch, &scratch.0).1, "one");
 }
 
 /// Contract: two worktrees that share a store each get their own observable package paths. A proc macro is code of

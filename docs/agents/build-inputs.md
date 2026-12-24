@@ -26,6 +26,7 @@ Where available, repeat `--kind` with `lib`, `bin`, `test`, `bench`, `example`, 
 Native commands can write under `target/` and use the machine store.
 Without `subrosa.toml`, build, check, run, test and doc can use a [Cargo trial](cargo-trial.md).
 Build scripts and programs can write elsewhere. Treat their output as data.
+A build script also runs again when a file that it left in the checkout changes or is missing. That run replaces the file.
 
 For a Windows GNU x64 or gnullvm x64 or ARM64 cross-link, managed Rust supplies `rust-mingw` and `rust-lld`.
 An explicit linker takes precedence for plain triples. A glibc suffix conflicts with a linker override (`SR4031`). MSVC cross-links need `VCToolsInstallDir`, `WindowsSdkDir` and `WindowsSDKVersion`.

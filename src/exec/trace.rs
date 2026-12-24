@@ -2060,10 +2060,16 @@ impl Seen {
             (None, None, true) => Purity::ToolBound,
             (None, None, false) => Purity::Tracked,
         };
-        let written = (self.written.iter())
-            .filter(|path| !tracer.skips(path))
-            .map(|path| name(place, path))
-            .collect();
+        let mut written = Vec::with_capacity(self.written.len());
+        for path in self.written.iter().filter(|path| !tracer.skips(path)) {
+            let name = name(place, path);
+            // A build script can leave a source in the checkout, and no output directory holds it. So its bytes are an
+            // input: a build takes the saved run only while the source holds what that run left.
+            if matches!(scope, Scope::Action) && !Path::new(&name).is_absolute() && path.is_file() {
+                paths.insert((name.clone(), Look::Content));
+            }
+            written.push(name);
+        }
         // A linked path that a process also wrote is no input.
         let linked = (self.linked.iter())
             .filter(|path| !tracer.skips(path) && !self.written.contains(*path))

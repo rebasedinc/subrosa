@@ -321,7 +321,7 @@ pub(super) struct Miss {
     pub(super) invocation: B3,
     /// The claim, held through publication: of the invocation, or of the prediction of an incremental compile.
     pub(super) claim: Option<InvocationClaim>,
-    /// Each observed path that keying read before the run.
+    /// Each observed path that keying read before the run, and each source that the run left ([`Exec::trace`]).
     pub(super) captured: FastSet<OsString>,
     /// When its process started, in ns since the Unix epoch.
     pub(super) started: i64,
@@ -3514,6 +3514,11 @@ impl Exec<'_> {
             };
             cx.wrote(&real)?;
             cx.wrote(&self.project.dir.join(name))?;
+            // Keying read a source before the run left it, so the key of the run reads it again.
+            if run && trace.paths.binary_search(&(name.clone(), Look::Content)).is_ok() {
+                cx.renew::<Digest>(&path).await?;
+                miss.captured.insert(name.clone());
+            }
         }
         // An input that a process linked, at the path that the check of its run takes.
         for name in &trace.linked {

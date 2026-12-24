@@ -28,6 +28,9 @@ use crate::{
 const FILES: usize = 100_000;
 /// The bytes of the files that one batch of layouts holds at once.
 const BATCH: usize = 64 << 20;
+/// The most threads of a check. The heap of a thread keeps the memory of its largest file. With a thread for each CPU of a
+/// host with 16 CPUs, a check of a large project took more memory than rustfmt.
+const THREADS: usize = 6;
 
 /// The native check of each crate root of a project.
 pub(crate) struct Natively;
@@ -222,8 +225,8 @@ async fn check_all(
 /// A file that the check read: what to format, the digest and the bytes of the file, and the sources of its package.
 type Read = (Pending, B3, Arc<rt::Bytes>, Value<Vec<(String, PathBuf)>>);
 
-/// Formats each file of `batch` on at most the threads of the jobs, and keeps the record of each in `checked` and in the
-/// engine.
+/// Formats each file of `batch` on at most the threads of the jobs and of [`THREADS`], and keeps the record of each in
+/// `checked` and in the engine.
 async fn format_batch(
     cx: &mut Cx<'_>,
     batch: Vec<Read>,
@@ -233,7 +236,7 @@ async fn format_batch(
     let bytes = batch.iter().map(|(_, _, source, _)| source.len()).sum();
     let (batch, results) = cx
         .compute(bytes, move || {
-            let results = parallel(&batch, jobs, |(pending, _, source, sources)| {
+            let results = parallel(&batch, jobs.min(THREADS), |(pending, _, source, sources)| {
                 format_file(pending, source, sources)
             });
             (batch, results)

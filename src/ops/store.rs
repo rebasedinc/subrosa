@@ -247,9 +247,9 @@ pub(super) async fn beside<T>(
 /// the filesystem has less than twice its floor, a quarter of `store-free`. Then the estimate must also be 5% of the
 /// budget past the store after the last pass, so a store that no pass can bring down does not scan again at once. The
 /// pass removes items until the store is at 90% of its budget, and below that by what the filesystem lacks of twice its
-/// floor ([`Store::evict`]). It runs on a file worker, beside the build, and skips while another sweep holds the store.
-/// It never ends: its caller drops it. A pass that runs then ends on its worker, and the close of the command waits for
-/// it ([`PASS`]).
+/// floor ([`Store::evict`]). Above the floor, a pass keeps the slots of each live workspace, unless a build asks for
+/// room. It runs on a file worker, beside the build, and skips while another sweep holds the store. It never ends: its
+/// caller drops it. A pass that runs then ends on its worker, and the close of the command waits for it ([`PASS`]).
 async fn evict(
     runtime: &rt::Context,
     (store, budget, request): (&Store, Budgets, &Request<'_>),
@@ -274,9 +274,12 @@ async fn evict(
             let estimate = base.saturating_add(sealed.max(since.saturating_sub(free)));
             let lacks = (budget.free(filesystem) / 2).saturating_sub(free);
             let due = (estimate > most / 100 * 95 || lacks > 0) && estimate >= next;
-            if room.asked() || due {
+            let asked = room.asked();
+            if asked || due {
                 let target = (most / 10 * 9).min(estimate.saturating_sub(lacks));
                 let mut roots = roots(runtime, store, request.env).await;
+                // As in the sweep before a command: the next compile of a live workspace writes its slots again.
+                roots.slots = !asked && free >= budget.free(filesystem) / 4;
                 grown = store.growing();
                 let held = store.clone();
                 let evicted = runtime
@@ -297,7 +300,10 @@ async fn evict(
                     .ok()
                     .map(|(_, free)| free);
                 next = base.saturating_add(most / 20);
-                room.ended(evicted);
+                // A build that asks during another pass waits for the next one, because this one can keep its slots.
+                if asked {
+                    room.ended(evicted);
+                }
             }
         }
         rt::sleep(interval).await;

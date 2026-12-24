@@ -1329,23 +1329,22 @@ fn sr_store_stats_counts_each_class() {
 
 /// Contract: below `store-free` free bytes, a command sweeps the store in its process first, and
 /// below a quarter of `store-free` it fails with SR5020, which names the store and its floor, and exits 1. The filesystem
-/// of the workspace, which holds `target/`, has the same floor. Catches a command with no check of headroom, a SR5020
-/// that names another path than the store, and no check of the workspace. Oracle: `store-free=1000TiB`,
-/// more than the filesystem of a test host has, so its floor is 250 TiB, and a worktree `two` whose outputs no root
-/// holds once it goes.
+/// of the workspace, which holds `target/`, has the same floor. Catches a command with no check of headroom, a state that
+/// roots the outputs of an earlier edit, a SR5020 that names another path than the store, and no check of the workspace.
+/// Oracle: `store-free=1000TiB`, more than the filesystem of a test host has, so its floor is 250 TiB, and an edit of
+/// `util` that the next build takes back, so no build of the state reads its outputs.
 #[test]
 fn a_command_below_the_floor_names_the_filesystem() {
     let scratch = Scratch::new("floor");
     assert_eq!(scratch.sr(&["build"]).status.code(), Some(0));
     let kept = scratch.outputs();
-    // `two` edits `util`, so its `util` and `app` are its own.
-    let two = scratch.0.join("two");
-    copy_workspace(&scratch, &two, &["app/src/main.rs"]);
-    edit_util(&two);
-    let built = scratch.command(&["build"]).current_dir(&two).output().unwrap();
-    assert_eq!(built.status.code(), Some(0));
+    let util = scratch.0.join("util/src/lib.rs");
+    let source = fs::read(&util).unwrap();
+    edit_util(&scratch.0);
+    assert_eq!(scratch.sr(&["build"]).status.code(), Some(0));
     assert!(scratch.outputs().len() > kept.len());
-    subrosa::sys::fs::remove_protected(&two).unwrap();
+    fs::write(&util, source).unwrap();
+    assert_eq!(scratch.sr(&["build"]).status.code(), Some(0));
     let failed = scratch.sr(&["build", "--set", "store-free=1000TiB"]);
     let stderr = String::from_utf8_lossy(&failed.stderr).replace("\r\n", "\n");
     let head = format!(
@@ -1358,7 +1357,7 @@ fn a_command_below_the_floor_names_the_filesystem() {
         "{stderr}"
     );
     assert!(stderr.contains(" free, below its floor of 250.0 TiB\n"), "{stderr}");
-    // The sweep ran first: the outputs of `two` are gone, and those of the workspace stay.
+    // The sweep ran first: the outputs of the edit are gone, and those of the last build stay.
     assert_eq!(scratch.outputs(), kept);
     // With no store, the filesystem of the workspace, which holds `target/`, has its floor too.
     let failed = scratch.sr(&["build", "--set", "store=", "--set", "store-free=1000TiB"]);

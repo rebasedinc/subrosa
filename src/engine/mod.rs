@@ -1071,10 +1071,20 @@ impl Engine {
         }
     }
 
-    /// The path that each input of this state watches: the state roots each item of the store
-    /// below one of them.
+    /// The path of each input that a record of this state reads: the state roots each item of the store below one of
+    /// them. An input that lost its reader roots nothing, such as the output of an earlier edit, which stays in the
+    /// state for [`WINDOW`] revisions.
     pub fn watched(&self) -> Vec<PathBuf> {
-        self.records.iter().filter_map(|record| self.path_of(record)).collect()
+        let mut read = model::BitSet::new(self.records.len());
+        for record in self.records.iter().filter_map(Record::last) {
+            for &input in &self.deps[record.deps.range()] {
+                read.insert(input);
+            }
+        }
+        (self.records.iter_enumerated())
+            .filter(|&(id, _)| read.contains(id))
+            .filter_map(|(_, record)| self.path_of(record))
+            .collect()
     }
 
     /// Lends `report` to the computations of this run, until [`Engine::reclaim`], in place of a report of its type. A

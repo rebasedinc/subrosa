@@ -307,8 +307,8 @@ pub struct Report {
 pub(crate) struct Room {
     /// Whether a build waits for room.
     asked: std::sync::atomic::AtomicBool,
-    /// The count of the passes that ended, and what the last one did: `None` when it did not run, because another
-    /// sweep held the store, or when it failed.
+    /// The count of the passes that a build asked for and that ended, and what the last one did: `None` when it did
+    /// not run, because another sweep held the store, or when it failed.
     passes: Mutex<(u64, Option<store::Evicted>)>,
 }
 
@@ -327,7 +327,7 @@ impl Room {
         self.asked.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Ends a pass of the evictor, which did `evicted`.
+    /// Ends a pass that a build asked for, which did `evicted`.
     pub(crate) fn ended(&self, evicted: Option<store::Evicted>) {
         let mut passes = self.passes.lock();
         self.asked.store(false, std::sync::atomic::Ordering::Relaxed);

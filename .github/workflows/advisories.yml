@@ -17,8 +17,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust
-        with:
-          host-triple: x86_64-unknown-linux-gnu
       - name: Check each Cargo lock against one RustSec revision
         shell: bash
         run: |

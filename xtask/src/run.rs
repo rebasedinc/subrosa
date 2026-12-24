@@ -109,6 +109,11 @@ pub(crate) fn qualified(command: &mut Command) -> &mut Command {
         // `tools-check` reports the unreadable pin. Nothing may run on a guess.
         Err(_) => command.env("RUSTUP_TOOLCHAIN", "unreadable-rust-toolchain-toml"),
     };
+    // Cargo builds with no incremental state when `CI` is set, so it built this program that way. The same choice for the
+    // child lets it take those units again.
+    if std::env::var_os("CI").is_some() {
+        command.env("CARGO_INCREMENTAL", "0");
+    }
     command
         .env("RUSTUP_AUTO_INSTALL", "0")
         .env("RUSTC_WRAPPER", "")
@@ -116,6 +121,18 @@ pub(crate) fn qualified(command: &mut Command) -> &mut Command {
         // Empty ordinary flags override Cargo configuration. Callers can still set their required flags.
         .env("RUSTFLAGS", "")
         .env("RUSTDOCFLAGS", "")
+}
+
+/// What `git` gives in this checkout, with the configuration of the user.
+pub(crate) fn user_git(args: &[&str]) -> Result<String, String> {
+    output(Command::new("git").args(args).current_dir(root()))
+}
+
+/// The commit of this checkout, or `None` when a file differs from it.
+pub(crate) fn commit() -> Result<Option<String>, String> {
+    let clean = user_git(&["status", "--porcelain", "--untracked-files=normal"])?.is_empty();
+    let id = user_git(&["rev-parse", "HEAD"])?;
+    Ok(clean.then_some(id))
 }
 
 /// The pinned channel, read once.

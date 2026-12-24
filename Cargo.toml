@@ -313,3 +313,7 @@ debug = true
 
 [profile.replay.package.rscrypto]
 opt-level = 3
+
+[profile.replay.package.subrosa]
+opt-level = 0
+debug = "line-tables-only"

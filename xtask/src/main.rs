@@ -21,7 +21,6 @@ mod oracle;
 mod run;
 #[path = "../../tests/support/scratch.rs"]
 mod scratch;
-mod selfhost;
 mod soak;
 mod test_only;
 mod toolchain;
@@ -35,8 +34,8 @@ Commands
   fix [Cargo args]    Format, lint and fix. Use only -p NAME pairs to limit formatting to those packages
   test [Nextest args] Run tests in the selected packages
   explore             Explore admission event ordering with Loom
-  gate [--check]
-                      The full gate: each fix, then each check. CI passes --check, which writes nothing
+  gate [--check] [lint | replay | unit | integration]
+                      The full gate, or one part of it: each fix, then each check. --check writes no source file
   tools               Install or repair the pinned tools (cargo-nextest, cargo-deny, rustc 1.78.0)
   tools supply-chain  Install or repair cargo-audit and cargo-deny for the project comparison
   tools mutation      Install or repair cargo-nextest and cargo-mutants for the mutation audit
@@ -50,8 +49,6 @@ Commands
   dist check OLD_DIR NEW_DIR
                       Install, update, check, roll back, and remove two signed builds
   dist publish TAG    Verify, sign and publish the six archives of TAG
-  self-host [--store <dir>]
-                      subrosa formats, checks, builds, and tests this repository, then Cargo does, each step timed
   fuzz <target>...    Fuzz with libFuzzer and ASan (--all, --seconds N | --runs N|push --seed S)
   fixtures ...        Generate workspaces or platform-condition fixtures (generate|cfg)
   oracle --project DIR...   Compare the builds and test outcomes of subrosa with those of Cargo on vendored projects
@@ -154,7 +151,6 @@ fn execute(args: Vec<OsString>) -> Result<(), String> {
         "tools" => toolchain::install(&args),
         "tools-check" => toolchain::run(&args),
         "update" => update::run(&args),
-        "self-host" => selfhost::run(&args),
         "fixtures" => fixtures::run(&args),
         "fuzz" => fuzz::run(&args),
         "lab" => lab::run(&args),

@@ -1,9 +1,5 @@
 name: Install the tools
 description: Install the pinned cargo-nextest, cargo-deny, and compiler for compatibility tests.
-inputs:
-  host-triple:
-    description: The host of the tools, which keys their cache
-    required: true
 runs:
   using: composite
   steps:
@@ -13,8 +9,8 @@ runs:
         path: |
           ~/.cargo/bin/cargo-nextest*
           ~/.cargo/bin/cargo-deny*
-        key: tools-${{ inputs.host-triple }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('xtask/src/toolchain.rs') }}
-        restore-keys: tools-${{ inputs.host-triple }}-${{ hashFiles('rust-toolchain.toml') }}-
+        key: tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('xtask/src/toolchain.rs') }}
+        restore-keys: tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
 
     - name: cargo xtask tools
       shell: bash

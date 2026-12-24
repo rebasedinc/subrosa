@@ -24,7 +24,7 @@ concurrency:
 jobs:
   fuzz:
     if: inputs.suite == 'fuzz'
-    runs-on: runs-on=${{ github.run_id }}/runner=subrosa-linux-x64-gnu/family=r7a.large/ram=16/env=rebased-ci
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -58,8 +58,6 @@ jobs:
               if not any(p.is_file() for p in (root / "corpus" / name).iterdir()):
                   raise SystemExit(f"Missing seeds for {name}")
       - uses: ./.github/actions/rust
-        with:
-          host-triple: x86_64-unknown-linux-gnu
       - name: Fuzz every target with seed 1
         timeout-minutes: 50
         run: .github/run-with-memory cargo xtask fuzz --all --runs push --seed 1
@@ -108,8 +106,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust
-        with:
-          host-triple: x86_64-unknown-linux-gnu
       - name: Cache the two mutation tools for the pinned compiler
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:

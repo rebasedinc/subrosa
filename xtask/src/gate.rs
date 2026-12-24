@@ -1,5 +1,6 @@
 //! `cargo xtask gate` checks the workspace and stops at the first failed step.
 //! By default, it applies formatting, Clippy fixes, and Cargo export changes. CI uses `--check` to report differences.
+//! CI gives each part of the gate to its own job. The full gate runs each part and records the commit that passed.
 //! Every lane replays the committed fuzz corpus. A positive `SUBROSA_FUZZ_RUNS` adds live fuzzing on Unix.
 //! Use `cargo xtask fix` and `cargo xtask test` to check selected packages.
 
@@ -8,7 +9,7 @@ use std::{fs, time::Instant};
 use crate::{
     fuzz::{self, Budget},
     manifest,
-    run::{REGISTRY, Sr, WORKSPACES, cargo, reported_step, root, step},
+    run::{REGISTRY, Sr, WORKSPACES, cargo, commit, reported_step, root, step, user_git},
     test_only, toolchain,
 };
 
@@ -18,14 +19,23 @@ const NATIVE_LOCKS: &[&str] = &["subrosa.lock", "subrosa.fuzz.lock"];
 /// Default number of live fuzz executions per target.
 const FUZZ_RUNS: u64 = 0;
 
+/// The last commit that passed the full gate in a checkout of this repository. `cargo xtask release` reads it.
+pub(crate) const PASSED: &str = "refs/gate";
+
+/// The parts of the gate. `unit` and `integration` are two halves of the tests that take the same time.
+const PARTS: [&str; 4] = ["lint", "replay", "unit", "integration"];
+
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let (fix, args) = match args {
         [flag, rest @ ..] if flag == "--check" => (false, rest),
         rest => (true, rest),
     };
-    if !args.is_empty() {
-        return Err("usage: cargo xtask gate [--check]".to_owned());
-    }
+    let part = match args {
+        [] => None,
+        [part] if PARTS.contains(&part.as_str()) => Some(part.as_str()),
+        _ => return Err(format!("usage: cargo xtask gate [--check] [{}]", PARTS.join(" | "))),
+    };
+    let runs = |name| part.is_none_or(|part| part == name);
     // Reject invalid budgets before the gate starts.
     let number = |name: &str, default: u64| {
         std::env::var_os(name).map_or(Ok(default), |value| fuzz::number(name, &value.to_string_lossy()))
@@ -39,33 +49,22 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         })?;
     let fuzz_seed = number("SUBROSA_FUZZ_SEED", fuzz::DEFAULT_SEED)?;
     let started = Instant::now();
+    let checked = commit()?;
     toolchain::check()?;
     fuzz::check()?;
     manifest::inherited_lints()?;
     let locks = lockfiles()?;
 
-    lint(fix, &["--workspace", "--features", "subrosa/toolchain"])?;
-    // Each release archive builds the editor preview with no other native tool.
-    clippy(
-        fix,
-        "clippy (release features)",
-        &["-p", "subrosa", "--features", "subrosa/editor"],
-    )?;
-    // The fuzz targets require the Unix sanitizer toolchain.
-    let fuzz_host = cfg!(unix);
-    let fuzz_here = fuzz_host && fuzz_runs > 0;
-    for manifest in &WORKSPACES[1..] {
-        if manifest.starts_with("fuzz/") && !fuzz_host {
-            continue;
-        }
-        clippy(
-            fix,
-            &format!("clippy {manifest}"),
-            &["--manifest-path", manifest, "--", "-D", "warnings"],
-        )?;
+    if runs("lint") {
+        source(fix)?;
     }
+    // A fix can change the source of `sr`.
     let sr = fuzz::sr()?;
-    export(&sr, fix)?;
+    if runs("lint") {
+        export(&sr, fix)?;
+        documents()?;
+        dependencies()?;
+    }
     // Both test runs share compiled units. Line tables keep file and line information for failures.
     let tests = [
         "test",
@@ -75,40 +74,20 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         "--features",
         "subrosa/toolchain",
     ];
-    reported_step("corpus replay", sr.command(&tests).arg("kind:fuzz"))?;
-    // The imported Nextest settings supply test deadlines and the machine lease.
-    // CI collects the JUnit report at the Nextest path after a failure.
-    reported_step(
-        "test",
-        sr.command(&tests).args(["--junit", "target/nextest/ci/junit.xml"]),
-    )?;
-    test(&["--manifest-path", REGISTRY])?;
-    step(
-        "doc",
-        cargo(&["doc", "--workspace", "--no-deps", "--locked", "--quiet"]).env("RUSTDOCFLAGS", "-D warnings"),
-    )?;
-    step(
-        "doc (private items)",
-        cargo(&[
-            "doc",
-            "--workspace",
-            "--no-deps",
-            "--document-private-items",
-            "--locked",
-            "--quiet",
-        ])
-        .env("RUSTDOCFLAGS", "-D warnings"),
-    )?;
-    for manifest in WORKSPACES {
-        let mut deny = cargo(&["deny", "--manifest-path", manifest, "--workspace", "--locked", "check"]);
-        // The wrappers of `bans.deny` admit what the build of libFuzzer takes, and only the fuzz workspace builds it.
-        // The graph of each other workspace holds no wrapper, so only the fuzz workspace checks that each one is used.
-        if !manifest.starts_with("fuzz/") {
-            deny.args(["--allow", "unused-wrapper"]);
-        }
-        step(&format!("deny {manifest}"), deny.arg("all"))?;
+    if runs("replay") {
+        reported_step("corpus replay", sr.command(&tests).arg("kind:fuzz"))?;
+        test(&["--manifest-path", REGISTRY])?;
     }
-    if fuzz_here {
+    if runs("unit") || runs("integration") {
+        // One selector is the complement of the other, so each test runs in exactly one part.
+        let half = part.map(|part| if part == "unit" { "kind:lib" } else { "!kind:lib" });
+        // The imported Nextest settings supply test deadlines and the machine lease.
+        // CI collects the JUnit report at the Nextest path after a failure.
+        let report = ["--junit", "target/nextest/ci/junit.xml"];
+        reported_step(part.unwrap_or("test"), sr.command(&tests).args(half).args(report))?;
+    }
+    // The fuzz targets require the Unix sanitizer toolchain.
+    if runs("replay") && cfg!(unix) && fuzz_runs > 0 {
         fuzz::fuzz(
             &sr,
             &fuzz::Options {
@@ -127,7 +106,62 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             "a routine command changed a lockfile. Update dependencies only with `cargo xtask update`".to_owned(),
         );
     }
+    if let (None, Some(id)) = (part, checked)
+        && commit()?.as_ref() == Some(&id)
+    {
+        user_git(&["update-ref", PASSED, &id])?;
+    }
     eprintln!("gate passed in {:.0}s", started.elapsed().as_secs_f64());
+    Ok(())
+}
+
+/// Formatting and Clippy for each workspace, with the feature sets that ship.
+fn source(fix: bool) -> Result<(), String> {
+    lint(fix, &["--workspace", "--features", "subrosa/toolchain"])?;
+    // Each release archive builds the editor preview with no other native tool.
+    clippy(
+        fix,
+        "clippy (release features)",
+        &["-p", "subrosa", "--features", "subrosa/editor"],
+    )?;
+    for manifest in &WORKSPACES[1..] {
+        // The fuzz targets require the Unix sanitizer toolchain.
+        if manifest.starts_with("fuzz/") && !cfg!(unix) {
+            continue;
+        }
+        clippy(
+            fix,
+            &format!("clippy {manifest}"),
+            &["--manifest-path", manifest, "--", "-D", "warnings"],
+        )?;
+    }
+    Ok(())
+}
+
+/// The public and the private documentation, with each warning as an error.
+fn documents() -> Result<(), String> {
+    for (name, private) in [("doc", None), ("doc (private items)", Some("--document-private-items"))] {
+        step(
+            name,
+            cargo(&["doc", "--workspace", "--no-deps", "--locked", "--quiet"])
+                .args(private)
+                .env("RUSTDOCFLAGS", "-D warnings"),
+        )?;
+    }
+    Ok(())
+}
+
+/// The advisories, licenses, bans and sources of each workspace.
+fn dependencies() -> Result<(), String> {
+    for manifest in WORKSPACES {
+        let mut deny = cargo(&["deny", "--manifest-path", manifest, "--workspace", "--locked", "check"]);
+        // The wrappers of `bans.deny` admit what the build of libFuzzer takes, and only the fuzz workspace builds it.
+        // The graph of each other workspace holds no wrapper, so only the fuzz workspace checks that each one is used.
+        if !manifest.starts_with("fuzz/") {
+            deny.args(["--allow", "unused-wrapper"]);
+        }
+        step(&format!("deny {manifest}"), deny.arg("all"))?;
+    }
     Ok(())
 }
 

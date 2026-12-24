@@ -1,47 +1,27 @@
 name: Install Rust
 description: Install the pinned Rust toolchain with a verified rustup-init binary.
-inputs:
-  cache:
-    description: Share the trusted registry cache
-    default: 'true'
-  host-triple:
-    description: The host rustup-init is built for
-    required: true
 runs:
   using: composite
   steps:
-    - name: Enable the Runs-On S3 cache
-      if: runner.environment == 'self-hosted' && inputs.cache == 'true'
-      uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2.7.1
-
-    - name: Make room for native builds on the temporary Linux runner
-      if: runner.environment == 'github-hosted' && runner.os == 'Linux'
-      shell: bash
-      run: |
-        sudo rm -rf -- /usr/local/lib/android /usr/local/.ghcup /usr/share/dotnet /usr/share/swift /opt/hostedtoolcache/CodeQL
-
     - name: Pin rustup-init
       id: rustup
       shell: bash
-      env:
-        HOST: ${{ inputs.host-triple }}
       run: |
-        case "$HOST" in
-          x86_64-unknown-linux-gnu) sha256=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55 ;;
-          aarch64-unknown-linux-gnu) sha256=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282 ;;
-          x86_64-pc-windows-msvc) sha256=38027d51d69a5d05493627a0634dbea52d6cd793c8f072d2373d3f4163eec7db ;;
-          aarch64-apple-darwin) sha256=63752a1919a3a4793173ec70f8f212621a7ce38ba6a246095984482f4de20f9f ;;
-          *) echo "::error::no rustup-init digest for $HOST"; exit 1 ;;
+        case "$RUNNER_OS-$RUNNER_ARCH" in
+          Linux-X64) host=x86_64-unknown-linux-gnu sha256=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55 ;;
+          Linux-ARM64) host=aarch64-unknown-linux-gnu sha256=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282 ;;
+          Windows-X64) host=x86_64-pc-windows-msvc sha256=38027d51d69a5d05493627a0634dbea52d6cd793c8f072d2373d3f4163eec7db ;;
+          macOS-ARM64) host=aarch64-apple-darwin sha256=63752a1919a3a4793173ec70f8f212621a7ce38ba6a246095984482f4de20f9f ;;
+          *) echo "::error::no rustup-init digest for $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
         esac
-        echo "version=1.29.3" >> "$GITHUB_OUTPUT"
-        echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+        printf '%s\n' "version=1.29.3" "host=$host" "sha256=$sha256" >> "$GITHUB_OUTPUT"
 
     - name: Install Rust (Linux and macOS)
       if: runner.os != 'Windows'
       shell: bash
       env:
         RUSTUP_VERSION: ${{ steps.rustup.outputs.version }}
-        HOST: ${{ inputs.host-triple }}
+        HOST: ${{ steps.rustup.outputs.host }}
         SHA256: ${{ steps.rustup.outputs.sha256 }}
       run: |
         set -euo pipefail
@@ -67,6 +47,7 @@ runs:
       shell: pwsh
       env:
         RUSTUP_VERSION: ${{ steps.rustup.outputs.version }}
+        HOST: ${{ steps.rustup.outputs.host }}
         SHA256: ${{ steps.rustup.outputs.sha256 }}
       run: |
         $ErrorActionPreference = 'Stop'
@@ -75,7 +56,7 @@ runs:
         $env:RUSTUP_HOME = "$env:USERPROFILE\.rustup"
         "CARGO_HOME=$env:CARGO_HOME", "RUSTUP_HOME=$env:RUSTUP_HOME" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
         $installer = Join-Path $env:RUNNER_TEMP 'rustup-init.exe'
-        Invoke-WebRequest "https://static.rust-lang.org/rustup/archive/$env:RUSTUP_VERSION/x86_64-pc-windows-msvc/rustup-init.exe" -OutFile $installer
+        Invoke-WebRequest "https://static.rust-lang.org/rustup/archive/$env:RUSTUP_VERSION/$env:HOST/rustup-init.exe" -OutFile $installer
         if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne $env:SHA256) { throw 'rustup-init.exe digest mismatch' }
         & $installer -y --no-modify-path --profile minimal --default-toolchain none
         if ($LASTEXITCODE -ne 0) { throw 'rustup-init failed' }
@@ -84,9 +65,8 @@ runs:
         if ($LASTEXITCODE -ne 0) { throw 'toolchain install failed' }
 
     - name: Cache locked crate downloads
-      if: inputs.cache == 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cargo/registry/cache
-        key: crates-${{ inputs.host-triple }}-${{ hashFiles('Cargo.lock', 'fuzz/Cargo.lock', 'tools/*/Cargo.lock') }}
-        restore-keys: crates-${{ inputs.host-triple }}-
+        key: crates-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'fuzz/Cargo.lock', 'tools/*/Cargo.lock') }}
+        restore-keys: crates-${{ runner.os }}-

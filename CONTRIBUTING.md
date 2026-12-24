@@ -26,7 +26,8 @@ Run contributor commands with `cargo xtask`. The alias in `.cargo/config.toml` b
 cargo xtask fix -p subrosa          # daily: format, lint and fix the selected package
 cargo xtask test -p subrosa         # daily: tests of the selected packages; accepts Nextest filters with -E
 cargo xtask gate                    # the full gate, once at the end of the work: each fix, then each check
-cargo xtask gate --check            # the same with no writes, as CI runs it
+cargo xtask gate --check            # the same with no writes
+cargo xtask gate --check unit       # one part of the gate, as each CI job runs it: lint, replay, unit or integration
 cargo xtask tools                   # install or repair the pinned tools
 cargo xtask tools-check             # verify the toolchain and tools without installing anything
 cargo xtask sha256 <file>...         # print SHA-256 digests through rscrypto
@@ -37,7 +38,6 @@ cargo xtask explore                 # explore admission, cancellation and client
 cargo xtask fuzz --all --runs push --seed 1 # the manual qualification budget
 cargo xtask oracle --corpus         # compare the builds and test outcomes of subrosa and Cargo on the pinned corpus
 cargo xtask mutants --since HEAD~1 --file 'src/store/**' # include changed fields and functions in the store
-cargo xtask self-host               # subrosa formats, checks, builds, and tests this repository, then Cargo does
 cargo xtask lab run all all all --plan # inspect comparisons and native host budgets without reserving a machine
 cargo xtask lab run ripgrep deep macos-arm64 # reproduce one dependency edit on an Arm64 Mac (benches/README.md)
 cargo xtask soak --seed 1 --hours 168 # the soak of parallel agent work, a long gate (--until STEP replays a seed)
@@ -118,26 +118,36 @@ The workflow attests the image index and prints its digest.
 
 ### Local checks
 
-The local gate and native CI lanes run these steps.
+`cargo xtask gate` runs four parts. CI gives each part to its own job on each native lane.
+A full gate that passes on a clean checkout records its commit in the Git reference `refs/gate`.
 
-1. The gate checks the toolchain and components in `rust-toolchain.toml` and the tool versions in `xtask/src/toolchain.rs`.
-   It reports each version and each environment override it ignores.
-2. The gate checks that each fuzz target has a committed corpus and each corpus has a target.
-   The fuzz workspace and `tools/semver-oracle` must pin the same `semver` version. Each main workspace member must inherit the workspace lints.
-3. The gate formats the workspaces, checks for public library items that only tests use, and runs Clippy.
+Each part first checks the toolchain and components in `rust-toolchain.toml` and the tool versions in `xtask/src/toolchain.rs`.
+It reports each version and each environment override it ignores. It also makes these checks:
+
+- Each fuzz target has a committed corpus and each corpus has a target.
+- The fuzz workspace and `tools/semver-oracle` pin the same `semver` version.
+- Each main workspace member inherits the workspace lints.
+- The native and Cargo lockfiles do not change during the run.
+
+1. **`lint`** formats the workspaces, checks for public library items that only tests use, and runs Clippy.
    It then checks the Cargo files that `sr export` generates. By default, it applies formatting, Clippy fixes, and export changes.
    Pass `--check` to report differences without editing source files.
-4. The gate replays the committed fuzz inputs with `sr test --locked --profile replay kind:fuzz`, then runs the tests and doctests.
-   A panic or a failed assertion fails the replay. Nextest runs the checksum log writer tests with the registry workspace lockfile.
-   Both runs share compiled units and retain file names and line numbers. Test settings come from `.config/nextest.toml` through `[test]` in `subrosa.toml`.
-   The gate reports every failure, disables retries, and treats flaky results as failures.
-5. The gate checks public and private documentation with rustdoc and treats warnings as errors.
+   It checks public and private documentation with rustdoc and treats warnings as errors.
    cargo-deny checks advisories, licenses, bans, and sources for each workspace in `WORKSPACES`.
-6. On Unix, a positive `SUBROSA_FUZZ_RUNS` adds live fuzzing under AddressSanitizer. The default is zero.
+2. **`replay`** runs the committed fuzz inputs with `sr test --locked --profile replay kind:fuzz`.
+   A panic or a failed assertion fails the replay.
+   On Unix, a positive `SUBROSA_FUZZ_RUNS` adds live fuzzing under AddressSanitizer. The default is zero.
    Each target starts with a fresh corpus and a fixed seed. Set `SUBROSA_FUZZ_SEED` to select another seed.
    The gate rejects nonnumeric values for either variable. Reproduce a failure with `cargo xtask fuzz <target> --runs N --seed S`.
    The manual workflow runs the campaign under [Long gates](#long-gates).
-7. The gate checks that the native and Cargo lockfiles still match their contents at the start of the checks.
+   This part also runs the checksum log writer tests with Nextest and the registry workspace lockfile.
+3. **`unit`** runs the tests inside the libraries with `sr`, which the selector `kind:lib` takes.
+4. **`integration`** runs all other tests and the doctests with the opposite selector `!kind:lib`.
+   The full gate runs both parts as one step.
+
+The replay and the tests share compiled units and retain file names and line numbers.
+Test settings come from `.config/nextest.toml` through `[test]` in `subrosa.toml`.
+The gate reports every failure, disables retries, and treats flaky results as failures.
 
 ## Determinism contract
 
@@ -176,7 +186,8 @@ The local gate and native CI lanes run these steps.
 ## Lanes
 
 The native lanes in `.github/workflows/ci.yml` cover Linux x64 and Arm64 with glibc, and Windows x64 with MSVC.
-All three lanes and the Linux self-host job run in parallel on standard GitHub-hosted runners.
+Each lane runs the four parts of the gate as parallel jobs on standard GitHub-hosted runners.
+One more Linux x64 job runs `cargo test`, which starts the tests of a binary in one process.
 The Linux jobs compare the kernel's memory kill count with the counts from the two memory recovery tests.
 An unexplained kill fails the job.
 
@@ -186,19 +197,16 @@ Only `cargo xtask gate` on the local development machine qualifies macOS AArch64
 Each hosted lane must pass on its hosted image.
 
 Pushes compare with the last main commit that passed CI. Pull requests compare with their base commit.
-CI skips the native lanes and self-host when all changes affect only benchmark records in `benchmarks/`
+CI skips all of these jobs when the changes affect only benchmark records in `benchmarks/`
 or the recorded terminal demo. Changes to benchmark code in `benches/` or `xtask/` run all checks.
 CI also runs all checks when it has no comparison commit.
-Manual CI runs every lane and self-hosting. Publication requires their passing results on the tagged commit.
-
-The Linux self-host job uploads two snapshots of its log. Each checkpoint waits up to ten minutes or until the command exits.
-The job also uploads the final log.
+Manual CI runs every job. A newer push cancels the run of the older commit.
 
 ## Long gates
 
 The native CI lanes replay the committed fuzz inputs. Run the long checks on the reviewed commit.
 
-1. Dispatch `gh workflow run fuzz.yml --ref main` for one fuzz campaign on the 16 GiB Linux x64 runner.
+1. Dispatch `gh workflow run fuzz.yml --ref main` for one fuzz campaign on the standard Linux x64 runner.
    Set the optional `sha` input to qualify an earlier commit on the same branch.
    Setup, testing, and uploads share a 60-minute job limit. The test step has a 50-minute limit.
    It runs `cargo xtask fuzz --all --runs push --seed 1`. Each target runs 20,000 inputs, except `nextest`, which runs 256 workspace imports.

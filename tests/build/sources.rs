@@ -493,7 +493,7 @@ fn a_note_serves_each_workspace_of_the_store() {
 const RUNS_TOOL: &str = r#"use std::{env, path::Path, process::Command};
 
 fn main() {
-    let file = env::var("CARGO_BIN_FILE_TOOL_TOOL").unwrap();
+    let file = env::var("CARGO_BIN_FILE_TOOL_tool").unwrap();
     assert_eq!(env::var("CARGO_BIN_FILE_TOOL").unwrap(), file);
     assert_eq!(Path::new(&file).parent().unwrap(), Path::new(&env::var("CARGO_BIN_DIR_TOOL").unwrap()));
     let made = Command::new(&file).output().unwrap();
@@ -629,7 +629,7 @@ fn bundle(dir: &Path) -> Vec<(String, Vec<u8>)> {
 /// Contract (from an index): registry packages consume artifacts from other packages. Schema-3 index
 /// lines and `Cargo.toml` declare the need. `mid`'s build script runs build-dependency binary `tool`, declared with
 /// `artifact = "bin"`. It builds for the host and links no library. The script reads Cargo names:
-/// `CARGO_BIN_FILE_TOOL_TOOL` and `CARGO_BIN_FILE_TOOL` for the dependency-named binary. `CARGO_BIN_DIR_TOOL` uses the
+/// `CARGO_BIN_FILE_TOOL_tool` and `CARGO_BIN_FILE_TOOL` for the dependency-named binary. `CARGO_BIN_DIR_TOOL` uses the
 /// last binary name's directory. `tool` also holds `aa`. Catches unsupported index schema 3, rejected artifact edges,
 /// and artifacts linked as libraries. Catches lowering that omits Cargo.toml artifacts and tree build scripts receiving
 /// only subrosa variable names. Also catches two-binary dependencies with missing or incorrect directories. Oracle:

@@ -8057,7 +8057,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (533, "3d2779d91871394daff986d550ca33239505d52101d16f7ca137f1b49478a289");
+    const PINNED: (u32, &str) = (534, "364d238ef6e0951635443a7184c488ea42dca4a019508dd6f25fc18b6417ca5c");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),
@@ -8389,7 +8389,7 @@ fn artifact_files_reach_compiles_and_build_scripts() {
         (
             "app/build.rs",
             r#"fn main() {
-    let path = std::env::var("CARGO_BIN_FILE_GENERATE_MAKER").unwrap();
+    let path = std::env::var("CARGO_BIN_FILE_GENERATE_maker").unwrap();
     let output = std::process::Command::new(path).output().unwrap();
     assert!(output.status.success());
     let value = String::from_utf8(output.stdout).unwrap();
@@ -8402,7 +8402,7 @@ fn artifact_files_reach_compiles_and_build_scripts() {
             r#"mac::answer!();
 fn main() {
     assert!(include_bytes!(env!("CARGO_CDYLIB_FILE_NATIVE")).len() > 4);
-    assert!(include_bytes!(env!("CARGO_CDYLIB_FILE_PLUGIN")).len() > 4);
+    assert!(include_bytes!(env!("CARGO_CDYLIB_FILE_PLUGIN_extra")).len() > 4);
     for path in [env!("CARGO_STATICLIB_FILE_NATIVE"), env!("CARGO_PROC_MACRO_FILE_MAC")] {
         assert!(std::fs::metadata(path).unwrap().permissions().readonly());
     }
@@ -8521,19 +8521,21 @@ fn main() {
 }
 
 /// Artifact selection is explicit across members and own crates. Disabled features do not redirect a selector.
-/// Ambiguous kinds and variable collisions are errors, also when one crate has the package name.
-/// Catches package-name preference, ignored selectors, missing feature checks, and overwritten file variables.
+/// An ambiguous kind is an error, also when one crate has the package name. So are two aliases that share a variable.
+/// Catches package-name preference, ignored selectors, missing feature checks, and overwritten artifact variables.
 /// The wasm target rejects proc-macro files even without an installed standard library. No host fallback is valid.
 #[test]
 fn artifact_selection_rejects_ambiguity_and_unavailable_files() {
     let mut scratch = Scratch::new();
     scratch.request.packages = vec!["app".to_owned()];
     let root = scratch.write("selection", &[
-        ("subrosa.toml", "[workspace]\nmembers = [\"plugins\", \"mac\", \"app\"]\n"),
+        ("subrosa.toml", "[workspace]\nmembers = [\"plugins\", \"mac\", \"kit\", \"app\"]\n"),
         ("plugins/subrosa.toml", "[package]\nname = \"plugins\"\ndiscover = []\n\n[features]\ngated = []\nother = []\ndefault = [\"other\"]\n\n[crates.plugins]\nkind = \"cdylib\"\npath = \"one.rs\"\n\n[crates.extra]\nkind = \"cdylib\"\npath = \"two.rs\"\nrequires = [\"gated\", \"other\"]\n"),
         ("plugins/one.rs", ""), ("plugins/two.rs", ""),
         ("mac/subrosa.toml", "[package]\nname = \"mac\"\n\n[crates.mac]\nkind = \"proc-macro\"\n"),
         ("mac/src/lib.rs", ""),
+        ("kit/subrosa.toml", "[package]\nname = \"kit\"\n\n[crates.cat]\nkind = \"bin\"\npath = \"cat.rs\"\n\n[crates.kit-cat]\nkind = \"bin\"\npath = \"kit-cat.rs\"\n"),
+        ("kit/cat.rs", "fn main() {}\n"), ("kit/kit-cat.rs", "fn main() {}\n"),
         ("app/subrosa.toml", "[package]\nname = \"app\"\n"),
         ("app/src/main.rs", "fn main() {}\n"),
         ("app/local.rs", ""),
@@ -8569,14 +8571,16 @@ fn artifact_selection_rejects_ambiguity_and_unavailable_files() {
             "artifact `extra` requires features: gated",
         ),
         (
-            "plugins = { artifact = [\"cdylib:plugins\", \"cdylib:extra\"], features = [\"gated\"] }",
-            "SR1006",
-            "artifact files share the variable `CARGO_CDYLIB_FILE_PLUGINS`",
-        ),
-        (
             "plug-in = { package = \"plugins\", artifact = \"cdylib:plugins\" }\nplug_in = { package = \"plugins\", artifact = \"cdylib:extra\", features = [\"gated\"] }",
             "SR1006",
-            "artifact files share the variable `CARGO_CDYLIB_FILE_PLUG_IN`",
+            "artifact files share the variable `CARGO_CDYLIB_DIR_PLUG_IN`",
+        ),
+        // Windows compares the names of variables without case, so this name is also `CARGO_BIN_FILE_KIT_CAT`.
+        #[cfg(windows)]
+        (
+            "kit = { artifact = \"bin:cat\" }\nkit-cat = { package = \"kit\", artifact = \"bin:kit-cat\" }",
+            "SR1006",
+            "artifact files share the variable `CARGO_BIN_FILE_KIT_cat`",
         ),
         (
             "plugins = { artifact = \"cdylib:plugins\", lib = true }",
@@ -8607,6 +8611,12 @@ fn artifact_selection_rejects_ambiguity_and_unavailable_files() {
         assert_eq!(actual, [(code, message)], "{entry}");
         if entry == cases[0].0 {
             assert_eq!(errors[0].help, ["select one: cdylib:plugins, cdylib:extra"]);
+        }
+        if message.contains("_PLUG_IN") {
+            assert_eq!(
+                errors[0].notes,
+                ["`app` takes `cdylib:plugins` of `plugins` and `cdylib:extra` of `plugins`"]
+            );
         }
     }
     fs::write(root.join("app/subrosa.toml"), "[package]\nname = \"app\"\n\n[features]\nextra = []\n\n[cfg]\nselected = []\n\n[crates.other]\nkind = \"cdylib\"\npath = \"other.rs\"\n\n[crates.local]\nkind = [\"cdylib\", \"lib\"]\npath = \"local.rs\"\n\n[crates.tool]\nkind = \"bin\"\npath = \"tool.rs\"\n\n[crates.app.deps]\nlocal = { artifact = \"cdylib\", target = \"host\", lib = true, cfg = [\"selected\"] }\ntool = { artifact = \"bin:tool\", target = \"host\", cfg = [\"selected\"] }\n").unwrap();

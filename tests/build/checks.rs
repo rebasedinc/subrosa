@@ -98,7 +98,7 @@ fn a_nested_build_names_its_artifact_need() {
         format!("it builds the `cdylib` of `plugin` for `{host}`"),
         "plugin = { artifact = \"cdylib\", target = ".to_owned(),
         "[build-deps]".to_owned(),
-        "read its path with `env!(\"CARGO_CDYLIB_FILE_PLUGIN\")`".to_owned(),
+        "read its path with `env!(\"CARGO_CDYLIB_FILE_PLUGIN_plugin\")`".to_owned(),
         "it requests Cargo profile `release`. The artifact uses the selected native profile".to_owned(),
     ] {
         assert!(stderr.contains(&text), "missing {text:?}: {stderr}");
@@ -124,10 +124,10 @@ fn a_nested_build_names_its_artifact_need() {
             "{stdout}"
         );
     };
-    warning("CARGO_CDYLIB_FILE_PLUGIN", false);
-    warning("CARGO_CDYLIB_FILE_PLUGIN", true);
+    warning("CARGO_CDYLIB_FILE_PLUGIN_plugin", false);
+    warning("CARGO_CDYLIB_FILE_PLUGIN_plugin", true);
     scratch.write("plugin space/subrosa.toml", &plugin.replace("cdylib", "staticlib"));
-    warning("CARGO_STATICLIB_FILE_PLUGIN", false);
+    warning("CARGO_STATICLIB_FILE_PLUGIN_plugin", false);
     scratch.write("plugin space/subrosa.toml", plugin);
     let declaration = format!(
         "[package]\nname = \"util\"\nedition = \"2021\"\n\n[build-deps]\nplugin = {{ artifact = \"cdylib\", target = {host:?} }}\n"
@@ -136,7 +136,7 @@ fn a_nested_build_names_its_artifact_need() {
     scratch.write(
         "util/build.rs",
         r#"fn main() {
-    let path = env!("CARGO_CDYLIB_FILE_PLUGIN");
+    let path = env!("CARGO_CDYLIB_FILE_PLUGIN_plugin");
     #[cfg(unix)]
     unsafe {
         use std::ffi::{c_char, c_int, c_void, CString};
@@ -226,7 +226,7 @@ fn a_nested_build_of_a_builder_crate_gives_its_recipe() {
         "it builds the `cdylib` of `util` for `wasm32v1-none`",
         "[deps]",
         "util-cdylib = { package = \"util\", artifact = \"cdylib\", target = \"wasm32v1-none\", when = \"cfg(not(target_family = \\\"wasm\\\"))\" }",
-        "env!(\"CARGO_CDYLIB_FILE_UTIL_CDYLIB\")",
+        "env!(\"CARGO_CDYLIB_FILE_UTIL_CDYLIB_util\")",
     ] {
         assert!(stderr.contains(text), "missing {text:?}: {stderr}");
     }

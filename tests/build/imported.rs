@@ -1647,6 +1647,81 @@ fn a_mixed_library_keeps_its_products_and_diagnostics() {
     }
 }
 
+/// The consumer of [`an_imported_consumer_reads_its_artifacts_by_the_names_of_cargo`]: it calls the library, embeds and
+/// runs each program, and prints the variable of each one before the output of its program.
+const READS_ARTIFACTS: &str = r#"use std::{fs, path::Path, process::Command};
+
+macro_rules! programs {
+    ($($name:literal)*) => { [$(($name, env!($name), &include_bytes!(env!($name))[..])),*] };
+}
+
+fn main() {
+    println!("library {}", pay_load::answer());
+    for (name, path, embedded) in programs![
+        "CARGO_BIN_FILE_PAY_LOAD"
+        "CARGO_BIN_FILE_PAY_LOAD_pay-load"
+        "CARGO_BIN_FILE_PAY_LOAD_un-pack"
+        "CARGO_BIN_FILE_MY_TOOL_Tool-Main"
+        "CARGO_BIN_FILE_MY_TOOL_tool"
+    ] {
+        assert!(fs::read(path).unwrap() == embedded, "{name}");
+        let ran = Command::new(path).output().unwrap();
+        print!("{name} {}", String::from_utf8(ran.stdout).unwrap());
+    }
+    let last = Path::new(env!("CARGO_BIN_FILE_MY_TOOL_tool")).parent().unwrap();
+    assert_eq!(Path::new(env!("CARGO_BIN_DIR_MY_TOOL")), last);
+    assert_eq!(option_env!("CARGO_BIN_FILE_MY_TOOL_TOOL_MAIN"), None);
+    assert!(include_bytes!(env!("CARGO_STATICLIB_FILE_PAY_LOAD_pay_load")).starts_with(b"!<arch>\n"));
+}
+"#;
+
+/// Contract: an imported consumer reads the artifacts of a dependency by the names of Cargo alone, and `lib = true` also
+/// links its library. The variable has the alias in upper case with `_` for `-`. A binary keeps its written name, and a
+/// library has its crate name. The directory variable names the directory of the last binary in the order of their
+/// bytes. Catches a binary with an upper-case name, which failed the compile of the consumer with SR5003 or can be the
+/// name of another program. Catches a variable that names another program, and a lost library. Oracle: with
+/// `-Z bindeps`, the pinned Cargo prints the same lines. Each program prints its own name, and an archive starts with
+/// `!<arch>`.
+#[test]
+fn an_imported_consumer_reads_its_artifacts_by_the_names_of_cargo() {
+    let scratch = Scratch::new("artifact-names");
+    let package = |name: &str, rest: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{rest}")
+    };
+    let app = package(
+        "app",
+        "[workspace]\n[dependencies]\npay-load = { path = \"kit\", artifact = [\"bin\", \"staticlib\"], lib = true }\n\
+         My-Tool = { path = \"tool\", package = \"tool\", artifact = [\"bin:tool\", \"bin:Tool-Main\"] }\n",
+    );
+    let kit = package("pay-load", "[lib]\ncrate-type = [\"rlib\", \"staticlib\"]\n");
+    let prints = |name: &str| format!("fn main() {{ println!(\"{name}\"); }}\n");
+    let sr = imported(
+        &scratch,
+        &[
+            ("Cargo.toml", &app),
+            ("src/main.rs", READS_ARTIFACTS),
+            ("kit/Cargo.toml", &kit),
+            ("kit/src/lib.rs", "pub fn answer() -> u8 { 42 }\n"),
+            ("kit/src/main.rs", &prints("pay-load")),
+            ("kit/src/bin/un-pack.rs", &prints("un-pack")),
+            ("tool/Cargo.toml", &package("tool", "")),
+            ("tool/src/main.rs", &prints("tool")),
+            ("tool/src/bin/Tool-Main.rs", &prints("Tool-Main")),
+        ],
+    );
+    let output = sr(&["run", "-p", "app"]);
+    let expected = "library 42\n\
+                    CARGO_BIN_FILE_PAY_LOAD pay-load\n\
+                    CARGO_BIN_FILE_PAY_LOAD_pay-load pay-load\n\
+                    CARGO_BIN_FILE_PAY_LOAD_un-pack un-pack\n\
+                    CARGO_BIN_FILE_MY_TOOL_Tool-Main Tool-Main\n\
+                    CARGO_BIN_FILE_MY_TOOL_tool tool\n";
+    assert_eq!(
+        (output.status.code(), String::from_utf8(output.stdout).unwrap()),
+        (Some(0), expected.to_owned())
+    );
+}
+
 /// Cargo compiles a library example without a main function. Catches an import that loses its crate type.
 /// The build must write each requested library. Export must keep those types on the example target.
 /// An editor must see the same output types in a new warning and its saved copy.

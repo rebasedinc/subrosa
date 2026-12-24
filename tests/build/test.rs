@@ -334,8 +334,8 @@ fn sr_test_runs_each_test_that_cargo_test_runs() {
                       .output().unwrap();\n    assert_eq!(String::from_utf8(out.stdout).unwrap(), \"hi\\n\");\n    \
                       assert!(std::env::current_dir().unwrap().ends_with(\"app\"));\n    \
                       assert_eq!(std::env::var(\"FROM_USER\").as_deref(), Ok(\"yes\"));\n    \
-                      let tool = std::env::var(\"CARGO_BIN_FILE_TOOL_TOOL\");\n    \
-                      assert_eq!(tool.as_deref(), Ok(env!(\"CARGO_BIN_FILE_TOOL_TOOL\")));\n    \
+                      let tool = std::env::var(\"CARGO_BIN_FILE_TOOL_tool\");\n    \
+                      assert_eq!(tool.as_deref(), Ok(env!(\"CARGO_BIN_FILE_TOOL_tool\")));\n    \
                       let cargo = std::path::PathBuf::from(std::env::var_os(\"CARGO\").unwrap());\n    \
                       let named = format!(\"bin/cargo{}\", std::env::consts::EXE_SUFFIX);\n    \
                       assert_eq!((cargo.ends_with(named), std::env::var_os(\"SUBROSA_CARGO_REPORT\")), (true, None));\n    \

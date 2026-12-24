@@ -4,6 +4,7 @@
 
 use std::{
     borrow::Cow,
+    collections::BTreeSet,
     fmt::{self, Write as _},
     path::{Path, PathBuf},
     sync::Arc,
@@ -22,6 +23,7 @@ use crate::{
     plan::{Artifact, Codegen, Input, Lto, Place, Role, Unit, Units},
     project::{Cfg, CrateKind, Lint, Package},
     toolchain::{Facts, Sanitizer},
+    view::cargo::target_name,
 };
 
 /// The lint severity of the compile of a member. It enters no invocation.
@@ -1357,47 +1359,13 @@ impl Lowering {
         w.finish()
     }
 
-    /// Each artifact variable names a complete file in its producer's output directory. Tree and path packages
-    /// consuming `Cargo.toml` also receive Cargo names (`compiler/artifact.rs` of Cargo 3960fa69b).
-    /// `CARGO_<KIND>_FILE_<DEP>_<name>` retains the written name. `CARGO_<KIND>_FILE_<DEP>` names a crate matching
-    /// its dependency name. `CARGO_<KIND>_DIR_<DEP>` names a crate's output directory for that kind. Cargo gives
-    /// crates separate directories and sets variables in crate-name order. Thus, the final crate name determines the
-    /// directory variable.
+    /// Each artifact variable names a complete file in the output directory of its producer, or that directory.
     fn artifact_env(&self, units: &Units, names: &Interner, unit: usize, out: &mut Parts<'_, impl Sink>) {
-        let cargo = units.units[unit].place != Place::Member;
-        let (mut files, mut dirs) = (Vec::<(String, Id<Unit>)>::new(), Vec::<(String, Id<Unit>)>::new());
-        for input in &units.units[unit].inputs {
-            let Input::File { name, unit: producer } = *input else {
-                continue;
-            };
-            let artifact = &units.units[producer.index()];
-            files.push((
-                artifact_variable(artifact.kind, names.text(name), names.text(artifact.krate)),
-                producer,
-            ));
-            if cargo {
-                let base = file_variable(artifact.kind, names.text(name));
-                files.push((format!("{base}_{}", names.text(artifact.krate)), producer));
-                if artifact.krate == name {
-                    files.push((base.clone(), producer));
-                }
-                dirs.push((base.replacen("_FILE_", "_DIR_", 1), producer));
-            }
-        }
-        for list in [&mut files, &mut dirs] {
-            list.sort_by(|a, b| a.0.cmp(&b.0));
-            list.dedup();
-        }
-        for (name, unit) in files {
-            self.file(units, names, unit.index(), false, |file| {
-                out.var_at(&name, Symbol::Output(unit.raw()), file)
+        for (name, directory, producer) in artifact_variables(units, names, &units.units[unit]) {
+            self.file(units, names, producer.index(), false, |file| {
+                let below = if directory { &[] } else { file };
+                out.var_at(&name, Symbol::Output(producer.raw()), below)
             });
-        }
-        // The inputs of a unit come in the order of their crate names, and the sort keeps it.
-        for (at, (name, unit)) in dirs.iter().enumerate() {
-            if dirs.get(at + 1).is_none_or(|next| next.0 != *name) {
-                out.var_at(name, Symbol::Output(unit.raw()), &[]);
-            }
         }
     }
 
@@ -2534,23 +2502,43 @@ fn variable(buffer: &mut String, prefix: &str, name: &str) {
     buffer.extend(upper(name));
 }
 
-/// `CARGO_<KIND>_FILE_<DEP>`: the variable of an artifact of `kind` of the dependency alias `dep`.
-fn file_variable(kind: CrateKind, dep: &str) -> String {
-    let mut name = String::new();
-    variable(&mut name, "CARGO_", kind.as_str());
-    name.push_str("_FILE_");
-    name.extend(upper(dep));
-    name
+/// `CARGO_<KIND>_<what>_<DEP>`: the variable of the `FILE` or the `DIR` of an artifact of `kind` of the dependency alias
+/// `dep`.
+fn short_variable(kind: CrateKind, what: &str, dep: &str) -> String {
+    let [kind, dep] = [kind.as_str(), dep].map(|name| upper(name).collect::<String>());
+    format!("CARGO_{kind}_{what}_{dep}")
 }
 
-/// The variable of a selected artifact. The dependency alias owns its name.
+/// `CARGO_<KIND>_FILE_<DEP>_<name>`: the variable of each artifact file, with its [`target_name`].
 pub(crate) fn artifact_variable(kind: CrateKind, dep: &str, krate: &str) -> String {
-    let mut name = file_variable(kind, dep);
-    if kind == CrateKind::Bin {
-        name.push('_');
-        name.extend(upper(krate));
+    format!("{}_{}", short_variable(kind, "FILE", dep), target_name(kind, krate))
+}
+
+/// The variables of the artifact files that `unit` takes: the name, whether the value is the directory of the file, and
+/// the unit that builds the file. A plan gives no name to two units.
+///
+/// They are the variables of Cargo (`get_env` in `compiler/artifact.rs` of Cargo 39eba940b): [`artifact_variable`],
+/// `CARGO_<KIND>_FILE_<DEP>` for a target with the name of its alias, and `CARGO_<KIND>_DIR_<DEP>`. Cargo gives each
+/// artifact its own directory and sets the directory variable again for each one, so it names the last directory.
+pub(crate) fn artifact_variables(units: &Units, names: &Interner, unit: &Unit) -> BTreeSet<(String, bool, Id<Unit>)> {
+    let (mut variables, mut known) = (BTreeSet::new(), FastSet::default());
+    // The inputs come in the order of their aliases, then of the names of their artifacts. So in reverse, the last
+    // artifact of an alias and a kind comes first.
+    for input in unit.inputs.iter().rev() {
+        let Input::File { name, unit: producer } = *input else {
+            continue;
+        };
+        let artifact = &units.units[producer.index()];
+        let (kind, dep, krate) = (artifact.kind, names.text(name), names.text(artifact.krate));
+        variables.insert((artifact_variable(kind, dep, krate), false, producer));
+        if target_name(kind, krate) == dep {
+            variables.insert((short_variable(kind, "FILE", dep), false, producer));
+        }
+        if known.insert((name, kind)) {
+            variables.insert((short_variable(kind, "DIR", dep), true, producer));
+        }
     }
-    name
+    variables
 }
 
 /// `/` before a package directory, or nothing for the root package.

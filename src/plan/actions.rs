@@ -22,11 +22,11 @@ use crate::{
     },
     project::{self, CrateKind, Dependency, EnvValue, Load, Resolve, Root},
     source::Acquired,
-    sys::fs::slashed,
+    sys::{fs::slashed, process::same_variable},
     toolchain::{
         self, Facts, Selection,
         lower::{
-            Abi, Arg, Clippy, DEPLOYMENT, Found, Listing, Lowering, Mode, Sink, Symbol, artifact_variable, linked,
+            Abi, Arg, Clippy, DEPLOYMENT, Found, Listing, Lowering, Mode, Sink, Symbol, artifact_variables, linked,
             slash,
         },
     },
@@ -528,24 +528,11 @@ impl Lowering {
                     .await?;
                 self.facts.push((unit.triple, (*facts).clone()));
             }
-            let mut variables = FastMap::default();
+            distinct_variables(units, &cx.names().read(), unit)?;
             for input in &unit.inputs {
-                if let Input::File { name, unit: producer } = *input {
+                if let Input::File { unit: producer, .. } = *input {
                     let artifact = &units.units[producer.index()];
                     self.builds[producer.index()] = true;
-                    let variable = {
-                        let names = cx.names().read();
-                        artifact_variable(artifact.kind, names.text(name), names.text(artifact.krate))
-                    };
-                    if let Some(earlier) = variables.insert(variable.clone(), producer)
-                        && earlier != producer
-                    {
-                        let message = format!("artifact files share the variable `{variable}`");
-                        return Err(vec![
-                            Diagnostic::error("SR1006", message)
-                                .help("use distinct dependency aliases for these files"),
-                        ]);
-                    }
                     if !self
                         .files
                         .iter()
@@ -747,6 +734,29 @@ impl Lowering {
                 .or_else(|| self.slot_unit(units, names, index).map(|_| INCREMENTAL)),
         }
     }
+}
+
+/// SR1006 when two artifact files of `unit` share a variable under the rule of the host for variable names. The
+/// consumer could then read the wrong file.
+fn distinct_variables(units: &Units, names: &Interner, unit: &Unit) -> Result<(), Failure> {
+    let variables = artifact_variables(units, names, unit);
+    for (at, (name, _, producer)) in variables.iter().enumerate() {
+        let shared =
+            (variables.iter().take(at)).find(|(known, _, other)| other != producer && same_variable(known, name));
+        if let Some((.., other)) = shared {
+            let [first, second] = [other, producer].map(|file| {
+                let file = &units.units[file.index()];
+                let (krate, package) = (names.text(file.krate), names.text(file.package));
+                format!("`{}:{krate}` of `{package}`", file.kind.as_str())
+            });
+            return Err(vec![
+                Diagnostic::error("SR1006", format!("artifact files share the variable `{name}`"))
+                    .note(format!("`{}` takes {first} and {second}", names.text(unit.package)))
+                    .help("use distinct dependency aliases for these files"),
+            ]);
+        }
+    }
+    Ok(())
 }
 
 /// The invocation digest of an action: the sink hashes each part as lowering writes it.

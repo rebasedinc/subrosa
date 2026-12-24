@@ -956,14 +956,6 @@ impl Nested<'_> {
         if kind == CrateKind::ProcMacro {
             diagnostic =
                 diagnostic.note("The proc-macro artifact is native. Cargo's artifact dependencies do not provide it.");
-        } else if kind == CrateKind::Bin {
-            let cargo = format!(
-                "{}{krate}",
-                crate::toolchain::lower::artifact_variable(kind, &alias, "")
-            );
-            diagnostic = diagnostic.help(format!(
-                "under Cargo with `-Z bindeps`, read `{cargo}`. Use the nested build only when neither variable is set"
-            ));
         } else {
             diagnostic = diagnostic.note("Cargo with `-Z bindeps` sets the same artifact variable");
         }

@@ -34,7 +34,7 @@ impl Query for Retained {
         cx: &mut Cx<'_>,
         (root, request, (mode, store, failed)): &Self::Key,
     ) -> Result<Self::Value, Failure> {
-        let units = cx.get::<Plan>(&Plan::key(root, request)).await?;
+        let units = cx.get::<Plan>(&Plan::key(root, request, *mode)).await?;
         let lowering = cx.get::<Lowered>(&(root.clone(), request.clone(), *mode)).await?;
         let toolchain = request.toolchain(cx, root).await?;
         let paths = (

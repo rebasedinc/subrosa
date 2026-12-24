@@ -3,6 +3,7 @@
 use super::Scratch;
 use super::age;
 use super::clones;
+use super::compiled;
 use super::file_identity;
 use super::json::Json;
 use super::pinned;
@@ -776,43 +777,84 @@ fn a_failed_compile_keeps_the_last_verified_session() {
     assert_eq!(scratch.sr(&["run", "-p", "app"]).stdout, b"ready\n");
 }
 
-/// A Clippy check must preserve rustc's incremental files for a library that a build script links.
-/// Sharing the build slot let Clippy replace the previous rustc session.
+/// Contract: a check compiles each crate that it runs or loads, or whose file it needs, with `rustc`, as a build does,
+/// and Clippy reads the source of that crate in one compile of its own. So `sr build` after `sr check` starts no build
+/// script, no run of one, no library of the host, and no artifact dependency, until its source changes. A finding shows
+/// once, its edit goes in once, and a denied lint of Clippy starts no script again. A setting such as `panic` sets a cfg
+/// on one side, and the code of each side has its findings. Catches a script that runs again because two drivers compile
+/// it, a script that Clippy does not read, a finding that both compiles give, and host code that no report reads. Oracle:
+/// the fixture, by hand.
 #[test]
-fn clippy_preserves_the_host_library_build_slot() {
+fn a_build_after_a_check_starts_no_unchanged_script() {
     let scratch = Scratch::new("clippy-host");
-    scratch.root(&["util", "app"], "\n[lints.clippy]\n");
+    let lints = |table: &str| scratch.root(&["util", "app", "tool"], &format!("\n[lints.clippy]\n{table}"));
+    lints("");
+    let library = "pub fn greet() -> &'static str {\n    return \"hi\";\n}\n";
+    scratch.write("util/src/lib.rs", library);
     scratch.write(
         "app/subrosa.toml",
-        "[package]\nname = 'app'\n[build-deps]\nutil = true\n",
+        "[package]\nname = 'app'\n[deps]\ntool = { artifact = 'bin' }\n[build-deps]\nutil = true\n",
     );
+    scratch.write("tool/subrosa.toml", "[package]\nname = 'tool'\n[deps]\nutil = true\n");
+    scratch.write("tool/src/main.rs", "fn main() { println!(\"{}\", util::greet()); }\n");
     scratch.write(
         "app/build.rs",
-        "fn main() { println!(\"cargo::rustc-env=MSG={}\", util::greet()); }\n",
+        "fn main() {\n    let text = (util::greet());\n    println!(\"cargo::rustc-env=MSG={text}\");\n}\n",
     );
     scratch.write("app/src/main.rs", "fn main() { println!(\"{}\", env!(\"MSG\")); }\n");
-    let run = || {
-        let result = scratch.sr(&["run", "-p", "app"]);
-        assert_eq!(result.status.code(), Some(0));
-        result.stdout
+    // The exit code, the crate of each start, and each finding.
+    let run = |command: &str| {
+        let output = scratch.sr(&[command, "--format", "json"]);
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let mut found: Vec<String> = (records(&stdout, "diagnostic").into_iter().map(Json::parse))
+            .filter(|record| record.get("reason").text() == "compiler-message")
+            .map(|record| {
+                let message = record.get("message");
+                format!(
+                    "{} {}",
+                    message.get("level").text(),
+                    message.get("code").get("code").text()
+                )
+            })
+            .collect();
+        found.sort();
+        (output.status.code(), compiled(&stdout), found)
     };
-    assert_eq!(run(), b"hi\n");
-    let slot = super::entries(&scratch.0.join("store/incr-v1"))
-        .iter()
-        .flat_map(|dir| super::entries(dir))
-        .find(|dir| {
-            dir.is_dir()
-                && dir.to_string_lossy().ends_with("-build")
-                && super::entries(dir)
-                    .iter()
-                    .any(|path| path.file_name().unwrap().to_string_lossy().starts_with("util-"))
-        })
-        .unwrap();
-    let built = super::basics::tree(&slot);
-    scratch.write("util/src/lib.rs", "pub fn greet() -> &'static str { \"hello\" }\n");
-    assert_eq!(scratch.sr(&["check", "-p", "app"]).status.code(), Some(0));
-    assert_eq!(super::basics::tree(&slot), built);
-    assert_eq!(run(), b"hello\n");
+    let expected = |code: i32, starts: &[&str], found: &[&str]| {
+        let owned = |list: &[&str]| list.iter().map(|&text| text.to_owned()).collect::<Vec<_>>();
+        (Some(code), owned(starts), owned(found))
+    };
+    let script = "build-script-build";
+    let (parens, warned) = ("warning unused_parens", "warning clippy::needless_return");
+    // rustc and Clippy each read `util`, `tool` and the script, and the script runs once.
+    let cold = ["app", script, script, script, "tool", "tool", "util", "util"];
+    assert_eq!(run("check"), expected(0, &cold, &[warned, parens]));
+    assert_eq!(run("build"), expected(0, &["app"], &[parens]));
+    assert_eq!(run("check"), expected(0, &[], &[warned, parens]));
+    lints("needless_return = 'deny'\n");
+    let checked = ["app", script, "tool", "util"];
+    let denied = expected(1, &checked, &["error clippy::needless_return", parens]);
+    assert_eq!(run("check"), denied);
+    lints("");
+    assert_eq!(scratch.sr(&["fix"]).status.code(), Some(0));
+    let read = |path: &str| fs::read_to_string(scratch.0.join(path)).unwrap();
+    assert_eq!(
+        (read("util/src/lib.rs"), read("app/build.rs")),
+        (
+            "pub fn greet() -> &'static str {\n    \"hi\"\n}\n".to_owned(),
+            "fn main() {\n    let text = util::greet();\n    println!(\"cargo::rustc-env=MSG={text}\");\n}\n"
+                .to_owned()
+        )
+    );
+    assert_eq!(scratch.sr(&["run", "-p", "app"]).stdout, b"hi\n");
+    // The script links the `util` of the host, which unwinds in each profile.
+    lints("[profile.dev]\npanic = 'abort'\n");
+    let side = |panic: &str| format!("#[cfg(panic = \"{panic}\")]\npub fn greet() -> u8 {{\n    return (1);\n}}\n");
+    scratch.write("util/src/lib.rs", &(side("abort") + &side("unwind")));
+    let both = [
+        "app", script, script, script, "tool", "tool", "util", "util", "util", "util",
+    ];
+    assert_eq!(run("check"), expected(0, &both, &[warned, warned, parens, parens]));
 }
 
 /// Contract: a member library that a build script and a binary both link compiles

@@ -96,6 +96,7 @@ impl Persist for Role {
         match d.u8()? {
             0 => Some(Self::Host),
             1 => Some(Self::Target),
+            2 => Some(Self::Lint),
             _ => None,
         }
     }

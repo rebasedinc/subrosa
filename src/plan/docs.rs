@@ -99,7 +99,8 @@ fn undocumented(units: &Units, lowering: &Lowering) -> BitSet<Unit> {
     let mut undocumented = BitSet::new(units.units.len());
     for unit in Id::range(units.units.len()) {
         let u = &units.units[unit.index()];
-        if (lowering.abi[lowering.package[unit.index()] as usize].undocumented).contains(&(u.kind, u.krate)) {
+        let package = &lowering.abi[lowering.package[unit.index()] as usize];
+        if u.role == Role::Lint || package.undocumented.contains(&(u.kind, u.krate)) {
             undocumented.insert(unit);
         }
     }

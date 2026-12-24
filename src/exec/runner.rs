@@ -1273,7 +1273,7 @@ impl Query for Runs {
         let (root, request, (mode, store)) = key;
         cx.get::<Drift>(&root.dir.to_path_buf()).await?;
         let outcome = cx.get::<Built>(key).await?;
-        let units = cx.get::<Plan>(&Plan::key(root, request)).await?;
+        let units = cx.get::<Plan>(&Plan::key(root, request, *mode)).await?;
         // A crate that the words of `sr test` do not select gives no warning.
         let mut selector = None;
         report(cx, |report| {

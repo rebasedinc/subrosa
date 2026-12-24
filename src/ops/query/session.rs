@@ -299,7 +299,7 @@ impl Session {
             if !tests.no_run && tests.has_fixtures() {
                 let units = self
                     .engine
-                    .get::<crate::plan::Plan>(runtime, &crate::plan::Plan::key(root, plan))
+                    .get::<crate::plan::Plan>(runtime, &crate::plan::Plan::key(root, plan, mode))
                     .await?;
                 let bins = tests.fixture_targets(&units, &self.engine.names().read())?;
                 if !bins.is_empty() {
@@ -471,7 +471,7 @@ impl Session {
             .affected(runtime, root, (plan, mode), (since, crate::ops::since::Work::Build))
             .await?;
         let units = (self.engine)
-            .get::<crate::plan::Plan>(runtime, &crate::plan::Plan::key(root, &plan))
+            .get::<crate::plan::Plan>(runtime, &crate::plan::Plan::key(root, &plan, mode))
             .await?;
         let actions = (self.engine)
             .get::<crate::plan::Lowered>(runtime, &(root.clone(), plan, mode))
@@ -805,7 +805,7 @@ impl Session {
         (plan, mode, store): (&crate::plan::Request, crate::toolchain::Mode, PathBuf),
         ((fail_fast, feed, tests), shared): Options,
     ) -> Result<Build, Vec<Diagnostic>> {
-        let key = crate::plan::Plan::key(root, plan);
+        let key = crate::plan::Plan::key(root, plan, mode);
         // The lint severity and the lowering of the plan have this one key.
         let lowered = (root.clone(), plan.clone(), mode);
         // The plan gives its errors here. A warm no-op does not decode it.
@@ -1012,7 +1012,7 @@ impl Session {
         let mut page = None;
         if let Some(docs) = &plan.docs {
             let units = (self.engine)
-                .get::<crate::plan::Plan>(runtime, &crate::plan::Plan::key(root, plan))
+                .get::<crate::plan::Plan>(runtime, &crate::plan::Plan::key(root, plan, mode))
                 .await?;
             let lowering = self.engine.get::<crate::plan::Lowered>(runtime, &lowered).await?;
             let names = self.engine.names().read();
@@ -1025,7 +1025,7 @@ impl Session {
             Some(_) => {
                 let units = self
                     .engine
-                    .get::<crate::plan::Plan>(runtime, &crate::plan::Plan::key(root, plan))
+                    .get::<crate::plan::Plan>(runtime, &crate::plan::Plan::key(root, plan, mode))
                     .await?;
                 let lowering = self.engine.get::<crate::plan::Lowered>(runtime, &lowered).await?;
                 crate::exec::covered(&units, &lowering, &report, outcome.as_deref().ok())

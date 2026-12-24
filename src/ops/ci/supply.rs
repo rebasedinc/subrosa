@@ -1558,7 +1558,8 @@ fn inspect(
         .collect();
     let mut versions = Versions::new();
     for (i, u) in units.iter().enumerate() {
-        if excluded.contains(names.text(u.dir)) {
+        // Another unit builds each crate that Clippy alone reads.
+        if excluded.contains(names.text(u.dir)) || u.role == crate::plan::Role::Lint {
             continue;
         }
         let at = plan.actions.package[i] as usize;

@@ -268,7 +268,7 @@ pub(crate) async fn check(
         (false, _) => None,
         (true, Context::Live(units, lowering, index)) => Settings::new(reader, unit, units, Some(lowering), index),
         (true, Context::Replay(root, request, mode, index)) => {
-            saved = reader.get::<Plan>(&Plan::key(root, request)).await.ok();
+            saved = reader.get::<Plan>(&Plan::key(root, request, mode)).await.ok();
             lowered = reader.get::<Lowered>(&(root.clone(), request.clone(), mode)).await.ok();
             saved
                 .as_deref()

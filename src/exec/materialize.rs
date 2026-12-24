@@ -92,9 +92,9 @@ impl Query for Materialized {
     type Value = Vec<Placed>;
 
     async fn compute(cx: &mut Cx<'_>, key: &Self::Key) -> Result<Vec<Placed>, Failure> {
-        let (root, request, (_, store)) = key;
+        let (root, request, (mode, store)) = key;
         let outcome = cx.get::<Built>(key).await?;
-        let units = cx.get::<Plan>(&Plan::key(root, request)).await?;
+        let units = cx.get::<Plan>(&Plan::key(root, request, *mode)).await?;
         if request.tool.is_some() {
             let Some(unit) = units.roots.first().map(|unit| unit.index()) else {
                 return Ok(Vec::new());
@@ -440,7 +440,7 @@ impl Query for Program {
         let (root, request, (mode, store)) = key;
         let outcome = cx.get::<Built>(key).await?;
         let placed = cx.get::<Materialized>(key).await?;
-        let units = cx.get::<Plan>(&Plan::key(root, request)).await?;
+        let units = cx.get::<Plan>(&Plan::key(root, request, *mode)).await?;
         let (Some(file), Some(unit)) = (
             placed.first().and_then(|placed| placed.files.first()),
             units.roots.first().map(|root| root.index()),

@@ -763,6 +763,11 @@ impl Default for DepSpec {
 }
 
 impl Package {
+    /// Whether a check gives the crates of this member to Clippy: the project selects it, or the own `[lints]` name it.
+    pub(crate) fn linted(&self, project: bool) -> bool {
+        project && !self.apart || self.lints.iter().any(|lint| lint.tool == Some("clippy"))
+    }
+
     /// The features `start` and each entry that they turn on in the package. An implied feature counts as on.
     pub(crate) fn enabled<'n>(
         &self,

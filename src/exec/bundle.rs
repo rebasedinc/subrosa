@@ -71,8 +71,8 @@ impl Query for Bundled {
         let (root, request, (mode, store)) = key;
         cx.get::<Drift>(&root.dir.to_path_buf()).await?;
         let outcome = cx.get::<Built>(key).await?;
-        let units = cx.get::<Plan>(&Plan::key(root, request)).await?;
-        let whole = cx.get::<Plan>(&Plan::key(root, &request.whole())).await?;
+        let units = cx.get::<Plan>(&Plan::key(root, request, *mode)).await?;
+        let whole = cx.get::<Plan>(&Plan::key(root, &request.whole(), *mode)).await?;
         let lowering = cx.get::<Lowered>(&(root.clone(), request.clone(), *mode)).await?;
         let mut exec = executor(cx, (root, request, store), (&units, &lowering)).await?;
         exec.done.clone_from(&outcome.actions);

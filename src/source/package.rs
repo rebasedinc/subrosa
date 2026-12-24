@@ -558,7 +558,7 @@ async fn reads(
 ) -> Result<Vec<(String, String)>, Failure> {
     let key = (root.clone(), request.clone(), (Mode::Check, store.clone()));
     let outcome = cx.get::<Built>(&key).await?;
-    let units = cx.get::<Plan>(&Plan::key(root, request)).await?;
+    let units = cx.get::<Plan>(&Plan::key(root, request, Mode::Check)).await?;
     let lowering = cx.get::<Lowered>(&(root.clone(), request.clone(), Mode::Check)).await?;
     let mut actions = Vec::new();
     {

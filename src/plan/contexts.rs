@@ -8,22 +8,22 @@ use crate::{
         Interner, Names,
         hash::{FastMap, FastSet},
     },
-    project::{CrateKind, Dep, Entry, FeaturePolicy, Package, Project, Root, Target},
+    project::{CrateKind, Dep, Entry, FeaturePolicy, Package, Project, Target},
     toolchain::Toolchain,
 };
 
 /// The toolchain that a context selects ([`Request::toolchain`]): the build toolchain for a policy context, and that of
 /// its `rust-version` for an MSRV context. Its channel and capabilities decide what each compile of the
-/// context collects.
+/// context collects. Its key is that of the plan of the context.
 #[derive(Debug)]
 pub(crate) struct Compiler;
 
 impl Query for Compiler {
     const NAME: &'static str = "Compiler";
-    type Key = (Root, Request);
+    type Key = <super::Plan as Query>::Key;
     type Value = Toolchain;
 
-    async fn compute(cx: &mut Cx<'_>, (root, request): &(Root, Request)) -> Result<Toolchain, Failure> {
+    async fn compute(cx: &mut Cx<'_>, (root, request, _): &Self::Key) -> Result<Toolchain, Failure> {
         Ok((*request.toolchain(cx, root).await?).clone())
     }
 }

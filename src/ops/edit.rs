@@ -38,7 +38,7 @@ use crate::{
         fs::{DraftSources, Edit, apply_ordered, normal, slashed},
         rt,
     },
-    toolchain::Mode,
+    toolchain::{Mode, lower::Lints},
 };
 
 /// What `sr add` writes.
@@ -1655,6 +1655,7 @@ async fn required(runtime: &rt::Context, request: &Request<'_>, contexts: &mut q
                 outcomes.push(CheckedContext {
                     label,
                     outcome,
+                    severity: build.report.severity,
                     #[cfg(feature = "toolchain")]
                     edits: build.report.checked_edits,
                 });
@@ -1664,6 +1665,7 @@ async fn required(runtime: &rt::Context, request: &Request<'_>, contexts: &mut q
                 outcomes.push(CheckedContext {
                     label,
                     outcome: None,
+                    severity: Vec::new(),
                     #[cfg(feature = "toolchain")]
                     edits: Default::default(),
                 });
@@ -1724,6 +1726,8 @@ async fn required(runtime: &rt::Context, request: &Request<'_>, contexts: &mut q
 struct CheckedContext {
     label: String,
     outcome: Option<Shared<crate::exec::Outcome>>,
+    /// The lint levels of its compiles, by action.
+    severity: Vec<(u32, Lints)>,
     #[cfg(feature = "toolchain")]
     edits: project::lint::edits::Checked,
 }
@@ -1767,10 +1771,10 @@ fn suggestions(
             unknown.get_or_insert((label, "has no result of its check"));
             continue;
         };
-        for (_action, done) in outcome
-            .actions
-            .iter()
-            .enumerate()
+        // Clippy gives each fix of a crate that it checks in another action, so the compile by rustc confirms none.
+        let elsewhere = |i| (checked.severity.iter()).any(|(at, lints)| lints.elsewhere && *at as usize == i);
+        for (_action, done) in (outcome.actions.iter().enumerate())
+            .filter(|(i, _)| !elsewhere(*i))
             .filter_map(|(i, d)| Some((i, d.as_ref().filter(|d| !d.run)?)))
         {
             let recorded = (done.impure.is_none())

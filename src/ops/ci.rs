@@ -159,7 +159,7 @@ async fn planned(
     let (mut items, mut whole) = (Vec::new(), Vec::<(&str, u64)>::new());
     let mut unchecked = Vec::new();
     for wanted in wanted {
-        let key = crate::plan::Plan::key(root, &wanted.request);
+        let key = crate::plan::Plan::key(root, &wanted.request, wanted.mode);
         let units = session.engine.get::<crate::plan::Plan>(runtime, &key).await?;
         let builds = (recorded.get(&wanted.request.packages).into_iter().flatten())
             .filter(|(_, request, (mode, _))| *mode == wanted.mode && request.whole() == wanted.request);

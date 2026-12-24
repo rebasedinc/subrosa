@@ -7,7 +7,7 @@ use crate::{
     model::Interner,
     project::{self, DepClass, Project, Root},
     sys::rt,
-    toolchain::Toolchain,
+    toolchain::{Mode, Toolchain},
 };
 use std::{path::Path, sync::Arc};
 
@@ -183,7 +183,7 @@ impl Contexts {
         at: usize,
         since: Option<&str>,
     ) -> Result<Planned, Vec<Diagnostic>> {
-        let mode = crate::toolchain::Mode::Check;
+        let mode = Mode::Check;
         let Some(base) = since else {
             let plan = &self.contexts[at].request;
             return self
@@ -221,7 +221,7 @@ impl Contexts {
         let (mut plan, selection, warnings) = self.selected(runtime, (at, since), &store).await?;
         let full = plan == self.contexts[at].request;
         self.execution(runtime, &mut plan).await?;
-        let mode = crate::toolchain::Mode::Check;
+        let mode = Mode::Check;
         let options = (fail_fast, feed, None);
         let mut build = self
             .session
@@ -268,11 +268,19 @@ impl Contexts {
         Vec<Diagnostic>,
     > {
         let mut plan = self.contexts[at].request.clone();
-        let mode = crate::toolchain::Mode::Check;
-        let key = crate::plan::Plan::key(&self.root, &plan);
+        let mode = Mode::Check;
+        let key = crate::plan::Plan::key(&self.root, &plan, mode);
         // A shard of `sr ci` selects the roots of its items in the request of the context.
         let shard = match plan.selected {
-            Some(_) => Some(self.session.engine.get::<crate::plan::KeptIds>(runtime, &key).await?),
+            Some(_) => {
+                let selection = (key.0.clone(), key.1.clone());
+                Some(
+                    self.session
+                        .engine
+                        .get::<crate::plan::KeptIds>(runtime, &selection)
+                        .await?,
+                )
+            }
             None => None,
         };
         let toolchain = self.session.engine.get::<crate::plan::Compiler>(runtime, &key).await?;
@@ -352,7 +360,7 @@ impl Contexts {
         let store = self.session.store("read compiler evidence")?;
         let mut read = Vec::with_capacity(self.contexts.len());
         for (at, context) in self.contexts.clone().into_iter().enumerate() {
-            let key = crate::plan::Plan::key(&self.root, &context.request);
+            let key = crate::plan::Plan::key(&self.root, &context.request, Mode::Check);
             let units = self.session.engine.get::<crate::plan::Plan>(runtime, &key).await?;
             let compiler = self.session.engine.get::<crate::plan::Compiler>(runtime, &key).await?;
             let checked = self.checked[at].clone();
@@ -401,7 +409,7 @@ impl Contexts {
                 None => Vec::new(),
             });
         }
-        let mode = crate::toolchain::Mode::Check;
+        let mode = Mode::Check;
         let mut plan = context.request.clone();
         self.execution(runtime, &mut plan).await?;
         let key = ((*self.root).clone(), plan, (mode, store.to_path_buf()));
@@ -734,7 +742,7 @@ impl Contexts {
                 Some((_, Err(error))) => findings.push(found(error)),
                 Some((_, Ok(contexts))) => {
                     for context in contexts {
-                        let key = crate::plan::Plan::key(&self.root, &context.request);
+                        let key = crate::plan::Plan::key(&self.root, &context.request, Mode::Check);
                         let saved = self.session.engine.saved::<crate::plan::Compiler>(runtime, &key).await;
                         if saved.is_none_or(|toolchain| !toolchain.rustc.is_file()) {
                             let bound = context
@@ -844,7 +852,7 @@ impl Contexts {
         selected.dedup();
         let (mut planned, mut errors) = (Vec::new(), Vec::new());
         for (merged, alone) in crate::plan::feature_requests(&project, &self.every, &selected)? {
-            let key = crate::plan::Plan::key(&self.root, &merged);
+            let key = crate::plan::Plan::key(&self.root, &merged, Mode::Check);
             if let Ok(units) = self.session.engine.get::<crate::plan::Plan>(runtime, &key).await {
                 planned.push(units);
                 continue;
@@ -852,7 +860,7 @@ impl Contexts {
             // A merged request fails where each of its contexts plans when they enable two features of one group. Only
             // the errors of a single context count.
             for request in alone {
-                let key = ((*self.root).clone(), request);
+                let key = crate::plan::Plan::key(&self.root, &request, Mode::Check);
                 match self.session.engine.get::<crate::plan::Plan>(runtime, &key).await {
                     Ok(units) => planned.push(units),
                     Err(failed) => errors.extend(failed),
@@ -879,7 +887,7 @@ impl Contexts {
         let Some(unified) = unified.filter(|_| isolated.request.isolated) else {
             return Vec::new();
         };
-        let key = crate::plan::Plan::key(&self.root, &unified.request);
+        let key = crate::plan::Plan::key(&self.root, &unified.request, Mode::Check);
         match self.session.engine.get::<crate::plan::Plan>(runtime, &key).await {
             Ok(units) => crate::plan::borrowed(&units, &self.session.engine.names().read(), &unified.label()),
             Err(_) => Vec::new(),

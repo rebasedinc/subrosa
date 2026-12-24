@@ -241,7 +241,9 @@ pub fn check(package: &Package<'_>, contexts: &[Context<'_>]) -> Answer {
             let own = names.get(package.name.as_bytes());
             let label = context.label;
             let facts = context.known.iter().zip(context.owned).zip(context.nightly);
-            for (unit, ((known, owned), nightly)) in units.iter().zip(facts) {
+            // Clippy reads a crate that another unit of the context compiles.
+            for (unit, ((known, owned), nightly)) in units.iter().zip(facts).filter(|(unit, _)| unit.role != Role::Lint)
+            {
                 if Some(unit.package) != own {
                     features.extend(enabled(context, unit, (package.name, &entry.alias)));
                     continue;

@@ -10,7 +10,7 @@ use crate::{
     },
     format::json::Writer,
     model::{Interner, Sym, hash::FastMap},
-    plan::{Input, Lowered, Plan, Request, Unit, Units},
+    plan::{Input, Lowered, Plan, Request, Role, Unit, Units},
     project::{self, CrateKind, Rebase, Root, Selected},
     toolchain::{self, Lowering, Mode, Tool},
 };
@@ -63,7 +63,7 @@ impl Query for Editor {
     type Value = String;
 
     async fn compute(cx: &mut Cx<'_>, (root, request, (store, manifest)): &Self::Key) -> Result<String, Failure> {
-        let units = cx.get::<Plan>(&Plan::key(root, request)).await?;
+        let units = cx.get::<Plan>(&Plan::key(root, request, Mode::Check)).await?;
         let lowering = cx.get::<Lowered>(&(root.clone(), request.clone(), Mode::Check)).await?;
         let sysroot = sysroot(cx, root, &lowering).await?;
         let mut library = Vec::new();
@@ -117,7 +117,7 @@ fn wanted(units: &Units, lowering: &Lowering) -> Vec<bool> {
 
 /// Whether `unit` is the compile of a proc macro into its dynamic library.
 fn dylib(unit: &Unit) -> bool {
-    unit.crate_types.has(unit.kind, "proc-macro") && !unit.harness
+    unit.crate_types.has(unit.kind, "proc-macro") && !unit.harness && unit.role == Role::Host
 }
 
 /// The crates of the project file: the unit whose facts each crate takes, and the crate of each unit. Each crate of a

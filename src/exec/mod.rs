@@ -251,7 +251,7 @@ pub struct Report {
     pub(crate) checked_edits: project::lint::edits::Checked,
     /// The digest of each diagnostic in `rendered`, with whether it is denied.
     pub(crate) seen: FastSet<B3>,
-    /// The lint severity of each compile that denies a warning, by action.
+    /// The lint severity of each compile that denies a warning or leaves its lints to Clippy, by action.
     pub(crate) severity: Vec<(u32, Lints)>,
     /// The number of warnings in `rendered` that the lint severity denies.
     pub denied: usize,
@@ -448,7 +448,7 @@ impl Query for Built {
 
     async fn compute(cx: &mut Cx<'_>, (root, request, (mode, store)): &Self::Key) -> Result<Outcome, Failure> {
         report(cx, |report| report.fresh = true);
-        let units = cx.get::<Plan>(&Plan::key(root, request)).await?;
+        let units = cx.get::<Plan>(&Plan::key(root, request, *mode)).await?;
         let lowering = cx.get::<Lowered>(&(root.clone(), request.clone(), *mode)).await?;
         let mut exec = executor(cx, (root, request, store), (&units, &lowering)).await?;
         let previous = cx.previous::<Self>().await;
@@ -1008,7 +1008,7 @@ impl Query for Severity {
     type Value = Vec<(u32, Lints)>;
 
     async fn compute(cx: &mut Cx<'_>, (root, request, mode): &Self::Key) -> Result<Vec<(u32, Lints)>, Failure> {
-        let units = cx.get::<Plan>(&Plan::key(root, request)).await?;
+        let units = cx.get::<Plan>(&Plan::key(root, request, *mode)).await?;
         let lowering = cx.get::<Lowered>(&(root.clone(), request.clone(), *mode)).await?;
         let mut groups = String::new();
         if lowering.denies_lints() {
@@ -1471,7 +1471,12 @@ impl Report {
         let action = u32::try_from(index).unwrap_or(u32::MAX);
         let lints = (self.severity.binary_search_by_key(&action, |&(action, _)| action).ok())
             .map(|at| &self.severity[at].1)
-            .filter(|lints| reported.is_warning() && lints.denies(reported.code()));
+            .filter(|_| reported.is_warning());
+        // A linker message has no place in the source, so only the compile that links gives it.
+        if lints.is_some_and(|lints| lints.elsewhere) && reported.primary().is_some() {
+            return;
+        }
+        let lints = lints.filter(|lints| lints.denies(reported.code()));
         let denied = lints.is_some();
         if let Some(lints) = lints
             && !self.failed.contains(&lints.krate)

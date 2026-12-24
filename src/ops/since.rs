@@ -243,7 +243,7 @@ pub(crate) async fn select(
     } else {
         None
     };
-    let units = engine.get::<Plan>(runtime, &Plan::key(root, request)).await?;
+    let units = engine.get::<Plan>(runtime, &Plan::key(root, request, mode)).await?;
     let mut based = (0, 0);
     let decided = match comparison {
         Ok(_) if runtime_inputs => Err(Widened::Runtime),
@@ -337,7 +337,7 @@ async fn decide(
 ) -> Result<Result<(Vec<Option<Reason>>, Vec<Choice>), Widened>, Vec<Diagnostic>> {
     let changed = Changed::new(comparison);
     let mut planned: Vec<Read> = Vec::new();
-    let whole = Plan::key(root, request);
+    let whole = Plan::key(root, request, mode);
     planned.extend(engine.inputs::<Plan>(runtime, &whole).await.unwrap_or_default());
     let lowered = (root.clone(), request.clone(), mode);
     planned.extend(engine.inputs::<Lowered>(runtime, &lowered).await.unwrap_or_default());
@@ -563,7 +563,7 @@ async fn based(
     });
     let planned = async {
         let base = (*project::find(runtime, engine, &start).await?).clone();
-        let units = engine.get::<Plan>(runtime, &Plan::key(&base, request)).await?;
+        let units = engine.get::<Plan>(runtime, &Plan::key(&base, request, mode)).await?;
         let lowering = engine
             .get::<Lowered>(runtime, &(base.clone(), request.clone(), mode))
             .await?;

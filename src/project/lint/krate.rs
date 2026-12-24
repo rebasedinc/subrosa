@@ -304,7 +304,7 @@ pub(crate) async fn reports(runtime: &rt::Context, engine: &mut Engine, root: &R
     let last = (checked.into_iter()).find(|(at, request, mode)| at == root && *mode == Mode::Check && !request.once);
     let Some(key) = last else { return Ok(Vec::new()) };
     // These take no verification: an edit can select another toolchain, and its plan starts its compiler.
-    let units = engine.saved::<Plan>(runtime, &Plan::key(root, &key.1)).await;
+    let units = engine.saved::<Plan>(runtime, &Plan::key(root, &key.1, key.2)).await;
     let lowering = engine.saved::<Lowered>(runtime, &key).await;
     let (Some(units), Some(lowering)) = (units, lowering) else {
         return Ok(Vec::new());
@@ -316,7 +316,8 @@ pub(crate) async fn reports(runtime: &rt::Context, engine: &mut Engine, root: &R
     for (index, unit) in units.units.iter().enumerate() {
         // A build after the check can replace the plan alone. The package at the index then has no such crate.
         let abi = (lowering.package.get(index)).and_then(|&package| lowering.abi.get(package as usize));
-        let linted = abi.is_some_and(|abi| abi.clippy && abi.crates.contains(&(unit.kind, unit.krate)));
+        let linted =
+            abi.is_some_and(|abi| lowering.runs_clippy(index) && abi.crates.contains(&(unit.kind, unit.krate)));
         let program = !matches!(
             unit.kind,
             CrateKind::Test | CrateKind::Bench | CrateKind::Ui | CrateKind::Fuzz
@@ -390,7 +391,7 @@ pub(crate) async fn reports(runtime: &rt::Context, engine: &mut Engine, root: &R
             levels: levels.clone(),
             visibility,
         };
-        // One library can serve the host and the target.
+        // Two units of one crate can differ only in the libraries that they link.
         if keys.iter().all(|(_, (_, other))| *other != inputs) {
             keys.push((index, (Arc::clone(&root.dir), inputs)));
         }

@@ -500,7 +500,10 @@ impl Facts {
             Err(failure) => return Err(unchecked(runtime, &root.dir, failure).await),
         };
         // The query of the records planned and lowered the request, so these reads compute nothing.
-        let units = self.engine.get::<Plan>(runtime, &Plan::key(&key.0, &key.1)).await?;
+        let units = self
+            .engine
+            .get::<Plan>(runtime, &Plan::key(&key.0, &key.1, Mode::Check))
+            .await?;
         let lowering = (self.engine)
             .get::<Lowered>(runtime, &(key.0.clone(), key.1.clone(), Mode::Check))
             .await?;

@@ -3632,7 +3632,8 @@ mod build_abi {
     const FEATURES: &str = "--cfg feature=\"default\" --cfg feature=\"fast\"";
     const CHECKS: &str = "--check-cfg cfg(docsrs,test) --check-cfg cfg(feature, values(\"default\", \"fast\")) \
                   --check-cfg cfg(nightly) --check-cfg cfg(mode, values(\"a\", \"b\"))";
-    const LINTS: &str = "--warn=clippy::all --allow=dead_code --warn=unsafe_code --remap-path-prefix=<root>=.";
+    // rustc ignores the lint of Clippy that the fixture sets, so no compile gets it.
+    const LINTS: &str = "--allow=dead_code --warn=unsafe_code --remap-path-prefix=<root>=.";
     const EXTERNS: &str = "-L dependency=<closure>";
     const DERIVE: &str = "--extern derive=<derive ProcMacro>/libderive-#derive.so";
     const PACKAGE: &str = "CARGO_MANIFEST_DIR=<root> CARGO_MANIFEST_PATH=<root>/subrosa.toml CARGO_PKG_AUTHORS= \
@@ -4293,8 +4294,12 @@ fn actions_need_artifacts_and_final_actions_have_keys() {
     let (checked, check_keys, _) = graph(&scratch, &all, Mode::Check);
     let read = "<run app> Run, <app Lib> Metadata, <core2 Lib> Metadata, <derive ProcMacro> Library";
     assert_eq!(checked[1], format!("<app Bin>: needs [{read}] processes {incremental}"));
-    assert_eq!(check_keys[2], keys[2], "a host unit has one key in check and build");
-    assert_ne!(check_keys[3], keys[3], "a target unit checks");
+    let host = |key| check_keys.contains(key);
+    assert!(
+        keys[..3].iter().all(host),
+        "a host unit has one key in check and build: {check_keys:?}"
+    );
+    assert!(!check_keys.contains(&keys[3]), "a target unit checks");
     assert_eq!(graph(&lowering_fixture(), &all, Mode::Build).1, keys);
     let release = Request {
         profile: "release".to_owned(),

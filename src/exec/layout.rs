@@ -88,7 +88,7 @@ impl Query for TestLayout {
             return Ok(tested);
         }
         let outcome = cx.get::<Built>(key).await?;
-        let units = cx.get::<Plan>(&Plan::key(root, request)).await?;
+        let units = cx.get::<Plan>(&Plan::key(root, request, *mode)).await?;
         let lowering = cx.get::<Lowered>(&(root.clone(), request.clone(), *mode)).await?;
         let outline = cx.get::<project::Load>(root).await?;
         let selected = request.root_packages(None, outline.settings.default_members.as_deref())?;

@@ -301,7 +301,10 @@ async fn tested(
         return Ok((plan, false));
     };
     let units = (session.engine)
-        .get::<crate::plan::Plan>(runtime, &crate::plan::Plan::key(root, &plan.whole()))
+        .get::<crate::plan::Plan>(
+            runtime,
+            &crate::plan::Plan::key(root, &plan.whole(), crate::toolchain::Mode::Build),
+        )
         .await?;
     let mut chosen = crate::exec::chosen(&units, &session.engine.names().read(), selector);
     let taken = chosen.len();

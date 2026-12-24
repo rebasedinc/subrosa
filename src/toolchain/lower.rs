@@ -35,6 +35,8 @@ pub(crate) struct Lints {
     pub(crate) deny: Vec<String>,
     /// Whether the compile denies each warning.
     pub(crate) warnings: bool,
+    /// Whether Clippy checks the crate in another action, which gives each lint of its source.
+    pub(crate) elsewhere: bool,
 }
 
 impl Lints {
@@ -47,14 +49,19 @@ impl Lints {
     }
 }
 
-persist!(Lints { krate, deny, warnings });
+persist!(Lints {
+    krate,
+    deny,
+    warnings,
+    elsewhere
+});
 
 /// What the plan decides for the incremental slot of a compile.
 #[derive(Debug)]
 pub(crate) struct SlotPlan {
     /// The full identity of the unit and its selected compiler driver.
     pub(crate) unit: B3,
-    /// A metadata compile uses `check` or `clippy`. Both drivers use `build` when they emit code.
+    /// `check` or `clippy` for a compile that stops at metadata, by its driver, and `build` for one that makes code.
     pub(crate) mode: &'static str,
     /// Whether rustc writes through the link `out` of the slot.
     pub(crate) through: bool,
@@ -364,8 +371,7 @@ pub(crate) struct Abi {
     lints: Vec<Lint>,
     /// Whether it takes no lint of the root: `[lints] workspace = false`.
     apart: bool,
-    /// Whether each compile of the member runs Clippy in check mode: the root `[lints]` has a `clippy` table and cover
-    /// the member, or its own lints name a Clippy lint.
+    /// Whether a check gives the crates of the member to Clippy ([`Package::linted`]).
     pub(crate) clippy: bool,
     pub(crate) links: Option<Sym>,
     /// Whether it is a root package of the request.
@@ -422,8 +428,7 @@ impl Abi {
             checks: checks.iter().map(|check| cx.intern(check)).collect::<Result<_, _>>()?,
             lints: package.lints.clone(),
             apart: package.apart,
-            clippy: member
-                && ((clippy && !package.apart) || package.lints.iter().any(|lint| lint.tool == Some("clippy"))),
+            clippy: member && package.linted(clippy),
             links: package.links,
             primary,
             crates: (package.crates.iter())
@@ -1012,9 +1017,10 @@ impl Lowering {
         self.artifact_env(units, names, unit, out);
     }
 
-    /// Whether the compile of `unit` runs Clippy.
+    /// Whether the compile of `unit` runs Clippy. A compile that makes code takes rustc, so a build after a check reuses
+    /// it, and [`crate::plan::Role::Lint`] gives Clippy the crate.
     pub(crate) fn runs_clippy(&self, unit: usize) -> bool {
-        self.clippy.is_some() && self.abi[self.package[unit] as usize].clippy
+        self.clippy.is_some() && self.checks(unit) && self.abi[self.package[unit] as usize].clippy
     }
 
     /// Whether the compile of `unit` loads the fact collector: a check of a member that selects no backend.
@@ -2036,18 +2042,18 @@ impl Lowering {
         }
     }
 
-    /// Use root lints and same-name member overrides. Cargo breaks priority ties by descending name for Clippy. The lints
-    /// of rustdoc stay out, and with `rustdoc` those of Clippy stay out instead. subrosa owns `unused_crate_dependencies`,
-    /// so its level sets only the check of each package. A compile with no record, and each run of
-    /// rustdoc, leaves that level out too. With one, `--force-warn` comes first and wins.
+    /// Use root lints and same-name member overrides. Cargo breaks priority ties by descending name for Clippy. Each
+    /// driver takes the lints of rustc and its own. rustc ignores those of Clippy, so a change of one compiles nothing
+    /// again. subrosa owns `unused_crate_dependencies`, so its level sets only the check of each package. A compile with
+    /// no record, and each run of rustdoc, leaves that level out too. With one, `--force-warn` comes first and wins.
     fn member_lints(&self, unit: usize, rustdoc: bool) -> Vec<&Lint> {
         let abi = &self.abi[self.package[unit] as usize];
-        let owned = |lint: &Lint| lint.tool.is_none() && lint.name.replace('-', "_") == crate::format::rustc::OWNED;
         let clippy = !rustdoc && self.runs_clippy(unit);
         let mut lints = ordered_lints(&self.lints, &abi.lints, abi.apart, clippy);
-        lints.retain(|lint| match rustdoc {
-            true => lint.tool != Some("clippy") && !owned(lint),
-            false => lint.tool != Some("rustdoc") && (self.unused_externs[unit] || !owned(lint)),
+        lints.retain(|lint| match lint.tool {
+            None => !rustdoc && self.unused_externs[unit] || lint.name.replace('-', "_") != crate::format::rustc::OWNED,
+            Some("clippy") => clippy,
+            Some(_) => rustdoc,
         });
         lints
     }
@@ -2069,22 +2075,29 @@ impl Lowering {
     /// of `rustc -W help`, and of `rustdoc -W help` for the steps. rustc and rustdoc enforce `forbid` themselves.
     pub(crate) fn severity(&self, units: &Units, names: &Interner, groups: &str) -> Vec<(u32, Lints)> {
         let mut severity = Vec::new();
+        let clippy = (units.units.iter().enumerate()).filter(|(unit, _)| self.runs_clippy(*unit));
+        let clippy: Vec<&Unit> = clippy.map(|(_, unit)| unit).collect();
         for action in 0..self.len() + self.steps.len() {
             let (unit, run) = self.unit(action);
             let rustdoc = action >= self.len();
             if run || !units.units[unit].member() || !rustdoc && self.runs_clippy(unit) {
                 continue;
             }
-            let mut lints = Lints::default();
+            let own = &units.units[unit];
+            let mut lints = Lints {
+                elsewhere: clippy.iter().any(|other| units.same_crate(own, other)),
+                ..Lints::default()
+            };
+            if lints.elsewhere {
+                severity.push((u32::try_from(action).unwrap_or(u32::MAX), lints));
+                continue;
+            }
             let mut deny = FastSet::default();
             let policy = self.member_lints(unit, rustdoc);
             if policy.iter().any(|lint| lint.limit()) {
                 continue;
             }
             for lint in policy {
-                if lint.tool.is_some() && !rustdoc {
-                    continue;
-                }
                 let denied = lint.level == "deny";
                 if lint.tool.is_none() && lint.name == "warnings" {
                     lints.warnings = denied;

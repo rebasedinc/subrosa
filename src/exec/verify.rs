@@ -137,7 +137,7 @@ impl Query for Repeated {
         let (root, request, (mode, store)) = key;
         cx.get::<Drift>(&root.dir.to_path_buf()).await?;
         let outcome = cx.get::<Built>(key).await?;
-        let units = cx.get::<Plan>(&Plan::key(root, request)).await?;
+        let units = cx.get::<Plan>(&Plan::key(root, request, *mode)).await?;
         let lowering = cx.get::<Lowered>(&(root.clone(), request.clone(), *mode)).await?;
         let mut exec = executor(cx, (root, request, store), (&units, &lowering)).await?;
         exec.done.clone_from(&outcome.actions);

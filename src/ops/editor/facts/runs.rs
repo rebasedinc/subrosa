@@ -13,6 +13,7 @@ use crate::{
     plan::Plan,
     project::CrateKind,
     sys::rt,
+    toolchain::Mode,
 };
 
 /// A test, the tests of a module, or a program.
@@ -50,7 +51,10 @@ impl Facts {
         let (Some(holders), Some(key)) = (self.files.get(file), &self.key) else {
             return Err(declined("no current check result holds this file"));
         };
-        let units = self.engine.get::<Plan>(runtime, &Plan::key(&key.0, &key.1)).await;
+        let units = self
+            .engine
+            .get::<Plan>(runtime, &Plan::key(&key.0, &key.1, Mode::Check))
+            .await;
         let units = units.map_err(|_| declined("the plan failed"))?;
         let names = self.engine.names().read();
         let mut runs = Vec::new();

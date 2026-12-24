@@ -30,7 +30,7 @@ use crate::{
     resolve::{self, Bound, Owner, Solved},
     source::{Acquired, Tree, Trees},
     sys::fs::slashed,
-    toolchain::{self, Facts, Sanitizer, Selection},
+    toolchain::{self, Facts, Mode, Sanitizer, Selection},
 };
 
 /// What a plan builds.
@@ -404,6 +404,9 @@ pub enum Role {
     Host,
     /// The machine that runs the result.
     Target,
+    /// No machine: Clippy reads the source of a crate that a check also builds. No unit needs it, so the compile and
+    /// the run of a build script have one key in a check and in a build.
+    Lint,
 }
 
 impl Role {
@@ -412,6 +415,7 @@ impl Role {
         match self {
             Self::Host => "host",
             Self::Target => "target",
+            Self::Lint => "lint",
         }
     }
 }
@@ -688,7 +692,9 @@ impl Units {
                 }
             };
             for input in &unit.inputs {
-                if let Input::Link { unit: library, .. } = input {
+                if let Input::Link { unit: library, .. } = input
+                    && unit.role != Role::Lint
+                {
                     let need = needs[..index].get_mut(library.index())?;
                     need.0 |= matches!(unit.lto, Lto::Both | Lto::Object);
                     need.1 |= unit.lto != Lto::Object;
@@ -768,6 +774,46 @@ impl Units {
             }
         }
         seen
+    }
+
+    /// Whether `one` and `other` compile the same member crate for the same target, with equal features and cfg. A flag
+    /// such as `-Zsanitizer`, `panic` and the two kinds of checks set a cfg too.
+    pub(crate) fn same_crate(&self, one: &Unit, other: &Unit) -> bool {
+        let crate_of = |unit: &Unit| (unit.dir, unit.krate, unit.kind, unit.harness, unit.triple);
+        let features = |unit: &Unit| unit.features.iter().map(|feature| feature.0).collect::<Vec<_>>();
+        let settings = |unit: &Unit| {
+            let codegen = &self.codegen[unit.codegen.index()];
+            (
+                &codegen.rustflags,
+                codegen.panic,
+                codegen.debug_assertions,
+                codegen.overflow_checks,
+            )
+        };
+        one.member()
+            && other.member()
+            && crate_of(one) == crate_of(other)
+            && one.cfg == other.cfg
+            && features(one) == features(other)
+            && settings(one) == settings(other)
+    }
+
+    /// Whether a check builds each unit too: each unit of the host, each artifact file, and the libraries that they link.
+    pub(crate) fn built(&self) -> Vec<bool> {
+        let mut built: Vec<bool> = self.units.iter().map(|unit| unit.role == Role::Host).collect();
+        for file in self.units.iter().flat_map(Unit::files) {
+            built[file.index()] = true;
+        }
+        for (index, unit) in self.units.iter().enumerate().rev() {
+            if built[index] {
+                for input in &unit.inputs {
+                    if let Input::Link { unit, .. } = *input {
+                        built[unit.index()] = true;
+                    }
+                }
+            }
+        }
+        built
     }
 
     pub(crate) fn root_set(&self) -> BitSet<Unit> {
@@ -924,33 +970,33 @@ impl Query for FeatureNames {
 pub(crate) struct Plan;
 
 impl Plan {
-    /// The key of the plan of `request` at `root`: the request with no docs. So `sr doc` and `sr check` of one request
-    /// share one plan. Each reader of a plan takes its key here.
-    pub(crate) fn key(root: &Root, request: &Request) -> (Root, Request) {
+    /// The key of the plan of `request` at `root` in `mode`: the request with no docs. So `sr doc` and `sr check` of one
+    /// request share one plan. Only a check has the units of [`Role::Lint`]. Each reader of a plan takes its key here.
+    pub(crate) fn key(root: &Root, request: &Request, mode: Mode) -> (Root, Request, Mode) {
         let request = Request {
             docs: None,
             ..request.clone()
         };
-        (root.clone(), request)
+        (root.clone(), request, mode)
     }
 }
 
 impl Query for Plan {
     const NAME: &'static str = "Plan";
-    type Key = (Root, Request);
+    type Key = (Root, Request, Mode);
     type Value = Units;
 
-    async fn compute(cx: &mut Cx<'_>, key: &(Root, Request)) -> Result<Units, Failure> {
-        let (root, request) = key;
+    async fn compute(cx: &mut Cx<'_>, (root, request, mode): &Self::Key) -> Result<Units, Failure> {
+        let listed = (root.clone(), request.clone());
         if request.selected.is_some() {
-            let kept = cx.get::<KeptIds>(key).await?;
-            let whole = cx.get::<Self>(&(root.clone(), request.whole())).await?;
+            let kept = cx.get::<KeptIds>(&listed).await?;
+            let whole = cx.get::<Self>(&(root.clone(), request.whole(), *mode)).await?;
             return Ok(whole.pruned(&kept, request.tests && !request.crates.is_empty()));
         }
         // A request that names no feature needs no record of the names.
         let features = match request.features.is_empty() {
             true => None,
-            false => Some(cx.get::<FeatureNames>(key).await?),
+            false => Some(cx.get::<FeatureNames>(&listed).await?),
         };
         let named = features.as_ref().map_or(&[][..], |names| names.as_slice());
         // Resolve the fixture binaries as one build of their own. Start the test graph with its units.
@@ -975,7 +1021,7 @@ impl Query for Plan {
                 fixtures: true,
                 ..Request::default()
             };
-            (&tests, Some(cx.get::<Self>(&(root.clone(), bins)).await?))
+            (&tests, Some(cx.get::<Self>(&(root.clone(), bins, Mode::Build)).await?))
         } else {
             (request, None)
         };
@@ -1086,7 +1132,11 @@ impl Query for Plan {
                         &roots,
                         initial.as_deref(),
                     )?;
-                    return Ok(if request.deps { units.third_party() } else { units });
+                    return Ok(match mode {
+                        _ if request.deps => units.third_party(),
+                        Mode::Check => walk.lints(units, outline.settings.clippy),
+                        Mode::Build => units,
+                    });
                 }
                 Err(errors) => errors,
             };
@@ -3000,8 +3050,8 @@ impl Walk {
                 // information of the profile, as each other test does.
                 (Role::Host, Some(_)) if harness => Class::FirstParty,
                 (Role::Host, _) => Class::Host,
-                (Role::Target, Some(_)) => Class::FirstParty,
-                (Role::Target, None) => Class::Dependency,
+                (_, Some(_)) => Class::FirstParty,
+                (_, None) => Class::Dependency,
             };
             let mut setting = settings[6 * target.facts + class as usize + 3 * usize::from(unwind)];
             let own = tuned.iter().position(|name| *name == pkg.package.name);
@@ -3337,6 +3387,38 @@ impl Walk {
         }
         .with_lto()
         .expect("each planned unit follows its inputs and has a profile"))
+    }
+
+    /// Adds a root of [`Role::Lint`] for each crate that a check builds and that Clippy reads, unless a unit already
+    /// checks this crate with equal features and cfg. `clippy` is the setting of the project.
+    fn lints(&self, mut units: Units, clippy: bool) -> Units {
+        let names = self.names.read();
+        let mut built = units.built();
+        for index in 0..built.len() {
+            let unit = &units.units[index];
+            let checked =
+                || (units.units.iter().zip(&built)).any(|(other, built)| !built && units.same_crate(other, unit));
+            let package = (built[index] && unit.member()).then(|| &self.pkgs[self.members[&unit.package]].package);
+            let Some(package) = package.filter(|package| package.linted(clippy) && !checked()) else {
+                continue;
+            };
+            let mut lint = Unit {
+                role: Role::Lint,
+                lto: Lto::Object,
+                ..unit.clone()
+            };
+            lint.id = self.identify(
+                &names,
+                package,
+                &lint,
+                &units.codegen[lint.codegen.index()],
+                &units.units,
+            );
+            units.roots.push(id(units.units.len()));
+            units.units.push(lint);
+            built.push(false);
+        }
+        units
     }
 
     /// Whether the condition `condition` of a case of a `ui` crate of the kind `kind` holds in `node`: a

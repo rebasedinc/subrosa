@@ -42,7 +42,7 @@ impl Query for Lowered {
     type Value = Lowering;
 
     async fn compute(cx: &mut Cx<'_>, (root, request, mode): &(Root, Request, Mode)) -> Result<Lowering, Failure> {
-        let units = cx.get::<Plan>(&Plan::key(root, request)).await?;
+        let units = cx.get::<Plan>(&Plan::key(root, request, *mode)).await?;
         let outline = cx.get::<Load>(root).await?;
         let selection = request.selection(cx, root).await?;
         let platform = toolchain::platform(cx, selection.clone(), (request.triple()?, request.sanitizer)).await?;
@@ -57,7 +57,9 @@ impl Query for Lowered {
         let primary: FastSet<Sym> = {
             let names = cx.names().read();
             (units.roots.iter())
-                .map(|root| units.units[root.index()].package)
+                .map(|root| &units.units[root.index()])
+                .filter(|root| root.role != Role::Lint)
+                .map(|root| root.package)
                 .filter(|pkg| request.docs.as_ref().is_none_or(|docs| docs.names(names.text(*pkg))))
                 .collect()
         };
@@ -517,8 +519,8 @@ impl Lowering {
         selection: Selection,
         checks: &[bool],
     ) -> Result<(), Failure> {
-        self.builds = (units.units.iter().zip(checks))
-            .map(|(unit, &checks)| (self.mode == Mode::Build && !checks) || unit.role == Role::Host)
+        self.builds = (units.built().into_iter().zip(checks))
+            .map(|(built, &checks)| built || self.mode == Mode::Build && !checks)
             .collect();
         for unit in &units.units {
             let sanitizer = self.sanitizer_of(unit);
@@ -534,7 +536,6 @@ impl Lowering {
             for input in &unit.inputs {
                 if let Input::File { unit: producer, .. } = *input {
                     let artifact = &units.units[producer.index()];
-                    self.builds[producer.index()] = true;
                     if !self
                         .files
                         .iter()
@@ -549,16 +550,6 @@ impl Lowering {
                 }
             }
             cx.cooperate().await;
-        }
-        // A complete artifact needs the code of its Rust dependencies, through the same unit graph.
-        for (index, unit) in units.units.iter().enumerate().rev() {
-            if self.builds[index] {
-                for input in &unit.inputs {
-                    if let Input::Link { unit, .. } = *input {
-                        self.builds[unit.index()] = true;
-                    }
-                }
-            }
         }
         Ok(())
     }

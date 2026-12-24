@@ -659,7 +659,7 @@ fn sr_fmt_stdin_reads_the_settings_of_rustfmt() {
 }
 
 /// Contract: where the root `[lints]` has a `clippy` table, also an empty one, `sr check` runs the
-/// `clippy-driver` of the toolchain for each compile of a member, and `sr build` runs none. A warm check runs no
+/// `clippy-driver` of the toolchain for each crate of a member, and `sr build` runs none. A warm check runs no
 /// driver. A root `clippy.toml` checks again, also code that did not change, because the key holds the configuration. A
 /// second worktree of the same files reuses each check. The driver applies project levels before source overrides.
 /// A denied lint stops consumers of that crate. A lint of the group `cargo` gets the answer of `cargo metadata` from subrosa, and a

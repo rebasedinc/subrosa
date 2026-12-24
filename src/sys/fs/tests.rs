@@ -1199,3 +1199,19 @@ fn a_program_that_runs_stays_an_error_of_its_removal() {
     running.wait().unwrap();
     assert_eq!((removal, program.is_file()), (Err(ErrorKind::PermissionDenied), true));
 }
+
+/// Contract ([`super::grant`]): a grant succeeds while another one adds its entry to the same directory. Catches a read
+/// of the rights that ends with error 122, because an entry came between its two steps. A team compile then runs
+/// locally. Oracle: no call fails, by hand.
+#[cfg(windows)]
+#[test]
+fn a_grant_succeeds_beside_another_grant() {
+    let dir = crate::scratch::Scratch::new("grants").unwrap();
+    std::thread::scope(|scope| {
+        let other = scope.spawn(|| (0..300).try_for_each(|name| super::grant_as(&dir, Path::new(&name.to_string()))));
+        while !other.is_finished() {
+            super::grant(&dir).unwrap();
+        }
+        other.join().unwrap().unwrap();
+    });
+}

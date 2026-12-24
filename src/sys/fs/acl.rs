@@ -160,7 +160,7 @@ pub(crate) fn grant_compiler(
 #[expect(unsafe_code, reason = "Windows calls")]
 fn access(handle: windows_sys::Win32::Foundation::HANDLE, kind: i32, entries: &[(i32, &[u8], u32)]) -> io::Result<()> {
     use windows_sys::Win32::{
-        Foundation::{HLOCAL, LocalFree},
+        Foundation::{ERROR_INSUFFICIENT_BUFFER, HLOCAL, LocalFree},
         Security::{
             ACE_HEADER, ACL,
             Authorization::{
@@ -175,19 +175,27 @@ fn access(handle: windows_sys::Win32::Foundation::HANDLE, kind: i32, entries: &[
     };
     let failed = |code: u32| io::Error::from_raw_os_error(code.cast_signed());
     let (mut dacl, mut descriptor): (*mut ACL, PSECURITY_DESCRIPTOR) = (std::ptr::null_mut(), std::ptr::null_mut());
-    // SAFETY: the caller keeps the handle open. The call allocates the descriptor, which owns the DACL.
-    let code = unsafe {
-        GetSecurityInfo(
-            handle,
-            kind,
-            DACL_SECURITY_INFORMATION,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            &raw mut dacl,
-            std::ptr::null_mut(),
-            &raw mut descriptor,
-        )
-    };
+    // The call reads the size of the DACL, and then the DACL. This error says only that the DACL grew between the two,
+    // because another compile added its entry. A failed call gives no descriptor to free. The bound is 16 calls.
+    let mut code = ERROR_INSUFFICIENT_BUFFER;
+    for _ in 0..16 {
+        // SAFETY: the caller keeps the handle open. The call allocates the descriptor, which owns the DACL.
+        code = unsafe {
+            GetSecurityInfo(
+                handle,
+                kind,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &raw mut dacl,
+                std::ptr::null_mut(),
+                &raw mut descriptor,
+            )
+        };
+        if code != ERROR_INSUFFICIENT_BUFFER {
+            break;
+        }
+    }
     if code != 0 {
         return Err(failed(code));
     }

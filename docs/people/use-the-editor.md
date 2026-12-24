@@ -47,7 +47,9 @@ It needs no rustfmt. It supports most stable settings of `rustfmt.toml`. `SR8202
   unsaved edit of an open file can change declines and gives its reason, and its hints go away. Most new statements,
   imports and items change no other name. An edit of a macro, a module, a glob import or an attribute such as `derive`
   declines each name of the open files.
-- References and callers leave out a package that no check covered since its last change.
+- References, callers and implementations leave out a package that no check covered since its last change.
+- Implementations leave out an `impl` that a `derive` or another macro writes, and those of the standard library and
+  of dependencies.
 - Type errors appear when you save.
 - A rename needs each open file saved. A name that is new to the project usually needs no compile. For another name,
   the compiler first checks the renamed code in a copy of the project, which can take as long as a save check. The

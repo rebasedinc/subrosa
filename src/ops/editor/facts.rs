@@ -39,6 +39,7 @@ use crate::{
 mod calls;
 mod edit;
 mod hints;
+mod impls;
 mod imports;
 mod members;
 mod proof;
@@ -86,6 +87,8 @@ const OUTSIDE: &[&str] = &[
 pub(crate) enum Asked {
     /// The place of its definition.
     Definition,
+    /// Each impl of a trait or of a type, and each item that implements an item of a trait.
+    Implementations,
     /// Each place that names it, and the place of its definition when `true`.
     References(bool),
     /// Its signature or type, and its documentation.
@@ -284,9 +287,16 @@ pub(crate) struct Facts {
 fn empty(asked: Asked) -> Answer {
     match asked {
         Asked::Hover => Answer::Hover(None),
-        Asked::Definition | Asked::References(_) => Answer::Places(Vec::new()),
+        Asked::Definition | Asked::Implementations | Asked::References(_) => Answer::Places(Vec::new()),
         Asked::Item | Asked::Callers | Asked::Callees => Answer::Calls(asked, Vec::new()),
     }
+}
+
+/// `places` in the order of their files and starts, each one time: the lib and the test compile of a crate give each one.
+fn ordered(mut places: Vec<Located>) -> Vec<Located> {
+    places.sort_by(|a, b| (&a.file, a.range.start, a.range.end).cmp(&(&b.file, b.range.start, b.range.end)));
+    places.dedup();
+    places
 }
 
 /// The text of the document `file` of `open`.
@@ -594,7 +604,7 @@ impl Facts {
 
     /// The answer of `asked` for the name that holds byte `at` of `file`, among the documents `open`. An edit inside one
     /// function body keeps each answer outside that body, and rsc answers the local names of that function ([`Edit`]).
-    /// References and callers come from each member that can name the item.
+    /// References, implementations and callers come from each member that can name the item.
     ///
     /// # Errors
     ///
@@ -629,7 +639,7 @@ impl Facts {
             }
             (Position::Local { .. } | Position::Nothing, _) => return Ok(empty(asked)),
         };
-        if matches!(asked, Asked::References(_) | Asked::Callers)
+        if matches!(asked, Asked::References(_) | Asked::Implementations | Asked::Callers)
             && let Some(definition) = self.defining(file, at)
         {
             self.reaching(runtime, &definition).await?;
@@ -753,7 +763,12 @@ impl Facts {
                 Answer::Places(place.into_iter().collect())
             }
             (Asked::References(declaration), _) => Answer::Places(self.references(&found, declaration)),
-            (Asked::Item | Asked::Callers | Asked::Callees, Target::Binding(_)) => empty(asked),
+            (Asked::Implementations, Target::Definition(index)) => {
+                Answer::Places(self.implementations(runtime, collected, index).await)
+            }
+            (Asked::Implementations | Asked::Item | Asked::Callers | Asked::Callees, Target::Binding(_)) => {
+                empty(asked)
+            }
             (Asked::Item | Asked::Callers | Asked::Callees, Target::Definition(index)) => {
                 Answer::Calls(asked, self.calls(collected, index, asked))
             }
@@ -895,7 +910,7 @@ impl Facts {
                 return Err(declined("the type of a local of an edited function needs a save")
                     .help("save the file, then ask again"));
             }
-            Asked::Item | Asked::Callers | Asked::Callees => empty(asked),
+            Asked::Implementations | Asked::Item | Asked::Callers | Asked::Callees => empty(asked),
         })
     }
 
@@ -1054,9 +1069,7 @@ impl Facts {
                 }
             }
         }
-        places.sort_by(|a, b| (&a.file, a.range.start, a.range.end).cmp(&(&b.file, b.range.start, b.range.end)));
-        places.dedup();
-        places
+        ordered(places)
     }
 
     /// Markdown for `target` of `collected`, as rust-analyzer shows it: the type of a binding, or the parent path, the

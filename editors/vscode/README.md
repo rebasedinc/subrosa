@@ -7,8 +7,8 @@ of Subrosa.
 
 - Syntax errors, highlighting, folding, selection ranges, document symbols and formatting while you type.
 - The compiler check of each save: rustc and Clippy diagnostics, with the fixes that they suggest as quick fixes.
-- Go to definition, find references, call hierarchy, workspace symbols and hover, from the compiler facts of the saved
-  check.
+- Go to definition and implementation, find references, call hierarchy, workspace symbols and hover, from the compiler
+  facts of the saved check.
 - Completion of paths, names in scope and members after `.`. Completion and quick fixes import a name that is not in
   scope.
 - Signature help, and inlay hints for types, parameter names and the ends of long blocks.
@@ -43,7 +43,9 @@ of Subrosa.
   unsaved edit of an open file can change declines and gives its reason, and its hints go away. Most new statements,
   imports and items change no other name. An edit of a macro, a module, a glob import or an attribute such as `derive`
   declines each name of the open files.
-- References and callers leave out a package that no check covered since its last change.
+- References, callers and implementations leave out a package that no check covered since its last change.
+- Implementations leave out an `impl` that a `derive` or another macro writes, and those of the standard library and
+  of dependencies.
 - Type errors show on save, not while you type.
 - A rename needs each open file saved. A name that is new to the project usually needs no compile. For another name,
   the compiler first checks the renamed code in a copy of the project, which can take as long as a save check. The

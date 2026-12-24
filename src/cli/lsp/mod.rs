@@ -148,6 +148,7 @@ impl Coded {
             "textDocument/completion" => Ok(Some(Self::Complete(position()?))),
             "textDocument/definition" => at(Asked::Definition),
             "textDocument/hover" => at(Asked::Hover),
+            "textDocument/implementation" => at(Asked::Implementations),
             "textDocument/inlayHint" => {
                 let range = object(&call.params, ["range"]).and_then(|p| object(p[0]?, ["start", "end"]));
                 let [start, end] = range.ok_or(Fault::PARAMS)?.map(|point| point.and_then(text::position));
@@ -1152,6 +1153,7 @@ pub(super) async fn code(
         ("callers", Some(at)) => Coded::At(Asked::Callers, at),
         ("definition", Some(at)) => Coded::At(Asked::Definition, at),
         ("references", Some(at)) => Coded::At(Asked::References(true), at),
+        ("implementations", Some(at)) => Coded::At(Asked::Implementations, at),
         ("hover", Some(at)) => Coded::At(Asked::Hover, at),
         ("symbols", None) => Coded::Symbols(parsed.value("query").unwrap_or_default().to_owned()),
         _ => {

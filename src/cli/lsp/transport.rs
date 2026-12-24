@@ -160,6 +160,7 @@ fn initialize(encoding: Encoding, versioned: bool) -> String {
         "documentSymbolProvider",
         "foldingRangeProvider",
         "hoverProvider",
+        "implementationProvider",
         "inlayHintProvider",
         "referencesProvider",
         "selectionRangeProvider",

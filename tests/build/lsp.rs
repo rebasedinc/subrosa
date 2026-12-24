@@ -2276,6 +2276,76 @@ fn a_call_hierarchy_lists_the_callers_and_the_calls() {
     server.close();
 }
 
+/// Contract: after a check, the implementations of a trait are its impls in each member that can name it, also in a
+/// member with no open document. Those of a type are its impls, also behind a reference, and those of an item of a trait
+/// are the items of its impls. The place of an impl is the name of its self type, or the first token of a type with no
+/// name. Another name has none. An unsaved edit moves each place, and `sr query code` gives an agent the same places.
+/// Catches an impl in another member that the list loses, an impl that names the trait in a bound or the type in a generic
+/// argument, an impl that the lib and the test compile give two times, and a place that an edit does not move.
+/// Oracle: the line and the columns of each name, counted by hand in the two sources.
+#[test]
+fn the_implementations_of_a_name_are_its_impls() {
+    let root = Scratch::new("lsp-impls");
+    let util = "pub trait Shape {\n    fn area(&self) -> u32;\n}\n\npub struct Square(pub u32);\n\nimpl Square {\n    \
+                pub fn new() -> Self {\n        Self(1)\n    }\n}\n\nimpl Shape for Square {\n    fn area(&self) -> u32 {\n        \
+                self.0\n    }\n}\n\nimpl<T: Shape> Shape for Vec<T> {\n    fn area(&self) -> u32 {\n        \
+                self.iter().map(Shape::area).sum()\n    }\n}\n\nimpl From<Square> for u32 {\n    \
+                fn from(square: Square) -> Self {\n        square.0\n    }\n}\n\nimpl Shape for &Square {\n    \
+                fn area(&self) -> u32 {\n        (**self).area()\n    }\n}\n\nimpl Shape for (Square, Square) {\n    \
+                fn area(&self) -> u32 {\n        self.0.area() + self.1.area()\n    }\n}\n";
+    let app = "use util::{Shape, Square};\n\nstruct Unit;\n\nimpl Shape for Unit {\n    fn area(&self) -> u32 {\n        1\n    }\n}\n\n\
+               fn main() {\n    println!(\"{}\", Unit.area() + Square::new().area());\n}\n";
+    root.write("util/src/lib.rs", util);
+    root.write("app/src/main.rs", app);
+    let (lib, main) = (uri(&root, "util/src/lib.rs"), uri(&root, "app/src/main.rs"));
+    let mut server = Server::new(&root);
+    server.initialize("utf-16");
+    // The check of `app` covers `util`. Only the document of `util` is open after it.
+    server.saves(&main, app);
+    server.notify(
+        "textDocument/didClose",
+        &format!(r#"{{"textDocument":{{"uri":"{main}"}}}}"#),
+    );
+    server.notify("textDocument/didOpen", &opened(&lib, util));
+    let places = |app: Option<(u8, (u8, u8))>, own: &[(u8, (u8, u8))]| {
+        let place = |uri: &str, &(line, columns): &(u8, (u8, u8))| {
+            format!(r#"{{"uri":"{uri}","range":{}}}"#, range(line, columns))
+        };
+        let app = app.iter().map(|at| place(&main, at));
+        let all: Vec<String> = app.chain(own.iter().map(|at| place(&lib, at))).collect();
+        Json::parse(&format!("[{}]", all.join(",")))
+    };
+    let of_shape = |line: u8| {
+        let own = [(12, (15, 21)), (18, (25, 28)), (30, (16, 22)), (36, (15, 16))];
+        places(Some((4, (15, 19))), &own.map(|(at, columns)| (at + line, columns)))
+    };
+    let of_area = [13, 19, 31, 37].map(|line| (line, (7, 11)));
+    for (line, column, expected) in [
+        (0, 11, of_shape(0)),
+        (4, 12, places(None, &[(6, (5, 11)), (12, (15, 21)), (30, (16, 22))])),
+        (1, 8, places(Some((5, (7, 11))), &of_area)),
+        (38, 16, places(Some((5, (7, 11))), &of_area)),
+        (7, 12, places(None, &[])),
+    ] {
+        let found = server.call(
+            "textDocument/implementation",
+            &format!("{{{}}}", at(&lib, line, column)),
+        );
+        assert_eq!(found.get("result"), &expected, "{line}:{column}");
+    }
+    let path = root.0.join("util/src/lib.rs");
+    let args = ["query", "code", "--operation", "implementations", "--position", "0,11"];
+    let output = root.sr(&[&args[..], &[path.to_str().unwrap()]].concat());
+    assert_eq!(output.status.code(), Some(0));
+    let agent = Json::parse(String::from_utf8(output.stdout).unwrap().trim_end());
+    assert_eq!(agent.get("result"), &of_shape(0));
+    let edited = util.replacen("Self(1)", "let side = 1;\n        Self(side)", 1);
+    server.notify("textDocument/didChange", &changed(&lib, 2, &edited));
+    let found = server.call("textDocument/implementation", &format!("{{{}}}", at(&lib, 0, 11)));
+    assert_eq!(found.get("result"), &of_shape(1));
+    server.close();
+}
+
 /// Contract: while the arguments of a call are typed, signature help gives the signature of the function, the method, the
 /// tuple struct or the tuple variant that it calls, with the place of each parameter, the number of the present argument
 /// and the documentation. The text is that of the current file, also for an item that no save knows. A method call has no

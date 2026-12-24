@@ -1599,8 +1599,8 @@ fn sr_fix_rolls_back_a_round_that_adds_an_error() {
 /// In `split`, the moved entry joins the `[test-deps]` entry of another condition in a platform array. In `merged`, the
 /// `[test-deps]` entry of the same condition takes the feature and the default features of the moved entry. In
 /// `forked`, `[test-deps]` takes the alias from another package for a condition that never holds with the host, so the
-/// move is SR1031, and SR4017 stays. The command
-/// fails. Catches a fix from the facts of a part of the contexts, a fix of each entry of a platform array for one
+/// move is SR1031, and SR4017 stays. The command fails and gives the error of `broken`.
+/// Catches a fix from the facts of a part of the contexts, a fix of each entry of a platform array for one
 /// unused entry, the SR1031 that skipped such an entry or a move beside another condition (2026-12-04), a move that
 /// takes a feature or the entry from the doctests, a platform array of two sources, and a silent pass. Oracle: the
 /// fixture, by hand: the host is Unix or Windows, so one entry of each array applies, and no source uses `spare`.
@@ -1700,7 +1700,17 @@ fn sr_fix_writes_only_what_each_context_confirms() {
         format!("SR4017 split/subrosa.toml set test-deps.spare = {joined}"),
     ];
     assert_eq!(rounds, [(1, true, fixes)], "{stdout}");
-    let found: Vec<String> = (records(&stdout, "diagnostic").into_iter().map(Json::parse))
+    let diagnostics: Vec<Json> = records(&stdout, "diagnostic").into_iter().map(Json::parse).collect();
+    // The library and its test harness.
+    let errors = diagnostics
+        .iter()
+        .map(|record| record.get("message").get("message").text());
+    assert_eq!(
+        errors.filter(|text| !text.is_empty()).collect::<Vec<_>>(),
+        ["extra"; 2],
+        "{stdout}"
+    );
+    let found: Vec<String> = (diagnostics.iter())
         .filter(|record| record.get("code").text().starts_with("SR"))
         .map(|record| {
             let fields = ["code", "severity", "message"].map(|key| record.get(key).text().to_owned());
@@ -1728,6 +1738,8 @@ fn sr_fix_writes_only_what_each_context_confirms() {
         [
             "SR1031 warning subrosa fixes no `deps.spare` in `forked/subrosa.toml` its fix moves it to `[test-deps]`, \
              which takes its alias from another package or source"
+                .to_owned(),
+            "SR5003 error build failed · 2 crates had errors (broken, broken) in context `broken: feature:extra`"
                 .to_owned(),
             doctests("arrays"),
             unmet("arrays"),

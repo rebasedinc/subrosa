@@ -1561,6 +1561,11 @@ pub async fn fix(
         fixed.diagnostics.extend([failed].into_iter().chain(stopped));
         break;
     }
+    // A failure holds for its revision, and only the check that ran the action reports its errors. So the check that
+    // the command reports runs in the next one.
+    if !checked.errors.is_empty() {
+        contexts.parts().0.engine.next_revision();
+    }
     skipped.dedup();
     fixed.diagnostics.splice(0..0, skipped);
     fixed

@@ -854,7 +854,7 @@ fn a_new_request_batches_the_inputs_of_a_saved_subtree() {
     let stats = spans
         .iter()
         .filter(|span| span.category == "job" && span.name == "stat");
-    assert_eq!(stats.count(), 2, "one batch for the directory and 128 files");
+    assert_eq!(stats.count(), 3, "one batch for the directory and 128 files");
 }
 
 /// Contract (`Engine::stat_ahead`): a revision stats each path once, whatever the number of inputs that watch it, in

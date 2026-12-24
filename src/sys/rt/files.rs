@@ -205,31 +205,26 @@ impl Context {
         &self,
         paths: &mut impl Iterator<Item = P>,
     ) -> Vec<(P, io::Result<Metadata>)> {
-        // Share a short final batch between the workers. Small batches still fit in one job.
-        let per_job = paths.size_hint().1.map_or(STAT_BATCH, |remaining| {
-            remaining.div_ceil(WORKERS).clamp(BATCH, STAT_BATCH)
-        });
-        let stats = self.start_batch("stat", per_job, paths, |path| {
+        let stats = self.start_lookups("stat", paths, |path| {
             let metadata = fs::metadata(path.borrow());
             (path, metadata)
         });
         stats.await.finish().await
     }
 
-    /// The reply of the native lookup of each path and call of at most one batch, in order ([`fs::observed`]). The
-    /// caller keeps the rest.
-    pub(crate) async fn observed_many(
+    /// Starts `look` for each input of at most one batch. An input takes one lookup and no buffer. The caller keeps the
+    /// rest.
+    pub(crate) async fn start_lookups<I: Send + 'static, T: Send + 'static>(
         &self,
-        lookups: &mut impl Iterator<Item = (PathBuf, crate::format::trace::Call)>,
-    ) -> Vec<((PathBuf, crate::format::trace::Call), Option<B3>)> {
-        let per_job = lookups.size_hint().1.map_or(STAT_BATCH, |remaining| {
+        name: &'static str,
+        inputs: &mut impl Iterator<Item = I>,
+        look: impl Fn(I) -> T + Clone + Send + 'static,
+    ) -> Batch<T> {
+        // Share a short final batch between the workers. Small batches still fit in one job.
+        let per_job = inputs.size_hint().1.map_or(STAT_BATCH, |remaining| {
             remaining.div_ceil(WORKERS).clamp(BATCH, STAT_BATCH)
         });
-        let replies = self.start_batch("native", per_job, lookups, |(path, call)| {
-            let reply = fs::observed(&path, call);
-            ((path, call), reply)
-        });
-        replies.await.finish().await
+        self.start_batch(name, per_job, inputs, look).await
     }
 
     /// Starts reading at most one batch of paths, each placed as [`Context::read`] places it. The caller keeps the rest.

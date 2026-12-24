@@ -166,7 +166,7 @@ fn finished_file_operations_release_workers_before_their_results_are_read() {
 /// Contract: a claim wait retains its capacity, but no CPU token or file worker.
 /// Metadata and full-result waits follow this rule. Cancellation and drop join each helper before root shutdown.
 /// Catches shared worker admission and detached waits.
-/// Oracle: both file workers meet at a barrier, all CPU tokens remain free, and shutdown precedes the holder's release.
+/// Oracle: two file workers meet at a barrier, all CPU tokens remain free, and shutdown precedes the holder's release.
 #[test]
 fn claim_waits_leave_workers_free_and_end_before_their_holder() {
     let dir = std::env::temp_dir().join(format!("sr-rt-claims-{}", std::process::id()));
@@ -307,21 +307,23 @@ fn a_writer_past_its_budget_fails_and_keeps_the_failure() {
     );
 }
 
-/// Blocking work yields to the root and admits at most two jobs. Dropping a waiter retains its job's capacity. The
-/// root waits for that job before `run` returns. Two blocking threads and one compute thread progress separately from
+/// Blocking work yields to the root and admits one job for each worker. Dropping a waiter retains its job's capacity.
+/// The root waits for that job before `run` returns. The file workers and one compute thread progress separately from
 /// the root. Buffers retain byte capacity through sharing and cancellation. Size hints never truncate reads. Growth
 /// charges both allocations until it releases the old buffer. Batches borrow queued inputs until admission and return
-/// at most 128 results in order. A small job runs on the root thread until the root has spent one turn on inline
+/// at most 256 results in order. A small job runs on the root thread until the root has spent one turn on inline
 /// jobs. Then it runs on a worker, and the next park of the root starts a new turn. Catches oversized or late inline
 /// work and small work never running inline. Catches parks failing to end turns, eager cloning, shared admission,
-/// early release, and detached shutdown. A compiler with a token must start preparation even when both
-/// file workers have other jobs.
+/// early release, and detached shutdown. A compiler with a token must start preparation even when each
+/// file worker has another job.
 #[test]
 fn blocking_jobs_retain_capacity_and_root_ownership_after_drop() {
     let (started, starts) = mpsc::channel();
     let (release_first, first_gate) = mpsc::channel();
     let (release_second, second_gate) = mpsc::channel();
     let (finished, finishes) = mpsc::channel();
+    let (release_others, others_gate) = mpsc::channel::<()>();
+    let others_gate = Arc::new(super::Mutex::new(others_gate));
     let timeout = Duration::from_secs(5);
     let (closing, close_started) = mpsc::channel();
     let (closed, close_finished) = mpsc::channel();
@@ -330,7 +332,7 @@ fn blocking_jobs_retain_capacity_and_root_ownership_after_drop() {
         runtime.run(async move |context| {
             let root_thread = thread::current().id();
             let accepted = Cell::new(0);
-            let mut inputs = (0..257).inspect(|_| accepted.set(accepted.get() + 1));
+            let mut inputs = (0..513).inspect(|_| accepted.set(accepted.get() + 1));
             let added = context
                 .start_batch("add", BATCH, &mut inputs, |value| (value + 1, thread::current().id()))
                 .await
@@ -338,13 +340,13 @@ fn blocking_jobs_retain_capacity_and_root_ownership_after_drop() {
                 .await;
             assert_eq!(
                 added.iter().map(|&(value, _)| value).collect::<Vec<_>>(),
-                (1..=128).collect::<Vec<_>>()
+                (1..=256).collect::<Vec<_>>()
             );
             assert!(
                 added.iter().all(|&(_, thread)| thread != root_thread),
                 "a large batch runs on workers"
             );
-            assert_eq!(accepted.get(), 128);
+            assert_eq!(accepted.get(), 256);
             let spend = || (thread::current().id(), thread::sleep(INLINE)).0;
             assert_eq!(context.blocking(0, spend).await, root_thread);
             assert_ne!(context.blocking(0, || thread::current().id()).await, root_thread);
@@ -368,9 +370,20 @@ fn blocking_jobs_retain_capacity_and_root_ownership_after_drop() {
                 finished.send(22).unwrap();
                 22
             }));
+            let mut others: Vec<_> = (2..super::WORKERS)
+                .map(|_| {
+                    let gate = Arc::clone(&others_gate);
+                    Box::pin(context.blocking(INLINE_BYTES + 1, move || {
+                        gate.lock().recv_timeout(Duration::from_secs(30)).unwrap_err()
+                    }))
+                })
+                .collect();
             poll_fn(|cx| {
                 assert!(matches!(first.as_mut().poll(cx), Poll::Pending));
                 assert_eq!(second.as_mut().poll(cx), Poll::Pending);
+                for other in &mut others {
+                    assert_eq!(other.as_mut().poll(cx), Poll::Pending);
+                }
                 Poll::Ready(())
             })
             .await;
@@ -400,11 +413,10 @@ fn blocking_jobs_retain_capacity_and_root_ownership_after_drop() {
                 Poll::Ready(())
             })
             .await;
-            assert_eq!(accepted.get(), 128);
+            assert_eq!(accepted.get(), 256);
             drop(queued);
-            assert_eq!(inputs.next(), Some(128));
-            drop(first);
-            drop(second);
+            assert_eq!(inputs.next(), Some(256));
+            drop((first, second, others));
             let error = buffers.read(Cursor::new(b"123456789"), 9).unwrap_err();
             assert_eq!(error.kind(), ErrorKind::OutOfMemory);
             assert_eq!(error.to_string(), "file buffer limit exceeded (16 bytes)");
@@ -433,18 +445,19 @@ fn blocking_jobs_retain_capacity_and_root_ownership_after_drop() {
         Err(RecvTimeoutError::Timeout)
     );
     release_second.send(()).unwrap();
+    drop(release_others);
     close_finished.recv_timeout(timeout).unwrap();
     assert_eq!(finishes.recv_timeout(timeout).unwrap(), 22);
     closer.join().unwrap();
 }
 
 /// Contract: a batch holds a worker only for each job that it runs. A filter promises no input in its size hint, so a
-/// batch of two inputs of a filter over 1000 values runs one job on one worker, and the other worker stays free. Catches
+/// batch of two inputs of a filter over 1000 values runs one job on one worker, and each other worker stays free. Catches
 /// a batch that takes a worker for each chunk that the upper size hint allows: a small prefetch then stops each other
-/// file job until its own job ends. Oracle: the two workers of a root (`WORKERS`). While the job of the batch waits for
-/// the test, a file job runs on the other worker and returns.
+/// file job until its own job ends. Oracle: 1000 values promise a job for each worker of a root (`WORKERS`). While the job
+/// of the batch waits for the test, a file job runs on another worker and returns.
 #[test]
-fn a_small_batch_of_a_filter_leaves_the_other_worker_free() {
+fn a_small_batch_of_a_filter_leaves_each_other_worker_free() {
     Runtime::new().unwrap().run(async |context| {
         let (release, gate) = mpsc::channel::<()>();
         let gate = Arc::new(super::Mutex::new(gate));
@@ -460,7 +473,7 @@ fn a_small_batch_of_a_filter_leaves_the_other_worker_free() {
         let batch = context.start_batch("wait", BATCH, &mut inputs, wait).await;
         let other = tokio::time::timeout(Duration::from_secs(10), context.blocking(INLINE_BYTES + 1, || 7)).await;
         drop(release);
-        assert_eq!(other.ok(), Some(7), "the batch of one job holds both workers");
+        assert_eq!(other.ok(), Some(7), "the batch of one job holds each worker");
         assert_eq!(batch.finish().await, [0, 500]);
     });
 }

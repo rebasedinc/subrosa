@@ -170,12 +170,12 @@ fn a_saved_path_set_batches_file_and_kind_checks_in_record_order() {
     let jobs = spans
         .iter()
         .filter(|span| span.category == "job" && span.name == "digest");
-    assert_eq!(jobs.count(), 2, "split the 128 source reads between the file workers");
+    assert_eq!(jobs.count(), 4, "split the 128 source reads between the file workers");
     let stats = spans
         .iter()
         .skip_while(|span| span.name != "test-Paths")
         .filter(|span| span.category == "job" && span.name == "stat");
-    assert_eq!(stats.count(), 2, "one batch for 128 files and 128 absent modules");
+    assert_eq!(stats.count(), 4, "one batch for 128 files and 128 absent modules");
 }
 
 /// A workspace: a library `util` with one warning, a library `mid` that re-exports it, and a binary `app` that calls

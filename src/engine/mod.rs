@@ -99,13 +99,6 @@ pub trait Query: 'static {
     fn watched(_key: Self::Key) -> Option<PathBuf> {
         None
     }
-
-    /// For an input that verifies by value with one native lookup: the path and the call of the lookup that `compute`
-    /// makes. Verification makes the lookup of each such input ahead, in batches on worker threads
-    /// (`Engine::stat_ahead`), and `compute` takes its reply (`Cx::native_ahead`).
-    fn native(_key: Self::Key) -> Option<(PathBuf, crate::format::trace::Call)> {
-        None
-    }
 }
 
 /// An immutable query value shared by the engine, workers, and its readers.
@@ -256,7 +249,6 @@ pub struct Kind {
     verify_value: bool,
     kept: bool,
     watched: fn(&[u8]) -> Option<PathBuf>,
-    native: fn(&[u8]) -> Option<(PathBuf, crate::format::trace::Call)>,
     describe: fn(&[u8]) -> String,
 }
 
@@ -271,7 +263,6 @@ impl Kind {
             verify_value: Q::INPUT && Q::VERIFY_VALUE,
             kept: Q::KEPT,
             watched: watched::<Q>,
-            native: native::<Q>,
             describe: describe::<Q>,
         }
     }
@@ -558,6 +549,8 @@ pub struct Engine {
     /// at a path that an earlier pass statted takes that stat, so a revision stats a path once ([`Engine::stat_ahead`]).
     /// A path that the run writes or links leaves it.
     taken: FastMap<PathBuf, io::Result<Metadata>>,
+    /// The stats of the last pass, which enter `taken` when a later pass or a write of the run needs them.
+    fresh: Vec<(PathBuf, io::Result<Metadata>)>,
     taken_capacity: Vec<rt::Reservation>,
     /// A node identifies the exact path bytes and call. `PathBuf` equality drops a trailing slash.
     native_same: model::BitSet<Node>,
@@ -1037,6 +1030,7 @@ impl Engine {
             ahead_dirs: FastMap::default(),
             ahead: Vec::new(),
             taken: FastMap::default(),
+            fresh: Vec::new(),
             taken_capacity: Vec::new(),
             native_same: model::BitSet::new(0),
             natives: FastMap::default(),
@@ -1272,6 +1266,7 @@ impl Engine {
     fn drop_ahead(&mut self) {
         self.ahead.clear();
         self.taken.clear();
+        self.fresh.clear();
         self.taken_capacity.clear();
         self.native_same.clear();
         self.natives.clear();
@@ -1300,6 +1295,7 @@ impl Engine {
     /// Drops the stats that this revision took of `path` and of its directory, in each spelling of its root. So a later
     /// pass of the revision stats them again ([`Engine::taken`]).
     fn untake(&mut self, path: &Path) {
+        self.taken.extend(self.fresh.drain(..));
         if self.taken.is_empty() {
             return;
         }
@@ -1598,32 +1594,45 @@ impl Engine {
         self.stat_inputs(runtime, jobs).await;
     }
 
-    /// Prepare the requested inputs. Each node occurs once.
+    /// Prepare the requested inputs. Each node occurs once. The native lookups start first, so the root prepares the
+    /// stats while the workers make them.
     async fn stat_inputs(&mut self, runtime: &rt::Context, jobs: &[NodeId]) {
         let longest = (jobs.iter())
             .map(|&node| self.keys.resolve(self.records[node].key).len())
             .max()
             .unwrap_or(0);
         self.ahead.resize(self.stamps.len(), Ahead::Unknown);
+        let (mut natives, mut stamped) = (Vec::new(), Vec::new());
+        for &node in jobs {
+            let kind = &self.kinds[usize::from(self.records[node].kind)];
+            if !kind.verify_value {
+                stamped.push(node);
+            } else if kind.name == inputs::NativeMetadata::NAME {
+                natives.push(node);
+            }
+        }
         // The index holds each path once, and a batch holds its requests, their copies in jobs, and their results. A
         // path is never longer than its key. Without this capacity, verification stats each input itself.
-        let in_flight = jobs.len().min(rt::STAT_INPUT_BATCH);
-        let Ok(_batch) = runtime.graph().reserve(
+        let batch = |inputs: &[NodeId]| inputs.len().min(rt::STAT_INPUT_BATCH);
+        let Ok(_space) = runtime.graph().reserve(
             jobs.len() * (size_of::<Watch>() + size_of::<NodeId>() + longest)
-                + in_flight * (3 * size_of::<(Watch, io::Result<Metadata>)>() + longest),
+                + batch(&stamped) * (3 * size_of::<(Watch, io::Result<Metadata>)>() + longest)
+                + self.records.len().div_ceil(64) * size_of::<u64>()
+                + natives.len() * 4 * size_of::<(NodeId, Option<B3>)>()
+                + 2 * batch(&natives) * (3 * size_of::<(NodeId, Range<usize>, Option<Option<B3>>)>() + longest),
         ) else {
             return;
         };
+        let mut lookups = self.start_natives(runtime, &natives).await;
+        if !stamped.is_empty() {
+            self.taken.extend(self.fresh.drain(..));
+        }
         // Each stamp row occurs once. Link rows that watch the same path in the space for their pending replies.
-        let (mut paths, mut natives) = (FastMap::default(), Vec::new());
-        for &node in jobs {
+        let mut paths = FastMap::default();
+        for node in stamped {
             let record = &self.records[node];
-            let kind = self.kinds[usize::from(record.kind)];
-            if kind.verify_value {
-                natives.push(node);
-                continue;
-            }
-            let (Some(path), Some(row)) = ((kind.watched)(self.keys.resolve(record.key)), record.stamp) else {
+            let watched = self.kinds[usize::from(record.kind)].watched;
+            let (Some(path), Some(row)) = (watched(self.keys.resolve(record.key)), record.stamp) else {
                 continue;
             };
             if let Some(metadata) = self.taken.get(&path) {
@@ -1638,14 +1647,20 @@ impl Engine {
             .reserve(paths.len() * (size_of::<(PathBuf, io::Result<Metadata>)>() + longest))
             .map(|capacity| self.taken_capacity.push(capacity))
             .is_ok();
-        let mut jobs = paths.into_iter().map(|(path, row)| Watch { row, path });
+        let mut requests = paths.into_iter().map(|(path, row)| Watch { row, path });
         loop {
-            let stamps = runtime.metadata_many(&mut jobs).await;
-            if stamps.is_empty() {
-                break;
+            let stats = runtime.start_lookups("stat", &mut requests, |watch| {
+                let metadata = crate::sys::fs::metadata(&watch.path);
+                (watch, metadata)
+            });
+            let stats = stats.await;
+            self.take_natives(std::mem::take(&mut lookups)).await;
+            let stats = stats.finish().await;
+            if stats.is_empty() {
+                return;
             }
-            Counts::add(&self.work.counts.statted, stamps.len() as u64);
-            for (watch, metadata) in stamps {
+            Counts::add(&self.work.counts.statted, stats.len() as u64);
+            for (watch, metadata) in stats {
                 let mut row = watch.row;
                 loop {
                     let reply = Ahead::of(self.stamps[row], &metadata, self.started);
@@ -1655,47 +1670,51 @@ impl Engine {
                     row = next;
                 }
                 if kept {
-                    self.taken.insert(watch.path, metadata);
+                    self.fresh.push((watch.path, metadata));
                 }
             }
         }
-        // A pass whose lookups find no capacity makes none of them, and each input looks itself up.
-        if natives.is_empty() {
-            return;
-        }
-        let batch = natives.len().min(rt::STAT_INPUT_BATCH);
-        let Ok(_natives) = runtime.graph().reserve(
-            self.records.len().div_ceil(64) * size_of::<u64>()
-                + natives.len() * 4 * size_of::<(NodeId, Option<B3>)>()
-                + batch * (3 * size_of::<inputs::NativeReply>() + size_of::<NodeId>() + longest),
-        ) else {
-            return;
-        };
-        if self.native_same.domain() < self.records.len() {
+    }
+
+    /// Starts the lookups of `nodes`, and takes the replies of each batch but the last one. A job decodes its keys and
+    /// compares each reply with the known one, so the root allocates nothing for an input that did not change.
+    async fn start_natives(&mut self, runtime: &rt::Context, nodes: &[NodeId]) -> rt::Batch<NativeReply> {
+        if !nodes.is_empty() && self.native_same.domain() < self.records.len() {
             self.native_same = model::BitSet::new(self.records.len());
         }
-        // Decode at most one batch of paths. The runtime returns replies in request order.
-        let mut nodes = Vec::with_capacity(batch);
-        for chunk in natives.chunks(rt::STAT_INPUT_BATCH) {
-            let mut lookups = chunk.iter().filter_map(|&node| {
-                let record = &self.records[node];
-                let key = (self.kinds[usize::from(record.kind)].native)(self.keys.resolve(record.key))?;
-                nodes.push(node);
-                Some(key)
+        let mut running = rt::Batch::default();
+        for nodes in nodes.chunks(rt::STAT_INPUT_BATCH) {
+            let size = (nodes.iter()).map(|&node| self.keys.resolve(self.records[node].key).len());
+            let mut keys = Vec::with_capacity(size.sum());
+            let mut inputs = (nodes.iter())
+                .map(|&node| {
+                    let record = &self.records[node];
+                    let start = keys.len();
+                    keys.extend_from_slice(self.keys.resolve(record.key));
+                    // A draft can also read a saved path. Only its computation can check that dependency.
+                    let alone = self.candidate.is_none() && record.deps.len == 0;
+                    let known = alone.then(|| self.native_value(node)).flatten();
+                    (node, start..keys.len(), known)
+                })
+                .collect::<Vec<_>>()
+                .into_iter();
+            let keys = Arc::new(keys);
+            let next = runtime.start_lookups("native", &mut inputs, move |(node, key, known)| {
+                let (path, call) = decode_key::<inputs::NativeMetadata>(&keys[key])?;
+                let reply = crate::sys::fs::observed(&path, call);
+                Some((node, (known != Some(reply)).then_some(reply)))
             });
-            let replies = runtime.observed_many(&mut lookups).await;
-            for (id, (_, reply)) in nodes.drain(..).zip(replies) {
-                let record = &self.records[id];
-                // A draft can also read a saved path. Only its computation can check that dependency.
-                if self.candidate.is_none()
-                    && record.deps.len == 0
-                    && self.kinds[usize::from(record.kind)].name == inputs::NativeMetadata::NAME
-                    && self.native_value(id) == Some(reply)
-                {
-                    self.native_same.insert(id);
-                } else {
-                    self.natives.insert(id, reply);
-                }
+            let next = next.await;
+            self.take_natives(std::mem::replace(&mut running, next)).await;
+        }
+        running
+    }
+
+    async fn take_natives(&mut self, replies: rt::Batch<NativeReply>) {
+        for (node, changed) in replies.finish().await.into_iter().flatten() {
+            match changed {
+                Some(reply) => _ = self.natives.insert(node, reply),
+                None => _ = self.native_same.insert(node),
             }
         }
     }
@@ -2734,10 +2753,6 @@ fn watched<Q: Query>(key: &[u8]) -> Option<PathBuf> {
     Q::watched(decode_key::<Q>(key)?)
 }
 
-fn native<Q: Query>(key: &[u8]) -> Option<(PathBuf, crate::format::trace::Call)> {
-    Q::native(decode_key::<Q>(key)?)
-}
-
 /// File reads and directory listings that run ahead of their readers ([`Cx::start_ahead`]).
 #[derive(Debug)]
 pub struct Prefetch {
@@ -2750,6 +2765,9 @@ struct Watch {
     row: Id<Stamp>,
     path: PathBuf,
 }
+
+/// The node of a native lookup, with its reply when that is not the known one. `None` for a key that does not decode.
+type NativeReply = Option<(NodeId, Option<Option<B3>>)>;
 
 /// What a stat taken ahead found for one stamp row.
 #[derive(Clone, Copy, Default)]
@@ -2777,12 +2795,6 @@ impl Ahead {
         } else {
             Self::Changed
         }
-    }
-}
-
-impl Borrow<Path> for Watch {
-    fn borrow(&self) -> &Path {
-        &self.path
     }
 }
 

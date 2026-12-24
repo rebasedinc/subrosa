@@ -672,9 +672,9 @@ fn conditional_state_commits_preserve_the_winner_and_clean_failed_writes() {
 /// instead of operation, and verification that stats each input itself. Oracle: the workspace has 1001 manifests and
 /// 1001 directories to read, and the engine names each query that it runs. Each run has a state session and a report.
 /// A loaded state adds a state read and stamps. Each input that a run reads again adds a read or a list. A batch of
-/// stats has a job of at most 1024 paths for each of the two file workers. The search for
+/// stats has a job of at most 4096 paths for each of the four file workers. The search for
 /// the root reads one stamped input, the root manifest, so its pass stats it alone. The other 2001 stamps take one
-/// batch of two jobs.
+/// batch of four jobs.
 #[test]
 fn traces_record_each_query_that_runs_and_the_lane_of_each_job() {
     let manifests: Vec<(String, String)> = (0..1000)
@@ -721,7 +721,7 @@ fn traces_record_each_query_that_runs_and_the_lane_of_each_job() {
         let stats = jobs.iter().filter(|job| job.name == "stat").count();
         assert_eq!(
             stats,
-            if matches!(run.state, State::Loaded(_)) { 3 } else { 0 },
+            if matches!(run.state, State::Loaded(_)) { 5 } else { 0 },
             "{name}"
         );
         let (inline, offloaded): (Vec<_>, Vec<_>) = jobs.into_iter().partition(|job| lanes.contains(&job.lane));

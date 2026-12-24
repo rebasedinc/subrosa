@@ -826,6 +826,8 @@ impl Query for PathKind {
 }
 
 /// The exact native result of a file metadata call. The ordinary file stamp omits several returned fields.
+/// Verification repeats the call of each such input ahead, in batches on the file workers. `compute` takes a reply that
+/// differs.
 #[derive(Debug)]
 pub struct NativeMetadata;
 
@@ -1144,7 +1146,11 @@ impl NativeBatch {
             positions.push(position);
             key
         });
-        let replies = cx.runtime.observed_many(&mut keys).await;
+        let replies = cx.runtime.start_lookups("native", &mut keys, |(path, call)| {
+            let reply = fs::observed(&path, call);
+            ((path, call), reply)
+        });
+        let replies = replies.await.finish().await;
         Some(Self {
             replies: positions.into_iter().zip(replies).peekable(),
             _space: space,
@@ -1215,10 +1221,6 @@ impl Query for NativeMetadata {
 
     fn watched((path, _): Self::Key) -> Option<PathBuf> {
         Some(path)
-    }
-
-    fn native(key: Self::Key) -> Option<(PathBuf, crate::format::trace::Call)> {
-        Some(key)
     }
 }
 

@@ -859,6 +859,7 @@ impl Key<'_> {
                 self.e.str(at.name());
                 match at {
                     Symbol::Exe(bin) => self.e.str(self.names.text(self.units.units[bin.index()].krate)),
+                    Symbol::File(unit) => self.e.digest(&self.units.units[unit.index()].id),
                     Symbol::Clippy => {
                         if let Some(clippy) = &self.lowering.clippy {
                             self.e.digest(&clippy.driver);

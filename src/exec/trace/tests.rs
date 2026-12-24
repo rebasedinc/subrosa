@@ -63,6 +63,7 @@ fn traced(records: &[(&str, Vec<u8>)], sdk: bool, scope: super::Scope<'_>) -> su
             entered: None,
             sdk,
             path: FastSet::default(),
+            programs: FastSet::default(),
             budget: context.buffers().clone(),
         };
         read(
@@ -90,6 +91,7 @@ fn draft(dir: &Path, bytes: Option<&[u8]>) -> Option<crate::diagnostic::Diagnost
             entered: None,
             sdk: false,
             path: FastSet::default(),
+            programs: FastSet::default(),
             budget: context.buffers().clone(),
         };
         let view = crate::engine::inputs::Candidate {
@@ -154,6 +156,7 @@ fn a_saved_manifest_and_its_generated_file_are_distinct_inputs() {
                 entered: None,
                 sdk: false,
                 path: FastSet::default(),
+                programs: FastSet::default(),
                 budget: context.buffers().clone(),
             };
             read(

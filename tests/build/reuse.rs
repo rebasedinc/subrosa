@@ -993,6 +993,128 @@ fn a_second_run_of_each_reused_unit_matches_its_saved_result() {
     assert_eq!(verify("", &["build"]), (built(Some("unverified")), reused));
 }
 
+/// Contract: after an edit of a program that test crates take as a file, `sr test` compiles only the test crates whose
+/// compile read the file: `holds` has its bytes, and a proc macro gave `asks` its size. The crate `starts` names the path
+/// alone, so it keeps its compile, and its test runs again on the new program. The first text brings the first results
+/// back, and a second worktree has a program of its own. Catches a compile of each test crate that declares the
+/// program, and the worse defect, a test that holds, or starts, an old program. Oracle: `holds` and `asks` compare
+/// what they took with the file at the path, and the program there prints the text of its own worktree.
+#[test]
+fn an_edit_of_a_helper_compiles_only_the_test_crates_that_read_it() {
+    let scratch = Scratch::new("test-helper");
+    scratch.root(&["util", "helper", "size"], "");
+    let crates = ["starts", "holds", "asks"]
+        .map(|name| format!("\n[crates.{name}]\nkind = \"test\"\npath = \"tests/{name}.rs\"\n"));
+    let files = [
+        ("helper/subrosa.toml", "[package]\nname = \"helper\"\n".to_owned()),
+        ("helper/src/main.rs", "fn main() {\n    print!(\"{}\", include_str!(\"../text\"));\n}\n".to_owned()),
+        ("size/subrosa.toml", "[package]\nname = \"size\"\n\n[crates.size]\nkind = \"proc-macro\"\n".to_owned()),
+        (
+            "size/src/lib.rs",
+            "#[proc_macro]\npub fn size(_: proc_macro::TokenStream) -> proc_macro::TokenStream {\n    \
+             let helper = std::env::var(\"CARGO_BIN_FILE_HELPER\").unwrap();\n    \
+             std::fs::metadata(helper).unwrap().len().to_string().parse().unwrap()\n}\n"
+                .to_owned(),
+        ),
+        (
+            "util/subrosa.toml",
+            format!(
+                "[package]\nname = \"util\"\n\n[test-deps]\nhelper = {{ artifact = \"bin\" }}\nsize = true\n{}",
+                crates.concat()
+            ),
+        ),
+        (
+            "util/tests/starts.rs",
+            "#[test]\nfn starts() {\n    let helper = std::process::Command::new(env!(\"CARGO_BIN_FILE_HELPER\"));\n    \
+             assert!({ helper }.output().unwrap().status.success());\n}\n"
+                .to_owned(),
+        ),
+        (
+            "util/tests/holds.rs",
+            "#[test]\n#[cfg(debug_assertions)]\nfn holds() {\n    let path = env!(\"CARGO_BIN_FILE_HELPER\");\n    \
+             assert!(include_bytes!(env!(\"CARGO_BIN_FILE_HELPER\"))[..] == std::fs::read(path).unwrap());\n}\n"
+                .to_owned(),
+        ),
+        (
+            "util/tests/asks.rs",
+            "#[test]\nfn asks() {\n    let path = env!(\"CARGO_BIN_FILE_HELPER\");\n    \
+             assert_eq!(std::fs::metadata(path).unwrap().len(), size::size!());\n}\n"
+                .to_owned(),
+        ),
+    ];
+    let root = fs::read_to_string(scratch.0.join("subrosa.toml")).unwrap();
+    for (file, text) in &files {
+        scratch.write(file, text);
+        scratch.write(&format!("second/{file}"), text);
+    }
+    scratch.write("second/subrosa.toml", &root);
+    scratch.write("second/util/src/lib.rs", "pub fn greet() {}\n");
+    // The compiles and the test cases that ran for the text `text` in the worktree `dir`.
+    let test = |dir: &str, text: &str, more: &[&str]| -> (u64, Vec<String>) {
+        scratch.write(&format!("{dir}/helper/text"), text);
+        let mut command = scratch.command(&[&["--format", "json", "test"][..], more].concat());
+        let output = command.current_dir(scratch.0.join(dir)).output().unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            output.status.success(),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let ran = (records(&stdout, "case").into_iter().map(Json::parse))
+            .filter(|case| *case.get("reused") == Json::Null)
+            .map(|case| case.get("name").text().to_owned());
+        let mut ran: Vec<_> = ran.collect();
+        ran.sort();
+        let helper = format!("helper{}", std::env::consts::EXE_SUFFIX);
+        let deps = fs::read_dir(scratch.0.join(dir).join("target/debug/deps")).unwrap();
+        let placed = deps
+            .map(|entry| entry.unwrap().path().join(&helper))
+            .find(|path| path.is_file())
+            .unwrap();
+        let printed = std::process::Command::new(placed).output().unwrap().stdout;
+        assert!(printed == text.as_bytes(), "{}", String::from_utf8_lossy(&printed));
+        let build = Json::parse(records(&stdout, "build")[0]);
+        let Json::Number(compiled) = *build.get("compiled") else {
+            panic!("{stdout}")
+        };
+        (compiled, ran)
+    };
+    let (first, second) = ("one", "two".repeat(100_000));
+    test(".", first, &[]);
+    assert_eq!(test(".", first, &[]), (0, Vec::new()));
+    // The program, its unit tests, `holds` and `asks` compile.
+    let all = ["asks", "holds", "starts"].map(str::to_owned).to_vec();
+    assert_eq!(test(".", &second, &[]), (4, all.clone()));
+    test("second", "three", &[]);
+    // A verification runs each reused case again, so each one meets the program that came back.
+    assert_eq!(test(".", first, &["--verify-reuse"]), (0, all));
+}
+
+/// Contract: a test that asks only for the size of a program of its package (`CARGO_BIN_EXE_<name>`) runs again after an
+/// edit of the program. An unchanged program keeps the pass, also in a fresh `target/`. Catches a pass of the old program
+/// that stands for a program over the limit of the test, and a pass that ends with each new placement. Oracle: the limit
+/// is 8 MB, and the edit puts 8 MB into the program.
+#[test]
+fn a_test_of_the_size_of_a_program_runs_again_after_an_edit() {
+    let case = "#[test]\nfn small() {\n    let program = std::fs::metadata(env!(\"CARGO_BIN_EXE_tool\")).unwrap();\n    \
+                assert!(program.len() < 8_000_000);\n}\n";
+    let scratch = reuse_cases("test-size", case);
+    let manifest = fs::read_to_string(scratch.0.join("util/subrosa.toml")).unwrap();
+    let tool = "[crates.tool]\nkind = \"bin\"\npath = \"tool.rs\"\n";
+    scratch.write("util/subrosa.toml", &format!("{manifest}\n{tool}"));
+    scratch.write(
+        "util/tool.rs",
+        "fn main() {\n    std::hint::black_box(include_bytes!(\"data\"));\n}\n",
+    );
+    scratch.write("util/data", "");
+    let run = |reused: bool| vec![("small".to_owned(), reused)];
+    assert_eq!(reuses(&scratch, &[]), [run(false), run(true)]);
+    fs::remove_dir_all(scratch.0.join("target")).unwrap();
+    assert_eq!(reuses(&scratch, &[]), [run(true), run(true)]);
+    scratch.write("util/data", &"x".repeat(8_000_000));
+    assert_eq!(scratch.sr(&["test", "-p", "util"]).status.code(), Some(1));
+}
+
 /// The verification of reuse, on each host where a test can reach a server through calls of the kernel that no hook of
 /// the tracer sees ([`verification::UNSEEN`]).
 #[cfg(any(

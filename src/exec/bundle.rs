@@ -509,15 +509,14 @@ impl Exec<'_> {
             }
             Piece::At(before, at, after) => (before, at, after),
         };
+        let below = |path: &Path| match path.strip_prefix(&self.target) {
+            Ok(place) => Ok((Base::Target, slashed(place))),
+            Err(_) => Err("a binary outside its target directory"),
+        };
         let at = match at {
             Symbol::Root => (Base::Root, String::new()),
-            Symbol::Exe(unit) => {
-                let exe = self.exe(names, unit);
-                let place = exe
-                    .strip_prefix(&self.target)
-                    .map_err(|_| "a binary outside its target directory")?;
-                (Base::Target, slashed(place))
-            }
+            Symbol::Exe(unit) => below(&self.exe(names, unit))?,
+            Symbol::File(unit) => below(&self.private(unit))?,
             Symbol::Output(run) => {
                 let dir = self.dir(run as usize).ok_or("an output directory with no result")?;
                 let name = Path::new(dir)

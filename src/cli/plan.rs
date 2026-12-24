@@ -2788,7 +2788,7 @@ fn text(out: &mut String, value: Arg<'_>) {
             out.push_str(at.name());
             match at {
                 Symbol::Output(action) | Symbol::Link(action) => write!(out, ":{action}").unwrap_or_default(),
-                Symbol::Exe(unit) => write!(out, ":{}", unit.index()).unwrap_or_default(),
+                Symbol::Exe(unit) | Symbol::File(unit) => write!(out, ":{}", unit.index()).unwrap_or_default(),
                 _ => {}
             }
             out.push('}');

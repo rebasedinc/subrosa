@@ -621,6 +621,14 @@ impl Unit {
         })
     }
 
+    /// Each unit whose artifact file this unit takes (`CARGO_BIN_FILE_<DEP>`).
+    pub(crate) fn files(&self) -> impl Iterator<Item = Id<Unit>> + '_ {
+        (self.inputs.iter()).filter_map(|input| match *input {
+            Input::File { unit, .. } => Some(unit),
+            _ => None,
+        })
+    }
+
     /// The path of the crate root of this member in the project at `root`. Lowering checks `project::CanRecordUnused` there.
     /// `None` for a unit that is no member.
     pub(crate) fn member_root(&self, root: &Path, names: &Interner) -> Option<PathBuf> {

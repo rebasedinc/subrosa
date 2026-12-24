@@ -27,6 +27,7 @@ use crate::{
         trace::{self, Event},
     },
     model::hash::{FastMap, FastSet},
+    plan::Unit,
     store::{self, Look, Observed, Operation, Purity, Recorded, Store},
     sys::fs::{self, At},
     toolchain::{DEVELOPER_DIR, XCRUN, asks_sdk},
@@ -98,6 +99,8 @@ pub(super) struct Tracer {
     sdk: bool,
     /// The directories of the `PATH` that each action gets, as [`dir_key`] spells them.
     path: FastSet<Vec<u8>>,
+    /// The final file of each program that a test of the build runs (`CARGO_BIN_EXE_<name>`).
+    programs: FastSet<PathBuf>,
     /// The byte admission of the runtime, which each read of a record takes from.
     budget: rt::Budget,
 }
@@ -222,6 +225,8 @@ impl Exec<'_> {
         let toolchain = (self.sysroot.clone(), self.toolchain_host.clone());
         let mut tracer = tracer(runtime, Arc::clone(&self.shared), toolchain, (entered, &self.host)).await?;
         tracer.sdk = self.xcode.is_some() && self.given(DEVELOPER_DIR).is_none();
+        let (names, programs) = (self.names.read(), self.units.units.iter().flat_map(Unit::exes));
+        tracer.programs = programs.map(|bin| self.exe(&names, bin)).collect();
         Ok(tracer)
     }
 }
@@ -253,6 +258,7 @@ pub(super) fn tracer<'r>(
             entered,
             sdk: false,
             path,
+            programs: FastSet::default(),
             budget: runtime.buffers().clone(),
         })
     }
@@ -364,6 +370,7 @@ pub(crate) fn probing(budget: &rt::Budget) -> Option<Probing> {
         entered: None,
         sdk: false,
         path: FastSet::default(),
+        programs: FastSet::default(),
         budget: budget.clone(),
     };
     Some(Probing {
@@ -1922,18 +1929,24 @@ impl Seen {
                     name
                 };
                 // A path that the run wrote is no input, as for its bytes: a write of its own moved each field. A path
-                // that the trace leaves out is none either, and a path of the output tree is no source: a run can
-                // wait there for a file that another action makes. A directory query keys its entries there, as a
-                // listing (`L`) does. Its search name names no program.
+                // that the trace leaves out is none either.
                 let listing = call == trace::Call::Listing;
-                if logical.is_none()
-                    && (self.written.contains(path.as_ref())
-                        || tracer.skips(&path)
-                        || (!listing && built(&outputs, &path)))
-                {
+                if logical.is_none() && (self.written.contains(path.as_ref()) || tracer.skips(&path)) {
                     continue;
                 }
+                // A path of the output tree is no source: a run can wait there for a file that another action makes.
+                // A program that a test runs, and a file that it finds by the ID of its unit ([`placed`]), was there
+                // before the run. Its bytes are the input, because each placement gives it another identity and other
+                // times. A directory query keys its entries there, as a listing (`L`) does. Its search name names no
+                // program.
                 if !listing && logical.is_none() {
+                    if built(&outputs, &path) {
+                        let runs = matches!(scope, Scope::Test) && tracer.programs.contains(path.as_ref());
+                        if runs || placed(&path) {
+                            paths.insert((name(place, &path), Look::Content));
+                        }
+                        continue;
+                    }
                     self.searched.extend(tracer.searched(&path));
                 }
                 // A writer with no sample can have made each state: a program with no record, a supervised program,
@@ -2099,6 +2112,12 @@ fn built(outputs: &Path, path: &Path) -> bool {
         (true, Some(dir), Some(file)) => fs::real(dir).is_ok_and(|dir| dir.join(file).starts_with(outputs)),
         _ => path.starts_with(outputs),
     }
+}
+
+/// Whether `path` is a file that a test finds by the ID of its unit in the output tree
+/// ([`Exec::private`](super::action::Exec::private)).
+fn placed(path: &Path) -> bool {
+    path.ancestors().nth(2).is_some_and(|dir| dir.ends_with("deps"))
 }
 
 /// Paths potentially named by the bytes of program argument `arg`, relative to start directory `dir`. Considers the

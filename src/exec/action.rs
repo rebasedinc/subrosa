@@ -747,6 +747,14 @@ impl Exec<'_> {
                 checked: Vec::new(),
             }));
         }
+        if !self.place_artifacts(cx, index, access).await? {
+            return Ok(Err(Keyed {
+                invocation,
+                prediction: invocation,
+                sets: Vec::new(),
+                checked: Vec::new(),
+            }));
+        }
         // No saved result ends a second run. Its claim and its directory take a name of their own.
         if let Some(again) = self.again.get(&index) {
             let now = self.now(cx, index, &again.saved.observed.path_set()).await?;
@@ -1006,6 +1014,36 @@ impl Exec<'_> {
             .await
     }
 
+    /// Places each artifact file that the test crate of action `index` takes, before the check of its sets reads one. A
+    /// lookup that only reads places nothing, and gives false when a path does not hold the file of this build.
+    async fn place_artifacts(&self, cx: &mut Cx<'_>, index: usize, access: Access) -> Result<bool, Failed> {
+        let (unit, false) = self.lowering.unit(index) else {
+            return Ok(true);
+        };
+        for file in self.artifacts(unit) {
+            let path = file.path.clone();
+            if access == Access::Read {
+                let stored = self.store.path(&file.source);
+                if *cx.get::<Digest>(&path).await? != *cx.get::<Digest>(&stored).await? {
+                    return Ok(false);
+                }
+                continue;
+            }
+            let store = self.store.clone();
+            let placed = cx.runtime().blocking(usize::MAX, move || file.place(&store)).await;
+            placed.map_err(|error| vec![error])?;
+            cx.renew::<Digest>(&path).await?;
+        }
+        Ok(true)
+    }
+
+    /// The name in an observed set of each artifact file that the test crate of action `index` takes.
+    fn artifact_names(&self, index: usize, top: Option<&Path>) -> Vec<OsString> {
+        let files = self.artifacts(self.lowering.unit(index).0);
+        let names = files.iter().map(|file| trace::name((&self.root, top), &file.path));
+        names.collect()
+    }
+
     /// Creates the package of a compile-fail case before checking the files that the compiler observed.
     async fn case_project(&self, cx: &mut Cx<'_>, index: usize) {
         // The project of trybuild of a case exists before the check of its sets, so a result whose macro found no file
@@ -1214,9 +1252,12 @@ impl Exec<'_> {
             let values = newest.env.drain(..).filter(|(name, _)| self.given(name).is_none());
             declared.extend(values.filter_map(|(name, value)| Some((name, value?))));
         }
+        // Its placement read each artifact file, so a new link to the stored file during the run is no change.
+        let top = self.checkout(cx).await;
         let captured = checked
             .into_iter()
             .flat_map(|now| now.paths.into_iter().map(|(path, _, _)| path))
+            .chain(self.artifact_names(index, top.as_deref()))
             .collect();
         let store = self.store.clone();
         let dir = cx
@@ -3277,6 +3318,16 @@ impl Exec<'_> {
                 }
             }
         }
+        // Only a complete trace proves that a compile left an artifact file alone: a linker or an assembler can read one
+        // that dep-info does not name.
+        if trace.as_ref().is_none_or(|trace| trace.purity != Purity::Tracked) {
+            for name in self.artifact_names(index, top.as_deref()) {
+                let input = (name, Look::Content);
+                if !names.contains(&input) {
+                    names.push(input);
+                }
+            }
+        }
         let mut paths = Vec::with_capacity(names.len());
         for (name, look) in names {
             let digest = observed_digest(cx, (&self.root, &self.project), &name, look, trace.as_ref()).await?;
@@ -3674,6 +3725,7 @@ impl Exec<'_> {
             // `Resolved::arg` gives each directory of the closure its own argument.
             Symbol::Closure(_) => OsString::new(),
             Symbol::Exe(unit) => self.exe(names, unit).into_os_string(),
+            Symbol::File(unit) => self.private(unit).into_os_string(),
             Symbol::Scratch => self.scratch().into_os_string(),
             Symbol::Doc => self.doc_dir().into_os_string(),
             Symbol::Jobs => OsString::from(self.jobs.to_string()),
@@ -3832,6 +3884,14 @@ impl Exec<'_> {
     pub(super) fn exe(&self, names: &Interner, unit: Id<Unit>) -> PathBuf {
         self.target.join(self.lowering.exe(self.units, names, unit.index()))
     }
+
+    /// The directory in `target/` where a test finds the file of `unit`, by the unit ID. An edit of the source changes
+    /// the file and keeps the path, so only a compile or a test that reads the file runs again. An ordinary binary of a
+    /// package can have the same name.
+    pub(super) fn private(&self, unit: Id<Unit>) -> PathBuf {
+        let id = self.units.units[unit.index()].id.hex();
+        self.target.join("deps").join(id.digits(16))
+    }
 }
 
 /// The variables of an invocation whose values its key does not hold, with their values now.
@@ -3862,7 +3922,7 @@ impl Sink for Unkeyed<'_> {
 
     fn var(&mut self, name: &str, value: Arg<'_>) {
         if let Arg::At {
-            at: Symbol::Root | Symbol::Scratch | Symbol::Exe(_),
+            at: Symbol::Root | Symbol::Scratch | Symbol::Exe(_) | Symbol::File(_),
             ..
         } = value
         {

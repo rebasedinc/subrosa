@@ -14,6 +14,7 @@ use crate::{
         Feed, Run,
         action::{Exec, Stop},
         cases::CaseRun,
+        materialize,
         reuse::{self, Check, Decision, Origin, Reason, Verdict},
     },
     format::json::Writer,
@@ -84,6 +85,49 @@ impl Tested {
     }
 }
 
+impl FinalFile {
+    /// The program `name` of the result `done` at `path`, and each file that its linker can write beside it.
+    fn of(done: &crate::exec::Done, name: &str, path: PathBuf, holder: Holder) -> [Self; 4] {
+        let file = |name: &str, path: PathBuf| Self {
+            source: format!("{}/{name}", done.dir),
+            path,
+            program: false,
+            // The PDB of a test binary stays a copy.
+            held: materialize::held(done, name, holder).filter(|_| holder == Holder::User),
+        };
+        let pdb = materialize::pdb(name);
+        [
+            Self {
+                program: true,
+                held: materialize::held(done, name, holder),
+                ..file(name, path.clone())
+            },
+            file(&pdb, path.with_file_name(&pdb)),
+            file(&format!("{name}.dSYM"), path.with_added_extension("dSYM")),
+            file(&format!("{name}.dwp"), path.with_added_extension("dwp")),
+        ]
+    }
+
+    /// Places the file from `store`. SR5073 when a write through a hard link changed it there.
+    pub(in crate::exec) fn place(&self, store: &Store) -> Result<(), Diagnostic> {
+        let Self { source, path, .. } = self;
+        let unplaced =
+            |error| crate::exec::bundle::unwritten(path, &error).note(format!("the stored artifact is `{source}`"));
+        if let Some(held) = self.held {
+            return match store.share(source, path, held).map_err(unplaced)? {
+                true => Ok(()),
+                false => Err(materialize::changed(path)),
+            };
+        }
+        let placed = match std::fs::symlink_metadata(store.path(source)) {
+            Err(error) if !self.program && error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Ok(entry) if entry.is_dir() => store.materialize_directory(source, path),
+            _ => store.materialize(source, path),
+        };
+        placed.map_err(unplaced)
+    }
+}
+
 impl Exec<'_> {
     /// The run of the run unit `test`: the [`Launch::run`] of what it runs ([`Exec::describe`]), or of what the run
     /// unit of a bundle runs on this host ([`Exec::unbundled`]).
@@ -125,41 +169,8 @@ impl Exec<'_> {
                 });
                 let own = main(unit).map(|(done, name)| (done, name, binary.clone(), Holder::Subrosa));
                 let places: Vec<FinalFile> = (own.into_iter().chain(finals))
-                    .flat_map(|(done, name, path, holder)| {
-                        let pdb = crate::exec::materialize::pdb(name);
-                        let beside = path.with_file_name(&pdb);
-                        let bundle = path.with_added_extension("dSYM");
-                        let dwarf = format!("{name}.dwp");
-                        let debug = path.with_added_extension("dwp");
-                        let held = |name: &str| crate::exec::materialize::held(done, name, holder);
-                        [
-                            FinalFile {
-                                source: format!("{}/{name}", done.dir),
-                                path,
-                                program: true,
-                                held: held(name),
-                            },
-                            // The PDB of a test binary stays a copy.
-                            FinalFile {
-                                source: format!("{}/{pdb}", done.dir),
-                                path: beside,
-                                program: false,
-                                held: held(&pdb).filter(|_| holder == Holder::User),
-                            },
-                            FinalFile {
-                                source: format!("{}/{name}.dSYM", done.dir),
-                                path: bundle,
-                                program: false,
-                                held: None,
-                            },
-                            FinalFile {
-                                source: format!("{}/{dwarf}", done.dir),
-                                path: debug,
-                                program: false,
-                                held: held(&dwarf).filter(|_| holder == Holder::User),
-                            },
-                        ]
-                    })
+                    .flat_map(|(done, name, path, holder)| FinalFile::of(done, name, path, holder))
+                    .chain(self.artifacts(unit))
                     .collect();
                 // The runner of its target starts the binary, after the arguments of the runner.
                 let (program, args) = match runner {
@@ -248,17 +259,32 @@ impl Exec<'_> {
         }
     }
 
-    /// Give each fixture a private path by unit ID. A source edit changes its stored file, but only a test
-    /// that reads the file needs to run again. An ordinary package binary can have the same name.
+    /// Each artifact file that the test crate `unit` takes, and each file beside it, in the private directory of its
+    /// producer.
+    pub(in crate::exec) fn artifacts(&self, unit: usize) -> Vec<FinalFile> {
+        let u = &self.units.units[unit];
+        let files = u.files().filter(|_| u.test_binary()).filter_map(|file| {
+            let done = self.done[file.index()].as_ref()?;
+            let (name, _) = done.artifacts.first()?;
+            Some(FinalFile::of(
+                done,
+                name,
+                self.private(file).join(name),
+                Holder::Subrosa,
+            ))
+        });
+        files.flatten().collect()
+    }
+
+    /// The file of the fixture `fixture` in its private directory.
     fn fixture_file(&self, fixture: &Fixture) -> Option<FinalFile> {
         let names = self.names.read();
         let u = &self.units.units[fixture.unit.index()];
         let done = self.done[fixture.unit.index()].as_ref()?;
         let (name, _) = done.artifacts.first()?;
-        let dir = self.target.join("deps").join(u.id.hex().digits(16));
         Some(FinalFile {
             source: format!("{}/{name}", done.dir),
-            path: dir.join(crate::toolchain::lower::final_name(&names, u, name, true)),
+            path: (self.private(fixture.unit)).join(crate::toolchain::lower::final_name(&names, u, name, true)),
             program: true,
             held: crate::exec::materialize::held(done, name, Holder::Subrosa),
         })
@@ -736,34 +762,10 @@ impl<'r> Launch<'r> {
         );
         let fixtures = std::mem::take(&mut self.fixtures);
         let place = move || {
-            let write = |FinalFile {
-                             source,
-                             path,
-                             program,
-                             held,
-                         }: &FinalFile| {
-                let unplaced = |error| {
-                    crate::exec::bundle::unwritten(path, &error).note(format!("the stored test artifact is `{source}`"))
-                };
-                match held {
-                    Some(held) if !store.share(source, path, *held).map_err(unplaced)? => {
-                        return Err(crate::exec::materialize::changed(path));
-                    }
-                    Some(_) => {}
-                    None if *program => store.materialize(source, path).map_err(unplaced)?,
-                    None => match std::fs::symlink_metadata(store.path(source)) {
-                        Ok(entry) if entry.is_dir() => store.materialize_directory(source, path).map_err(unplaced)?,
-                        Ok(_) => store.materialize(source, path).map_err(unplaced)?,
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(error) => return Err(unplaced(error)),
-                    },
-                }
-                Ok(())
-            };
             for (program, file) in fixtures {
-                program.placed.get_or_init(|| write(&file)).clone()?;
+                program.placed.get_or_init(|| file.place(&store)).clone()?;
             }
-            places.iter().try_for_each(write)?;
+            places.iter().try_for_each(|file| file.place(&store))?;
             let prepare = || {
                 if let Some(project) = project {
                     crate::exec::cases::create(&project)?;

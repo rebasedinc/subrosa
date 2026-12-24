@@ -86,6 +86,10 @@ pub enum Symbol {
     Out,
     /// The final file of the binary of a unit, in `target/`.
     Exe(Id<Unit>),
+    /// The directory in `target/` of the artifact file of a unit that a test crate takes. The executor places the file
+    /// before the lookup of the compile, and the observed set of the compile holds its digest, unless a complete trace
+    /// proves that no process of the compile read it.
+    File(Id<Unit>),
     /// A directory that integration tests and benches can write.
     Scratch,
     /// The doc directory of the worktree, where a local step of `sr doc` writes.
@@ -133,6 +137,7 @@ impl Symbol {
             Self::Closure(_) => "closure",
             Self::Out => "out",
             Self::Exe(_) => "exe",
+            Self::File(_) => "file",
             Self::Scratch => "scratch",
             Self::Doc => "doc",
             Self::Jobs => "jobs",
@@ -1359,12 +1364,18 @@ impl Lowering {
         w.finish()
     }
 
-    /// Each artifact variable names a complete file in the output directory of its producer, or that directory.
+    /// Each artifact variable names a complete file in the output directory of its producer, or that directory. Most
+    /// test crates only start the file when they run. So a test crate gets a path that no edit of the producer changes,
+    /// and its key holds the file only when its compile can read it ([`Symbol::File`]).
     fn artifact_env(&self, units: &Units, names: &Interner, unit: usize, out: &mut Parts<'_, impl Sink>) {
         for (name, directory, producer) in artifact_variables(units, names, &units.units[unit]) {
+            let at = match units.units[unit].test_binary() {
+                true => Symbol::File(producer),
+                false => Symbol::Output(producer.raw()),
+            };
             self.file(units, names, producer.index(), false, |file| {
                 let below = if directory { &[] } else { file };
-                out.var_at(&name, Symbol::Output(producer.raw()), below)
+                out.var_at(&name, at, below)
             });
         }
     }

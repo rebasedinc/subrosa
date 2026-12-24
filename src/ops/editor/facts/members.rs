@@ -25,7 +25,7 @@ use super::{
     uses::Uses,
 };
 use crate::{
-    evidence::collected::{Collected, Definition, File, Function, Target, Type},
+    evidence::collected::{Associated, Collected, Definition, File, Function, Impl, Rows, Target, Type},
     model::hash::FastMap,
     sys::rt,
 };
@@ -64,33 +64,28 @@ pub(super) enum Ty {
 impl Ty {
     /// Type `index` of `collected`.
     pub(super) fn of(collected: &Collected, index: u32, depth: usize) -> Self {
-        let Some(ty) = collected.types.get(index as usize).filter(|_| depth < NESTED) else {
+        if depth >= NESTED {
             return Self::Unknown;
-        };
-        let id = |def: &u32| Some(collected.definitions.get(*def as usize)?.id);
-        let inner = |index: &u32| Box::new(Self::of(collected, *index, depth + 1));
-        let all =
-            |types: &[u32]| -> Vec<Self> { (types.iter()).map(|ty| Self::of(collected, *ty, depth + 1)).collect() };
-        match ty {
+        }
+        let id = |def: u32| collected.definitions().at(def).id;
+        let inner = |index: u32| Box::new(Self::of(collected, index, depth + 1));
+        let all = |types: Rows<'_, u32>| types.map(|ty| Self::of(collected, ty, depth + 1)).collect();
+        match collected.types().at(index) {
             Type::Unknown => Self::Unknown,
-            Type::Param(index) => Self::Param(*index),
-            Type::Adt(def, args) => id(def).map_or(Self::Unknown, |id| Self::Adt(id, all(args))),
-            Type::Ref(mutable, ty) => Self::Ref(*mutable, inner(ty)),
-            Type::Ptr(mutable, ty) => Self::Ptr(*mutable, inner(ty)),
+            Type::Param(index) => Self::Param(index),
+            Type::Adt(def, args) => Self::Adt(id(def), all(args)),
+            Type::Ref(mutable, ty) => Self::Ref(mutable, inner(ty)),
+            Type::Ptr(mutable, ty) => Self::Ptr(mutable, inner(ty)),
             Type::Slice(ty) => Self::Slice(inner(ty)),
             Type::Array(ty) => Self::Array(inner(ty)),
             Type::Str => Self::Str,
             Type::Primitive(name) => Self::Primitive(name),
             Type::Tuple(types) => Self::Tuple(all(types)),
-            Type::Projection(base, of, name) => {
-                id(of).map_or(Self::Unknown, |of| Self::Projection(inner(base), of, name.clone()))
+            Type::Projection(base, of, name) => Self::Projection(inner(base), id(of), name.to_owned()),
+            Type::Bounds(traits, types) => {
+                let typed = |Associated { of, name, ty }| (id(of), name.to_owned(), Self::of(collected, ty, depth + 1));
+                Self::Bounds(traits.map(id).collect(), types.map(typed).collect())
             }
-            Type::Bounds(traits, projections) => Self::Bounds(
-                traits.iter().filter_map(id).collect(),
-                (projections.iter())
-                    .filter_map(|(of, name, ty)| Some((id(of)?, name.clone(), Self::of(collected, *ty, depth + 1))))
-                    .collect(),
-            ),
         }
     }
 
@@ -195,28 +190,27 @@ enum Head {
 
 /// The head of type `index` of `collected`.
 fn head(collected: &Collected, index: u32) -> Head {
-    let id = |def: &u32| collected.definitions.get(*def as usize).map(|definition| definition.id);
-    match collected.types.get(index as usize) {
-        Some(Type::Adt(def, _)) => id(def).map_or(Head::Unknown, Head::Adt),
-        Some(Type::Str) => Head::Str,
-        Some(Type::Slice(_)) => Head::Slice,
-        Some(Type::Array(_)) => Head::Array,
-        Some(Type::Ref(..)) => Head::Ref,
-        Some(Type::Ptr(..)) => Head::Ptr,
-        Some(Type::Tuple(types)) => Head::Tuple(types.len()),
-        Some(Type::Primitive(name)) => Head::Primitive(name),
-        Some(Type::Bounds(traits, _)) => Head::Bounds(traits.first().and_then(id)),
-        Some(Type::Param(_)) => Head::Param,
-        Some(Type::Unknown | Type::Projection(..)) | None => Head::Unknown,
+    let id = |def: u32| collected.definitions().at(def).id;
+    match collected.types().at(index) {
+        Type::Adt(def, _) => Head::Adt(id(def)),
+        Type::Str => Head::Str,
+        Type::Slice(_) => Head::Slice,
+        Type::Array(_) => Head::Array,
+        Type::Ref(..) => Head::Ref,
+        Type::Ptr(..) => Head::Ptr,
+        Type::Tuple(types) => Head::Tuple(types.len()),
+        Type::Primitive(name) => Head::Primitive(name),
+        Type::Bounds(mut traits, _) => Head::Bounds(traits.next().map(id)),
+        Type::Param(_) => Head::Param,
+        Type::Unknown | Type::Projection(..) => Head::Unknown,
     }
 }
 
 /// The signature of definition `def` of `collected`.
-fn function(collected: &Collected, def: u32) -> Option<&Function> {
-    let index = (collected.functions)
-        .binary_search_by_key(&def, |function| function.def)
-        .ok()?;
-    collected.functions.get(index)
+fn function(collected: &Collected, def: u32) -> Option<Function> {
+    let functions = collected.functions();
+    let index = functions.partition_point(|function| function.def < def);
+    functions.get(index).filter(|function| function.def == def)
 }
 
 /// The definitions of the standard library that the walk names.
@@ -237,9 +231,9 @@ struct Known {
 /// each struct or union and the signature of each function, by the [`Id`] of their holder.
 struct Index<'f> {
     sources: Vec<&'f Collected>,
-    impls: FastMap<Head, Vec<(usize, usize)>>,
+    impls: FastMap<Head, Vec<(usize, u32)>>,
     methods: FastMap<Id, Vec<(usize, u32)>>,
-    fields: FastMap<Id, Vec<(usize, usize)>>,
+    fields: FastMap<Id, Vec<(usize, u32)>>,
     functions: FastMap<Id, (usize, u32)>,
     known: Known,
 }
@@ -255,13 +249,13 @@ impl<'f> Index<'f> {
             known: Known::default(),
         };
         for (source, collected) in index.sources.iter().enumerate() {
-            for (at, implementation) in collected.impls.iter().enumerate() {
+            for (at, implementation) in (0..).zip(collected.impls()) {
                 let head = head(collected, implementation.this);
                 index.impls.entry(head).or_default().push((source, at));
             }
-            for export in &collected.exports {
-                let parent = &collected.definitions[export.parent as usize];
-                if parent.kind == "trait" && collected.definitions[export.target as usize].kind == "method" {
+            for export in collected.exports() {
+                let parent = collected.definitions().at(export.parent);
+                if parent.kind == "trait" && collected.definitions().at(export.target).kind == "method" {
                     index
                         .methods
                         .entry(parent.id)
@@ -269,16 +263,16 @@ impl<'f> Index<'f> {
                         .push((source, export.target));
                 }
             }
-            for (at, field) in collected.fields.iter().enumerate() {
-                let holder = collected.definitions[field.holder as usize].id;
+            for (at, field) in (0..).zip(collected.fields()) {
+                let holder = collected.definitions().at(field.holder).id;
                 index.fields.entry(holder).or_default().push((source, at));
             }
-            for function in &collected.functions {
-                let id = collected.definitions[function.def as usize].id;
+            for function in collected.functions() {
+                let id = collected.definitions().at(function.def).id;
                 index.functions.entry(id).or_insert((source, function.def));
             }
-            for definition in &collected.definitions {
-                let slot = match definition.path.as_str() {
+            for definition in collected.definitions() {
+                let slot = match definition.path {
                     "core::ops::deref::Deref" => &mut index.known.deref,
                     "core::iter::traits::collect::IntoIterator" => &mut index.known.into_iterator,
                     "core::ops::index::Index" => &mut index.known.index,
@@ -302,31 +296,29 @@ impl<'f> Index<'f> {
             return Some((self.sources[source], def));
         }
         self.sources.iter().find_map(|&collected| {
-            let def = (collected.definitions.iter()).position(|definition| definition.id == *id)?;
-            Some((collected, u32::try_from(def).ok()?))
+            let (def, _) = (0..)
+                .zip(collected.definitions())
+                .find(|(_, definition)| definition.id == *id)?;
+            Some((collected, def))
         })
     }
 
     /// Each impl whose self type has the head of `ty` and matches it, with the generic parameters that the match binds.
     /// A blanket impl comes when `ty` implements each trait that bounds its self type.
-    fn applying(
-        &self,
-        ty: &Ty,
-        depth: usize,
-    ) -> Vec<(&'f Collected, &'f crate::evidence::collected::Impl, Vec<Option<Ty>>)> {
+    fn applying(&self, ty: &Ty, depth: usize) -> Vec<(&'f Collected, Impl<'f>, Vec<Option<Ty>>)> {
         let mut found = Vec::new();
         for head in [ty.head(), Head::Param] {
             for &(source, at) in self.impls.get(&head).map_or(&[][..], Vec::as_slice) {
                 let collected = self.sources[source];
-                let implementation = &collected.impls[at];
+                let implementation = collected.impls().at(at);
                 let mut binds = Vec::new();
                 if !bind(&Ty::of(collected, implementation.this, 0), ty, &mut binds) {
                     continue;
                 }
                 let bounded = head != Head::Param
                     || (depth > 0
-                        && (implementation.bounds.iter()).all(|bound| {
-                            let bound = collected.definitions[*bound as usize].id;
+                        && (implementation.bounds.clone()).all(|bound| {
+                            let bound = collected.definitions().at(bound).id;
                             self.implements(ty, bound, depth - 1)
                         }));
                 if bounded {
@@ -346,16 +338,16 @@ impl<'f> Index<'f> {
         for head in [ty.head(), Head::Param] {
             for &(source, at) in self.impls.get(&head).map_or(&[][..], Vec::as_slice) {
                 let collected = self.sources[source];
-                let implementation = &collected.impls[at];
+                let implementation = collected.impls().at(at);
                 let trait_id = implementation
                     .of
-                    .map(|trait_def| collected.definitions[trait_def as usize].id);
+                    .map(|trait_def| collected.definitions().at(trait_def).id);
                 if trait_id != Some(of) || !bind(&Ty::of(collected, implementation.this, 0), ty, &mut Vec::new()) {
                     continue;
                 }
                 let bounded = || {
-                    (implementation.bounds.iter())
-                        .all(|bound| self.implements(ty, collected.definitions[*bound as usize].id, depth - 1))
+                    (implementation.bounds.clone())
+                        .all(|bound| self.implements(ty, collected.definitions().at(bound).id, depth - 1))
                 };
                 if head != Head::Param || (depth > 0 && bounded()) {
                     return true;
@@ -378,13 +370,13 @@ impl<'f> Index<'f> {
                 .find(|(trait_id, bound, _)| *trait_id == of && bound == name);
             return bound.map_or(Ty::Unknown, |(_, _, ty)| self.normalize(ty, depth - 1));
         }
-        for (collected, implementation, binds) in self.applying(&base, depth - 1) {
+        for (collected, mut implementation, binds) in self.applying(&base, depth - 1) {
             let Some(trait_def) = implementation.of else { continue };
-            if collected.definitions[trait_def as usize].id != of {
+            if collected.definitions().at(trait_def).id != of {
                 continue;
             }
-            if let Some((_, ty)) = implementation.types.iter().find(|(assoc, _)| assoc == name) {
-                return self.normalize(&Ty::of(collected, *ty, 0).subst(&binds), depth - 1);
+            if let Some(held) = implementation.types.find(|held| held.name == name) {
+                return self.normalize(&Ty::of(collected, held.ty, 0).subst(&binds), depth - 1);
             }
         }
         Ty::Unknown
@@ -462,8 +454,8 @@ impl<'f> Index<'f> {
                     let binds: Vec<Option<Ty>> = args.iter().cloned().map(Some).collect();
                     for &(source, at) in self.fields.get(id).map_or(&[][..], Vec::as_slice) {
                         let collected = self.sources[source];
-                        let field = &collected.fields[at];
-                        let definition = &collected.definitions[field.def as usize];
+                        let field = collected.fields().at(at);
+                        let definition = collected.definitions().at(field.def);
                         if scope.sees(collected, field.visibility) {
                             let ty = Ty::of(collected, field.ty, 0).subst(&binds);
                             add(&mut found, Member::of(definition, "field", ty, true));
@@ -491,18 +483,18 @@ impl<'f> Index<'f> {
             for (collected, implementation, binds) in self.applying(&step, DEPTH) {
                 match implementation.of {
                     None => {
-                        for &def in &implementation.items {
+                        for def in implementation.items {
                             let Some(function) = function(collected, def) else {
                                 continue;
                             };
                             if function.method && scope.sees(collected, function.visibility) {
                                 let output = Ty::of(collected, function.output, 0).subst(&binds);
-                                inherent.push(Member::of(&collected.definitions[def as usize], "method", output, true));
+                                inherent.push(Member::of(collected.definitions().at(def), "method", output, true));
                             }
                         }
                     }
                     Some(trait_def) => {
-                        let of = collected.definitions[trait_def as usize].id;
+                        let of = collected.definitions().at(trait_def).id;
                         if scope.traits.contains(&of) && !implemented.contains(&of) {
                             implemented.push(of);
                         }
@@ -521,12 +513,7 @@ impl<'f> Index<'f> {
                     let output = function(collected, def)
                         .map_or(Ty::Unknown, |function| Ty::of(collected, function.output, 0))
                         .subst(&[Some(step.clone())]);
-                    traits.push(Member::of(
-                        &collected.definitions[def as usize],
-                        "method",
-                        output,
-                        false,
-                    ));
+                    traits.push(Member::of(collected.definitions().at(def), "method", output, false));
                 }
             }
             inherent.sort_by(|a, b| a.name.cmp(&b.name));
@@ -567,11 +554,11 @@ struct Member {
 }
 
 impl Member {
-    fn of(definition: &Definition, kind: &'static str, ty: Ty, inherent: bool) -> Self {
+    fn of(definition: Definition<'_>, kind: &'static str, ty: Ty, inherent: bool) -> Self {
         Self {
-            name: definition.name.clone(),
+            name: definition.name.to_owned(),
             kind,
-            detail: definition.path.clone(),
+            detail: definition.path.to_owned(),
             id: Some(definition.id),
             ty,
             inherent,
@@ -592,10 +579,11 @@ impl Scope<'_> {
         let Some(def) = visibility.checked_sub(1) else {
             return true;
         };
-        let (Some(module), Some(seen)) = (self.module, collected.definitions.get(def as usize)) else {
+        let Some(module) = self.module else {
             return true;
         };
-        (module.strip_prefix(seen.path.as_str())).is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
+        (module.strip_prefix(collected.definitions().at(def).path))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
     }
 }
 
@@ -1012,7 +1000,7 @@ struct Context<'r> {
     scope: Scope<'r>,
     /// How the open text changes the names of `module`.
     rebound: Rebound,
-    module: Option<&'r Definition>,
+    module: Option<Definition<'r>>,
     prelude: Option<([u8; 16], String)>,
 }
 
@@ -1119,15 +1107,15 @@ impl Facts {
         let mut traits: Vec<(Id, Vec<&'f str>)> = Vec::new();
         for step in index.steps(ty) {
             for (collected, implementation, _) in index.applying(&step, DEPTH) {
-                let Some(of) = implementation.of.map(|of| &collected.definitions[of as usize]) else {
+                let Some(of) = implementation.of.map(|of| collected.definitions().at(of)) else {
                     continue;
                 };
-                let common = matches!(of.path.as_str(), "core::borrow::Borrow" | "core::borrow::BorrowMut");
+                let common = matches!(of.path, "core::borrow::Borrow" | "core::borrow::BorrowMut");
                 if common || context.scope.traits.contains(&of.id) || traits.iter().any(|(held, _)| *held == of.id) {
                     continue;
                 }
                 let names = (index.trait_methods(of.id))
-                    .map(|(collected, def)| collected.definitions[def as usize].name.as_str())
+                    .map(|(collected, def)| collected.definitions().at(def).name)
                     .filter(|name| wanted(name));
                 traits.push((of.id, names.collect()));
             }
@@ -1136,7 +1124,7 @@ impl Facts {
         if traits.is_empty() {
             return Vec::new();
         }
-        let named = |_: &str, definition: &Definition| traits.iter().position(|(of, _)| *of == definition.id);
+        let named = |_: &str, definition: Definition<'_>| traits.iter().position(|(of, _)| *of == definition.id);
         let (std, _) = self.prelude(context.holders, edition);
         let (found, _) = self
             .imports(sources, (context.holders, std), context.module, named)
@@ -1279,7 +1267,7 @@ impl Facts {
                     return (index.defined(&id)).map(|(collected, def)| Called::Saved(collected, def));
                 }
                 let types = index.steps(ty).into_iter().filter_map(|step| match step {
-                    Ty::Adt(id, _) => Some(self.definition(&id)?.name.clone()),
+                    Ty::Adt(id, _) => Some(self.definition(&id)?.name.to_owned()),
                     _ => None,
                 });
                 (name, types.collect())
@@ -1312,7 +1300,7 @@ impl Facts {
     /// The current module and the traits that it, the open text or its prelude binds.
     fn scope<'a>(
         &self,
-        (module, rebound): (Option<&'a Definition>, &Rebound),
+        (module, rebound): (Option<Definition<'a>>, &Rebound),
         prelude: Option<&(Id, String)>,
     ) -> Scope<'a> {
         let traits_of = |id: &Id, path: &str| {
@@ -1322,11 +1310,11 @@ impl Facts {
         let new = rebound.new.iter().filter(|(name, _)| name.kind == "trait");
         let mut traits: Vec<Id> = new.filter_map(|(_, id)| *id).collect();
         if let Some(module) = module {
-            let kept = |(name, definition): &(&str, &Definition)| match *name {
+            let kept = |(name, definition): &(&str, Definition<'_>)| match *name {
                 "_" => !rebound.unnamed.contains(&definition.id),
                 name => !rebound.gone.contains(name),
             };
-            let named = traits_of(&module.id, &module.path).filter(kept);
+            let named = traits_of(&module.id, module.path).filter(kept);
             traits.extend(named.map(|(_, definition)| definition.id));
         }
         if let Some((id, path)) = prelude {
@@ -1335,7 +1323,7 @@ impl Facts {
         traits.sort_unstable();
         traits.dedup();
         Scope {
-            module: module.map(|module| module.path.as_str()),
+            module: module.map(|module| module.path),
             traits,
         }
     }
@@ -1345,7 +1333,7 @@ impl Facts {
         &self,
         holders: &[(usize, u32)],
         edition: Edition,
-        module: (Option<&Definition>, &Rebound),
+        module: (Option<Definition<'_>>, &Rebound),
         ty: &Ty,
     ) -> Vec<(u8, Completion)> {
         let (_, prelude) = self.prelude(holders, edition);
@@ -1354,7 +1342,7 @@ impl Facts {
         let index = self.index();
         let head = ty.head();
         let named = |collected: &Collected, def: u32| {
-            let definition = &collected.definitions[def as usize];
+            let definition = collected.definitions().at(def);
             let group = match function(collected, def) {
                 None => 1,
                 Some(function) if function.method => 4,
@@ -1368,9 +1356,9 @@ impl Facts {
                 }
             };
             let completion = Completion {
-                name: definition.name.clone(),
+                name: definition.name.to_owned(),
                 kind: definition.kind,
-                detail: definition.path.clone(),
+                detail: definition.path.to_owned(),
                 import: None,
             };
             (group, completion)
@@ -1379,17 +1367,13 @@ impl Facts {
         for (collected, implementation, _) in index.applying(ty, DEPTH) {
             match implementation.of {
                 None => {
-                    let visible = |def: &&u32| {
-                        function(collected, **def).is_none_or(|function| scope.sees(collected, function.visibility))
+                    let visible = |def: &u32| {
+                        function(collected, *def).is_none_or(|function| scope.sees(collected, function.visibility))
                     };
-                    found.extend(
-                        (implementation.items.iter())
-                            .filter(visible)
-                            .map(|&def| named(collected, def)),
-                    );
+                    found.extend((implementation.items.filter(visible)).map(|def| named(collected, def)));
                 }
                 Some(trait_def) => {
-                    let of = collected.definitions[trait_def as usize].id;
+                    let of = collected.definitions().at(trait_def).id;
                     if scope.traits.contains(&of) && !implemented.contains(&of) {
                         implemented.push(of);
                     }
@@ -1490,7 +1474,7 @@ impl Facts {
             let item = self
                 .called(context, index, std::slice::from_ref(range))
                 .filter(|_| !context.exact);
-            let item = item.map(|(collected, def, _)| &collected.definitions[def as usize]);
+            let item = item.map(|(collected, def, _)| collected.definitions().at(def));
             return (item.filter(|item| item.kind == "struct"))
                 .map_or(Ty::Unknown, |item| Ty::Adt(item.id, Vec::new()));
         };
@@ -1507,7 +1491,7 @@ impl Facts {
                     let (_, Target::Binding(binding)) = collected.at(file, at, false)? else {
                         return None;
                     };
-                    Some(Ty::of(collected, collected.bindings[binding as usize].typed, 0))
+                    Some(Ty::of(collected, collected.bindings().at(binding).typed, 0))
                 })
                 .find(|ty| *ty != Ty::Unknown)
         };
@@ -1570,7 +1554,7 @@ impl Facts {
         let Some((collected, def, holder)) = self.called(context, index, names) else {
             return Ty::Unknown;
         };
-        let definition = &collected.definitions[def as usize];
+        let definition = collected.definitions().at(def);
         match (function(collected, def), definition.kind) {
             // `Self` is the first generic parameter of a method of a trait.
             (Some(function), _) => {
@@ -1604,7 +1588,7 @@ impl Facts {
             None => self.named(context, last),
             Some((id, path)) => self.descend(Some((*id, path.clone())), &[*last]),
         };
-        let kind = |(collected, def): (&Collected, u32)| collected.definitions[def as usize].kind;
+        let kind = |(collected, def): (&Collected, u32)| collected.definitions().at(def).kind;
         let this = holder.map(|(id, _)| (id, Ty::Adt(id, Vec::new())));
         if let Some((id, _)) = definition {
             let (collected, def) = index.defined(&id)?;
@@ -1621,7 +1605,7 @@ impl Facts {
             .flat_map(|of| index.methods.get(of).map_or(&[][..], Vec::as_slice))
             .map(|&(source, def)| (index.sources[source], def))
             .find(|&(collected, def)| {
-                collected.definitions[def as usize].name == *last && function(collected, def).is_some()
+                collected.definitions().at(def).name == *last && function(collected, def).is_some()
             })?;
         Some((collected, def, Some(this)))
     }
@@ -1631,15 +1615,17 @@ impl Facts {
     fn named(&self, context: &Context<'_>, name: &str) -> Option<(Id, String)> {
         let local = (context.holders.first()).and_then(|&(unit, _)| self.known.get(unit)?.collected());
         match name {
-            "crate" => own(local?).map(|root| (root.id, root.path.clone())),
-            "self" => context.module.map(|module| (module.id, module.path.clone())),
-            "super" => (self.parent(context.holders, context.module?)).map(|module| (module.id, module.path.clone())),
+            "crate" => own(local?).map(|root| (root.id, root.path.to_owned())),
+            "self" => context.module.map(|module| (module.id, module.path.to_owned())),
+            "super" => {
+                (self.parent(context.holders, context.module?)).map(|module| (module.id, module.path.to_owned()))
+            }
             "Self" => {
                 let name = implemented(context.tree, context.text, context.at)?;
                 self.named(context, &name)
             }
             name => context.rebound.get(name).unwrap_or_else(|| {
-                let module = context.module.map(|module| (module.id, module.path.clone()));
+                let module = context.module.map(|module| (module.id, module.path.to_owned()));
                 let found = [module, context.prelude.clone()]
                     .into_iter()
                     .flatten()
@@ -1648,7 +1634,7 @@ impl Facts {
                             .children(&id, &path)
                             .into_iter()
                             .find(|(child, _)| *child == name)?;
-                        Some((definition.id, definition.path.clone()))
+                        Some((definition.id, definition.path.to_owned()))
                     });
                 found.or_else(|| {
                     let mut externs = (context.holders.iter())
@@ -1656,7 +1642,7 @@ impl Facts {
                         .flatten();
                     let (_, library) = externs.find(|(extern_name, _)| extern_name == name)?;
                     let (_, root) = self.library(name, library)?;
-                    Some((root.id, root.path.clone()))
+                    Some((root.id, root.path.to_owned()))
                 })
             }),
         }

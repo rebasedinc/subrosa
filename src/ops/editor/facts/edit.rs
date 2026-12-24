@@ -119,7 +119,7 @@ pub(super) struct Edit {
     /// With `outside`, each name after `.` in the edited text, in source order: a field or a method.
     dotted: Vec<Range<usize>>,
     /// The lines of the edited text.
-    lines: File,
+    lines: File<'static>,
 }
 
 /// A function whose body holds each change inside it, with no item in that change in either version. Its ranges are

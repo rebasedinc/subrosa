@@ -16,3 +16,5 @@ Inspect `facts[].kind`, `coverage` and `diagnostics`. Preserve `unused` where pr
 
 Only `complete` covers the full fact. For `partial` or `missing`, report `missing.reason`, `missing.producers` and `missing.kinds`.
 If coverage is incomplete, an empty diagnostic list proves nothing.
+
+A `missing.reason` that starts with `result: ` names the damage of the stored facts. Run `sr check` to write changed facts again.

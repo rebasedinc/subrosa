@@ -242,7 +242,7 @@ impl Facts {
             Ok(Some((.., Target::Binding(_)))) => None,
             Ok(Some((collected, place, Target::Definition(index)))) => {
                 // The place can be that of the item itself, such as a variant with its fields.
-                let own = collected.definitions[index as usize].name_place == Some(place);
+                let own = collected.definitions().at(index).name_place == Some(place);
                 (!own).then_some(Called::Saved(collected, index))
             }
             Err(reason) if matches!(changes.get(file), Some(Change::Other(_))) => return Err(reason),
@@ -323,7 +323,7 @@ impl Facts {
     /// The item of definition `index` of `collected` when a call can name it, with the bytes of its head in its saved
     /// file.
     fn callable(&self, collected: &Collected, index: u32) -> Option<(Symbol, Range<usize>)> {
-        let (holder, definition) = self.best(collected, &collected.definitions[index as usize]);
+        let (holder, definition) = self.best(collected, collected.definitions().at(index));
         let callable = matches!(definition.kind, "function" | "method" | "struct" | "variant");
         let name = definition.name_place.filter(|_| callable)?;
         let item = Symbol::of(definition, self.located(holder, name));

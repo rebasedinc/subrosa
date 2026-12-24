@@ -432,8 +432,10 @@ fn evidence_reads_current_unit_results_and_names_missing_work() {
 }
 
 /// Contract: a check of a member on a nightly with `rustc-dev` keeps the items, references and bindings of rustc in
-/// its output tree. A read-only evidence query gives them with no compile, and a changed source refuses them.
-/// Catches a fact at a wrong place or target, a lost call, owner or binding type, and a fact that outlives its source.
+/// its output tree. A read-only evidence query gives them with no compile, and a changed source refuses them. A damaged
+/// file gives no fact, and the next check writes it again.
+/// Catches a fact at a wrong place or target, a lost call, owner or binding type, a fact that outlives its source, and a
+/// fact of a damaged file.
 /// Oracle: the byte places below, counted by hand in the two sources, and the definition that each name resolves to
 /// under the rules of the language. A head is the signature of its definition, without the body.
 #[cfg(feature = "toolchain")]
@@ -568,6 +570,17 @@ fn evidence_gives_the_items_and_references_of_a_check() {
     assert_eq!(facts(&changed[0]), ["items: missing", "references: missing"]);
     assert_eq!(facts(&changed[1]), facts(&known[1]));
     scratch.write("app/src/main.rs", app);
+    assert_eq!(read(), known);
+
+    scratch.damage_facts("&Point");
+    let damaged = read();
+    assert_eq!(damaged[1].get("producer"), &Json::Null);
+    assert_eq!(
+        damaged[1].get("missing").get("reason").text(),
+        "result: the facts file changed after its check wrote it"
+    );
+    assert_eq!(facts(&damaged[1]), ["items: missing", "references: missing"]);
+    assert_eq!(scratch.sr(&["check"]).status.code(), Some(0));
     assert_eq!(read(), known);
 }
 

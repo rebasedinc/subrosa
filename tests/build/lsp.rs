@@ -4038,8 +4038,9 @@ fn checks_that_start_together_keep_the_compiler_facts() {
 /// then answer the other names of that crate, and the items of a symbol search are partial (task 14a, V4.2). A crate
 /// that needs the failed crate has no check, and its decline names that cause. Before the first check, a request
 /// declines and asks for a save.
+/// A damaged file of these facts gives none, and the next check writes it again.
 /// Catches a failed check that keeps no facts, a collector that stops the compiler or writes nothing after an error, a
-/// failed result that claims complete items, and a decline that asks for a save of a saved file.
+/// failed result that claims complete items, a decline that asks for a save of a saved file, and a fact of a damaged file.
 /// Oracle: the place and signature of each name, counted by hand in the source.
 #[test]
 fn a_failed_check_keeps_the_facts_of_its_other_names() {
@@ -4103,4 +4104,11 @@ fn failed_check_keeps_facts(root: Scratch) {
     assert_ne!(code, Some(0));
     let reason = "a crate that this file needs has errors, so no check covers this file";
     assert!(errors.contains("SR8302") && errors.contains(reason), "{errors}");
+    root.damage_facts("util::make");
+    let (code, _, errors) = query(&lib, &["--operation", "hover", "--position", "4,7"]);
+    assert_ne!(code, Some(0));
+    assert!(errors.contains("no current check result holds this file"), "{errors}");
+    assert_ne!(root.sr(&["check"]).status.code(), Some(0));
+    let (code, out, _) = query(&lib, &["--operation", "hover", "--position", "4,7"]);
+    assert_eq!((code, Json::parse(out.trim_end())), (Some(0), hover));
 }

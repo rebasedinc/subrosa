@@ -5,6 +5,7 @@ pub(crate) mod dylib;
 pub(crate) mod entropy;
 pub mod fs;
 pub(crate) mod host;
+pub(crate) mod map;
 pub mod net;
 pub mod process;
 pub(crate) mod program;

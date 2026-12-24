@@ -7,7 +7,10 @@ use crate::{
     diagnostic::Diagnostic,
     digest::{B3, Domain, Encoder},
     engine::{Cx, Failure, Query},
-    evidence::{Coverage, Data, Fact, Kind, Known, Producer, Record, collected::Collected},
+    evidence::{
+        Coverage, Data, Fact, Kind, Known, Producer, Record,
+        collected::{Collected, Damage},
+    },
     format::rustc,
     model::Interner,
     plan::{Lowered, Plan, Request, Units},
@@ -214,8 +217,9 @@ impl Retained {
     }
 
     /// The facts of each record, from the result of its producer. A result that is gone or holds another output tree
-    /// makes its producer missing work. A result of `held` with the same output tree gives its decoded facts again. A
-    /// failed check has no output tree, and its record names the blob of its facts, whose items are then partial.
+    /// makes its producer missing work. So does a damaged facts file. A result of `held` with the same output tree gives
+    /// its open facts again. A failed check has no output tree, and its record names the blob of its facts, whose items
+    /// are then partial.
     pub(crate) fn facts(store: &Store, records: Vec<Record>, held: &[Known]) -> Vec<Known> {
         records
             .into_iter()
@@ -234,7 +238,7 @@ impl Retained {
                 let output = |known: &Known| known.record.producer.as_ref().map(|producer| producer.output);
                 // Each failed check has the same empty output tree, so it reads its own facts.
                 let failed = result.as_ref().is_some_and(|result| result.dir.is_empty());
-                let decoded = (held.iter())
+                let opened = (held.iter())
                     .find(|known| {
                         !failed
                             && output(known).is_some()
@@ -243,20 +247,22 @@ impl Retained {
                     .and_then(Known::collected)
                     .cloned();
                 let facts = result.map_or_else(Vec::new, |result| {
+                    let action = record.producer.as_ref().map(|producer| producer.action);
+                    let read = || action.and_then(|action| collected(store, &action, &result));
+                    let collected = match opened.map(Ok).or_else(read) {
+                        Some(Err(damage)) => {
+                            record.producer = None;
+                            record.missing = Some(format!("result: {damage}"));
+                            return Vec::new();
+                        }
+                        collected => collected.and_then(Result::ok),
+                    };
                     // A failed compile proves no lint coverage.
                     let mut facts = if failed {
                         Vec::new()
                     } else {
                         rustc::facts(&result.diagnostics)
                     };
-                    let collected = decoded.or_else(|| {
-                        let file = match result.artifacts.first() {
-                            Some((_, blob)) if failed => store.blob_path(blob),
-                            _ if failed => return None,
-                            _ => Collected::find(&store.path(&result.dir))?,
-                        };
-                        Collected::file(&file).map(Arc::new)
-                    });
                     if let Some(collected) = collected {
                         let items = if failed { Coverage::Partial } else { Coverage::Complete };
                         facts.extend([(Kind::Items, items), (Kind::References, Coverage::Partial)].map(
@@ -273,4 +279,26 @@ impl Retained {
             })
             .collect()
     }
+}
+
+/// The facts file of `result`, the result of `action`, when its check wrote one. The blob of a failed check has the
+/// digest of its bytes as its name, and another file is in the output tree of the result.
+fn collected(store: &Store, action: &B3, result: &Recorded) -> Option<Result<Arc<Collected>, Damage>> {
+    let (file, holds) = if result.dir.is_empty() {
+        let (_, blob) = result.artifacts.first()?;
+        let file = store.blob_path(blob);
+        let digest = crate::sys::fs::digest(&file);
+        (file, digest.map(|digest| digest == *blob))
+    } else {
+        (Collected::find(&store.path(&result.dir))?, store.holds(result))
+    };
+    let opened = Collected::open(&file, holds);
+    // A check reuses a result while its record and the list of its output stay. So a changed file goes with the record,
+    // and the next check writes both again. It corrects no other damage: a failed read can end, and a wrong row comes
+    // again. A file that does not go keeps its damage, which the next query names.
+    if matches!(opened, Err(Damage::Changed)) {
+        store.forget(action);
+        crate::sys::fs::remove_protected(&file).unwrap_or_default();
+    }
+    Some(opened.map(Arc::new))
 }

@@ -1,5 +1,6 @@
 //! Conformance tests of the source formats.
 
+mod facts_files;
 mod index_fixtures;
 mod json_test_suite;
 mod semver_fixtures;

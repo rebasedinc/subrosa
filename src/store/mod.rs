@@ -1059,6 +1059,19 @@ impl Store {
         )
     }
 
+    /// Whether the output of `recorded` still has its tree. The first artifact counts by its recorded digest, so this
+    /// reads only the bytes of the files beside it.
+    pub(crate) fn holds(&self, recorded: &Recorded) -> io::Result<bool> {
+        let tree = walk(
+            (&self.root, &self.path(&recorded.dir)),
+            None,
+            (&mut Vec::new(), &mut 0),
+            None,
+            (recorded.artifacts.first(), None),
+        )?;
+        Ok(tree == recorded.tree)
+    }
+
     /// The tree digest of the output of `recorded` as its seal gave it ([`named`]), else that of its bytes.
     pub(crate) fn sealed(&self, recorded: &Recorded, invocation: &B3) -> io::Result<B3> {
         let named = key(invocation, &recorded.observed.digest());

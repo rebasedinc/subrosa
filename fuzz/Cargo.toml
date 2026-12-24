@@ -95,6 +95,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "facts"
+path = "fuzz_targets/facts.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "gzip"
 path = "fuzz_targets/gzip.rs"
 test = false

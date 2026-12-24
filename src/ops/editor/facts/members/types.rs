@@ -31,7 +31,7 @@ impl Index<'_> {
     fn names(&self, ty: &Ty, inside: bool, found: &mut Vec<Id>) {
         let sized = |of: &Id| {
             self.defined(of)
-                .is_some_and(|(source, def)| source.definitions[def as usize].path.ends_with("::marker::Sized"))
+                .is_some_and(|(source, def)| source.definitions().at(def).path.ends_with("::marker::Sized"))
         };
         match ty {
             Ty::Adt(id, parts) => {
@@ -57,28 +57,27 @@ impl Index<'_> {
 /// types that their declaration names, through at most `depth` declarations.
 fn stated(index: &Index<'_>, collected: &Collected, target: Target, depth: usize) -> Ty {
     let id = match target {
-        Target::Binding(binding) => return Ty::of(collected, collected.bindings[binding as usize].typed, 0),
-        Target::Definition(def) => collected.definitions[def as usize].id,
+        Target::Binding(binding) => return Ty::of(collected, collected.bindings().at(binding).typed, 0),
+        Target::Definition(def) => collected.definitions().at(def).id,
     };
     let Some((source, def)) = index.defined(&id) else {
         return Ty::Unknown;
     };
-    let definition = &source.definitions[def as usize];
+    let definition = source.definitions().at(def);
     let own = |id| Ty::Adt(id, Vec::new());
     let declared = || {
-        let (source, def) = index.sources.iter().filter(|_| depth > 0).find_map(|source| {
-            let held = |other: &Definition| other.local && other.id == id;
-            Some((*source, source.definitions.iter().position(held)?))
+        let (source, (def, item)) = index.sources.iter().filter(|_| depth > 0).find_map(|source| {
+            let held = |(_, other): &(u32, Definition<'_>)| other.local && other.id == id;
+            Some((*source, (0..).zip(source.definitions()).find(held)?))
         })?;
-        let item = &source.definitions[def];
         let head = |place: Place| {
             (item.head)
                 .is_some_and(|head| head.file == place.file && head.start <= place.start && place.end <= head.end)
         };
-        let named = (source.references.iter())
+        let named = (source.references())
             .filter(|named| Some(named.place) != item.name_place)
             .filter(|named| match item.kind {
-                "type" => named.owner as usize == def,
+                "type" => named.owner == def,
                 _ => head(named.place),
             });
         let named: Vec<Ty> = (named.map(|named| stated(index, source, named.target, depth - 1))).collect();
@@ -90,16 +89,16 @@ fn stated(index: &Index<'_>, collected: &Collected, target: Target, depth: usize
             let parent = definition.path.rsplit_once("::").map(|(parent, _)| parent);
             let mut held = std::iter::once(source).chain(index.sources.iter().copied());
             held.find_map(|source| {
-                let holder = |other: &&Definition| other.kind == "enum" && Some(other.path.as_str()) == parent;
-                source.definitions.iter().find(holder)
+                let holder = |other: &Definition<'_>| other.kind == "enum" && Some(other.path) == parent;
+                source.definitions().find(holder)
             })
             .map(|holder| own(holder.id))
         }
         "function" | "method" => function(source, def).map(|function| Ty::of(source, function.output, 0)),
         "field" => (index.sources.iter())
             .find_map(|source| {
-                let same = |def: u32| source.definitions[def as usize].id == id;
-                let field = source.fields.iter().find(|field| same(field.def))?;
+                let same = |def: u32| source.definitions().at(def).id == id;
+                let field = source.fields().find(|field| same(field.def))?;
                 Some(Ty::of(source, field.ty, 0))
             })
             .or_else(declared),
@@ -135,12 +134,12 @@ impl Facts {
         let (mut names, mut places) = (Vec::new(), Vec::new());
         index.names(&ty?, false, &mut names);
         for (source, def) in names.iter().filter_map(|id| index.defined(id)) {
-            let definition = &source.definitions[def as usize];
+            let definition = source.definitions().at(def);
             let (holder, best) = self.best(source, definition);
             let Some(place) = best.name_place.map(|place| self.located(holder, place)) else {
                 continue;
             };
-            if implied(&definition.path) || places.contains(&place) {
+            if implied(definition.path) || places.contains(&place) {
                 continue;
             }
             // The code of a member can hold a value of a type without its name, so no member has the file of that type.

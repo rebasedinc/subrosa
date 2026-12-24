@@ -44,7 +44,7 @@ struct Origin<'f> {
 #[derive(Clone)]
 pub(super) struct Importable<'f> {
     pub(super) name: &'f str,
-    pub(super) definition: &'f Definition,
+    pub(super) definition: Definition<'f>,
     /// The names of its path, with the first name of its crate and with its own name.
     pub(super) path: Vec<&'f str>,
     /// [`Origin::order`].
@@ -58,7 +58,7 @@ type Matches<'f, R> = BTreeMap<(R, &'f str, [u8; 16]), Vec<(usize, u32)>>;
 type Above = FastMap<u32, Vec<u32>>;
 impl Importable<'_> {
     /// The completion of `name` with this import, whose places are in `file`.
-    pub(super) fn completes(&self, (name, kind): (&str, &'static str), uses: &Uses<'_>, file: &File) -> Completion {
+    pub(super) fn completes(&self, (name, kind): (&str, &'static str), uses: &Uses<'_>, file: &File<'_>) -> Completion {
         let path = self.path.join("::");
         let point = |(at, added)| Some((file.point(u32::try_from(at).ok()?), added));
         let edits = uses.add(&self.path).into_iter().filter_map(point).collect();
@@ -120,7 +120,7 @@ impl Facts {
         if scope.missing || scope.names.iter().any(|held| held.name == bound) {
             return Vec::new();
         }
-        let wanted = |found: &str, definition: &Definition| {
+        let wanted = |found: &str, definition: Definition<'_>| {
             let fits = match (definition.kind, place) {
                 (kind, Role::Macro) => kind == "macro",
                 ("macro", _) => false,
@@ -139,7 +139,7 @@ impl Facts {
         // The module holds the next name of the path. A later one can be that of an associated item.
         let next = rest.get(..1).unwrap_or_default();
         let whole = |import: &Importable<'_>| {
-            let holder = (import.definition.id, import.definition.path.clone());
+            let holder = (import.definition.id, import.definition.path.to_owned());
             import.definition.kind != "module" || self.descend(Some(holder), next).is_some()
         };
         (found.into_iter())
@@ -178,27 +178,27 @@ impl Facts {
         &self,
         (runtime, changes): Sources<'_>,
         (holders, std): (&[(usize, u32)], bool),
-        from: Option<&Definition>,
-        wanted: impl Fn(&str, &Definition) -> Option<R>,
+        from: Option<Definition<'_>>,
+        wanted: impl Fn(&str, Definition<'_>) -> Option<R>,
     ) -> (Vec<(R, Importable<'_>)>, bool) {
         let origins = self.origins(holders, std);
         let mut matches = Matches::new();
         for (index, origin) in origins.iter().enumerate() {
-            let definitions = &origin.facts.definitions;
-            for (at, export) in (0..).zip(&origin.facts.exports) {
-                let target = &definitions[export.target as usize];
+            let definitions = origin.facts.definitions();
+            for (at, export) in (0..).zip(origin.facts.exports()) {
+                let target = definitions.at(export.target);
                 // A module of a member holds each name that it imports. Only its root counts as the source of those.
                 let own = target.local || !origin.member || origin.order > 0 && export.parent == origin.root;
                 let place = target.name_place.filter(|_| origin.member && target.local);
                 let stands = || place.is_none_or(|at| placed(changes, self.located(origin.facts, at)).is_some());
                 if own
-                    && definitions[export.parent as usize].kind == "module"
+                    && definitions.at(export.parent).kind == "module"
                     && !matches!(target.kind, "attribute" | "crate" | "other")
-                    && let Some(rank) = wanted(&export.name, target)
+                    && let Some(rank) = wanted(export.name, target)
                     && stands()
                 {
                     matches
-                        .entry((rank, &export.name, target.id))
+                        .entry((rank, export.name, target.id))
                         .or_default()
                         .push((index, at));
                 }
@@ -221,8 +221,8 @@ impl Facts {
                 if let Some(path) = self.path(runtime, origin, above, chains, from, &mut texts).await {
                     let key = (path.contains(&"prelude"), path.len(), origin.order);
                     if best.as_ref().is_none_or(|(held, _)| key < *held) {
-                        let target = origin.facts.exports[first as usize].target;
-                        let definition = &origin.facts.definitions[target as usize];
+                        let target = origin.facts.exports().at(first).target;
+                        let definition = origin.facts.definitions().at(target);
                         best = Some((
                             key,
                             Importable {
@@ -251,26 +251,23 @@ impl Facts {
         origin: &Origin<'f>,
         above: &Above,
         chains: Vec<Vec<u32>>,
-        from: Option<&Definition>,
+        from: Option<Definition<'_>>,
         texts: &mut Texts,
     ) -> Option<Vec<&'f str>> {
-        let exports = &origin.facts.exports;
+        let exports = origin.facts.exports();
         // A module of a member also holds each name that it imports, and a popular item has more of those than one search
         // can read. So the chain with the shortest whole path comes first, when each module has the length of its own path.
         let key = |chain: &[u32], order: usize| {
-            let prelude = chain.iter().any(|&at| exports[at as usize].name == "prelude");
-            let holder = chain.last().map(|&at| exports[at as usize].parent);
-            let modules = holder.map_or(0, |at| origin.facts.definitions[at as usize].path.matches("::").count());
-            let imports = chain
-                .iter()
-                .filter(|&&at| !origin.declares(&exports[at as usize]))
-                .count();
+            let prelude = chain.iter().any(|&at| exports.at(at).name == "prelude");
+            let holder = chain.last().map(|&at| exports.at(at).parent);
+            let modules = holder.map_or(0, |at| origin.facts.definitions().at(at).path.matches("::").count());
+            let imports = chain.iter().filter(|&&at| !origin.declares(exports.at(at))).count();
             (prelude, chain.len() + modules, imports, order)
         };
         let mut open: BTreeMap<_, _> = (0..).zip(chains).map(|(at, chain)| (key(&chain, at), chain)).collect();
         for step in 1..=STEPS {
             let (_, chain) = open.pop_first()?;
-            let holder = exports[*chain.last()? as usize].parent;
+            let holder = exports.at(*chain.last()?).parent;
             if holder != origin.root {
                 let ups = above.get(&holder).into_iter().flatten().filter(|_| chain.len() < DEPTH);
                 for (at, &up) in ups.enumerate() {
@@ -284,7 +281,7 @@ impl Facts {
                 seen = seen && self.sees(runtime, origin, at, from, texts).await == Some(true);
             }
             if seen {
-                let names = chain.iter().rev().map(|&at| exports[at as usize].name.as_str());
+                let names = chain.iter().rev().map(|&at| exports.at(at).name);
                 return Some(std::iter::once(origin.name).chain(names).collect());
             }
         }
@@ -298,19 +295,19 @@ impl Facts {
         runtime: &rt::Context,
         origin: &Origin<'_>,
         at: u32,
-        from: Option<&Definition>,
+        from: Option<Definition<'_>>,
         texts: &mut Texts,
     ) -> Option<bool> {
-        let export = origin.facts.exports.get(at as usize)?;
-        let [holder, target] = [export.parent, export.target].map(|at| &origin.facts.definitions[at as usize]);
-        let from = from.filter(|_| origin.order == 0).map(|from| from.path.as_str());
-        let sees = |stated: &str| visible(stated, &holder.path, from);
+        let export = origin.facts.exports().at(at);
+        let [holder, target] = [export.parent, export.target].map(|at| origin.facts.definitions().at(at));
+        let from = from.filter(|_| origin.order == 0).map(|from| from.path);
+        let sees = |stated: &str| visible(stated, holder.path, from);
         if let Some(place) = target.name_place.filter(|_| target.local && origin.declares(export)) {
             let (_, text) = self.text(runtime, origin.facts, place.file, texts).await?;
             let before = text.get(..place.start as usize)?;
             if !text
                 .get(place.start as usize..place.end as usize)?
-                .ends_with(&export.name)
+                .ends_with(export.name)
             {
                 return None;
             }
@@ -321,7 +318,7 @@ impl Facts {
         let body = holder.head?;
         let (file, text) = self.text(runtime, origin.facts, body.file, texts).await?;
         let tree = rsc_syntax::parse(text.as_bytes(), project::syntax(self.edition(&file)));
-        let [named, globs] = Uses::of(&tree, text, body.start as usize).visibilities(&export.name);
+        let [named, globs] = Uses::of(&tree, text, body.start as usize).visibilities(export.name);
         // An import with no visibility is for its own module, as in rust-analyzer.
         let sees = |stated: &&str| !stated.is_empty() && sees(&stated.split_whitespace().collect::<String>());
         Some(match (named.is_empty(), globs.is_empty()) {
@@ -340,7 +337,7 @@ impl Facts {
         index: u32,
         texts: &'t mut Texts,
     ) -> Option<(PathBuf, &'t str)> {
-        let file = super::path(&self.root, &self.packages, &facts.files.get(index as usize)?.name);
+        let file = super::path(&self.root, &self.packages, facts.files().at(index).name);
         if !texts.contains_key(&file) {
             let (_, read) = runtime.read(file.clone()).await;
             texts.insert(file.clone(), read.ok().and_then(|(_, bytes)| bytes));
@@ -352,9 +349,9 @@ impl Facts {
 
 impl<'f> Origin<'f> {
     /// The crate of `facts` with the root module `root`.
-    fn of(name: &'f str, (facts, root): (&'f Collected, &Definition), (order, member): (u8, bool)) -> Option<Self> {
+    fn of(name: &'f str, (facts, root): (&'f Collected, Definition<'_>), (order, member): (u8, bool)) -> Option<Self> {
         let (root, _) = (0..)
-            .zip(&facts.definitions)
+            .zip(facts.definitions())
             .find(|(_, definition)| definition.id == root.id)?;
         Some(Self {
             name,
@@ -366,17 +363,17 @@ impl<'f> Origin<'f> {
     }
 
     /// Whether the module of `export` declares the item of `export`, by the paths of both. Else it imports that item.
-    fn declares(&self, export: &Export) -> bool {
-        let [holder, target] = [export.parent, export.target].map(|at| &self.facts.definitions[at as usize]);
-        let below = target.path.strip_prefix(holder.path.as_str());
-        below.and_then(|below| below.strip_prefix("::")) == Some(export.name.as_str())
+    fn declares(&self, export: Export<'_>) -> bool {
+        let [holder, target] = [export.parent, export.target].map(|at| self.facts.definitions().at(at));
+        let below = target.path.strip_prefix(holder.path);
+        below.and_then(|below| below.strip_prefix("::")) == Some(export.name)
     }
 
     /// Each export that names a module, by that module.
     fn above(&self) -> Above {
         let mut above = Above::default();
-        for (at, export) in (0..).zip(&self.facts.exports) {
-            if self.facts.definitions[export.target as usize].kind == "module" {
+        for (at, export) in (0..).zip(self.facts.exports()) {
+            if self.facts.definitions().at(export.target).kind == "module" {
                 above.entry(export.target).or_default().push(at);
             }
         }

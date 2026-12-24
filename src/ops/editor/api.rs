@@ -23,13 +23,25 @@ use crate::{
 /// The longest compile of one set of public names.
 const DEADLINE: Duration = Duration::from_secs(120);
 
-/// The path below the toolchain area of the store of the public names of the `.rmeta` with the digest `rmeta`, or of the
-/// sysroot for `None`, beside the collector of `collector`. The store keeps or removes them with the collector.
-pub(super) fn file(collector: &B3, rmeta: Option<&B3>) -> String {
+/// The directory below the toolchain area of the store of the public names of the `.rmeta` with the digest `rmeta`, or of
+/// the sysroot for `None`, beside the collector of `collector`. The store keeps or removes them with the collector.
+pub(super) fn dir(collector: &B3, rmeta: Option<&B3>) -> String {
     let library = collected::file(collector);
     let dir = library.rsplit_once('/').map_or("", |(dir, _)| dir);
     let name = rmeta.map_or_else(|| "sysroot".to_owned(), |rmeta| rmeta.hex().digits(64).to_string());
-    format!("{dir}/api/{name}.facts")
+    format!("{dir}/api/{name}")
+}
+
+/// The public names in `dir`. Their file has the digest of its bytes as its name, so a damaged one gives none.
+pub(super) fn open(dir: &Path) -> Option<Collected> {
+    let file = Collected::find(dir)?;
+    let holds = crate::sys::fs::digest(&file).map(|digest| file.file_name() == Some(name(&digest).as_ref()));
+    Collected::open(&file, holds).ok()
+}
+
+/// The name of the file of public names with the digest `digest`.
+fn name(digest: &B3) -> String {
+    format!("{}.{}", digest.hex().digits(64), collected::EXTENSION)
 }
 
 /// The `.rmeta` among the `artifacts` of a compile, with its digest.
@@ -37,10 +49,10 @@ pub(super) fn rmeta(artifacts: &[(String, B3)]) -> Option<&(String, B3)> {
     (artifacts.iter()).find(|(name, _)| name.ends_with(".rmeta"))
 }
 
-/// One compile of public names: the file of its result, the source of its crate, and its other arguments.
+/// One compile of public names: the directory of its result, the source of its crate, and its other arguments.
 #[derive(Clone, Debug)]
 pub(super) struct Job {
-    file: PathBuf,
+    dir: PathBuf,
     source: String,
     args: Vec<OsString>,
     /// The crates whose public names it writes, separated by `,`.
@@ -48,21 +60,21 @@ pub(super) struct Job {
 }
 
 impl Job {
-    /// The compile of the public names of the sysroot into `file`.
-    pub(super) fn sysroot(file: PathBuf) -> Self {
+    /// The compile of the public names of the sysroot into `dir`.
+    pub(super) fn sysroot(dir: PathBuf) -> Self {
         let source =
             "extern crate alloc;\nextern crate core;\nextern crate proc_macro;\nextern crate std;\n".to_owned();
         Self {
-            file,
+            dir,
             source,
             args: Vec::new(),
             crates: "alloc,core,proc_macro,std".to_owned(),
         }
     }
 
-    /// The compile of the public names of the crate `krate` at `rmeta` into `file`. The metadata names each crate that
-    /// it links, which the compile loads from `dirs`.
-    pub(super) fn library(file: PathBuf, (krate, rmeta): (&str, &Path), dirs: impl Iterator<Item = PathBuf>) -> Self {
+    /// The compile of the public names of the crate `krate` at `rmeta` into `dir`. The metadata names each crate that it
+    /// links, which the compile loads from `dirs`.
+    pub(super) fn library(dir: PathBuf, (krate, rmeta): (&str, &Path), dirs: impl Iterator<Item = PathBuf>) -> Self {
         let mut named = OsString::from(format!("{krate}="));
         named.push(rmeta);
         let mut args = vec!["--extern".into(), named];
@@ -72,23 +84,23 @@ impl Job {
             args.extend(["-L".into(), search]);
         }
         Self {
-            file,
+            dir,
             source: format!("extern crate {krate};\n"),
             args,
             crates: krate.to_owned(),
         }
     }
 
-    /// The file of its result.
-    pub(super) fn file(&self) -> &Path {
-        &self.file
+    /// The directory of its result.
+    pub(super) fn dir(&self) -> &Path {
+        &self.dir
     }
 }
 
-/// The record of a failed compile of public names, beside the file of its result. It holds the end of the output of
+/// The record of a failed compile of public names, beside the directory of its result. It holds the end of the output of
 /// rustc, and no later save runs the compile again.
-pub(super) fn failed(file: &Path) -> PathBuf {
-    file.with_extension("failed")
+pub(super) fn failed(dir: &Path) -> PathBuf {
+    dir.with_extension("failed")
 }
 
 /// The variables of a compile that the editor starts: `env`, without those that select what the collector writes. Its
@@ -117,17 +129,15 @@ pub(super) async fn run(
 }
 
 async fn one(runtime: &rt::Context, (rustc, collector, env): (&Path, &Path, &FastMap<String, String>), job: Job) {
-    let Some(dir) = job.file.parent().map(Path::to_path_buf) else {
-        return;
-    };
-    let (file, source) = (job.file.clone(), job.source);
+    let (dir, source) = (job.dir.clone(), job.source);
     let private = runtime
         .blocking(0, move || {
-            if file.exists() {
+            if open(&dir).is_some() {
                 return None;
             }
-            std::fs::create_dir_all(&dir).ok()?;
-            let private = crate::sys::fs::unique(&dir.join("build"));
+            let all = dir.parent()?;
+            std::fs::create_dir_all(all).ok()?;
+            let private = crate::sys::fs::unique(&all.join("build"));
             std::fs::create_dir(&private).ok()?;
             std::fs::write(private.join("sr_api.rs"), source).ok()?;
             Some(private)
@@ -163,26 +173,32 @@ async fn one(runtime: &rt::Context, (rustc, collector, env): (&Path, &Path, &Fas
         Ok(token) => process::run(runtime, &spec, &token, std::future::pending(), |_| {}).await,
         Err(error) => Err(error),
     };
-    let file = job.file;
+    let dir = job.dir;
     runtime
         .blocking(0, move || {
             match ran {
-                Ok(result) if result.status == Status::Exited(0) => {
-                    // A peer can publish first.
-                    if let Some(facts) = Collected::find(&private) {
-                        drop(std::fs::rename(facts, &file));
-                    }
-                }
+                Ok(result) if result.status == Status::Exited(0) => drop(publish(&private, &dir)),
                 Ok(result) => {
                     use std::io::Read;
                     let mut record = format!("rustc stopped: {}\n", result.status.ended(Some(DEADLINE))).into_bytes();
                     // An unreadable capture leaves only the first line.
                     drop((result.stderr.reader()).and_then(|errors| errors.take(64 << 10).read_to_end(&mut record)));
-                    drop(std::fs::write(failed(&file), record));
+                    drop(std::fs::write(failed(&dir), record));
                 }
                 Err(_) => {}
             }
             drop(std::fs::remove_dir_all(&private));
         })
         .await;
+}
+
+/// Moves the public names that a compile wrote in `private` to `dir`, in the place of a damaged file. A peer can publish
+/// the same names.
+fn publish(private: &Path, dir: &Path) -> std::io::Result<()> {
+    let written = Collected::find(private).ok_or(std::io::ErrorKind::NotFound)?;
+    let name = name(&crate::sys::fs::digest(&written)?);
+    // The first error of the removal is that `dir` does not exist.
+    std::fs::remove_dir_all(dir).unwrap_or_default();
+    std::fs::create_dir_all(dir)?;
+    std::fs::rename(written, dir.join(name))
 }

@@ -236,6 +236,24 @@ impl Scratch {
         dirs.sort();
         dirs
     }
+
+    /// Changes one byte of the last `text` in the facts file of the store that holds it. Each row of the file stays valid.
+    #[cfg(feature = "toolchain")]
+    fn damage_facts(&self, text: &str) {
+        let dirs = self.outputs().into_iter().chain([self.0.join("store/blobs-v1")]);
+        let (file, mut bytes, at) = dirs
+            .filter_map(|dir| fs::read_dir(dir).ok())
+            .flat_map(|files| files.map(|file| file.unwrap().path()).filter(|path| path.is_file()))
+            .find_map(|path| {
+                let bytes = fs::read(&path).unwrap();
+                let at = bytes.windows(text.len()).rposition(|held| held == text.as_bytes())?;
+                bytes.starts_with(b"sr-facts").then_some((path, bytes, at))
+            })
+            .unwrap();
+        bytes[at] ^= 1;
+        fs::remove_file(&file).unwrap();
+        fs::write(file, bytes).unwrap();
+    }
 }
 
 /// The inode on Unix or the creation time on Windows. A replacement gets a new value.

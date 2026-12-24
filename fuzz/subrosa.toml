@@ -63,6 +63,10 @@ path = "fuzz_targets/events.rs"
 kind = "fuzz"
 path = "fuzz_targets/evidence.rs"
 
+[crates.facts]
+kind = "fuzz"
+path = "fuzz_targets/facts.rs"
+
 [crates.gzip]
 kind = "fuzz"
 path = "fuzz_targets/gzip.rs"

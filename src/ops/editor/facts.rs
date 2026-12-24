@@ -146,9 +146,9 @@ pub(crate) struct Symbol {
 
 impl Symbol {
     /// `definition` with its name at `place`.
-    fn of(definition: &Definition, place: Located) -> Self {
+    fn of(definition: Definition<'_>, place: Located) -> Self {
         Self {
-            name: definition.name.clone(),
+            name: definition.name.to_owned(),
             kind: definition.kind,
             place,
             container: (definition.path.rsplit_once("::")).map_or_else(String::new, |(parent, _)| parent.to_owned()),
@@ -236,7 +236,7 @@ struct InScope<'f> {
     /// Whether the list can miss names.
     missing: bool,
     /// The saved module that holds the place.
-    module: Option<&'f Definition>,
+    module: Option<Definition<'f>>,
     /// Whether the crate has `std`.
     std: bool,
 }
@@ -508,10 +508,10 @@ impl Facts {
         self.reach.clear();
         for (unit, known) in self.known.iter().enumerate() {
             let Some(collected) = known.collected() else { continue };
-            for (index, file) in (0..).zip(&collected.files) {
+            for (index, file) in (0..).zip(collected.files()) {
                 (self
                     .files
-                    .entry(path(&self.root, &self.packages, &file.name))
+                    .entry(path(&self.root, &self.packages, file.name))
                     .or_default())
                 .push((unit, index));
             }
@@ -529,7 +529,7 @@ impl Facts {
             }
         }
         let bytes = (self.collected().chain(self.api.values().map(|api| &**api)))
-            .map(Collected::bytes)
+            .map(Collected::private)
             .sum();
         (self.charge.resize(bytes))
             .map_err(|_| vec![declined("the compiler facts exceed the memory of the editor")])?;
@@ -582,7 +582,7 @@ impl Facts {
         })
     }
 
-    /// Writes the public names whose files the store lacks, with the variables `env`, and decodes each file that a
+    /// Writes the public names whose files the store lacks, with the variables `env`, and opens each file that a
     /// compile wrote (task 14a, D2 step 2). The editor calls it after a saved check, so no read for an answer starts a
     /// compile. A file that exceeds the buffers of the runtime stays out.
     pub(crate) async fn publish(&mut self, runtime: &rt::Context, env: &FastMap<String, String>) {
@@ -590,20 +590,18 @@ impl Facts {
         if let Some((toolchain, collector, _)) = &self.compiler
             && !jobs.is_empty()
         {
-            let files: Vec<PathBuf> = jobs.iter().map(|job| job.file().to_owned()).collect();
+            let dirs: Vec<PathBuf> = jobs.iter().map(|job| job.dir().to_owned()).collect();
             api::run(runtime, (&toolchain.rustc, collector, env), jobs).await;
             let read = move || {
-                let decoded = files
-                    .into_iter()
-                    .filter_map(|file| Some((Arc::new(Collected::file(&file)?), file)));
-                decoded.collect::<Vec<_>>()
+                let opened = (dirs.into_iter()).filter_map(|dir| Some((Arc::new(api::open(&dir)?), dir)));
+                opened.collect::<Vec<_>>()
             };
-            for (decoded, file) in runtime.blocking(0, read).await {
+            for (names, dir) in runtime.blocking(0, read).await {
                 let bytes = (self.collected().chain(self.api.values().map(|api| &**api)))
-                    .map(Collected::bytes)
+                    .map(Collected::private)
                     .sum::<usize>();
-                if self.charge.resize(bytes + decoded.bytes()).is_ok() {
-                    self.api.insert(file, decoded);
+                if self.charge.resize(bytes + names.private()).is_ok() {
+                    self.api.insert(dir, names);
                 }
             }
         }
@@ -625,15 +623,15 @@ impl Facts {
         (self.known.iter()).any(|known| known.coverage(crate::evidence::Kind::Items) == Coverage::Partial)
     }
 
-    /// Each decoded result.
+    /// The facts of each result.
     fn collected(&self) -> impl Iterator<Item = &Collected> {
         self.known.iter().filter_map(|known| Some(&**known.collected()?))
     }
 
     fn located(&self, collected: &Collected, place: Place) -> Located {
-        let file = &collected.files[place.file as usize];
+        let file = collected.files().at(place.file);
         Located {
-            file: path(&self.root, &self.packages, &file.name),
+            file: path(&self.root, &self.packages, file.name),
             range: place.start as usize..place.end as usize,
             points: [file.point(place.start), file.point(place.end)],
         }
@@ -701,7 +699,7 @@ impl Facts {
         let &(collected, _, Target::Definition(index)) = found.first()? else {
             return None;
         };
-        let (holder, definition) = self.best(collected, &collected.definitions[index as usize]);
+        let (holder, definition) = self.best(collected, collected.definitions().at(index));
         let place = definition
             .name_place
             .filter(|_| !definition.kind.ends_with("-parameter"))?;
@@ -796,11 +794,11 @@ impl Facts {
                 self.located(collected, place),
                 self.hover(runtime, drafts, collected, target).await?,
             ))),
-            (Asked::Definition, Target::Binding(binding)) => Answer::Places(vec![
-                self.located(collected, collected.bindings[binding as usize].place),
-            ]),
+            (Asked::Definition, Target::Binding(binding)) => {
+                Answer::Places(vec![self.located(collected, collected.bindings().at(binding).place)])
+            }
             (Asked::Definition, Target::Definition(index)) => {
-                let (holder, definition) = self.best(collected, &collected.definitions[index as usize]);
+                let (holder, definition) = self.best(collected, collected.definitions().at(index));
                 let place = definition.name_place.map(|place| self.located(holder, place));
                 Answer::Places(place.into_iter().collect())
             }
@@ -873,14 +871,14 @@ impl Facts {
             match target {
                 Target::Binding(_) => edit.target(None, true, hover)?,
                 Target::Definition(index) => {
-                    edit.target(Some(&collected.definitions[index as usize].name), false, hover)?;
+                    edit.target(Some(collected.definitions().at(index).name), false, hover)?;
                 }
             }
         }
         // A signature of another open document can change the type of a local.
         let name = match target {
             Target::Binding(_) => None,
-            Target::Definition(index) => Some(collected.definitions[index as usize].name.as_bytes()),
+            Target::Definition(index) => Some(collected.definitions().at(index).name.as_bytes()),
         };
         self.others((file, text), hover && name.is_none(), name.as_slice())?;
         Ok(found)
@@ -1080,13 +1078,13 @@ impl Facts {
     /// The index of each definition in each result that is `definition` of `collected`: each one with the same place of
     /// its name, which the lib and the test compile of a crate share, else each one with the same `DefPathHash`, which
     /// differs between those compiles.
-    fn same(&self, collected: &Collected, definition: &Definition) -> Vec<(&Collected, Vec<u32>)> {
+    fn same(&self, collected: &Collected, definition: Definition<'_>) -> Vec<(&Collected, Vec<u32>)> {
         let place = definition.name_place.map(|place| self.located(collected, place));
-        let same = |other: &Collected, candidate: &Definition| match (&place, candidate.name_place) {
+        let same = |other: &Collected, candidate: Definition<'_>| match (&place, candidate.name_place) {
             (Some(place), Some(at)) => {
                 candidate.name == definition.name
                     && place.range == (at.start as usize..at.end as usize)
-                    && path(&self.root, &self.packages, &other.files[at.file as usize].name) == place.file
+                    && path(&self.root, &self.packages, other.files().at(at.file).name) == place.file
             }
             (None, None) => candidate.id == definition.id,
             _ => false,
@@ -1094,20 +1092,20 @@ impl Facts {
         (self.collected())
             .map(|other| {
                 let indices = (0..)
-                    .zip(&other.definitions)
-                    .filter(|(_, candidate)| same(other, candidate));
+                    .zip(other.definitions())
+                    .filter(|&(_, candidate)| same(other, candidate));
                 (other, indices.map(|(index, _)| index).collect())
             })
             .collect()
     }
 
     /// The facts of `definition` of `collected` with the most places: a local definition first.
-    fn best<'a>(&'a self, collected: &'a Collected, definition: &'a Definition) -> (&'a Collected, &'a Definition) {
+    fn best<'a>(&'a self, collected: &'a Collected, definition: Definition<'a>) -> (&'a Collected, Definition<'a>) {
         (self.same(collected, definition).into_iter())
             .flat_map(|(other, indices)| {
                 indices
                     .into_iter()
-                    .map(move |index| (other, &other.definitions[index as usize]))
+                    .map(move |index| (other, other.definitions().at(index)))
             })
             .min_by_key(|(_, definition)| (!definition.local, definition.head.is_none()))
             .unwrap_or((collected, definition))
@@ -1120,11 +1118,11 @@ impl Facts {
         for &(collected, at, target) in found {
             let (own, used) = match target {
                 Target::Binding(binding) => {
-                    let place = collected.bindings[binding as usize].place;
+                    let place = collected.bindings().at(binding).place;
                     (Some((place, Access::Write)), Access::Read)
                 }
                 Target::Definition(index) => {
-                    let definition = &collected.definitions[index as usize];
+                    let definition = collected.definitions().at(index);
                     let used = if definition.kind == "field" {
                         Access::Read
                     } else {
@@ -1134,8 +1132,8 @@ impl Facts {
                     (own.map(|own| (own, Access::Name)), used)
                 }
             };
-            let first = (collected.references).partition_point(|named| named.place.file < at.file);
-            let named = (collected.references[first..].iter())
+            let references = collected.references();
+            let named = (references.after(references.partition_point(|named| named.place.file < at.file)))
                 .take_while(|named| named.place.file == at.file)
                 .filter(|named| named.target == target);
             let places = own.into_iter().chain(named.map(|named| (named.place, used)));
@@ -1151,9 +1149,9 @@ impl Facts {
         match found.first() {
             None => {}
             Some(&(first, _, Target::Definition(index))) => {
-                let definition = &first.definitions[index as usize];
+                let definition = first.definitions().at(index);
                 for (collected, targets) in self.same(first, definition) {
-                    let named = (collected.references.iter()).filter(
+                    let named = (collected.references()).filter(
                         |reference| matches!(reference.target, Target::Definition(index) if targets.contains(&index)),
                     );
                     places.extend(named.map(|reference| self.located(collected, reference.place)));
@@ -1165,13 +1163,10 @@ impl Facts {
             Some((_, _, Target::Binding(_))) => {
                 for &(collected, _, target) in found {
                     let Target::Binding(binding) = target else { continue };
-                    let named = collected
-                        .references
-                        .iter()
-                        .filter(|reference| reference.target == target);
+                    let named = (collected.references()).filter(|reference| reference.target == target);
                     places.extend(named.map(|reference| self.located(collected, reference.place)));
                     if declaration {
-                        places.push(self.located(collected, collected.bindings[binding as usize].place));
+                        places.push(self.located(collected, collected.bindings().at(binding).place));
                     }
                 }
             }
@@ -1195,7 +1190,7 @@ impl Facts {
     ) -> Result<String, Diagnostic> {
         let definition = match target {
             Target::Binding(index) => {
-                let binding = &collected.bindings[index as usize];
+                let binding = collected.bindings().at(index);
                 let place = self.located(collected, binding.place);
                 let name = (self::text(runtime, &[], &place.file).await)
                     .and_then(|text| Some(text.get(place.range)?.to_owned()));
@@ -1207,7 +1202,7 @@ impl Facts {
                 };
                 return Ok(format!("```rust\nlet {}{ty}\n```", name.unwrap_or_default()));
             }
-            Target::Definition(index) => &collected.definitions[index as usize],
+            Target::Definition(index) => collected.definitions().at(index),
         };
         let (holder, definition) = self.best(collected, definition);
         let mut shown = None;
@@ -1350,7 +1345,7 @@ impl Facts {
             let completion = Completion {
                 name: name.to_owned(),
                 kind: definition.kind,
-                detail: definition.path.clone(),
+                detail: definition.path.to_owned(),
                 import: None,
             };
             named.push((group, completion));
@@ -1391,7 +1386,7 @@ impl Facts {
         holders: &[(usize, u32)],
         (file, text, start): (&Path, &str, usize),
         tree: &rsc_syntax::SyntaxTree<'_>,
-        enclosing: &mut Option<&'a Definition>,
+        enclosing: &mut Option<Definition<'a>>,
         first: &str,
     ) -> (Option<([u8; 16], String)>, bool) {
         let Some(&(unit, index)) = holders.first() else {
@@ -1408,7 +1403,7 @@ impl Facts {
             .and_then(Known::collected)
             .map(|collected| &**collected);
         let mut missing = false;
-        let named = |root: &Definition| (root.id, root.path.clone());
+        let named = |root: Definition<'_>| (root.id, root.path.to_owned());
         let holder = match first {
             "crate" => local.and_then(own).map(named),
             "self" | "super" => {
@@ -1419,7 +1414,7 @@ impl Facts {
                     "self" => Some(module),
                     _ => self.parent(holders, module),
                 });
-                module.map(|module| (module.id, module.path.clone()))
+                module.map(named)
             }
             // The name of the self type, which the head of the `impl` names in the saved file.
             "Self" => match members::implemented(tree, text, start) {
@@ -1505,7 +1500,7 @@ impl Facts {
             return (Vec::new(), false);
         };
         let cut = Cell::new(false);
-        let wanted = |name: &str, definition: &Definition| {
+        let wanted = |name: &str, definition: Definition<'_>| {
             let rank = distant(query, name, &cut)?;
             (!scope.items.contains(&definition.id) && (spot != Spot::Item || definition.kind == "macro"))
                 .then(|| (rank, !name.to_lowercase().contains(query.1), name.len()))
@@ -1532,7 +1527,7 @@ impl Facts {
         function: Option<rsc_syntax::SyntaxNode<'_>>,
     ) -> InScope<'_> {
         let named = |name: &str, kind, detail: &str| (Completion::named(name, kind, detail), None);
-        let item = |(name, item): (&str, &Definition)| (named(name, item.kind, &item.path).0, Some(item.id));
+        let item = |(name, item): (&str, Definition<'_>)| (named(name, item.kind, item.path).0, Some(item.id));
         let sorted = |mut names: Vec<Bound>| {
             names.sort_by(|(a, _), (b, _)| a.name.cmp(&b.name));
             names
@@ -1573,16 +1568,16 @@ impl Facts {
         groups.push(rebound.new);
         if let Some(module) = module {
             let names =
-                (self.children(&module.id, &module.path).into_iter()).filter(|(name, _)| !rebound.gone.contains(*name));
+                (self.children(&module.id, module.path).into_iter()).filter(|(name, _)| !rebound.gone.contains(*name));
             // A `macro_rules!` macro of an ancestor module is in scope below it.
             let ancestors = holding()
-                .flat_map(|collected| &collected.definitions)
+                .flat_map(|collected| collected.definitions())
                 .filter(|definition| {
                     let parent = definition.path.rsplit_once("::").map(|(parent, _)| parent);
                     let below = parent.and_then(|parent| module.path.strip_prefix(parent));
                     definition.local && definition.kind == "macro" && below.is_some_and(|rest| rest.starts_with("::"))
                 });
-            let macros = ancestors.map(|definition| (definition.name.as_str(), definition));
+            let macros = ancestors.map(|definition| (definition.name, definition));
             groups.push(sorted(names.chain(macros).map(item).collect()));
         }
         let (std, prelude) = self.prelude(holders, edition);
@@ -1596,7 +1591,7 @@ impl Facts {
             Some((root, module)) => {
                 let names = module.map(|(id, path)| self.children(&id, &path)).unwrap_or_default();
                 // The `std` that rustc injects is `#[macro_use]`, so each macro of its root is in scope.
-                let macros = (self.children(&root.id, &root.path).into_iter())
+                let macros = (self.children(&root.id, root.path).into_iter())
                     .filter(|(_, definition)| definition.kind == "macro");
                 groups.push(sorted(names.into_iter().chain(macros).map(item).collect()));
             }
@@ -1633,7 +1628,7 @@ impl Facts {
         holders: &[(usize, u32)],
         place: (&Path, &str, usize),
         tree: &rsc_syntax::SyntaxTree<'_>,
-        (mut module, saved): (Option<&'a Definition>, Option<&Saved>),
+        (mut module, saved): (Option<Definition<'a>>, Option<&Saved>),
     ) -> Rebound {
         let (_, text, start) = place;
         let mut rebound = Rebound::default();
@@ -1683,7 +1678,7 @@ impl Facts {
                 (Some((id, path)), true) => {
                     let names = (self.children(&id, &path).into_iter())
                         .filter(|(name, _)| new || rebound.gone.contains(*name))
-                        .map(|(name, item)| (Completion::named(name, item.kind, &item.path), Some(item.id)));
+                        .map(|(name, item)| (Completion::named(name, item.kind, item.path), Some(item.id)));
                     rebound.new.extend(names);
                 }
                 (None, true) => {}
@@ -1708,7 +1703,7 @@ impl Facts {
         holders: &[(usize, u32)],
         place: (&Path, &str, usize),
         tree: &rsc_syntax::SyntaxTree<'_>,
-        module: &mut Option<&'a Definition>,
+        module: &mut Option<Definition<'a>>,
         (path, left): (&[&str], &mut usize),
     ) -> Option<([u8; 16], String)> {
         *left = left.checked_sub(1)?;
@@ -1729,7 +1724,7 @@ impl Facts {
         holders: &[(usize, u32)],
         (file, tree): (&Path, &rsc_syntax::SyntaxTree<'_>),
         at: usize,
-    ) -> (Option<&Definition>, Option<Saved>) {
+    ) -> (Option<Definition<'_>>, Option<Saved>) {
         if holders.is_empty() {
             return (None, None);
         }
@@ -1746,9 +1741,9 @@ impl Facts {
     }
 
     /// The definition with the `DefPathHash` `id`.
-    fn definition(&self, id: &[u8; 16]) -> Option<&Definition> {
+    fn definition(&self, id: &[u8; 16]) -> Option<Definition<'_>> {
         (self.api.values().map(|api| &**api).chain(self.collected()))
-            .flat_map(|collected| &collected.definitions)
+            .flat_map(|collected| collected.definitions())
             .find(|definition| definition.id == *id)
     }
 
@@ -1760,7 +1755,7 @@ impl Facts {
             || (holders.iter())
                 .filter_map(|&(unit, _)| self.known.get(unit)?.collected())
                 .any(|collected| {
-                    (collected.definitions.iter())
+                    (collected.definitions())
                         .any(|definition| definition.local && definition.kind == "crate" && definition.name == "std")
                 });
         let name = if std { "std" } else { "core" };
@@ -1776,17 +1771,17 @@ impl Facts {
         let prelude = root.map(|root| {
             (
                 root,
-                self.descend(Some((root.id, root.path.clone())), &["prelude", year]),
+                self.descend(Some((root.id, root.path.to_owned())), &["prelude", year]),
             )
         });
         (std, prelude)
     }
 
     /// The names of the crate `name` in `library`, with its root module. `None` when the store lacks them.
-    fn library(&self, name: &str, library: &Library) -> Option<(&Collected, &Definition)> {
+    fn library(&self, name: &str, library: &Library) -> Option<(&Collected, Definition<'_>)> {
         match library {
-            Library::Names(file) => {
-                let api = self.api.get(file)?;
+            Library::Names(dir) => {
+                let api = self.api.get(dir)?;
                 Some((api, root(api, name)?))
             }
             Library::Member(unit) => {
@@ -1799,12 +1794,12 @@ impl Facts {
     /// The module of the crate whose body holds byte `at` of the saved file that `holders` hold: the innermost one, else
     /// the outermost one in that file, as for a byte after the last token of a module file. The first result gives it, as
     /// it gives each local, because a definition has another `DefPathHash` in each compile of its crate.
-    fn module(&self, holders: &[(usize, u32)], at: usize) -> Option<&Definition> {
+    fn module(&self, holders: &[(usize, u32)], at: usize) -> Option<Definition<'_>> {
         let at = u32::try_from(at).ok()?;
-        let modules: Vec<(&Definition, Place)> = (holders.iter())
+        let modules: Vec<(Definition<'_>, Place)> = (holders.iter())
             .filter_map(|&(unit, index)| {
                 let collected = self.known.get(unit)?.collected()?;
-                let modules = (collected.definitions.iter()).filter_map(move |definition| {
+                let modules = (collected.definitions()).filter_map(move |definition| {
                     let head = definition.head.filter(|head| head.file == index)?;
                     (definition.local && definition.kind == "module").then_some((definition, head))
                 });
@@ -1812,7 +1807,7 @@ impl Facts {
             })
             .flatten()
             .collect();
-        let size = |(_, head): &&(&Definition, Place)| head.end - head.start;
+        let size = |(_, head): &&(Definition<'_>, Place)| head.end - head.start;
         (modules.iter())
             .filter(|(_, head)| head.start <= at && at <= head.end)
             .min_by_key(size)
@@ -1821,11 +1816,11 @@ impl Facts {
     }
 
     /// The module that holds `module`, in the results `holders`.
-    fn parent(&self, holders: &[(usize, u32)], module: &Definition) -> Option<&Definition> {
+    fn parent(&self, holders: &[(usize, u32)], module: Definition<'_>) -> Option<Definition<'_>> {
         let (parent, _) = module.path.rsplit_once("::")?;
         (holders.iter())
             .filter_map(|&(unit, _)| self.known.get(unit)?.collected())
-            .flat_map(|collected| &collected.definitions)
+            .flat_map(|collected| collected.definitions())
             .find(|definition| definition.local && definition.kind == "module" && definition.path == parent)
     }
 
@@ -1841,15 +1836,15 @@ impl Facts {
         let local = local?;
         let (_, read) = runtime.read(file.to_owned()).await;
         let saved = read.ok()?.1?;
-        let named = (local.references.iter()).find(|reference| {
+        let named = (local.references()).find(|reference| {
             reference.place.file == index
                 && saved.get(reference.place.start as usize..reference.place.end as usize) == Some(name.as_bytes())
         })?;
         let Target::Definition(target) = named.target else {
             return None;
         };
-        let definition = local.definitions.get(target as usize)?;
-        Some((definition.id, definition.path.clone()))
+        let definition = local.definitions().at(target);
+        Some((definition.id, definition.path.to_owned()))
     }
 
     /// The definition below `holder` that the names `segments` name in turn, as a path names it.
@@ -1857,7 +1852,7 @@ impl Facts {
         for segment in segments {
             let (id, path) = holder?;
             let (_, definition) = (self.children(&id, &path).into_iter()).find(|(name, _)| name == segment)?;
-            holder = Some((definition.id, definition.path.clone()));
+            holder = Some((definition.id, definition.path.to_owned()));
         }
         holder
     }
@@ -1865,36 +1860,30 @@ impl Facts {
     /// The names below the definition `id` with the path `path`: each export of it in the public names and in the facts,
     /// and each local definition whose path is `path` with one more name. A module of a member crate exports each name
     /// that it binds. An `extern crate` item, such as the `std` that rustc injects, is no such name.
-    fn children(&self, id: &[u8; 16], path: &str) -> Vec<(&str, &Definition)> {
+    fn children(&self, id: &[u8; 16], path: &str) -> Vec<(&str, Definition<'_>)> {
         let mut found = Vec::new();
         for collected in self.api.values().map(|api| &**api).chain(self.collected()) {
             let holders: Vec<u32> = (0..)
-                .zip(&collected.definitions)
+                .zip(collected.definitions())
                 .filter(|(_, definition)| definition.id == *id)
                 .map(|(index, _)| index)
                 .collect();
             if holders.is_empty() {
                 continue;
             }
-            let exports = collected
-                .exports
-                .iter()
-                .filter(|export| holders.contains(&export.parent));
-            found.extend(exports.map(|export| (export.name.as_str(), &collected.definitions[export.target as usize])));
-            let below = (collected.definitions.iter()).filter(|definition| {
+            let exports = (collected.exports()).filter(|export| holders.contains(&export.parent));
+            found.extend(exports.map(|export| (export.name, collected.definitions().at(export.target))));
+            let below = (collected.definitions()).filter(|definition| {
                 definition.local
                     && !definition.name.is_empty()
                     && !matches!(
                         definition.kind,
                         "type-parameter" | "const-parameter" | "field" | "crate" | "other"
                     )
-                    && definition
-                        .path
-                        .strip_suffix(definition.name.as_str())
-                        .and_then(|parent| parent.strip_suffix("::"))
+                    && (definition.path.strip_suffix(definition.name)).and_then(|parent| parent.strip_suffix("::"))
                         == Some(path)
             });
-            found.extend(below.map(|definition| (definition.name.as_str(), definition)));
+            found.extend(below.map(|definition| (definition.name, definition)));
         }
         found
     }
@@ -1906,7 +1895,7 @@ impl Facts {
         let query = query.to_lowercase();
         let mut found = Vec::new();
         for collected in self.collected() {
-            for definition in &collected.definitions {
+            for definition in collected.definitions() {
                 let listed = !matches!(
                     definition.kind,
                     "type-parameter" | "const-parameter" | "crate" | "other"
@@ -1915,7 +1904,7 @@ impl Facts {
                     definition.local,
                     listed,
                     definition.name_place,
-                    rank(&query, &definition.name),
+                    rank(&query, definition.name),
                 ) {
                     let place = self.located(collected, place);
                     if self.files.contains_key(&place.file) {
@@ -1927,8 +1916,8 @@ impl Facts {
         // The lib and the test compile of a crate give one definition at one place.
         found.sort_by(|a, b| {
             let (a, b) = (
-                (a.0, &a.1.name, &a.2.file, a.2.range.start),
-                (b.0, &b.1.name, &b.2.file, b.2.range.start),
+                (a.0, a.1.name, &a.2.file, a.2.range.start),
+                (b.0, b.1.name, &b.2.file, b.2.range.start),
             );
             a.cmp(&b)
         });
@@ -2045,7 +2034,7 @@ fn distant((typed, query): (&str, &str), name: &str, cut: &Cell<bool>) -> Option
 /// What tells the names of a crate that a unit links.
 #[derive(Clone, Debug)]
 enum Library {
-    /// The file of its public names.
+    /// The directory of its public names ([`api::open`]).
     Names(PathBuf),
     /// The facts of the member with this unit, which hold each name of each module.
     Member(usize),
@@ -2054,7 +2043,7 @@ enum Library {
 /// The crates that each unit of a plan can name, by their extern names.
 type Externs = Vec<Vec<(String, Library)>>;
 /// The root of a crate of the standard library, and the `DefPathHash` and path of its prelude module of an edition.
-type Prelude<'f> = (&'f Definition, Option<([u8; 16], String)>);
+type Prelude<'f> = (Definition<'f>, Option<([u8; 16], String)>);
 /// The decoded public names of each file.
 type Decoded = BTreeMap<PathBuf, Arc<Collected>>;
 
@@ -2097,9 +2086,9 @@ impl Linked {
     }
 }
 
-/// The crates that each unit can name, the decoded public names of each file that the store holds, and the compile of
-/// each file that it lacks. A library that is no member takes the file of its `.rmeta` in the result of its producer of
-/// `producers`. `held` gives each file that an earlier read decoded again, because the store never changes it.
+/// The crates that each unit can name, the public names in each directory that the store holds, and the compile of each
+/// one that it lacks. A library that is no member takes the directory of its `.rmeta` in the result of its producer of
+/// `producers`. `held` gives the names that an earlier read opened, because the store never changes them.
 fn public(
     store: &Store,
     collector: Option<&crate::digest::B3>,
@@ -2116,16 +2105,16 @@ fn public(
             Some((store.path(&result.dir), api::rmeta(&result.artifacts).cloned()))
         })
         .collect();
-    let sysroot = store.toolchains(&api::file(collector, None));
-    let file = |library: usize| {
+    let sysroot = store.toolchains(&api::dir(collector, None));
+    let dir = |library: usize| {
         let (_, digest) = results.get(library)?.as_ref()?.1.as_ref()?;
-        Some(store.toolchains(&api::file(collector, Some(digest))))
+        Some(store.toolchains(&api::dir(collector, Some(digest))))
     };
     let externs: Externs = (linked.externs.iter())
         .map(|externs| {
             let libraries = externs.iter().filter_map(|(name, library)| {
                 let member = linked.members[*library].then_some(Library::Member(*library));
-                Some((name.clone(), member.or_else(|| file(*library).map(Library::Names))?))
+                Some((name.clone(), member.or_else(|| dir(*library).map(Library::Names))?))
             });
             let sysroot = |name: &str| (name.to_owned(), Library::Names(sysroot.clone()));
             libraries
@@ -2138,17 +2127,17 @@ fn public(
     let libraries = linked.externs.iter().flatten().map(|&(_, library)| library);
     let libraries = libraries.filter(|&library| !linked.members[library]).map(Some);
     for library in std::iter::once(None).chain(libraries) {
-        let Some(file) = library.map_or_else(|| Some(sysroot.clone()), file) else {
+        let Some(names) = library.map_or_else(|| Some(sysroot.clone()), dir) else {
             continue;
         };
-        if api.contains_key(&file) || jobs.iter().any(|job: &api::Job| job.file() == file) {
+        if api.contains_key(&names) || jobs.iter().any(|job: &api::Job| job.dir() == names) {
             continue;
         }
-        match held.remove(&file).or_else(|| Collected::file(&file).map(Arc::new)) {
-            Some(decoded) => drop(api.insert(file, decoded)),
-            None if api::failed(&file).exists() => {}
+        match held.remove(&names).or_else(|| api::open(&names).map(Arc::new)) {
+            Some(opened) => drop(api.insert(names, opened)),
+            None if api::failed(&names).exists() => {}
             None => jobs.extend(match library {
-                None => Some(api::Job::sysroot(file)),
+                None => Some(api::Job::sysroot(names)),
                 Some(library) => results[library].as_ref().and_then(|(dir, rmeta)| {
                     let (name, _) = rmeta.as_ref()?;
                     // The metadata names each crate that the library links, which the compile then loads.
@@ -2166,7 +2155,7 @@ fn public(
                         .skip(1)
                         .filter_map(|unit| Some(results.get(unit)?.as_ref()?.0.clone()));
                     Some(api::Job::library(
-                        file,
+                        names,
                         (&linked.crates[library], &dir.join(name)),
                         dirs,
                     ))
@@ -2178,14 +2167,14 @@ fn public(
 }
 
 /// The root module of the crate of the facts `collected`.
-fn own(collected: &Collected) -> Option<&Definition> {
-    (collected.definitions.iter()).find(|definition| definition.local && !definition.path.contains("::"))
+fn own(collected: &Collected) -> Option<Definition<'_>> {
+    (collected.definitions()).find(|definition| definition.local && !definition.path.contains("::"))
 }
 
 /// The root module of the crate `name` in the public names `api`: the only crate there, or the one with that name.
-fn root<'a>(api: &'a Collected, name: &str) -> Option<&'a Definition> {
+fn root<'a>(api: &'a Collected, name: &str) -> Option<Definition<'a>> {
     let mut roots =
-        (api.definitions.iter()).filter(|definition| definition.kind == "module" && !definition.path.contains("::"));
+        (api.definitions()).filter(|definition| definition.kind == "module" && !definition.path.contains("::"));
     let first = roots.next()?;
     match roots.next() {
         None => Some(first),

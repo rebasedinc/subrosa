@@ -49,7 +49,8 @@ pub struct Record {
     pub target: String,
     /// A producer whose inputs and outputs validate now.
     pub producer: Option<Producer>,
-    /// Why the producer is missing: `producer`, `dependency`, `backend`, `toolchain`, or `result`.
+    /// Why the producer is missing: `producer`, `dependency`, `backend`, `toolchain`, or `result`, which a colon and the
+    /// damage of its facts can follow.
     pub missing: Option<String>,
     /// Producers that must complete first, by unit ID and build-script-run status.
     pub needs: Vec<(B3, bool)>,
@@ -179,11 +180,11 @@ impl Known {
             match (kind, self.collected()) {
                 (Kind::Items, Some(collected)) => {
                     w.key("items");
-                    collected.items(&mut w);
+                    collected.write_items(&mut w);
                 }
                 (Kind::References, Some(collected)) => {
                     w.key("references");
-                    collected.references(&mut w);
+                    collected.write_references(&mut w);
                 }
                 _ => {}
             }

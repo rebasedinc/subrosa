@@ -35,7 +35,7 @@ impl Facts {
     /// The callers of definition `index` of `first`, what its code calls, or its own item, in the order of their files
     /// and starts. Code that uses a function as a value is a caller, as rust-analyzer shows it.
     pub(super) fn calls(&self, first: &Collected, index: u32, asked: Asked) -> Vec<Call> {
-        let definition = &first.definitions[index as usize];
+        let definition = first.definitions().at(index);
         if matches!(asked, Asked::Item) {
             let (holder, definition) = self.best(first, definition);
             let place = definition.name_place.map(|place| self.located(holder, place));
@@ -47,7 +47,7 @@ impl Facts {
         let callees = matches!(asked, Asked::Callees);
         let mut calls: BTreeMap<(PathBuf, usize), Call> = BTreeMap::new();
         for (collected, named) in self.same(first, definition) {
-            for reference in &collected.references {
+            for reference in collected.references() {
                 let Target::Definition(target) = reference.target else {
                     continue;
                 };
@@ -59,11 +59,11 @@ impl Facts {
                 if !named.contains(&from) || callees && !reference.call {
                     continue;
                 }
-                let owner = &collected.definitions[reference.owner as usize];
+                let owner = collected.definitions().at(reference.owner);
                 // An item with no code, such as a `use` or a type, calls nothing. The own name of a method of an impl
                 // also names the method of the trait.
                 let code = matches!(owner.kind, "function" | "method" | "constant" | "static");
-                let other = &collected.definitions[to as usize];
+                let other = collected.definitions().at(to);
                 let (true, Some(caller), Some(place)) = (code, owner.name_place, other.name_place) else {
                     continue;
                 };

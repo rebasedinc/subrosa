@@ -524,8 +524,9 @@ impl Facts {
             let Some(collected) = self.known.get(unit).and_then(Known::collected) else {
                 continue;
             };
-            let first = (collected.bindings).partition_point(|binding| binding.place.file < index);
-            for binding in (collected.bindings[first..].iter()).take_while(|binding| binding.place.file == index) {
+            let bindings = collected.bindings();
+            let first = bindings.partition_point(|binding| binding.place.file < index);
+            for binding in (bindings.after(first)).take_while(|binding| binding.place.file == index) {
                 let place = binding.place.start as usize..binding.place.end as usize;
                 let name = match edit {
                     None => Some(place),
@@ -535,7 +536,7 @@ impl Facts {
                     && !binding.ty.is_empty()
                     && seen.insert(name.start)
                 {
-                    found.push((name, &binding.ty, Ty::of(collected, binding.typed, 0)));
+                    found.push((name, binding.ty, Ty::of(collected, binding.typed, 0)));
                 }
             }
         }
@@ -620,8 +621,8 @@ impl Facts {
             });
             let (callee, function) = match target {
                 Some((collected, _, Target::Definition(index))) => {
-                    let definition = &collected.definitions[index as usize];
-                    let function = &definition.name;
+                    let definition = collected.definitions().at(index);
+                    let function = definition.name;
                     let free = edit.is_none_or(|edit| edit.target(Some(function), false, false).is_ok())
                         && (self.others((source.file, source.text), false, &[function.as_bytes()])).is_ok();
                     if !free || !matches!(definition.kind, "function" | "method") {
@@ -637,7 +638,7 @@ impl Facts {
                     } else {
                         Named::There(item, self.located(collected, definition.head?).range)
                     };
-                    (callee, function.clone())
+                    (callee, function.to_owned())
                 }
                 // A local that is a closure of the open text.
                 _ => {

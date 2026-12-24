@@ -131,9 +131,9 @@ impl Facts {
         }
         let new = bare(new);
         let class = Class::of(target.kind);
-        let kind = |held: &Collected, index: u32| held.definitions[index as usize].kind;
+        let kind = |held: &Collected, index: u32| held.definitions().at(index).kind;
         let member = |held: &Collected| {
-            (held.definitions.iter()).any(|definition| definition.name == new && Class::of(definition.kind) == class)
+            (held.definitions()).any(|definition| definition.name == new && Class::of(definition.kind) == class)
         };
         let taken = match (class, &target.definition) {
             // A public field or method of a linked crate can come first on a receiver.
@@ -152,14 +152,14 @@ impl Facts {
             // The exports hold each name that a module binds, also through a glob import.
             (Class::Scope, Some(_)) => {
                 let bound = |held: &Collected| {
-                    (held.exports.iter()).any(|export| export.name == new && kind(held, export.parent) == "module")
+                    (held.exports()).any(|export| export.name == new && kind(held, export.parent) == "module")
                 };
                 self.collected().any(bound) || self.externs.iter().flatten().any(|(name, _)| name == new)
             }
             // The pattern of a binding takes a constant, a unit struct or a variant in scope as a path.
             (Class::Scope, None) => {
                 let constant = |held: &Collected| {
-                    (held.exports.iter()).any(|export| {
+                    (held.exports()).any(|export| {
                         let kind = kind(held, export.target);
                         export.name == new && matches!(kind, "constant" | "static" | "struct" | "variant")
                     })
@@ -347,13 +347,13 @@ impl Facts {
     fn made(&self, old: &str) -> Option<&str> {
         let old = words(old);
         let made: BTreeMap<[u8; 16], &str> = (self.collected())
-            .flat_map(|held| &held.definitions)
-            .filter(|made| made.local && made.name_place.is_none() && words(&made.name).contains(&old))
-            .map(|made| (made.id, made.name.as_str()))
+            .flat_map(|held| held.definitions())
+            .filter(|made| made.local && made.name_place.is_none() && words(made.name).contains(&old))
+            .map(|made| (made.id, made.name))
             .collect();
         let used = |held: &Collected| {
-            (held.references.iter()).find_map(|reference| match reference.target {
-                Target::Definition(index) => made.get(&held.definitions[index as usize].id).copied(),
+            (held.references()).find_map(|reference| match reference.target {
+                Target::Definition(index) => made.get(&held.definitions().at(index).id).copied(),
                 Target::Binding(_) => None,
             })
         };
@@ -367,7 +367,7 @@ impl Facts {
             .flat_map(|(held, place)| {
                 (held.named(place).into_iter()).map(move |target| match target {
                     Target::Binding(_) => Class::Scope,
-                    Target::Definition(index) => Class::of(held.definitions[index as usize].kind),
+                    Target::Definition(index) => Class::of(held.definitions().at(index).kind),
                 })
             })
             .collect()

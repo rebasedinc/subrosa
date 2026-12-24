@@ -15,16 +15,16 @@ impl Facts {
     /// The implementations of definition `index` of `first`, in the order of their files and starts. The place of an impl
     /// is its self type, as rust-analyzer gives it: the last name of its path, else the first token.
     pub(super) async fn implementations(&self, runtime: &rt::Context, first: &Collected, index: u32) -> Vec<Located> {
-        let definition = &first.definitions[index as usize];
+        let definition = first.definitions().at(index);
         let mut places = Vec::new();
         // The first byte of each name in the header of an impl, by its file, so each file is read one time.
         let mut headers = BTreeMap::new();
         for (collected, named) in self.same(first, definition) {
-            for reference in &collected.references {
+            for reference in collected.references() {
                 if !matches!(reference.target, Target::Definition(target) if named.contains(&target)) {
                     continue;
                 }
-                let owner = &collected.definitions[reference.owner as usize];
+                let owner = collected.definitions().at(reference.owner);
                 if owner.name_place == Some(reference.place) {
                     // The own name of an item of the impl of a trait names the item of the trait.
                     places.push(self.located(collected, reference.place));

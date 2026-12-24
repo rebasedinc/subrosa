@@ -104,9 +104,9 @@ impl Facts {
 /// modules. A module has its name, and the start of its own file. A name in a macro that writes more than one test or
 /// module has none, because no term selects exactly these. The module around them runs them.
 fn tests(collected: &Collected, index: u32) -> Vec<Found> {
-    let local = |kind| (collected.definitions.iter()).filter(move |held| held.local && held.kind == kind);
-    let functions: BTreeSet<&str> = local("function").map(|function| function.path.as_str()).collect();
-    let tests: BTreeSet<&str> = (local("static").map(|test| test.path.as_str()))
+    let local = |kind| (collected.definitions()).filter(move |held| held.local && held.kind == kind);
+    let functions: BTreeSet<&str> = local("function").map(|function| function.path).collect();
+    let tests: BTreeSet<&str> = (local("static").map(|test| test.path))
         .filter(|path| functions.contains(path))
         .collect();
     let mut modules: BTreeSet<&str> = (tests.iter())
@@ -121,9 +121,9 @@ fn tests(collected: &Collected, index: u32) -> Vec<Found> {
     let own = |place: &Place| place.file == index;
     // The path without the name of the crate, as the harness names a test.
     let term = |path: &str, rest: &str| Some(format!("test:{}{rest}", path.split_once("::")?.1));
-    let named = local("function").filter(|function| tests.contains(function.path.as_str()));
-    let named = named.filter_map(|test| Some((test.name_place.filter(own)?, "Run test", term(&test.path, ""))));
-    let holding = local("module").filter(|module| modules.contains(module.path.as_str()));
+    let named = local("function").filter(|function| tests.contains(function.path));
+    let named = named.filter_map(|test| Some((test.name_place.filter(own)?, "Run test", term(test.path, ""))));
+    let holding = local("module").filter(|module| modules.contains(module.path));
     let holding = holding.filter_map(|module| {
         let start = (module.head.filter(own)).map(|head| Place {
             start: 0,
@@ -131,7 +131,7 @@ fn tests(collected: &Collected, index: u32) -> Vec<Found> {
             ..head
         });
         let place = module.name_place.filter(own).or(start)?;
-        Some((place, "Run tests", term(&module.path, "::*")))
+        Some((place, "Run tests", term(module.path, "::*")))
     });
     let mut found: Vec<Found> = named.chain(holding).collect();
     found.sort_by_key(|(place, ..)| place.start);
@@ -141,7 +141,7 @@ fn tests(collected: &Collected, index: u32) -> Vec<Found> {
 
 /// The `main` function of a crate whose root is the file `index`.
 fn main(collected: &Collected, index: u32) -> Vec<Found> {
-    let mut functions = (collected.definitions.iter()).filter(|held| held.local && held.kind == "function");
+    let mut functions = (collected.definitions()).filter(|held| held.local && held.kind == "function");
     let main = functions.find(|function| function.name == "main" && function.path.matches("::").count() == 1);
     let place = main.and_then(|main| main.name_place.filter(|place| place.file == index));
     Vec::from_iter(place.map(|place| (place, "Run", None)))

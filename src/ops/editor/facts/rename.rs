@@ -133,11 +133,11 @@ impl Facts {
         let (kind, declared, own) = match target {
             Target::Binding(index) => {
                 let own = found.iter().map(|&(held, _, target)| (held, vec![target]));
-                let place = collected.bindings[index as usize].place;
+                let place = collected.bindings().at(index).place;
                 ("binding", self.located(collected, place), own.collect::<Vec<_>>())
             }
             Target::Definition(index) => {
-                let (holder, definition) = self.best(collected, &collected.definitions[index as usize]);
+                let (holder, definition) = self.best(collected, collected.definitions().at(index));
                 let place = definition.name_place.filter(|_| definition.local);
                 let place = place.ok_or_else(|| declined("another crate defines this name"))?;
                 let body = definition
@@ -162,9 +162,8 @@ impl Facts {
         // A shorthand names a field and its value, which the edit tells apart. One token of a macro call gives both to
         // the field alone.
         let mut mixed = own.iter().any(|(held, own)| {
-            (own.iter()).any(
-                |target| matches!(target, Target::Definition(index) if held.definitions[*index as usize].kind != kind),
-            )
+            (own.iter())
+                .any(|&target| matches!(target, Target::Definition(index) if held.definitions().at(index).kind != kind))
         });
         mixed |= places.iter().any(|place| {
             self.placed(&place.file, &place.range).any(|(held, at)| {
@@ -235,7 +234,7 @@ impl Facts {
     /// The line and the columns of byte `at` of `file`, from the lines of a result that holds the file.
     fn point(&self, file: &Path, at: usize) -> Option<(usize, usize, usize)> {
         let &(unit, index) = self.files.get(file)?.first()?;
-        let lines = self.known.get(unit)?.collected()?.files.get(index as usize)?;
+        let lines = self.known.get(unit)?.collected()?.files().at(index);
         Some(lines.point(u32::try_from(at).ok()?))
     }
 
@@ -503,20 +502,18 @@ impl Facts {
                 (unit, done.map(|done| store.path(&done.dir)))
             })
             .collect();
-        let decode = move || {
-            let facts = |dir: PathBuf| Collected::file(&Collected::find(&dir)?);
+        let open = move || {
+            // This process alone reads the facts of the copy, so they need no seal and no map.
+            let facts = |dir: PathBuf| Collected::decode(std::fs::read(Collected::find(&dir)?).ok()?).ok();
             (units.into_iter())
                 .map(|(unit, dir)| (unit, dir.and_then(facts)))
                 .collect::<Vec<_>>()
         };
-        for (unit, renamed) in runtime.blocking(0, decode).await {
+        for (unit, renamed) in runtime.blocking(0, open).await {
             let known = &self.known[unit];
             let same = (known.collected().zip(renamed.as_ref())).is_some_and(|(saved, renamed)| {
                 let files = |held: &Collected, moves: &[(PathBuf, PathBuf)]| -> Vec<PathBuf> {
-                    let files = held
-                        .files
-                        .iter()
-                        .map(|file| path(&self.root, &self.packages, &file.name));
+                    let files = (held.files()).map(|file| path(&self.root, &self.packages, file.name));
                     files.map(|file| after(moves, &file)).collect()
                 };
                 let (before, now) = (files(saved, moves), files(renamed, &[]));
@@ -537,9 +534,9 @@ impl Facts {
     /// bytes after the renamed places `moved`.
     fn targets<'a>(&self, collected: &'a Collected, files: &'a [PathBuf], moved: Option<&Moved>) -> Vec<Named<'a>> {
         // The renamed places of each file of the facts, each with the bytes that the edit adds through its end.
-        let moved: Vec<Vec<(&Edited, isize)>> = (collected.files.iter())
+        let moved: Vec<Vec<(&Edited, isize)>> = (collected.files())
             .map(|file| {
-                let places = moved.and_then(|moved| moved.get(&path(&self.root, &self.packages, &file.name)));
+                let places = moved.and_then(|moved| moved.get(&path(&self.root, &self.packages, file.name)));
                 let mut grown = 0;
                 (places.into_iter().flatten())
                     .map(|edited| {
@@ -578,13 +575,13 @@ impl Facts {
             let at = places.binary_search_by_key(&(place.start as usize), |(edited, _)| edited.name.start);
             Some(places[at.ok()?].0).filter(|edited| edited.name.end == place.end as usize)
         };
-        let mut named: Vec<_> = (collected.references.iter())
+        let mut named: Vec<_> = (collected.references())
             .filter_map(|reference| {
                 let (place, external) = match reference.target {
-                    Target::Binding(index) => (Some(collected.bindings[index as usize].place), ("", "")),
+                    Target::Binding(index) => (Some(collected.bindings().at(index).place), ("", "")),
                     Target::Definition(index) => {
-                        let definition = &collected.definitions[index as usize];
-                        (definition.name_place, (definition.kind, definition.name.as_str()))
+                        let definition = collected.definitions().at(index);
+                        (definition.name_place, (definition.kind, definition.name))
                     }
                 };
                 // One `use` can bring an item that keeps its name, such as a module beside its function. The new name no

@@ -406,6 +406,16 @@ pub enum Role {
     Target,
 }
 
+impl Role {
+    /// The role in a plan for people and in a record.
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Host => "host",
+            Self::Target => "target",
+        }
+    }
+}
+
 /// Why a feature is enabled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cause {

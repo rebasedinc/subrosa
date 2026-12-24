@@ -1594,11 +1594,7 @@ fn inspect(
             context: &|| {
                 format!(
                     "{context} ({} {}, {})",
-                    if u.role == crate::plan::Role::Host {
-                        "host"
-                    } else {
-                        "target"
-                    },
+                    u.role.as_str(),
                     names.text(u.triple),
                     plan.units.path(&names, i)
                 )

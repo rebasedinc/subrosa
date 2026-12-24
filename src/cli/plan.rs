@@ -32,7 +32,7 @@ use crate::{
         query::{self, Build, Named, Planned, Request},
         since::Selection,
     },
-    plan::{self, Artifact, Cause, Input, Role, Unit},
+    plan::{self, Artifact, Cause, Input, Unit},
     project::{CrateKind, Selector},
     sys::{process::Status, rt},
     toolchain::{Arg, Mode, Sanitizer, Sink, Symbol, lower::Step},
@@ -70,7 +70,6 @@ pub(super) fn request(parsed: &Parsed, mode: Mode) -> Result<plan::Request, Fail
     let kinds = if kinds.is_empty() { defaults.kinds } else { kinds };
     let each_kind = mode == Mode::Build && kinds.contains(&CrateKind::Lib);
     let request = plan::Request {
-        tool: None,
         project_defaults: packages.is_empty()
             && !parsed.flag("workspace")
             && match parsed.commands.as_slice() {
@@ -84,7 +83,6 @@ pub(super) fn request(parsed: &Parsed, mode: Mode) -> Result<plan::Request, Fail
         packages,
         kinds,
         each_kind,
-        crates: Vec::new(),
         target: target(parsed)?.map(str::to_owned),
         profile: profile.map_or(defaults.profile, str::to_owned),
         features: plan::Listed::new(
@@ -99,16 +97,12 @@ pub(super) fn request(parsed: &Parsed, mode: Mode) -> Result<plan::Request, Fail
         all_features: parsed.flag("all-features"),
         default_features: !parsed.flag("no-default-features"),
         isolated: parsed.flag("isolated"),
-        fixtures: false,
-        tests: false,
         once: builds_once(),
-        selected: None,
-        msrv: None,
         sanitizer: parsed
             .value("sanitize")
             .and_then(|kind| Sanitizer::ALL.into_iter().find(|sanitizer| sanitizer.as_str() == kind)),
-        docs: None,
         deps: parsed.flag("deps"),
+        ..defaults
     };
     // `sr doc` documents the root crates of the request.
     Ok(
@@ -2434,7 +2428,7 @@ fn json(out: &mut impl Write, planned: &Planned, names: &Interner, roots: &BitSe
             w.key("kind");
             w.string(unit.kind.as_str());
             w.key("role");
-            w.string(if unit.role == Role::Host { "host" } else { "target" });
+            w.string(unit.role.as_str());
             w.key("triple");
             w.string(names.text(unit.triple));
             w.key("test");
@@ -2763,8 +2757,9 @@ fn label(out: &mut String, names: &Interner, unit: &Unit, run: bool) {
     if unit.harness {
         out.push_str(" test");
     }
-    out.push_str(if unit.role == Role::Host { " host " } else { " target " });
-    out.push_str(names.text(unit.triple));
+    for word in [" ", unit.role.as_str(), " ", names.text(unit.triple)] {
+        out.push_str(word);
+    }
 }
 
 /// Writes `value` as a JSON string. A value with a symbol is joined in `buffer` first.

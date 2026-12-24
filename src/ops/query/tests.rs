@@ -2651,6 +2651,25 @@ fn planning_errors_are_coded() {
         errors(&cycle, &Request::default()),
         [("SR4002", "the inputs of units form a cycle: `p` → `q`".to_owned())]
     );
+    let mixed = planning(&[
+        ("subrosa.toml", "[workspace]\nmembers = [\"p\", \"q\"]\n"),
+        (
+            "p/subrosa.toml",
+            "[package]\nname = \"p\"\n\n[deps]\nq = { artifact = \"cdylib\", target = \"host\" }\n",
+        ),
+        ("p/src/main.rs", ""),
+        (
+            "q/subrosa.toml",
+            "[package]\nname = \"q\"\n\n[crates.q]\nkind = \"cdylib\"\n\n\
+             [deps]\np = { artifact = \"bin\", target = \"thumbv7em-none-eabi\" }\n",
+        ),
+        ("q/src/lib.rs", ""),
+    ]);
+    let units = "`q` for `x86_64-unknown-test` → `p` for `thumbv7em-none-eabi`";
+    assert_eq!(
+        errors(&mixed, &Request::default()),
+        [("SR4002", format!("the inputs of units form a cycle: {units}"))]
+    );
     let unknown = Request {
         profile: "fast".to_owned(),
         ..Request::default()

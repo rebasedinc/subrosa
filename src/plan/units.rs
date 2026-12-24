@@ -23,8 +23,8 @@ use crate::{
         hash::{FastMap, FastSet},
     },
     project::{
-        Artifacts, CrateKind, Dep, DepClass, Dependency, Edition, Entry, Load, Package, ReplacedTests, Resolve, Root,
-        Selected, Source, THIRD_PARTY, Target as DepTarget, ambiguous, display, inside, registry, undeclared,
+        Artifacts, Crate, CrateKind, Dep, DepClass, Dependency, Edition, Entry, Load, Package, ReplacedTests, Resolve,
+        Root, Selected, Source, THIRD_PARTY, Target as DepTarget, ambiguous, display, inside, registry, undeclared,
         unreplaced,
     },
     resolve::{self, Bound, Owner, Solved},
@@ -2745,15 +2745,9 @@ impl Walk {
         let names = self.names.read();
         let mut selected = Vec::new();
         for &(kind, name) in &artifact.kinds {
-            let candidates: Vec<usize> = pkg
-                .crates
-                .iter()
-                .enumerate()
-                .filter(|(_, krate)| {
-                    krate.kind == kind
-                        && own.is_none_or(|own| own == krate.name)
-                        && name.is_none_or(|name| name == krate.name)
-                })
+            let named = |krate: &Crate| krate.kind == kind && name.is_none_or(|name| name == krate.name);
+            let candidates: Vec<usize> = (pkg.crates.iter().enumerate())
+                .filter(|(_, krate)| named(krate) && own.is_none_or(|own| own == krate.name))
                 .map(|(index, _)| index)
                 .collect();
             let selector = name.map_or_else(
@@ -2761,8 +2755,14 @@ impl Walk {
                 |name| format!("{}:{}", kind.as_str(), names.text(name)),
             );
             if candidates.is_empty() {
-                let message = format!("`{}` has no `{selector}` artifact", names.text(pkg.name));
-                return Err(vec![Diagnostic::error("SR1006", message)]);
+                let owner = names.text(own.unwrap_or(pkg.name));
+                let mut error = Diagnostic::error("SR1006", format!("`{owner}` has no `{selector}` artifact"));
+                // An entry on the own package takes the crate that it names, and the selector names another one.
+                if let Some(krate) = pkg.crates.iter().find(|krate| named(krate)) {
+                    let entry = format!("{} = {{ artifact = \"{}\" }}", names.text(krate.name), kind.as_str());
+                    error = error.help(format!("name the crate: `{entry}`"));
+                }
+                return Err(vec![error]);
             }
             if kind != CrateKind::Bin && candidates.len() != 1 {
                 let choices: Vec<String> = candidates
@@ -3280,11 +3280,18 @@ impl Walk {
             return Err(conflicts);
         }
         let order = super::dependency_order(&inputs, |&(_, input)| input).map_err(|cycle| {
+            // Only a build with several targets names them. There, an entry that holds for each target is the reason.
+            let mixed = triples.iter().any(|&triple| triple != triples[0]);
             let units: Vec<String> = (cycle.iter())
                 .map(|&index| {
                     let (node, krate, _) = slots[variants[index].0];
-                    let package = &self.pkgs[self.nodes[node].package].package;
-                    format!("`{}`", names.text(package.crates[krate].name))
+                    let state = &self.nodes[node];
+                    let krate = &self.pkgs[state.package].package.crates[krate];
+                    let triple = triples[state.target.for_crate(krate.kind).facts];
+                    match mixed {
+                        true => format!("`{}` for `{}`", names.text(krate.name), names.text(triple)),
+                        false => format!("`{}`", names.text(krate.name)),
+                    }
                 })
                 .collect();
             vec![Diagnostic::error(

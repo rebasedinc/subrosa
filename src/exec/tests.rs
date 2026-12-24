@@ -8122,7 +8122,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (546, "a0f17ffef37aa7849b3809f7fbea823473738ff14cc75b7426203bc056f3ffc8");
+    const PINNED: (u32, &str) = (548, "644e76a8131a00ef7d9f02af95af0bfa3b9ab36f2b74416b9d7efd177c45d091");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),
@@ -8674,6 +8674,11 @@ fn artifact_selection_rejects_ambiguity_and_unavailable_files() {
             "SR2003",
             "target `wasm32-unknown-unknown` does not support `proc-macro` artifacts",
         ),
+        (
+            "own = { package = \"app\", artifact = \"bin:tool\" }\n\n[crates.tool]\nkind = \"bin\"\npath = \"tool.rs\"",
+            "SR1006",
+            "`app` has no `bin:tool` artifact",
+        ),
     ];
     for (entry, code, message) in cases {
         fs::write(
@@ -8693,6 +8698,9 @@ fn artifact_selection_rejects_ambiguity_and_unavailable_files() {
         assert_eq!(actual, [(code, message)], "{entry}");
         if entry == cases[0].0 {
             assert_eq!(errors[0].help, ["select one: cdylib:plugins, cdylib:extra"]);
+        }
+        if entry.starts_with("own") {
+            assert_eq!(errors[0].help, ["name the crate: `tool = { artifact = \"bin\" }`"]);
         }
         if message.contains("_PLUG_IN") {
             assert_eq!(

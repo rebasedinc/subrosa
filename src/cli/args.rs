@@ -21,7 +21,7 @@ use crate::{
     project::import::table::{self, Disposition},
 };
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Parsed {
     /// The command and subcommands, outermost first. Empty for a bare `sr`.
     pub(crate) commands: Vec<&'static Command>,

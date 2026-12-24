@@ -4,7 +4,7 @@ use super::{Line, Revisions, full, line};
 use crate::{
     diagnostic::Diagnostic,
     model::Interner,
-    project::{Entry, Package, discover::display},
+    project::{Package, discover::display},
 };
 use std::path::Path;
 
@@ -161,26 +161,6 @@ fn deps_of(package: &Package, names: &Interner, revisions: &Revisions) -> Vec<St
     }
     deps.sort();
     deps
-}
-
-/// Include `start` and the features it enables in the same package.
-pub(super) fn reached<'n>(package: &Package, names: &'n Interner, start: &'n str) -> Vec<&'n str> {
-    let (mut pending, mut seen) = (vec![start], Vec::new());
-    while let Some(name) = pending.pop() {
-        if seen.contains(&name) {
-            continue;
-        }
-        seen.push(name);
-        let Some(feature) = package.features.iter().find(|feature| names.text(feature.name) == name) else {
-            continue;
-        };
-        for entry in feature.entries(names) {
-            if let Entry::Feature(name) | Entry::Implied(name) = entry {
-                pending.push(name);
-            }
-        }
-    }
-    seen
 }
 
 fn features_of(package: &Package, names: &Interner) -> Vec<String> {

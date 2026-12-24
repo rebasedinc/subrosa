@@ -760,6 +760,30 @@ impl Default for DepSpec {
     }
 }
 
+impl Package {
+    /// The features `start` and each entry that they turn on in the package. An implied feature counts as on.
+    pub(crate) fn enabled<'n>(
+        &self,
+        names: &'n Interner,
+        start: impl IntoIterator<Item = &'n str>,
+    ) -> FastSet<Entry<&'n str>> {
+        let mut pending: Vec<_> = start.into_iter().map(Entry::Feature).collect();
+        let mut enabled = FastSet::default();
+        while let Some(entry) = pending.pop() {
+            if enabled.insert(entry)
+                && let Entry::Feature(name) = entry
+                && let Some(feature) = self.features.iter().find(|feature| names.text(feature.name) == name)
+            {
+                pending.extend(feature.entries(names).map(|entry| match entry {
+                    Entry::Implied(name) => Entry::Feature(name),
+                    entry => entry,
+                }));
+            }
+        }
+        enabled
+    }
+}
+
 /// A feature and its declarations. Each `dep:x/f` keeps the activation and the forward together.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Feature {
@@ -776,7 +800,7 @@ impl Feature {
 }
 
 /// One entry of a feature, with native semantics, over names of type `T`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Entry<T> {
     /// `f`: a feature of the same package.
     Feature(T),

@@ -76,96 +76,18 @@ impl Context {
 ///
 /// An invalid retained package or feature policy.
 pub fn contexts(project: &Project, target: Option<&str>) -> Result<Vec<Context>, Failure> {
+    let base = Request {
+        target: target.map(str::to_owned),
+        kinds: REQUIRED.to_vec(),
+        once: true,
+        ..Request::default()
+    };
     let mut contexts = Vec::new();
     for package in &project.packages {
         let package = package.decode()?;
         let names = project.names.read();
-        let name = names.text(package.name);
-        let context = |label: &str, features: Vec<String>, all_features, default_features| Context {
-            name: label.to_owned(),
-            request: Request {
-                packages: vec![name.to_owned()],
-                features: Listed::new(features),
-                all_features,
-                default_features,
-                target: target.map(str::to_owned),
-                kinds: REQUIRED.to_vec(),
-                once: true,
-                ..Request::default()
-            },
-        };
-        let one = |name: &str| context(&format!("feature:{name}"), vec![name.to_owned()], false, false);
-        let policy = package
-            .feature_policy
-            .as_ref()
-            .unwrap_or(&FeaturePolicy::Mode("default"));
-        let mode = |mode: &str| -> Result<Vec<Context>, Failure> {
-            Ok(match mode {
-                "none" => vec![context("none", Vec::new(), false, false)],
-                "default" => vec![context("default", Vec::new(), false, true)],
-                "all" if !package.feature_groups.is_empty() => {
-                    let grouped: FastSet<_> = package
-                        .feature_groups
-                        .iter()
-                        .flat_map(|(_, members)| members)
-                        .copied()
-                        .collect();
-                    let selected: FastSet<_> = package
-                        .feature_groups
-                        .iter()
-                        .filter_map(|(_, members)| members.first())
-                        .copied()
-                        .collect();
-                    let features = package
-                        .features
-                        .iter()
-                        .filter(|feature| !grouped.contains(&feature.name) || selected.contains(&feature.name))
-                        .map(|feature| names.text(feature.name).to_owned())
-                        .collect();
-                    vec![context("all", features, false, false)]
-                }
-                "all" => vec![context("all", Vec::new(), true, false)],
-                "each" => {
-                    let mut selected = vec![context("none", Vec::new(), false, false)];
-                    if package
-                        .features
-                        .iter()
-                        .any(|feature| names.text(feature.name) == "default")
-                    {
-                        selected.push(context("default", Vec::new(), false, true));
-                    }
-                    selected.extend(package.features.iter().filter_map(|feature| {
-                        let name = names.text(feature.name);
-                        (name != "default").then(|| one(name))
-                    }));
-                    selected
-                }
-                _ => {
-                    return Err(vec![Diagnostic::error(
-                        "SR1003",
-                        format!("unknown feature policy `{mode}`"),
-                    )]);
-                }
-            })
-        };
-        let mut selected = match policy {
-            FeaturePolicy::Mode(name) => mode(name)?,
-            FeaturePolicy::List(features) => {
-                let mut selected = Vec::new();
-                for entry in features {
-                    if let Some(name) = entry.strip_prefix("mode:") {
-                        selected.extend(mode(name)?);
-                    } else {
-                        selected.push(one(entry));
-                    }
-                }
-                if features.iter().any(|entry| entry.starts_with("mode:")) {
-                    let mut seen = FastSet::default();
-                    selected.retain(|context| seen.insert(context.name.clone()));
-                }
-                selected
-            }
-        };
+        let policy = (package.feature_policy.as_ref()).unwrap_or(&FeaturePolicy::Mode("default"));
+        let mut selected = expand((&package, &names), policy, &base)?;
         if publishable(&package) {
             let isolated = selected.iter().map(|context| {
                 let mut context = context.clone();
@@ -177,6 +99,87 @@ pub fn contexts(project: &Project, target: Option<&str>) -> Result<Vec<Context>,
         contexts.append(&mut selected);
     }
     Ok(contexts)
+}
+
+/// Each context of `policy` once: the request `base` for `package` with the features of the context.
+fn expand(
+    (package, names): (&Package, &Interner),
+    policy: &FeaturePolicy,
+    base: &Request,
+) -> Result<Vec<Context>, Failure> {
+    let context = |label: &str, features: Vec<String>, all_features, default_features| Context {
+        name: label.to_owned(),
+        request: Request {
+            packages: vec![names.text(package.name).to_owned()],
+            features: Listed::new(features),
+            all_features,
+            default_features,
+            ..base.clone()
+        },
+    };
+    let one = |name: &str| context(&format!("feature:{name}"), vec![name.to_owned()], false, false);
+    let mode = |mode: &str| -> Result<Vec<Context>, Failure> {
+        Ok(match mode {
+            "none" => vec![context("none", Vec::new(), false, false)],
+            "default" => vec![context("default", Vec::new(), false, true)],
+            "all" if !package.feature_groups.is_empty() => {
+                let grouped: FastSet<_> = package
+                    .feature_groups
+                    .iter()
+                    .flat_map(|(_, members)| members)
+                    .copied()
+                    .collect();
+                let selected: FastSet<_> = package
+                    .feature_groups
+                    .iter()
+                    .filter_map(|(_, members)| members.first())
+                    .copied()
+                    .collect();
+                let features = package
+                    .features
+                    .iter()
+                    .filter(|feature| !grouped.contains(&feature.name) || selected.contains(&feature.name))
+                    .map(|feature| names.text(feature.name).to_owned())
+                    .collect();
+                vec![context("all", features, false, false)]
+            }
+            "all" => vec![context("all", Vec::new(), true, false)],
+            "each" => {
+                let mut selected = vec![context("none", Vec::new(), false, false)];
+                if package
+                    .features
+                    .iter()
+                    .any(|feature| names.text(feature.name) == "default")
+                {
+                    selected.push(context("default", Vec::new(), false, true));
+                }
+                selected.extend(package.features.iter().filter_map(|feature| {
+                    let name = names.text(feature.name);
+                    (name != "default").then(|| one(name))
+                }));
+                selected
+            }
+            _ => {
+                return Err(vec![Diagnostic::error(
+                    "SR1003",
+                    format!("unknown feature policy `{mode}`"),
+                )]);
+            }
+        })
+    };
+    let entries = match policy {
+        FeaturePolicy::Mode(name) => return mode(name),
+        FeaturePolicy::List(entries) => entries,
+    };
+    let (mut selected, mut seen) = (Vec::new(), FastSet::default());
+    for entry in entries {
+        match entry.strip_prefix("mode:") {
+            Some(name) => selected.extend(mode(name)?),
+            None => selected.push(one(entry)),
+        }
+    }
+    selected.retain(|context| seen.insert(context.name.clone()));
+    Ok(selected)
 }
 
 /// The MSRV context of each policy context of each package that states `rust-version`: its request with

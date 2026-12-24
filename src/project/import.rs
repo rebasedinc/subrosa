@@ -17,7 +17,6 @@ use cargo_config::{env_text, policy_text, registries_text, sparse, toolchain_tex
 use census::{TRYBUILD, census, comments_of, fact_line};
 pub(crate) use census::{UPDATE_JOB, dependabot, schedule};
 pub(crate) use compare::compare;
-use compare::reached;
 pub(crate) use members::FUZZ;
 use members::{APART, Member, glob, outside};
 pub(in crate::project) use members::{CargoMember, CargoMembership, apart};
@@ -47,7 +46,7 @@ use std::{
 };
 
 use super::{
-    CrateKind, Edition, Package,
+    CrateKind, Edition, Entry, Package,
     cargo::{self, CargoDep, CargoLint, CargoManifest, CargoWorkspace, Context},
     discover::{self, display},
     rooted,
@@ -1100,11 +1099,11 @@ fn unified_tests(
     if !(member.package.crates.iter()).any(|krate| krate.kind == CrateKind::Test) {
         return;
     }
-    let defaults = reached(member.package, names, "default");
+    let defaults = member.package.enabled(names, ["default"]);
     let (mut features, mut from) = (Vec::new(), Vec::new());
     for &(other, dep) in incoming {
         let mut added = dep.enabled_features(cargo::shared(dep, workspace));
-        added.retain(|feature| !defaults.contains(feature));
+        added.retain(|&feature| !defaults.contains(&Entry::Feature(feature)));
         let other = names.text(other.package.name);
         if !added.is_empty() && !from.contains(&other) {
             from.push(other);

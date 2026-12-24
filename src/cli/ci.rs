@@ -906,23 +906,16 @@ async fn supply(
 /// `parsed` with `words` before `--`, the words of the command of an obligation.
 fn worded(parsed: &Parsed, words: &str) -> Parsed {
     Parsed {
-        commands: parsed.commands.clone(),
-        options: parsed.options.clone(),
         args: vec![words.to_owned()],
-        rest: parsed.rest.clone(),
+        ..parsed.clone()
     }
 }
 
 /// `parsed` with `--locked`, which `--plan` and `--partition` imply, and `sr export --check`.
 pub(super) fn locked(parsed: &Parsed) -> Parsed {
-    Parsed {
-        commands: parsed.commands.clone(),
-        options: (parsed.options.iter().cloned())
-            .chain([(&super::surface::LOCKED, None)])
-            .collect(),
-        args: parsed.args.clone(),
-        rest: parsed.rest.clone(),
-    }
+    let mut parsed = parsed.clone();
+    parsed.options.push((&super::surface::LOCKED, None));
+    parsed
 }
 
 /// `error`, with a note on an SR6008 that says why `--locked` holds for the plans and the shards of `command`.

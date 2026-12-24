@@ -34,12 +34,14 @@ use crate::{
     },
     model::{Id, Interner, hash::FastMap},
     plan::{Artifact, Need, Unit},
+    project::CrateKind,
     store::{self, Look, Recorded, Store},
     sys::{
         fs::At,
         process::{self, ProcessResult, Status},
         rt::{self, Listing, Mutex, Paid, Token},
     },
+    toolchain::lower::artifact_variables,
 };
 
 /// Where an action is, with what it holds there. A failure stops its process or removes its output directory through
@@ -300,6 +302,25 @@ fn omitted(cx: &Cx<'_>, run: bool, missing: &[String]) -> Option<String> {
             names.join(", ")
         )
     })
+}
+
+/// The names of the artifact variables that the crate of compile `index` gets, after rustc found no variable with another
+/// name of their form. The help of rustc names `std::env::var`, which finds them only in a build script. The note follows
+/// the name of the crate.
+fn artifact_names(exec: &Exec<'_>, index: usize, emitted: &Emitted) -> Option<String> {
+    let unit = &exec.units.units[exec.lowering.unit(index).0];
+    let wrong = |error: &Reported| {
+        let message = error.message();
+        message.starts_with("environment variable `CARGO_") && (message.contains("_FILE_") || message.contains("_DIR_"))
+    };
+    if unit.kind == CrateKind::Build || !emitted.rendered.iter().any(wrong) {
+        return None;
+    }
+    let names: Vec<_> = artifact_variables(exec.units, &exec.names.read(), unit)
+        .into_iter()
+        .map(|(name, ..)| format!("`{name}`"))
+        .collect();
+    (!names.is_empty()).then(|| format!("gets these artifact variables: {}", names.join(", ")))
 }
 
 /// The longest remaining path from each action. A metadata edge takes only the time before the producer releases its metadata.
@@ -2256,9 +2277,11 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             Ok(result) => {
                 let error = emitted.rendered.iter().find(|given| given.is_error());
                 let error = error.map(|error| format!("failed: {}", error.message()));
+                let names = artifact_names(self.exec, index, &emitted);
                 let unsaid: Vec<_> = super::exhausted(result.memory)
                     .or_else(|| emitted.unsaid(result.status))
                     .into_iter()
+                    .chain(names)
                     .chain(self.exec.refusal(index, &refused))
                     .chain(omitted(self.cx, false, &missing))
                     .collect();

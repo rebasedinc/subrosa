@@ -967,7 +967,8 @@ pub(super) const CODES: &[Code] = &[
                       diagnostics are above. A note gives what rustc wrote outside its diagnostics, such as a panic \
                       or an internal compiler error, and names a compile that failed with no error. When the kernel \
                       refused a write of a proc macro, a note names each path and what the compile can write. A note names each \
-                      shell variable the failed process read that the build environment omitted. Each action that does not need the crate still ran. \
+                      shell variable the failed process read that the build environment omitted. After a wrong name of an \
+                      artifact variable, a note gives the names that the crate gets. Each action that does not need the crate still ran. \
                       The next build reuses its result. A compile \
                       that failed only for a denied warning keeps its result too. In `sr ci`, the help gives the \
                       command that compiles the crates of the check again. \

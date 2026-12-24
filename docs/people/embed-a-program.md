@@ -34,5 +34,6 @@ let guest = std::env::var("CARGO_BIN_FILE_GUEST").unwrap();
 An entry `tool = { member = "codec-tool", artifact = "bin:codec-tool" }` gives `CARGO_BIN_FILE_TOOL_codec-tool`.
 `TOOL` is the name of the entry in capitals, with `_` for `-`. `codec-tool` is the name of the binary.
 When both names are equal, `CARGO_BIN_FILE_CODEC_TOOL` is enough. `CARGO_BIN_DIR_TOOL` is the directory of the binary.
+After a wrong name, a note of `SR5003` gives the names that the crate gets.
 
 For another name, add one line: `const CODEC: &str = env!("CARGO_BIN_FILE_TOOL_codec-tool");`.

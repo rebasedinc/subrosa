@@ -215,6 +215,24 @@ fn a_nested_build_names_its_artifact_need() {
     assert!(stderr.ends_with("  1 unit compiled · 3 units reused\n"), "{stderr}");
 }
 
+/// Contract: after a wrong name of an artifact variable, SR5003 names the variables that the crate gets. The help of
+/// rustc names the call of a build script. Catches an error with no correct name. Oracle: the names of Cargo for an
+/// alias: `CARGO_BIN_FILE_<DEP>_<name>`, and `CARGO_BIN_DIR_<DEP>` for its directory.
+#[test]
+fn a_wrong_artifact_variable_gives_the_names_that_the_crate_gets() {
+    let scratch = Scratch::new("artifact-names");
+    scratch.root(&["app", "encoder"], "");
+    scratch.write("encoder/subrosa.toml", "[package]\nname = \"encoder\"\n");
+    scratch.write("encoder/src/main.rs", "fn main() {}\n");
+    let app = "[package]\nname = \"app\"\n\n[deps]\ntool = { member = \"encoder\", artifact = \"bin:encoder\" }\n";
+    scratch.write("app/subrosa.toml", app);
+    let program = "fn main() {\n    println!(env!(\"CARGO_BIN_FILE_TOOL\"));\n}\n";
+    scratch.write("app/src/main.rs", program);
+    let stderr = String::from_utf8(scratch.sr(&["build"]).stderr).unwrap();
+    let note = "`app` gets these artifact variables: `CARGO_BIN_DIR_TOOL`, `CARGO_BIN_FILE_TOOL_encoder`";
+    assert!(stderr.contains(note), "{stderr}");
+}
+
 /// Contract: a generated wasm runtime uses its builder's actual dependency name.
 /// The help puts the artifact in `[deps]` and excludes wasm consumers from the self-package edge.
 /// Catches alias-based recipe matching, the script table used for a crate consumer, and a missing cycle guard.

@@ -2229,6 +2229,52 @@ fn cancelling_a_slot_after_collection_releases_its_own_allocation() {
     op.end(&store, Vec::new(), true).unwrap();
 }
 
+/// Contract: a compile that fails gives the last sealed state back, also when a collection ran during the compile. The
+/// return refunds what that collection charged for the files of the failed attempt. Catches a failure beside a pass of the
+/// evictor that discards the state, so the next edit compiles from nothing, and a return that keeps the charge. Oracle:
+/// the bytes that the test writes, and the allocation that the next sweep measures.
+#[test]
+fn a_failed_compile_gives_its_state_back_after_a_collection() {
+    use std::{fs, path::Path};
+    let root = crate::scratch::Scratch::new("failed-slot").unwrap();
+    let store = super::Store::new(root.join("store"));
+    let op = store.begin(&crate::sys::fs::operation_id()).unwrap();
+    let take = || {
+        let unit = (Path::new("work/unit"), "check", true);
+        let disk = super::Budgets {
+            size: Some(1 << 20),
+            free: Some(0),
+        };
+        op.slot(store.clone(), unit, (None, false), &[], disk, None).unwrap()
+    };
+    let session = |state: &Path, name: &str, bytes: &[u8]| {
+        let dir = state.join("unit").join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("cache"), bytes).unwrap();
+    };
+    let slot = take();
+    session(&slot.state, "sealed", b"warm");
+    op.complete_slot(&slot, None).unwrap();
+    drop(slot);
+    let mut roots = super::Roots::default();
+    roots.workspaces.insert("work".into());
+    let sweep = || store.sweep(&roots, |_, _| u64::MAX, false, None).unwrap().after;
+    // A first sweep makes the records of the collector longer, and Windows counts each byte of a small file.
+    sweep();
+    let failed = take();
+    session(&failed.state, "failed", &[7; 8192]);
+    let during = sweep();
+    let (unit, lock) = (failed.dir.join("unit"), failed.dir.with_extension("lock"));
+    drop(failed);
+    let used = store.growth().unwrap().used(during);
+    assert_eq!(fs::read(unit.join("sealed/cache")).unwrap(), b"warm");
+    assert!(!unit.join("failed").exists());
+    // The return writes the record of the lock file, which a take empties. Only a sweep counts that file.
+    let record = super::footprint(&[&lock]).unwrap().allocated;
+    assert_eq!(used + record, sweep());
+    op.end(&store, Vec::new(), true).unwrap();
+}
+
 /// A publisher keeps its temporary object while it runs. A sweep removes the object when its writer dies in this boot.
 /// The child process supplies the live and dead states. The staged file disappears only after the owner exits.
 #[cfg(target_os = "macos")]

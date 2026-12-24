@@ -503,10 +503,9 @@ impl Drop for Slot {
             && !*self.published.get_mut()
             && let Ok(charge) = self.store.snapshot_charge(&self.state, paid)
         {
-            // A collection can charge the private files of the failed attempt. Never return that charge
-            // with the previous tree. A failed recovery discards the private state as usual.
-            if paid.generation == charge.generation
-                && let Some(original) = &self.original
+            // The seal refunds what a collection charged for the files of the failed attempt. A failed recovery discards
+            // the private state as usual.
+            if let Some(original) = &self.original
                 && self.recover(original).is_ok()
             {
                 return;

@@ -240,6 +240,11 @@ function register(caps) {
     caps.implementationProvider && l.registerImplementationProvider(RUST, {
       provideImplementation: (d, p, t) => ask('textDocument/implementation', at(d, p), t, (r) => r.map(location)),
     }),
+    caps.documentHighlightProvider && l.registerDocumentHighlightProvider(RUST, {
+      // LSP counts kinds from 1, and VS Code from 0. A highlight with no kind marks a name.
+      provideDocumentHighlights: (d, p, t) => ask('textDocument/documentHighlight', at(d, p), t,
+        (r) => r.map((h) => new vscode.DocumentHighlight(range(h.range), (h.kind ?? 1) - 1))),
+    }),
     caps.callHierarchyProvider && l.registerCallHierarchyProvider(RUST, {
       prepareCallHierarchy: (d, p, t) => ask('textDocument/prepareCallHierarchy', at(d, p), t, (r) => r.map(item)),
       provideCallHierarchyIncomingCalls: (i, t) => ask('callHierarchy/incomingCalls', named(i), t,

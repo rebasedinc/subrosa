@@ -147,6 +147,7 @@ impl Coded {
             "callHierarchy/outgoingCalls" => calls(Asked::Callees),
             "textDocument/completion" => Ok(Some(Self::Complete(position()?))),
             "textDocument/definition" => at(Asked::Definition),
+            "textDocument/documentHighlight" => at(Asked::Highlights),
             "textDocument/hover" => at(Asked::Hover),
             "textDocument/implementation" => at(Asked::Implementations),
             "textDocument/inlayHint" => {
@@ -948,7 +949,14 @@ impl<'s> Client<'s> {
             return Box::pin(self.rename(call)).await;
         }
         if let Some(coded) = Coded::of(call)? {
-            return self.coded(call, coded).await;
+            // An editor asks for highlights at each move of the cursor, and without an answer it marks the equal words.
+            let quiet = matches!(coded, Coded::At(Asked::Highlights, _));
+            let reply = self.coded(call, coded).await;
+            return if quiet {
+                reply.or_else(|_| Ok("null".to_owned()))
+            } else {
+                reply
+            };
         }
         let method = Method::of(call)?;
         let uri = call.uri().ok_or(Fault::PARAMS)?;

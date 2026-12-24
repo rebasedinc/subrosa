@@ -157,6 +157,7 @@ fn initialize(encoding: Encoding, versioned: bool) -> String {
         "callHierarchyProvider",
         "definitionProvider",
         "documentFormattingProvider",
+        "documentHighlightProvider",
         "documentSymbolProvider",
         "foldingRangeProvider",
         "hoverProvider",

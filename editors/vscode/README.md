@@ -7,8 +7,8 @@ of Subrosa.
 
 - Syntax errors, highlighting, folding, selection ranges, document symbols and formatting while you type.
 - The compiler check of each save: rustc and Clippy diagnostics, with the fixes that they suggest as quick fixes.
-- Go to definition, type definition and implementation, find references, call hierarchy, workspace symbols and hover,
-  from the compiler facts of the saved check.
+- Go to definition, type definition and implementation, find references, highlights of a name, call hierarchy, workspace
+  symbols and hover, from the compiler facts of the saved check.
 - Completion of paths, names in scope and members after `.`. Completion and quick fixes import a name that is not in
   scope.
 - Signature help, and inlay hints for types, parameter names and the ends of long blocks.

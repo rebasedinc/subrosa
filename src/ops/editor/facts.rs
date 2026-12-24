@@ -93,6 +93,8 @@ pub(crate) enum Asked {
     Implementations,
     /// Each place that names it, and the place of its definition when `true`.
     References(bool),
+    /// Each place in its file that names it, and how the code there uses it.
+    Highlights,
     /// Its signature or type, and its documentation.
     Hover,
     /// Itself, as the item of a call hierarchy.
@@ -101,6 +103,17 @@ pub(crate) enum Asked {
     Callers,
     /// Each definition that its code calls.
     Callees,
+}
+
+/// How the code at a place uses a name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Access {
+    /// It names an item.
+    Name,
+    /// It takes the value of a local or of a field.
+    Read,
+    /// It gives a local or a field its value.
+    Write,
 }
 
 /// An open document: its path, the number of its text among the texts of its connection, and that text.
@@ -146,6 +159,8 @@ impl Symbol {
 pub(crate) enum Answer {
     /// Places, in the order of their files and starts.
     Places(Vec<Located>),
+    /// The places of a name in its file, in their order.
+    Highlights(Vec<(Located, Access)>),
     /// The name at the position and Markdown about it, or `None` when no name of the facts holds the position.
     Hover(Option<(Located, String)>),
     /// The definitions of a symbol search, the best match first.
@@ -290,6 +305,7 @@ fn empty(asked: Asked) -> Answer {
     match asked {
         Asked::Hover => Answer::Hover(None),
         Asked::Definition | Asked::Type | Asked::Implementations | Asked::References(_) => Answer::Places(Vec::new()),
+        Asked::Highlights => Answer::Highlights(Vec::new()),
         Asked::Item | Asked::Callers | Asked::Callees => Answer::Calls(asked, Vec::new()),
     }
 }
@@ -299,6 +315,21 @@ fn ordered(mut places: Vec<Located>) -> Vec<Located> {
     places.sort_by(|a, b| (&a.file, a.range.start, a.range.end).cmp(&(&b.file, b.range.start, b.range.end)));
     places.dedup();
     places
+}
+
+/// `marks` in the order of their places in `text`, each one time. A read before an assignment operator is a write.
+fn highlighted(text: &str, mut marks: Vec<(Located, Access)>) -> Answer {
+    const OPERATORS: [&str; 11] = ["", "+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"];
+    for (place, used) in &mut marks {
+        let after = text.get(place.range.end..).unwrap_or_default().trim_start();
+        let value = (OPERATORS.iter()).find_map(|operator| after.strip_prefix(operator)?.strip_prefix('='));
+        if *used == Access::Read && value.is_some_and(|value| !value.starts_with(['=', '>'])) {
+            *used = Access::Write;
+        }
+    }
+    marks.sort_by_key(|(place, _)| place.range.start);
+    marks.dedup_by(|(a, _), (b, _)| a == b);
+    Answer::Highlights(marks)
 }
 
 /// The text of the document `file` of `open`.
@@ -775,6 +806,11 @@ impl Facts {
                 Answer::Places(types.await.unwrap_or_default())
             }
             (Asked::References(declaration), _) => Answer::Places(self.references(&found, declaration)),
+            (Asked::Highlights, _) => {
+                let marks = self.marks(&found).into_iter();
+                let marks = marks.filter_map(|(place, used)| Some((placed(drafts.1, place)?, used)));
+                highlighted(text, marks.collect())
+            }
             (Asked::Implementations, Target::Definition(index)) => {
                 Answer::Places(self.implementations(runtime, collected, index).await)
             }
@@ -911,6 +947,18 @@ impl Facts {
                     .filter_map(place)
                     .collect(),
             ),
+            Asked::Highlights => {
+                let used = |name: &Range<usize>| match declared.kind {
+                    LocalKind::Generic | LocalKind::Label => Access::Name,
+                    _ if *name == declared.name => Access::Write,
+                    _ => Access::Read,
+                };
+                let marks = locals.names(local).filter_map(|name| {
+                    let used = used(&name);
+                    Some((place(name)?, used))
+                });
+                highlighted(text, marks.collect())
+            }
             Asked::Hover | Asked::Type if matches!(declared.kind, LocalKind::Parameter | LocalKind::Generic) => {
                 let Some(saved) = edit.saved(declared.name.start) else {
                     return Ok(empty(asked));
@@ -987,7 +1035,7 @@ impl Facts {
             Answer::Hover(hover) => hover.iter().map(|(place, _)| place.file.as_path()).collect(),
             Answer::Symbols(symbols) => symbols.iter().map(|symbol| symbol.place.file.as_path()).collect(),
             Answer::Calls(_, calls) => calls.iter().map(|call| call.symbol.place.file.as_path()).collect(),
-            Answer::Completions(..) | Answer::Signature(_) | Answer::Hints(_) => Vec::new(),
+            Answer::Highlights(_) | Answer::Completions(..) | Answer::Signature(_) | Answer::Hints(_) => Vec::new(),
         };
         self.changes(runtime, open, &named, &mut changes).await;
         let edited = |place: Located| placed(&changes, place);
@@ -1013,7 +1061,9 @@ impl Facts {
                 self.whole(runtime, open, &mut kept).await;
                 Answer::Calls(asked, kept)
             }
-            current @ (Answer::Completions(..) | Answer::Signature(_) | Answer::Hints(_)) => current,
+            current @ (Answer::Highlights(_) | Answer::Completions(..) | Answer::Signature(_) | Answer::Hints(_)) => {
+                current
+            }
         }
     }
 
@@ -1051,6 +1101,37 @@ impl Facts {
             })
             .min_by_key(|(_, definition)| (!definition.local, definition.head.is_none()))
             .unwrap_or((collected, definition))
+    }
+
+    /// Each place in the file of `found` that names its target, and the place of its definition there. The definition of a
+    /// local gives it its value.
+    fn marks(&self, found: &[(&Collected, Place, Target)]) -> Vec<(Located, Access)> {
+        let mut marks = Vec::new();
+        for &(collected, at, target) in found {
+            let (own, used) = match target {
+                Target::Binding(binding) => {
+                    let place = collected.bindings[binding as usize].place;
+                    (Some((place, Access::Write)), Access::Read)
+                }
+                Target::Definition(index) => {
+                    let definition = &collected.definitions[index as usize];
+                    let used = if definition.kind == "field" {
+                        Access::Read
+                    } else {
+                        Access::Name
+                    };
+                    let own = definition.name_place.filter(|own| own.file == at.file);
+                    (own.map(|own| (own, Access::Name)), used)
+                }
+            };
+            let first = (collected.references).partition_point(|named| named.place.file < at.file);
+            let named = (collected.references[first..].iter())
+                .take_while(|named| named.place.file == at.file)
+                .filter(|named| named.target == target);
+            let places = own.into_iter().chain(named.map(|named| (named.place, used)));
+            marks.extend(places.map(|(place, used)| (self.located(collected, place), used)));
+        }
+        marks
     }
 
     /// Each place that names the target of `found`, in each result, and its definition with `declaration`. A binding is

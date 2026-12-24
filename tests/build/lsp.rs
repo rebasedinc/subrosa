@@ -2453,6 +2453,68 @@ fn the_type_definition_of_a_name_is_what_its_type_names() {
     server.close();
 }
 
+/// Contract: after a check, the highlights of a name are its places in its document, each one time. A place of a local or
+/// of a field is a write where it gets its value, which is the declaration of a local, else a read. A place of another
+/// name is neither. After an edit of its function, a local has the places of the open text. A name with no answer gives
+/// `null` and no error, so the editor marks the equal words.
+/// Catches the places of another local with the same name, a comparison as a write, a compound assignment as a read, a
+/// place that an edit does not move, and an error at each move of the cursor in an item with an edit.
+/// Oracle: the line and the column of each name, counted by hand.
+#[test]
+fn the_highlights_of_a_name_are_its_places_in_its_document() {
+    let root = Scratch::new("lsp-highlights");
+    let util = "pub struct Count {\n    pub all: u32,\n}\n\npub fn add(count: &mut Count, by: u32) -> u32 {\n    \
+                let mut sum = by;\n    if sum == 1 {\n        sum += by;\n        count.all = sum;\n    }\n    \
+                count.all <<= 1;\n    let sum = count.all + sum;\n    sum\n}\n";
+    let mut server = saved_util(&root, util);
+    let lib = uri(&root, "util/src/lib.rs");
+    let (name, read, write) = (None, Some(2), Some(3));
+    let highlights = |server: &mut Server, (line, column): (u8, u8), expected: &Json| {
+        let place = format!("{{{}}}", at(&lib, line, column));
+        let reply = server.call("textDocument/documentHighlight", &place);
+        assert_eq!(reply.get("result"), expected, "{line}:{column}");
+    };
+    // Each place of a name with `length` letters: its line, its first column and its kind.
+    let marks = |length: u8, places: &[(u8, u8, Option<u8>)]| {
+        let mark = |&(line, column, kind): &(u8, u8, Option<u8>)| {
+            let kind = kind.map_or(String::new(), |kind| format!(r#","kind":{kind}"#));
+            format!(r#"{{"range":{}{kind}}}"#, range(line, (column, column + length)))
+        };
+        Json::parse(&format!("[{}]", places.iter().map(mark).collect::<Vec<_>>().join(",")))
+    };
+    let sum = [
+        (5, 12, write),
+        (6, 7, read),
+        (7, 8, write),
+        (8, 20, read),
+        (11, 26, read),
+    ];
+    for (at, expected) in [
+        ((7, 9), marks(3, &sum)),
+        ((12, 4), marks(3, &[(11, 8, write), (12, 4, read)])),
+        (
+            (1, 8),
+            marks(3, &[(1, 8, name), (8, 14, write), (10, 10, write), (11, 20, read)]),
+        ),
+        ((7, 15), marks(2, &[(4, 30, write), (5, 18, read), (7, 15, read)])),
+        ((0, 11), marks(5, &[(0, 11, name), (4, 23, name)])),
+        ((6, 5), Json::Null),
+    ] {
+        highlights(&mut server, at, &expected);
+    }
+    let edited = util.replacen("if sum", "sum -= 1;\n    if sum", 1);
+    server.notify("textDocument/didChange", &changed(&lib, 2, &edited));
+    let moved = sum.map(|(line, column, kind)| (line + u8::from(line > 5), column, kind));
+    let mut expected = vec![(6, 4, write)];
+    expected.extend(moved);
+    expected.sort_unstable();
+    highlights(&mut server, (5, 12), &marks(3, &expected));
+    let edited = util.replacen("by: u32", "by: u64", 1);
+    server.notify("textDocument/didChange", &changed(&lib, 3, &edited));
+    highlights(&mut server, (4, 8), &Json::Null);
+    server.close();
+}
+
 /// Contract: while the arguments of a call are typed, signature help gives the signature of the function, the method, the
 /// tuple struct or the tuple variant that it calls, with the place of each parameter, the number of the present argument
 /// and the documentation. The text is that of the current file, also for an item that no save knows. A method call has no

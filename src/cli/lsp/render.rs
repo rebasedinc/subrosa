@@ -11,7 +11,7 @@ use crate::{
     exec::Given,
     format::{json::Writer, rustc::Span},
     ops::editor::{
-        facts::{Answer, Asked, Hinted, Import, Located, Rename},
+        facts::{Access, Answer, Asked, Hinted, Import, Located, Rename},
         syntax::{Report, ResultKind},
         workspace::Source,
     },
@@ -399,6 +399,27 @@ pub(super) fn coded(answer: &Answer, encoding: Encoding, offsets: bool) -> Resul
                     location(&mut out, uri, place, encoding);
                     fits(&out)?;
                 }
+            }
+            out.array_end();
+        }
+        Answer::Highlights(marks) if marks.is_empty() => out.null(),
+        Answer::Highlights(marks) => {
+            out.array_start();
+            for (place, used) in marks {
+                out.object_start();
+                out.key("range");
+                range(&mut out, place, encoding);
+                let kind = match used {
+                    Access::Name => None,
+                    Access::Read => Some(2),
+                    Access::Write => Some(3),
+                };
+                if let Some(kind) = kind {
+                    out.key("kind");
+                    out.u64(kind);
+                }
+                out.object_end();
+                fits(&out)?;
             }
             out.array_end();
         }

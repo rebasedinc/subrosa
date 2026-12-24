@@ -946,6 +946,7 @@ async fn scope<'p>(
         native_doc_index: false,
         system_doctest_linker: false,
         toolchain_host,
+        foreign: foreign(request.target.as_ref()),
         xcode,
         apple_drivers,
         collector: None,
@@ -1628,6 +1629,13 @@ pub(crate) fn store_error(error: &std::io::Error) -> Diagnostic {
         std::io::ErrorKind::OutOfMemory => Diagnostic::error("SR0012", format!("cannot read the view input: {error}")),
         _ => Diagnostic::error("SR5002", format!("the store failed: {error}")),
     }
+}
+
+/// `target`, when this host is of another target.
+fn foreign(target: Option<&String>) -> Option<String> {
+    target
+        .filter(|target| crate::toolchain::host().as_ref() != Some(target))
+        .cloned()
 }
 
 /// The request's final-artifact directory in the output directory `out` ([`crate::project::Root::out`]). Uses

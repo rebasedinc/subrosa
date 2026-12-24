@@ -406,14 +406,14 @@ fn sr_test_shards_cover_their_plan_and_give_the_outcome_of_one_run() {
 /// directory of its package, the binary of its package (`CARGO_BIN_EXE_<name>`), and the file that the build script of
 /// its package wrote into its `OUT_DIR`. The runner of the target, a program of the commit, starts each test. `sr ci
 /// verify --native` takes the bundle and the records of its shards, and a record of another host covers nothing. An
-/// option of an edit, and an option of the build with `--run-bundle`, are SR0005. A changed worktree and a bundle for
-/// another target are SR5036. A cut bundle and a bundle with no file are SR5054, and a place that the run host cannot
-/// write is SR5013. Catches a run that compiles or needs a toolchain, a path or a file of the host that built the
-/// bundle, an output directory that the bundle does not carry, a file of one content that reaches only one of its two
-/// places, a runner that the run host looks for below the target directory, an item that no shard runs, a failed test
-/// that a shard hides, a shard of another host that verifies, an edit that a bundle ignores, and a bundle that runs
-/// with a missing file. Oracle: the fixture by hand: the test crate `fails` fails, and each other test passes, as one
-/// `sr test` gives it in a third store.
+/// option of an edit, and an option of the build with `--run-bundle`, are SR0005. A changed worktree is SR5036. A cut
+/// bundle and a bundle with no file are SR5054, and a place that the run host cannot write is SR5013. Catches a run that
+/// compiles or needs a toolchain, a path or a file of the host that built the bundle, an output directory that the
+/// bundle does not carry, a file of one content that reaches only one of its two places, a runner that the run host
+/// looks for below the target directory, an item that no shard runs, a failed test that a shard hides, a shard of
+/// another host that verifies, an edit that a bundle ignores, and a bundle that runs with a missing file. Oracle: the
+/// fixture by hand: the test crate `fails` fails, and each other test passes, as one `sr test` gives it in a third
+/// store.
 #[test]
 fn a_bundle_runs_its_shards_in_a_clone_with_no_toolchain() {
     use subrosa::format::bundle::{Archive, Bundle, Part, Unbundle};
@@ -641,16 +641,6 @@ fn a_bundle_runs_its_shards_in_a_clone_with_no_toolchain() {
         fs::write(path(name), archive.finish().unwrap()).unwrap();
         path(name)
     };
-    let foreign = Bundle {
-        target: format!("other-{}", manifest.target),
-        ..manifest.clone()
-    };
-    let (code, refusal, message) = refused(&written(&foreign, "foreign.tar"), &first);
-    assert_eq!((code, refusal.as_str()), (Some(1), "SR5036"), "{message}");
-    assert!(
-        message.contains(&format!("the bundle is of the target `{}`", foreign.target)),
-        "{message}"
-    );
     fs::write(path("cut.tar"), &bytes[..bytes.len() / 2]).unwrap();
     let (code, refusal, message) = refused(&path("cut.tar"), &first);
     assert_eq!((code, refusal.as_str()), (Some(1), "SR5054"), "{message}");
@@ -665,6 +655,67 @@ fn a_bundle_runs_its_shards_in_a_clone_with_no_toolchain() {
     let (code, refusal, message) = refused(&bundle, &[]);
     assert_eq!((code, refusal.as_str()), (Some(1), "SR5013"), "{message}");
     assert!(message.contains("cannot write"), "{message}");
+}
+
+/// Contract: when this host cannot start the tests of a target, `sr test` fails with one SR5085, which names the target
+/// or the program of its `runner`. Each run unit carries that code, so none counts as run. The tests go into a bundle in
+/// the output directory. A clone with the runner runs that bundle with the statuses of a direct run, and a clone without
+/// it gives SR5085. Catches a module that a shell reads as a script, a unit that counts as run or as passed, and a
+/// bundle that only a host of its target takes, because no host is WebAssembly. Oracle: no kernel runs a WebAssembly
+/// module, and the runner of the fixture, by hand, passes each file that is one.
+#[test]
+fn a_target_with_no_runner_fails_and_bundles_its_tests() {
+    let scratch = Scratch::new("no-runner");
+    let module = "[package]\nname = \"module\"\n\n[crates.module]\nkind = \"test\"\npath = \"tests/module.rs\"\nharness = false\n";
+    scratch.write("module/subrosa.toml", module);
+    // rustc links this module without a standard library of the target.
+    scratch.write(
+        "module/tests/module.rs",
+        "#![feature(no_core)]\n#![no_core]\n#![no_main]\n",
+    );
+    let main = "fn main() {\n    let test = std::env::args_os().nth(1).unwrap();\n    \
+                assert!(std::fs::read(test).unwrap().starts_with(b\"\\0asm\"));\n}\n";
+    scratch.write("app/src/main.rs", main);
+    scratch.write(".gitignore", "/store/\n/target/\n/tools/\n");
+    let runner = format!("tools/run{}", std::env::consts::EXE_SUFFIX);
+    let told = |scratch: &Scratch, args: &[&str]| {
+        let (code, stdout) = scratch.sr_in("store", &[&["test", "--format", "json"][..], args].concat());
+        let units = records(&stdout, "test").into_iter().map(Json::parse);
+        let statuses: Vec<String> = units.map(|unit| unit.get("status").text().to_owned()).collect();
+        let refused = (diagnostics_of(&stdout).into_iter()).filter(|error| error.get("code").text() == "SR5085");
+        let messages: Vec<String> = refused.map(|error| error.get("message").text().to_owned()).collect();
+        (code, statuses, messages)
+    };
+    let failed = |message: &str| (Some(1), vec!["SR5085".to_owned()], vec![message.to_owned()]);
+    let passed = (Some(0), vec!["exit 0".to_owned()], Vec::new());
+    let args = ["-p", "module", "--target", "wasm32-unknown-unknown"];
+    scratch.root(&["util", "app", "module"], "");
+    let none = "this host has no runner for the target `wasm32-unknown-unknown`, so no test of it ran";
+    assert_eq!(told(&scratch, &args), failed(none));
+    let declared = format!("\n[target.wasm32-unknown-unknown]\nrunner = [\"{runner}\"]\n");
+    scratch.root(&["util", "app", "module"], &declared);
+    assert_eq!(scratch.sr(&["build", "-p", "app"]).status.code(), Some(0));
+    git::run(&scratch.0, &["init", "-q"]);
+    git::run(&scratch.0, &["add", "-A"]);
+    git::run(&scratch.0, &["commit", "-q", "-m", "base"]);
+    let (code, statuses, messages) = told(&scratch, &args);
+    assert_eq!((code, statuses), (Some(1), vec!["SR5085".to_owned()]));
+    assert!(messages[0].contains("tools") && messages.len() == 1, "{messages:?}");
+    let host = Scratch(scratch::Scratch::new("no-runner-host").unwrap());
+    git::run(&host.0, &["clone", "-q", scratch.0.to_str().unwrap(), "."]);
+    let bundle = scratch.0.join("target").join("tests.tar");
+    let run = ["--run-bundle", bundle.to_str().unwrap()];
+    let (code, statuses, _) = told(&host, &run);
+    assert_eq!((code, statuses), (Some(1), vec!["SR5085".to_owned()]));
+    let built = scratch
+        .0
+        .join(format!("target/debug/app{}", std::env::consts::EXE_SUFFIX));
+    for scratch in [&scratch, &host] {
+        fs::create_dir_all(scratch.0.join("tools")).unwrap();
+        fs::copy(&built, scratch.0.join(&runner)).unwrap();
+    }
+    assert_eq!(told(&scratch, &args), passed);
+    assert_eq!(told(&host, &run), passed);
 }
 
 /// Contract: `sr test --bundle` refuses each test that needs what a host with no

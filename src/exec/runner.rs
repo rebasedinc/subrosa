@@ -2138,6 +2138,53 @@ pub(super) async fn note_sets(cx: &mut Cx<'_>, exec: &Exec<'_>, from: usize) {
     }
 }
 
+impl Exec<'_> {
+    /// What the run unit `test` gave: `tested`, with SR5085 in place of its end when it is of another target and did not
+    /// start. Only a start shows whether a host runs that target, because its kernel can run it, or a handler there.
+    pub(super) fn ended(&self, test: usize, mut tested: Tested) -> Tested {
+        let started = match &tested.status {
+            Err(error) => error.code != "SR5004",
+            // The start helper gives 127. rustdoc gives 101 and no case for doctests that do not start.
+            Ok(Status::Exited(127)) => false,
+            Ok(Status::Exited(101)) => tested.harness != Harness::Doctest || !tested.cases.is_empty(),
+            Ok(_) => true,
+        };
+        let Some(target) = self.foreign.as_ref().filter(|_| !started) else {
+            return tested;
+        };
+        let runner = match self.bundled.get(test) {
+            Some((_, unit)) => unit.runner.as_ref().map(|(program, _)| program.clone()),
+            None => {
+                let triple = self.units.units[self.tests[test].unit()].triple;
+                // The tests of a proc macro are of the host, so they take no runner of the target.
+                if self.names.read().text(triple) != target {
+                    return tested;
+                }
+                let runner = self.runners.iter().find(|runner| runner.triple == triple);
+                runner.map(|runner| runner.program.display().to_string())
+            }
+        };
+        let (message, help) = match runner {
+            Some(runner) => (
+                format!("this host cannot start `{runner}`, the runner of the target `{target}`, so no test of it ran"),
+                format!(
+                    "install that program, give a script a `#!` line, or name another `runner` in `[target.{target}]`"
+                ),
+            ),
+            None => (
+                format!("this host has no runner for the target `{target}`, so no test of it ran"),
+                format!("name the program that runs its tests: `runner` in `[target.{target}]`"),
+            ),
+        };
+        let mut error = Diagnostic::error("SR5085", message).help(help);
+        if let Err(start) = &tested.status {
+            error = error.note(&start.message);
+        }
+        tested.status = Err(error);
+        tested
+    }
+}
+
 /// Records what the run unit `test` gave in the `Report`.
 pub(super) fn keep(cx: &mut Cx<'_>, test: usize, tested: Tested) {
     report(cx, |report| {

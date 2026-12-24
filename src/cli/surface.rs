@@ -17,10 +17,10 @@ mod keys;
 pub(super) use codes::TOOLCHAIN_CODES;
 #[cfg(feature = "toolchain")]
 pub(super) use commands::LINT;
+pub(super) use commands::{BUNDLE, CONTEXT, LOCKED};
 #[cfg(feature = "editor")]
 pub(super) use commands::{CODE, LSP, SYNTAX};
 pub(crate) use commands::{COLOR, FORMAT, HELP, JOBS, OFFLINE, SET, TRACE, UNSTABLE, VERSION};
-pub(super) use commands::{CONTEXT, LOCKED};
 
 use crate::diagnostic::Diagnostic;
 

@@ -8,7 +8,7 @@ use std::{
     sync::Arc,
 };
 
-use super::{Built, Report, action::Exec, executor, report, runner, store_error};
+use super::{Built, Report, action::Exec, executor, foreign, report, runner, store_error};
 use crate::{
     diagnostic::Diagnostic,
     digest::{B3, B3Stream},
@@ -584,6 +584,7 @@ impl Query for Unbundled {
         let lowering = crate::toolchain::Lowering::none(bundle.plan.toolchain);
         let tools = (PathBuf::new(), PathBuf::new(), false, String::new());
         let mut exec = super::scope(cx, (root, request, store), (&units, &lowering), tools).await?;
+        exec.foreign = foreign(Some(&bundle.target));
         let (target, held, records) = (exec.target.clone(), exec.store.clone(), bundle.units.clone());
         let placed = cx
             .runtime()

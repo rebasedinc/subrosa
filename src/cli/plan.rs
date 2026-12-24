@@ -2070,7 +2070,13 @@ fn failed_tests(
         suite.into_iter().chain(tested.alone.iter().map(|alone| &alone.status))
     });
     let mut errors: Vec<Diagnostic> = statuses.filter_map(|status| status.as_ref().err()).cloned().collect();
-    for tested in ran.iter().filter(|tested| tested.failed()) {
+    // One runner serves each test of the target, so one error names it for all of them.
+    let lacks = |error: &Diagnostic| error.code == "SR5085";
+    let first = errors.iter().position(lacks);
+    let mut at = 0..;
+    errors.retain(|error| (at.next() == first) || !lacks(error));
+    let run = |tested: &&&Tested| tested.failed() && !tested.status.as_ref().is_err_and(lacks);
+    for tested in ran.iter().filter(run) {
         match tested.fuzz_failure(&rebuilt[0]) {
             Some(error) => errors.push(error),
             None if matches!(noun, "test" | "benchmark") => errors.extend(self::failed(tested, (noun, rebuilt), root)),

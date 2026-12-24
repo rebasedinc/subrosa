@@ -7,6 +7,7 @@ use std::{
     cell::RefCell,
     fmt::Write as _,
     io::{Read, Write},
+    path::Path,
     time::Instant,
 };
 
@@ -21,6 +22,7 @@ use super::{
 use crate::{
     diagnostic::Diagnostic,
     digest::B3,
+    engine::{Engine, inputs::Variables},
     exec::Class,
     format::{
         ci::{self as plans, Item, Plan},
@@ -434,17 +436,16 @@ pub(super) async fn ci(
                     }
                 }
             } else {
-                let target = ci.bundle.as_ref().map(|runnable| runnable.bundle.target.as_str());
                 let checked = match (&ci.shard, &ci.bundle) {
                     // A shard above the shard count of the plan holds no item, so it runs nothing and binds nothing.
                     (Some(shard), _) if shard.number > shard.plan.shards => shard.start(),
                     (Some(shard), _) => {
-                        rt::boxed(|| bound(runtime, &request, (&shard.plan, &policy, target), &command))
+                        rt::boxed(|| bound(runtime, &request, (&shard.plan, &policy, ci.bundle.is_some()), &command))
                             .await
                             .and_then(|()| shard.start())
                     }
                     (None, Some(runnable)) => {
-                        rt::boxed(|| bound(runtime, &request, (&runnable.bundle.plan, &policy, target), &command)).await
+                        rt::boxed(|| bound(runtime, &request, (&runnable.bundle.plan, &policy, true), &command)).await
                     }
                     (None, None) => Ok(()),
                 };
@@ -1188,24 +1189,17 @@ async fn contexts(
 }
 
 /// SR5036 when `plan` binds another commit of `HEAD`, another worktree, another build toolchain, or a policy other than
-/// `policy`, than this checkout: the results of the shard would not count for the plan. The plan of a bundle of the
-/// target `target` binds the toolchain of the host that built it, and this host runs no compile, so this host checks
-/// its source, and that it is a host of the target.
+/// `policy`, than this checkout: the results of the shard would not count for the plan. The plan of a bundle binds the
+/// toolchain of the host that built it, and this host runs no compile, so this host checks its source alone.
 async fn bound(
     runtime: &rt::Context,
     request: &Request<'_>,
-    (plan, policy, target): (&Plan, &[String], Option<&str>),
+    (plan, policy, bundled): (&Plan, &[String], bool),
     command: &str,
 ) -> Result<(), Failed> {
-    let here = match target {
-        Some(target) => {
-            let host = crate::toolchain::host();
-            if host.as_deref() != Some(target) {
-                let host = host.unwrap_or_else(|| "of no target that subrosa knows".to_owned());
-                let message = format!("the bundle is of the target `{target}`, and this host is `{host}`");
-                let help = "run the bundle on a host of its target, or bundle the tests with `--target` of this host";
-                return Err((vec![Diagnostic::error("SR5036", message).help(help)], EXIT_FAILED));
-            }
+    let here = match bundled {
+        // A host of another target can still start the tests, through the runner of the target. If not, that is SR5085.
+        true => {
             let source = ci::sourced(runtime, request).await.result;
             let (head, overlay, paths) = source.map_err(|errors| (errors, EXIT_FAILED))?;
             ci::Bound {
@@ -1215,7 +1209,7 @@ async fn bound(
                 paths,
             }
         }
-        None => (ci::bound(runtime, request).await.result).map_err(|errors| (errors, EXIT_FAILED))?,
+        false => (ci::bound(runtime, request).await.result).map_err(|errors| (errors, EXIT_FAILED))?,
     };
     let changed = here.paths;
     let differs = [
@@ -1250,6 +1244,50 @@ async fn bound(
         });
     }
     Err((vec![error], EXIT_FAILED))
+}
+
+/// `sr test` of the command line. When this host has no runner for the target (SR5085), it also bundles the tests into
+/// a file of the output directory, for a host that can run them. The error names that file, or why there is none, such
+/// as an option that `--bundle` does not take.
+pub(super) async fn test(
+    runtime: &rt::Context,
+    parsed: &Parsed,
+    format: Format,
+    environment: Environment,
+    (stdout, stderr): (&mut impl Write, &mut String),
+) -> Result<(), Failed> {
+    let what = (parsed, None);
+    let ran = plan::test(runtime, what, Class::Shared, format, environment, (stdout, stderr)).await;
+    let Err((mut errors, code)) = ran else { return ran };
+    if let Some(error) = errors.iter_mut().find(|error| error.code == "SR5085") {
+        let mut engine = Engine::new(runtime, Variables::of_process());
+        let bundled = match crate::project::find(runtime, &mut engine, Path::new(".")).await {
+            Ok(root) => {
+                let file = root.out().join("tests.tar").display().to_string();
+                let mut parsed = parsed.clone();
+                parsed.options.push((&super::surface::BUNDLE, Some(file.clone())));
+                let environment = Environment {
+                    github: None,
+                    ..environment
+                };
+                let io = (&mut std::io::sink(), &mut String::new());
+                let written = rt::boxed(|| ci(runtime, (&parsed, Some("test")), Format::Human, environment, io)).await;
+                written.map(|()| file)
+            }
+            Err(errors) => Err((errors, EXIT_FAILED)),
+        };
+        match bundled {
+            Ok(file) => error.help.push(format!(
+                "or run them on a host that can, in the same checkout: `{} test --run-bundle {file}`",
+                crate::PROGRAM
+            )),
+            Err((refused, _)) => {
+                (error.notes)
+                    .extend((refused.iter()).map(|refused| format!("no bundle holds them: {}", refused.message)));
+            }
+        }
+    }
+    Err((errors, code))
 }
 
 /// The file of `--bundle`, or `None` with no `--bundle`. SR0005 with an option of

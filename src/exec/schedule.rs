@@ -1995,7 +1995,8 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             }
             Finished::Tested(index, tested) => {
                 let failed = tested.failed();
-                runner::keep(self.cx, index - self.schedule.actions, tested);
+                let test = index - self.schedule.actions;
+                runner::keep(self.cx, test, self.exec.ended(test, tested));
                 if self.schedule.started(index) {
                     self.schedule.test_start(index);
                     self.schedule.ended(index);

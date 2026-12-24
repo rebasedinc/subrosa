@@ -70,6 +70,8 @@ For a single run, repeat `--fixture NAME=PACKAGE/BIN` to add programs for all se
 4. Reject missing expected cases, unfinished work, failures (`SR5077` case, `SR5017` run) and late errors.
    `SR5047` means no match. A build failure (`SR5003`) can follow a zero-case summary. Coverage remains unknown.
    `SR5072` needs two failures alone and a pass after the named test with the same seed. Keep the failure.
+   `SR5085` means that no program of this host starts the tests of `--target`. Those units did not run.
+   Its help names a bundle of the tests, `target/tests.tar`. A note says why there is none.
 5. For `--verify-reuse`, apply [the verification rules](verify-test-reuse.md).
    With `--no-run`, it verifies the reused compiles instead, under [the rules of a build](build-inputs.md).
 
@@ -82,6 +84,7 @@ For plans, shards and bundles, omit selectors, `--failed`, `--since`, `--bless` 
    Omit `--plan`, `--partition`, `--plan-file` and `--record`. Neither bundle mode accepts `--coverage`, `--edits` or `--accept`.
 2. On `SR5055`, run `sr test --workspace --locked kind:doctest kind:ui` separately for the workspace.
    `SR0018` means a test needs its build host. `SR5044` means the write failed.
-3. On the matching host, run `sr --format json test --run-bundle FILE` with the same release and trusted archive.
+3. On a host of the target, or on one with its declared `runner`, run `sr --format json test --run-bundle FILE`.
+   Use the same release and trusted archive.
    Omit build, selection and planning options. For shards, add `--partition K/N --record RECORD` and [verify the bundle](ci-verify.md).
    Stop on corruption (`SR5054`) or a release mismatch (`SR5036`).

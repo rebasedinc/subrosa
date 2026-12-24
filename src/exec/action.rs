@@ -90,6 +90,8 @@ pub(super) struct Exec<'p> {
     pub(super) system_doctest_linker: bool,
     /// The host of the toolchain: that of rustc, of rustdoc, and of each build script, which the tracer must serve.
     pub(super) toolchain_host: String,
+    /// The target of the request, when this host is of another one.
+    pub(super) foreign: Option<String>,
     /// The tools of Xcode on a macOS host, with the SDK of `SDKROOT` when the user names one.
     pub(super) xcode: Option<Xcode>,
     /// The C and C++ drivers of a Mac build script. An embedding caller can use the drivers in `/usr/bin`.

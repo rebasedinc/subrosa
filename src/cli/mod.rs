@@ -752,7 +752,7 @@ async fn respond(
             None => boxed!(fmt::fmt, (parsed, None), parsed.flag("check")),
         },
         ["test"] if ci::sharded(parsed) => boxed!(ci::ci, (parsed, Some("test"))),
-        ["test"] => boxed!(plan::test, (parsed, None), Class::Shared),
+        ["test"] => boxed!(ci::test, parsed),
         ["bench"] => boxed!(plan::test, (parsed, None), Class::Exclusive),
         ["fuzz"] => boxed!(plan::fuzz, parsed),
         ["install"] if parsed.args.is_empty() => boxed!(tools::prepare, parsed, false),

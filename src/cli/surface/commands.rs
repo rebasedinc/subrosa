@@ -266,6 +266,16 @@ const EDITOR: [Arg; 1] = [Arg {
 /// The kinds of root crates of a plan (`--kind`).
 pub(crate) const KINDS: &[&str] = &["lib", "bin", "test", "bench", "example", "cdylib", "staticlib", "fuzz"];
 
+/// The option of `sr test` that writes a bundle, which a run with no runner for its target gives too.
+pub(in crate::cli) const BUNDLE: Opt = Opt {
+    long: "bundle",
+    short: None,
+    value: Some("file"),
+    values: &[],
+    repeatable: false,
+    summary: "Build the tests, then write their plan and each file that they need to this file, and run nothing",
+};
+
 /// `--locked`.
 pub(in crate::cli) const LOCKED: Opt = Opt {
     long: "locked",
@@ -869,14 +879,7 @@ const TEST: &[Opt] = &[
         summary: "Run the tests with the coverage profile, then write this coverage report below target/",
     },
     SANITIZE,
-    Opt {
-        long: "bundle",
-        short: None,
-        value: Some("file"),
-        values: &[],
-        repeatable: false,
-        summary: "Build the tests, then write their plan and each file that they need to this file, and run nothing",
-    },
+    BUNDLE,
     Opt {
         long: "run-bundle",
         short: None,

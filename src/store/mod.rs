@@ -140,10 +140,11 @@ pub(crate) struct Recorded {
     pub(crate) shared: Vec<(String, Stat)>,
     /// The digest of each artifact that the action consumed.
     pub(crate) consumed: Vec<B3>,
-    /// The output directory of each run of a build script that the action consumed, sorted. The key holds the tree of
-    /// such a run, not its path, but the output can hold the path through `env!("OUT_DIR")`. So a take holds each
-    /// directory and refuses the result when one is gone. Do not key the path: each run of a build script with equal
-    /// output would then compile each crate that reads `OUT_DIR` again.
+    /// The output directory of each run of a build script and of each artifact file that the action consumed, sorted.
+    /// The key holds the digests of their files, not the path, but the output can hold the path through
+    /// `env!("OUT_DIR")` or `env!("CARGO_BIN_FILE_<DEP>")`. So a take holds each directory and refuses the result when
+    /// one is gone. Do not key the path: each run of a build script with equal output would then compile each crate
+    /// that reads `OUT_DIR` again.
     pub(crate) runs: Vec<String>,
     pub(crate) observed: Observed,
     /// The diagnostics of the action, as rustc rendered them, or the warnings of a build script.

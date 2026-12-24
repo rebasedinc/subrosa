@@ -326,8 +326,7 @@ pub(super) struct Miss {
     pub(super) started: i64,
     pub(super) dir: String,
     pub(super) consumed: Vec<B3>,
-    /// The output directory of each run of a build script that it consumed, which its record names
-    /// ([`Recorded::runs`]).
+    /// Each output directory of a producer that its record names ([`Recorded::runs`]).
     pub(super) runs: Vec<String>,
     pub(super) operation: Arc<Operation>,
     /// The invocation as text, for its invocation record.
@@ -1176,8 +1175,11 @@ impl Exec<'_> {
         }
         let lines = self.text(index);
         let consumed = self.consumed(index);
+        let unit = &self.units.units[self.lowering.unit(index).0];
+        let named =
+            |producer: u32| self.lowering.unit(producer as usize).1 || unit.files().any(|file| file.raw() == producer);
         let mut runs: Vec<String> = (consumed.iter())
-            .filter(|&&(producer, _)| self.lowering.unit(producer as usize).1)
+            .filter(|&&(producer, _)| named(producer))
             .filter_map(|&(producer, _)| self.dir(producer as usize).map(str::to_owned))
             .collect();
         runs.sort_unstable();
@@ -2239,13 +2241,16 @@ impl Exec<'_> {
             if access == Access::Cached {
                 return Ok(None);
             }
-            let (store, dir) = (self.store.clone(), recorded.dir);
+            let (store, dir) = (self.store.clone(), self.store.path(&recorded.dir));
+            let gone = dir.clone();
             let dropped = move || {
                 store.forget(&key);
-                crate::sys::fs::remove_protected(&store.path(&dir))
+                crate::sys::fs::remove_protected(&gone)
             };
             // A directory that does not go names the record that goes, so the next build makes it again.
             drop(cx.runtime().blocking(0, dropped).await);
+            // The check above listed the directory. A consumer whose record names it must see that it is gone.
+            cx.renew::<DirEntries>(&dir).await?;
             return Ok(None);
         }
         if access != Access::Read {
@@ -2373,7 +2378,7 @@ impl Exec<'_> {
         Ok(rewritten)
     }
 
-    /// Reads `recorded` for `key` as outcome inputs: the output directory, that of each run that the record names, and
+    /// Reads `recorded` for `key` as outcome inputs: the output directory, each other one that the record names, and
     /// the record when it holds diagnostics. So a warm build runs an action again when one of them is gone, and the
     /// state of the workspace roots each one in a sweep (`Engine::watched`). Gives whether each directory lists. `ran`
     /// holds after the run of the action, which can make again a directory that this build read before.

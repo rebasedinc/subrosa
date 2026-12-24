@@ -353,6 +353,43 @@ fn a_take_refuses_a_result_whose_run_directory_is_gone() {
     assert_eq!(word_build(&scratch, &root), (finished(2), "same".to_owned()));
 }
 
+/// Contract: after each build, a program finds each artifact file that it names (`CARGO_BIN_FILE_<DEP>`), also when the
+/// stored file, or its directory, went since the last build. The second run of a producer gives equal bytes in another
+/// directory than the first, and a key holds no path, so each result that can name the first directory must go too.
+/// Catches a build that succeeds with a program that names a file that is gone, for a path from the entry of its
+/// package and for one from its build script. Oracle: the fixture, by hand: the program runs both files, and each of
+/// the five actions makes a file or can name one. They are `guest` for the target and for the host, the compile and the
+/// run of the build script, and the compile of `app`. The next build finds each file.
+#[test]
+fn a_build_makes_a_missing_artifact_file_again_and_each_result_that_names_it() {
+    let guest = format!("guest{}", std::env::consts::EXE_SUFFIX);
+    let entry = "guest = { artifact = \"bin\" }";
+    let app = format!("[package]\nname = \"app\"\n\n[deps]\n{entry}\n\n[build-deps]\n{entry}\n");
+    let script = "fn main() {\n    let file = std::env::var(\"CARGO_BIN_FILE_GUEST\").unwrap();\n    \
+                  println!(\"cargo::rustc-env=FROM_SCRIPT={file}\");\n}\n";
+    let program = "fn main() {\n    for file in [env!(\"CARGO_BIN_FILE_GUEST\"), env!(\"FROM_SCRIPT\")] {\n        \
+                   assert!(std::process::Command::new(file).status().unwrap().success());\n    }\n}\n";
+    for whole in [false, true] {
+        let scratch = Scratch::new(if whole { "directory-again" } else { "file-again" });
+        scratch.root(&["guest", "app"], "");
+        scratch.write("guest/subrosa.toml", "[package]\nname = \"guest\"\n");
+        scratch.write("guest/src/main.rs", "fn main() {\n    print!(\"same \");\n}\n");
+        scratch.write("app/subrosa.toml", &app);
+        scratch.write("app/build.rs", script);
+        scratch.write("app/src/main.rs", program);
+        let build = |compiled: usize| {
+            let expected = format!("profile=dev · {compiled} compiled, {} reused\n", 5 - compiled);
+            assert_eq!(word_build(&scratch, &scratch.0), (expected, "same same ".to_owned()));
+        };
+        build(5);
+        for dir in scratch.outputs().into_iter().filter(|dir| dir.join(&guest).is_file()) {
+            subrosa::sys::fs::remove_protected(&if whole { dir } else { dir.join(&guest) }).unwrap();
+        }
+        build(5);
+        build(0);
+    }
+}
+
 /// Contract: a build script can write sources of its package, as code generators do: one file, or a new directory that it
 /// moves into the place of the last one. After an edit of the input of the script, one build prints the new text, also
 /// when the edit restores an earlier text or the source is gone. The source is an hour old before the edit, so a build

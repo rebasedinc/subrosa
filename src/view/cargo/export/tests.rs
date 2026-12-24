@@ -292,10 +292,11 @@ fn the_export_names_each_native_item_with_no_cargo_form() {
 /// the whole workspace for `artifact`. So with a locked stable, an entry keeps its library alone, and an entry with no
 /// `lib = true` leaves the manifest, `Cargo.lock`, and each feature that names it. No Cargo takes a file of the own
 /// package, a procedural macro, or one package by two names, so the first name that stays holds the package. Cargo
-/// accepts an optional second name, so it stays. One line names each lost need at its entry, with what to do. Catches
-/// an export that loses the library too, a key or a value that Cargo refuses, a feature or a record of `Cargo.lock`
-/// that names no entry of a manifest, and a line with no place. Oracle: the keys of RFC 3028, and what stock Cargo
-/// refuses, by hand.
+/// accepts an optional second name until a feature activates it, so it stays, before the first name too. One line names
+/// each lost need and each optional second name at its entry, with what to do. Catches an export that loses the library
+/// too, a key or a value that Cargo refuses, a feature or a record of `Cargo.lock` that names no entry of a manifest, a
+/// name that Cargo refuses later with no word, and a line with no place. Oracle: the keys of RFC 3028, and what stock
+/// Cargo refuses, by hand.
 #[test]
 fn the_export_writes_or_names_each_need_of_built_files() {
     let files = |kinds: &str, target: &str, lib: bool| {
@@ -314,11 +315,11 @@ fn the_export_writes_or_names_each_need_of_built_files() {
         )
         .replace("normal", "build"),
         dep("plug", &files(r#""proc-macro""#, "null", false)),
+        own("also", "normal", r#"{"member":"root"}"#, r#","optional":true"#),
         own("root", "normal", r#"{"member":"root"}"#, ""),
         own("twin", "normal", r#"{"member":"root"}"#, &bin),
         own("app", "test", r#"{"crate":"app"}"#, &bin),
         own("again", "test", r#"{"member":"root"}"#, ""),
-        own("also", "normal", r#"{"member":"root"}"#, r#","optional":true"#),
     ]
     .join(",");
     let library = r#"{"name":"app","kind":"lib","path":"src/lib.rs","edition":"2021"}"#;
@@ -326,8 +327,7 @@ fn the_export_writes_or_names_each_need_of_built_files() {
         r#","features":[{"name":"pack","enables":["dep:also","dep:tool","gen/std","kit/std"]}],"feature-groups""#;
     let view = view(&deps, "gen 1,kit 1,plug 1,tool 1", library).replace(r#","feature-groups""#, features);
     let view = read(&view).unwrap();
-    let native =
-        "[deps]\ngen = 1\nkit = 2\nplug = 3\ntwin = 4\n[build-deps]\ntool = 5\n[test-deps]\napp = 6\nagain = 7\n";
+    let native = "[deps]\ngen = 1\nkit = 2\nplug = 3\ntwin = 4\nalso = 8\n[build-deps]\ntool = 5\n[test-deps]\napp = 6\nagain = 7\n";
     let manifests = [("app/subrosa.toml".to_owned(), native.to_owned())];
     let names = names();
     let exported = |channel: &str| {
@@ -375,6 +375,10 @@ fn the_export_writes_or_names_each_need_of_built_files() {
     };
     let split = "move that crate of `app` into a member package of its own";
     let one = |name: &str| format!("give the package of `{name}` one name in `app/subrosa.toml`");
+    let also = || {
+        let message = "8 `app/subrosa.toml`: Cargo reads the dependency `also` with another meaning";
+        ("SR3004", message.to_owned(), one("also"))
+    };
     let (manifest, locked, toolchain, lines) = exported("nightly-2026-12-05");
     assert_eq!(
         manifest,
@@ -399,6 +403,7 @@ fn the_export_writes_or_names_each_need_of_built_files() {
                 String::new()
             ),
             left(3, "the artifact dependency `plug`", "build `app` with `sr`"),
+            also(),
             left(4, "the dependency `twin`", &one("twin")),
             left(6, "the artifact dependency `app`", split),
             left(7, "the dependency `again`", &one("again")),
@@ -421,6 +426,7 @@ fn the_export_writes_or_names_each_need_of_built_files() {
             left(2, "`artifact` of the dependency `kit`, and keeps its library", help),
             left(5, "the artifact dependency `tool`", help),
             left(3, "the artifact dependency `plug`", help),
+            also(),
             left(4, "the artifact dependency `twin`", help),
             left(6, "the artifact dependency `app`", split),
             left(7, "the dependency `again`", &one("again")),

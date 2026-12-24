@@ -208,8 +208,8 @@ pub(crate) fn export(
 /// the root workspace stays a member, with each fuzz crate as the `[[bin]]` of cargo-fuzz. Cargo builds no fuzz crate of
 /// another package, so it keeps no fuzz crate and no dependency that only a fuzz crate declares, and a member of fuzz
 /// crates alone is no Cargo member. An entry whose built files Cargo cannot take ([`refused`]) keeps its library alone,
-/// and an entry with no `lib = true` leaves, as each second name of a package ([`renamed`]) does. A feature keeps no
-/// item of an entry that left.
+/// and an entry with no `lib = true` leaves, as each second name of a package ([`renamed`]) does that is not optional. A
+/// feature keeps no item of an entry that left.
 /// Then each lock binds no record of such a dependency, and each record that no binding reaches goes, so Cargo writes no
 /// lock again.
 fn built<'v>(view: &'v View, inputs: &Inputs<'_>) -> Cow<'v, View> {
@@ -220,7 +220,9 @@ fn built<'v>(view: &'v View, inputs: &Inputs<'_>) -> Cow<'v, View> {
                 || package.deps.iter().any(|dep| dep.artifact.is_some())
                 || (!cargo_fuzz(package.metadata.as_deref())
                     && package.crates.iter().any(|krate| krate.kind == "fuzz"))
-                || !renamed((view, &lookup), inputs, package).is_empty())
+                || renamed((view, &lookup), inputs, package)
+                    .iter()
+                    .any(|dep| !dep.optional))
     };
     if !view.packages.iter().any(differs) {
         return Cow::Borrowed(view);
@@ -230,7 +232,7 @@ fn built<'v>(view: &'v View, inputs: &Inputs<'_>) -> Cow<'v, View> {
     let declared = built.packages.iter_mut().zip(&view.packages);
     for (package, native) in declared.filter(|(package, _)| package.member) {
         let second = renamed((view, &lookup), inputs, native);
-        package.deps.retain(|dep| !second.contains(&dep));
+        package.deps.retain(|dep| dep.optional || !second.contains(&dep));
         package.deps.retain_mut(|dep| match refused(inputs, native, dep) {
             Some(_) => dep.artifact.take().is_some_and(|files| files.lib),
             None => true,
@@ -339,9 +341,10 @@ fn refused(inputs: &Inputs<'_>, package: &Package, dep: &Dep) -> Option<(&'stati
     })
 }
 
-/// Each entry of the member `package` that gives a package another name than an entry before it that the export keeps.
-/// Cargo refuses a package that names one dependency by two names in Rust code, so the first name stays. An optional
-/// entry stays too, because Cargo accepts it in each build that does not activate it.
+/// Each entry of the member `package` that gives a package a second name, beside an entry that the export keeps. Cargo
+/// refuses a package that names one dependency by two names in Rust code, so the first name stays. An optional second
+/// name stays too, because Cargo accepts it in each build that does not activate it. So an optional entry gives way to
+/// each other entry, also to a later one.
 fn renamed<'v>((view, lookup): (&'v View, &Lookup<'v>), inputs: &Inputs<'_>, package: &'v Package) -> Vec<&'v Dep> {
     // Two names need an entry that does not use the name of its package.
     let renames =
@@ -350,13 +353,13 @@ fn renamed<'v>((view, lookup): (&'v View, &Lookup<'v>), inputs: &Inputs<'_>, pac
         return Vec::new();
     }
     let mut named: Vec<(Bind, String)> = Vec::new();
-    let mut second = |dep: &&Dep| {
+    let second = |dep: &&Dep| {
         let bind = match &dep.target {
             Target::Member(name) => Some(Bind::Member(name.clone())),
             _ => binding(view, lookup, package, dep).map(|(_, bind)| bind.clone()),
         };
         let stays = refused(inputs, package, dep).is_none() || dep.artifact.as_ref().is_some_and(|files| files.lib);
-        let Some(bind) = bind.filter(|_| stays && !dep.optional) else {
+        let Some(bind) = bind.filter(|_| stays) else {
             return false;
         };
         let name = bound(view, lookup, package, dep)
@@ -369,7 +372,8 @@ fn renamed<'v>((view, lookup): (&'v View, &Lookup<'v>), inputs: &Inputs<'_>, pac
             }
         }
     };
-    package.deps.iter().filter(|dep| second(dep)).collect()
+    let (optional, always): (Vec<&Dep>, Vec<&Dep>) = package.deps.iter().partition(|dep| dep.optional);
+    always.into_iter().chain(optional).filter(second).collect()
 }
 
 /// `view` with the short `rev` of each git source that the `Cargo.lock` `held` of the project writes short. A native
@@ -1331,11 +1335,19 @@ fn lines((view, built): (&View, &View), inputs: &Inputs<'_>, manifests: &[(Strin
         };
         for dep in &package.deps {
             if second.contains(&dep) {
-                let cargo = "Cargo refuses a package that names one dependency by two names.";
+                let item = format!("the dependency `{}`", dep.name);
+                let line = if dep.optional {
+                    let cargo = "Cargo refuses a build that activates two names of one dependency.";
+                    changed(&file, &item, cargo)
+                } else {
+                    let cargo = "Cargo refuses a package that names one dependency by two names.";
+                    left_out(&file, &item, cargo)
+                };
                 let help = format!("give the package of `{}` one name in `{file}`", dep.name);
-                let line = left_out(&file, &format!("the dependency `{}`", dep.name), cargo).help(help);
-                lines.push(placed(line, dep));
-                continue;
+                lines.push(placed(line.help(help), dep));
+                if !dep.optional {
+                    continue;
+                }
             }
             if let Some(files) = &dep.artifact {
                 let line = match refused(inputs, package, dep) {

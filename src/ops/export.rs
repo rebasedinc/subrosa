@@ -151,11 +151,9 @@ pub(super) async fn rendered(
     let held = held.map_or_else(view::cargo::HeldLock::default, |bytes| view::cargo::held(&bytes));
     let mut manifests = Vec::new();
     for package in view.packages.iter().filter(|package| package.member) {
-        if package.deps.iter().any(|dep| dep.artifact.is_some()) {
-            let file = form::manifest_of(&package.dir);
-            let text = engine.read(runtime, &root.dir.join(&file)).await?;
-            manifests.extend(text.map(|text| (file, String::from_utf8_lossy(&text).into_owned())));
-        }
+        let file = form::manifest_of(&package.dir);
+        let text = engine.read(runtime, &root.dir.join(&file)).await?;
+        manifests.extend(text.map(|text| (file, String::from_utf8_lossy(&text).into_owned())));
     }
     let names = engine.names().read();
     let inputs = Inputs::of(

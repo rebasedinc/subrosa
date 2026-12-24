@@ -2765,15 +2765,16 @@ fn windows_import_and_fetch_release_the_store_before_exit() {
 /// crate. The root holds `[workspace]` with each `!` entry of `members` in `exclude`, its lints, and the effective
 /// settings of each profile, with each key of the tables that Cargo merges into a profile. `Cargo.lock` holds the lines
 /// that Cargo writes, with the source and the checksum of a registry package. `rust-toolchain.toml` holds the channel.
-/// Each native item with no Cargo form gives its line, and a built-in default gives none. A second run writes nothing,
-/// also when each file has CRLF endings, and its JSON gives each file as `unchanged`. Catches a lock that Cargo writes
-/// again (the header of subrosa), a registry package that Cargo refuses, a manifest that Cargo refuses, a package below
-/// a `!` entry that Cargo takes into the workspace, a compile-fail case as a test of Cargo, a false or a lost line, a
-/// key of `dev` that reaches `test` in Cargo, a write of a file whose lines hold, and a comparison of bytes. Oracle:
-/// each file and each line, written by hand from the export rules, the index line of cfg-if 1.0.4 on crates.io, and the
-/// pinned Cargo with a local registry that holds the archive: `cargo metadata --locked --offline` exits 0. `cargo
-/// metadata --offline` keeps the bytes of `Cargo.lock`, and it exits 0 in the package below the `!` entry. The flags
-/// of cfg-if in `cargo build -v --profile test` follow the precedence of the Cargo book.
+/// Each native item with no Cargo form gives its line, and a built-in default gives none. The line of a dependency
+/// gives the place of its entry. A second run writes nothing, also when each file has CRLF endings, and its JSON gives
+/// each file as `unchanged`. Catches a lock that Cargo writes again (the header of subrosa), a registry package that
+/// Cargo refuses, a manifest that Cargo refuses, a package below a `!` entry that Cargo takes into the workspace, a
+/// compile-fail case as a test of Cargo, a false or a lost line, a line with no place, a key of `dev` that reaches
+/// `test` in Cargo, a write of a file whose lines hold, and a comparison of bytes. Oracle: each file and each line,
+/// written by hand from the export rules, the index line of cfg-if 1.0.4 on crates.io, and the pinned Cargo with a
+/// local registry that holds the archive: `cargo metadata --locked --offline` exits 0. `cargo metadata --offline` keeps
+/// the bytes of `Cargo.lock`, and it exits 0 in the package below the `!` entry. The flags of cfg-if in `cargo build -v
+/// --profile test` follow the precedence of the Cargo book.
 #[test]
 fn an_export_gives_cargo_the_workspace_and_its_lock() {
     let dir = scratch::Scratch::new("export").unwrap();
@@ -2983,6 +2984,16 @@ fn an_export_gives_cargo_the_workspace_and_its_lock() {
         (records.len(), unchanged),
         "{stdout}"
     );
+    // The line of an optional second name of a package gives the place of its entry, line 7 of the manifest.
+    let app = dir.join("ws/app/subrosa.toml");
+    let manifest = fs::read_to_string(&app).unwrap();
+    let second = "util = true\ntool = { member = \"util\", optional = true }\n";
+    let manifest = manifest.replacen("util = true\n", second, 1) + "\n[features]\nextra = [\"dep:tool\"]\n";
+    fs::write(&app, manifest).unwrap();
+    let (code, _, stderr) = native(&dir, &["export"]);
+    let named = "warning[SR3004]: `app/subrosa.toml`: Cargo reads the dependency `tool` with another meaning\n \
+                 --> app/subrosa.toml:7:8\n";
+    assert_eq!((code, stderr.contains(named)), (Some(0), true), "{stderr}");
 }
 
 /// Contract: the export writes each member by its directory. A pattern whose `*` takes a member

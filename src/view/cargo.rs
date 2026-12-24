@@ -10,7 +10,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use super::read::{Bind, Dep, Package, Record, Target, View, places, read};
+use super::read::{Bind, Dep, Files, Package, Record, Target, View, places, read};
 
 pub(crate) mod export;
 mod features;
@@ -863,6 +863,27 @@ pub(crate) fn source(identity: &str) -> Cow<'static, str> {
         crate::source::CRATES_IO => Cow::Borrowed(CRATES_IO),
         url => Cow::Owned(format!("sparse+{url}/")),
     }
+}
+
+/// The kinds and the target of `files` in a Cargo entry of the class `class`. `bin` takes each binary, and Cargo refuses a
+/// name beside it. A Cargo package has one library, with no name here. With no target, both tools build for the target of
+/// the consumer: the host for a build dependency.
+fn cargo_files<'f>(files: &'f Files, class: &str) -> (Vec<&'f str>, Option<&'f str>) {
+    let every = files.kinds.iter().any(|kind| kind == "bin");
+    let mut kinds: Vec<&str> = (files.kinds.iter())
+        .filter(|kind| !(every && kind.starts_with("bin:")))
+        .map(|kind| match kind.split_once(':') {
+            Some((library, _)) if library != "bin" => library,
+            _ => kind,
+        })
+        .collect();
+    kinds.dedup();
+    let target = (files.target.as_deref()).filter(|target| match *target {
+        "host" => false,
+        "target" => class == "build",
+        _ => true,
+    });
+    (kinds, target)
 }
 
 /// The key and the value of the git reference `reference` in the Cargo form. None for the default branch, which the
@@ -2047,23 +2068,8 @@ fn table(mut parts: Vec<String>, dep: &Dep, owner: &str) -> String {
         parts.push("optional = true".to_owned());
     }
     if let Some(files) = &dep.artifact {
-        // `bin` takes each binary, and Cargo refuses a name beside it. A Cargo package has one library, with no name here.
-        let every = files.kinds.iter().any(|kind| kind == "bin");
-        let mut kinds: Vec<&str> = (files.kinds.iter())
-            .filter(|kind| !(every && kind.starts_with("bin:")))
-            .map(|kind| match kind.split_once(':') {
-                Some((library, _)) if library != "bin" => library,
-                _ => kind,
-            })
-            .collect();
-        kinds.dedup();
+        let (kinds, target) = cargo_files(files, &dep.class);
         parts.push(format!("artifact = {}", toml::string_array(&kinds)));
-        // With no `target`, both tools build for the target of the consumer: the host for a build dependency.
-        let target = (files.target.as_deref()).filter(|target| match *target {
-            "host" => false,
-            "target" => dep.class == "build",
-            _ => true,
-        });
         parts.extend(target.map(|target| format!("target = {}", toml::quote(target))));
         if files.lib {
             parts.push("lib = true".to_owned());

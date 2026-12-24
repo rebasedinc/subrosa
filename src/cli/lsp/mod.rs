@@ -117,13 +117,14 @@ impl Method {
 }
 
 /// A request for the compiler facts of the name at a position, for the names that complete a path, for the signature of
-/// the call at a position, for the inlay hints between two positions, for the symbols of a project, or for the calls of an
-/// item of a call hierarchy, by its name and the position of that name.
+/// the call at a position, for the inlay hints between two positions, for the tests and the programs of a document, for the
+/// symbols of a project, or for the calls of an item of a call hierarchy, by its name and the position of that name.
 enum Coded {
     At(Asked, (usize, usize)),
     Complete((usize, usize)),
     Signature((usize, usize)),
     Hints((usize, usize), (usize, usize)),
+    Runs,
     Symbols(String),
     Calls(Asked, String, (usize, usize)),
 }
@@ -145,6 +146,7 @@ impl Coded {
         match call.method.as_str() {
             "callHierarchy/incomingCalls" => calls(Asked::Callers),
             "callHierarchy/outgoingCalls" => calls(Asked::Callees),
+            "textDocument/codeLens" => Ok(Some(Self::Runs)),
             "textDocument/completion" => Ok(Some(Self::Complete(position()?))),
             "textDocument/definition" => at(Asked::Definition),
             "textDocument/documentHighlight" => at(Asked::Highlights),
@@ -203,6 +205,7 @@ impl Coded {
                 let [start, end] = [start, end].map(|(line, column)| lines.offset(line, column).unwrap_or(text.len()));
                 Ok(facts.hints(runtime, open, (file, text), start..end, document).await)
             }
+            Self::Runs => facts.runs(runtime, open, file).await,
             Self::Calls(asked, name, position) => {
                 let at = offset(position)?;
                 // An edit after the reply that gave the item can put another name at its position.
@@ -355,8 +358,8 @@ struct Client<'s> {
     moves: bool,
     /// Whether the client takes the place of a parameter in its signature. Another client takes its text.
     offsets: bool,
-    /// Whether the client asks for its inlay hints again when the server says so.
-    refreshes: bool,
+    /// The requests that tell the client to ask for its inlay hints and its code lenses again.
+    refreshes: Vec<&'static str>,
     workspace: Option<Workspace>,
     open: BTreeMap<String, Buffer<'s>>,
     /// The open documents that wait for the result of a save, in the order of their saves.
@@ -381,7 +384,7 @@ impl<'s> Client<'s> {
             pulls: true,
             moves: false,
             offsets: false,
-            refreshes: false,
+            refreshes: Vec::new(),
             workspace: None,
             open: BTreeMap::new(),
             saved: Vec::new(),
@@ -949,8 +952,9 @@ impl<'s> Client<'s> {
             return Box::pin(self.rename(call)).await;
         }
         if let Some(coded) = Coded::of(call)? {
-            // An editor asks for highlights at each move of the cursor, and without an answer it marks the equal words.
-            let quiet = matches!(coded, Coded::At(Asked::Highlights, _));
+            // An editor asks for highlights at each move of the cursor, and without an answer it marks the equal words. It
+            // asks for the tests at each edit, and without an answer it can keep those that it shows.
+            let quiet = matches!(coded, Coded::At(Asked::Highlights, _) | Coded::Runs);
             let reply = self.coded(call, coded).await;
             return if quiet {
                 reply.or_else(|_| Ok("null".to_owned()))

@@ -3,6 +3,9 @@
 return {
   cmd = { 'sr', 'lsp' },
   filetypes = { 'rust' },
-  -- The plugin sends each save of a project file, so each host gets the same events.
-  capabilities = { workspace = { didChangeWatchedFiles = { dynamicRegistration = false } } },
+  capabilities = {
+    -- The plugin sends each save of a project file, so each host gets the same events.
+    workspace = { didChangeWatchedFiles = { dynamicRegistration = false } },
+    experimental = { commands = { commands = { 'subrosa.run' } } },
+  },
 }

@@ -4,6 +4,12 @@ if vim.fn.has('nvim-0.11') == 0 or (vim.g.subrosa_rust_provider or 'sr') ~= 'sr'
   return
 end
 vim.lsp.enable('sr')
+-- Runs the tests or the program of a code lens in a terminal. `vim.lsp.codelens.run()` starts the lens of the line.
+vim.lsp.commands['subrosa.run'] = function(command)
+  local run = command.arguments[1]
+  vim.cmd('botright new')
+  vim.fn.jobstart(vim.list_extend({ 'sr' }, run.args), { cwd = run.cwd, term = true })
+end
 local group = vim.api.nvim_create_augroup('subrosa_rust', {})
 -- The first Rust buffer tells the setup step when Neovim cannot find `sr`.
 vim.api.nvim_create_autocmd('FileType', {

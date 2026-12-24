@@ -91,10 +91,11 @@ impl Server {
         if body.contains(r#""method":"window/workDoneProgress/create""#) {
             let id = Json::parse(&body).get("id").text().to_owned();
             self.send(&format!(r#"{{"jsonrpc":"2.0","id":"{id}","result":null}}"#));
-        } else if body.contains(r#""method":"workspace/inlayHint/refresh""#) {
+        } else if body.contains(r#"/refresh""#) {
             // A client that does not support this request gets none.
             *self.refreshes.as_mut().unwrap() += 1;
-            self.send(r#"{"jsonrpc":"2.0","id":"sr/hints","result":null}"#);
+            let id = Json::parse(&body).get("id").text().to_owned();
+            self.send(&format!(r#"{{"jsonrpc":"2.0","id":"{id}","result":null}}"#));
         } else if body.contains(r#""method":"$/progress""#) {
             self.works.0 += usize::from(body.contains(r#""kind":"begin""#));
             self.works.1 += usize::from(body.contains(r#""kind":"end""#));
@@ -187,7 +188,7 @@ impl Server {
         let capabilities = if encoding == "utf-8" {
             r#"{"general":{"positionEncodings":["utf-8","utf-16"]},"textDocument":{"diagnostic":{}},"window":{"workDoneProgress":true}}"#
         } else {
-            r#"{"textDocument":{"diagnostic":{},"signatureHelp":{"signatureInformation":{"parameterInformation":{"labelOffsetSupport":true}}}},"window":{"workDoneProgress":true},"workspace":{"inlayHint":{"refreshSupport":true},"workspaceEdit":{"documentChanges":true,"resourceOperations":["rename"]}}}"#
+            r#"{"textDocument":{"diagnostic":{},"signatureHelp":{"signatureInformation":{"parameterInformation":{"labelOffsetSupport":true}}}},"window":{"workDoneProgress":true},"workspace":{"codeLens":{"refreshSupport":true},"inlayHint":{"refreshSupport":true},"workspaceEdit":{"documentChanges":true,"resourceOperations":["rename"]}},"experimental":{"commands":{"commands":["subrosa.run"]}}}"#
         };
         self.refreshes = (encoding == "utf-16").then_some(0);
         let response = self.call(
@@ -199,6 +200,8 @@ impl Server {
         assert_eq!(response.get("result").get("serverInfo"), &Json::parse(&info));
         assert_eq!(caps.get("positionEncoding").text(), encoding);
         assert_eq!(caps.get("textDocumentSync").get("change"), &Json::Number(2));
+        // Only a client with the command of a code lens gets code lenses.
+        assert_eq!(caps.get("codeLensProvider") == &Json::Null, encoding == "utf-8");
         assert_eq!(
             caps.get("completionProvider"),
             &Json::parse(r#"{"triggerCharacters":[":","."]}"#)
@@ -2513,6 +2516,121 @@ fn the_highlights_of_a_name_are_its_places_in_its_document() {
     server.notify("textDocument/didChange", &changed(&lib, 3, &edited));
     highlights(&mut server, (4, 8), &Json::Null);
     server.close();
+}
+
+/// Contract: after a check, a document has a code lens at each test of its crate, at each module that holds a test or
+/// tests in more than one of its modules, and at the `main` of a binary or an example. The arguments of a lens run
+/// exactly that with `sr`. A lens moves with an edit, and the lens of a changed name goes. With no facts, the answer is
+/// `null`, so the client keeps the lenses that it shows.
+/// Catches a test that a macro writes and that gets no lens, a name in a macro whose lens runs one of its tests, a helper
+/// function with a lens, the name of a test in another form than its harness gives it, a run of the tests of another
+/// crate, and lenses that go away while a check runs.
+/// Oracle: the names and the columns of the source, counted by hand, and the number of the tests that `sr test` runs.
+#[test]
+fn a_code_lens_runs_a_test_a_module_or_a_program() {
+    let root = Scratch::new("lsp-runs");
+    let util = "pub fn one() -> u32 {\n    1\n}\n\n#[cfg(test)]\nmod more;\n#[cfg(test)]\nmod tests {\n    \
+                macro_rules! checks {\n        ($($name:ident)*; $($held:ident)*) => { $(#[test] fn $name() {})* \
+                $(mod $held { #[test] fn same() {} })* };\n    }\n    checks!(first second; third fourth);\n\n    #[test]\n    fn adds() {\n        helper();\n    }\n\n    \
+                fn helper() {}\n}\n";
+    let app = "fn main() {\n    assert_eq!(util::one(), 1);\n}\n";
+    root.write("util/src/lib.rs", util);
+    root.write("util/src/more.rs", "// More.\n#[test]\nfn deep() {}\n");
+    root.write("util/tests/main.rs", "#[test]\nfn works() {}\n");
+    root.write("util/examples/show.rs", "fn main() {}\n");
+    root.write("app/src/main.rs", app);
+    let [lib, more, suite, show, main] = [
+        "util/src/lib.rs",
+        "util/src/more.rs",
+        "util/tests/main.rs",
+        "util/examples/show.rs",
+        "app/src/main.rs",
+    ]
+    .map(|file| uri(&root, file));
+    let cwd = root.0.to_str().unwrap().replace('\\', "\\\\");
+    let lenses = |server: &mut Server, document: &str, expected: &Json| {
+        let params = format!(r#"{{"textDocument":{{"uri":"{document}"}}}}"#);
+        let reply = server.call("textDocument/codeLens", &params);
+        assert_eq!(reply.get("result"), expected, "{document}");
+    };
+    // Each lens: its line, its columns, its title and its arguments.
+    let expected = |lenses: &[(u8, (u8, u8), &str, &str)]| {
+        let lens = |&(line, columns, title, args): &(u8, (u8, u8), &str, &str)| {
+            let args = args.replace(' ', "\",\"");
+            format!(
+                r#"{{"range":{},"command":{{"title":"{title}","command":"subrosa.run","arguments":[{{"cwd":"{cwd}","args":["{args}"]}}]}}}}"#,
+                range(line, columns)
+            )
+        };
+        Json::parse(&format!("[{}]", lenses.iter().map(lens).collect::<Vec<_>>().join(",")))
+    };
+    let mut server = Server::new(&root);
+    server.initialize("utf-16");
+    server.notify("textDocument/didOpen", &opened(&lib, util));
+    lenses(&mut server, &lib, &Json::Null);
+    server.saves(&main, app);
+    while server.refreshes < Some(2) {
+        server.message(5);
+    }
+    let (test, tests) = ("Run test", "Run tests");
+    let all = [
+        (0, (0, 0), tests, "test -p util kind:lib"),
+        (5, (4, 8), tests, "test -p util kind:lib test:more::*"),
+        (7, (4, 9), tests, "test -p util kind:lib test:tests::*"),
+        (11, (12, 17), test, "test -p util kind:lib test:tests::first"),
+        (11, (18, 24), test, "test -p util kind:lib test:tests::second"),
+        (11, (26, 31), tests, "test -p util kind:lib test:tests::third::*"),
+        (11, (32, 38), tests, "test -p util kind:lib test:tests::fourth::*"),
+        (14, (7, 11), test, "test -p util kind:lib test:tests::adds"),
+    ];
+    lenses(&mut server, &lib, &expected(&all));
+    let program = [(0, (3, 7), "Run", "run -p app --bin app")];
+    lenses(&mut server, &main, &expected(&program));
+    for (document, text, found) in [
+        (
+            &more,
+            "// More.\n#[test]\nfn deep() {}\n",
+            vec![
+                (0, (0, 0), tests, "test -p util kind:lib test:more::*"),
+                (2, (3, 7), test, "test -p util kind:lib test:more::deep"),
+            ],
+        ),
+        (
+            &suite,
+            "#[test]\nfn works() {}\n",
+            vec![
+                (0, (0, 0), tests, "test -p util kind:test crate:util"),
+                (1, (3, 8), test, "test -p util kind:test crate:util test:works"),
+            ],
+        ),
+        (
+            &show,
+            "fn main() {}\n",
+            vec![(0, (3, 7), "Run", "run -p util --example show")],
+        ),
+    ] {
+        server.notify("textDocument/didOpen", &opened(document, text));
+        lenses(&mut server, document, &expected(&found));
+    }
+    // The first lens of the file does not move.
+    let moved = all.map(|(line, columns, title, args)| (line + u8::from(line > 0), columns, title, args));
+    let edited = format!("\n{}", util.replace("fn adds", "fn sums"));
+    server.notify("textDocument/didChange", &changed(&lib, 2, &edited));
+    let (_, kept) = moved.split_last().unwrap();
+    lenses(&mut server, &lib, &expected(kept));
+    let edited = util.replace("$name()", "$name() -> ()");
+    server.notify("textDocument/didChange", &changed(&lib, 3, &edited));
+    lenses(&mut server, &lib, &Json::Null);
+    server.close();
+    for (args, ran) in [
+        (all[2].3, [" 5 tests passed", " 1 filtered"]),
+        (all[3].3, [" 1 test passed", " 5 filtered"]),
+    ] {
+        let output = root.sr(&args.split(' ').collect::<Vec<_>>());
+        let shown = String::from_utf8_lossy(&output.stderr);
+        assert!(ran.iter().all(|part| shown.contains(part)), "{args}");
+    }
+    assert!(root.sr(&program[0].3.split(' ').collect::<Vec<_>>()).status.success());
 }
 
 /// Contract: while the arguments of a call are typed, signature help gives the signature of the function, the method, the

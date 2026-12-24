@@ -20,6 +20,9 @@ use crate::{
 use rsc_syntax::{Element, Kind, Literal, NodeKind, SyntaxNode};
 use std::{ops::Range, path::Path};
 
+/// The command of the client that runs `sr` with the arguments `args` in the directory `cwd` and shows its output.
+pub(super) const RUN: &str = "subrosa.run";
+
 pub(super) fn fits(out: &Writer) -> Result<(), Fault> {
     if out.text().len() > super::MESSAGE_BYTES {
         return Err(Fault::failed("SR8301: response exceeds 4 MiB"));
@@ -386,7 +389,7 @@ fn markdown(out: &mut Writer, text: &str) {
     out.object_end();
 }
 
-/// The protocol result of an answer of the compiler facts: locations, a hover, a signature, inlay hints, symbol
+/// The protocol result of an answer of the compiler facts: locations, a hover, a signature, inlay hints, code lenses, symbol
 /// information, or the items of a call hierarchy. The editor and `sr query code` give this one result. A place whose
 /// path is no URI goes. A parameter has its `offsets` in the signature, for a client that takes them.
 pub(super) fn coded(answer: &Answer, encoding: Encoding, offsets: bool) -> Result<String, Fault> {
@@ -418,6 +421,37 @@ pub(super) fn coded(answer: &Answer, encoding: Encoding, offsets: bool) -> Resul
                     out.key("kind");
                     out.u64(kind);
                 }
+                out.object_end();
+                fits(&out)?;
+            }
+            out.array_end();
+        }
+        Answer::Runs(root, runs) => {
+            out.array_start();
+            for run in runs {
+                out.object_start();
+                out.key("range");
+                range(&mut out, &run.place, encoding);
+                out.key("command");
+                out.object_start();
+                out.key("title");
+                out.string(run.title);
+                out.key("command");
+                out.string(RUN);
+                out.key("arguments");
+                out.array_start();
+                out.object_start();
+                out.key("cwd");
+                out.display(root.display());
+                out.key("args");
+                out.array_start();
+                for arg in &run.args {
+                    out.string(arg);
+                }
+                out.array_end();
+                out.object_end();
+                out.array_end();
+                out.object_end();
                 out.object_end();
                 fits(&out)?;
             }

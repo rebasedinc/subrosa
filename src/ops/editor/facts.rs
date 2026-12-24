@@ -44,12 +44,14 @@ mod imports;
 mod members;
 mod proof;
 mod rename;
+mod runs;
 mod signature;
 mod uses;
 
 pub(crate) use calls::Call;
 pub(crate) use hints::{Hint, Hinted};
 pub(crate) use rename::Rename;
+pub(crate) use runs::Run;
 pub(crate) use signature::Signature;
 
 use edit::{Change, Edit, Position, Reach};
@@ -173,6 +175,8 @@ pub(crate) enum Answer {
     Signature(Option<Signature>),
     /// The inlay hints of a range, in the order of their places.
     Hints(Vec<Hint>),
+    /// The root of the project, and what `sr` can run there of a document, in the order of the places.
+    Runs(PathBuf, Vec<Run>),
 }
 
 /// A name that completes a name.
@@ -1035,7 +1039,11 @@ impl Facts {
             Answer::Hover(hover) => hover.iter().map(|(place, _)| place.file.as_path()).collect(),
             Answer::Symbols(symbols) => symbols.iter().map(|symbol| symbol.place.file.as_path()).collect(),
             Answer::Calls(_, calls) => calls.iter().map(|call| call.symbol.place.file.as_path()).collect(),
-            Answer::Highlights(_) | Answer::Completions(..) | Answer::Signature(_) | Answer::Hints(_) => Vec::new(),
+            Answer::Highlights(_)
+            | Answer::Completions(..)
+            | Answer::Signature(_)
+            | Answer::Hints(_)
+            | Answer::Runs(..) => Vec::new(),
         };
         self.changes(runtime, open, &named, &mut changes).await;
         let edited = |place: Located| placed(&changes, place);
@@ -1061,9 +1069,11 @@ impl Facts {
                 self.whole(runtime, open, &mut kept).await;
                 Answer::Calls(asked, kept)
             }
-            current @ (Answer::Highlights(_) | Answer::Completions(..) | Answer::Signature(_) | Answer::Hints(_)) => {
-                current
-            }
+            current @ (Answer::Highlights(_)
+            | Answer::Completions(..)
+            | Answer::Signature(_)
+            | Answer::Hints(_)
+            | Answer::Runs(..)) => current,
         }
     }
 

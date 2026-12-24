@@ -135,8 +135,9 @@ impl Inbox {
     }
 }
 
-/// The reply to `initialize`. Only a client that takes `versioned` document edits gets renames.
-fn initialize(encoding: Encoding, versioned: bool) -> String {
+/// The reply to `initialize`. Only a client that takes `versioned` document edits gets renames, and only one that `runs`
+/// the command [`render::RUN`] gets the tests and the programs of a document.
+fn initialize(encoding: Encoding, versioned: bool, runs: bool) -> String {
     let mut out = Writer::new();
     out.object_start();
     out.key("capabilities");
@@ -171,6 +172,10 @@ fn initialize(encoding: Encoding, versioned: bool) -> String {
         out.key(name);
         out.bool(true);
     }
+    if runs {
+        out.key("codeLensProvider");
+        out.raw("{}");
+    }
     if versioned {
         out.key("renameProvider");
         out.raw(r#"{"prepareProvider":true}"#);
@@ -192,8 +197,18 @@ fn initialize(encoding: Encoding, versioned: bool) -> String {
     out.finish()
 }
 
-/// The request that the client asks for its inlay hints again. The protocol gives it no parameters.
-const HINTS: &str = r#"{"jsonrpc":"2.0","id":"sr/hints","method":"workspace/inlayHint/refresh"}"#;
+/// The requests that the client asks for its inlay hints and for its code lenses again, by the name of the capability. The
+/// protocol gives them no parameters.
+const REFRESHES: [(&str, &str); 2] = [
+    (
+        "inlayHint",
+        r#"{"jsonrpc":"2.0","id":"sr/hints","method":"workspace/inlayHint/refresh"}"#,
+    ),
+    (
+        "codeLens",
+        r#"{"jsonrpc":"2.0","id":"sr/runs","method":"workspace/codeLens/refresh"}"#,
+    ),
+];
 
 /// The request for each change of a project file. The client sends the save of an open document as `didSave`.
 fn watch() -> String {
@@ -331,9 +346,9 @@ async fn run(
                     for text in texts {
                         send(&writer, text).await?;
                     }
-                    // The new facts give new hints for the same text.
-                    if client.refreshes {
-                        send(&writer, HINTS.to_owned()).await?;
+                    // The new facts give new hints and new tests for the same text.
+                    for &text in &client.refreshes {
+                        send(&writer, text.to_owned()).await?;
                     }
                     continue;
                 }
@@ -432,9 +447,14 @@ async fn run(
                         "labelOffsetSupport",
                     ]) == Some("true");
                     phase = Phase::Ready;
-                    client.refreshes = call.capability(&["workspace", "inlayHint", "refreshSupport"]) == Some("true");
+                    let refreshes = REFRESHES
+                        .into_iter()
+                        .filter(|(name, _)| call.capability(&["workspace", name, "refreshSupport"]) == Some("true"));
+                    client.refreshes = refreshes.map(|(_, text)| text).collect();
+                    let commands = call.capability(&["experimental", "commands", "commands"]);
+                    let runs = commands.is_some_and(|commands| commands.contains(super::render::RUN));
                     let versioned = call.capability(&["workspace", "workspaceEdit", "documentChanges"]);
-                    Ok(initialize(encoding, versioned == Some("true")))
+                    Ok(initialize(encoding, versioned == Some("true"), runs))
                 }
                 None => Err(Fault::PARAMS),
             },

@@ -32,6 +32,11 @@ Pending saves in the same directory can share one check.
 Check the language client's output or log for errors.
 Your editor updates the extension. Run `sr self update` to update the server.
 
+## Run a test or a program
+
+After a saved check, VS Code and Cursor show **Run test** at each test, **Run tests** at each module with tests, and
+**Run** at the `main` of a binary or an example. A terminal shows the `sr` command and its output.
+
 ## Format Rust files
 
 The editor formats a file with the rustfmt of the project toolchain and the `rustfmt.toml` of its crate.
@@ -63,6 +68,7 @@ It needs no rustfmt. It supports most stable settings of `rustfmt.toml`. `SR8202
   - signature help for a closure, a struct literal or generic arguments;
   - completion after `HashMap::` while `HashMap` is not in scope;
   - go to type definition from a call whose type only the compiler infers, such as `collect()`;
+  - a way to run a documentation test or a benchmark, or to debug a program;
   - the import of an item that a package exports only through another crate.
 - RustRover and the JetBrains Rust plugin are not supported. Their own analysis shows each finding and completion a
   second time.

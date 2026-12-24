@@ -13,6 +13,7 @@ of Subrosa.
   scope.
 - Signature help, and inlay hints for types, parameter names and the ends of long blocks.
 - Rename of a name at each of its uses in the project, with a check before the edit.
+- **Run test**, **Run tests** and **Run** at each test, module with tests and program, after a saved check.
 
 ## Requirements
 
@@ -57,6 +58,7 @@ of Subrosa.
   - signature help for a closure, a struct literal or generic arguments;
   - completion after `HashMap::` while `HashMap` is not in scope;
   - go to type definition from a call whose type only the compiler infers, such as `collect()`;
+  - a way to run a documentation test or a benchmark, or to debug a program;
   - the import of an item that a package exports only through another crate.
 - The extension and the rust-analyzer extension do not run together. Disable one of them.
 

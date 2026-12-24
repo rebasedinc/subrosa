@@ -15,6 +15,7 @@ const INSTALL = 'https://github.com/rebasedinc/subrosa/releases';
 
 let context;
 let hinted;
+let lensed;
 let server = null;
 let output;
 let lists;
@@ -44,6 +45,8 @@ function diagnostic(d) {
   return item;
 }
 
+const serverPath = () => vscode.workspace.getConfiguration('subrosa.rust').get('server.path') || 'sr';
+
 // The connection to `sr lsp`. It starts with the first Rust document, and it is null for another provider.
 function connect() {
   if (server) return server;
@@ -54,7 +57,7 @@ function connect() {
     warned = true;
     return null;
   }
-  const program = vscode.workspace.getConfiguration('subrosa.rust').get('server.path') || 'sr';
+  const program = serverPath();
   const child = spawn(program, ['lsp'], { stdio: 'pipe' });
   const pending = new Map();
   // The messages that wait for the reply of `initialize`.
@@ -94,8 +97,9 @@ function connect() {
         if (message.error) call?.reject(message.error);
         else call?.resolve(message.result);
       } else if (message.id !== undefined) {
-        // The server asks for a progress token or for new inlay hints. It reads no reply.
+        // The server asks for a progress token, or for new inlay hints and code lenses. It reads no reply.
         if (message.method === 'workspace/inlayHint/refresh') hinted.fire();
+        if (message.method === 'workspace/codeLens/refresh') lensed.fire();
         write({ id: message.id, result: null });
       } else {
         notified(message);
@@ -132,9 +136,11 @@ function connect() {
     window: { workDoneProgress: true },
     textDocument: { rename: { prepareSupport: true }, signatureHelp: { signatureInformation } },
     workspace: {
+      codeLens: { refreshSupport: true },
       inlayHint: { refreshSupport: true },
       workspaceEdit: { documentChanges: true, resourceOperations: ['rename'] },
     },
+    experimental: { commands: { commands: ['subrosa.run'] } },
   };
   conn.request('initialize', { processId: process.pid, rootUri: null, capabilities }).then((reply) => {
     conn.ready = true;
@@ -204,6 +210,14 @@ function changes({ documentChanges }) {
   return all;
 }
 
+// Runs `sr` for a code lens in a terminal. VS Code first saves the open files, unless the user set `task.saveBeforeRun`.
+function run({ cwd, args }) {
+  const scope = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(cwd)) ?? vscode.TaskScope.Workspace;
+  const task = new vscode.Task({ type: 'subrosa', args }, scope, args.join(' '), 'sr', new vscode.ProcessExecution(serverPath(), args, { cwd }));
+  task.presentationOptions = { clear: true };
+  return vscode.tasks.executeTask(task);
+}
+
 // Registers each operation that the server gives, one time.
 function register(caps) {
   if (registered) return;
@@ -270,6 +284,13 @@ function register(caps) {
       onDidChangeInlayHints: hinted.event,
       provideInlayHints: (d, r, t) =>
         ask('textDocument/inlayHint', { ...document(d), range: span(r) }, t, (hints) => hints.map(hint), true),
+    }),
+    caps.codeLensProvider && l.registerCodeLensProvider(RUST, {
+      onDidChangeCodeLenses: lensed.event,
+      // With no answer, the lenses that VS Code shows stay until the next request. No line then moves while a check runs.
+      provideCodeLenses: async (d, t) => await ask('textDocument/codeLens', document(d), t,
+        (r) => r.map((lens) => new vscode.CodeLens(range(lens.range), lens.command)), true)
+        ?? new Promise((resolve) => t.onCancellationRequested(() => resolve(undefined))),
     }),
     caps.renameProvider && l.registerRenameProvider(RUST, {
       prepareRename: (d, p, t) => rename('textDocument/prepareRename', at(d, p), t, range),
@@ -341,6 +362,7 @@ function stop() {
 function activate(extension) {
   context = extension;
   hinted = new vscode.EventEmitter();
+  lensed = new vscode.EventEmitter();
   output = vscode.window.createOutputChannel('Subrosa Rust');
   lists = vscode.languages.createDiagnosticCollection('sr');
   progress = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left);
@@ -348,7 +370,8 @@ function activate(extension) {
   const watcher = vscode.workspace.createFileSystemWatcher(WATCHED);
   const watched = (type) => (uri) => server?.notify('workspace/didChangeWatchedFiles', { changes: [{ uri: uri.toString(), type }] });
   const w = vscode.workspace;
-  context.subscriptions.push(output, hinted, lists, progress, watcher,
+  context.subscriptions.push(output, hinted, lensed, lists, progress, watcher,
+    vscode.commands.registerCommand('subrosa.run', run),
     watcher.onDidCreate(watched(1)), watcher.onDidChange(watched(2)), watcher.onDidDelete(watched(3)),
     w.onDidOpenTextDocument(opened),
     w.onDidChangeTextDocument(({ document: d, contentChanges }) => {

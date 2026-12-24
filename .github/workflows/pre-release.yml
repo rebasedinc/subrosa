@@ -1,0 +1,61 @@
+name: Pre-release
+
+# `cargo xtask release` starts this run with each check of the signed archives that has not passed yet.
+# The table of the checks is in `xtask/src/release.rs`.
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: The commit of the release
+        required: true
+      run:
+        description: The CI run that built the archives
+        required: true
+      signatures:
+        description: The signature of each archive, as a tar in Base64
+        required: true
+      checks:
+        description: The checks as a JSON list. Each one has a `name`, a `runner` and a `command`
+        required: true
+
+permissions: {}
+
+jobs:
+  check:
+    # The release command looks for this name in the jobs that passed.
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.checks) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          run-id: ${{ inputs.run }}
+          github-token: ${{ github.token }}
+          pattern: archive-*
+          path: archives
+          merge-multiple: true
+
+      - name: Add the signatures
+        shell: bash
+        env:
+          SIGNATURES: ${{ inputs.signatures }}
+        run: base64 -d <<<"$SIGNATURES" | tar -x --strip-components=1 -C archives
+
+      - name: Run the check
+        shell: bash
+        env:
+          COMMIT: ${{ inputs.commit }}
+          COMMAND: ${{ matrix.command }}
+        run: eval "$COMMAND"

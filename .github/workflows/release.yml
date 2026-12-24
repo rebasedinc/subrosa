@@ -1,175 +1,66 @@
 name: Release
 
+# `cargo xtask release` publishes the release. This run then packs its two static Linux archives in the container image.
 on:
-  push:
-    tags: ['subrosa-v*']
+  release:
+    types: [published]
 
 permissions: {}
 
 jobs:
-  build:
-    name: build ${{ matrix.target }}
-    if: github.repository == 'rebasedinc/subrosa' && !github.event.deleted
-    strategy:
-      # Keep the evidence from each platform even if another archive fails.
-      fail-fast: false
-      matrix:
-        include:
-          - target: x86_64-unknown-linux-gnu
-            runner: subrosa-linux-x64-gnu
-          - target: aarch64-unknown-linux-gnu
-            runner: subrosa-linux-arm64-gnu
-          - target: x86_64-pc-windows-msvc
-            runner: subrosa-windows-x64-msvc
-          - target: aarch64-apple-darwin
-            runner: macos-latest
-    runs-on: ${{ matrix.runner == 'macos-latest' && matrix.runner || format('runs-on={0}/runner={1}/env=rebased-ci', github.run_id, matrix.runner) }}
-    timeout-minutes: 90
-    permissions:
-      contents: read
-    steps:
-      - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Check the tag against both manifests
-        shell: bash
-        run: |
-          tag=$(.github/release-tag)
-          test "$GITHUB_REF_NAME" = "${tag%$'\r'}"
-
-      - uses: ./.github/actions/rust
-        with:
-          host-triple: ${{ matrix.target }}
-
-      - name: cargo xtask dist build
-        shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          cargo xtask dist build "$TARGET"
-          if [[ "$TARGET" == *-linux-gnu ]]; then
-            musl=${TARGET%-gnu}-musl
-            rustup target add "$musl"
-            cargo xtask dist build "$musl"
-          fi
-
-      - name: Verify the archive revision and checksum
-        shell: bash
-        working-directory: target/dist/release
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          targets=("$TARGET")
-          if [[ "$TARGET" == *-linux-gnu ]]; then targets+=("${TARGET%-gnu}-musl"); fi
-          version=$(cd "$GITHUB_WORKSPACE" && .github/release-tag)
-          version=${version%$'\r'}
-          for target in "${targets[@]}"; do
-            case "$target" in
-              *-windows-*) archive="subrosa-$target.zip" ;;
-              *) archive="subrosa-$target.tar.gz" ;;
-            esac
-            test "$(cat "$archive.revision")" = "$GITHUB_SHA"
-            if [[ "$RUNNER_OS" == macOS ]]; then
-              shasum -a 256 -c "$archive.sha256"
-            else
-              sha256sum --check --strict "$archive.sha256"
-            fi
-            dir=$(mktemp -d)
-            if [[ "$target" == *-windows-* ]]; then
-              python3 -m zipfile -e "$archive" "$dir"
-              binary="$dir/subrosa-$target/sr.exe"
-            else
-              tar -xzf "$archive" -C "$dir"
-              binary="$dir/subrosa-$target/sr"
-            fi
-            test "$(cat "$dir/subrosa-$target/RELEASE")" = "${version#subrosa-v} $GITHUB_SHA"
-            cmp "$dir/subrosa-$target/LICENSE" "$GITHUB_WORKSPACE/LICENSE"
-            actual=$(PATH='' "$binary" --version)
-            test "${actual%$'\r'}" = "subrosa ${version#subrosa-v} ($GITHUB_SHA)"
-            report=(python3 "$GITHUB_WORKSPACE/.github/verify-release-report.py" "$binary" "$target" "$GITHUB_SHA")
-            case "$RUNNER_OS" in
-              Linux) sudo -n unshare --net --setgid="$(id -g)" --setuid="$(id -u)" -- "${report[@]}" ;;
-              macOS) sandbox-exec -p '(version 1)(allow default)(deny network*)' "${report[@]}" ;;
-              Windows) "${report[@]}" ;;
-            esac
-          done
-
-      - uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
-        with:
-          name: release-${{ matrix.target }}
-          path: target/dist/release/subrosa-*.*
-          if-no-files-found: error
-
-  draft:
-    name: Stage draft
-    needs: build
-    environment: release
+  image:
+    if: startsWith(github.ref_name, 'subrosa-v')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
-      actions: read
-      contents: write
-      id-token: write
+      contents: read
+      packages: write
       attestations: write
+      id-token: write
+    env:
+      IMAGE: ghcr.io/rebasedinc/subrosa
     steps:
-      - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Check each archive and write sha256.sum
-        shell: bash
+      - name: Verify and unpack the released archives
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          export LC_ALL=C
-          mkdir publish
-          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'release-*' --dir release
-          for target in {x86_64,aarch64}-unknown-linux-{gnu,musl} x86_64-pc-windows-msvc aarch64-apple-darwin; do
-            owner=${target%-musl}
-            if [[ "$owner" != "$target" ]]; then owner=$owner-gnu; fi
-            assets=release/release-$owner
-            case $target in
-              *-windows-*) archive=subrosa-$target.zip ;;
-              *) archive=subrosa-$target.tar.gz ;;
-            esac
-            if [ "$(cat "$assets/$archive.revision")" != "$GITHUB_SHA" ]; then
-              echo "::error::$archive is built from $(cat "$assets/$archive.revision"), not $GITHUB_SHA"
-              exit 1
-            fi
-            (cd "$assets" && sha256sum --check --strict -- "$archive.sha256")
-            cp "$assets/$archive" "$assets/$archive.sha256" publish/
+          for platform in amd64/x86_64 arm64/aarch64; do
+            archive=subrosa-${platform#*/}-unknown-linux-musl.tar.gz
+            gh release download "$GITHUB_REF_NAME" --pattern "$archive"
+            gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/ci.yml" \
+              --source-ref refs/heads/main --source-digest "$GITHUB_SHA"
+            mkdir -p "image/${platform%/*}"
+            tar -xzf "$archive" --strip-components=1 -C "image/${platform%/*}"
           done
-          (cd publish && cat -- *.sha256 > sha256.sum && sha256sum --check --strict sha256.sum && cat sha256.sum)
-          cp installer/install.sh installer/install.ps1 publish/
 
-      - id: provenance
-        uses: "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8" # v4.2.2
+      - name: Publish the image
+        id: image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
+          docker buildx create --driver docker-container --use
+          version=${GITHUB_REF_NAME#subrosa-v}
+          docker buildx build --platform linux/amd64,linux/arm64 --tag "$IMAGE:$version" --file - \
+            --provenance=false --build-arg SOURCE_DATE_EPOCH=0 --metadata-file metadata.json \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.version=$version" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --output type=registry,oci-mediatypes=true,rewrite-timestamp=true image <<'DOCKERFILE'
+          FROM scratch
+          ARG TARGETARCH
+          COPY ${TARGETARCH}/LICENSE /LICENSE
+          COPY --chmod=0755 ${TARGETARCH}/sr /sr
+          ENTRYPOINT ["/sr"]
+          DOCKERFILE
+          digest=$(jq -er '."containerimage.digest"' metadata.json)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "    COPY --from=$IMAGE@$digest /sr /usr/local/bin/sr" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-checksums: publish/sha256.sum
-
-      - name: Verify provenance for the six archives
-        shell: bash
-        working-directory: publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
-        run: |
-          set -euo pipefail
-          while read -r _ archive; do
-            gh attestation verify "$archive" --bundle "$BUNDLE" --repo "$GITHUB_REPOSITORY" \
-              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
-              --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA"
-          done < sha256.sum
-
-      - name: Stage the release assets in a draft
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft >/dev/null; then
-            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-              --draft --title "$GITHUB_REF_NAME" --generate-notes
-          fi
-          test "$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
-          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber publish/*
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+          push-to-registry: true

@@ -1,0 +1,40 @@
+#!/bin/sh
+# Check the signed archives of the directory $1, which hold the commit $2, as a user of this host meets them: update the
+# public release and roll it back, install over it, install on a host with no `sr`, and run a new project.
+set -eux
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' subrosa.toml | head -n 1)
+expected="subrosa $version ($2)"
+# Git Bash on Windows gives a path that the programs of Windows read.
+here() { pwd -W 2>/dev/null || pwd; }
+checkout=$(here) archives=$(cd "$1" && here)
+latest=https://github.com/rebasedinc/subrosa/releases/latest/download
+if [ "${OS-}" = Windows_NT ]; then
+    public() { powershell -NoProfile -NonInteractive -Command "irm $latest/install.ps1 | iex"; }
+    candidate() { SUBROSA_RELEASES=$archives powershell -NoProfile -NonInteractive -File "$checkout/installer/install.ps1"; }
+else
+    public() { curl -fsSL "$latest/install.sh" | sh; }
+    candidate() { SUBROSA_RELEASES=$archives sh "$checkout/installer/install.sh"; }
+fi
+cd "$(mktemp -d)"
+work=$(here) path=$PATH
+
+# A user of the public release.
+export SUBROSA_INSTALL="$work/old" PATH="$PWD/old:$path"
+public
+previous=$(sr --version)
+SUBROSA_RELEASES=$archives sr self update
+test "$(sr --version)" = "$expected"
+sr self rollback
+test "$(sr --version)" = "$previous"
+candidate
+test "$(sr --version)" = "$expected"
+
+# A new user.
+export SUBROSA_INSTALL="$work/new" PATH="$PWD/new:$path"
+candidate
+test "$(sr --version)" = "$expected"
+sr lsp --help >/dev/null
+if sr lint; then exit 1; fi
+sr new hello
+cd hello
+test "$(sr run)" = 'Hello, world!'

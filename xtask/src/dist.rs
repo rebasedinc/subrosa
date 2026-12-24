@@ -2,7 +2,7 @@
 //! Each archive contains the host executable, its license, and the entry `RELEASE` with its version and its revision:
 //! a zip on Windows, and a gzip tar elsewhere.
 
-use std::{fs, io::Write, path::Path, process::Command};
+use std::{fs, path::Path, process::Command};
 
 use subrosa::{
     digest::Sha256,
@@ -13,13 +13,12 @@ use subrosa::{
 
 use crate::{
     manifest,
-    run::{Sr, named, probe, read, root, step, write},
+    run::{Sr, commit, named, probe, read, root, step, write},
 };
 
-const USAGE: &str =
-    "usage: cargo xtask dist build [target] | cargo xtask dist check <old-dir> <dir> | cargo xtask dist publish <tag>";
+const USAGE: &str = "usage: cargo xtask dist build [target]";
 
-/// Build, check or publish a release.
+/// Build the archive of one release target.
 pub(crate) fn run(args: &[std::ffi::OsString]) -> Result<(), String> {
     let host = release::HOST.ok_or("this host has no release")?;
     let out = root().join("target/dist/release");
@@ -33,18 +32,12 @@ pub(crate) fn run(args: &[std::ffi::OsString]) -> Result<(), String> {
             }
             build(target, &out)
         }
-        [verb, old, next] if verb == "check" => check(host, Path::new(old), Path::new(next)),
-        [verb, tag] if verb == "publish" => publish(tag.to_str().ok_or("a release tag must be Unicode")?),
         _ => Err(USAGE.to_owned()),
     }
 }
 
 fn build(target: &str, out: &Path) -> Result<(), String> {
-    let git = |args: &[&str]| crate::run::output(Command::new("git").args(args).current_dir(root()));
-    let revision = git(&["rev-parse", "HEAD"])?;
-    if !git(&["status", "--porcelain", "--untracked-files=normal"])?.is_empty() {
-        return Err("a release requires a clean checkout".into());
-    }
+    let revision = commit()?.ok_or("a release requires a clean checkout")?;
     let dir = root().join("target/dist");
     let sr = Sr::build("dist: cargo builds subrosa", &dir.join("stage0"), &dir.join("store"))?;
     let words = [
@@ -227,270 +220,3 @@ fn inputs(target: &str, links: &Path, name: &str) -> Result<Vec<String>, String>
     };
     Ok(files.into_iter().map(str::to_owned).collect())
 }
-
-/// Rehearses the installation, the update, the rollback, and the removal outside the checkout. The directories `old`
-/// and `next` each hold the signed archive of one release, and the two archives differ.
-fn check(host: &str, old: &Path, next: &Path) -> Result<(), String> {
-    let absolute = |dir: &Path| std::path::absolute(dir).map_err(named(&dir));
-    let (old_dir, next_dir) = (absolute(old)?, absolute(next)?);
-    let dir = crate::scratch::Scratch::new("dist-check").map_err(|error| error.to_string())?;
-    let (home, project) = (dir.join("home"), dir.join("hello"));
-    for path in [
-        &home,
-        &project,
-        &home.join("AppData/Local"),
-        &home.join("AppData/Roaming"),
-    ] {
-        fs::create_dir_all(path).map_err(named(&path))?;
-    }
-    let bin = home.join(".local/bin");
-    let mut install = if cfg!(windows) {
-        let mut command = clean("powershell", &home, &bin);
-        command
-            .args(["-NoProfile", "-NonInteractive", "-File"])
-            .arg(root().join("installer/install.ps1"));
-        command
-    } else {
-        let mut command = clean("sh", &home, &bin);
-        command.arg(root().join("installer/install.sh"));
-        command
-    };
-    install.env("SUBROSA_RELEASES", &old_dir).current_dir(&project);
-    step("install the previous signed release", &mut install)?;
-    let sr = bin.join(release::program(host));
-    let previous = bin.join(format!("sr-previous{}", std::env::consts::EXE_SUFFIX));
-    let installed = |path: &Path| fs::read(path).map(|bytes| Sha256::of(&bytes)).map_err(named(path));
-    let first = installed(&sr)?;
-    let run = |words: &[&str]| {
-        let mut command = clean(&sr, &home, &bin);
-        command
-            .args(words)
-            .env("SUBROSA_RELEASES", &next_dir)
-            .current_dir(&project);
-        command
-    };
-    // The installer gives the update to the new `sr`, as for a user who installs again.
-    step(
-        "update to the signed candidate",
-        install.env("SUBROSA_RELEASES", &next_dir),
-    )?;
-    let candidate = installed(&sr)?;
-    if candidate == first || installed(&previous)? != first {
-        return Err("the update must install different bytes and retain the previous executable".into());
-    }
-    step("run the candidate", &mut run(&["--version"]))?;
-    step("show the editor preview", &mut run(&["lsp", "--help"]))?;
-    if run(&["lint"])
-        .output()
-        .map_err(|error| error.to_string())?
-        .status
-        .success()
-    {
-        return Err("a release archive must not hold `sr lint`".into());
-    }
-    step("initialize a new project", &mut run(&["init"]))?;
-    let pin = crate::run::pinned_toolchain()?.channel;
-    let sysroot = probe("rustc", &["--print", "sysroot"])?;
-    let manifest = project.join(subrosa::MANIFEST);
-    fs::File::options()
-        .append(true)
-        .open(&manifest)
-        .and_then(|mut file| writeln!(file, "\n[toolchain]\nchannel = \"{pin}\""))
-        .map_err(named(&manifest))?;
-    step(
-        "check the new project with the installed compiler",
-        &mut run(&[
-            "--set",
-            &format!("toolchains.{pin}={sysroot}"),
-            "--set",
-            "dist=",
-            "check",
-        ]),
-    )?;
-    step("restore the previous release", &mut run(&["self", "rollback"]))?;
-    if installed(&sr)? != first || installed(&previous)? != candidate {
-        return Err("rollback did not restore the two executable digests".into());
-    }
-    step("run the restored release", &mut run(&["--version"]))?;
-    for file in [&sr, &previous, &bin.join(".sr-install.lock")] {
-        fs::remove_file(file).map_err(named(&file))?;
-    }
-    if fs::read_dir(&bin).map_err(named(&bin))?.next().is_some() {
-        return Err(format!("{} still contains installation files", bin.display()));
-    }
-    println!("dist check passed on {host}. Previous {first}. Candidate {candidate}.");
-    Ok(())
-}
-
-/// Verify each archive before asking the local SSH agent to sign its checksum. Publish only a complete draft.
-fn publish(tag: &str) -> Result<(), String> {
-    if tag != format!("subrosa-v{}", subrosa::VERSION) {
-        return Err(format!("the product version does not match {tag}"));
-    }
-    let revision = probe("git", &["rev-parse", "HEAD"])?;
-    let remote = probe(
-        "gh",
-        &[
-            "api",
-            &format!("repos/rebasedinc/subrosa/git/ref/tags/{tag}"),
-            "--jq",
-            ".object.sha",
-        ],
-    )?;
-    if revision != remote || !probe("git", &["status", "--porcelain"])?.is_empty() {
-        return Err("publication requires a clean checkout of the tagged commit".into());
-    }
-    step(
-        "check the tagged commit's CI results",
-        Command::new("python3")
-            .arg(root().join(".github/verified-run"))
-            .arg(&revision),
-    )?;
-    let dir = crate::scratch::Scratch::new("dist-publish").map_err(|error| error.to_string())?;
-    let gh = |verb: &str| {
-        let mut command = Command::new("gh");
-        command.args(["release", verb, tag, "--repo", subrosa::REPOSITORY]);
-        command
-    };
-    if crate::run::output(gh("view").args([
-        "--json",
-        "isDraft,isPrerelease",
-        "--jq",
-        ".isDraft and (.isPrerelease | not)",
-    ]))? != "true"
-    {
-        return Err(format!("{tag} must be a draft of a stable release"));
-    }
-    step("download the draft release", gh("download").arg("--dir").arg(&*dir))?;
-    let file = |name: &str| fs::read(dir.join(name)).map_err(named(dir.join(name)));
-    for name in ["install.sh", "install.ps1"] {
-        let source = root().join("installer").join(name);
-        if file(name)? != fs::read(&source).map_err(named(&source))? {
-            return Err(format!("the draft installer {name} differs from the tagged source"));
-        }
-    }
-    let mut checksums = Vec::new();
-    for target in release::TARGETS {
-        let name = release::archive(target);
-        let checksum = release::checksum(&name, &Sha256::of(&file(&name)?));
-        if file(&format!("{name}.sha256"))? != checksum.as_bytes() {
-            return Err(format!("the checksum of `{name}` differs from its archive"));
-        }
-        step(
-            "verify the archive provenance",
-            Command::new("gh")
-                .args(["attestation", "verify"])
-                .arg(dir.join(&name))
-                .args([
-                    "--repo",
-                    "rebasedinc/subrosa",
-                    "--signer-workflow",
-                    "rebasedinc/subrosa/.github/workflows/release.yml",
-                    "--source-ref",
-                    &format!("refs/tags/{tag}"),
-                    "--source-digest",
-                    &revision,
-                ]),
-        )?;
-        checksums.push((name, checksum));
-    }
-    checksums.sort_unstable();
-    let aggregate: String = checksums.iter().map(|(_, checksum)| checksum.as_str()).collect();
-    if file("sha256.sum")? != aggregate.as_bytes() {
-        return Err("sha256.sum differs from the signed archive checksums".into());
-    }
-    let mut unsigned = Vec::new();
-    for (name, _) in &checksums {
-        let path = dir.join(format!("{name}.sha256"));
-        if !path.with_added_extension("sig").try_exists().map_err(named(&path))? {
-            unsigned.push(path);
-        }
-    }
-    if !unsigned.is_empty() {
-        let key = probe("git", &["config", "--path", "user.signingkey"])?;
-        step(
-            "sign the verified checksums",
-            Command::new("ssh-keygen")
-                .args([
-                    "-Y",
-                    "sign",
-                    "-f",
-                    &key,
-                    "-n",
-                    release::NAMESPACE,
-                    "-O",
-                    "hashalg=sha256",
-                ])
-                .args(&unsigned),
-        )?;
-    }
-    for (name, checksum) in checksums {
-        if !release::verified(&file(&format!("{name}.sha256.sig"))?, &checksum) {
-            return Err(format!("the receipt of `{name}` does not authenticate it"));
-        }
-    }
-    if fs::read_dir(&*dir).map_err(named(&*dir))?.count() != 3 + 3 * release::TARGETS.len() {
-        return Err("the release draft contains unexpected assets".into());
-    }
-    if !unsigned.is_empty() {
-        let signatures = unsigned.iter().map(|path| path.with_added_extension("sig"));
-        step("upload the verified signatures", gh("upload").args(signatures))?;
-    }
-    step("publish the release", gh("edit").args(["--draft=false", "--latest"]))
-}
-
-/// The command `program` with only the variables that a new user of this host has: the home `home`, and a `PATH` of the
-/// directory `bin` of `sr` and of the system. A Windows user also has the directories of the system and of the user.
-fn clean(program: impl AsRef<std::ffi::OsStr>, home: &Path, bin: &Path) -> Command {
-    let mut command = Command::new(program);
-    command.env_clear();
-    if cfg!(windows) {
-        let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
-        let path = format!(
-            r"{};{system}\System32;{system}\System32\OpenSSH;{system};{system}\System32\WindowsPowerShell\v1.0",
-            bin.display()
-        );
-        let local = home.join("AppData").join("Local");
-        command
-            .env("Path", path)
-            .env("SystemRoot", &system)
-            .env("USERPROFILE", home)
-            .env("LOCALAPPDATA", &local)
-            .env("APPDATA", home.join("AppData").join("Roaming"))
-            .env("TEMP", &local)
-            .env("TMP", &local);
-        for name in SYSTEM {
-            if let Some(value) = std::env::var_os(name) {
-                command.env(name, value);
-            }
-        }
-    } else {
-        command
-            .env("HOME", home)
-            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
-            .env("TMPDIR", std::env::temp_dir());
-    }
-    command
-}
-
-/// The variables of the system that each session of a Windows user has, which a check takes from this session.
-const SYSTEM: [&str; 18] = [
-    "ALLUSERSPROFILE",
-    "COMPUTERNAME",
-    "ComSpec",
-    "CommonProgramFiles",
-    "CommonProgramFiles(x86)",
-    "NUMBER_OF_PROCESSORS",
-    "OS",
-    "PATHEXT",
-    "PROCESSOR_ARCHITECTURE",
-    "PROCESSOR_IDENTIFIER",
-    "ProgramData",
-    "ProgramFiles",
-    "ProgramFiles(x86)",
-    "ProgramW6432",
-    "PUBLIC",
-    "SystemDrive",
-    "USERNAME",
-    "windir",
-];

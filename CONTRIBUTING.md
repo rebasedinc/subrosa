@@ -38,6 +38,7 @@ cargo xtask explore                 # explore admission, cancellation and client
 cargo xtask fuzz --all --runs push --seed 1 # the manual qualification budget
 cargo xtask oracle --corpus         # compare the builds and test outcomes of subrosa and Cargo on the pinned corpus
 cargo xtask mutants --since HEAD~1 --file 'src/store/**' # include changed fields and functions in the store
+cargo xtask release                 # check the signed archives of the newest commit of `main` on the signing Mac
 cargo xtask lab run all all all --plan # inspect comparisons and native host budgets without reserving a machine
 cargo xtask lab run ripgrep deep macos-arm64 # reproduce one dependency edit on an Arm64 Mac (benches/README.md)
 cargo xtask soak --seed 1 --hours 168 # the soak of parallel agent work, a long gate (--until STEP replays a seed)
@@ -89,32 +90,50 @@ Review the automatic fixes before the local gate. A fix for one target can break
 
 ### Release Subrosa
 
-Use a clean checkout of the reviewed commit on `main`. Set the same version in both manifests.
-Keep the release key in the SSH agent on the signing Mac. Set Git's `user.signingkey` to its public key file.
+One command on the signing Mac controls a release. GitHub builds and tests, and it holds no signing key.
+Do this setup once:
 
-1. Push the version tag. The [Release workflow](https://github.com/rebasedinc/subrosa/actions/workflows/release.yml) builds the six archives in parallel.
-   A build stops when a linker reads a file from a source that `linked` in `xtask/src/dist.rs` does not approve.
+- Keep the release key in the SSH agent. Set Git's `user.signingkey` to its public key file.
+- Log in with `gh auth login` as an administrator of the repository.
+- Turn on immutable releases in the settings of the repository.
 
-   ```sh
-   tag=$(.github/release-tag)
-   git push origin "HEAD:refs/tags/$tag"
-   ```
+Then do these steps for each release:
 
-2. Approve the draft job for that commit in the `release` environment.
-   GitHub checks the archives, attests their checksums and creates a draft with both installers.
-   If a runner fails, rerun only its job. Keep the tag on the original commit.
-3. Review the draft notes. After CI passes, publish from the same checkout on the signing Mac.
+1. Set the version in `subrosa.toml`. Run `cargo xtask update --workspace` and rewrite the CLI snapshots.
+   Push the commit to `main`.
+2. Check the commit from a clean checkout. This step creates no tag and no release.
 
    ```sh
-   cargo xtask dist publish "$tag"
+   cargo xtask release
    ```
 
-The command checks CI, the tag, installers, checksums and GitHub provenance.
-It signs missing checksums locally, verifies all six signatures and publishes the complete draft as the latest release.
-The private key stays on the Mac.
+3. Write the release notes in a file. Publish with the same command and that file.
 
-Approve the container job for the same tag. It verifies the two static Linux archives and publishes the versioned image to GHCR.
-The workflow attests the image index and prints its digest.
+   ```sh
+   cargo xtask release NOTES.md
+   ```
+
+You can start with step 3, which also checks the commit. After a failure, start the same command again.
+A check that passed does not run again. The command does these steps:
+
+1. It waits for the CI run of the commit, which also builds and attests the six archives.
+   If CI fails, the command names each failed job and stops. `--override` starts the next two steps before CI passes.
+2. It checks the GitHub provenance of each archive and signs its checksum. The private key stays on the Mac.
+3. It starts `pre-release.yml`, which gives each check of the signed archives its own job.
+   Each platform updates the public release, rolls it back and installs the new one. Then it runs a new project.
+   At the same time, the Mac runs the full gate, unless the last gate that passed had the same commit.
+4. With release notes and a green CI run, it uploads the files to a draft and compares each checksum.
+   Then it publishes the draft, and GitHub creates the tag in the same step.
+   `release.yml` publishes the two static Linux archives as the container image on GHCR and attests its index.
+
+`CHECKS` in `xtask/src/release.rs` lists the checks. A new check needs only a name, a runner and a command there.
+An archive build stops when a linker reads a file from a source that `linked` in `xtask/src/dist.rs` does not approve.
+
+CI also attests the dependencies of each archive as an SPDX document. Verify them with the downloaded archive:
+
+```sh
+gh attestation verify "$archive" --repo rebasedinc/subrosa --predicate-type https://spdx.dev/Document/v2.3
+```
 
 ### Local checks
 
@@ -201,6 +220,7 @@ CI skips all of these jobs when the changes affect only benchmark records in `be
 or the recorded terminal demo. Changes to benchmark code in `benches/` or `xtask/` run all checks.
 CI also runs all checks when it has no comparison commit.
 Manual CI runs every job. A newer push cancels the run of the older commit.
+Each run on `main` also builds and attests the six release archives.
 
 ## Long gates
 

@@ -18,6 +18,7 @@ mod macho;
 mod manifest;
 mod mutants;
 mod oracle;
+mod release;
 mod run;
 #[path = "../../tests/support/scratch.rs"]
 mod scratch;
@@ -46,9 +47,9 @@ Commands
   update PACKAGE --precise VERSION
                       Move one native package and its required dependencies. Keep standalone Cargo locks.
   dist build [TARGET] Build the release archive for the host or its static Linux target
-  dist check OLD_DIR NEW_DIR
-                      Install, update, check, roll back, and remove two signed builds
-  dist publish TAG    Verify, sign and publish the six archives of TAG
+  release [--override] [NOTES]
+                      Check the signed archives of the newest commit of main. Publish them when NOTES names the release
+                      notes. --override starts the checks before CI is green, but only a green CI publishes
   fuzz <target>...    Fuzz with libFuzzer and ASan (--all, --seconds N | --runs N|push --seed S)
   fixtures ...        Generate workspaces or platform-condition fixtures (generate|cfg)
   oracle --project DIR...   Compare the builds and test outcomes of subrosa with those of Cargo on vendored projects
@@ -156,6 +157,7 @@ fn execute(args: Vec<OsString>) -> Result<(), String> {
         "lab" => lab::run(&args),
         "mutants" => mutants::run(&args),
         "oracle" => oracle::run(&args),
+        "release" => release::run(&args),
         "soak" => soak::run(&args),
         other => Err(format!("unknown command `{other}`\n\n{USAGE}")),
     }

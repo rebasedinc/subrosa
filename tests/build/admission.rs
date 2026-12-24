@@ -791,17 +791,24 @@ fn admission_namespaces() -> Vec<PathBuf> {
     .collect()
 }
 
-/// The admission namespace and the ledger row whose holder record (`root-<row>.holder`) names the process `process` in
-/// the directory `dir`. The record of a dead root stays in its free row, and a process ID comes back, so the directory
-/// names the root too.
+/// The admission namespace and the ledger row of the command `process` in the directory `dir`. For a command that runs
+/// in one process.
 fn ledger_row(process: u32, dir: &Path) -> Option<(PathBuf, usize)> {
     find_row(process, dir, admission_namespaces())
 }
 
 fn find_row(process: u32, dir: &Path, namespaces: impl IntoIterator<Item = PathBuf>) -> Option<(PathBuf, usize)> {
+    ledger_rows(process, dir, namespaces).into_iter().next()
+}
+
+/// Each row whose holder record (`root-<row>.holder`) names the process `process` in the directory `dir`, with its
+/// namespace. The record of a dead root stays in its free row, and a process ID comes back, so the directory names the
+/// root too. The record of a build worker names its caller, so a build that moved to a worker has two rows.
+fn ledger_rows(process: u32, dir: &Path, namespaces: impl IntoIterator<Item = PathBuf>) -> Vec<(PathBuf, usize)> {
     let dir = fs::canonicalize(dir).unwrap();
     let names =
         |(holder, _, at): (u32, String, PathBuf)| holder == process && fs::canonicalize(at).is_ok_and(|at| at == dir);
+    let mut rows = Vec::new();
     for namespace in namespaces {
         for entry in fs::read_dir(&namespace).into_iter().flatten().flatten() {
             let name = entry.file_name().into_string().unwrap_or_default();
@@ -811,11 +818,11 @@ fn find_row(process: u32, dir: &Path, namespaces: impl IntoIterator<Item = PathB
             };
             let record = fs::read(entry.path()).unwrap_or_default();
             if subrosa::format::admission::holder_read(&record).is_some_and(names) {
-                return Some((namespace, row));
+                rows.push((namespace.clone(), row));
             }
         }
     }
-    None
+    rows
 }
 
 /// Reads only the requested words. The Linux ledger has a sparse section for deep cgroup hierarchies.
@@ -1018,8 +1025,8 @@ fn hold(ready: &str, release: &str) {
 /// and the slot row clears when the action ends. So a unit that grows past its estimate keeps later work out while it
 /// runs. Catches a ledger that holds only the estimate of each grant: the service then starts more work than the
 /// memory of the machine holds, or each estimate must cover the heaviest unit. Oracle: the build script of `util`
-/// fills 768 MiB, more than the 640 MiB of a unit with no sample, and waits. A slot row of the root of the build
-/// then holds a footprint of 768 MiB or more. After the build, the root holds no slot.
+/// fills 768 MiB, more than the 640 MiB of a unit with no sample, and waits. A slot row of the build then holds a
+/// footprint of 768 MiB or more. After the build, neither its first process nor its worker holds a slot.
 #[test]
 fn machine_lease_the_ledger_follows_the_footprint_of_a_running_action() {
     const FILLED: u64 = 768 << 20;
@@ -1038,30 +1045,29 @@ fn machine_lease_the_ledger_follows_the_footprint_of_a_running_action() {
     let mut build = reaped::Reaped(Some(scratch.command(&["build"]).spawn().unwrap()));
     let child = build.0.as_mut().unwrap();
     started(child, &begun);
-    let (namespace, row) = ledger_row(child.id(), &scratch.0).expect("a root that runs an action has a ledger row");
-    let start = std::time::Instant::now();
-    let footprint = || {
-        grants(&namespace, row)
-            .into_iter()
-            .map(|(_, footprint)| footprint)
-            .max()
+    let rows = ledger_rows(child.id(), &scratch.0, admission_namespaces());
+    let held = || -> Vec<_> {
+        (rows.iter())
+            .flat_map(|(namespace, row)| grants(namespace, *row))
+            .collect()
     };
-    while footprint().is_none_or(|footprint| footprint < FILLED) {
+    let start = std::time::Instant::now();
+    while held().iter().all(|&(_, footprint)| footprint < FILLED) {
         assert!(
             start.elapsed() < std::time::Duration::from_secs(10),
-            "the ledger holds {:?} for a tree of {FILLED} bytes",
-            grants(&namespace, row)
+            "the ledger holds {:?} for a tree of {FILLED} bytes in the rows {rows:?}",
+            held()
         );
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     fs::write(&release, "").unwrap();
     assert_eq!(build.0.take().unwrap().wait().unwrap().code(), Some(0));
     let start = std::time::Instant::now();
-    while !grants(&namespace, row).is_empty() {
+    while !held().is_empty() {
         assert!(
             start.elapsed() < std::time::Duration::from_secs(10),
             "the root that ended still holds {:?}",
-            grants(&namespace, row)
+            held()
         );
         std::thread::sleep(std::time::Duration::from_millis(10));
     }

@@ -4955,3 +4955,62 @@ fn a_relative_store_of_the_config_file_is_below_the_file() {
     fs::remove_dir_all(&dir).unwrap_or_default();
     assert_eq!(machine.store, Some(file.parent().unwrap().join("cache")));
 }
+
+/// Contract: a pass of the evictor beside a build keeps the compiler state of a live workspace, until a build below the
+/// floor asks for room. Only a pass that a build asked for answers that build. Catches a pass that takes the state while
+/// the volume has room, so the next edit compiles from nothing. Also catches the answer of a pass that began before the
+/// question, or that did not run beside another sweep: it freed nothing, so the build stops with SR5020 although a pass
+/// can free room. Oracle: the state is all that a pass can remove. A budget of one byte starts the first pass, which the
+/// lock of the growth record holds until the build asks. Then the test holds the lock of a sweep over the next pass.
+#[test]
+fn only_a_pass_that_a_build_asked_for_takes_its_compiler_state() {
+    use crate::store::{Budgets, Store, activity, footprint, workspace};
+    use std::time::Duration;
+
+    let scratch = Scratch::new(&[(crate::MANIFEST, "[package]\nname = \"a\"\n")]);
+    let store = Store::new(scratch.root.join("store"));
+    let id = workspace(&scratch.root);
+    let state = store.root().join("state").join(&id);
+    let _live = activity(&state).unwrap();
+    fs::write(state.join("root"), scratch.root.to_str().unwrap()).unwrap();
+    let operation = store.begin(&crate::sys::fs::operation_id()).unwrap();
+    let unit = Path::new(&id).join("unit");
+    let slot = operation.slot(
+        store.clone(),
+        (&unit, "check", false),
+        (None, false),
+        &[],
+        Budgets::default(),
+        None,
+    );
+    let slot = slot.unwrap();
+    fs::create_dir_all(&slot.state).unwrap();
+    fs::write(slot.state.join("cache"), [7; 65536]).unwrap();
+    operation.complete_slot(&slot, None).unwrap();
+    let dir = slot.dir.clone();
+    drop(slot);
+    let size = footprint(&[&dir, &dir.with_extension("stat")]).unwrap().allocated;
+    let (room, request) = (crate::exec::Room::default(), scratch.request());
+    let budget = Budgets {
+        size: Some(1),
+        free: Some(0),
+    };
+    let growth = crate::sys::fs::lock_file(&store.gc("written.lock")).unwrap();
+    let evicted = rt::Runtime::new().unwrap().run(async |runtime| {
+        let build = async {
+            while !crate::sys::fs::held(&store.gc("run")) {
+                rt::sleep(Duration::from_millis(5)).await;
+            }
+            let asked = room.ask();
+            drop(growth);
+            let held = store.clone();
+            let sweep = runtime.blocking(0, move || held.run_lock()).await.unwrap();
+            // The evictor looks each 250 ms, so its next pass starts and finds the sweep.
+            rt::sleep(Duration::from_millis(600)).await;
+            drop(sweep);
+            room.after(asked).await
+        };
+        crate::ops::store::beside(runtime, (&store, budget, &request), &room, build).await
+    });
+    assert_eq!((evicted.map(|pass| pass.removed), dir.exists()), (Some(size), false));
+}

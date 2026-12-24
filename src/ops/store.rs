@@ -283,14 +283,14 @@ async fn evict(
                 grown = store.growing();
                 let held = store.clone();
                 let evicted = runtime
-                    .blocking(0, move || {
+                    .blocking(usize::MAX, move || {
                         let _pass = PASS.lock();
-                        let _run = held.try_run_lock().ok()?;
-                        crate::toolchain::inventory::protect(&held, &mut roots).ok()?;
-                        held.evict(&roots, target).ok()
+                        let _run = held.try_run_lock()?;
+                        crate::toolchain::inventory::protect(&held, &mut roots)?;
+                        held.evict(&roots, target)
                     })
                     .await;
-                if let Some(evicted) = evicted {
+                if let Ok(evicted) = &evicted {
                     base = evicted.after;
                 }
                 let path = store.root().to_path_buf();
@@ -300,9 +300,10 @@ async fn evict(
                     .ok()
                     .map(|(_, free)| free);
                 next = base.saturating_add(most / 20);
-                // A build that asks during another pass waits for the next one, because this one can keep its slots.
-                if asked {
-                    room.ended(evicted);
+                // A build that asks during another pass waits for the next one, because this one can keep its slots. It
+                // also waits while another process sweeps the store.
+                if asked && !matches!(&evicted, Err(busy) if busy.kind() == io::ErrorKind::WouldBlock) {
+                    room.ended(evicted.ok());
                 }
             }
         }

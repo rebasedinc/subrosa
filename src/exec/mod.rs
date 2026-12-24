@@ -306,8 +306,7 @@ pub struct Report {
 pub(crate) struct Room {
     /// Whether a build waits for room.
     asked: std::sync::atomic::AtomicBool,
-    /// The count of the passes that a build asked for and that ended, and what the last one did: `None` when it did
-    /// not run, because another sweep held the store, or when it failed.
+    /// The count of the passes that a build asked for and that ended, and what the last one did: `None` when it failed.
     passes: Mutex<(u64, Option<store::Evicted>)>,
 }
 

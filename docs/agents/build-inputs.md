@@ -60,6 +60,6 @@ The second runs change no saved result and no file in `target/`.
 
 - On `SR5084` or positive `differed`, stop. Keep both directories. Investigate before trusting the saved result.
 - Report full agreement only on exit 0 with `matched > 0`, `differed = 0` and `unverified = 0`.
-- An unverified unit fails nothing and proves nothing. Causes include a changed input, an incomplete trace, a team store result, a Windows link
-  and a Linux link with split debug files.
+- An unverified unit fails nothing and proves nothing. Causes include a changed input, an incomplete trace, a team store result,
+  a Windows link from another worktree and a Linux link with split debug files.
 - A unit that compiled in this command has no record.

@@ -897,8 +897,8 @@ fn a_case_whose_socket_reaches_past_its_tree_is_never_reused() {
 /// build script, and in a second worktree, whose results came from the first. The next build still reuses each saved
 /// result. A unit with no saved record stays unverified, and it fails nothing. Catches a name of the output directory
 /// or of a compiler session that counts as a difference, a reused unit that the answer leaves out, a second run that
-/// replaces a saved result, and a missing record that reads as a match. Oracle: the units of the fixture, by hand. A
-/// Windows linker digests the names of its directory into each linked file, so such a file stays unverified there.
+/// replaces a saved result, and a missing record that reads as a match. Oracle: the units of the fixture, by hand. On
+/// Windows a PDB names the root of its worktree, so a linked file stays unverified in the second one.
 #[test]
 fn a_second_run_of_each_reused_unit_matches_its_saved_result() {
     let scratch = Scratch::new("verify-build");
@@ -966,26 +966,23 @@ fn a_second_run_of_each_reused_unit_matches_its_saved_result() {
         units.sort();
         (units, super::summary(&run(dir, args)))
     };
-    let linked = if cfg!(windows) { "unverified" } else { "matched" };
-    let built = |saved: Option<&str>| {
-        ["app", "build-script-build", "mac"]
-            .map(|krate| format!("{krate} {}", saved.unwrap_or(linked)))
-            .into_iter()
-            .chain(["run of build-script-build", "util"].map(|unit| format!("{unit} {}", saved.unwrap_or("matched"))))
-            .collect::<Vec<_>>()
+    let built = |linked: &str, other: &str| {
+        let linked = ["app", "build-script-build", "mac"].map(|krate| format!("{krate} {linked}"));
+        let other = ["run of build-script-build", "util"].map(|unit| format!("{unit} {other}"));
+        [linked.as_slice(), &other].concat()
     };
     let reused = "profile=dev · 0 compiled, 5 reused\n".to_owned();
     run("", &["build"]);
-    assert_eq!(verify("", &["build"]), (built(None), reused.clone()));
+    assert_eq!(verify("", &["build"]), (built("matched", "matched"), reused.clone()));
     // A build script runs once in each worktree, so its run in the second one is no reuse.
-    let mut second = built(None);
+    let mut second = built(if cfg!(windows) { "unverified" } else { "matched" }, "matched");
     second.retain(|unit| !unit.starts_with("run of "));
     assert_eq!(verify("second", &["build"]), (second, reused.clone()));
     for args in [&["check"][..], &["test", "--no-run"]] {
         run("", args);
         let (units, _) = verify("", args);
         assert!(
-            units.iter().all(|unit| unit.ends_with(" matched") || cfg!(windows)),
+            units.iter().all(|unit| unit.ends_with(" matched")),
             "{args:?}: {units:?}"
         );
         assert!(units.len() > 4, "{args:?}: {units:?}");
@@ -995,7 +992,7 @@ fn a_second_run_of_each_reused_unit_matches_its_saved_result() {
             fs::remove_dir_all(entry.path()).unwrap();
         }
     }
-    assert_eq!(verify("", &["build"]), (built(Some("unverified")), reused));
+    assert_eq!(verify("", &["build"]), (built("unverified", "unverified"), reused));
 }
 
 /// Contract: after an edit of a program that test crates take as a file, `sr test` compiles only the test crates whose

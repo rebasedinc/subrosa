@@ -1124,7 +1124,6 @@ pub(super) fn read(
                 Event::Peer(process, start) => seen.sockets.peers.push((program.clone(), (process, start))),
                 Event::Start(start) if telemetry(start.program, &program) => {}
                 Event::Start(start) if !failed.contains(start.token) => {
-                    seen.started = true;
                     // A program below a directory that the trace leaves out is no input: the private temporary
                     // directory of a test case holds only what the run made, as each binary that rustdoc links for
                     // its doctests.
@@ -1145,14 +1144,12 @@ pub(super) fn read(
                     ));
                 }
                 Event::Took(name) => pending.push((name.to_vec(), None)),
-                // A start that failed can still have run the compatibility check ([`compatibility`]).
-                Event::Start(_) => seen.started = true,
                 // A process started a run of another subrosa, which gives what that run did in the events before its
                 // `O`, in the record of the process of that subrosa.
                 Event::Foreign(prefix) => opened.push((program.clone(), prefix.to_vec())),
                 Event::Observed(prefix) => closed.push(prefix.to_vec()),
                 Event::MetadataLibrary(_) => seen.asked.loaded |= !compile,
-                Event::Failed(_) | Event::End => {}
+                Event::Start(_) | Event::Failed(_) | Event::End => {}
             }
         }
         for (dir, open) in listings {
@@ -1384,8 +1381,6 @@ struct Seen {
     clock: bool,
     entropy: bool,
     asked: Asked,
-    /// Whether a process started a program, or tried to.
-    started: bool,
     /// The events of the run for the tracer of this subrosa, when one traces it ([`delegate`]).
     delegated: Option<Vec<u8>>,
     /// The sockets of the run that can stay inside its tree.
@@ -1785,7 +1780,7 @@ impl Seen {
             ));
         }
         let (mut paths, mut found) = (BTreeSet::new(), <[FastSet<OsString>; 3]>::default());
-        let compatibility = compatibility().filter(|_| self.started);
+        let compatibility = compatibility();
         let checked = |path: &Path| {
             let path = path.to_str().unwrap_or_default().as_bytes();
             (compatibility.iter().flatten())
@@ -2285,10 +2280,11 @@ fn exact(name: &OsStr) -> PathBuf {
 }
 
 /// The files that the application compatibility check of Windows reads when a process starts a program that the shim
-/// cache of the host lacks. CreateProcess runs the check in the process that starts the program, so its record holds
-/// these reads only on a miss of the cache, which is state of the host. So each observed set with a start holds them,
-/// in this spelling, and a change of the database keys each start again (lead, 2026-11-18). A record that spells them
-/// otherwise names the same files: the rule of `case` compares them. `None` on another host, and with no `SystemRoot`.
+/// cache of the host lacks. CreateProcess runs the check in the process that starts the program, and the loader can
+/// map `apphelp.dll` into the program that starts. A record holds these reads only on a miss of the cache, which is
+/// state of the host. So each observed set holds the files, in this spelling, and a change of the database keys each
+/// run again (lead, 2026-12-24). A record that spells them otherwise names the same files: the rule of `case` compares
+/// them. `None` on another host, and with no `SystemRoot`.
 fn compatibility() -> Option<[PathBuf; 3]> {
     let root = std::env::var_os("SystemRoot").filter(|_| cfg!(windows))?;
     let root = Path::new(&root);

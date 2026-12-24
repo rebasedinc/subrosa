@@ -559,8 +559,7 @@ impl Store {
         })
     }
 
-    /// Reserves net growth before publishing a snapshot. The caller holds the collection lock.
-    /// Each reservation takes the growth lock for one record change.
+    /// Reserves net growth before publishing a snapshot. Each reservation takes the growth lock for one record change.
     /// A failed publication returns its reservation. A crash can overcount until the next sweep.
     pub(super) fn retain_snapshot(
         &self,
@@ -616,7 +615,7 @@ impl Store {
         Ok(next)
     }
 
-    /// Returns only the bytes this tree owns in the current collection. The caller holds the collection lock.
+    /// Returns only the bytes this tree owns in the current collection. A charge of an earlier one owns none.
     pub(super) fn refund_snapshot(&self, charge: Charge) -> io::Result<()> {
         if charge.bytes() == 0 {
             return Ok(());
@@ -625,7 +624,7 @@ impl Store {
         crate::sys::fs::wait_lock(&lock)?;
         let mut growth = self.read_growth()?;
         if charge.generation != growth.generation {
-            return Err(io::ErrorKind::InvalidData.into());
+            return Ok(());
         }
         growth.physical = growth
             .physical

@@ -1878,10 +1878,11 @@ fn a_slot_of_an_untrusted_operation_is_emptied() {
     fs::remove_dir_all(root).unwrap();
 }
 
-/// Contract: a seal waits for the reservation of another seal, then publishes its slot. Catches a seal that gives up its
-/// slot while another seal holds the growth record, so the next edit of its crate compiles with no incremental state.
-/// Oracle: `complete_slot` moves the sealed directory to the stable name of the slot. The test holds the lock of the
-/// growth record, as the seal of another compile does.
+/// Contract: a seal waits for the reservation of another seal, then publishes its slot, also while a collection runs.
+/// Catches a seal that gives up its slot while another seal holds the growth record, or beside a sweep or a pass of the
+/// evictor, so the next edit of its crate compiles with no incremental state. Oracle: `complete_slot` moves the sealed
+/// directory to the stable name of the slot. The test holds the lock of the growth record, as the seal of another
+/// compile does, and the lock of a collection.
 #[test]
 fn a_seal_waits_for_the_reservation_of_another_seal() {
     use std::{
@@ -1909,10 +1910,9 @@ fn a_seal_waits_for_the_reservation_of_another_seal() {
     .unwrap();
     fs::create_dir_all(&slot.state).unwrap();
     fs::write(slot.state.join("cache"), b"warm").unwrap();
-    let path = store.gc("written.lock");
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let _collection = store.run_lock().unwrap();
     let growth = (fs::OpenOptions::new().create(true).truncate(false).write(true))
-        .open(&path)
+        .open(store.gc("written.lock"))
         .unwrap();
     growth.lock().unwrap();
     thread::scope(|scope| {

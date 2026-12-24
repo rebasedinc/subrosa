@@ -358,7 +358,9 @@ impl Operation {
             tokens,
         };
         let (digest, bytes, files) = contents(&slot.state, name, limit, None, Some(&mut physical), known)?;
-        let _guard = slot.store.snapshot_guard()?;
+        // The private directory holds the only copy of the state. So a seal goes on beside a collection, whose count of
+        // this tree can then be wrong until the next one.
+        let _guard = slot.store.snapshot_guard();
         slot.store
             .retain_snapshot(slot.disk, Some(paid), bytes, physical, &slot.state, |next| {
                 let stat = slot.dir.with_extension("stat");

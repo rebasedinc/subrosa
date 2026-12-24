@@ -607,6 +607,8 @@ pub(super) struct Trace {
     /// Whether a process of the run of a build script asked the `xcrun` of the host for the path or the version of the
     /// SDK of macOS ([`Look::Sdk`]).
     pub(super) sdk: bool,
+    /// The arguments of each Cargo command that a process of the run of a build script started.
+    pub(super) cargo: Vec<Vec<String>>,
 }
 
 /// The identity of each file that a run opened to read, by the name of its path: the file, its size, and its change
@@ -1131,6 +1133,11 @@ pub(super) fn read(
                     if !start.program.is_empty() && !made {
                         seen.path(start.program, Look::Content);
                     }
+                    let started = native::name(start.program);
+                    let stem = started.as_deref().and_then(|name| Path::new(name).file_stem());
+                    if matches!(scope, Scope::Action) && stem.is_some_and(|stem| stem.eq_ignore_ascii_case("cargo")) {
+                        seen.cargo.push(arguments(&start.args));
+                    }
                     let parent = program.clone();
                     pending.push((
                         start.token.to_vec(),
@@ -1324,6 +1331,17 @@ fn record(path: &Path, budget: &rt::Budget) -> io::Result<rt::Bytes> {
     Ok(bytes)
 }
 
+/// The arguments of a start after the name of its program. The tracer of Windows gives the command line in one field.
+fn arguments(args: &[&[u8]]) -> Vec<String> {
+    let args = args.iter().map(|arg| String::from_utf8_lossy(arg).into_owned());
+    #[cfg(windows)]
+    let args = args.flat_map(|line| {
+        let words = crate::format::response::parse_windows(&line.encode_utf16().collect::<Vec<_>>());
+        words.into_iter().map(|word| String::from_utf16_lossy(&word))
+    });
+    args.skip(1).collect()
+}
+
 /// What the parent saw before a child could remove its script.
 struct Started {
     parent: String,
@@ -1372,6 +1390,7 @@ struct Seen {
     untraced: Vec<(PathBuf, PathBuf, Vec<Vec<u8>>)>,
     /// Whether one of them is the `xcrun` of the host, which the run of a build script asked about the SDK of macOS.
     sdk: bool,
+    cargo: Vec<Vec<String>>,
     /// The first effect that keeps the result in its workspace, and the first that keeps no result.
     local: Option<String>,
     impure: Option<String>,
@@ -2102,6 +2121,7 @@ impl Seen {
                 .filter_map(|(name, held)| Some((name, held?)))
                 .collect(),
             sdk: self.sdk,
+            cargo: self.cargo,
         };
         (trace, self.delegated)
     }

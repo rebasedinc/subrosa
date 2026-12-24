@@ -1036,9 +1036,11 @@ pub(super) const CODES: &[Code] = &[
         explanation: "The build script of a package ran a command of `$CARGO` that subrosa does not answer. subrosa \
                       answers `metadata`, `locate-project`, and `--version` from the facts of the build, and fails \
                       each other command. When the script then fails, this error names each command. When the script \
-                      goes on, its result stands, and the build warns for each command. For a nested build, the help \
-                      names the package, target, artifact entry, and variable that replace it. A known builder crate \
-                      gets its recipe. Use native `artifact` dependencies for built files.",
+                      goes on, its result stands, and the build warns for each command. A member that takes Cargo \
+                      from `PATH` gets the Cargo of the host. Its nested build runs, and the build warns for it. The \
+                      help names the package, target, features, artifact entry, and variable that replace a nested \
+                      build. A known builder crate gets its recipe. Use native `artifact` dependencies for built \
+                      files.",
     },
     Code {
         code: "SR5012",

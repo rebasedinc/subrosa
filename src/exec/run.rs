@@ -187,7 +187,7 @@ impl Exec<'_> {
             ]
         })?;
         let mut said = self.said(index, miss, directives)?;
-        let commands = refused(miss, index);
+        let mut commands = refused(miss, index);
         let declared = self.undeclared(cx, index, miss, &said.declared).await?;
         let sources = miss.metadata.is_none() && commands.iter().any(Refused::needs_sources);
         if sources || !declared.is_empty() {
@@ -195,6 +195,18 @@ impl Exec<'_> {
         }
         let trace = self.trace(cx, index, miss, &[]).await?;
         let wrote = trace.as_ref().is_some_and(|trace| trace.source);
+        // A nested build of the Cargo of `PATH` ran, and only the trace shows it. The user can change the script of a
+        // member alone.
+        let member = self.units.units[self.lowering.unit(index).0].member();
+        for args in trace.iter().filter(|_| member).flat_map(|trace| &trace.cargo) {
+            let command = Refused {
+                args: args.clone(),
+                cause: view::cargo::ANSWERED.to_owned(),
+            };
+            if command.nested() && commands.iter().all(|known| known.args != command.args) {
+                commands.push(command);
+            }
+        }
         for command in commands {
             if let Some(diagnostic) = self.nested_build(cx, index, &command).await? {
                 said.facts = true;
@@ -620,7 +632,7 @@ pub(super) fn reported(miss: &Miss, index: usize, mark: char) -> Vec<String> {
     lines
 }
 
-/// One refused Cargo command, with its argument boundaries and its cause.
+/// One Cargo command that subrosa refused, or that ran a nested build, with its argument boundaries and its cause.
 #[derive(Debug)]
 struct Refused {
     args: Vec<String>,
@@ -655,6 +667,8 @@ struct Nested<'a> {
     kind: Option<&'a str>,
     krate: Option<&'a str>,
     lib: bool,
+    features: Vec<&'a str>,
+    no_default_features: bool,
 }
 
 impl<'a> Nested<'a> {
@@ -674,6 +688,11 @@ impl<'a> Nested<'a> {
                 "--profile" => need.profile = value(),
                 "--release" => need.profile = Some("release"),
                 "--lib" => need.lib = true,
+                "-F" | "--features" => {
+                    let list = value().unwrap_or_default().split([',', ' ']);
+                    need.features.extend(list.filter(|name| !name.is_empty()));
+                }
+                "--no-default-features" => need.no_default_features = true,
                 "--bin" | "--example" => {
                     need.kind = Some(if option == "--bin" { "bin" } else { "example" });
                     need.krate = value();
@@ -868,7 +887,7 @@ impl Nested<'_> {
                         .iter()
                         .find(|krate| krate.kind == "cdylib")
                         .or_else(|| kinds.first())
-                } else if kinds.len() == 1 {
+                } else if kinds.iter().all(|krate| krate.kind == kinds[0].kind) {
                     kinds.first()
                 } else {
                     None
@@ -908,12 +927,11 @@ impl Nested<'_> {
                 crate::format::toml::quote(&normal(&view.root.join(&package.dir)).to_string_lossy())
             ));
         }
-        let krate = self.krate.unwrap_or_else(|| {
-            package
-                .crates
-                .iter()
-                .find(|krate| krate.kind == kind.as_str())
-                .map_or(package.name.as_str(), |krate| krate.name.as_str())
+        let mut built = package.crates.iter().filter(|krate| krate.kind == kind.as_str());
+        let krate = self.krate.unwrap_or_else(|| match (built.next(), built.next()) {
+            (Some(krate), None) => &krate.name,
+            (Some(_), Some(_)) => "<name>",
+            (None, _) => &package.name,
         });
         let artifact = if self.krate.is_some() {
             format!("{}:{krate}", kind.as_str())
@@ -922,6 +940,15 @@ impl Nested<'_> {
         };
         fields.push(format!("artifact = {}", crate::format::toml::quote(&artifact)));
         fields.push(format!("target = {}", crate::format::toml::quote(target)));
+        if self.no_default_features {
+            fields.push("default-features = false".to_owned());
+        }
+        if !self.features.is_empty() {
+            fields.push(format!(
+                "features = {}",
+                crate::format::toml::string_array(&self.features)
+            ));
+        }
         if own && builder.is_some_and(|builder| builder.own) {
             fields.push(format!(
                 "when = {}",
@@ -951,6 +978,12 @@ impl Nested<'_> {
                 if table == "deps" { "env!" } else { "std::env::var" },
                 crate::format::toml::quote(&variable)
             ));
+        if self.no_default_features || !self.features.is_empty() {
+            diagnostic = diagnostic.note(format!(
+                "a build gives `{}` one set of features for `{target}`, so another set needs a package of its own",
+                package.name
+            ));
+        }
         if own && !builder.is_some_and(|builder| builder.own) {
             diagnostic =
                 diagnostic.help("add `when` that excludes the artifact target, so the package does not need itself");

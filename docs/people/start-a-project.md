@@ -20,6 +20,8 @@ The first build can download Rust release metadata and missing components.
 `subrosa.toml` describes the package. The first build writes `subrosa.lock`.
 Keep both files in version control.
 
+Put integration tests in `tests/main.rs`. Declare each other file of `tests/` there as a module.
+
 For a library, use `sr new --lib hello`.
 For existing source without a manifest, use `sr init` in its directory.
 If you have a `Cargo.toml`, [try the Cargo project](try-cargo.md) first.

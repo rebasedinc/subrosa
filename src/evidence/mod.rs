@@ -130,6 +130,34 @@ impl Known {
             })
     }
 
+    /// Writes what a fact of `kind` depends on: this unit, its producer with the inputs, and the coverage. `sr query
+    /// evidence` gives the whole record of the unit.
+    #[cfg(feature = "editor")]
+    pub(crate) fn write_source(&self, w: &mut Json, kind: Kind) {
+        let digest = |w: &mut Json, digest: Option<&B3>| match digest {
+            Some(digest) => w.string(digest.hex().digits(64)),
+            None => w.null(),
+        };
+        let producer = self.record.producer.as_ref();
+        w.object_start();
+        w.key("unit");
+        digest(w, Some(&self.record.unit));
+        w.key("crate");
+        w.string(&self.record.krate);
+        w.key("producer");
+        digest(w, producer.map(|producer| &producer.action));
+        w.key("inputs");
+        digest(w, producer.map(|producer| &producer.inputs));
+        w.key("coverage");
+        w.string(self.coverage(kind).name());
+        w.key("missing");
+        match &self.record.missing {
+            Some(reason) => w.string(reason),
+            None => w.null(),
+        }
+        w.object_end();
+    }
+
     /// One canonical JSON record for the requested kinds.
     #[must_use]
     pub fn json(&self, kinds: &[Kind]) -> String {

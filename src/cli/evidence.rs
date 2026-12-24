@@ -39,7 +39,7 @@ pub(super) async fn run(
         ..inputs.request()
     };
     let operation = Operation::start("Reading evidence", format, environment, &inputs.counts);
-    let answer = query::evidence(runtime, &request, &wanted, mode).await;
+    let answer = query::evidence(runtime, &request, &wanted, (mode, &kinds)).await;
     let (known, elapsed) = operation.answer(answer, (stdout, stderr))?;
     for unit in known {
         let result = match format {

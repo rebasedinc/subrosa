@@ -30,6 +30,7 @@ use crate::{
     diagnostic::Diagnostic,
     digest::B3,
     engine::Value,
+    evidence::{Coverage, Kind},
     exec::{Feed, Given},
     format::json::Writer,
     format::rustc::Span,
@@ -1219,6 +1220,12 @@ pub(super) async fn code(
             return Err(super::fail(error, EXIT_USAGE));
         }
     };
+    // A name at a position needs a reference, and the references of the facts are partial.
+    let kind = if operation == "symbols" {
+        Kind::Items
+    } else {
+        Kind::References
+    };
     let request = inputs.request();
     let work = async {
         let (supplied, saved);
@@ -1243,7 +1250,15 @@ pub(super) async fn code(
             .map_err(|error| vec![error])?;
         let rendered =
             render::coded(&answer, encoding, true).map_err(|error| vec![Diagnostic::error("SR8301", error.1)])?;
-        Ok((rendered, facts.partial()))
+        let (packages, whole) = facts.searched();
+        let (mut units, mut complete) = (Writer::new(), whole && !answer.full());
+        units.array_start();
+        for known in facts.sources(&path, &answer) {
+            known.write_source(&mut units, kind);
+            complete &= known.coverage(kind) == Coverage::Complete;
+        }
+        units.array_end();
+        Ok((rendered, packages.to_vec(), units.finish(), complete))
     };
     let result = rt::until(rt::sleep(rt::coordinator::LIMIT), work)
         .await
@@ -1257,15 +1272,13 @@ pub(super) async fn code(
     out.display(path.display());
     out.key("operation");
     out.string(operation);
-    // A name at a position needs a reference, and the references of the facts are partial. The items of a failed check
-    // are partial too.
-    let (result, partial) = result;
+    let (result, packages, units, complete) = result;
     out.key("coverage");
-    out.string(if operation == "symbols" && !partial {
-        "complete"
-    } else {
-        "partial"
-    });
+    out.string(if complete { "complete" } else { "partial" });
+    out.key("packages");
+    out.strings(&packages);
+    out.key("units");
+    out.raw(&units);
     out.key("positionEncoding");
     out.string(encoding.name());
     out.key("result");

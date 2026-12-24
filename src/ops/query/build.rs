@@ -159,7 +159,7 @@ async fn build_selected(
     built(runtime, request, (chosen, mode, plan.deps), options).await
 }
 
-/// Validated compiler evidence for a request. Missing producers remain work, and no action runs.
+/// Validated compiler evidence of `kinds` for a request. Missing producers remain work, and no action runs.
 /// Resolution stays locked. Session bookkeeping keeps its existing conditional publication.
 ///
 /// # Errors
@@ -169,8 +169,10 @@ pub async fn evidence(
     runtime: &rt::Context,
     request: &Request<'_>,
     plan: &crate::plan::Request,
-    mode: crate::toolchain::Mode,
+    (mode, kinds): (crate::toolchain::Mode, &[crate::evidence::Kind]),
 ) -> Answer<Vec<crate::evidence::Known>> {
+    use crate::evidence::Kind;
+    let collected = kinds.contains(&Kind::Items) || kinds.contains(&Kind::References);
     let (mut session, start) = match Session::start(runtime, request).await {
         Ok(started) => started,
         Err(errors) => return Answer::failed(errors),
@@ -191,7 +193,8 @@ pub async fn evidence(
                 let records = (*records).clone();
                 Ok(runtime
                     .blocking(0, move || {
-                        crate::exec::Retained::facts(&crate::store::Store::new(store), records, &[])
+                        let held = collected.then_some(&[][..]);
+                        crate::exec::Retained::facts(&crate::store::Store::new(store), records, held)
                     })
                     .await)
             }

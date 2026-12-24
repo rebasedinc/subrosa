@@ -219,8 +219,8 @@ impl Retained {
     /// The facts of each record, from the result of its producer. A result that is gone or holds another output tree
     /// makes its producer missing work. So does a damaged facts file. A result of `held` with the same output tree gives
     /// its open facts again. A failed check has no output tree, and its record names the blob of its facts, whose items
-    /// are then partial.
-    pub(crate) fn facts(store: &Store, records: Vec<Record>, held: &[Known]) -> Vec<Known> {
+    /// are then partial. With no `held`, the request needs no item and no reference, so nothing reads a facts file.
+    pub(crate) fn facts(store: &Store, records: Vec<Record>, held: Option<&[Known]>) -> Vec<Known> {
         records
             .into_iter()
             .map(|mut record| {
@@ -238,7 +238,7 @@ impl Retained {
                 let output = |known: &Known| known.record.producer.as_ref().map(|producer| producer.output);
                 // Each failed check has the same empty output tree, so it reads its own facts.
                 let failed = result.as_ref().is_some_and(|result| result.dir.is_empty());
-                let opened = (held.iter())
+                let opened = (held.into_iter().flatten())
                     .find(|known| {
                         !failed
                             && output(known).is_some()
@@ -248,7 +248,7 @@ impl Retained {
                     .cloned();
                 let facts = result.map_or_else(Vec::new, |result| {
                     let action = record.producer.as_ref().map(|producer| producer.action);
-                    let read = || action.and_then(|action| collected(store, &action, &result));
+                    let read = || held.and(action).and_then(|action| collected(store, &action, &result));
                     let collected = match opened.map(Ok).or_else(read) {
                         Some(Err(damage)) => {
                             record.producer = None;

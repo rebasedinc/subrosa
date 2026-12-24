@@ -23,7 +23,7 @@ use crate::{
     diagnostic::Diagnostic,
     engine::{Engine, Failure, Query, Value, inputs::FileDigest},
     evidence::{
-        Coverage, Known,
+        self, Coverage, Known,
         collected::{self, Collected, Definition, Place, Target},
     },
     exec::Retained,
@@ -179,6 +179,26 @@ pub(crate) enum Answer {
     Runs(PathBuf, Vec<Run>),
 }
 
+impl Answer {
+    /// Whether the answer has the most symbols of a search, so the facts can hold more.
+    pub(crate) fn full(&self) -> bool {
+        matches!(self, Self::Symbols(symbols) if symbols.len() == SYMBOLS)
+    }
+
+    /// The file of each item and place of the facts, for an answer that can name another file.
+    fn files(&self) -> Vec<&Path> {
+        match self {
+            Self::Places(places) => places.iter().map(|place| place.file.as_path()).collect(),
+            Self::Hover(hover) => hover.iter().map(|(place, _)| place.file.as_path()).collect(),
+            Self::Symbols(symbols) => symbols.iter().map(|symbol| symbol.place.file.as_path()).collect(),
+            Self::Calls(_, calls) => calls.iter().map(|call| call.symbol.place.file.as_path()).collect(),
+            Self::Highlights(_) | Self::Completions(..) | Self::Signature(_) | Self::Hints(_) | Self::Runs(..) => {
+                Vec::new()
+            }
+        }
+    }
+}
+
 /// A name that completes a name.
 #[derive(Debug)]
 pub(crate) struct Completion {
@@ -275,6 +295,8 @@ pub(crate) struct Facts {
     /// unit of `wide` does not count.
     waiting: bool,
     known: Vec<Known>,
+    /// Whether each unit of `known` is of a member, so a complete check gives its facts.
+    members: Vec<bool>,
     /// Each file of the facts that this host has, by its absolute path, with each result that holds it and the index of
     /// the file there. A place in another file is no answer.
     files: BTreeMap<PathBuf, Vec<(usize, u32)>>,
@@ -479,12 +501,13 @@ impl Facts {
         self.packages = packages((&units, &lowering), &self.engine.names().read(), &self.store);
         let (store, held) = (Store::new(self.store.clone()), std::mem::take(&mut self.known));
         self.known = runtime
-            .blocking(0, move || Retained::facts(&store, records, &held))
+            .blocking(0, move || Retained::facts(&store, records, Some(&held)))
             .await;
         if self.wide.is_empty() {
             self.waiting = self.known.iter().any(|known| known.record.producer.is_none());
         }
         let linked = Linked::of(&units, &self.engine.names().read());
+        self.members.clone_from(&linked.members);
         let producers: Vec<_> = (self.known.iter())
             .map(|known| known.record.producer.as_ref().map(|producer| producer.action))
             .collect();
@@ -568,6 +591,7 @@ impl Facts {
             wide: Vec::new(),
             waiting: false,
             known,
+            members: Vec::new(),
             files: BTreeMap::new(),
             packages: BTreeMap::new(),
             api: BTreeMap::new(),
@@ -619,8 +643,28 @@ impl Facts {
     }
 
     /// Whether a result is of a check that failed, so the items of the project are partial.
-    pub(crate) fn partial(&self) -> bool {
-        (self.known.iter()).any(|known| known.coverage(crate::evidence::Kind::Items) == Coverage::Partial)
+    fn partial(&self) -> bool {
+        (self.known.iter()).any(|known| known.coverage(evidence::Kind::Items) == Coverage::Partial)
+    }
+
+    /// The packages of the plan, by name, and whether the project has no other package. No answer reads another one.
+    pub(crate) fn searched(&self) -> (&[String], bool) {
+        let read = self.key.as_ref().map_or(&[][..], |key| &key.1.packages);
+        (read, read.len() == self.editions.len())
+    }
+
+    /// The units that `answer`, for a request about `file`, needs as its evidence: each unit that holds the file or a
+    /// file of the answer, and each unit of a member that lacks complete items, which can hold more.
+    pub(crate) fn sources(&self, file: &Path, answer: &Answer) -> impl Iterator<Item = &Known> {
+        let files = answer.files().into_iter().chain([file]);
+        let holders: BTreeSet<usize> = (files.filter_map(|file| self.files.get(file)).flatten())
+            .map(|&(unit, _)| unit)
+            .collect();
+        (self.known.iter().zip(&self.members).enumerate())
+            .filter(move |&(unit, (known, member))| {
+                holders.contains(&unit) || *member && known.coverage(evidence::Kind::Items) != Coverage::Complete
+            })
+            .map(|(_, (known, _))| known)
     }
 
     /// The facts of each result.
@@ -1032,18 +1076,7 @@ impl Facts {
         mut changes: Changes,
         answer: Answer,
     ) -> Answer {
-        let named: Vec<&Path> = match &answer {
-            Answer::Places(places) => places.iter().map(|place| place.file.as_path()).collect(),
-            Answer::Hover(hover) => hover.iter().map(|(place, _)| place.file.as_path()).collect(),
-            Answer::Symbols(symbols) => symbols.iter().map(|symbol| symbol.place.file.as_path()).collect(),
-            Answer::Calls(_, calls) => calls.iter().map(|call| call.symbol.place.file.as_path()).collect(),
-            Answer::Highlights(_)
-            | Answer::Completions(..)
-            | Answer::Signature(_)
-            | Answer::Hints(_)
-            | Answer::Runs(..) => Vec::new(),
-        };
-        self.changes(runtime, open, &named, &mut changes).await;
+        self.changes(runtime, open, &answer.files(), &mut changes).await;
         let edited = |place: Located| placed(&changes, place);
         let named = |symbol: Symbol| {
             Some(Symbol {

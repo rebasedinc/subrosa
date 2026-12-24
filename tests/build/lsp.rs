@@ -4085,6 +4085,71 @@ fn checks_that_start_together_keep_the_compiler_facts() {
     assert_eq!(agent.get("result"), &Json::parse(&place));
 }
 
+/// Contract: an answer of `sr query code` names the packages and the units that it reads, each unit with its producer,
+/// inputs and coverage. A symbol search is complete only when it reads each package of the project and each of their
+/// units has its facts, so it then proves that no such item exists.
+/// Catches a search that claims complete coverage while a unit has no current result or while a package that no
+/// dependency reaches holds the item, and a unit, a producer or inputs that differ from those of `sr query evidence`.
+/// Oracle: the crates of the fixture, each with its code and its tests, and the evidence record of a unit.
+#[test]
+fn a_symbol_search_names_the_units_that_it_lacks() {
+    let root = Scratch::new("lsp-coverage");
+    let app = fs::read_to_string(root.0.join("app/src/main.rs")).unwrap();
+    let main = uri(&root, "app/src/main.rs");
+    let save = || {
+        let mut server = Server::new(&root);
+        server.initialize("utf-16");
+        server.saves(&main, &app);
+        server.close();
+    };
+    save();
+    let search = || {
+        let path = root.0.join("app/src/main.rs");
+        let args = ["query", "code", "--operation", "symbols", "--query", "greet"];
+        let output = root.sr(&[&args[..], &[path.to_str().unwrap()]].concat());
+        assert_eq!(output.status.code(), Some(0));
+        Json::parse(String::from_utf8(output.stdout).unwrap().trim_end())
+    };
+    // The crate, the coverage and what is missing of each unit.
+    let units = |answer: &Json| {
+        let unit = |unit: &Json| {
+            let [krate, coverage] = ["crate", "coverage"].map(|key| unit.get(key).text());
+            format!("{krate} {coverage} {:?}", unit.get("missing"))
+        };
+        let mut units: Vec<_> = answer.get("units").items().iter().map(unit).collect();
+        units.sort();
+        units
+    };
+    let known = search();
+    assert_eq!(known.get("coverage").text(), "complete");
+    let [app_known, util] = ["app complete Null", "util complete Null"];
+    assert_eq!(units(&known), [app_known, app_known, util, util]);
+    let args = ["--format", "json", "query", "evidence", "--fact", "items", "-p", "util"];
+    let evidence = root.sr(&args);
+    let evidence = Json::parse(String::from_utf8(evidence.stdout).unwrap().trim_end());
+    let unit = (known.get("units").items().iter()).find(|unit| unit.get("unit") == evidence.get("unit"));
+    let unit = unit.unwrap();
+    assert_eq!(unit.get("producer"), evidence.get("producer").get("action"));
+    assert_eq!(unit.get("inputs"), evidence.get("producer").get("inputs"));
+
+    root.root(&["util", "app", "other"], "");
+    root.write("other/subrosa.toml", "[package]\nname = \"other\"\n");
+    root.write("other/src/lib.rs", "pub fn greeted() {}\n");
+    save();
+    let narrow = search();
+    assert_eq!(narrow.get("result"), known.get("result"));
+    assert_eq!(narrow.get("coverage").text(), "partial");
+    assert_eq!(narrow.get("packages"), &Json::parse(r#"["app","util"]"#));
+    assert_eq!(units(&narrow), [app_known, app_known, util, util]);
+
+    root.write("app/src/main.rs", &format!("{app}\nfn greeting() {{}}\n"));
+    let lacking = search();
+    assert_eq!(lacking.get("result"), known.get("result"));
+    assert_eq!(lacking.get("coverage").text(), "partial");
+    let missing = r#"app missing Text("producer")"#;
+    assert_eq!(units(&lacking), [missing, missing, util, util]);
+}
+
 /// Contract: a check that fails with a source error keeps the facts that type checking gives. Agents and the editor
 /// then answer the other names of that crate, and the items of a symbol search are partial (task 14a, V4.2). A crate
 /// that needs the failed crate has no check, and its decline names that cause. Before the first check, a request

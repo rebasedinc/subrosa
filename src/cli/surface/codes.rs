@@ -1738,7 +1738,7 @@ pub(super) const CODES: &[Code] = &[
         summary: "a `[patch]` entry matches nothing",
         explanation: "No dependency in the covered domains selected this replacement. \
                       Check the package name, registry, domain, and version requirement. \
-                      A direct path or Git dependency does not use a registry patch. \
+                      A direct path or Git dependency of a member does not use a registry patch. \
                       A matching workspace member can provide the package. Remove an unused entry.",
     },
     Code {

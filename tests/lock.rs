@@ -4644,6 +4644,43 @@ fn a_domain_patch_tracks_only_the_edges_that_select_it() {
     assert!(text(&refused.stderr).contains("SR6013"), "{}", text(&refused.stderr));
 }
 
+/// Contract: a fork names its own package by path, so a patch of that package is in use, although no registry edge takes
+/// it. The lock keeps the evidence, and `sr why` gives it. Catches SR6013 for two patches from one fork, of which one
+/// needs the other. Oracle: `Resolve::register_used_patches` of Cargo (a patch is unused when the graph lacks its
+/// package), and the fixture by hand.
+#[test]
+fn a_fork_uses_the_patch_of_its_own_package() {
+    let scratch = Scratch::new("fork-patch", "");
+    let up = scratch.0.join("up");
+    scratch.write("up/Cargo.toml", "[workspace]\nmembers = [\"alpha\", \"beta\"]\n");
+    scratch.write(
+        "up/alpha/Cargo.toml",
+        "[package]\nname = \"alpha\"\nversion = \"1.9.0\"\n",
+    );
+    scratch.write("up/alpha/src/lib.rs", "");
+    scratch.write(
+        "up/beta/Cargo.toml",
+        "[package]\nname = \"beta\"\nversion = \"0.3.9\"\n\n[dependencies]\nalpha = { path = \"../alpha\" }\n",
+    );
+    scratch.write("up/beta/src/lib.rs", "");
+    git::run(&up, &["init", "-q"]);
+    git::run(&up, &["add", "-A"]);
+    git::run(&up, &["commit", "-q", "-m", "fork"]);
+    let (url, rev) = (git::file_url(&up), git::run(&up, &["rev-parse", "HEAD"]));
+    let fork = format!("{{ git = \"{url}\", rev = \"{rev}\" }}");
+    scratch.write(
+        "project/subrosa.toml",
+        &format!("[package]\nname = \"app\"\n\n[deps]\nbeta = \"0.3\"\n\n[patch]\nalpha = {fork}\nbeta = {fork}\n"),
+    );
+    for args in [&["lock"][..], &["lock", "--locked"]] {
+        let locked = scratch.sr("registry", args);
+        assert_eq!(locked.status.code(), Some(0), "{}", text(&locked.stderr));
+    }
+    let why = text(&scratch.sr("registry", &["why", "package", "alpha"]).stdout);
+    let edge = format!("`patch.alpha` – `beta` names this source and selects `alpha 1.9.0 (git {url} rev {rev})`");
+    assert!(why.contains(&edge), "{why}");
+}
+
 /// A partial build cannot disprove global use. A later feature edit can activate a previously absent patch edge.
 /// The full lock must reject an inactive replacement and preserve both existing locks.
 #[test]

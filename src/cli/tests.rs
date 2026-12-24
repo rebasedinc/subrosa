@@ -406,7 +406,7 @@ fn the_reference_pages_hold_each_command_code_key_and_variable() {
         ),
         (
             "codes",
-            "b3:572c2b703873aa70a02a1c20f1114bedd9c629acfa078159d6b86122d151c869",
+            "b3:b89ad0ebc3c7a5c9035e877459de4d0e68a5b70f8c7be540b3502c299484eb0e",
         ),
         (
             "manifest-keys",

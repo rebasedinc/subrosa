@@ -2799,6 +2799,27 @@ fn delisted(
     }
 }
 
+/// The edge of a package that names the source of the replacement itself, as a fork names its own package by path. It
+/// has no registry to replace, and Cargo counts the patch as used.
+fn inner_edge(patch: &Patch, solution: &Solution, names: &Interner) -> Option<String> {
+    if matches!(patch.source, Source::Registry(_)) {
+        return None;
+    }
+    solution.records().iter().find_map(|from| {
+        from.edges().iter().find_map(|&(_, to)| {
+            let to = solution.records()[to as usize].candidate();
+            let selected = names.text(to.name) == patch.name && to.source == patch.source;
+            (selected && patch.accepts(None, Some(&to.version))).then(|| {
+                let (from, source) = (names.text(from.candidate().name), source_suffix(&to.source));
+                format!(
+                    "`{from}` names this source and selects `{} {}{source}`",
+                    patch.name, to.version
+                )
+            })
+        })
+    })
+}
+
 /// A member declaration also states that the named member provides this package, even without an incoming edge.
 /// A partial request cannot decide whether another domain uses a global patch.
 fn check_patches(
@@ -2811,7 +2832,7 @@ fn check_patches(
         return Ok(());
     }
     let mut missing = Vec::new();
-    let mut members = Vec::new();
+    let mut held = Vec::new();
     for patch in &request.patches {
         if lock
             .patch_use
@@ -2824,16 +2845,18 @@ fn check_patches(
             && names.text(member.name) == patch.name
             && patch.accepts(None, member.version.as_ref())
         {
-            members.push((
+            held.push((
                 patch.key().to_owned(),
                 format!("workspace member `{}` provides `{}`", member.dir.display(), patch.name),
             ));
+        } else if let Some(edge) = inner_edge(patch, solution, names) {
+            held.push((patch.key().to_owned(), edge));
         } else if patch.domain.is_some() || outline.domains.len() == 1 {
             missing.push(patch);
         }
     }
-    if !members.is_empty() {
-        lock.patch_use.extend(members);
+    if !held.is_empty() {
+        lock.patch_use.extend(held);
         lock.patch_use.sort_unstable();
     }
     if missing.is_empty() {

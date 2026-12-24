@@ -792,7 +792,12 @@ impl<'tcx> Facts<'tcx> {
                         .iter_instantiated_copied(tcx, alias.args)
                         .map(|bound| bound.skip_norm_wip().0)
                         .collect();
-                    return self.bounds(&clauses, |self_ty| self_ty == ty, scope, next);
+                    // The binder of a bound shifts each lifetime of a parameter that the type holds.
+                    let this = |self_ty: Ty<'tcx>| match self_ty.kind() {
+                        ty::Alias(_, this) => matches!(this.kind, ty::AliasTyKind::Opaque { def_id: id } if id == def_id),
+                        _ => false,
+                    };
+                    return self.bounds(&clauses, this, scope, next);
                 }
                 _ => record.u64(0),
             },

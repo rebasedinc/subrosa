@@ -3502,12 +3502,13 @@ fn a_name_has_the_scope_of_the_open_text() {
 /// After an edit that gives a local another value, that local and each local that takes its value have the new type. Each
 /// other local keeps its type, also after a second edit, and each place keeps its module.
 /// Catches a private field or method of another module or crate, a missing trait method or `Deref` step, a wrong type
-/// after a call or a field, a missing method of a primitive type or of a literal, a wrong group order, a new local with
-/// no type, the saved type of a local with another value, a lost type after an edit in another place, the module of
-/// that edit in place of the module of the cursor, a list in a comment, a receiver after `:` or in parentheses with no
-/// type, a path head `Self`, `self`, `super` or a primitive type that names nothing, a private function of another
-/// module after a type, and a check of the fixture that ends with an internal error of rustc: with no diagnostic, the
-/// forced trimmed print of a binding of a variant or a method item asks for the trimmed paths.
+/// after a call or a field, no type after a call that returns an `impl Trait` or a future with the lifetime of an
+/// argument, a missing method of a primitive type or of a literal, a wrong group order, a new local with no type, the
+/// saved type of a local with another value, a lost type after an edit in another place, the module of that edit in
+/// place of the module of the cursor, a list in a comment, a receiver after `:` or in parentheses with no type, a path
+/// head `Self`, `self`, `super` or a primitive type that names nothing, a private function of another module after a
+/// type, and a check of the fixture that ends with an internal error of rustc: with no diagnostic, the forced trimmed
+/// print of a binding of a variant or a method item asks for the trimmed paths.
 /// Oracle: the visibility and method rules of the Rust reference applied by hand to the fixture, and the methods that
 /// the documentation of the standard library gives to `Vec`, `[T]`, `slice::Iter`, `String`, `str` and `u32`.
 #[test]
@@ -3521,11 +3522,14 @@ fn completion_lists_the_members_of_a_receiver() {
                {\n        format!(\"{}\", self.area())\n    }\n}\n\nstruct Pair {\n    left: shapes::Square,\n    \
                names: Vec<String>,\n}\n\nimpl Pair {\n    fn total(&self) -> u32 {\n        self.left.area() + \
                self.names.len() as u32\n    }\n\n    fn ready(&self) -> bool {\n        self.names.is_empty()\n    \
+               }\n\n    fn views(&self) -> impl Iterator<Item = &String> {\n        self.names.iter()\n    }\n\n    \
+               async fn titled(&self, other: &str) -> String {\n        other.to_owned()\n    \
                }\n}\n\nfn main() {\n    let pair = Pair {\n        left: \
                shapes::Square::new(2),\n        names: vec![String::from(\"a\")],\n    };\n    let text = \
                String::from(\"x\");\n    let view = &text;\n    let wrap = Some;\n    let make = shapes::Square::new;\n    \
-               println!(\"{} {} {} {:?} {} {}\", pair.total(), pair.left.describe(), view.len(), wrap(1), \
-               make(3).area(), pair.ready());\n}\n";
+               drop(pair.titled(\"b\"));\n    \
+               println!(\"{} {} {} {:?} {} {} {}\", pair.total(), pair.left.describe(), view.len(), wrap(1), \
+               make(3).area(), pair.ready(), pair.views().count());\n}\n";
     let (mut server, _) = saved_with_leaf(&root, app);
     let main = uri(&root, "one/src/main.rs");
     let body = "println!";
@@ -3545,6 +3549,18 @@ fn completion_lists_the_members_of_a_receiver() {
             false,
         ),
         (body, "text.pu", &[("push", 2), ("push_str", 2)], false),
+        (
+            body,
+            "pair.views().ma",
+            &[("map", 2), ("map_while", 2), ("max", 2)],
+            false,
+        ),
+        (
+            body,
+            "pair.titled(\"b\").await.pu",
+            &[("push", 2), ("push_str", 2)],
+            false,
+        ),
         (body, "text.trim().to_up", &[("to_uppercase", 2)], false),
         (body, "\"abc\".char", &[("char_indices", 2), ("chars", 2)], false),
         (body, "pair.total().pow", &[("pow", 2)], false),

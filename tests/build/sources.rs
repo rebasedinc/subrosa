@@ -353,35 +353,68 @@ fn a_take_refuses_a_result_whose_run_directory_is_gone() {
     assert_eq!(word_build(&scratch, &root), (finished(2), "same".to_owned()));
 }
 
-/// Contract: a build script can write a source file of its package, as code generators do. After an edit of the input of
-/// the script, one build prints the new text, also when the edit restores an earlier text or the source is gone. The
-/// source is an hour old before the edit, so a build trusts the stat that it takes at its start. Catches a stat that is
-/// older than the write of the script, and a saved run of the script that leaves the source of a later run in place: the
-/// compile then keeps the old text. Catches also a run that its own write makes stale: each build then runs it again.
+/// Contract: a build script can write sources of its package, as code generators do: one file, or a new directory that it
+/// moves into the place of the last one. After an edit of the input of the script, one build prints the new text, also
+/// when the edit restores an earlier text or the source is gone. The source is an hour old before the edit, so a build
+/// trusts the stat that it takes at its start. Catches a stat that is older than the write of the script, also of a
+/// source that a `#[path]` names through `..`, and a saved run of the script that leaves the source of a later run in
+/// place: the compile then keeps the old text. Catches SR5032 for a file that went with the last directory, where the
+/// script declares `src`. Catches also a run that its own write makes stale, or that `remove_dir_all` leaves with no
+/// result on Windows: each build then runs it again.
 /// Oracle: the word of the edit, and no action after no edit.
 #[test]
 fn a_source_that_a_build_script_writes_reaches_the_compile_of_its_package() {
-    let scratch = Scratch::new("script-source");
     let manifest = format!(
         "[package]\nname = \"app\"\n[toolchain]\nchannel = \"{}\"\n",
         pinned::channel()
     );
-    scratch.write("subrosa.toml", &manifest);
-    let script = "fn main() {\n    println!(\"cargo::rerun-if-changed=word.txt\");\n    \
-                  std::fs::write(\"src/word.rs\", std::fs::read(\"word.txt\").unwrap()).unwrap();\n}\n";
-    scratch.write("build.rs", script);
-    scratch.write(
-        "src/main.rs",
-        "mod word;\n\nfn main() {\n    print!(\"{}\", word::WORD);\n}\n",
-    );
-    for word in ["one", "two", "one"] {
-        scratch.write("word.txt", &format!("pub const WORD: &str = \"{word}\";\n"));
-        assert_eq!(word_build(&scratch, &scratch.0).1, word);
-        age(&scratch.0.join("src"));
-        assert_eq!(word_build(&scratch, &scratch.0), (finished(0), word.to_owned()));
+    let file = "fs::write(\"src/word.rs\", text).unwrap();";
+    // The nested file has the word as its name.
+    let directory = "let word = text.split('\"').nth(1).unwrap();\n    \
+                     fs::create_dir_all(\"src/next/deep\").unwrap();\n    \
+                     fs::write(\"src/next/mod.rs\", \"mod deep;\\npub use deep::WORD;\\n\").unwrap();\n    \
+                     let deep = [\"mod \", word, \";\\npub use \", word, \"::WORD;\\n\"].concat();\n    \
+                     fs::write(\"src/next/deep/mod.rs\", deep).unwrap();\n    \
+                     fs::write([\"src/next/deep/\", word, \".rs\"].concat(), &text).unwrap();\n    \
+                     let _ = fs::rename(\"src/word\", \"src/last\");\n    \
+                     fs::rename(\"src/next\", \"src/word\").unwrap();\n    \
+                     let _ = fs::remove_dir_all(\"src/last\");";
+    for (name, declared, write, path) in [
+        ("script-source", "word.txt", file, ""),
+        ("script-path", "word.txt", file, "#[path = \"../src/word.rs\"]\n"),
+        ("script-directory", "word.txt", directory, ""),
+        ("script-declared", "src", directory, ""),
+    ] {
+        let scratch = Scratch::new(name);
+        scratch.write("subrosa.toml", &manifest);
+        let script = format!(
+            "use std::fs;\n\nfn main() {{\n    println!(\"cargo::rerun-if-changed=word.txt\");\n    \
+             println!(\"cargo::rerun-if-changed={declared}\");\n    \
+             let text = fs::read_to_string(\"word.txt\").unwrap();\n    {write}\n}}\n"
+        );
+        scratch.write("build.rs", &script);
+        let program = "mod word;\n\nfn main() {\n    print!(\"{}\", word::WORD);\n}\n";
+        scratch.write("src/main.rs", &[path, program].concat());
+        for word in ["one", "two", "one"] {
+            scratch.write("word.txt", &format!("pub const WORD: &str = \"{word}\";\n"));
+            assert_eq!(word_build(&scratch, &scratch.0).1, word, "{name}");
+            age(&scratch.0.join("src"));
+            if declared == "src" {
+                // The run changed what it declares, so the next build can run it one more time.
+                assert_eq!(word_build(&scratch, &scratch.0).1, word, "{name}");
+            }
+            assert_eq!(
+                word_build(&scratch, &scratch.0),
+                (finished(0), word.to_owned()),
+                "{name}"
+            );
+        }
+        let source = scratch.0.join("src/word");
+        fs::remove_file(source.with_extension("rs"))
+            .or_else(|_| fs::remove_dir_all(source))
+            .unwrap();
+        assert_eq!(word_build(&scratch, &scratch.0).1, "one", "{name}");
     }
-    fs::remove_file(scratch.0.join("src/word.rs")).unwrap();
-    assert_eq!(word_build(&scratch, &scratch.0).1, "one");
 }
 
 /// Contract: two worktrees that share a store each get their own observable package paths. A proc macro is code of

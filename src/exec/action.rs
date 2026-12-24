@@ -3450,7 +3450,12 @@ impl Exec<'_> {
         miss: &mut Miss,
         needed: &[String],
     ) -> Result<Option<trace::Trace>, Failure> {
+        let (unit, run) = self.lowering.unit(index);
         let (Some(prefix), trace::Tracing::Ready(Some(tracer))) = (miss.trace.take(), &self.tracer) else {
+            // With no trace, the script can have written each source.
+            if run {
+                cx.drop_ahead();
+            }
             return Ok(None);
         };
         let needed: Vec<PathBuf> = needed.iter().map(|path| self.root.join(path)).collect();
@@ -3463,7 +3468,6 @@ impl Exec<'_> {
         let skip = self
             .skipped(index)
             .or_else(|| miss.relative_out.as_ref().map(|path| self.root.join(path)));
-        let (unit, run) = self.lowering.unit(index);
         let clippy = (!run && self.lowering.runs_clippy(unit)).then(|| {
             let member = self.root.join(self.names.read().text(self.units.units[unit].dir));
             (member, self.project.trial.is_some())
@@ -3496,6 +3500,9 @@ impl Exec<'_> {
             super::report(cx, |report| {
                 report.changed.get_or_insert_with(|| trace::path(&self.root, name));
             });
+        }
+        if run && !trace.written.is_empty() {
+            cx.drop_ahead();
         }
         // The real root names observed paths, and the root of the request names those of the plan. A process names a
         // path from its working directory, and on Unix `..` after a link names the parent of the target of the link.

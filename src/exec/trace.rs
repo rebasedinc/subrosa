@@ -1923,10 +1923,13 @@ impl Seen {
                     }
                     name
                 };
+                // A change of the entries of a directory query is a change of its directory.
+                let listing = call == trace::Call::Listing;
+                let listed = listing.then(|| path.parent()).flatten();
+                let changed = listed.unwrap_or(&path);
                 // A path that the run wrote is no input, as for its bytes: a write of its own moved each field. A path
                 // that the trace leaves out is none either.
-                let listing = call == trace::Call::Listing;
-                if logical.is_none() && (self.written.contains(path.as_ref()) || tracer.skips(&path)) {
+                if logical.is_none() && (self.written.contains(changed) || tracer.skips(&path)) {
                     continue;
                 }
                 // A path of the output tree is no source: a run can wait there for a file that another action makes.
@@ -1969,9 +1972,6 @@ impl Seen {
                     }
                     Err(change) => change,
                 };
-                // A change of the entries of a directory query is a change of its directory.
-                let listed = listing.then(|| path.parent()).flatten();
-                let changed = listed.unwrap_or(&path);
                 self.impure
                     .get_or_insert_with(|| format!("native metadata changed at `{}`", changed.display()));
                 if moved.as_ref().is_none_or(|(_, previous)| change > *previous) && change >= fs::Change::Other {
@@ -2056,12 +2056,23 @@ impl Seen {
             (None, None, false) => Purity::Tracked,
         };
         let mut written = Vec::with_capacity(self.written.len());
-        for path in self.written.iter().filter(|path| !tracer.skips(path)) {
-            let name = name(place, path);
+        let mut left: Vec<PathBuf> = self.written.iter().cloned().collect();
+        while let Some(path) = left.pop() {
+            if tracer.skips(&path) {
+                continue;
+            }
+            let name = name(place, &path);
             // A build script can leave a source in the checkout, and no output directory holds it. So its bytes are an
             // input: a build takes the saved run only while the source holds what that run left.
-            if matches!(scope, Scope::Action) && !Path::new(&name).is_absolute() && path.is_file() {
-                paths.insert((name.clone(), Look::Content));
+            if matches!(scope, Scope::Action) && !Path::new(&name).is_absolute() {
+                if path.is_file() {
+                    paths.insert((name.clone(), Look::Content));
+                } else if !path.is_symlink() && !place.0.starts_with(&path) {
+                    // A script can move a directory into place, and no event then names what is below it. A path that
+                    // is gone has no entries.
+                    let entries = std::fs::read_dir(&path).into_iter().flatten().flatten();
+                    left.extend((entries.map(|entry| entry.path())).filter(|path| !self.written.contains(path)));
+                }
             }
             written.push(name);
         }

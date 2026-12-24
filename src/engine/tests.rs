@@ -642,6 +642,27 @@ fn a_check_of_the_inputs_names_the_first_that_changed() {
     });
 }
 
+/// Contract: a directory that the run makes is a write of the run, and so is the new listing of the directory that holds
+/// it. Catches a build that fails with SR5032 for its own directory, because the write of a file in the directory came
+/// first. Oracle: no other writer changes the directory, in each order of the two writes.
+#[test]
+fn a_directory_that_the_run_makes_is_its_write_in_each_order() {
+    rt::Runtime::new().unwrap().run(async |runtime| {
+        let scratch = crate::scratch::Scratch::new("made").unwrap();
+        let dir = crate::sys::fs::real(&scratch).unwrap();
+        let (made, file) = (dir.join("made"), dir.join("made/file"));
+        for order in [[&made, &file], [&file, &made]] {
+            let mut engine = Engine::new(runtime, Default::default());
+            engine.get::<inputs::DirEntries>(runtime, &dir).await.unwrap();
+            std::fs::create_dir(&made).unwrap();
+            std::fs::write(&file, "one").unwrap();
+            order.into_iter().for_each(|path| engine.wrote(path).unwrap());
+            assert_eq!(engine.drifted(runtime).await.unwrap(), None);
+            std::fs::remove_dir_all(&made).unwrap();
+        }
+    });
+}
+
 /// Contract: a path above the root counts at its real path, also for a write
 /// of the run. A path with no real path, also through its directory, is no write of the run. The run reads a file and
 /// writes it, and then another writer removes the directory of the file. Catches a check that finds the write by the

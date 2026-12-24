@@ -512,9 +512,9 @@ pub struct Engine {
     /// taken in it records this time, which is never later than the stat. The revision captures the value that each
     /// input held at this time.
     started: i64,
-    /// Each path that this run wrote itself, and the directory of each. A change of one is no change of
+    /// Each path that this run wrote itself (`true`), and the directory of each. A change of one is no change of
     /// another writer.
-    written: FastSet<PathBuf>,
+    written: FastMap<PathBuf, bool>,
     /// Each file that a process of this run linked ([`Engine::linked`]).
     linked: FastSet<PathBuf>,
     /// What each edit that this run published left at its path and at its directory, in each spelling of its root
@@ -962,6 +962,12 @@ impl Cx<'_> {
         self.engine.wrote(path)
     }
 
+    /// Drops each reply from before a process of this run wrote sources. A reader can name such a source in another way
+    /// than the process, as through `..` or a link, so no path tells which replies are stale.
+    pub(crate) fn drop_ahead(&mut self) {
+        self.engine.drop_ahead();
+    }
+
     /// Records that a process of this run linked the file `path` ([`Engine::linked`]).
     ///
     /// # Errors
@@ -1010,7 +1016,7 @@ impl Engine {
             generation: 0,
             boot: String::new(),
             started: inputs::now(),
-            written: FastSet::default(),
+            written: FastMap::default(),
             linked: FastSet::default(),
             left: FastMap::default(),
             held: 0,
@@ -1259,6 +1265,12 @@ impl Engine {
         self.revision += 1;
         self.started = inputs::now();
         self.owned.take();
+        self.drop_ahead();
+    }
+
+    /// Drops each reply that a pass took ahead, and each stat that it kept for a later pass.
+    fn drop_ahead(&mut self) {
+        self.ahead.clear();
         self.taken.clear();
         self.taken_capacity.clear();
         self.native_same.clear();
@@ -1322,16 +1334,18 @@ impl Engine {
             }
             self.files.remove(path);
         }
-        if self.written.contains(path) {
+        if self.written.get(path) == Some(&true) {
             return Ok(());
         }
-        // The path and its directory, each with its slot of the set.
+        // The path and its directory, each with its slot of the map.
         let bytes = 2 * (path.as_os_str().len() + 2 * size_of::<PathBuf>());
         (self.metadata.as_mut())
             .map_or(Ok(()), |metadata| metadata.grow(bytes))
             .map_err(resource)?;
-        self.written.extend(path.parent().map(Path::to_path_buf));
-        self.written.insert(path.to_path_buf());
+        if let Some(dir) = path.parent() {
+            self.written.entry(dir.to_path_buf()).or_insert(false);
+        }
+        self.written.insert(path.to_path_buf(), true);
         Ok(())
     }
 
@@ -1445,8 +1459,8 @@ impl Engine {
         let (normal, other) = spellings(path, roots);
         if let Some(other) = other {
             return unsourced.iter().any(|dir| normal.starts_with(dir))
-                || self.written.contains(&normal)
-                || self.written.contains(&other);
+                || self.rewritten(&normal)
+                || self.rewritten(&other);
         }
         // With no `..`, the text of a path below such a directory names a file there, with no call to the host.
         let parent = path.components().any(|part| part == Component::ParentDir);
@@ -1458,7 +1472,14 @@ impl Engine {
             Ok(real) => Some(real),
             Err(_) => Some(crate::sys::fs::real(path.parent()?).ok()?.join(path.file_name()?)),
         };
-        real().is_some_and(|real| unsourced.iter().any(|dir| real.starts_with(dir)) || self.written.contains(&real))
+        real().is_some_and(|real| unsourced.iter().any(|dir| real.starts_with(dir)) || self.rewritten(&real))
+    }
+
+    /// Whether the run wrote `path` itself, or an entry of the directory `path`, or a directory that held `path`, which
+    /// is gone. A run can move a directory into the place of another one, and no event names what the old one held.
+    fn rewritten(&self, path: &Path) -> bool {
+        self.written.contains_key(path)
+            || path.ancestors().skip(1).any(|dir| self.written.get(dir) == Some(&true)) && !path.exists()
     }
 
     /// The value that the state holds for `Q` at `key`, with no verification. `None` when it holds none.
@@ -2301,8 +2322,9 @@ impl Engine {
     /// than that write, so it answers for no such input.
     fn rewrote(&self, id: NodeId) -> bool {
         !self.written.is_empty()
-            && (self.path_of(&self.records[id]))
-                .is_some_and(|path| path.ancestors().take(2).any(|at| self.written.contains(at)))
+            && (self.path_of(&self.records[id])).is_some_and(|path| {
+                path.parent().is_some_and(|dir| self.written.contains_key(dir)) || self.rewritten(&path)
+            })
     }
 
     /// Check one stamp. Take the stat here when the batch did not supply it, or when the run wrote the path since.

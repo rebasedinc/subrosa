@@ -1776,6 +1776,12 @@ unsafe extern "system" fn file_information(file: Handle, info: Handle) -> i32 {
 }
 
 unsafe extern "system" fn file_information_ex(file: Handle, class: u32, info: Handle, len: u32) -> i32 {
+    // FileIdBothDirectoryInfo, FileFullDirectoryInfo, and FileIdExtdDirectoryInfo list a directory, each also with a
+    // restart. The hook of the native query that Windows makes inside the call records the listing ([`listed`]).
+    if matches!(class, 10 | 11 | 14 | 15 | 19 | 20) {
+        // SAFETY: forward the caller's handle, information class, and result buffer.
+        return unsafe { GetFileInformationByHandleEx(file, class, info, len) };
+    }
     // SAFETY: forward the caller's handle, information class, and result buffer.
     guarded_call(
         || unsafe { GetFileInformationByHandleEx(file, class, info, len) },

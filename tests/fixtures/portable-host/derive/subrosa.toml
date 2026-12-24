@@ -1,5 +1,0 @@
-[package]
-name = "derive"
-
-[crates.derive]
-kind = "proc-macro"

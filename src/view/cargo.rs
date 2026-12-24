@@ -835,6 +835,20 @@ fn dependency(w: &mut Writer, view: &View, (package, dir): (&Package, &Path), de
     w.bool(dep.default_features);
     w.key("features");
     w.strings(&dep.features);
+    if let Some(files) = &dep.artifact {
+        let (kinds, target) = cargo_files(files, &dep.class);
+        w.key("artifact");
+        w.object_start();
+        w.key("kinds");
+        w.array_start();
+        kinds.iter().for_each(|kind| w.string(kind));
+        w.array_end();
+        w.key("lib");
+        w.bool(files.lib);
+        w.key("target");
+        super::optional(w, target);
+        w.object_end();
+    }
     w.key("target");
     super::optional(w, dep.condition());
     // Cargo names the registry of a dependency that its manifest names, as the URL of its index.

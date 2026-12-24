@@ -428,6 +428,36 @@ fn a_git_package_has_the_source_that_cargo_gives_it() {
     assert!(lock.contains(&format!("source = \"{escaped}#{hex}\"")), "{lock}");
 }
 
+/// Contract: the entry of a dependency on built files has an `artifact` in `cargo metadata`, as with a nightly Cargo.
+/// Catches a need that the metadata drops, so that a tool takes the package for a linked library. Oracle: the output of
+/// the pinned Cargo with `-Z bindeps` for these entries.
+#[test]
+fn the_metadata_names_each_built_file_that_a_dependency_needs() {
+    let deps = [
+        r#"{"name":"kit","class":"normal","target":{"member":"kit"},"artifact":{"kinds":["bin"],"target":"wasm32-unknown-unknown","lib":true}}"#,
+        r#"{"name":"native","class":"test","target":{"member":"native"},"artifact":{"kinds":["bin:native","staticlib"],"target":null,"lib":false}}"#,
+        r#"{"name":"My-Tool","class":"build","target":{"member":"tool"},"artifact":{"kinds":["bin:Un-Pack"],"target":"target","lib":false}}"#,
+    ];
+    let view = format!(
+        r#"{{"type":"package","name":"app","dir":"app","domain":"default","version":"0.1.0","deps":[{}]}}"#,
+        deps.join(",")
+    );
+    let ask = Ask::Metadata {
+        selection: Default::default(),
+        deps: false,
+        at: String::new(),
+    };
+    let view = [r#"{"type":"view","root":"/r","store":"/s"}"#, &view].join("\n");
+    let metadata = answer(&read(&view).unwrap(), &ask, Path::new("/r")).unwrap();
+    for part in [
+        r#""artifact":{"kinds":["bin"],"lib":true,"target":"wasm32-unknown-unknown"},"target":null"#,
+        r#""artifact":{"kinds":["bin:native","staticlib"],"lib":false,"target":null},"target":null"#,
+        r#""artifact":{"kinds":["bin:Un-Pack"],"lib":false,"target":"target"},"target":null"#,
+    ] {
+        assert!(metadata.contains(part), "{part}\n{metadata}");
+    }
+}
+
 /// Contract: the published form of a member is the Cargo
 /// view of its facts for its registry. A registry edge takes its requirement raised to the lowest version that a
 /// solution binds to it: of `default`, and of the `msrv` solution of its `rust-version`. An edge to a member takes the

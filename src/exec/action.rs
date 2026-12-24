@@ -650,7 +650,7 @@ impl Query for Recall {
     type Key = (Root, (PathBuf, Mode), (B3, Option<B3>));
     type Value = Recalled;
 
-    /// Only a build gives a value. A record whose read changed has none until a build remembers it again, so each
+    /// Only a build gives a value. A record whose read changed gives none until a build remembers it again, so each
     /// reader of the record is changed.
     async fn compute(_: &mut Cx<'_>, _: &Self::Key) -> Result<Recalled, Failure> {
         Err(Vec::new())
@@ -941,7 +941,6 @@ impl Exec<'_> {
 
     /// Remembers `done`, a result whose record has the key `key` and whose output directory has the tree `tree`, at
     /// `recall` for the next build ([`Recall`]). Its reads are those after `since`.
-    /// A missing lookup also drops the history of each request that read it.
     async fn remember(
         &self,
         cx: &mut Cx<'_>,

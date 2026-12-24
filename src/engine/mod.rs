@@ -728,8 +728,8 @@ impl Cx<'_> {
 
     /// The value of `Q` at `key` that a computation remembered ([`Cx::remember`]), when none of its reads changed
     /// and `accept` takes it. The record then becomes a dependency of this computation. `None` records no dependency.
-    /// `Q` computes no value: its `compute` fails, so a record whose read changed fails, and each reader of it is
-    /// changed.
+    /// `Q` computes no value: its `compute` reads nothing and fails with no diagnostic. So a record whose read changed
+    /// gives no value until a computation remembers it again, and each reader of it is changed.
     ///
     /// # Errors
     ///
@@ -742,7 +742,7 @@ impl Cx<'_> {
         let Some(id) = self.engine.find::<Q>(key) else {
             return Ok(None);
         };
-        // A failure here is a record whose read changed, which holds no value.
+        // A failure here is a record whose read changed.
         let Ok(value) = self.engine.fetch::<Q>(self.runtime, id, key).await else {
             return Ok(None);
         };
@@ -2470,6 +2470,11 @@ fn execute<'e, Q: Query>(
             node: id,
         };
         let result = Q::compute(&mut cx, key).await;
+        // No read and no diagnostic: only [`Cx::remember`] gives this fact. The record keeps its last value, so a save
+        // keeps each reader of it with its history. The changed read still stops each use of the value.
+        if cx.deps.is_empty() && matches!(&result, Err(failure) if failure.is_empty()) {
+            return Err(Vec::new());
+        }
         // A miss can read the same inputs before and after the publication lock.
         // Keep the first read in verification order when a bit per node fits within the cost of the list.
         let nodes = cx.engine.records.len();

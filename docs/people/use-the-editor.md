@@ -21,7 +21,8 @@ Pending saves in the same directory can share one check.
    VS Code and Cursor disable the extension in untrusted workspaces.
 4. Go to a definition to confirm the setup.
    Navigation, hover, completion, signature help, inlay hints and rename need rustc 1.100 or later from rustup or Subrosa.
-   After the first save with a toolchain, `sr` downloads its `rustc-dev` component one time (100 to 140 MB).
+   After the first save with a toolchain, `sr` builds its fact collector in a few seconds and checks the file again.
+   The build needs the `rustc-dev` component. If the toolchain has none, `sr` downloads it one time (100 to 140 MB).
    If the download fails, the reply gives the reason, and the next save tries again.
    A nightly toolchain that is newer than `sr` can need a newer `sr`.
 5. To show inlay hints, turn them on in Zed, Helix or Neovim. VS Code shows them by default.

@@ -4,6 +4,7 @@
 mod backend;
 mod capability;
 mod channel;
+#[cfg(feature = "editor")]
 pub(crate) mod collector;
 mod discover;
 mod facts;
@@ -93,6 +94,19 @@ impl Toolchain {
         ["nightly", "dev"]
             .iter()
             .any(|channel| self.release.pre.as_str().starts_with(channel))
+    }
+
+    /// The key of its fact collector and the real path of the library, which the loader reports. `None` while the store
+    /// holds none, and no check then collects facts. Only a reader of facts builds one (`collector::fetch`).
+    pub(crate) async fn collector(&self, cx: &mut Cx<'_>) -> Result<Option<(B3, PathBuf)>, Failure> {
+        let Some(store) = cx.store().map(|store| Store::new(store.to_path_buf())) else {
+            return Ok(None);
+        };
+        let key = collected::key(&self.identity.digest());
+        let library = store.toolchains(&collected::file(&key));
+        store.hold(&library);
+        let library = cx.get::<RealPath>(&library).await?;
+        Ok((*library).clone().map(|library| (key, library)))
     }
 }
 
@@ -888,14 +902,7 @@ impl Query for Find {
             .to_owned();
         // rustc writes `unknown` when it was built without a commit.
         let date = identity.field("commit-date").filter(|&date| date != "unknown");
-        let mut components = components.map_or_else(String::new, |bytes| String::from_utf8_lossy(&bytes).into_owned());
-        // The store can hold the fact collector of a toolchain with no `rustc-dev` ([`collector::fetch`]).
-        if let Some(store) = cx.store().map(|store| Store::new(store.to_path_buf())) {
-            let library = store.toolchains(&collected::file(&collected::key(&identity.digest())));
-            if cx.get::<PathKind>(&library).await?.is_some() {
-                components.extend(["\nrustc-dev-", &host]);
-            }
-        }
+        let components = components.map_or_else(String::new, |bytes| String::from_utf8_lossy(&bytes).into_owned());
         let gcc_ld = rustlib.join(&host).join("bin").join("gcc-ld");
         let listed = cx.get::<DirEntries>(&gcc_ld).await?;
         let wrappers: Vec<&str> = (listed.as_ref().as_ref()).map_or_else(Vec::new, |entries| {

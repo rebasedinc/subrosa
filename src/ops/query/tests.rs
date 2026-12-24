@@ -3869,8 +3869,15 @@ mod build_abi {
     #[cfg(feature = "editor")]
     #[test]
     fn a_check_with_facts_on_a_stable_toolchain_names_no_worktree() {
+        use crate::evidence::collected;
+
         let scratch = lowering_fixture();
-        scratch.write("opt/rust/lib/rustlib/components", "rustc-dev-x86_64-unknown-test\n");
+        let request = scratch.request();
+        let planned = rt::Runtime::new()
+            .unwrap()
+            .run(async |runtime| super::super::plan(runtime, &request, &Request::default(), Mode::Check).await);
+        let key = collected::key(&planned.result.unwrap().actions.toolchain);
+        scratch.write(&format!("store/toolchains-v1/{}", collected::file(&key)), "");
         let (checked, _, _) = lowered(&scratch, &Request::default(), Mode::Check);
         let app = action(&checked, "<app Lib>");
         assert!(

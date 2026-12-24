@@ -237,6 +237,39 @@ impl Scratch {
         dirs
     }
 
+    /// Gives the store the fact collector of the pinned toolchain, so each check collects facts. Its build takes seconds,
+    /// so the first query of one shared project builds it for each test.
+    #[cfg(feature = "toolchain")]
+    fn collects(&self) {
+        let shared = Path::new(env!("CARGO_TARGET_TMPDIR")).join("collector");
+        fs::create_dir_all(shared.join("one/src")).unwrap();
+        let lock = fs::File::create(shared.join("tests.lock")).unwrap();
+        lock.lock().unwrap();
+        fs::write(shared.join("subrosa.toml"), manifest(&["one"], "")).unwrap();
+        fs::write(shared.join("one/subrosa.toml"), "[package]\nname = \"one\"\n").unwrap();
+        fs::write(shared.join("one/src/lib.rs"), "pub fn one() {}\n").unwrap();
+        let store = format!("store={}", shared.join("store").display());
+        for args in [
+            &["check"][..],
+            &["query", "code", "--operation", "symbols", "one/src/lib.rs"],
+        ] {
+            let mut command = self.untraced(&[&["--set", &store], args].concat());
+            let output = command.current_dir(&shared).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        }
+        let drivers = "store/toolchains-v1/drivers";
+        for driver in fs::read_dir(shared.join(drivers)).unwrap().flatten() {
+            let to = self.0.join(drivers).join(driver.file_name());
+            fs::create_dir_all(&to).unwrap();
+            for file in fs::read_dir(driver.path()).unwrap().flatten() {
+                let to = to.join(file.file_name());
+                if !to.exists() {
+                    fs::copy(file.path(), to).unwrap();
+                }
+            }
+        }
+    }
+
     /// Changes one byte of the last `text` in the facts file of the store that holds it. Each row of the file stays valid.
     #[cfg(feature = "toolchain")]
     fn damage_facts(&self, text: &str) {

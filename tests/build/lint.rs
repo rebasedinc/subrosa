@@ -1421,6 +1421,7 @@ fn native_lint_shares_one_result_for_each_checked_crate() {
         "#![deny(clippy::needless_return)]\n\nfn main() {\n    let code = code();\n    util::say!(\"{}\", code);\n    \
          std::process::exit(code);\n}\n\nfn code() -> i32 {\n    return util::f(1);\n}\n",
     );
+    scratch.collects();
     let trace = scratch.0.parent().unwrap().join("lint-crate.json");
     // The crates of the output, then how many of them rsc read, how often the driver ran, and how many processes ran.
     let run = |args: &[&str]| {

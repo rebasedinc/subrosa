@@ -4,7 +4,7 @@
 //! Before that result, a file shows its errors when rustc reports them. A client with work progress sees when the
 //! saved checks start and when the last result is complete. A crate whose compile did not reach its lints shows what rsc
 //! finds in it, as notes.
-//! The first check without compiler facts starts the fetch of the fact collector of its toolchain, beside the messages.
+//! The first check without compiler facts starts the build of the fact collector of its toolchain, beside the messages.
 //! A client that does not pull diagnostics gets one list for each open document: its compiler diagnostics, then the
 //! syntax diagnostics of its version. A change of a watched project file starts the saved check, as a save does.
 
@@ -36,6 +36,7 @@ use crate::{
     format::rustc::Span,
     ops::{
         editor::{
+            check, collect,
             facts::{self, Asked, Facts},
             syntax::{Action, Changes, Document, Error, ResultId, ResultKind, SOURCE_BYTES, Session},
             workspace::{Formatter, Workspace},
@@ -521,7 +522,7 @@ impl<'s> Client<'s> {
         let lacking = self.facts.as_ref().is_some_and(|facts| facts.lacking().is_some());
         match self.fetch.as_ref().filter(|_| lacking) {
             Some(Ok(_)) => Fault::failed(
-                "SR8302: `sr` fetches `rustc-dev` for this toolchain, and the check after it gives the compiler facts",
+                "SR8302: `sr` builds the fact collector of this toolchain, and the check after it gives the compiler facts",
             ),
             Some(Err(errors)) => failed(errors),
             None => failed(&[error]),
@@ -1191,7 +1192,8 @@ async fn drafted() -> Result<Vec<u8>, Fault> {
 }
 
 /// `sr query code`: the answer of the editor for the name at a position, or for a symbol search, from the saved check.
-/// A one-shot agent reads the saved bytes unless the editor argument supplies a version.
+/// A one-shot agent reads the saved bytes unless the editor argument supplies a version. The first query for a toolchain
+/// builds its fact collector, and checks the project again with it.
 pub(super) async fn code(
     runtime: &rt::Context,
     parsed: &Parsed,
@@ -1244,6 +1246,24 @@ pub(super) async fn code(
         };
         let text = str::from_utf8(bytes).map_err(|_| vec![Diagnostic::error("SR8301", "Rust source must be UTF-8")])?;
         let mut facts = Facts::read(None, runtime, &request, (&path, &[])).await?;
+        if let Some(toolchain) = facts.lacking() {
+            let shown = async |begin| {
+                if begin {
+                    super::emit_line(
+                        &mut io::stderr(),
+                        format_args!(
+                            "Building the fact collector of Rust {} · one time for each toolchain",
+                            toolchain.release
+                        ),
+                    );
+                }
+            };
+            collect(runtime, &request, toolchain, shown).await?;
+            let start = path.parent().unwrap_or(&path);
+            // A crate with errors gives facts too, so the verdict of the check does not end the query.
+            check(runtime, &Request { start, ..request }).await.result?;
+            facts = Facts::read(None, runtime, &request, (&path, &[])).await?;
+        }
         let answer = coded
             .answer(runtime, &mut facts, &[(&path, 0, text)], (&path, text, None), encoding)
             .await

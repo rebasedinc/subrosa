@@ -9,15 +9,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(feature = "editor")]
-use crate::{diagnostic::Diagnostic, format::semver::Version};
 use crate::{
     digest::{B3, Domain, Encoder},
     format::json::Writer as Json,
     sys::map::Image,
 };
 
-/// The source of the collector. The toolchain builds it once for each identity.
+/// The source of the collector. One build serves each toolchain (`toolchain::collector`).
 pub(crate) const SOURCE: &str = include_str!("collector.rs");
 
 /// The extension of the file that the collector writes in the output directory of a compile.
@@ -111,12 +109,6 @@ const HEAD: usize = 8 + 4 + (TABLES.len() + 1) * 4;
 /// The file of a place that a definition lacks.
 const NOWHERE: Word = [0xff; 4];
 
-/// Whether the collector compiles with a rustc of `release`: 1.100 or later.
-#[cfg(feature = "editor")]
-pub(crate) fn supports(release: &Version) -> bool {
-    (release.major, release.minor) >= (1, 100)
-}
-
 /// The key of the collector of the toolchain `identity`: one build serves each compile of that toolchain.
 pub(crate) fn key(identity: &B3) -> B3 {
     let mut e = Encoder::new(Domain::Toolchain);
@@ -131,25 +123,6 @@ pub(crate) fn key(identity: &B3) -> B3 {
 pub(crate) fn file(key: &B3) -> String {
     let (prefix, suffix) = (std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX);
     format!("drivers/{}/{prefix}sr_facts{suffix}", key.hex().digits(32))
-}
-
-/// The record of a collector that did not build, beside the path of its library. It holds the start of the errors of
-/// rustc, and no later check builds that collector again.
-pub(crate) const FAILED: &str = "failed";
-
-/// SR8302 with the first error of rustc, when the collector at `library` did not build. Reads its record.
-#[cfg(feature = "editor")]
-pub(crate) fn unbuilt(library: &Path) -> Option<Diagnostic> {
-    let record = library.with_file_name(FAILED);
-    let text = std::fs::read(&record).ok()?;
-    let text = String::from_utf8_lossy(&text);
-    let first = (text.lines().find(|line| line.starts_with("error"))).or_else(|| text.lines().next());
-    let message = format!(
-        "the fact collector did not build for this toolchain: {}",
-        first.unwrap_or_default()
-    );
-    let help = format!("read `{0}`. Remove `{0}` to build it again", record.display());
-    Some(Diagnostic::error("SR8302", message).help(help))
 }
 
 /// Why a facts file gives no facts.

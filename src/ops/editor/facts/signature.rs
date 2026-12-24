@@ -231,8 +231,7 @@ impl Facts {
         let edit = edit_of(&changes, file);
         let saved = match position {
             Ok(Position::Saved { at, inside }) => {
-                let found = self.target(runtime, (file, text, at), Asked::Definition, inside, edit);
-                found.await.map(|found| found.first().copied())
+                (self.target((file, text, at), Asked::Definition, inside, edit)).map(|found| found.first().copied())
             }
             Ok(Position::Local { .. }) => return Ok(NONE),
             Ok(Position::Nothing) => Ok(None),

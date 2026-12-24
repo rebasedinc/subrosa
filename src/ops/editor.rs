@@ -68,7 +68,7 @@ pub(crate) async fn saved(
 }
 
 /// Gives the store the fact collector of `toolchain` ([`collector::fetch`]), with the machine settings and the variables
-/// of `request`. `shown` takes the start and the end of a download.
+/// of `request`. `shown` takes the start and the end of the build.
 #[cfg(feature = "editor")]
 pub(crate) async fn collect(
     runtime: &rt::Context,
@@ -78,10 +78,9 @@ pub(crate) async fn collect(
 ) -> Result<(), Vec<Diagnostic>> {
     let machine = query::machine_of(runtime, request).await?;
     let dist = project::config::value(&machine.settings, "dist").filter(|dist| !dist.is_empty());
-    let (Some(store), Some(dist)) = (machine.store, dist) else {
-        return Err(vec![crate::toolchain::no_dist()]);
-    };
-    let place = (&Net::new(machine.net), &Store::new(store), &Location::parse(dist));
+    let dist = dist.map(Location::parse);
+    let store = Store::new(machine.store.ok_or_else(|| vec![facts::storeless()])?);
+    let place = (&Net::new(machine.net), &store, dist.as_ref());
     let env = api::variables(&request.env.vars);
     let fetched = collector::fetch(runtime, place, (toolchain, &env), shown).await;
     fetched.map_err(|error| vec![error])

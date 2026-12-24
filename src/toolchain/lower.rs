@@ -109,7 +109,6 @@ pub enum Symbol {
     /// The `clippy-driver` of the toolchain.
     Clippy,
     /// The fact collector of the toolchain, which a check of a member loads. The key holds the key of the collector.
-    /// Execution leaves out the argument that names it when the collector does not build.
     Collector,
     /// The sysroot of the toolchain, which `RUSTUP_TOOLCHAIN` names, so a proxy of rustup runs the selected toolchain.
     Sysroot,
@@ -508,8 +507,8 @@ pub struct Lowering {
     pub(crate) debugged: Vec<bool>,
     /// The driver of each Clippy compile, in check mode where a member runs Clippy.
     pub(crate) clippy: Option<Clippy>,
-    /// The key of the fact collector that each check of a member loads (`evidence::collected`). Check mode on a
-    /// toolchain with `rustc-dev` has one. A stable compiler loads it with `RUSTC_BOOTSTRAP` for that crate alone.
+    /// The key of the fact collector that each check of a member loads (`evidence::collected`), while the store holds it
+    /// (`Toolchain::collector`). A stable compiler loads it with `RUSTC_BOOTSTRAP` for that crate alone.
     pub(crate) collector: Option<B3>,
     /// Each entry of the root `[env]` that names the deployment target of an OS of Apple ([`DEPLOYMENT`]), with its
     /// value.

@@ -175,9 +175,11 @@ impl Query for Lowered {
             files: Vec::new(),
             builds: Vec::new(),
             clippy,
-            // The editor and agent queries read the facts. A build without the editor leaves them out.
-            collector: (cfg!(feature = "editor") && *mode == Mode::Check && request.docs.is_none() && has("rustc-dev"))
-                .then(|| crate::evidence::collected::key(&platform.toolchain.identity.digest())),
+            // The editor and agent queries read the facts.
+            collector: match *mode == Mode::Check && request.docs.is_none() {
+                true => platform.toolchain.collector(cx).await?.map(|(key, _)| key),
+                false => None,
+            },
             deployment: (outline.settings.env.iter())
                 .filter(|(name, _)| DEPLOYMENT.iter().any(|(_, variable)| variable == name))
                 .filter_map(|(name, value)| match value {

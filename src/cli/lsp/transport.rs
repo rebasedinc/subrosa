@@ -266,9 +266,9 @@ enum Phase {
 /// How a fetch of a fact collector ended.
 type Fetched = Result<(), Vec<Diagnostic>>;
 
-/// Fetches the fact collector of each toolchain that `asked` gives, with progress for a client that shows it, and sends
-/// each end. The log gets each new reason of a failure one time. This work runs beside the messages, so no check and no
-/// answer waits for a download. It stops with the connection.
+/// Gives the store the fact collector of each toolchain that `asked` gives, with progress for a client that shows it, and
+/// sends each end. The log gets each new reason of a failure one time. This work runs beside the messages, so no check
+/// and no answer waits for it. It stops with the connection.
 async fn fetches(
     (runtime, request): (&rt::Context, &Request<'_>),
     writer: mpsc::Sender<Output>,
@@ -280,7 +280,7 @@ async fn fetches(
         work = work.wrapping_add(1);
         // A stalled client also stops the messages, which report it.
         let shown = async |begin| {
-            for text in progress("sr fetch rustc-dev", work, begin)
+            for text in progress("sr build fact collector", work, begin)
                 .into_iter()
                 .filter(|_| shows)
             {

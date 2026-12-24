@@ -434,8 +434,8 @@ fn evidence_reads_current_unit_results_and_names_missing_work() {
     assert_eq!(read(), known);
 }
 
-/// Contract: a check of a member on a nightly with `rustc-dev` keeps the items, references and bindings of rustc in
-/// its output tree. A read-only evidence query gives them with no compile, and a changed source refuses them. A damaged
+/// Contract: a check of a member with the fact collector keeps the items, references and bindings of rustc in its
+/// output tree. A read-only evidence query gives them with no compile, and a changed source refuses them. A damaged
 /// file gives no fact, and the next check writes it again.
 /// Catches a fact at a wrong place or target, a lost call, owner or binding type, a fact that outlives its source, and a
 /// fact of a damaged file.
@@ -452,6 +452,7 @@ fn evidence_gives_the_items_and_references_of_a_check() {
          pub fn make(x: u8) -> Point {\n    Point { x: x + 1 }\n}\n",
     );
     scratch.write("app/src/main.rs", app);
+    scratch.collects();
     assert_eq!(scratch.sr(&["check"]).status.code(), Some(0));
     let trace = scratch.0.join("facts.trace.json");
     let args = [

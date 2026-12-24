@@ -6,6 +6,7 @@ use super::{
     pinned,
     reaped::Reaped,
     sources::{registry_line, registry_tree},
+    summary,
 };
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -39,8 +40,9 @@ impl Server {
         Self::spawned(root, &[global, &["lsp"]].concat())
     }
 
-    /// The server of the arguments `args` of `sr`.
+    /// The server of the arguments `args` of `sr`, on a store with a fact collector.
     fn spawned(root: &Scratch, args: &[&str]) -> Self {
+        root.collects();
         Self::of(root.command(args))
     }
 
@@ -2195,6 +2197,7 @@ fn a_rename_check_keeps_the_facts_of_a_project_that_holds_its_sr() {
     root.write("util/build.rs", "fn main() {}\n");
     root.write("app/src/main.rs", "fn main() {}\n");
     let util = "pub fn label() -> &'static str {\n    stringify!(label)\n}\n";
+    root.collects();
     let mut server = saved_util_in(&root, util, (Server::of(command(&["lsp"])), "utf-16"));
     let lib = uri(&root, "util/src/lib.rs");
     server.renames(&at(&lib, 0, 8), "mark", &[(&lib, "1", &[(0, (7, 12), "mark")])], &[]);
@@ -4112,30 +4115,51 @@ fn completion_lists_the_members_of_a_receiver() {
     server.close();
 }
 
-/// Contract: two checks that start at one time on an empty store each build the fact collector, and the store then
-/// holds a collector that loads, so an agent gets the facts (task 14a, V3). Catches two builds that share the directory
-/// of their intermediate objects: each linker reads objects of the other compile and fails, and the store keeps that
-/// failure, so no later check collects facts.
-/// Oracle: the place of the name `greet` in `util/src/lib.rs`, counted by hand.
+/// Contract: a check loads the fact collector that the store holds, and builds none. The first `sr query code` for a
+/// toolchain builds it, says so in one line, checks the project again and answers, also for a crate with an error and
+/// when two queries start at one time. The next check compiles nothing, with the collector and without it.
+/// Catches a check that pays for facts that nobody asked for, and an agent that needs a manual step or correct code.
+/// Also two builds that write the same objects, and a result without facts that takes the place of one with them.
+/// Oracle: the crates of the fixture, and the place of the name `greet` in `util/src/lib.rs`, counted by hand.
 #[test]
-fn checks_that_start_together_keep_the_compiler_facts() {
+fn the_first_query_builds_the_fact_collector() {
     let root = Scratch::new("lsp-collector");
-    let mut checks: Vec<_> = (0..2)
-        .map(|_| Reaped(Some(root.command(&["check"]).stdout(Stdio::null()).spawn().unwrap())))
-        .collect();
-    for check in &mut checks {
-        assert!(check.0.take().unwrap().wait().unwrap().success());
-    }
     let path = root.0.join("app/src/main.rs");
-    let args = ["query", "code", "--operation", "definition", "--position", "1,25"];
-    let output = root.sr(&[&args[..], &[path.to_str().unwrap()]].concat());
-    assert_eq!(output.status.code(), Some(0));
-    let agent = Json::parse(String::from_utf8(output.stdout).unwrap().trim_end());
+    let app = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("{app}\nfn broken() -> u8 {{\n    \"text\"\n}}\n")).unwrap();
+    assert_eq!(root.sr(&["check"]).status.code(), Some(1));
+    let drivers = root.0.join("store/toolchains-v1/drivers");
+    assert!(!drivers.exists());
+    let args = [
+        "query",
+        "code",
+        "--operation",
+        "definition",
+        "--position",
+        "1,25",
+        path.to_str().unwrap(),
+    ];
+    let queries = [(); 2].map(|()| {
+        let mut command = root.command(&args);
+        command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
+    });
     let lib = uri(&root, "util/src/lib.rs");
     let place = format!(
         r#"[{{"uri":"{lib}","range":{{"start":{{"line":0,"character":7}},"end":{{"line":0,"character":12}}}}}}]"#
     );
-    assert_eq!(agent.get("result"), &Json::parse(&place));
+    let mut errors = String::new();
+    for query in queries {
+        let output = query.wait_with_output().unwrap();
+        errors.push_str(&String::from_utf8(output.stderr).unwrap());
+        assert_eq!(output.status.code(), Some(0), "{errors}");
+        let agent = Json::parse(String::from_utf8(output.stdout).unwrap().trim_end());
+        assert_eq!(agent.get("result"), &Json::parse(&place));
+    }
+    assert!(errors.starts_with("Building the fact collector of Rust 1."), "{errors}");
+    let check = || summary(&root.sr(&["check", "-p", "util"]));
+    assert_eq!(check(), "profile=dev · 0 compiled, 1 reused\n");
+    fs::remove_dir_all(drivers).unwrap();
+    assert_eq!(check(), "profile=dev · 0 compiled, 1 reused\n");
 }
 
 /// Contract: an answer of `sr query code` names the packages and the units that it reads, each unit with its producer,
@@ -4240,6 +4264,7 @@ fn failed_check_keeps_facts(root: Scratch, body: &str) {
                 pub fn broken() -> u8 {\n";
     root.write("util/src/lib.rs", &format!("{util}    {body}\n}}\n"));
     root.write("app/src/main.rs", "fn main() {\n    util::make(1);\n}\n");
+    root.collects();
     let (lib, main) = (root.0.join("util/src/lib.rs"), root.0.join("app/src/main.rs"));
     let query = |path: &std::path::Path, args: &[&str]| {
         let output = root.sr(&[&["query", "code"][..], args, &[path.to_str().unwrap()]].concat());

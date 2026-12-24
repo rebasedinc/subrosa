@@ -2699,8 +2699,9 @@ pub(in crate::cli) const LSP: Command = Command {
 pub(in crate::cli) const CODE: Command = Command {
     name: "code",
     summary: "Read the compiler facts of saved code at one position",
-    detail: "Give a file path or an editor request with path and version. The facts come from the saved check, and the \
-             answer starts no compile.",
+    detail: "Give a file path or an editor request with path and version. The facts come from the saved check. The \
+             first query for a toolchain builds its fact collector and checks the project again. No other query starts \
+             a compile.",
     group: Group::Inspect,
     hidden: true,
     options: &[

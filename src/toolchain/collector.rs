@@ -1,5 +1,5 @@
-//! The fact collector of a toolchain (`evidence::collected`): one build for each key, beside the other drivers of the
-//! toolchains in the store. Only its build needs `rustc-dev`. A compile that loads it holds the library of rustc.
+//! The build of the fact collector of a toolchain (`evidence::collected`). The first reader of facts asks for it. A check
+//! loads the collector that the store holds ([`Toolchain::collector`]), and builds none.
 
 use std::{
     ffi::OsString,
@@ -8,20 +8,15 @@ use std::{
     time::Duration,
 };
 
-#[cfg(feature = "editor")]
 use super::{Component, MANIFEST, Toolchain, component, install};
-#[cfg(feature = "editor")]
 use crate::{
     diagnostic::Diagnostic,
-    format::toml,
-    source::{Location, archive},
-    sys::net::client::Net,
-};
-use crate::{
-    digest::B3,
     evidence::collected,
+    format::{semver::Version, toml},
+    source::{Location, archive},
     store::Store,
     sys::{
+        net::client::Net,
         process::{self, ProcessSpec, Status},
         rt,
     },
@@ -30,73 +25,121 @@ use crate::{
 /// The longest compile of [`compiled`].
 pub(crate) const DEADLINE: Duration = Duration::from_secs(300);
 
-/// The collector of `key`, which the `rustc` of `sysroot` builds with the variables `host` when the store lacks it.
-/// `None` when it does not build. Each check then collects no facts, and its other outputs stay the same.
-pub(crate) async fn library(
-    runtime: &rt::Context,
-    store: &Store,
-    (rustc, sysroot, host): (&Path, &Path, &[(OsString, OsString)]),
-    key: &B3,
-) -> Option<PathBuf> {
-    let (library, known) = place(runtime, store, key).await?;
-    match known {
-        Some(built) => built.then_some(library),
-        None => build(runtime, (rustc, host), &[sysroot.join("lib")], library).await,
-    }
+/// The record of a collector that did not build, beside the path of its library. No later request builds it again.
+const FAILED: &str = "failed";
+
+/// Whether the collector compiles with a rustc of `release`: 1.100 or later.
+pub(crate) fn supports(release: &Version) -> bool {
+    (release.major, release.minor) >= (1, 100)
 }
 
-/// Gives the store the collector of `toolchain`, which its `rustc` builds with the variables `host`. The build reads
-/// `rustc-dev` from a private directory. `dist` gives that component, as the channel manifest in the sysroot names it.
-/// One process does this work at a time, and `shown` takes its start and its end.
+/// Gives the store the collector of `toolchain`, which its `rustc` builds with the variables `host`. An installed
+/// `rustc-dev` gives the crates of the compiler. For another toolchain, `dist` gives that component, as the channel
+/// manifest in the sysroot names it, and its files go after the build. One process does this work at a time, and `shown`
+/// takes its start and its end.
 ///
 /// # Errors
 ///
-/// SR2001 for a toolchain whose sysroot names no `rustc-dev`, SR5002 for a store that fails, SR8302 for a collector
-/// that does not build, and each error of the download.
-#[cfg(feature = "editor")]
+/// SR2001 when nothing gives `rustc-dev`, SR5002 for a store that fails, SR8302 for a collector that does not build, and
+/// each error of the download.
 pub(crate) async fn fetch(
     runtime: &rt::Context,
-    (net, store, dist): (&Net, &Store, &Location),
+    (net, store, dist): (&Net, &Store, Option<&Location>),
     (toolchain, host): (&Toolchain, &[(OsString, OsString)]),
     shown: impl AsyncFn(bool),
 ) -> Result<(), Diagnostic> {
-    let key = collected::key(&toolchain.identity.digest());
-    let failed = |error: std::io::Error| install::stored(&error);
-    let found = place(runtime, store, &key).await;
-    let (library, built) =
-        found.ok_or_else(|| failed(std::io::Error::other("it has no directory for the fact collector")))?;
-    if built.is_none() {
-        let component = named(runtime, toolchain).await?;
+    let library = store.toolchains(&collected::file(&collected::key(&toolchain.identity.digest())));
+    store.hold(&library);
+    let at = library.clone();
+    let begin = move || {
+        std::fs::create_dir_all(at.parent().unwrap_or(&at))?;
+        Ok(ended(&at))
+    };
+    let known = runtime.blocking(0, begin).await;
+    if !known.map_err(|error: io::Error| install::stored(&error))? {
         shown(true).await;
-        let work = async {
-            let made = |library: &Path| known(library).is_some();
-            // `None` for a collector that a peer built.
-            let Some(lock) = archive::exclusive(runtime, &library, made).await.map_err(failed)? else {
-                return Ok(());
-            };
-            let unpacked = install::unpacked(runtime, (net, store, dist), &component).await;
-            let (files, root) = unpacked.map_err(|mut error| {
-                // The help of a download names commands that do not fetch this component.
-                error.help.clear();
-                error.help("compiler facts need this component one time for each toolchain. The next save tries again")
-            })?;
-            let crates = root.join("lib/rustlib").join(&toolchain.host).join("lib");
-            let search = [toolchain.sysroot.join("lib"), crates];
-            build(runtime, (&toolchain.rustc, host), &search, library.clone()).await;
-            runtime.release(files).await;
-            drop(lock);
-            Ok(())
-        };
-        let ended = work.await;
+        let built = build(runtime, (net, store, dist), (toolchain, host), &library).await;
         shown(false).await;
-        ended?;
+        built?;
     }
-    let read = move || match known(&library) {
-        Some(true) => Ok(()),
-        _ => Err((collected::unbuilt(&library))
-            .unwrap_or_else(|| Diagnostic::error("SR8302", "the build of the fact collector did not end"))),
+    let read = move || match library.exists() {
+        true => Ok(()),
+        false => Err(unbuilt(&library.with_file_name(FAILED))),
     };
     runtime.blocking(0, read).await
+}
+
+/// Whether the build of the collector at `library` ended, also with a failure.
+fn ended(library: &Path) -> bool {
+    library.exists() || library.with_file_name(FAILED).exists()
+}
+
+/// SR8302 with the first error of rustc in `record`.
+fn unbuilt(record: &Path) -> Diagnostic {
+    let Ok(text) = std::fs::read(record) else {
+        return Diagnostic::error("SR8302", "the build of the fact collector did not end");
+    };
+    let text = String::from_utf8_lossy(&text);
+    let first = (text.lines().find(|line| line.starts_with("error"))).or_else(|| text.lines().next());
+    let message = format!(
+        "the fact collector did not build for this toolchain: {}",
+        first.unwrap_or_default()
+    );
+    let help = format!("read `{0}`. Remove `{0}` to build it again", record.display());
+    Diagnostic::error("SR8302", message).help(help)
+}
+
+/// The build of [`fetch`], unless a peer ended it.
+async fn build(
+    runtime: &rt::Context,
+    (net, store, dist): (&Net, &Store, Option<&Location>),
+    (toolchain, host): (&Toolchain, &[(OsString, OsString)]),
+    library: &Path,
+) -> Result<(), Diagnostic> {
+    let locked = archive::exclusive(runtime, library, ended).await;
+    let Some(lock) = locked.map_err(|error| install::stored(&error))? else {
+        return Ok(());
+    };
+    let mut search = vec![toolchain.sysroot.join("lib")];
+    let mut unpacked = None;
+    if !(toolchain.capabilities.each()).any(|(name, has)| has && name == "rustc-dev") {
+        let component = named(runtime, toolchain).await?;
+        let place = (net, store, dist.ok_or_else(install::no_dist)?);
+        let fetched = install::unpacked(runtime, place, &component).await;
+        let (files, root) = fetched.map_err(|mut error| {
+            // The help of a download names commands that do not fetch this component.
+            error.help.clear();
+            error.help("compiler facts need this component one time for each toolchain. The next request tries again")
+        })?;
+        search.push(root.join("lib/rustlib").join(&toolchain.host).join("lib"));
+        unpacked = Some(files);
+    }
+    let mut args: Vec<OsString> = [
+        "--edition=2024",
+        "--crate-name=sr_facts",
+        "--crate-type=dylib",
+        "-Cprefer-dynamic",
+        "-Copt-level=2",
+        "-o",
+        "sr_facts.tmp",
+    ]
+    .map(Into::into)
+    .into();
+    args.extend(search.into_iter().flat_map(|dir| ["-L".into(), dir.into()]));
+    let at = library.to_path_buf();
+    let publish = move |private: &Path| std::fs::rename(private.join("sr_facts.tmp"), at);
+    compiled(
+        runtime,
+        (&toolchain.rustc, host.to_vec()),
+        (library.with_file_name("build"), collected::SOURCE.to_owned(), args),
+        (library.with_file_name(FAILED), publish),
+    )
+    .await;
+    if let Some(files) = unpacked {
+        runtime.release(files).await;
+    }
+    drop(lock);
+    Ok(())
 }
 
 /// The component `rustc-dev` of `toolchain`, from the channel manifest in its sysroot.
@@ -104,7 +147,6 @@ pub(crate) async fn fetch(
 /// # Errors
 ///
 /// SR2001 for a sysroot that names no such component, as that of a system package.
-#[cfg(feature = "editor")]
 async fn named(runtime: &rt::Context, toolchain: &Toolchain) -> Result<Component, Diagnostic> {
     let manifest = toolchain.sysroot.join("lib/rustlib").join(MANIFEST);
     let host = toolchain.host.clone();
@@ -120,65 +162,6 @@ async fn named(runtime: &rt::Context, toolchain: &Toolchain) -> Result<Component
         );
         Diagnostic::error("SR2001", message)
     })
-}
-
-/// The path of the collector of `key` in a directory that exists, and what [`known`] gives for it. `None` for a store
-/// that cannot hold the directory.
-async fn place(runtime: &rt::Context, store: &Store, key: &B3) -> Option<(PathBuf, Option<bool>)> {
-    let library = store.toolchains(&collected::file(key));
-    store.hold(library.parent()?);
-    runtime
-        .blocking(0, move || {
-            let dir = library.parent()?;
-            std::fs::create_dir_all(dir).ok()?;
-            // The loader can resolve a symlink or expand a short Windows path before it reports the image.
-            #[cfg(any(target_os = "macos", windows))]
-            let library = crate::sys::fs::real(dir).ok()?.join(library.file_name()?);
-            let known = known(&library);
-            Some((library, known))
-        })
-        .await
-}
-
-/// Whether the collector at `library` built. `None` before its first build.
-fn known(library: &Path) -> Option<bool> {
-    match library.exists() {
-        true => Some(true),
-        false => library.with_file_name(collected::FAILED).exists().then_some(false),
-    }
-}
-
-/// Builds the collector at `library` with `rustc`, the variables `host` and the crates of the directories `search`.
-/// `None` when it does not build. The record of the failure stays beside the library, so no later check builds it again.
-async fn build(
-    runtime: &rt::Context,
-    (rustc, host): (&Path, &[(OsString, OsString)]),
-    search: &[PathBuf],
-    library: PathBuf,
-) -> Option<PathBuf> {
-    let mut args: Vec<OsString> = [
-        "--edition=2024",
-        "--crate-name=sr_facts",
-        "--crate-type=dylib",
-        "-Cprefer-dynamic",
-        "-Copt-level=2",
-        "-o",
-        "sr_facts.tmp",
-    ]
-    .map(Into::into)
-    .into();
-    args.extend(search.iter().flat_map(|dir| ["-L".into(), dir.into()]));
-    let at = library.clone();
-    let publish = move |private: &Path| std::fs::rename(private.join("sr_facts.tmp"), at);
-    compiled(
-        runtime,
-        (rustc, host.to_vec()),
-        (library.with_file_name("build"), collected::SOURCE.to_owned(), args),
-        (library.with_file_name(collected::FAILED), publish),
-    )
-    .await;
-    // A peer can publish first. Windows then refuses to replace the library while a compile maps it.
-    runtime.blocking(0, move || library.exists().then_some(library)).await
 }
 
 /// Compiles the crate `source` with `rustc`, the variables `vars` and the arguments `args`, in a new directory beside

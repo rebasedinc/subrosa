@@ -94,8 +94,7 @@ pub(super) struct Exec<'p> {
     pub(super) xcode: Option<Xcode>,
     /// The C and C++ drivers of a Mac build script. An embedding caller can use the drivers in `/usr/bin`.
     pub(super) apple_drivers: Option<PathBuf>,
-    /// The fact collector that each check of a member loads, once the store holds it. Without it, a check collects no
-    /// facts.
+    /// The fact collector that each check of a member loads, for the key in the plan (`Lowering::collector`).
     pub(super) collector: Option<PathBuf>,
     /// Whether a user variable read by a build script names each tool kind: `CC`, `CXX`, or `AR`. subrosa supplies no tool
     /// of a named kind.
@@ -1839,7 +1838,6 @@ impl Exec<'_> {
     fn keeps_facts(&self, index: usize) -> bool {
         let (unit, run) = self.lowering.unit(index);
         self.candidate.is_none()
-            && self.collector.is_some()
             && !run
             && !self.ui(index)
             && self.lowering.collects(self.units, &self.names.read(), unit)
@@ -4126,13 +4124,6 @@ impl Sink for Resolved<'_> {
     /// The closure repeats the option before it for each directory after the first: `-L dependency=a -L
     /// dependency=b`.
     fn arg(&mut self, arg: Arg<'_>) {
-        if let Arg::At {
-            at: Symbol::Collector, ..
-        } = arg
-            && self.exec.collector.is_none()
-        {
-            return;
-        }
         let Arg::At {
             before,
             at: Symbol::Closure(unit),

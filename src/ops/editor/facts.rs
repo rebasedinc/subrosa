@@ -33,7 +33,7 @@ use crate::{
     project::{self, Edition, config},
     store::Store,
     sys::{fs::EntryKind, rt},
-    toolchain::{Find, Mode, Toolchain, no_dist},
+    toolchain::{Find, Mode, Toolchain, collector, no_dist},
 };
 
 mod calls;
@@ -310,8 +310,8 @@ pub(crate) struct Facts {
     externs: Externs,
     /// Each compile of public names whose file the store lacks.
     jobs: Vec<api::Job>,
-    /// The toolchain of the plan, the path of its fact collector, and whether its checks load it.
-    compiler: Option<(Value<Toolchain>, PathBuf, bool)>,
+    /// The toolchain of the plan, and the fact collector that its checks load, while the store holds it.
+    compiler: Option<(Value<Toolchain>, Option<PathBuf>)>,
     /// A saved check ended, so a unit can have a new result in the store.
     checked: bool,
     /// The directory and the edition of each package of the project.
@@ -372,6 +372,12 @@ pub(crate) async fn text<'a>(runtime: &rt::Context, open: &[Open<'a>], file: &Pa
     }
     let (_, read) = runtime.read(file.to_owned()).await;
     Some(Cow::Owned(String::from_utf8(read.ok()?.1?.to_vec()).ok()?))
+}
+
+/// SR5001 for a machine with no store.
+pub(super) fn storeless() -> Diagnostic {
+    Diagnostic::error("SR5001", "no store is configured, so nothing can read compiler facts")
+        .help("set the `store` key to a directory, or remove its empty value")
 }
 
 fn declined(reason: &str) -> Diagnostic {
@@ -519,8 +525,8 @@ impl Facts {
             std::mem::take(&mut self.api),
             lowering.collector,
         );
-        let library = store.toolchains(&collected::file(&collected::key(&toolchain.identity.digest())));
-        self.compiler = Some((toolchain, library, collector.is_some()));
+        let library = collector.map(|key| store.toolchains(&collected::file(&key)));
+        self.compiler = Some((toolchain, library));
         (self.externs, self.api, self.jobs) = runtime
             .blocking(0, move || {
                 public(&store, collector.as_ref(), (&linked, &producers), held)
@@ -568,10 +574,7 @@ impl Facts {
             engine.get::<FileDigest>(runtime, settings).await?;
         }
         let mut machine = machine_of(runtime, request).await?;
-        let store = machine.store.clone().ok_or_else(|| {
-            let error = Diagnostic::error("SR5001", "no store is configured, so nothing can read compiler facts");
-            vec![error.help("set the `store` key to a directory, or remove its empty value")]
-        })?;
+        let store = machine.store.clone().ok_or_else(|| vec![storeless()])?;
         engine.share(store.clone());
         // A read of facts installs no toolchain and writes no lock.
         machine.settings.retain(|setting| setting.key != "dist");
@@ -611,7 +614,7 @@ impl Facts {
     /// compile. A file that exceeds the buffers of the runtime stays out.
     pub(crate) async fn publish(&mut self, runtime: &rt::Context, env: &FastMap<String, String>) {
         let jobs = std::mem::take(&mut self.jobs);
-        if let Some((toolchain, collector, _)) = &self.compiler
+        if let Some((toolchain, Some(collector))) = &self.compiler
             && !jobs.is_empty()
         {
             let dirs: Vec<PathBuf> = jobs.iter().map(|job| job.dir().to_owned()).collect();
@@ -633,8 +636,8 @@ impl Facts {
 
     /// The toolchain of the checks, when they load no fact collector and [`super::collect`] can give it.
     pub(crate) fn lacking(&self) -> Option<&Value<Toolchain>> {
-        let (toolchain, _, loaded) = self.compiler.as_ref()?;
-        (!loaded && collected::supports(&toolchain.release)).then_some(toolchain)
+        let (toolchain, library) = self.compiler.as_ref()?;
+        (library.is_none() && collector::supports(&toolchain.release)).then_some(toolchain)
     }
 
     /// Takes the end of a saved check: the next read takes the results of the store again.
@@ -829,7 +832,7 @@ impl Facts {
         drafts: (&[Open<'_>], &Changes),
     ) -> Result<Answer, Diagnostic> {
         let edit = edit_of(drafts.1, file);
-        let found = self.target(runtime, (file, text, at), asked, inside, edit).await?;
+        let found = self.target((file, text, at), asked, inside, edit)?;
         let Some(&(collected, place, target)) = found.first() else {
             return Ok(empty(asked));
         };
@@ -877,9 +880,8 @@ impl Facts {
     /// with the place and the target of that name there. A local of the facts declines `inside` an edited function, where
     /// rsc has no local for it. `edit` of the open `text` and the edits of the other open documents decline a target that
     /// they can change.
-    async fn target(
+    fn target(
         &self,
-        runtime: &rt::Context,
         (file, text, at): (&Path, &str, usize),
         asked: Asked,
         inside: bool,
@@ -900,7 +902,7 @@ impl Facts {
             } else if self.waiting {
                 declined("no current check result holds this file").help("save the file, or run `sr check`")
             } else {
-                self.factless(runtime).await
+                self.factless()
             });
         }
         let Some(&(collected, _, target)) = found.first() else {
@@ -940,27 +942,18 @@ impl Facts {
             .collect()
     }
 
-    /// Why the check of a file gave no facts: the toolchain is too old for the collector, the collector did not build
-    /// for it, or no editor has fetched the collector yet.
-    async fn factless(&self, runtime: &rt::Context) -> Diagnostic {
-        if let Some((toolchain, library, loaded)) = &self.compiler {
-            if !collected::supports(&toolchain.release) {
-                let release = &toolchain.release;
-                return declined(&format!(
-                    "compiler facts need rustc 1.100 or later, and this project uses {release}"
-                ));
+    /// Why the check of a file gave no facts.
+    fn factless(&self) -> Diagnostic {
+        match &self.compiler {
+            Some((toolchain, None)) if collector::supports(&toolchain.release) => {
+                declined("the store has no fact collector for this toolchain").help("save the file, and `sr` builds it")
             }
-            let library = library.clone();
-            let unbuilt = runtime.blocking(0, move || collected::unbuilt(&library)).await;
-            if let Some(unbuilt) = unbuilt {
-                return unbuilt;
-            }
-            if !loaded {
-                return declined("the store has no fact collector for this toolchain")
-                    .help("save the file in an editor that uses `sr lsp`, which fetches the collector one time");
-            }
+            Some((toolchain, None)) => declined(&format!(
+                "compiler facts need rustc 1.100 or later, and this project uses {}",
+                toolchain.release
+            )),
+            _ => declined("the check of this file gave no compiler facts"),
         }
-        declined("the check of this file gave no compiler facts")
     }
 
     /// The answer of `asked` for local number `local` of the edited function of `file`, whose name holds byte `at` of

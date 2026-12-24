@@ -36,6 +36,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, ExitCode},
+    sync::{Mutex, PoisonError},
 };
 
 use subrosa::format::{
@@ -216,11 +217,12 @@ impl Crate {
             env,
             ..Self::default()
         };
-        let mut kinds = Vec::new();
+        let (mut kinds, mut target) = (Vec::new(), None);
         let mut options = BTreeMap::new();
         let mut args = args.iter();
         while let Some(arg) = args.next() {
             match arg.as_str() {
+                "--target" => target = args.next().map(String::as_str),
                 "--crate-name" => krate.name = args.next().cloned().unwrap_or_default(),
                 "--crate-type" => kinds.extend(args.next().map(|kind| crate_type(kind).to_owned())),
                 "--test" => kinds.push("test".to_owned()),
@@ -276,7 +278,7 @@ impl Crate {
             }
         }
         krate.kind = kinds.join(",");
-        krate.profile = profile(&options);
+        krate.profile = profile(&options, target);
         // Cargo can pass the metadata beside the linkable Rust library. Match only the metadata of the same product.
         let redundant: Vec<_> = krate
             .externs
@@ -395,9 +397,9 @@ fn feature(cfg: &str) -> String {
 }
 
 /// Each option of [`PROFILE`] as `name=value`, from the `-C` options of a compile. An option that the compile does not
-/// give takes the default of rustc on the host. Cargo gives an option only when its value differs from that default,
-/// and subrosa gives each.
-fn profile(options: &BTreeMap<&str, &str>) -> BTreeSet<String> {
+/// give takes the default of rustc for `target`, or for the host with none. Cargo gives an option only when its value
+/// differs from that default, and subrosa gives each.
+fn profile(options: &BTreeMap<&str, &str>, target: Option<&str>) -> BTreeSet<String> {
     let option = |name: &str, default: &'static str| options.get(name).copied().unwrap_or(default);
     // rustc reads a switch with no value, `y`, `yes`, `on`, and `true` as on.
     let switch = |name: &str, default: bool| {
@@ -417,10 +419,26 @@ fn profile(options: &BTreeMap<&str, &str>) -> BTreeSet<String> {
         format!("debuginfo={debuginfo}"),
         format!("debug-assertions={}", on(assertions)),
         format!("overflow-checks={}", on(switch("overflow-checks", assertions))),
-        format!("panic={}", option("panic", "unwind")),
+        format!(
+            "panic={}",
+            options.get("panic").copied().unwrap_or_else(|| panic_of(target))
+        ),
         format!("strip={}", option("strip", "none")),
     ]
     .into()
+}
+
+/// What a panic does in a compile for `target` with no `-C panic`, as `rustc --print cfg` names it. WebAssembly aborts.
+fn panic_of(target: Option<&str>) -> &'static str {
+    static ABORTS: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new());
+    let aborts = target.is_some_and(|target| {
+        let mut known = ABORTS.lock().unwrap_or_else(PoisonError::into_inner);
+        *known.entry(target.to_owned()).or_insert_with(|| {
+            run::probe("rustc", &["--print", "cfg", "--target", target])
+                .is_ok_and(|cfg| cfg.lines().any(|fact| fact == "panic=\"abort\""))
+        })
+    });
+    if aborts { "abort" } else { "unwind" }
 }
 
 /// `name=dir/lib<crate>-<hex>.<ext>` as the name and `<crate>.<ext>`, or `proc_macro` alone.
@@ -2921,5 +2939,7 @@ mod tests {
         assert_eq!(profile(&["-C", "opt-level=3"]), release);
         let checked = ["-C", "opt-level=3", "-C", "overflow-checks"];
         assert_eq!(profile(&checked)[3], "overflow-checks=on");
+        // The rustc book, on `wasm32-unknown-unknown`: a panic aborts by default.
+        assert_eq!(profile(&["--target", "wasm32-unknown-unknown"])[4], "panic=abort");
     }
 }

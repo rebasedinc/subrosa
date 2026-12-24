@@ -19,7 +19,7 @@ use crate::{
     diagnostic::Diagnostic,
     engine::{Engine, Value, inputs::Candidate},
     exec::{Editor, Feed, Given},
-    model::hash::FastMap,
+    model::hash::{FastMap, FastSet},
     plan,
     project::{self, CrateKind, Root, Target},
     sys::rt,
@@ -237,11 +237,11 @@ fn keep(file: &Path, given: &str) {
     }
 }
 
-/// The plan request of an editor in the project at `root`: the package that holds the directory `start`, the
-/// package that holds each directory of `others` below the root,
-/// then each member that a dependency entry of a root package names, in each table, until no member joins. The
-/// packages sort by name, and each takes each kind. Also gives the directory of the package of `start`, relative to the
-/// root, and the edition of each package. SR4003 when no package holds `start`.
+/// The plan request of an editor in the project at `root`: each kind of each member, so each crate has the features of
+/// a check of the workspace. It keeps the roots of the package that holds the directory `start`, of the package that
+/// holds each directory of `others` below the root, and of each member that a dependency entry of a kept package names,
+/// in each table. Also gives the directory of the package of `start`, relative to the root, and the edition of each
+/// package. SR4003 when no package holds `start`.
 async fn request(
     runtime: &rt::Context,
     engine: &mut Engine,
@@ -278,25 +278,26 @@ async fn request(
             pending.push(package.name);
         }
     }
-    let names = project.names.read();
-    let mut roots = Vec::new();
+    let mut kept = FastSet::default();
     while let Some(name) = pending.pop() {
         let Some(package) = packages.remove(&name) else {
             continue;
         };
-        roots.push(names.text(name).to_owned());
+        kept.insert(name);
         for dep in &package.deps {
             if let Target::Member(member) = dep.target {
                 pending.push(member);
             }
         }
     }
-    roots.sort_unstable();
-    let request = plan::Request {
-        packages: roots,
+    let mut request = plan::Request {
         kinds: KINDS.to_vec(),
         ..plan::Request::default()
     };
+    let key = plan::Plan::key(root, &request, Mode::Check);
+    let units = engine.get::<plan::Plan>(runtime, &key).await?;
+    let roots = (units.roots.iter().map(|root| &units.units[root.index()])).filter(|unit| kept.contains(&unit.package));
+    request.selected = Some(plan::Kept::new(roots.map(|unit| unit.id).collect()));
     Ok((request, dir, editions))
 }
 

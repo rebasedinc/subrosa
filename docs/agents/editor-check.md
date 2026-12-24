@@ -1,6 +1,6 @@
 # sr editor check
 
-Check the packages that contain a file in a trusted native project. A Cargo-only checkout gives `SR1010`.
+Check the packages that contain a file in a trusted native project. Their crates have the features of a check of the whole workspace. A Cargo-only checkout gives `SR1010`.
 
 ## Saved file
 

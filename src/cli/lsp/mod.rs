@@ -1278,7 +1278,7 @@ pub(super) async fn code(
             complete &= known.coverage(kind) == Coverage::Complete;
         }
         units.array_end();
-        Ok((rendered, packages.to_vec(), units.finish(), complete))
+        Ok((rendered, packages, units.finish(), complete))
     };
     let result = rt::until(rt::sleep(rt::coordinator::LIMIT), work)
         .await

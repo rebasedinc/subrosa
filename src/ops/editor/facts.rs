@@ -654,9 +654,11 @@ impl Facts {
     }
 
     /// The packages of the plan, by name, and whether the project has no other package. No answer reads another one.
-    pub(crate) fn searched(&self) -> (&[String], bool) {
-        let read = self.key.as_ref().map_or(&[][..], |key| &key.1.packages);
-        (read, read.len() == self.editions.len())
+    pub(crate) fn searched(&self) -> (Vec<String>, bool) {
+        let members = (self.known.iter().zip(&self.members)).filter(|(_, member)| **member);
+        let read: BTreeSet<&String> = members.map(|(known, _)| &known.record.package).collect();
+        let whole = read.len() == self.editions.len();
+        (read.into_iter().cloned().collect(), whole)
     }
 
     /// The units that `answer`, for a request about `file`, needs as its evidence: each unit that holds the file or a

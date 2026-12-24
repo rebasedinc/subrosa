@@ -271,7 +271,8 @@ fn structured_diagnostics_keep_edits_and_print_once() {
 }
 
 /// Contract: `sr editor check` of the argument of rust-analyzer checks the package of
-/// its path and each member that a dependency entry of a root package names, with each kind. It writes each diagnostic
+/// its path and each member that a dependency entry of a root package names, with each kind. Each crate has the features
+/// that another member turns on, and that member stays unchecked. The command writes each diagnostic
 /// of rustc once, as the JSON object of rustc, with each `file_name` absolute below the root as the path names it.
 /// Standard output holds nothing else. A crate with errors exits 1 (SR5003), and a clean check writes nothing and
 /// exits 0. An argument that starts with `{` and is no object of rust-analyzer is SR0004 (exit 2). Catches a
@@ -287,11 +288,21 @@ fn sr_editor_check_writes_each_rustc_diagnostic_once() {
     let root = fs::read_to_string(scratch.0.join("subrosa.toml")).unwrap();
     scratch.write(
         "subrosa.toml",
-        &root.replace("\"util\", \"app\"", "\"util\", \"app\", \"testkit\""),
+        &root.replace("\"util\", \"app\"", "\"util\", \"app\", \"testkit\", \"other\""),
     );
     scratch.write(
+        "other/subrosa.toml",
+        "[package]\nname = \"other\"\n\n[deps]\nutil = { features = [\"loud\"] }\n",
+    );
+    scratch.write("other/src/lib.rs", "compile_error!(\"no open file\");\n");
+    scratch.write(
         "util/subrosa.toml",
-        "[package]\nname = \"util\"\n\n[test-deps]\ntestkit = true\n",
+        "[package]\nname = \"util\"\n\n[features]\nloud = []\n\n[test-deps]\ntestkit = true\n",
+    );
+    let util = fs::read_to_string(scratch.0.join("util/src/lib.rs")).unwrap();
+    scratch.write(
+        "util/src/lib.rs",
+        &format!("{util}#[cfg(feature = \"loud\")]\nfn loud() {{}}\n"),
     );
     scratch.write("testkit/subrosa.toml", "[package]\nname = \"testkit\"\n");
     let testkit = "pub fn value() -> u32 {\n    1\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn value() {\n        \
@@ -340,6 +351,13 @@ fn sr_editor_check_writes_each_rustc_diagnostic_once() {
         (true, some(explain), None, some("failure-note"), (None, None, None)),
         (
             true,
+            some("function `loud` is never used"),
+            some("dead_code"),
+            some("warning"),
+            (file("util/src/lib.rs"), some("5"), some("4")),
+        ),
+        (
+            true,
             some("mismatched types"),
             some("E0308"),
             some("error"),
@@ -362,6 +380,7 @@ fn sr_editor_check_writes_each_rustc_diagnostic_once() {
     );
     scratch.write("testkit/src/lib.rs", &testkit.replace("\"text\"", "1"));
     scratch.write("app/src/main.rs", &main.replace("    let unused = 1;\n", ""));
+    scratch.write("util/src/lib.rs", &util);
     let (code, stdout, stderr) = check(&argument);
     assert_eq!(
         (code, stdout.as_str(), stderr.contains("[SR5003]")),

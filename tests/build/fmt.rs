@@ -311,7 +311,6 @@ fn sr_fmt_stdin_formats_a_standalone_buffer_offline() {
             "max_width",
             "must be a number from 10 for the native formatter",
         ),
-        ("edition = '2018'", "edition", "requires rustfmt"),
         (
             "style_edition = 2024",
             "style_edition",
@@ -430,6 +429,35 @@ fn sr_fmt_formats_each_module_natively() {
         fs::read_to_string(scratch.0.join("util/src/inner/mod.rs")).unwrap(),
         "pub fn   x() {}\n"
     );
+}
+
+/// Contract: the native formatter reads each file with the edition of its crate, also Rust 2015 and 2018. A file
+/// without a crate takes the key `edition`. Catches a refused edition, and a file that another edition reads. Oracle:
+/// pinned rustfmt gives each text. `async` is a name only in Rust 2015, and `z"a"` is a macro input only up to Rust 2018.
+#[test]
+fn sr_fmt_formats_the_old_editions() {
+    let old = [
+        ("2015", "fn async(){}\n", "fn async() {}\n"),
+        ("2018", "fn f(){m!(z\"a\");}\n", "fn f() {\n    m!(z\"a\");\n}\n"),
+    ];
+    let scratch = Scratch::new("fmt-editions");
+    scratch.root(&["util", "app"], NATIVE);
+    let packages = [("util", "util/src/lib.rs"), ("app", "app/src/main.rs")];
+    for ((edition, source, _), (package, file)) in old.into_iter().zip(packages) {
+        let manifest = format!("[package]\nname = \"{package}\"\nedition = \"{edition}\"\n");
+        scratch.write(&format!("{package}/subrosa.toml"), &manifest);
+        scratch.write(file, source);
+    }
+    let output = scratch.sr(&["fmt"]);
+    assert_eq!(output.status.code(), Some(0));
+    for ((edition, source, target), (_, file)) in old.into_iter().zip(packages) {
+        assert_eq!(fs::read_to_string(scratch.0.join(file)).unwrap(), target);
+        let dir = super::scratch::Scratch::new("stdin-edition").unwrap();
+        fs::write(dir.join("rustfmt.toml"), format!("edition = '{edition}'")).unwrap();
+        let mut command = super::support::sr(&dir);
+        let (code, text, error) = formatted(command.args(["--offline", "fmt", "--stdin", "."]), source.as_bytes());
+        assert_eq!((code, text.as_str()), (Some(0), target), "{error}");
+    }
 }
 
 /// Contract: the native `sr fmt` formats a file that a path attribute names in the directory of another package, and the

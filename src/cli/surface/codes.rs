@@ -2049,9 +2049,9 @@ pub(super) const CODES: &[Code] = &[
         code: "SR8202",
         summary: "a formatter setting without a native equivalent",
         explanation: "The native formatter reads the settings of rustfmt 1.12.0 from `rustfmt.toml` or \
-                      `.rustfmt.toml`, and formats Rust 2021 and 2024. The message names a setting that it does not \
-                      support, the values that it supports, and the way to give up that setting. To keep the setting, \
-                      select rustfmt with `[format] engine = \"rustfmt\"` in the root `subrosa.toml`.",
+                      `.rustfmt.toml`. The message names a setting that it does not support, the values that it \
+                      supports, and the way to give up that setting. To keep the setting, select rustfmt with \
+                      `[format] engine = \"rustfmt\"` in the root `subrosa.toml`.",
     },
     Code {
         code: "SR8203",

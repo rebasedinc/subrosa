@@ -353,19 +353,13 @@ fn for_roots(root: &Root, path: &Path, roots: Vec<CrateRoot>) -> Result<(Edition
 
 /// The settings of the crate root `shown`, relative to the root, with `/`: the nearest rustfmt configuration from its
 /// directory up to the root, as the editor reads it. The root `[toolchain] channel` decides whether nightly keys count.
-/// SR8202 for an edition outside launch, or a key that the native formatter does not read.
+/// SR8202 for a key that the native formatter does not read.
 pub(crate) async fn settings(
     cx: &mut impl Reads,
     root: &Root,
     shown: &str,
     edition: Edition,
 ) -> Result<FormatSettings, Failure> {
-    if matches!(edition, Edition::E2015 | Edition::E2018) {
-        let message = format!("`{shown}` uses Rust {}, which requires rustfmt", edition.as_str());
-        return Err(vec![
-            Diagnostic::error("SR8202", message).help("select rustfmt with `[format] engine = \"rustfmt\"`"),
-        ]);
-    }
     let dir = root
         .dir
         .join(Path::new(shown).parent().unwrap_or_else(|| Path::new("")));

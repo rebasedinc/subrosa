@@ -1071,7 +1071,6 @@ pub(crate) async fn format_settings<'d>(
     dirs: impl Iterator<Item = &'d Path>,
     (edition, nightly): (Option<rsc_syntax::Edition>, bool),
 ) -> Result<FormatSettings, Failure> {
-    use rsc_syntax::Edition::{E2015, E2018, E2024};
     let mut settings = rsc_fmt::Settings::new(nightly);
     let mut warning = None;
     for dir in dirs {
@@ -1108,11 +1107,6 @@ pub(crate) async fn format_settings<'d>(
                     warning = Some(ignored.note(format!("`{}` {reason}", key.name)));
                 }
                 Err(reason) => refused.push(migration(reason, report(&reason.to_string()))),
-                Ok(()) if edition.is_none() && key.name == "edition" => {
-                    if matches!(settings.edition(), Some(E2015 | E2018)) {
-                        refused.push(report("requires rustfmt for this edition"));
-                    }
-                }
                 Ok(()) => {}
             }
         }
@@ -1121,7 +1115,9 @@ pub(crate) async fn format_settings<'d>(
         }
         break;
     }
-    let edition = edition.or_else(|| settings.edition()).unwrap_or(E2024);
+    let edition = edition
+        .or_else(|| settings.edition())
+        .unwrap_or(rsc_syntax::Edition::E2024);
     Ok((edition, settings.options(edition), warning))
 }
 

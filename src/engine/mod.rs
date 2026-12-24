@@ -18,8 +18,13 @@
 //! 3. If not, compute it again. If the new fingerprint equals the old one, keep
 //!    `changed_at` (early cutoff), so nothing that read it computes again.
 //!
-//! A query that reads itself, directly or through others, fails with SR9002. A
-//! failed node is never saved, so it computes again on the next run.
+//! A query that reads itself, directly or through others, fails with SR9002.
+//!
+//! A failure holds for its revision only. The node keeps its last value beside
+//! the failure, and the next revision goes on from that value, in the same run
+//! or from the saved state. So a build after a compile error still knows the
+//! build before it. When a computation gives a value in spite of a failed read,
+//! that read drops its last value. So both compute again.
 //!
 //! A computation can also remember a fact that it computed itself, with the
 //! reads that gave it (`Cx::remember`). A later computation recalls the fact
@@ -295,8 +300,8 @@ enum Slot {
     Lowered(rt::Bytes),
     /// In memory, with its encoding.
     Live(Arc<dyn Decoded>, Encoding),
-    /// Its computation failed at `verified_at`.
-    Failed(Value<Failure>),
+    /// Its computation failed at `verified_at`. Beside the failure, the record as it held its last value.
+    Failed(Value<Failure>, Option<Box<Record>>),
 }
 
 /// Where a value's encoding is.
@@ -355,6 +360,41 @@ impl Record {
 
     const fn stamped(&self) -> bool {
         self.stamp.is_some() && self.valued()
+    }
+
+    /// The record of the last value: this one, or the one beside a failure.
+    fn last(&self) -> Option<&Self> {
+        match &self.value {
+            Slot::Empty => None,
+            Slot::Failed(_, last) => last.as_deref(),
+            Slot::Stored(_) | Slot::Lowered(_) | Slot::Live(..) => Some(self),
+        }
+    }
+
+    /// Takes the failure of `revision`. The last value then holds until the revision before it.
+    fn fail(&mut self, failure: Value<Failure>, revision: u32) {
+        let last = match std::mem::replace(&mut self.value, Slot::Empty) {
+            Slot::Empty | Slot::Failed(..) => None,
+            value => Some(Box::new(Self {
+                value,
+                verified_at: self.verified_at.min(revision - 1),
+                ..*self
+            })),
+        };
+        self.value = Slot::Failed(failure, last);
+    }
+
+    /// Ends a failure: the record goes back to its last value, if any.
+    fn recover(&mut self) {
+        if let Slot::Failed(_, last) = &mut self.value
+            && let Some(last) = last.take()
+        {
+            *self = Self {
+                busy: self.busy,
+                forgotten: self.forgotten,
+                ..*last
+            };
+        }
     }
 }
 
@@ -1674,7 +1714,7 @@ impl Engine {
                 .compute(move || B3::record(Domain::Fingerprint, &stored[range]))
                 .await
         } else {
-            B3::record(Domain::Fingerprint, self.value_bytes(id))
+            B3::record(Domain::Fingerprint, self.value_bytes(&self.records[id].value))
         };
         self.records[id].fingerprint = Some(fingerprint);
         fingerprint
@@ -1833,9 +1873,9 @@ impl Engine {
         let mut last: Vec<&[u8]> = vec![&[]; self.kinds.len()];
         for (id, record) in self.records.iter_enumerated() {
             cooperate(turn).await;
-            if !kept[id.index()] {
+            let Some(record) = record.last().filter(|_| kept[id.index()]) else {
                 continue;
-            }
+            };
             let kind = usize::from(record.kind);
             let previous = last[kind];
             let key = self.keys.resolve(record.key);
@@ -1858,7 +1898,7 @@ impl Engine {
                 e = deferred(e, value, *size).await;
                 continue;
             }
-            let value = self.value_bytes(id);
+            let value = self.value_bytes(&record.value);
             e.count(value.len());
             for chunk in value.chunks(INLINE_STATE) {
                 cooperate(turn).await;
@@ -1899,15 +1939,19 @@ impl Engine {
     /// [`WINDOW`] revisions and that [`Engine::forget`] did not mark, or of a query that keeps its records, then each
     /// record that a kept record reads, and only those whose dependencies it keeps. Each is of a kind that `table` writes. An unverified record keeps its last
     /// verified revision. A later run checks each change since that revision. Thus a build and a query of one workspace
-    /// each keep the facts of the other, and a request that no run reads in the window leaves the state.
+    /// each keep the facts of the other, and a request that no run reads in the window leaves the state. A failed record
+    /// counts as the record of its last value.
     async fn kept(&self, turn: &mut Turn, table: &[Option<u32>]) -> Vec<bool> {
         let mut kept = Vec::with_capacity(self.records.len());
         let known = |record: &Record| table[usize::from(record.kind)].is_some();
+        let reads = |record: &Record| record.last().map_or(&[][..], |last| &self.deps[last.deps.range()]);
         for record in self.records.iter() {
             cooperate(turn).await;
-            let recent = (!record.forgotten && self.revision - record.verified_at < WINDOW)
-                || self.kinds[usize::from(record.kind)].kept;
-            kept.push(record.valued() && recent && known(record));
+            kept.push(record.last().is_some_and(|last| {
+                let recent = (!record.forgotten && self.revision - last.verified_at < WINDOW)
+                    || self.kinds[usize::from(record.kind)].kept;
+                recent && known(record)
+            }));
         }
         // When every record stays, every dependency stays too.
         if !kept.contains(&false) {
@@ -1916,8 +1960,8 @@ impl Engine {
         let mut reading: Vec<NodeId> = Id::range(kept.len()).filter(|id| kept[id.index()]).collect();
         while let Some(id) = reading.pop() {
             cooperate(turn).await;
-            for &dep in &self.deps[self.records[id].deps.range()] {
-                if !kept[dep.index()] && self.records[dep].valued() && known(&self.records[dep]) {
+            for &dep in reads(&self.records[id]) {
+                if !kept[dep.index()] && self.records[dep].last().is_some() && known(&self.records[dep]) {
                     kept[dep.index()] = true;
                     reading.push(dep);
                 }
@@ -1928,14 +1972,9 @@ impl Engine {
             changed = false;
             for (id, record) in self.records.iter_enumerated() {
                 cooperate(turn).await;
-                if kept[id.index()] {
-                    for dep in &self.deps[record.deps.range()] {
-                        if !kept[dep.index()] {
-                            kept[id.index()] = false;
-                            changed = true;
-                            break;
-                        }
-                    }
+                if kept[id.index()] && reads(record).iter().any(|dep| !kept[dep.index()]) {
+                    kept[id.index()] = false;
+                    changed = true;
                 }
             }
         }
@@ -1965,8 +2004,8 @@ impl Engine {
         }
     }
 
-    fn value_bytes(&self, id: NodeId) -> &[u8] {
-        match &self.records[id].value {
+    fn value_bytes<'a>(&'a self, value: &'a Slot) -> &'a [u8] {
+        match value {
             Slot::Stored(range) | Slot::Live(_, Encoding::Stored(range)) => self
                 .stored
                 .as_ref()
@@ -1974,7 +2013,7 @@ impl Engine {
                 .get(range.clone())
                 .unwrap_or_default(),
             Slot::Lowered(bytes) => bytes,
-            Slot::Empty | Slot::Failed(_) | Slot::Live(_, Encoding::Deferred(_)) => &[],
+            Slot::Empty | Slot::Failed(..) | Slot::Live(_, Encoding::Deferred(_)) => &[],
         }
     }
 
@@ -2153,7 +2192,7 @@ impl Engine {
             }
             Slot::Stored(range) => (Arc::clone(self.stored.as_ref()?), range.clone()),
             Slot::Lowered(bytes) => return restore(bytes, runtime.buffers(), runtime.graph(), &self.names).ok(),
-            Slot::Empty | Slot::Failed(_) => return None,
+            Slot::Empty | Slot::Failed(..) => return None,
         };
         let (buffers, graph) = (runtime.buffers().clone(), runtime.graph().clone());
         let names = Arc::clone(&self.names);
@@ -2208,7 +2247,7 @@ impl Engine {
                 .downcast::<Held<Q::Value>>()
                 .map(Value)
                 .map_err(|_| internal(format!("two query kinds are named `{}`", Q::NAME))),
-            Slot::Failed(failure) => Err((**failure).clone()),
+            Slot::Failed(failure, _) => Err((**failure).clone()),
             Slot::Empty | Slot::Stored(_) | Slot::Lowered(_) => {
                 Err(internal(format!("`{}` has no value", self.describe(id))))
             }
@@ -2244,7 +2283,7 @@ impl Engine {
                 .downcast_ref::<Held<Option<B3>>>()
                 .map(|held| held.value);
         }
-        let mut d = Decoder::new(self.value_bytes(id));
+        let mut d = Decoder::new(self.value_bytes(&self.records[id].value));
         let reply = Option::<B3>::decode(&mut d)?;
         d.rest().is_empty().then_some(reply)
     }
@@ -2305,10 +2344,10 @@ impl Engine {
     /// it, so the computation needs no decoded key.
     async fn verify(&mut self, runtime: &rt::Context, id: NodeId, key: Option<&dyn Any>) -> Result<(), Failure> {
         cooperate(&mut self.turn).await;
-        let record = &self.records[id];
+        let record = &mut self.records[id];
         if record.verified_at == self.revision {
             return match &record.value {
-                Slot::Failed(failure) => Err((**failure).clone()),
+                Slot::Failed(failure, _) => Err((**failure).clone()),
                 _ => Ok(()),
             };
         }
@@ -2318,9 +2357,10 @@ impl Engine {
                 format!("`{}` depends on itself", self.describe(id)),
             )]);
         }
+        record.recover();
         let kind = self.kinds[usize::from(record.kind)];
         let green = match &record.value {
-            Slot::Empty | Slot::Failed(_) => false,
+            Slot::Empty | Slot::Failed(..) => false,
             _ if kind.verify_value => self.native_same.contains(id),
             _ if kind.input => match record.stamp {
                 Some(row) => self.verify_stamp(runtime, id, row).await,
@@ -2470,11 +2510,6 @@ fn execute<'e, Q: Query>(
             node: id,
         };
         let result = Q::compute(&mut cx, key).await;
-        // No read and no diagnostic: only [`Cx::remember`] gives this fact. The record keeps its last value, so a save
-        // keeps each reader of it with its history. The changed read still stops each use of the value.
-        if cx.deps.is_empty() && matches!(&result, Err(failure) if failure.is_empty()) {
-            return Err(Vec::new());
-        }
         // A miss can read the same inputs before and after the publication lock.
         // Keep the first read in verification order when a bit per node fits within the cost of the list.
         let nodes = cx.engine.records.len();
@@ -2503,8 +2538,8 @@ fn execute<'e, Q: Query>(
 
 /// Records `result` as the value of `id`. The value read `deps`, and it lowered `lowered`. An input gives the `stamp`
 /// of what it read, which it trusts unless `verify_value` holds. An equal fingerprint keeps `changed_at` (early
-/// cutoff). With `traced`, the trace takes a span of the query of that name from that start. Gives the failure of
-/// `result`, or SR0013 when the graph class cannot admit the record.
+/// cutoff). A failure keeps the last value beside it. With `traced`, the trace takes a span of the query of that name
+/// from that start. Gives the failure of `result`, or SR0013 when the graph class cannot admit the record.
 async fn publish<T: Persist + Send + Sync + 'static>(
     engine: &mut Engine,
     runtime: &rt::Context,
@@ -2513,11 +2548,12 @@ async fn publish<T: Persist + Send + Sync + 'static>(
     (deps, lowered, stamp): (&[NodeId], Vec<NodeId>, Option<Stamp>),
     (verify_value, traced): (bool, Option<(&'static str, u64)>),
 ) -> Result<(), Failure> {
-    let old = match engine.records[id].value {
-        Slot::Empty | Slot::Failed(_) => None,
-        Slot::Stored(_) | Slot::Lowered(_) | Slot::Live(..) => Some(engine.fingerprint_of(runtime, id).await),
+    engine.records[id].recover();
+    let old = match result.is_ok() && engine.records[id].valued() {
+        true => Some(engine.fingerprint_of(runtime, id).await),
+        false => None,
     };
-    let (slot, fingerprint, result) = match result {
+    let (value, fingerprint, result) = match result {
         Ok(value) => {
             let graph = runtime.graph().clone();
             let names = Arc::clone(&engine.names);
@@ -2535,13 +2571,13 @@ async fn publish<T: Persist + Send + Sync + 'static>(
                 Some(_) => Some(hash_live(runtime, &engine.names, &value, size).await),
                 None => None,
             };
-            (Slot::Live(value, Encoding::Deferred(size)), fingerprint, Ok(()))
+            (Ok(Slot::Live(value, Encoding::Deferred(size))), fingerprint, Ok(()))
         }
         Err(failure) => {
             let allocated =
                 failure.capacity() * size_of::<Diagnostic>() + failure.iter().map(Diagnostic::allocated).sum::<usize>();
             let held = Value::new(failure.clone(), runtime.graph(), allocated).map_err(resource)?;
-            (Slot::Failed(held), None, Err(failure))
+            (Err(held), None, Err(failure))
         }
     };
     // An input without a stamp runs on each run, and so does one that verifies its value. When it gives its old
@@ -2549,13 +2585,14 @@ async fn publish<T: Persist + Send + Sync + 'static>(
     // fact only after such an input. A new racy stamp alone does not justify writing the state.
     let trusted = stamp.is_some_and(|stamp| !verify_value && !stamp.racy());
     engine.work.changed |= old.is_none() || old != fingerprint || trusted;
-    // A stamp takes its input's row, or a new row before publication.
+    // A stamp takes its input's row, or a new row before publication. The last value beside a failure keeps its row: the
+    // stamp of the failure does not vouch for that value.
     let stamp = match (stamp, engine.records[id].stamp) {
-        (Some(stamp), Some(row)) => {
+        (Some(stamp), Some(row)) if value.is_ok() => {
             engine.stamps[row] = stamp;
             Some(row)
         }
-        (Some(stamp), None) => {
+        (Some(stamp), _) => {
             engine.stamps.room(runtime.graph()).map_err(resource)?;
             Some(engine.stamps.push(stamp))
         }
@@ -2570,7 +2607,19 @@ async fn publish<T: Persist + Send + Sync + 'static>(
     engine.work.computed.push(id);
     let revision = engine.revision;
     engine.deps.extend_from_slice(deps);
+    if value.is_ok() {
+        // This value can come from the failure of a read. An equal value of that read later must count as a change.
+        for &dep in deps {
+            if let Slot::Failed(_, last) = &mut engine.records[dep].value {
+                *last = None;
+            }
+        }
+    }
     let record = &mut engine.records[id];
+    match value {
+        Ok(value) => record.value = value,
+        Err(failure) => record.fail(failure, revision),
+    }
     record.deps = list;
     record.verified_at = revision;
     record.stamp = stamp;
@@ -2578,7 +2627,6 @@ async fn publish<T: Persist + Send + Sync + 'static>(
         record.changed_at = revision;
     }
     record.fingerprint = fingerprint;
-    record.value = slot;
     for lowered in lowered {
         engine.lower(runtime.graph(), lowered);
     }

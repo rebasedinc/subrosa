@@ -4218,6 +4218,25 @@ fn a_new_warning_keeps_the_rebuild_history_of_callers() {
     );
 }
 
+/// Contract: a build after a compile error knows the last good build, so it names the file that changed since then.
+/// Catches a failed build that drops the last good build from the state: the next build then reported `new`.
+/// Oracle: by hand, the edits change one file of `app`.
+#[test]
+fn a_build_after_a_compile_error_knows_the_last_good_build() {
+    let scratch = Scratch::new();
+    let root = scratch.dir.join("one");
+    let main = root.join("app/src/main.rs");
+    let good = fs::read_to_string(&main).unwrap();
+    scratch.build(&root);
+    fs::write(&main, "fn main() { missing() }\n").unwrap();
+    let (broken, _) = scratch.run(&root, Mode::Build);
+    assert_eq!(broken.report.failed, ["app"]);
+    fs::write(&main, format!("{good}\n")).unwrap();
+    let (fixed, _) = scratch.run(&root, Mode::Build);
+    let file = events::Why::File("app/src/main.rs".to_owned());
+    assert_eq!(reasons(&fixed), [("app", file)]);
+}
+
 /// Contract: the reader gets each diagnostic at once. Its wait ends when a diagnostic comes or
 /// the feed ends, and else at its limit.
 /// Catches a wait that lasts to its limit with a diagnostic ready, and a wait that ends at once with nothing to give.

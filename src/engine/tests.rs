@@ -978,6 +978,109 @@ fn an_edit_of_the_command_in_the_tick_of_a_start_shows_no_move() {
     });
 }
 
+/// `Number(path)`: the number in the file at `path`. Each other text is a failure, with the stamp of its file.
+struct Number;
+
+impl Query for Number {
+    const NAME: &'static str = "test-Number";
+    const INPUT: bool = true;
+    type Key = PathBuf;
+    type Value = u64;
+
+    async fn compute(cx: &mut Cx<'_>, path: &PathBuf) -> Result<u64, Failure> {
+        cx.stamp = Some(Stamp::of(&cx.runtime.metadata(path.clone()).await.1.unwrap()));
+        std::fs::read_to_string(path).unwrap().parse().map_err(|_| Vec::new())
+    }
+
+    fn watched(path: PathBuf) -> Option<PathBuf> {
+        Some(path)
+    }
+}
+
+/// `Double(path)`: twice `Number(path)`. It fails with it.
+struct Double;
+
+impl Query for Double {
+    const NAME: &'static str = "test-Double";
+    type Key = PathBuf;
+    type Value = u64;
+
+    async fn compute(cx: &mut Cx<'_>, path: &PathBuf) -> Result<u64, Failure> {
+        Ok(2 * *cx.get::<Number>(path).await?)
+    }
+}
+
+/// `Fallback(path)`: `Number(path)`, or 0 when it fails.
+struct Fallback;
+
+impl Query for Fallback {
+    const NAME: &'static str = "test-Fallback";
+    type Key = PathBuf;
+    type Value = u64;
+
+    async fn compute(cx: &mut Cx<'_>, path: &PathBuf) -> Result<u64, Failure> {
+        Ok(cx.get::<Number>(path).await.map_or(0, |number| *number))
+    }
+}
+
+/// Contract: a failure holds for its revision only. The next revision goes on from the last value, in the same run and
+/// from a saved state. Catches a failure that drops the last value: each fact that read it then computes again, and the
+/// build after a compile error knows no earlier build. Catches a last value that the stamp of the failure vouches for,
+/// as when a new compiler fails its first probe. Catches a value that came from a failure and stays when the read gives
+/// its last value again. Oracle: the number in the file, by hand.
+#[test]
+fn a_failure_holds_for_its_revision_only() {
+    rt::Runtime::new().unwrap().run(async |runtime| {
+        let kinds = &[Kind::of::<Number>(), Kind::of::<Double>(), Kind::of::<Fallback>()];
+        for reload in [false, true] {
+            let scratch = crate::scratch::Scratch::new("failure").unwrap();
+            let path = scratch.join("number");
+            let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+            // An old modification time lets a stamp vouch for its file.
+            let write = |text: &str, minute: u64| {
+                std::fs::write(&path, text).unwrap();
+                let file = std::fs::File::options().write(true).open(&path).unwrap();
+                file.set_modified(hour_ago + Duration::from_secs(60 * minute)).unwrap();
+            };
+            let next = async |mut engine: Engine| {
+                if !reload {
+                    engine.next_revision();
+                    return engine;
+                }
+                let saved = engine.save(runtime, "test", 1, kinds).await.unwrap();
+                load(runtime, saved, "test", kinds, FastMap::default()).await.unwrap()
+            };
+            write("1", 0);
+            let mut engine = Engine::new(runtime, Default::default());
+            assert_eq!(*engine.get::<Double>(runtime, &path).await.unwrap(), 2);
+            write("none", 1);
+            for _ in 0..2 {
+                engine = next(engine).await;
+                let failed = engine.get::<Double>(runtime, &path).await.is_err();
+                assert!(failed, "the file still holds no number, reload: {reload}");
+            }
+            write("1", 2);
+            engine = next(engine).await;
+            let before = engine.work().computed.len();
+            assert_eq!(*engine.get::<Double>(runtime, &path).await.unwrap(), 2);
+            let ran: Vec<String> = (engine.work().computed[before..].iter())
+                .map(|&id| engine.describe(id))
+                .collect();
+            assert_eq!(ran, [format!("test-Number({path:?})")], "reload: {reload}");
+            write("none", 3);
+            engine = next(engine).await;
+            assert_eq!(*engine.get::<Fallback>(runtime, &path).await.unwrap(), 0);
+            write("1", 4);
+            engine = next(engine).await;
+            assert_eq!(
+                *engine.get::<Fallback>(runtime, &path).await.unwrap(),
+                1,
+                "reload: {reload}"
+            );
+        }
+    });
+}
+
 /// The leaf yields after reading an input. Its parent exercises verification cleanup.
 struct Suspended;
 

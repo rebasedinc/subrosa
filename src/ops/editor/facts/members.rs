@@ -18,7 +18,7 @@ use rsc_syntax::{Element, Kind, Literal, NodeKind, SyntaxNode, SyntaxTree};
 use super::{
     Answer, COMPLETIONS, Changes, Completion, Edit, Edition, Facts, PRIMITIVES, Rebound, Saved, Sources, bodies,
     distant,
-    edit::head as item_head,
+    edit::{head as item_head, header, items, type_name},
     edit_of,
     imports::{Importable, Offer},
     own, rank,
@@ -1662,30 +1662,11 @@ impl Facts {
 
 /// The last name of the self type of the innermost `impl` of `tree` that holds byte `at` of `text`.
 pub(super) fn implemented(tree: &SyntaxTree<'_>, text: &str, at: usize) -> Option<String> {
-    let item: SyntaxNode<'_> = (tree.root().descendants())
-        .filter(|node| node.kind() == NodeKind::Item && node.range().start < at && at < node.range().end)
-        .filter(|node| {
-            (node.children()).any(|child| {
-                matches!(child, Element::Token(Kind::Keyword, range) if text.get(range.clone()) == Some("impl"))
-            })
-        })
-        .max_by_key(|node| node.range().start)?;
-    // The names of the head of the impl before its body. After `for`, the self type starts again.
-    let mut name = None;
-    let mut depth = 0_usize;
-    for (kind, range) in item.tokens() {
-        let token = text.get(range).unwrap_or_default();
-        match kind {
-            Kind::Punct(b'{') if depth == 0 => break,
-            Kind::Punct(b'<') => depth += 1,
-            Kind::Punct(b'>') => depth = depth.saturating_sub(1),
-            Kind::Keyword if token == "for" && depth == 0 => name = None,
-            Kind::Keyword if token == "where" && depth == 0 => break,
-            Kind::Ident | Kind::RawIdent if depth == 0 => name = Some(token.to_owned()),
-            _ => {}
-        }
-    }
-    name
+    let (_, this) = (items(tree).into_iter())
+        .filter(|item| item.range().start < at && at < item.range().end)
+        .filter_map(header)
+        .next_back()?;
+    text.get(type_name(this)?).map(str::to_owned)
 }
 
 /// The path `names` at byte `at` of `tree`, whose first name takes the path of the `use` of the text that binds it, one

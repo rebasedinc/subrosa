@@ -187,7 +187,7 @@ impl<'t> Side<'t> {
 }
 
 /// The items of a syntax tree, in source order.
-fn items<'t>(tree: &'t SyntaxTree<'_>) -> Vec<SyntaxNode<'t>> {
+pub(super) fn items<'t>(tree: &'t SyntaxTree<'_>) -> Vec<SyntaxNode<'t>> {
     (tree.root().descendants())
         .filter(|node| node.kind() == NodeKind::Item)
         .collect()
@@ -249,6 +249,28 @@ pub(super) fn head(item: SyntaxNode<'_>) -> (&[u8], Option<&[u8]>) {
         }
     }
     (kind, None)
+}
+
+/// The trait that the `impl` `item` implements, when it names one, and its self type.
+pub(super) fn header(item: SyntaxNode<'_>) -> Option<(Option<SyntaxNode<'_>>, SyntaxNode<'_>)> {
+    let mut types = item.child_nodes().filter(|node| node.kind() == NodeKind::Type);
+    let first = types.next().filter(|_| head(item).0 == b"impl")?;
+    Some(types.next().map_or((None, first), |this| (Some(first), this)))
+}
+
+/// The bytes of the last name of the path of the type `ty`, also behind a reference. Another type, such as a tuple, has
+/// none.
+pub(super) fn type_name(ty: SyntaxNode<'_>) -> Option<Range<usize>> {
+    let inner = ty.child_nodes().next()?;
+    let names = inner.children().filter_map(|child| match child {
+        Element::Token(Kind::Ident | Kind::RawIdent, range) => Some(range),
+        Element::Token(..) | Element::Node(_) => None,
+    });
+    match inner.kind() {
+        NodeKind::Path => names.last(),
+        NodeKind::Type if ty.text().starts_with(b"&") => type_name(inner),
+        _ => None,
+    }
 }
 
 /// The names that `item` declares: its own name, each variant of an enum, and each name of a `use`. Each item inside

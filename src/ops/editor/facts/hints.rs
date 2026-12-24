@@ -15,7 +15,7 @@ use rsc_syntax::{Element, Kind, NodeKind, SyntaxNode, SyntaxTree};
 use super::{
     super::syntax::Document,
     Answer, Change, Changes, Edit, Facts, Open, Position, Symbol, bodies,
-    edit::{head, holds, members, words},
+    edit::{head, header, holds, members, type_name, words},
     edit_of,
     members::{Callee, Ty, callee, name_of, punct, significant},
 };
@@ -140,8 +140,7 @@ impl<'t> Source<'t> {
                     let block =
                         (node.child_nodes().find(|child| child.kind() == NodeKind::Block)).map(SyntaxNode::range);
                     let block = block.or_else(|| members(node).map(|inside| inside.start - 1..inside.end + 1));
-                    let end = block.and_then(|block| Some((self.end(&block)?, block.start)));
-                    found.extend(end.map(|(at, open)| (at, self.item(node, open))));
+                    found.extend(block.and_then(|block| Some((self.end(&block)?, self.item(node)))));
                 }
                 NodeKind::Expression | NodeKind::Statement => self.blocks(node, &mut found),
                 NodeKind::TokenTree if node.text().ends_with(b"}") => {
@@ -159,42 +158,24 @@ impl<'t> Source<'t> {
             .collect()
     }
 
-    /// The head of `item`, whose block starts at byte `open`: a function with its qualifiers, a module, a trait, a
-    /// constant, a static, or an `impl` with the name of its trait and its type.
-    fn item(&self, item: SyntaxNode<'_>, open: usize) -> String {
+    /// The head of `item`: a function with its qualifiers, a module, a trait, a constant, a static, or an `impl` with the
+    /// name of its trait and its type.
+    fn item(&self, item: SyntaxNode<'_>) -> String {
+        if let Some((of, this)) = header(item) {
+            let of = of.and_then(type_name).map(|of| format!("{} for ", self.trimmed(of)));
+            let this = shown(self.trimmed(this.range()));
+            return format!("impl {}{}", of.unwrap_or_default(), this.unwrap_or_default());
+        }
         let (kind, name) = head(item);
         let [kind, name] = [kind, name.unwrap_or(b"_")].map(|word| std::str::from_utf8(word).unwrap_or_default());
-        let tokens = || {
-            (item.children()).filter_map(|child| match child {
-                Element::Token(Kind::Keyword, range) => Some((self.trimmed(range.clone()), range)),
-                Element::Token(..) | Element::Node(_) => None,
-            })
-        };
-        if kind != "impl" {
-            let qualifiers = tokens().take_while(|(word, _)| *word != kind);
-            let shown = qualifiers.filter(|(word, _)| kind == "fn" && matches!(*word, "async" | "const" | "unsafe"));
-            let shown: String = shown.flat_map(|(word, _)| [word, " "]).collect();
-            return format!("{shown}{kind} {name}");
-        }
-        let node = |kind| {
-            item.child_nodes()
-                .find(|child| child.kind() == kind)
-                .map(SyntaxNode::range)
-        };
-        let start = tokens()
-            .find(|(word, _)| *word == "impl")
-            .map_or(open, |(_, range)| range.end);
-        let start = node(NodeKind::Generics).map_or(start, |generics| generics.end);
-        let end = node(NodeKind::Where).map_or(open, |bounds| bounds.start);
-        let ty = |range| shown(self.trimmed(range)).unwrap_or_default();
-        match tokens().find(|(word, range)| *word == "for" && range.start > start) {
-            Some((_, of)) => {
-                let name = self.trimmed(start..of.start).split('<').next().unwrap_or_default();
-                let name = name.rsplit("::").next().unwrap_or_default();
-                format!("impl {name} for {}", ty(of.end..end))
-            }
-            None => format!("impl {}", ty(start..end)),
-        }
+        let words = (item.children()).filter_map(|child| match child {
+            Element::Token(Kind::Keyword, range) => Some(self.trimmed(range)),
+            Element::Token(..) | Element::Node(_) => None,
+        });
+        let shown = (words.take_while(|word| *word != kind))
+            .filter(|word| kind == "fn" && matches!(*word, "async" | "const" | "unsafe"));
+        let shown: String = shown.flat_map(|word| [word, " "]).collect();
+        format!("{shown}{kind} {name}")
     }
 
     /// Adds the place and the label of each long block of the loop, the branch, the `match` or the `let … else` `node`.

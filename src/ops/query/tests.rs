@@ -5006,6 +5006,9 @@ fn only_a_pass_that_a_build_asked_for_takes_its_compiler_state() {
             while !crate::sys::fs::held(&store.gc("run")) {
                 rt::sleep(Duration::from_millis(5)).await;
             }
+            // Each file worker is free during the pass, so a batch that takes all of them ends.
+            let mut paths = std::iter::repeat_n(scratch.root.clone(), rt::STAT_INPUT_BATCH);
+            assert_eq!(runtime.metadata_many(&mut paths).await.len(), rt::STAT_INPUT_BATCH);
             let asked = room.ask();
             drop(growth);
             let held = store.clone();

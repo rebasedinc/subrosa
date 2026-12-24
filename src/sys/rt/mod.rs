@@ -182,7 +182,7 @@ impl Runtime {
         let turn = Arc::clone(&inline);
         let mut builder = runtime::Builder::new_current_thread();
         builder
-            .max_blocking_threads(WORKERS + COMPUTE_WORKERS)
+            .max_blocking_threads(WORKERS + COMPUTE_WORKERS + 1)
             // Tokio stops a worker after 10 s with no job, and a build waits longer than that for rustc.
             .thread_keep_alive(Duration::MAX)
             .thread_name("sr-worker")
@@ -198,6 +198,7 @@ impl Runtime {
             handle: inner.handle().clone(),
             slots: Arc::new(Semaphore::new(WORKERS)),
             compute: Arc::new(Semaphore::new(COMPUTE_WORKERS)),
+            evictor: Arc::new(Semaphore::new(1)),
             buffers: Budget::class(&account, BUFFER_BYTES, "file", false),
             state: Budget::class(&account, BUFFER_BYTES, "state", true),
             graph: Budget::class(&account, GRAPH_BYTES, "graph", false),
@@ -335,6 +336,8 @@ pub struct Context {
     handle: runtime::Handle,
     slots: Arc<Semaphore>,
     compute: Arc<Semaphore>,
+    /// The one pass of the evictor. It can take seconds, and a batch waits for each file worker.
+    evictor: Arc<Semaphore>,
     buffers: Budget,
     state: Budget,
     graph: Budget,
@@ -458,6 +461,11 @@ impl Context {
         work: impl FnOnce() -> T + Send + 'static,
     ) -> T {
         self.submit(&self.slots, "state", bytes <= INLINE_BYTES, work).await
+    }
+
+    /// Runs a pass of the evictor on its own thread, so no other job waits for it.
+    pub(crate) async fn evict<T: Send + 'static>(&self, pass: impl FnOnce() -> T + Send + 'static) -> T {
+        self.submit(&self.evictor, "evict", false, pass).await
     }
 
     /// Runs `work` on a worker without waiting for it. The root waits for it before it exits.

@@ -229,7 +229,7 @@ pub(super) async fn headroom(
 }
 
 /// The output of `work`, a build of the command of `request`, while the evictor frees room in `store` beside it
-/// ([`evict`]). The end of `work` drops the evictor. A pass that runs then ends on its file worker.
+/// ([`evict`]). The end of `work` drops the evictor. A pass that runs then ends on its thread.
 pub(super) async fn beside<T>(
     runtime: &rt::Context,
     (store, budget, request): (&Store, Budgets, &Request<'_>),
@@ -248,8 +248,8 @@ pub(super) async fn beside<T>(
 /// budget past the store after the last pass, so a store that no pass can bring down does not scan again at once. The
 /// pass removes items until the store is at 90% of its budget, and below that by what the filesystem lacks of twice its
 /// floor ([`Store::evict`]). Above the floor, a pass keeps the slots of each live workspace, unless a build asks for
-/// room. It runs on a file worker, beside the build, and skips while another sweep holds the store. It never ends: its
-/// caller drops it. A pass that runs then ends on its worker, and the close of the command waits for it ([`PASS`]).
+/// room. It runs on its own thread, beside the build, and skips while another sweep holds the store. It never ends: its
+/// caller drops it. A pass that runs then ends on its thread, and the close of the command waits for it ([`PASS`]).
 async fn evict(
     runtime: &rt::Context,
     (store, budget, request): (&Store, Budgets, &Request<'_>),
@@ -283,7 +283,7 @@ async fn evict(
                 grown = store.growing();
                 let held = store.clone();
                 let evicted = runtime
-                    .blocking(usize::MAX, move || {
+                    .evict(move || {
                         let _pass = PASS.lock();
                         let _run = held.try_run_lock()?;
                         crate::toolchain::inventory::protect(&held, &mut roots)?;

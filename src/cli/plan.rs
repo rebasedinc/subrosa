@@ -571,6 +571,8 @@ pub(super) async fn run(
     command
         .args(&parsed.rest)
         .envs(program.vars(|name| std::env::var_os(name)));
+    #[cfg(unix)]
+    crate::sys::process::direct(&mut command, std::env::vars_os());
     Ok(super::Program { command, guard })
 }
 

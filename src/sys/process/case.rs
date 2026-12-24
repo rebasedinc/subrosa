@@ -10,13 +10,12 @@ use std::{
     },
     path::Path,
     process::ExitStatus,
-    ptr,
     sync::atomic::{AtomicBool, Ordering},
 };
 
 use tokio::signal::unix::{SignalKind, signal};
 
-use super::{Pipe, ProcessSpec};
+use super::{Pipe, ProcessSpec, unix::Image};
 
 /// Either child returns its exit status to the same tree supervisor.
 pub(super) enum Running {
@@ -134,32 +133,10 @@ pub(super) fn spawn(
     }
     let group = group.map(File::open).transpose()?;
     let dir = CString::new(spec.dir.as_os_str().as_bytes())?;
-    let program = CString::new(spec.program.as_os_str().as_bytes())?;
-    let args: Vec<_> = spec
-        .args
-        .iter()
-        .map(|argument| CString::new(argument.as_bytes()))
-        .collect::<Result<_, _>>()?;
-    // execvp runs an executable text file without a shebang through the shell.
-    let argv: Vec<_> = [c"/bin/sh".as_ptr(), program.as_ptr()]
-        .into_iter()
-        .chain(args.iter().map(|s| s.as_ptr()))
-        .chain([ptr::null()])
-        .collect();
-    let original = argv[1..].as_ptr();
-    // Command keeps the last value of each name.
-    let names: std::collections::BTreeMap<_, _> = env.iter().map(|(key, value)| (key, value)).collect();
-    let vars: Vec<_> = names
-        .into_iter()
-        .map(|(key, value)| {
-            let mut entry = Vec::with_capacity(key.len() + value.len() + 1);
-            entry.extend_from_slice(key.as_bytes());
-            entry.push(b'=');
-            entry.extend_from_slice(value.as_bytes());
-            CString::new(entry)
-        })
-        .collect::<Result<_, _>>()?;
-    let envp: Vec<_> = vars.iter().map(|s| s.as_ptr()).chain([ptr::null()]).collect();
+    let image = Image::new(
+        std::iter::once(spec.program.as_os_str()).chain(spec.args.iter().map(OsString::as_os_str)),
+        env.iter().map(|(name, value)| (name.as_os_str(), value.as_os_str())),
+    )?;
     let null = super::null_file()?.as_raw_fd();
     let stdout = spec.stdout.then(std::io::pipe).transpose()?;
     let out = stdout.as_ref().map_or(null, |(_, w)| w.as_raw_fd());
@@ -235,11 +212,7 @@ pub(super) fn spawn(
                 if let Some(inherit) = &mut inherit {
                     inherit()?;
                 }
-                libc::execve(program.as_ptr(), original, envp.as_ptr());
-                if io::Error::last_os_error().raw_os_error() == Some(libc::ENOEXEC) {
-                    libc::execve(c"/bin/sh".as_ptr(), argv.as_ptr(), envp.as_ptr());
-                }
-                Err(io::Error::last_os_error())
+                Err(image.execute())
             };
             let errno = setup()
                 .err()

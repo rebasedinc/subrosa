@@ -1681,6 +1681,25 @@ fn a_replaced_program_waits_for_a_writer() {
     assert!(result.cleaned);
 }
 
+/// Contract: the kernel decides which file is a program. A file that it refuses, such as the test binary of another
+/// target, does not start. Catches the shell of `execvp`, which runs such a file as a script and can end with success.
+/// Oracle: `execve(2)`, which gives `ENOEXEC` for a file of no known format.
+#[cfg(unix)]
+#[test]
+fn a_file_that_the_kernel_refuses_does_not_start() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = crate::scratch::Scratch::new("process-refused").unwrap();
+    let file = dir.join("module.wasm");
+    fs::write(&file, "exit 0\n").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    let child = spec(file.to_str().unwrap(), &[]);
+    let refused = Runtime::new().unwrap().run(async |context| {
+        let token = context.tokens().acquire().await.unwrap();
+        run(context, &child, &token, std::future::pending(), |_| {}).await.err()
+    });
+    assert_eq!(refused.and_then(|error| error.raw_os_error()), Some(libc::ENOEXEC));
+}
+
 /// Contract (`process::found`): a name of more than one component is a path as written, from the current directory,
 /// and takes no search of `PATH`. Catches a search of `PATH` for such a path, which finds another program or none.
 /// Oracle: Cargo and nextest run each test in the root of its package, which holds `src/main.rs`.

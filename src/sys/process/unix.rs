@@ -235,6 +235,10 @@ impl Tree {
                 });
             }
         }
+        // The variables of `command` are complete ([`command`]).
+        if !helper {
+            direct(command.as_std_mut(), std::iter::empty());
+        }
         let child = command.spawn()?;
         let group = child
             .id()
@@ -427,6 +431,75 @@ pub(super) fn prepare(observer: &super::Observation, original: Option<&OsStr>) -
     Ok(Some(path))
 }
 
+/// A program, its arguments and its variables, as `execve` takes them.
+pub(super) struct Image {
+    argv: Vec<*const libc::c_char>,
+    envp: Vec<*const libc::c_char>,
+    _text: [Vec<CString>; 2],
+}
+
+// SAFETY: the pointers name the text that the image owns, and nothing changes it.
+#[expect(unsafe_code, reason = "a hook between fork and exec holds the image")]
+unsafe impl Send for Image {}
+// SAFETY: as above.
+#[expect(unsafe_code, reason = "a hook between fork and exec holds the image")]
+unsafe impl Sync for Image {}
+
+impl Image {
+    /// The first of `args` is the program. The last value of a variable counts, as in `Command`.
+    pub(super) fn new<'a>(
+        args: impl Iterator<Item = &'a OsStr>,
+        vars: impl Iterator<Item = (&'a OsStr, &'a OsStr)>,
+    ) -> io::Result<Self> {
+        let vars: std::collections::BTreeMap<_, _> = vars.collect();
+        let args = args
+            .map(|arg| CString::new(arg.as_bytes()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let vars = (vars.into_iter())
+            .map(|(name, value)| CString::new([name.as_bytes(), b"=", value.as_bytes()].concat()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let pointers = |text: &[CString]| {
+            (text.iter().map(|text| text.as_ptr()))
+                .chain([std::ptr::null()])
+                .collect()
+        };
+        Ok(Self {
+            argv: pointers(&args),
+            envp: pointers(&vars),
+            _text: [args, vars],
+        })
+    }
+
+    /// Runs the program in place of this process, and gives why it does not start. The `execvp` of std gives a file
+    /// that the kernel refuses to `/bin/sh`, which would run the test binary of another target as a script.
+    pub(super) fn execute(&self) -> io::Error {
+        // SAFETY: each list ends with null and names text that the image owns. `execve` is async-signal-safe.
+        #[expect(unsafe_code, reason = "a foreign call")]
+        unsafe {
+            libc::execve(self.argv[0], self.argv.as_ptr(), self.envp.as_ptr());
+        }
+        io::Error::last_os_error()
+    }
+}
+
+/// Makes [`Image::execute`] the last step of the start of `command`, which gets the variables `env` and its own. Call it
+/// after each other change of `command`.
+pub(crate) fn direct(command: &mut std::process::Command, env: impl Iterator<Item = (OsString, OsString)>) {
+    let env: Vec<(OsString, OsString)> = env
+        .filter(|(name, _)| !command.get_envs().any(|(own, _)| own == name))
+        .collect();
+    let vars = (env.iter().map(|(name, value)| (name.as_os_str(), value.as_os_str())))
+        .chain(command.get_envs().filter_map(|(name, value)| Some((name, value?))));
+    let args = std::iter::once(command.get_program()).chain(command.get_args());
+    // The start itself reports a text that holds a NUL.
+    let Ok(image) = Image::new(args, vars) else { return };
+    // SAFETY: the hook runs last in the child of a fork, or in place of this process. It allocates nothing.
+    #[expect(unsafe_code, reason = "a hook between fork and exec")]
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(command, move || Err(image.execute()));
+    }
+}
+
 pub(super) fn command(
     spec: &super::ProcessSpec,
     env: &[(OsString, OsString)],
@@ -613,6 +686,7 @@ pub fn helper() -> Option<std::process::ExitCode> {
         }
     };
     crate::sys::rt::default_interrupts();
+    direct(&mut command, std::env::vars_os());
     let error = command.exec();
     failed(format!("cannot start `{}`: {error}", Path::new(&program).display()))
 }

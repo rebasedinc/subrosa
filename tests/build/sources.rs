@@ -550,7 +550,9 @@ fn main() {
 /// store ([`bundle`]). Catches a path of the store in a final file: in the panic location of a dependency, in a split
 /// debug file name of Linux, or in a member of a dSYM. Catches a dSYM with no debug data of a dependency. Oracle: the
 /// bytes of the first build, the path of each store and each root, which no final file may hold, and the remapped
-/// source of the dependency, which each dSYM names. Windows is not checked.
+/// source of the dependency, which each dSYM names. One store is below its root, as a cache of GitLab CI needs, and the
+/// program prints the name of a file that its build script wrote. Catches a name of that file which tells where the
+/// store is. Windows is not checked.
 #[cfg(not(windows))]
 #[test]
 fn a_build_for_ci_gives_equal_bytes_in_each_store() {
@@ -571,7 +573,7 @@ fn a_build_for_ci_gives_equal_bytes_in_each_store() {
     let index = format!("index={}", scratch.0.join("registry").display());
     let mut built = Vec::new();
     // The two stores and the two roots differ in length, so no equal-length path can hide in the bytes.
-    for (store, root) in [("store-a", "one"), ("store-bb", "two-two")] {
+    for (store, root) in [("r/one/store-a", "one"), ("store-bb", "two-two")] {
         let tree = format!("../{store}/src-v1/leaf-1.0.0-{}", "1".repeat(32));
         scratch.write(
             &format!("{tree}/Cargo.toml"),
@@ -587,7 +589,12 @@ fn a_build_for_ci_gives_equal_bytes_in_each_store() {
         );
         scratch.write(
             &format!("{root}/src/main.rs"),
-            "fn main() {\n    println!(\"{}\", leaf::half(4));\n}\n",
+            "include!(concat!(env!(\"OUT_DIR\"), \"/made.rs\"));\n\nfn main() {\n    println!(\"{} {MADE}\", leaf::half(4));\n}\n",
+        );
+        scratch.write(
+            &format!("{root}/build.rs"),
+            "fn main() {\n    let made = std::env::var(\"OUT_DIR\").unwrap() + \"/made.rs\";\n    \
+             std::fs::write(made, \"const MADE: &str = file!();\").unwrap();\n}\n",
         );
         let store = format!("store={}", real.join(store).display());
         let mut build = scratch.command(&["--set", &store, "--set", &index, "build"]);
@@ -619,7 +626,7 @@ fn a_build_for_ci_gives_equal_bytes_in_each_store() {
         }
         built.push(files);
     }
-    for path in ["store-a", "store-bb", "r/one", "r/two-two"] {
+    for path in ["store-bb", "r/one", "r/two-two"] {
         let path = real.join(path).display().to_string();
         for (name, bytes) in built.iter().flatten() {
             let held = bytes.windows(path.len()).any(|window| window == path.as_bytes());

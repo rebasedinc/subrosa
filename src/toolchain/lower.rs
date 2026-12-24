@@ -925,7 +925,8 @@ impl Lowering {
         }
         // A fixed parent prefix keeps rustc's incremental session when a script writes a new tree.
         // Each generation has its own source name even when one compile includes files from both.
-        // Each other compile gets the canonical name below `target`. Both mappings take precedence over the root.
+        // Each other compile gets the canonical name below `target`. Both mappings take precedence over the prefix of the
+        // root.
         self.generated_prefix(unit, out);
         if let Some(run) = self.run_of[unit]
             && self.versioned_run(unit).is_none()
@@ -1806,16 +1807,16 @@ impl Lowering {
 
     /// Whether the compiler can load a snapshot from a different worktree. The option of the remap needs a nightly, or
     /// the permission that a stable compiler has for the fact collector.
+    /// rustc prefers that option to each `--remap-path-prefix`. With a store below the root, it thus renames the files
+    /// of a build script, so a compile with no slot takes the prefix of the root.
     /// A native MSVC slot supplies the same relative spelling for its output and its CodeView remap.
     /// Only a link needs the managed entry, so the compile of a library has one invocation under each entry program.
     /// A Linux split debug object keeps its original name in the store.
     pub(crate) fn seeds(&self, units: &Units, names: &Interner, unit: usize) -> bool {
         let u = &units.units[self.twin(unit)];
-        (self.remap_cwd || self.collects(units, names, unit))
-            && (!self.msvc_debug(units, unit)
-                || (self.msvc_entry || !linked(u))
-                    && self.managed_msvc(unit, u)
-                    && self.incremental(units, names, unit))
+        self.incremental(units, names, unit)
+            && (self.remap_cwd || self.collects(units, names, unit))
+            && (!self.msvc_debug(units, unit) || (self.msvc_entry || !linked(u)) && self.managed_msvc(unit, u))
     }
 
     /// Whether this compile emits MSVC debug records that name its output. A check emits none.

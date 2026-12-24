@@ -395,13 +395,13 @@ fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
         let (action, tree) = a[1].split_once(' ').unwrap();
         assert_eq!(
             tree,
-            "b3:e5a128a208147e2469d6f2f328d5f251540893935d0edeb8c3cacadd79afa9d7"
+            "b3:089b41a5e965c6429ce9c5caa996c39ec4a45b4ed34c0c435e1be71017334a64"
         );
         let system = subrosa::digest::B3::of(&fs::read("/System/Library/CoreServices/SystemVersion.plist").unwrap());
         if system.to_string() == "b3:0f11d45c417e61aeb5a0f34aa1e8d0eac4a02c7f2e341b797585fe3cf911f7d4" {
             assert_eq!(
                 action,
-                "b3:84f6b7335a9f19c950b36f6b8f3c53b9ab133643e030389b1331a79ecf793a9b"
+                "b3:ce7838583d712abea3ccdb5d0a15c865460260b23b6279678cdd6708c1b2fee5"
             );
         } else {
             eprintln!("Team release fixture on {system}: {action} {tree}");

@@ -25,7 +25,10 @@ use crate::{
     plan::{Lowered, Plan, Request},
     project::Root,
     store::{Look, Purity, Recorded, Store},
-    sys::fs::At,
+    sys::{
+        fs::At,
+        process::{ProcessResult, Status},
+    },
     toolchain::Mode,
 };
 
@@ -37,9 +40,29 @@ pub(super) const AGAIN: &str = "again";
 #[derive(Debug)]
 pub(super) struct Again {
     pub(super) saved: Arc<Recorded>,
-    /// The output directory of the second run and what the comparison gave, once it ended. A build script that failed
-    /// in it differs.
+    /// The output directory of the second run and what the comparison gave, once it ended. A run that failed differs.
+    /// One that a signal or a limit ended is unverified.
     pub(super) compared: Option<(String, io::Result<(Verdict, u64)>)>,
+}
+
+impl Again {
+    /// Takes the end of the process of the second run in `dir`, before its retry, its comparison or its failure. An end by
+    /// a signal or a limit shows nothing about the saved result.
+    pub(super) fn ended(&mut self, result: &ProcessResult, dir: &str) {
+        let cut = super::exhausted(result.memory)
+            .or_else(|| (!matches!(result.status, Status::Exited(_))).then(|| result.status.ended(None)));
+        self.compared = cut.map(|cut| {
+            let reason = format!("its second run did not finish: {cut}");
+            (dir.to_owned(), Ok((Verdict::Unverified(reason), 0)))
+        });
+    }
+
+    /// Takes the failure of the second run as its difference `shown`, which keeps the output directory `dir`.
+    pub(super) fn failed(&mut self, dir: &mut Option<String>, shown: Vec<String>) {
+        if self.compared.is_none() {
+            self.compared = dir.take().map(|dir| (dir, Ok((Verdict::Differed(shown), 0))));
+        }
+    }
 }
 
 /// What the second run of a reused action shows.
@@ -172,16 +195,8 @@ impl Query for Repeated {
         let started = Instant::now();
         let weights = (&weights.0[..], &weights.1[..], &weights.2[..]);
         let mut errors = schedule::run(&mut exec, cx, weights, (false, None)).await;
-        report(cx, |report| std::mem::swap(report, &mut other));
+        report(cx, |report| *report = other);
         errors.extend(exec.end(cx.runtime()).await);
-        let failed = |index: usize| {
-            let mut given = other.rendered.iter().filter(|given| given.action as usize == index);
-            let error = given.find(|given| given.reported.is_error())?;
-            Some(Verdict::Differed(vec![format!(
-                "the second run failed: {}",
-                error.reported.message()
-            )]))
-        };
         let mut results = Vec::new();
         for (index, done) in exec.done.iter().enumerate() {
             let Some(done) = done else { continue };
@@ -189,9 +204,7 @@ impl Query for Repeated {
             let verdict = match (exec.again.remove(&index), unverified.get(&index)) {
                 (None, None) => continue,
                 (None, Some(reason)) => Verdict::Unverified((*reason).to_owned()),
-                (Some(Again { compared: None, .. }), _) => {
-                    failed(index).unwrap_or_else(|| Verdict::Unverified("its second run did not end".to_owned()))
-                }
+                (Some(Again { compared: None, .. }), _) => Verdict::Unverified("its second run did not end".to_owned()),
                 (
                     Some(Again {
                         compared: Some((_, Err(error))),

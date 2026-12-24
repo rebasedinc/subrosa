@@ -1767,8 +1767,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 {
                     let mut shown = vec![format!("the second run failed: {}", error.message)];
                     shown.extend(error.notes.iter().cloned());
-                    let dir = self.unpublished.dirs[index].take();
-                    again.compared = dir.map(|dir| (dir, Ok((Verdict::Differed(shown), 0))));
+                    again.failed(&mut self.unpublished.dirs[index], shown);
                 }
                 let rejected = self.exec.rejected.remove(&index);
                 let failure = PendingFailure {
@@ -2200,6 +2199,9 @@ impl<'r> Turn<'_, '_, '_, 'r> {
         if !std::mem::replace(&mut self.schedule.nodes[index].ran, true) {
             report(self.cx, |report| report.ran += 1);
         }
+        if let (Ok(result), Some(again)) = (&ended, self.exec.again.get_mut(&index)) {
+            again.ended(result, &miss.dir);
+        }
         let (unit, run) = self.exec.lowering.unit(index);
         // A failed check can supply diagnostics only for the kind of check that ran.
         let rejected = |result: &ProcessResult| {
@@ -2250,16 +2252,28 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 process: false,
                 unsaid: Vec::new(),
             },
-            Ok(result) => PendingFailure {
-                errors: Vec::new(),
-                process: true,
-                unsaid: super::exhausted(result.memory)
+            Ok(result) => {
+                let error = emitted.rendered.iter().find(|given| given.is_error());
+                let error = error.map(|error| format!("failed: {}", error.message()));
+                let unsaid: Vec<_> = super::exhausted(result.memory)
                     .or_else(|| emitted.unsaid(result.status))
                     .into_iter()
                     .chain(self.exec.refusal(index, &refused))
                     .chain(omitted(self.cx, false, &missing))
-                    .collect(),
-            },
+                    .collect();
+                if let Some(again) = self.exec.again.get_mut(&index) {
+                    let shown = error
+                        .iter()
+                        .chain(&unsaid)
+                        .map(|shown| format!("the second run {shown}"));
+                    again.failed(&mut self.unpublished.dirs[index], shown.collect());
+                }
+                PendingFailure {
+                    errors: Vec::new(),
+                    process: true,
+                    unsaid,
+                }
+            }
         };
         self.schedule.failure(index, failure, self.exec.provisional(index));
         self.retire(index, token);

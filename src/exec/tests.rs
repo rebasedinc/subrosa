@@ -8122,7 +8122,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (544, "eae0095fe70433da58d06ed8dd8f033a736b2293330d4ae46a5922f0482b75ce");
+    const PINNED: (u32, &str) = (545, "c7294948423fbe14f909c74eee57e671cf2b2450c8c574e39a391557b4677ea2");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),

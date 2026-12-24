@@ -55,12 +55,12 @@ The second runs change no saved result and no file in `target/`.
 2. Read one `verified` record for each reused unit. Match `package`, `crate`, `kind` and `run`, which marks the run of a build script.
    `outcome` is `matched`, `differed` or `unverified`. `result` names the saved directory.
    A difference adds `differences` and the kept `second` directory. Each file in `differences` is a path below both directories.
-   When the second run fails, `differences` holds its error. After a failed compile, `second` is absent.
+   When the second run fails, `differences` holds its error.
    An unverified unit adds `reason`.
 3. Read the final `verification` counts: `matched`, `differed`, `unverified`, compared `bytes` and `us` of the second runs.
 
 - On `SR5084` or positive `differed`, stop. Keep both directories. Investigate before trusting the saved result.
 - Report full agreement only on exit 0 with `matched > 0`, `differed = 0` and `unverified = 0`.
 - An unverified unit fails nothing and proves nothing. Causes include a changed input, an incomplete trace, a team store result,
-  a Windows link from another worktree and a Linux link with split debug files.
+  a second run that a signal or the memory limit ended, a Windows link from another worktree and a Linux link with split debug files.
 - A unit that compiled in this command has no record.

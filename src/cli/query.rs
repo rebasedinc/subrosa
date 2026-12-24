@@ -61,6 +61,7 @@ impl Inputs {
             counts: &self.counts,
             locked: false,
             held: None,
+            worker: query::Worker::Never,
         }
     }
 }
@@ -531,7 +532,7 @@ impl Operation {
             .flatten()
             .map(Stream::start);
         Self {
-            started: Instant::now(),
+            started: environment.started(),
             live,
             stream,
             format,

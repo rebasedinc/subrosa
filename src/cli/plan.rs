@@ -969,6 +969,7 @@ async fn build(
     let request = Request {
         locked: parsed.flag("locked"),
         held: ci.map(|ci| &ci.held),
+        worker: environment.worker,
         ..inputs.request()
     };
     // `sr fuzz` names its own work, as `sr doc` does.
@@ -1150,11 +1151,21 @@ async fn build(
         }
     };
     let elapsed = operation.end();
-    for warning in (answer.warnings.iter()).chain(answer.result.iter().flat_map(|run| &run.warnings)) {
+    // The worker gives the warnings of a build that it takes.
+    let kept = answer.result.iter().filter(|run| !run.handed);
+    for warning in (answer.warnings.iter()).chain(kept.flat_map(|run| &run.warnings)) {
         super::report(stderr, stdout, warning, format, environment);
     }
     super::lock::report(&answer.resolved, false, format, environment, (stdout, stderr));
     let mut run = answer.result.map_err(|errors| (errors, EXIT_FAILED))?;
+    if run.handed {
+        super::written(stdout, stderr);
+        return match super::worked(runtime, elapsed, answer.run.moved).await {
+            Ok(super::EXIT_OK) => Ok(None),
+            Ok(code) => Err((Vec::new(), code)),
+            Err(failed) => Err(fail(failed, EXIT_FAILED)),
+        };
+    }
     if let After::Nothing(Some(slice)) = after
         && let Some(placed) = &run.placed
     {

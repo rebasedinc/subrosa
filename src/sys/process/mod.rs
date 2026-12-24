@@ -210,20 +210,28 @@ pub(crate) async fn disconnected() {
     }
 }
 
-/// Runs the command line of this process in a worker, which gets `facts` ([`build_caller`]). Gives its exit code.
+/// The `size` bytes of state that the caller of this build worker sent on its input ([`build_worker`]). Fewer bytes mean
+/// that the caller left.
+pub(crate) async fn sent_state(context: &Context, size: u64) -> io::Result<rt::Bytes> {
+    let budget = context.state_buffers().clone();
+    rt::request_io("sr-caller", move || budget.read(io::stdin().lock().take(size), size)).await
+}
+
+/// Runs the command line of this process in a worker, which gets `facts` ([`build_caller`]) and `state`
+/// ([`sent_state`]). Gives its exit code.
 ///
 /// Only the caller owns the downstream pipes. The worker sees EOF on its input
 /// when the caller is interrupted or killed, even if the caller cannot send a message.
-pub(crate) async fn build_worker(context: &Context, facts: &[u64]) -> io::Result<u8> {
+pub(crate) async fn build_worker(context: &Context, facts: &[u64], state: &[u8]) -> io::Result<u8> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let process = u64::from(std::process::id());
     let words: Vec<_> = std::iter::once(&process).chain(facts).map(u64::to_string).collect();
     let mut child = worker(&args, &format!("build-{}", words.join("-")), Stdio::piped())?;
     // Child::wait closes standard input. Keep the writer on the interruptible root, even during a blocked write.
-    let _caller = child.stdin.take();
+    let mut caller = input_pipe(&mut child);
     let context = context.clone();
     let handle = tokio::runtime::Handle::current();
-    rt::request_io("sr-build-output", move || {
+    let output = rt::request_io("sr-build-output", move || {
         let status = handle.block_on(worker_output(&context, &mut child, |i, bytes| {
             // A closed output discards the rest of the stream without changing the verdict.
             if i == 0 {
@@ -234,8 +242,14 @@ pub(crate) async fn build_worker(context: &Context, facts: &[u64]) -> io::Result
             Ok(())
         }))?;
         worker_exit(status)
-    })
-    .await
+    });
+    let mut rest = state;
+    let sent = poll_fn(|cx| {
+        caller
+            .as_mut()
+            .map_or(Poll::Ready(()), |pipe| feed(cx, pipe, &mut rest))
+    });
+    rt::both(output, sent).await.0
 }
 
 /// Runs a private copy of this command in its own process group. Only the coordinator can cancel

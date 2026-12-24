@@ -1,8 +1,9 @@
 //! One engine run with its state file: a session, from its load to its close.
 
 use super::{
-    Answer, Build, Fmt, Held, INLINE_NODES, Locks, Named, Planned, Refused, Request, Run, State, StateWriter, Storage,
-    Vendor, accept, discard, log, machine, members, recover, selected, stale, state, state_path, unsaved,
+    Answer, Build, Fmt, Held, INLINE_NODES, Locks, Moved, Named, Planned, Refused, Request, Run, State, StateWriter,
+    Storage, Vendor, Worker, accept, discard, log, machine, members, recover, selected, stale, state, state_path,
+    unsaved,
 };
 use crate::{
     diagnostic::Diagnostic,
@@ -70,6 +71,10 @@ pub(in crate::ops) struct Session {
     targets: Vec<(PathBuf, crate::sys::fs::Lock)>,
     /// The import report of the lowering of a trial, by class ([`crate::project::import::ordered`]).
     trial_report: Vec<Diagnostic>,
+    /// The part of the build worker in the command.
+    worker: Worker,
+    /// Whether that worker goes on with this session ([`Build::handed`]).
+    handed: bool,
 }
 
 impl Session {
@@ -88,11 +93,16 @@ impl Session {
         let (start, set) = (request.start.to_path_buf(), request.set.to_vec());
         let env = request.env.without_tokens();
         let buffers = runtime.buffers().clone();
+        let moved = match request.worker {
+            Worker::Continues(moved) => Some(moved),
+            Worker::Never | Worker::Offered => None,
+        };
         let (storage, loaded, start, env, set, mut machine, active) = runtime
             .blocking(0, move || -> Result<_, Vec<Diagnostic>> {
                 let machine = machine(&env, &set, &buffers)?;
                 let start = std::path::absolute(&start).unwrap_or(start);
-                let (storage, loaded) = Storage::open(machine.store.clone(), &start);
+                let state = moved.map(|moved| moved.state.as_ref());
+                let (storage, loaded) = Storage::open(machine.store.clone(), &start, state);
                 // Hold existing workspace states before headroom collection. New states take the lock before publication.
                 let active = (storage.seen.iter())
                     .filter_map(|(path, ..)| path.parent().filter(|dir| dir.is_dir()))
@@ -122,7 +132,7 @@ impl Session {
             )
         };
         let (mut engine, state) = match loaded {
-            Some((path, file, size)) => {
+            Some((path, (file, size))) => {
                 match Engine::load(runtime, file, size, &storage.build, project::QUERIES, env).await {
                     // Earlier-boot state can name crash-lost outputs while an operation from that boot has an
                     // unfinished flush.
@@ -146,6 +156,9 @@ impl Session {
                 },
             ),
         };
+        if let (Some(moved), State::Loaded(_)) = (moved, &state) {
+            engine.resume(moved.started);
+        }
         engine.count_into(Arc::clone(request.counts));
         if let Some(store) = &storage.store {
             engine.share(store.clone());
@@ -174,6 +187,8 @@ impl Session {
             active,
             targets: Vec::new(),
             trial_report: Vec::new(),
+            worker: request.worker,
+            handed: false,
         };
         // The command holds its store operation from here to its close. A store that cannot begin one now begins it at
         // its first write, which then reports the error. The filesystems of the store and the workspace need headroom
@@ -754,6 +769,7 @@ impl Session {
                 .collect(),
             report: report.ordered(),
             stale: None,
+            handed: false,
             selection: None,
             left_out: false,
             covered,
@@ -819,7 +835,9 @@ impl Session {
         let log_dir = state.as_ref().map(|dir| dir.join("events"));
         // The evictor of the command frees room in the store beside the build and its runs.
         let room = Arc::new(crate::exec::Room::default());
+        let (offer, mut taken) = rt::channel();
         self.engine.lend(crate::exec::Report {
+            offer: matches!(self.worker, Worker::Offered).then_some(offer),
             fail_fast,
             feed,
             tests,
@@ -840,17 +858,25 @@ impl Session {
         let key = (root.clone(), plan.clone(), (mode, store.clone()));
         let held = crate::store::Store::new(store.clone());
         let evicting = (&held, self.budget, request, workspace.as_str());
-        let built = async {
+        // A build that takes its offer stops here, and the drop keeps the outcome of the build before it.
+        let handed = async {
+            if taken.next().await.is_none() {
+                std::future::pending::<()>().await;
+            }
+        };
+        let built = rt::until(handed, async {
             if self.engine.candidate.is_some() {
                 self.engine.recompute::<crate::exec::Built>(runtime, &key).await
             } else {
                 self.engine.get::<crate::exec::Built>(runtime, &key).await
             }
-        };
-        let mut outcome = crate::ops::store::beside(runtime, evicting, &room, built).await;
+        });
+        let built = crate::ops::store::beside(runtime, evicting, &room, built).await;
         let mut report = self.engine.reclaim::<crate::exec::Report>().unwrap_or_default();
         // The runs of `sr test` place the final files and keep their outcomes, so they come after the check.
         let stale = self.stale(runtime, Some(&root.dir), report.changed.take()).await?;
+        self.handed = built.is_err() && stale.is_none();
+        let mut outcome = built.unwrap_or_else(|()| Err(Vec::new()));
         if testing && outcome.is_ok() && stale.is_none() {
             let ran = match bundling {
                 Some(tests) => {
@@ -1004,6 +1030,7 @@ impl Session {
             report: report.ordered(),
             warnings,
             stale,
+            handed: self.handed,
             selection: None,
             left_out: false,
             covered,
@@ -1726,7 +1753,8 @@ impl Session {
 
     /// Saves the state for `root` and reports what the run did, with what the recovery at the start found, and SR0014
     /// when the save fails. Then it ends the store operation of the command, whose errors it gives. A held session
-    /// gives no warning: it keeps each for [`Held::close`].
+    /// gives no warning: it keeps each for [`Held::close`]. A session that moves to the worker saves nothing: the worker
+    /// does that at its own close.
     pub(in crate::ops) async fn close(
         mut self,
         runtime: &rt::Context,
@@ -1740,7 +1768,16 @@ impl Session {
             return (run, Vec::new(), Ok(()));
         }
         let mut warnings: Vec<Diagnostic> = self.recovered.take().into_iter().collect();
-        if let Some(root) = root {
+        let mut moved = None;
+        if self.handed {
+            let state = self
+                .engine
+                .save(runtime, &self.storage.build, 0, project::QUERIES)
+                .await;
+            let started = self.engine.started();
+            // With no memory for these bytes, the worker starts from the state file, as a new command does.
+            moved = state.ok().map(|state| Moved { state, started });
+        } else if let Some(root) = root {
             warnings.extend(self.save_state(runtime, root).await);
         }
         // The flush of the operation then covers each file that the command wrote.
@@ -1754,7 +1791,8 @@ impl Session {
         self.targets.clear();
         // Account for the command's writes. A Windows query finishes its own sweep before returning.
         if let Some(store) = self.storage.store.clone() {
-            let (budget, set, collect) = (self.budget, std::mem::take(&mut self.set), self.collect);
+            let (budget, set) = (self.budget, std::mem::take(&mut self.set));
+            let collect = self.collect && !self.handed;
             let start = runtime.trace().map(|trace| trace.now());
             let background = ended.as_ref().copied().unwrap_or(false);
             let (started, over) = crate::ops::store::collect(
@@ -1779,7 +1817,7 @@ impl Session {
         } else {
             runtime.compute(summary).await
         };
-        (run, warnings, ended.map(drop))
+        (Run { moved, ..run }, warnings, ended.map(drop))
     }
 }
 
@@ -1809,6 +1847,7 @@ fn summary(engine: &Engine, state: State, explain: bool) -> Run {
         statted: work.counts.statted(),
         read: work.counts.read(),
         parsed: work.counts.parsed(),
+        moved: None,
         state,
     }
 }

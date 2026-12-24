@@ -62,6 +62,7 @@ impl Scratch {
             counts: &self.counts,
             locked: false,
             held: None,
+            worker: Default::default(),
         }
     }
 

@@ -890,6 +890,27 @@ fn a_revision_stats_a_path_of_two_inputs_once() {
     });
 }
 
+/// Contract: a worker goes on with the revision of its command, so it checks no input of the plan again. Catches
+/// a worker that repeats the checks of its command. Oracle: the count of stats, by hand.
+#[test]
+fn a_worker_goes_on_with_the_revision_of_its_command() {
+    rt::Runtime::new().unwrap().run(async |runtime| {
+        let scratch = crate::scratch::Scratch::new("resumed").unwrap();
+        let file = scratch.join("file");
+        let kinds = &[Kind::of::<inputs::Digest>()];
+        std::fs::write(&file, "text").unwrap();
+        let mut first = Engine::new(runtime, Default::default());
+        first.get::<inputs::Digest>(runtime, &file).await.unwrap();
+        let saved = first.save(runtime, "test", 1, kinds).await.unwrap();
+        let mut worker = load(runtime, saved, "test", kinds, FastMap::default()).await.unwrap();
+        worker.resume(first.started());
+        let counts = Arc::new(Counts::default());
+        worker.count_into(Arc::clone(&counts));
+        let held = worker.get::<inputs::Digest>(runtime, &file).await.unwrap();
+        assert_eq!((*held, counts.statted()), (Some(B3::of(b"text")), 0));
+    });
+}
+
 /// Contract: a run that starts in the tick of an edit that its command
 /// published reads the file of the edit, and the directory of that file, as held since before its start, while each
 /// keeps its stat after the edit and holds what the edit left. A later write of another writer at that time shows a

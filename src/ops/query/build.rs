@@ -25,6 +25,9 @@ pub struct Build {
     pub warnings: Vec<Diagnostic>,
     /// SR5032 when an input changed after the build read it. The build then fails, and places no final file.
     pub stale: Option<Diagnostic>,
+    /// Whether the build stopped before its first action, because a build script must start. The worker of the command
+    /// goes on with it ([`super::Worker::Offered`]).
+    pub handed: bool,
     /// The selection of `--since` that chose the plan.
     pub selection: Option<crate::ops::since::Selection>,
     /// Whether a selection of the request leaves out a root whose tests the words of `sr test` can take.

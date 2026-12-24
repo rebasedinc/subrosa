@@ -39,8 +39,8 @@ const DELAY: Duration = Duration::from_millis(250);
 /// With no live line, a machine admission wait this long gets one warning for each reason.
 const NOTICE: Duration = Duration::from_secs(5);
 
-/// Whether this process sent a program status report with the state `working`.
-static WORKING: AtomicBool = AtomicBool::new(false);
+/// Whether a program status report with the state `working` went out, so the last report of this process must follow it.
+pub(super) static WORKING: AtomicBool = AtomicBool::new(false);
 /// The delay before the first plain progress line, and the least time between later lines.
 const FIRST_CHECKPOINT: Duration = Duration::from_secs(5);
 const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(30);
@@ -57,11 +57,6 @@ fn tested(test: &Ended) -> String {
         test.suite,
         test.name
     )
-}
-
-/// Whether a `working` report went out, so the last report must follow it.
-pub(super) fn working() -> bool {
-    WORKING.load(Ordering::Acquire)
 }
 
 /// A running live line. Dropping it erases the line and joins the thread.
@@ -90,7 +85,7 @@ impl Live {
         }
         let done = Arc::new(AtomicBool::new(false));
         let (stop, reader) = (Arc::clone(&done), feed.clone());
-        let started = Instant::now();
+        let started = environment.started();
         let thread = thread::Builder::new()
             .name("sr-live".to_owned())
             .spawn(move || {

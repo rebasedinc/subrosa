@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 
-use super::query::{Answer, Build, Request, Session};
+use super::query::{Answer, Build, Request, Session, Worker};
 use crate::{
     diagnostic::Diagnostic,
     digest::B3,
@@ -308,6 +308,7 @@ async fn verify(
         counts: request.counts,
         locked: false,
         held: None,
+        worker: Worker::Never,
     };
     let (mut session, start) = Session::start(runtime, &inner).await?;
     let store = session.store("verify")?;

@@ -28,6 +28,8 @@ const PLAIN: Environment = Environment {
     cases: false,
     check: None,
     github: None,
+    worker: Worker::Never,
+    before: Duration::ZERO,
 };
 
 /// What one command line wrote.

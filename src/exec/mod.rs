@@ -224,6 +224,9 @@ pub(crate) struct Done {
 /// options of the run that change no outcome.
 #[derive(Debug, Default)]
 pub struct Report {
+    /// The offer of a worker, which a build takes when it must start a build script whose result another command can
+    /// take. The session then drops the build.
+    pub(crate) offer: Option<crate::sys::rt::Sender<()>>,
     /// `--fail-fast`: no action starts after the first failure.
     pub fail_fast: bool,
     /// The most tokens of the build: actions and the threads of their tools at once (the machine key `jobs`).
@@ -455,6 +458,13 @@ impl Query for Built {
             }
         }
         exec.predict_tests(cx.runtime()).await;
+        let offer = cx.lent::<Report>().and_then(|report| report.offer.take());
+        if let Some(offer) = offer
+            && !exec.saved_scripts(cx).await
+        {
+            offer.send(());
+            std::future::pending::<()>().await;
+        }
         let weights = weights(cx.runtime(), &exec, previous.as_deref()).await;
         let weights = (&weights.0[..], &weights.1[..], &weights.2[..]);
         // A doc request builds only the actions that its steps need.

@@ -131,6 +131,7 @@ pub(super) struct Exec<'p> {
     /// Each test that takes its own library as metadata, with the library and its direct alias.
     pub(super) test_metadata: FastMap<usize, (usize, String)>,
     /// The provisional producers whose metadata can still change. Their consumers defer diagnostics and publication.
+    /// Each action has one while a worker can take the build ([`Exec::saved_scripts`]).
     pub(super) speculative: Vec<u32>,
     /// Diagnostics that depend on a provisional producer or a pending decision to reuse documentation.
     pub(super) deferred: RefCell<FastMap<usize, Vec<super::Deferred>>>,
@@ -1039,6 +1040,35 @@ impl Exec<'_> {
             Err(keyed) if slot => Err(keyed.prediction),
             Err(_) => Err(self.bound_key(index, invocation)),
         })
+    }
+
+    /// Takes the saved result of each build script and of each action that a script needs, with no claim. The schedule
+    /// then goes on from these results. A run that is not tracked serves its build only. So a script whose last run was
+    /// not tracked needs no worker, and it runs again here. False at the first other action with no saved result. The
+    /// worker looks it up again, so no diagnostic goes out before the end, and the worker reports an error of the
+    /// lookup.
+    pub(super) async fn saved_scripts(&mut self, cx: &mut Cx<'_>) -> bool {
+        let (units, lowering) = (self.units, self.lowering);
+        let wanted = lowering.wanted(units, units.units.len()..lowering.len());
+        let needs: Vec<_> = (0..lowering.len()).map(|index| lowering.needs(units, index)).collect();
+        // The schedule reports a cycle.
+        let order = crate::plan::dependency_order(&needs, |need| need.action as usize).unwrap_or_default();
+        self.speculative.fill(1);
+        for index in order.into_iter().filter(|&index| wanted[index]) {
+            let mut needs = needs[index].iter();
+            if needs.any(|need| self.done[need.action as usize].is_none()) {
+                return false;
+            }
+            if self.impure.contains_key(&self.identity(index)) {
+                continue;
+            }
+            match self.cached(cx, index).await {
+                Ok(Ok(done)) if !done.rejected => self.done[index] = Some(done),
+                _ => return false,
+            }
+        }
+        self.speculative.fill(0);
+        true
     }
 
     /// Keys action `index`. Each path set of its invocation, with the digests

@@ -50,6 +50,8 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     process::{self, ExitCode},
+    sync::{OnceLock, atomic::Ordering},
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -59,6 +61,7 @@ use crate::{
         inputs::{Variables, unreadable},
     },
     exec::Class,
+    ops::query::{Moved, Worker},
     sys::rt,
     toolchain::Mode,
 };
@@ -142,24 +145,36 @@ pub async fn main(runtime: &rt::Context, args: &[OsString]) -> Exit {
         .as_ref()
         .filter(|p| p.command_path() == "sr editor check")
         .and_then(|p| editor::argument(p, true).ok()?.1);
-    let mut caller = None;
-    if parsed.as_ref().is_some_and(|p| {
-        matches!(p.command_path().as_str(), "sr build" | "sr check") && !p.flag("plan") && !p.flag("edits")
-    }) && crate::sys::process::own()
+    let (mut caller, mut part) = (None, Worker::Never);
+    if let Some(p) = parsed
+        .as_ref()
+        .filter(|p| matches!(p.command_path().as_str(), "sr build" | "sr check") && !p.flag("plan") && !p.flag("edits"))
+        && crate::sys::process::own()
     {
         if let Some(id) = worker {
             caller = crate::sys::process::build_caller(id);
+            if let Some(&[_, _, size, ref started @ ..]) = caller.as_deref() {
+                static MOVED: OnceLock<Moved> = OnceLock::new();
+                let started = started.first().map(|started| started.cast_signed());
+                match crate::sys::process::sent_state(runtime, size).await {
+                    Ok(state) => part = Worker::Continues(MOVED.get_or_init(|| Moved { state, started })),
+                    Err(cause) => return Exit::Code(error(args, &unworked(&cause))),
+                }
+            }
         } else if rt::independent() {
-            let facts = [terminal_flags().into()];
-            let work = crate::sys::process::build_worker(runtime, &facts);
-            return match runtime.interruptible(work).await {
-                None => Exit::Interrupted,
-                Some(Ok(code)) => Exit::Code(code.into()),
-                Some(Err(cause)) => Exit::Code(error(
-                    args,
-                    &Diagnostic::error("SR5004", format!("cannot run the build worker: {cause}")),
-                )),
-            };
+            // One process writes the trace. Another worker would repeat the output of the earlier builds.
+            if [surface::TRACE.long, "all-contexts", "msrv"]
+                .iter()
+                .any(|long| p.flag(long))
+                || p.value("target") == Some(crate::exec::UNIVERSAL)
+            {
+                return match runtime.interruptible(worked(runtime, Duration::ZERO, None)).await {
+                    None => Exit::Interrupted,
+                    Some(Ok(code)) => Exit::Code(code.into()),
+                    Some(Err(failed)) => Exit::Code(error(args, &failed)),
+                };
+            }
+            part = Worker::Offered;
         }
     }
     let limit = draft.as_ref().map_or(coordinator::LIMIT, |draft| draft.timeout);
@@ -217,7 +232,7 @@ pub async fn main(runtime: &rt::Context, args: &[OsString]) -> Exit {
     if let Some(program) = args::extension(&SURFACE, args).and_then(args::program) {
         return extension(runtime, program, &args[1..]).await;
     }
-    let (environment, format) = (rendering(args, caller.as_deref()), format(args));
+    let (environment, format) = (rendering(args, caller.as_deref(), part), format(args));
     // A wait that work starts says so at once (SR5048).
     runtime.notify(move |notice| live::warn(notice, environment, format));
     // Each write takes the lock of stdout, so another thread can write between two writes.
@@ -246,7 +261,7 @@ pub async fn main(runtime: &rt::Context, args: &[OsString]) -> Exit {
                 let warning = Diagnostic::warning("SR0015", format!("cannot write the trace `{path}`: {error}"));
                 report(&mut output.stderr, &mut stdout, &warning, format, environment);
             }
-            if live::working() {
+            if live::WORKING.load(Ordering::Acquire) {
                 let state = if output.code == EXIT_OK { "done" } else { "error" };
                 output.stderr.push_str(&term::status(state, None, &output.summary));
             }
@@ -378,7 +393,26 @@ fn format(args: &[OsString]) -> Format {
 
 /// Reads terminal facts once for a command line.
 fn environment(args: &[OsString]) -> Environment {
-    rendering(args, None)
+    rendering(args, None, Worker::Never)
+}
+
+/// Runs this command in a build worker, which writes to the streams of this process. The worker takes the time that the
+/// command `ran` and the last status report from here, and goes on with the session that `moved`. Gives its exit code.
+/// SR5004 when it does not run.
+async fn worked(runtime: &rt::Context, ran: Duration, moved: Option<Moved>) -> Result<u8, Diagnostic> {
+    let flags = terminal_flags() | (u8::from(live::WORKING.swap(false, Ordering::AcqRel)) << 3);
+    let mut facts = vec![flags.into(), u64::try_from(ran.as_micros()).unwrap_or(u64::MAX)];
+    let mut sent: &[u8] = &[];
+    if let Some(Moved { state, started }) = &moved {
+        sent = state;
+        facts.push(sent.len() as u64);
+        facts.extend(started.map(i64::cast_unsigned));
+    }
+    (crate::sys::process::build_worker(runtime, &facts, sent).await).map_err(|cause| unworked(&cause))
+}
+
+fn unworked(cause: &io::Error) -> Diagnostic {
+    Diagnostic::error("SR5004", format!("cannot run the build worker: {cause}"))
 }
 
 /// Check the caller's actual handles. The worker only sees pipes, including on a Windows console.
@@ -395,18 +429,20 @@ fn terminal_flags() -> u8 {
     u8::from(stdout) | (u8::from(terminal) << 1) | (u8::from(ansi) << 2)
 }
 
-/// The environment of the command `args`. In a build worker, `caller` holds the terminal flags of the command.
-fn rendering(args: &[OsString], caller: Option<&[u64]>) -> Environment {
+/// The environment of the command `args`, with the part `worker` of a build worker in it. In that worker, `caller`
+/// holds the facts that [`worked`] gave.
+fn rendering(args: &[OsString], caller: Option<&[u64]>, worker: Worker) -> Environment {
     let color = ColorChoice::parse(early_value(args, &surface::COLOR).unwrap_or("auto")).unwrap_or(ColorChoice::Auto);
     // The variables of the terminal. `Variables::of_process` reads those of an operation.
     let env = |name: &str| std::env::var_os(name);
     let human = format(args) == Format::Human;
     let actions = human && env("GITHUB_ACTIONS").is_some_and(|value| value == "true");
-    let flags = match caller {
-        Some(&[flags]) => flags,
-        _ => terminal_flags().into(),
+    let (flags, before) = match caller {
+        Some(&[flags, before, ..]) => (flags, before),
+        _ => (terminal_flags().into(), 0),
     };
     let (stdout, terminal, ansi) = (flags & 1 != 0, flags & 2 != 0, flags & 4 != 0);
+    live::WORKING.fetch_or(flags & 8 != 0, Ordering::AcqRel);
     let live = !actions && ansi && env("TERM").is_none_or(|term| term != "dumb");
     Environment {
         stdout_color: color.enabled(stdout, env),
@@ -423,6 +459,8 @@ fn rendering(args: &[OsString], caller: Option<&[u64]>) -> Environment {
             let summary = env("GITHUB_STEP_SUMMARY").filter(|path| !path.is_empty());
             github::Github::process(summary.map(PathBuf::from))
         }),
+        worker,
+        before: Duration::from_micros(before),
     }
 }
 
@@ -504,6 +542,18 @@ pub(crate) struct Environment {
     pub(crate) check: Option<&'static str>,
     /// The GitHub output of human output, when `GITHUB_ACTIONS` is `true`.
     pub(crate) github: Option<&'static github::Github>,
+    /// The part of the build worker in `sr build` and `sr check`.
+    pub(crate) worker: Worker,
+    /// The time that the command ran before this process took it.
+    pub(crate) before: Duration,
+}
+
+impl Environment {
+    /// When an operation that starts now started, with the time that another process of the command ran.
+    fn started(&self) -> Instant {
+        let now = Instant::now();
+        now.checked_sub(self.before).unwrap_or(now)
+    }
 }
 
 /// Parses and runs a command line against `surface`. Results stream into `stdout`.

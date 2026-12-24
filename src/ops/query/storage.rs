@@ -13,6 +13,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// The bytes of a state, with their count.
+pub(super) type Source = (Box<dyn Read + Send>, u64);
+
 /// State-file I/O, independent of the engine's local query values.
 pub(super) struct Storage {
     pub(super) store: Option<PathBuf>,
@@ -24,18 +27,20 @@ pub(super) struct Storage {
 }
 
 impl Storage {
-    /// Opens the nearest state file in `store` and records the save of each candidate.
+    /// Opens the nearest state file in `store` and records the save of each candidate. The state that `moved` from
+    /// another process of the command takes the place of that file.
     pub(super) fn open(
         store: Option<PathBuf>,
         start: &Path,
-    ) -> (Self, Option<(PathBuf, impl Read + Send + use<>, u64)>) {
+        moved: Option<&'static [u8]>,
+    ) -> (Self, Option<(PathBuf, Source)>) {
         let mut storage = Self {
             build: store.is_some().then(crate::store::build).unwrap_or_default(),
             dir: store.as_ref().map(|store| store.join("state")),
             store,
             seen: Vec::new(),
         };
-        let mut loaded = None;
+        let mut loaded: Option<(PathBuf, Source)> = None;
         if let Some(dir) = &storage.dir {
             // A Cargo project with no `subrosa.toml` is the root of a trial, which keeps its state too.
             let root = |dir: &&Path| dir.join(crate::MANIFEST).is_file() || dir.join("Cargo.toml").is_file();
@@ -50,10 +55,15 @@ impl Storage {
                     && let Some(file) = file
                     && let Ok(metadata) = file.metadata()
                 {
-                    loaded = Some((path.clone(), io::Cursor::new(prefix).chain(file), metadata.len()));
+                    let file = Box::new(io::Cursor::new(prefix).chain(file));
+                    loaded = Some((path.clone(), (file, metadata.len())));
                 }
                 storage.seen.push((path, candidate.to_path_buf(), seen));
             }
+        }
+        if let (Some(moved), Some((nearest, ..))) = (moved, storage.seen.first()) {
+            let path = loaded.map_or_else(|| nearest.clone(), |(path, ..)| path);
+            loaded = Some((path, (Box::new(moved), moved.len() as u64)));
         }
         (storage, loaded)
     }

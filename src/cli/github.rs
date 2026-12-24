@@ -444,6 +444,8 @@ mod tests {
             cases: false,
             check: None,
             github: Some(github),
+            worker: Default::default(),
+            before: Default::default(),
         }
     }
 

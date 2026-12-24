@@ -75,6 +75,33 @@ pub struct Request<'a> {
     pub locked: bool,
     /// The session that `sr ci` keeps from one command to the next. `None` for a command alone.
     pub held: Option<&'a Held>,
+    /// The part of the build worker in the command.
+    pub worker: Worker,
+}
+
+/// The part of the build worker in a command. The worker is a second process of the command, which can leave a running
+/// build script for its other readers. So a build takes one only when it starts a build script whose result they can
+/// take.
+#[derive(Clone, Copy, Debug, Default)]
+pub enum Worker {
+    /// The command has none.
+    #[default]
+    Never,
+    /// A worker takes the build before a build script starts ([`Build::handed`]).
+    Offered,
+    /// This process is the worker. It goes on with the session of its command.
+    Continues(&'static Moved),
+}
+
+/// A session that its command gives to the build worker. No other command sees it, and it changes no state file, so a
+/// stopped build still leaves the state of the build before it.
+#[derive(Debug)]
+pub struct Moved {
+    /// The facts of the session, in the format of a state file.
+    pub(crate) state: rt::Bytes,
+    /// When the revision of the session started, in nanoseconds since the epoch. With `None`, the worker takes the next
+    /// revision, which verifies each input again.
+    pub(crate) started: Option<i64>,
 }
 
 /// The session of `sr ci`, which each of its commands takes at its start and leaves at its close. So each
@@ -130,6 +157,8 @@ pub enum State {
 pub struct Run {
     /// How the state file was used.
     pub state: State,
+    /// The session, when the worker of the command goes on with it ([`Build::handed`]).
+    pub moved: Option<Moved>,
     /// Derived facts recomputed, as `Kind(key)`, in order. Empty unless
     /// the request explains.
     pub recomputed: Vec<String>,
@@ -1092,6 +1121,7 @@ impl<T> Answer<T> {
             warnings: Vec::new(),
             run: Run {
                 state: State::Off,
+                moved: None,
                 recomputed: Vec::new(),
                 reread: Vec::new(),
                 statted: 0,

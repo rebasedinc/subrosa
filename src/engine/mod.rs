@@ -1216,6 +1216,26 @@ impl Engine {
         self.natives.clear();
     }
 
+    /// When this revision started, for another process of the command that goes on with it ([`Engine::resume`]). `None`
+    /// for a run that wrote an input itself, such as a lock: the other process would take that write for a change of
+    /// another writer.
+    pub(crate) fn started(&self) -> Option<i64> {
+        self.written.is_empty().then_some(self.started)
+    }
+
+    /// Goes on from the loaded state of another process of this command. No file holds that state, so a save is due.
+    /// With `started`, the start of its revision, this run goes on with that revision in place of the next one. A record
+    /// that the other process verified in it holds, so this run reads no such input again. The state names its own boot
+    /// also for an older record that it did not verify, so that boot vouches for none.
+    pub(crate) fn resume(&mut self, started: Option<i64>) {
+        self.work.changed = true;
+        if let Some(started) = started {
+            self.revision -= 1;
+            self.started = started;
+            self.boot.clear();
+        }
+    }
+
     /// Drops the stats that this revision took of `path` and of its directory, in each spelling of its root. So a later
     /// pass of the revision stats them again ([`Engine::taken`]).
     fn untake(&mut self, path: &Path) {

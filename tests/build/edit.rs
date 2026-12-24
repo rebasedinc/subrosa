@@ -60,6 +60,7 @@ fn a_library_draft_protects_saved_generator_output() {
         counts: &Default::default(),
         locked: false,
         held: None,
+        worker: Default::default(),
     };
     let edit = subrosa::format::edits::Edit {
         path: path.to_owned(),

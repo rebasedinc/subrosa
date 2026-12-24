@@ -576,7 +576,7 @@ impl<'p> Schedule<'p> {
     /// result is done, an action that `wanted` does not hold never starts, and a run unit starts only where `starts`
     /// holds. `earlier` is the log of an earlier run of the scheduler in this operation, which this run goes on.
     fn new(
-        exec: &Exec<'p>,
+        (exec, cx): (&Exec<'p>, &mut Cx<'_>),
         ((weights, fronts, failed), recorded): (Weights<'_>, bool),
         (feed, earlier): (Option<Arc<Feed>>, Option<(Log, Instant)>),
         (starts, exclusive, wanted): (Vec<bool>, bool, Option<&[bool]>),
@@ -727,6 +727,7 @@ impl<'p> Schedule<'p> {
         // The log announces each action, so each action that took its result before the build ends now. The
         // log of an earlier run already ends each of its actions.
         for index in (0..actions).filter(|&index| !goes_on && exec.done[index].is_some()) {
+            exec.flush_diagnostics(cx, index);
             schedule.event(index, Kind::End(End::Reused, 0));
         }
         for index in 0..count {
@@ -1398,7 +1399,7 @@ pub(super) async fn run(
         }
     }
     let schedule = match Schedule::new(
-        exec,
+        (exec, cx),
         (weights, recorded),
         (feed, earlier),
         (starts, exclusive, wanted),

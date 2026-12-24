@@ -6,7 +6,9 @@ use super::age;
 use super::flushed;
 use super::json::Json;
 use super::manifest;
+use super::pinned;
 use super::reaped;
+use super::records;
 use super::summary;
 use super::summary_of;
 use std::fs;
@@ -657,6 +659,136 @@ fn compiles_of_equal_inputs_share_success_and_retry_a_failed_holder() {
         assert_eq!(Command::new(app).output().unwrap().stdout, b"hi\n");
         assert_eq!(scratch.sr(&["store", "verify"]).status.code(), Some(0));
     }
+}
+
+/// Contract: `sr build` runs in one process unless a build script starts. Then a worker process takes the build, and the
+/// command still gives one report. A script that is not tracked runs in each build and serves that build only, so it
+/// needs no worker. Catches a second process for an unchanged build, for a leaf edit or for such a script, a script
+/// result from before an edit of its input, and a diagnostic that the two processes give twice or not at all.
+/// Oracle: the operation ID, whose third part is the process that built, and the units and values of each edit, by hand.
+#[test]
+fn a_build_takes_a_worker_only_to_start_a_build_script() {
+    let scratch = Scratch::new("worker");
+    let script = "fn main() {\n    let unused = 0;\n    println!(\"cargo::rerun-if-changed=value\");\n    \
+                  println!(\"cargo::warning=given\");\n    \
+                  println!(\"cargo::rustc-env=VALUE={}\", std::fs::read_to_string(\"value\").unwrap());\n}\n";
+    scratch.write("util/build.rs", script);
+    scratch.write(
+        "util/src/lib.rs",
+        "pub fn greet() -> &'static str {\n    env!(\"VALUE\")\n}\n",
+    );
+    // Whether the process of the command built, then the compiled and the reused units, and what the program prints.
+    let build = || {
+        let piped = std::process::Stdio::piped;
+        let mut command = scratch.untraced(&["build", "--format", "json"]);
+        command.env("RUSTFLAGS", "-Cdebuginfo=0");
+        let child = command.stdout(piped()).stderr(piped()).spawn().unwrap();
+        let process = format!("{:x}", child.id());
+        let output = child.wait_with_output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        // A diagnostic of a tool holds its text one level deeper than one of subrosa.
+        let mut given: Vec<_> = (records(&stdout, "diagnostic").into_iter().map(Json::parse))
+            .map(|record| record.get("message").text().to_owned() + record.get("message").get("message").text())
+            .collect();
+        given.sort_unstable();
+        let ignored = "`RUSTFLAGS` is set, and subrosa ignores it";
+        assert_eq!(
+            given,
+            [ignored, "unused variable: `unused`", "util@0.0.0: given"],
+            "{stdout}"
+        );
+        let one = |kind: &str| match records(&stdout, kind).as_slice() {
+            [record] => Json::parse(record),
+            _ => panic!("one `{kind}` record\n{stdout}"),
+        };
+        let (operation, built) = (one("actions").get("operation").text().to_owned(), one("build"));
+        let app = format!("target/debug/app{}", std::env::consts::EXE_SUFFIX);
+        let printed = Command::new(scratch.0.join(app)).output().unwrap().stdout;
+        let units = ["compiled", "reused"].map(|key| match built.get(key) {
+            Json::Number(units) => *units,
+            other => panic!("{other:?}"),
+        });
+        let own = operation.split('-').nth(2) == Some(&process);
+        (own, units, String::from_utf8(printed).unwrap())
+    };
+    scratch.write("util/value", "one");
+    assert_eq!(build(), (false, [4, 0], "one\n".to_owned()));
+    assert_eq!(build(), (true, [0, 4], "one\n".to_owned()));
+    scratch.write(
+        "app/src/main.rs",
+        "fn main() {\n    println!(\"leaf {}\", util::greet());\n}\n",
+    );
+    assert_eq!(build(), (true, [1, 3], "leaf one\n".to_owned()));
+    scratch.write("util/value", "two");
+    assert_eq!(build(), (false, [3, 1], "leaf two\n".to_owned()));
+    // The body of `untracked` comes after that of `main`.
+    let (_, untracked) = super::UNTRACKED.split_once("\n}\n").unwrap();
+    let script = script.replace("let unused", "untracked();\n    let unused");
+    scratch.write("util/build.rs", &(script + untracked));
+    assert_eq!(build(), (false, [2, 2], "leaf two\n".to_owned()));
+    assert_eq!(build(), (true, [1, 3], "leaf two\n".to_owned()));
+    scratch.write("util/value", "three");
+    assert_eq!(build(), (true, [3, 1], "leaf three\n".to_owned()));
+}
+
+/// Contract: a command and its worker build one state of the project. The worker takes the lock that its command wrote
+/// as no edit. It reports a file that changed after its command read it (SR5032), also when another command read the
+/// new text and saved its state. Catches a false SR5032 on the first build of a project, and a build that mixes one
+/// file from before an edit with another from after it. Oracle: the texts of each case, by hand.
+#[test]
+fn a_command_and_its_worker_build_one_state_of_the_project() {
+    use subrosa::{
+        ops::query::{self, Request, Worker},
+        sys::rt,
+    };
+
+    let scratch = Scratch::new("moved-state");
+    // The lock and the package share one directory, as in most projects.
+    scratch.root(&[], "\n[package]\nname = \"one\"\n");
+    scratch.write(
+        "build.rs",
+        "fn main() {\n    println!(\"cargo::rerun-if-changed=value\");\n}\n",
+    );
+    let word = |word: &str| scratch.write("src/lib.rs", &format!("pub const WORD: &str = {word};\n"));
+    let mut set = pinned::keys(pinned::channel(), pinned::sysroot()).to_vec();
+    set.push(("store".to_owned(), scratch.0.join("store").display().to_string()));
+    let env = subrosa::engine::inputs::Variables::of_process();
+    // Each program keeps its own state file, so one process runs each command of the test.
+    let check = |worker| {
+        let request = Request {
+            start: &scratch.0,
+            env: &env,
+            set: &set,
+            explain: false,
+            counts: &Default::default(),
+            locked: false,
+            held: None,
+            worker,
+        };
+        let (plan, mode) = (subrosa::plan::Request::default(), subrosa::toolchain::Mode::Check);
+        rt::Runtime::new()
+            .unwrap()
+            .run(async |runtime| query::execute(runtime, &request, (&plan, None), mode, false, None).await)
+    };
+    // What the worker gives when `edit` comes after its command. The new `value` starts the script.
+    let moved = |value: &str, edit: &dyn Fn()| {
+        scratch.write("value", value);
+        let first = check(Worker::Offered);
+        assert!(first.result.unwrap().handed);
+        edit();
+        let moved = Box::leak(Box::new(first.run.moved.unwrap()));
+        let build = check(Worker::Continues(moved)).result.unwrap();
+        (build.report.failed, build.stale.map(|stale| stale.code))
+    };
+    word("\"one\"");
+    // No command read `value` before the worker, so this edit moves no input.
+    assert_eq!(moved("1", &|| scratch.write("value", "one")), (Vec::new(), None));
+    let edited = moved("2", &|| {
+        word("\"two\"");
+        assert_eq!(check(Worker::Never).result.unwrap().report.failed, [""; 0]);
+    });
+    assert_eq!(edited.1, Some("SR5032"));
 }
 
 /// Both waiters must reuse the script after its caller leaves. The first script reaches the gate before

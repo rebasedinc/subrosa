@@ -3246,6 +3246,57 @@ fn completion_lists_the_public_names_of_a_path() {
     server.close();
 }
 
+/// Contract: processes that need the same public names at the same time run one compile for them. When the process that
+/// compiles them stops, another one takes its place. Two servers save one project whose store holds each check and no
+/// public names. The test holds the lock of the names of the sysroot, as a third process that compiles them, and frees it
+/// with no result.
+/// Catches a compile in each process, a compile beside the process that holds the lock, and a wait that outlives it.
+/// Oracle: the three sets of names that the project needs, which are those of the sysroot, `leaf` and `oak-tree`.
+#[test]
+fn servers_compile_the_public_names_of_a_library_once() {
+    let root = Scratch::new("lsp-names");
+    let app = "fn main() {\n    println!(\"{}\", leaf::value());\n}\n";
+    saved_with_leaf(&root, app).0.close();
+    let mut drivers = fs::read_dir(root.0.join("store/toolchains-v1/drivers")).unwrap();
+    let names = drivers.find_map(|dir| Some(dir.unwrap().path().join("api")).filter(|names| names.is_dir()));
+    let names = names.unwrap();
+    fs::remove_dir_all(&names).unwrap();
+    fs::create_dir(&names).unwrap();
+    let peer = fs::File::create(names.join("sysroot.lock")).unwrap();
+    peer.try_lock().unwrap();
+
+    let index = format!("index={}", root.0.join("registry").display());
+    let main = uri(&root, "one/src/main.rs");
+    let traces = ["left", "right"].map(|name| root.0.join(format!("{name}.trace")));
+    let mut servers = traces.each_ref().map(|trace| {
+        let mut server = Server::with(&root, &["--set", &index, "--trace", trace.to_str().unwrap()]);
+        server.initialize("utf-16");
+        server.notify("textDocument/didOpen", &opened(&main, app));
+        server
+    });
+    for server in &mut servers {
+        let saved = format!(r#"{{"textDocument":{{"uri":"{main}"}}}}"#);
+        server.notify("textDocument/didSave", &saved);
+    }
+    // A set of names has the digest of its library as its name. A lock and a private directory also have an extension.
+    let sets = || (fs::read_dir(&names).unwrap()).filter(|set| set.as_ref().unwrap().path().extension().is_none());
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    while sets().count() < 2 {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(peer);
+    for mut server in servers {
+        server.ended(1);
+        let listed = completed(&mut server, &main, 2, (app, "println!", "std::coll"));
+        assert_eq!(listed, (vec![("collections".to_owned(), 9)], false));
+        server.close();
+    }
+    let compile = format!(r#""name":"rustc{}","cat":"process""#, std::env::consts::EXE_SUFFIX);
+    let compiles = traces.map(|trace| fs::read_to_string(trace).unwrap().matches(&compile).count());
+    assert_eq!(compiles[0] + compiles[1], 3, "{compiles:?}");
+}
+
 /// Contract: after a saved check, completion of a name with no path lists the names in scope at the cursor in this
 /// order: the locals, `Self` in an `impl`, the names that its module binds and the macros of its ancestors, the
 /// crates of the extern prelude, the prelude of the edition with the macros of `std`, the primitive types, then keywords (task 14a, V5 step

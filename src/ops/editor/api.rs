@@ -5,6 +5,7 @@
 //! each result beside the collector, by the digest of the `.rmeta`, so each project, worktree and agent shares it.
 
 use std::{
+    cell::RefCell,
     ffi::OsString,
     path::{Path, PathBuf},
     time::Duration,
@@ -14,6 +15,7 @@ use crate::{
     digest::B3,
     evidence::collected::{self, Collected},
     model::hash::FastMap,
+    source::archive,
     sys::{
         process::{self, ProcessSpec, Status},
         rt,
@@ -112,32 +114,35 @@ pub(super) fn variables(env: &FastMap<String, String>) -> Vec<(OsString, OsStrin
         .collect()
 }
 
-/// Runs each of `jobs` at once, each on a token of the runtime, with `rustc`, which loads the collector at `collector`,
+/// Runs `jobs`, at most one for each token of the runtime at once, with `rustc`, which loads the collector at `collector`,
 /// and the variables `env`. A compile that fails leaves its record ([`failed`]). A compile that does not start or end
 /// leaves no file, so a later save tries again.
-pub(super) async fn run(
-    runtime: &rt::Context,
-    (rustc, collector, env): (&Path, &Path, &FastMap<String, String>),
-    jobs: Vec<Job>,
-) {
-    rt::all(
-        jobs.into_iter()
-            .map(|job| one(runtime, (rustc, collector, env), job))
-            .collect(),
-    )
-    .await;
+pub(super) async fn run(runtime: &rt::Context, compiler: (&Path, &Path, &FastMap<String, String>), jobs: Vec<Job>) {
+    let jobs = RefCell::new(jobs.into_iter());
+    let next = || jobs.borrow_mut().next();
+    let worker = async || {
+        while let Some(job) = next() {
+            one(runtime, compiler, job).await;
+        }
+    };
+    rt::all((0..runtime.tokens().count()).map(|_| worker()).collect()).await;
 }
 
+/// Processes that need the same names at the same time run one compile. The others wait until it ends, also when its
+/// process stops. At the deadline of a compile, a process that still waits runs its own.
 async fn one(runtime: &rt::Context, (rustc, collector, env): (&Path, &Path, &FastMap<String, String>), job: Job) {
     let (dir, source) = (job.dir.clone(), job.source);
+    let area = dir.parent().map(Path::to_owned).unwrap_or_default();
+    // The lock below gives the first error of an area that this process cannot make.
+    (runtime.blocking(0, move || std::fs::create_dir_all(area)).await).unwrap_or_default();
+    let made = |dir: &Path| failed(dir).exists() || open(dir).is_some();
+    let lock = rt::until(rt::sleep(DEADLINE), archive::exclusive(runtime, &job.dir, made)).await;
+    if matches!(lock, Ok(Ok(None) | Err(_))) {
+        return;
+    }
     let private = runtime
         .blocking(0, move || {
-            if open(&dir).is_some() {
-                return None;
-            }
-            let all = dir.parent()?;
-            std::fs::create_dir_all(all).ok()?;
-            let private = crate::sys::fs::unique(&all.join("build"));
+            let private = crate::sys::fs::unique(&dir.with_extension("build"));
             std::fs::create_dir(&private).ok()?;
             std::fs::write(private.join("sr_api.rs"), source).ok()?;
             Some(private)
@@ -192,8 +197,8 @@ async fn one(runtime: &rt::Context, (rustc, collector, env): (&Path, &Path, &Fas
         .await;
 }
 
-/// Moves the public names that a compile wrote in `private` to `dir`, in the place of a damaged file. A peer can publish
-/// the same names.
+/// Moves the public names that a compile wrote in `private` to `dir`, in the place of a damaged file. A peer that waited
+/// until the deadline can publish the same names.
 fn publish(private: &Path, dir: &Path) -> std::io::Result<()> {
     let written = Collected::find(private).ok_or(std::io::ErrorKind::NotFound)?;
     let name = name(&crate::sys::fs::digest(&written)?);

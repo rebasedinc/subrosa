@@ -857,7 +857,7 @@ impl Session {
         });
         let key = (root.clone(), plan.clone(), (mode, store.clone()));
         let held = crate::store::Store::new(store.clone());
-        let evicting = (&held, self.budget, request, workspace.as_str());
+        let evicting = (&held, self.budget, request);
         // A build that takes its offer stops here, and the drop keeps the outcome of the build before it.
         let handed = async {
             if taken.next().await.is_none() {

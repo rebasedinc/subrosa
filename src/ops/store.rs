@@ -232,11 +232,11 @@ pub(super) async fn headroom(
 /// ([`evict`]). The end of `work` drops the evictor. A pass that runs then ends on its file worker.
 pub(super) async fn beside<T>(
     runtime: &rt::Context,
-    (store, budget, request, workspace): (&Store, Budgets, &Request<'_>, &str),
+    (store, budget, request): (&Store, Budgets, &Request<'_>),
     room: &crate::exec::Room,
     work: impl Future<Output = T>,
 ) -> T {
-    let Err(output) = rt::until(work, evict(runtime, (store, budget, request, workspace), room)).await;
+    let Err(output) = rt::until(work, evict(runtime, (store, budget, request), room)).await;
     output
 }
 
@@ -252,7 +252,7 @@ pub(super) async fn beside<T>(
 /// it ([`PASS`]).
 async fn evict(
     runtime: &rt::Context,
-    (store, budget, request, workspace): (&Store, Budgets, &Request<'_>, &str),
+    (store, budget, request): (&Store, Budgets, &Request<'_>),
     room: &crate::exec::Room,
 ) -> ! {
     // The count of writes starts now, also of those before the first check of space.
@@ -278,13 +278,13 @@ async fn evict(
                 let target = (most / 10 * 9).min(estimate.saturating_sub(lacks));
                 let mut roots = roots(runtime, store, request.env).await;
                 grown = store.growing();
-                let (held, workspace) = (store.clone(), workspace.to_owned());
+                let held = store.clone();
                 let evicted = runtime
                     .blocking(0, move || {
                         let _pass = PASS.lock();
                         let _run = held.try_run_lock().ok()?;
                         crate::toolchain::inventory::protect(&held, &mut roots).ok()?;
-                        held.evict(&roots, target, &workspace).ok()
+                        held.evict(&roots, target).ok()
                     })
                     .await;
                 if let Some(evicted) = evicted {

@@ -1043,7 +1043,7 @@ fn an_eviction_waits_for_its_own_process_only_through_its_holds() {
     let own = store.begin(&crate::sys::fs::operation_id()).unwrap();
     store.hold(&out("b"));
     let kept = || names.map(|name| out(name).is_dir());
-    let evict = || store.evict(&Roots::default(), 0, "workspace").unwrap();
+    let evict = || store.evict(&Roots::default(), 0).unwrap();
     evict();
     let waited = kept();
     store.hold(&out("d").join("file"));
@@ -1051,6 +1051,35 @@ fn an_eviction_waits_for_its_own_process_only_through_its_holds() {
     evict();
     assert_eq!((waited, kept()), ([true; 5], [false, true, false, true, false]));
     own.end(&store, Vec::new(), true).unwrap();
+}
+
+/// Contract: an eviction removes the slots of each workspace and the outputs that no root holds in the order of their
+/// last use. Catches an eviction that removes each slot first, so the next edit in each worktree compiles from nothing
+/// while the store still holds the outputs of earlier edits. Oracle: two of four equal items go, by hand: the slot of a
+/// unit that no edit compiled since, and the output of an earlier edit.
+#[test]
+fn an_eviction_removes_the_output_of_an_earlier_edit_before_the_slot_of_the_last() {
+    use super::{Roots, Store};
+    let dir = crate::scratch::Scratch::new("order").unwrap();
+    let store = Store::new(dir.join("store"));
+    let item = |name: &str| {
+        let path = store.path(name);
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("file"), [1u8; 64 << 10]).unwrap();
+        // A slot takes the time of its lock.
+        if name.starts_with("incr-v1/") {
+            std::fs::write(path.with_extension("lock"), "").unwrap();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        path
+    };
+    let items = ["incr-v1/one/old", "out/earlier", "incr-v1/one/last", "incr-v1/two/last"].map(item);
+    let roots = Roots {
+        workspaces: ["one", "two"].map(str::to_owned).into_iter().collect(),
+        ..Roots::default()
+    };
+    store.evict(&roots, 160 << 10).unwrap();
+    assert_eq!(items.map(|item| item.is_dir()), [false, false, true, true]);
 }
 
 /// A new publication must provide the executable when collection removed the previous output.
@@ -1138,7 +1167,7 @@ fn a_take_holds_each_run_directory_that_its_result_names() {
     own.record(&store, (&key, &B3::of(b"invocation")), recorded.clone())
         .unwrap();
     assert_eq!(store.read_result(&key).unwrap(), Some(recorded));
-    store.evict(&Roots::default(), 0, "workspace").unwrap();
+    store.evict(&Roots::default(), 0).unwrap();
     assert_eq!(names.map(|name| out(name).is_dir()), [true, true, false]);
     own.end(&store, Vec::new(), true).unwrap();
 }

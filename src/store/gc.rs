@@ -2122,11 +2122,12 @@ impl Store {
     }
 
     /// Frees space while a command works: it removes items until the store is at most `target` bytes, the cheapest
-    /// loss first: abandoned, staging, and temporary data, then free slots, other workspaces first, then outputs and
-    /// records that no root holds, then those that only idle roots hold (disk spec D7). No live item goes, and no item
-    /// in [`TAKEN`]. Its batch lists only the operations of other processes, and is a pin of this process. The caller
-    /// holds the lock of the sweep.
-    pub(crate) fn evict(&self, roots: &Roots, target: u64, workspace: &str) -> io::Result<Evicted> {
+    /// loss first: abandoned, staging, and temporary data, then free slots with outputs and records that no root holds,
+    /// oldest use first, then outputs and records that only idle roots hold (disk spec D7). So the edits of each worktree
+    /// lose the outputs of earlier edits before their slots. No live item goes, and no item in [`TAKEN`]. Its batch
+    /// lists only the operations of other processes, and is a pin of this process. The caller holds the lock of the
+    /// sweep.
+    pub(crate) fn evict(&self, roots: &Roots, target: u64) -> io::Result<Evicted> {
         self.recover()?;
         let mut swept = Swept::default();
         let counted = self.growth().map_or(0, |growth| growth.written);
@@ -2136,12 +2137,9 @@ impl Store {
         go_on()?;
         let mut scan = self.scan(roots, now, false, true)?;
         go_on()?;
-        let own = format!("{}/{workspace}/", super::slot::AREA);
         let rank = |item: &Item| match item.class {
             Class::Abandoned | Class::Staging => Some(0),
-            Class::Incremental => Some(1 + u8::from(item.name.starts_with(&own))),
-            Class::Outputs if !item.used(roots, false).1 => Some(3),
-            Class::Outputs => Some(4),
+            Class::Incremental | Class::Outputs => Some(1 + u8::from(item.used(roots, false).1)),
             _ => None,
         };
         // The live set: what a live operation wrote, a slot that a lock holds, and what this process took.
@@ -2174,7 +2172,7 @@ impl Store {
                 continue;
             }
             // An output that an idle root holds: the idle roots of its use go first.
-            if rank(item) == Some(4) {
+            if rank(item) == Some(2) {
                 demote(roots, item.used(roots, false).0, &mut demoted);
             }
             if item.batched {

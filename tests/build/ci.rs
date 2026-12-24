@@ -2320,7 +2320,8 @@ fn sr_ci_fails_on_a_missing_check_and_on_format_drift() {
     );
 }
 
-/// A required advisory check must stop execution and reuse before a denied package reaches a build.
+/// A required advisory check must stop execution and reuse before a denied package reaches a build or an editor, whose
+/// project file runs each build script.
 /// Missing function evidence must stay unverified. A build shard must refuse util 0.9.0 even if another shard owns the check.
 #[test]
 fn supply_chain_stops_work_before_execution_and_reuse() {
@@ -2370,6 +2371,7 @@ fn supply_chain_stops_work_before_execution_and_reuse() {
     policy("'supply-chain','check'", "affected", affected);
     assert_eq!(scratch.sr(&["lock"]).status.code(), Some(0));
     refuse("cold", &["ci", "--locked"]);
+    refuse("cold", &["editor", "project", r#"{"path":"util/src/lib.rs"}"#]);
     git::run(&scratch.0, &["init", "-q"]);
     git::run(&scratch.0, &["add", "-A"]);
     git::run(&scratch.0, &["commit", "-q", "-m", "base"]);

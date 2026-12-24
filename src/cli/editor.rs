@@ -58,9 +58,7 @@ pub(super) async fn project(
         Ok(project) => project,
         Err(errors) => return unloaded(stdout, typed, (errors, EXIT_FAILED)),
     };
-    for failure in &project.failures {
-        super::report(stderr, stdout, failure, format, environment);
-    }
+    super::reports(&project.diagnostics, format, environment, (stdout, stderr));
     for given in &project.rendered {
         match typed {
             true => super::emit(stdout, records::rustc(given, &project.root, true).as_bytes()),

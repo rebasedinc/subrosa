@@ -188,20 +188,22 @@ pub struct Project {
     pub buildfile: PathBuf,
     /// The text of the JSON object of the project file.
     pub project: Value<String>,
-    /// The coded errors of the actions that failed.
-    pub failures: Vec<Diagnostic>,
+    /// The warnings of the supply policy, and the coded errors of the actions that failed.
+    pub diagnostics: Vec<Diagnostic>,
     /// Each diagnostic of rustc that the actions gave.
     pub rendered: Vec<Given>,
 }
 
 /// `sr editor project`: the project file of rust-analyzer for the request of the directory
 /// `request.start`, which is absolute and lexical, as the editor names it. SR5001 when no store is configured, and
-/// SR4003 for a directory that no package holds. The other errors are those of planning and of the query `Editor`.
+/// SR4003 for a directory that no package holds. A package that the supply policy refuses starts no action. The other
+/// errors are those of planning and of the query `Editor`.
 pub async fn project(runtime: &rt::Context, request: &Request<'_>) -> Answer<Project> {
     Session::stored(runtime, request, "build", async |session, root, store| {
         let start = session.start_dir().to_path_buf();
         session.lend_resolves(request.locked);
         let (plan, dir, _) = self::request(runtime, &mut session.engine, root, &start, &[]).await?;
+        let warnings = super::ci::supply::admit(session, runtime, request, root, &plan).await?;
         let buildfile = root.dir.join(dir).join(crate::MANIFEST);
         let key = ((**root).clone(), plan, (store.clone(), buildfile.clone()));
         let (project, report) = (session.traced_query::<Editor>(runtime, (root, &store), &key)).await;
@@ -217,7 +219,7 @@ pub async fn project(runtime: &rt::Context, request: &Request<'_>) -> Answer<Pro
             root: root.dir.to_path_buf(),
             buildfile,
             project,
-            failures: report.failures,
+            diagnostics: [warnings, report.failures].concat(),
             rendered: report.rendered,
         })
     })

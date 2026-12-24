@@ -2035,10 +2035,7 @@ impl<'d, 'a> Cx<'d, 'a> {
         };
         let mut declared = Vec::new();
         for (key, node) in self.read.document.entries(table) {
-            if !feature_name(&key.name) {
-                let message = format!("invalid feature name `{}`", key.name);
-                self.read
-                    .push(self.read.error("SR1005", key.span, message, "invalid name"));
+            if !self.read.feature_key(key, "feature") {
                 continue;
             }
             let Some(items) = self.read.strings(node, "feature") else {
@@ -2116,10 +2113,7 @@ impl<'d, 'a> Cx<'d, 'a> {
         };
         let mut groups = Vec::new();
         for (key, node) in self.read.document.entries(table) {
-            if !feature_name(&key.name) {
-                let message = format!("invalid feature group name `{}`", key.name);
-                self.read
-                    .push(self.read.error("SR1005", key.span, message, "invalid name"));
+            if !self.read.feature_key(key, "feature group") {
                 continue;
             }
             let members = self.read.feature_names(node, "feature group");

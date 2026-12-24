@@ -5504,7 +5504,8 @@ fn paths(commands: &[json::Json], above: &str, into: &mut Vec<String>) {
 /// that the checkout does not use gives no line. Catches a trial that writes a native file into the checkout or into the
 /// Cargo home, a final file in `target/debug` of Cargo, a status that names no output directory or no report, a line of
 /// an unused registry, a trial that builds other units than the import, and a clean that removes `target/` of Cargo.
-/// A plan of this Cargo checkout must contain its application before the first compile.
+/// A plan of this Cargo checkout must contain its application before the first compile. The program needs a feature with
+/// a Unicode name, so an import that loses or refuses that name does not build.
 /// Oracle: the files of the fixture and of its Cargo home, the layout of the output directory in overview §3.3, the
 /// default `publish` of Cargo, and the counts of the build by hand.
 #[test]
@@ -5516,10 +5517,14 @@ fn a_trial_builds_a_cargo_checkout_in_its_own_output_directory() {
     fs::create_dir_all(&cargo_home).unwrap();
     let unused = "[registries.unused]\nindex = \"sparse+https://unused.test/index/\"\n";
     fs::write(cargo_home.join("config.toml"), unused).unwrap();
-    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+                    [features]\ndefault = [\"with_é_support\"]\n\"with_é_support\" = []\n";
     let files = [
         ("Cargo.toml", manifest),
-        ("src/main.rs", "fn main() {\n    println!(\"hi\");\n}\n"),
+        (
+            "src/main.rs",
+            "#[cfg(feature = \"with_é_support\")]\nfn main() {\n    println!(\"hi\");\n}\n",
+        ),
         // A file of the target directory of Cargo, which no trial changes.
         ("target/debug/app", "cargo\n"),
     ];

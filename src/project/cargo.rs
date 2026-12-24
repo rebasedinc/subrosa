@@ -12,7 +12,7 @@ use super::{
     Target,
     discover::{BUILD_SCRIPT, Conventions, display, layout, parse, text},
     manifest::{between, rooted, texts},
-    read::{Reader, ascii_feature_name, json},
+    read::{Reader, feature_name, json},
 };
 use crate::{
     diagnostic::Diagnostic,
@@ -562,7 +562,8 @@ pub(crate) fn guard_export(file: &str, bytes: &[u8]) -> Result<(), Failure> {
 ///
 /// # Errors
 ///
-/// SR1001 when they are not valid TOML. SR1003 for a value of the wrong type, which Cargo rejects too.
+/// SR1001 when they are not valid TOML. SR1003 for a value of the wrong type, and SR1005 for the name of a feature,
+/// which Cargo rejects too.
 pub(super) fn read(relative: &Path, bytes: &[u8]) -> Result<CargoManifest, Failure> {
     let file = display(relative, "Cargo.toml");
     let text = text(&file, bytes)?;
@@ -1045,8 +1046,10 @@ impl<'d, 'a> Read<'_, 'd, 'a> {
             return;
         };
         for (key, node) in self.reader.document.entries(table) {
-            let items = self.texts(node, &key.name);
-            self.manifest.features.push((key.name.to_string(), items));
+            if self.reader.feature_key(key, "feature") {
+                let items = self.texts(node, &key.name);
+                self.manifest.features.push((key.name.to_string(), items));
+            }
         }
     }
 
@@ -2089,7 +2092,7 @@ fn invalid(record: &index::Record<'_>) -> Option<String> {
     let implicit = |name: &str| deps.get(name) == Some(&true) && !declared(name) && !explicit(name);
     let mut used: FastSet<&str> = FastSet::default();
     for (feature, items) in &record.features {
-        if !ascii_feature_name(feature) {
+        if !(feature.is_ascii() && feature_name(feature)) {
             return Some(format!("the feature name `{feature}`"));
         }
         for item in items {

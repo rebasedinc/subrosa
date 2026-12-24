@@ -101,6 +101,16 @@ impl<'d, 'a> Reader<'d, 'a> {
         names
     }
 
+    /// Whether `key` is a [`feature_name`], the name of a `what`. SR1005 when it is not.
+    pub(super) fn feature_key(&mut self, key: &Key<'_>, what: &str) -> bool {
+        let valid = feature_name(&key.name);
+        if !valid {
+            let message = format!("invalid {what} name `{}`", key.name);
+            self.push(self.error("SR1005", key.span, message, "invalid name"));
+        }
+        valid
+    }
+
     /// An array of feature names, by the rule of Cargo.
     pub(super) fn feature_names(&mut self, node: &'d Node<'a>, what: &str) -> Vec<(String, Span)> {
         self.names_matching(node, what, feature_name)
@@ -381,28 +391,13 @@ pub(super) fn target_name(text: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
-#[cfg(not(feature = "toolchain"))]
-pub(super) use ascii_feature_name as feature_name;
-
-/// Cargo permits Unicode identifier characters in local features. The private toolchain supplies the Unicode tables.
-#[cfg(feature = "toolchain")]
+/// A feature name, by the rule of Cargo: a Unicode identifier that can also start with an ASCII digit and hold `-`, `+`
+/// and `.`. A registry takes only the names in ASCII.
 pub(super) fn feature_name(text: &str) -> bool {
-    if ascii_feature_name(text) {
-        return true;
-    }
-    let mut chars = text.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_digit() || rsc_syntax::is_identifier_start(c))
-        && chars.all(|c| matches!(c, '-' | '+' | '.') || rsc_syntax::is_identifier_continue(c))
-}
-
-/// Registry keys use ASCII letters, digits, `_`, `-`, `+` and `.`. Only a letter, digit or `_` can start a key.
-pub(super) fn ascii_feature_name(text: &str) -> bool {
-    text.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+    text.starts_with(|c: char| c.is_ascii_digit() || rsc_syntax::is_identifier_start(c))
         && text
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"_-+.".contains(&byte))
+            .chars()
+            .all(|c| matches!(c, '-' | '+' | '.') || rsc_syntax::is_identifier_continue(c))
 }
 
 /// The TOML value of `node` as JSON, as `cargo metadata` gives `[package.metadata]`: each table in the order of the

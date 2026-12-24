@@ -1140,7 +1140,6 @@ fn a_bang_entry_of_members_holds_no_member() {
 /// - `x/f` can forward a feature to a test dependency. `dep:x` cannot activate a test dependency.
 /// - Plain entries and the policy list name features of this package.
 /// - A feature can reach itself, as in Cargo: a feature that is on stays on.
-/// - A feature name takes the characters of Cargo (SR1005).
 /// - `feature` is a reserved cfg, and a bare cfg of rustc needs no declaration (SR1014).
 /// - A platform condition parses (SR1003). It names platform facts of rustc and the cfgs that the package
 ///   declares, with their declared values (SR1014).
@@ -1193,7 +1192,6 @@ fn feature_and_cfg_declarations_are_checked() {
                 "feature `e` enables `nope`, which is not a feature of this package",
             )],
         ),
-        ("[features]\n-x = []\n", &[("SR1005", "invalid feature name `-x`")]),
         (
             "[features]\na = []\n\n[policy]\nfeatures = [\"a\", \"b\"]\n",
             &[(
@@ -1262,6 +1260,30 @@ fn feature_and_cfg_declarations_are_checked() {
             .map(|&(code, message)| (code, message.to_owned()))
             .collect();
         assert_eq!(found, expected, "{body}");
+    }
+}
+
+/// Contract: a native manifest and a Cargo manifest take the feature names that Cargo takes, and refuse each other name
+/// (SR1005). Catches a project that a trial builds and that its import refuses, and a name that Cargo cannot read back
+/// from an export. Oracle: `cargo metadata` of Cargo 1.100.1 for a package with each name.
+#[test]
+fn a_feature_name_is_valid_in_each_project_form_or_in_none() {
+    let taken = ["with_é_support", "1é", "_é", "9-+.x"].map(|name| (name, true));
+    let refused = ["no_😀", "\u{301}x", "٣x", "-x", "a/b"].map(|name| (name, false));
+    for (name, valid) in taken.into_iter().chain(refused) {
+        let manifest = format!("[package]\nname = \"p\"\n\n[features]\n\"{name}\" = []\n");
+        let native = load(&Scratch::new(&[("subrosa.toml", &manifest)]).0).err();
+        let cargo = super::cargo::read("".as_ref(), manifest.as_bytes()).err();
+        let expected = (!valid).then(|| vec![("SR1005", format!("invalid feature name `{name}`"))]);
+        for errors in [native, cargo] {
+            let found = errors.map(|errors| {
+                let errors = errors.into_iter();
+                errors
+                    .map(|error| (error.code, error.message.clone()))
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(found, expected, "{name}");
+        }
     }
 }
 

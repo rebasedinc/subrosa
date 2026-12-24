@@ -3,7 +3,7 @@
 
 use std::{
     env,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     io,
     path::{Path, PathBuf},
 };
@@ -424,7 +424,7 @@ pub struct Run {
     pub env: Vec<(OsString, OsString)>,
     /// The directories of dynamic libraries that come before those of the user.
     pub libraries: Vec<PathBuf>,
-    /// The tools of the toolchain, which come first in `PATH`, on a host that holds the toolchain.
+    /// The tools of the toolchain, which `search` puts into `PATH`, on a host that holds the toolchain.
     pub tools: Option<PathBuf>,
     /// The runner of its target: its program, absolute, and its arguments, which come before
     /// the program to run.
@@ -466,28 +466,34 @@ impl Query for Program {
 }
 
 impl Run {
-    /// Each variable of the program after those of the user, which `user` reads: its own, `PATH` with the tools of the
-    /// toolchain first, as rustup gives them to `cargo run`, and the search variable of dynamic libraries. Windows
-    /// also searches `PATH` for dynamic libraries, so there the tools come after the directories of the program.
+    /// Each variable of the program after those of the user, which `user` reads: its own, `PATH` with the tools
+    /// of the toolchain (`search`), and the search variable of dynamic libraries. Windows also searches `PATH` for
+    /// dynamic libraries, so there the directories of the program come first.
     #[must_use]
     pub fn vars(&self, user: impl Fn(&str) -> Option<OsString>) -> Vec<(OsString, OsString)> {
         let mut vars = self.env.clone();
-        let mut own = self.libraries.clone();
-        if cfg!(windows) {
-            own.extend(self.tools.clone());
-        } else if let Some(tools) = &self.tools {
-            let path = user("PATH").unwrap_or_default();
-            let tools = std::iter::once(tools.clone()).chain(env::split_paths(&path));
-            if let Ok(path) = env::join_paths(tools) {
-                vars.push(("PATH".into(), path));
-            }
-        }
-        let (name, libraries) = libraries(own, &user);
+        let path = (self.tools.clone()).map(|tools| search(tools, &user("PATH").unwrap_or_default()));
+        vars.extend(path.clone().map(|path| ("PATH".into(), path)));
+        let user = |name: &str| path.clone().filter(|_| name == "PATH").or_else(|| user(name));
+        let (name, libraries) = libraries(self.libraries.clone(), user);
         if let Ok(libraries) = env::join_paths(libraries) {
             vars.push((name.into(), libraries));
         }
         vars
     }
+}
+
+/// `path`, the `PATH` of the user, with the directory `tools` of the toolchain. The tools come first, so a program runs
+/// them and not a `rustc` of the user. They come last when that `rustc` is a proxy of rustup, the same file as the
+/// `rustup` beside it. A proxy runs the toolchain that `RUSTUP_TOOLCHAIN` names, and it runs another one by name, as
+/// `cargo +nightly` asks. Oracle: the order that rustup gives to Cargo (`Toolchain::set_ldpath`).
+pub(super) fn search(tools: PathBuf, path: &OsStr) -> OsString {
+    let program = |dir: &Path, name: &str| dir.join(format!("{name}{}", env::consts::EXE_SUFFIX));
+    let mut dirs: Vec<PathBuf> = env::split_paths(path).collect();
+    let user = dirs.iter().find(|dir| program(dir, "rustc").is_file());
+    let proxy = user.is_some_and(|dir| sys::fs::same(&program(dir, "rustc"), &program(dir, "rustup")));
+    dirs.insert(if proxy { dirs.len() } else { 0 }, tools);
+    env::join_paths(dirs).unwrap_or_else(|_| path.to_owned())
 }
 
 /// The scratch directory of the tests of the output directory `target` of a profile: `tmp` beside each profile, as

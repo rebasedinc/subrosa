@@ -2735,11 +2735,8 @@ impl Exec<'_> {
         env.extend(tools.filter_map(|(name, path)| Some((name.into(), path?.into_os_string()))));
         env.extend(["CARGO_MAKEFLAGS", "MAKEFLAGS"].map(|name| (name.into(), OsString::from(makeflags))));
         if run {
-            // Build scripts find selected toolchain tools first. User `rustc` or rustup proxies earlier
-            // in the original `PATH` cannot override them.
             if let Some((_, path)) = env.iter_mut().find(|(name, _)| name == "PATH") {
-                let tools = std::iter::once(self.tools()).chain(std::env::split_paths(path));
-                *path = std::env::join_paths(tools).unwrap_or_else(|_| path.clone());
+                *path = super::materialize::search(self.tools(), path);
             }
             env.extend(miss.declared.iter().map(|(name, value)| (name.into(), value.clone())));
         }

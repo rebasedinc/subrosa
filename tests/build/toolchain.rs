@@ -24,17 +24,19 @@ use std::process::Command;
 /// is at or below the profile directory of the run. Cargo takes each one below `target/<profile>`
 /// (`filter_dynamic_search_path`). On macOS without a user value, appends dynamic-linker defaults. It gets the `cargo`
 /// of the toolchain as `CARGO`, as `cargo run` gives its own, and no child of subrosa. Programs and build scripts find
-/// toolchain tools first in `PATH`, before user `rustc`. They receive `RUSTUP_TOOLCHAIN` and `RUSTFMT`. A warm run
-/// writes nothing into the state. Selection: `--bin`, `--example`, the `default-run` of the root package, or else the
-/// one binary. SR4006 for two binaries and for one that no root package has, and SR4003 for a package that does not
-/// exist. Catches builds of unselected crates, changed or lost arguments, and first arguments resolved through `PATH`.
-/// Catches lost exit codes or variables and `CARGO` naming subrosa. Catches lost library directories or user paths,
-/// defaults added beside user values, and defaults added on Linux. Catches a search path that counts only in `OUT_DIR`,
-/// and one that counts in each place of the output directory. Catches scripts or programs using user `rustc` and
-/// programs inheriting guardian or flush children. Catches unreadable persisted values causing warm recomputation and
-/// state writes. Catches incorrect crate selection or errors. Oracle: the final artifact rules and the oracle of Cargo
-/// (`fill_env`). Cargo passes the crate root with native separators. The program prints `file!()` to catch a changed
-/// source name. `other` needs `util`, the build script of its package, and itself: four actions.
+/// toolchain tools first in `PATH`, before user `rustc`. A user `rustc` that is a proxy of rustup stays first, and the
+/// tools come last. They receive `RUSTUP_TOOLCHAIN` and `RUSTFMT`. A warm run writes nothing into the state. Selection:
+/// `--bin`, `--example`, the `default-run` of the root package, or else the one binary. SR4006 for two binaries and for
+/// one that no root package has, and SR4003 for a package that does not exist. Catches builds of unselected crates,
+/// changed or lost arguments, and first arguments resolved through `PATH`. Catches lost exit codes or variables and
+/// `CARGO` naming subrosa. Catches lost library directories or user paths, defaults added beside user values, and
+/// defaults added on Linux. Catches a search path that counts only in `OUT_DIR`, and one that counts in each place of
+/// the output directory. Catches scripts or programs using user `rustc` and programs inheriting guardian or flush
+/// children. Catches tools before a proxy, where `cargo +nightly` is no command of `cargo`. Catches unreadable
+/// persisted values causing warm recomputation and state writes. Catches incorrect crate selection or errors. Oracle:
+/// the final artifact rules and the oracle of Cargo (`fill_env`), and the order of rustup (`Toolchain::set_ldpath`).
+/// Cargo passes the crate root with native separators. The program prints `file!()` to catch a changed source name.
+/// `other` needs `util`, the build script of its package, and itself: four actions.
 #[test]
 fn sr_run_runs_one_crate_with_the_environment_of_cargo_run() {
     let scratch = Scratch::new("run");
@@ -70,9 +72,8 @@ fn sr_run_runs_one_crate_with_the_environment_of_cargo_run() {
     println!("{} {} {}", util::greet(), args[1..].join("|"), file!());
     println!("{:?} {:?} {:?} {children}", var("CARGO_PKG_NAME"), var("FROM_SCRIPT"), var("CARGO"));
     println!("{}", var("CARGO_MANIFEST_DIR").unwrap_or_default());
-    let path = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).next().unwrap_or_default();
     let tools = [var("SCRIPT_RUSTC"), var("RUSTUP_TOOLCHAIN"), var("RUSTFMT")].map(Option::unwrap_or_default);
-    println!("{}|{}", tools.join("|"), path.display());
+    println!("{}|{}", tools.join("|"), var("PATH").unwrap_or_default());
     for path in std::env::split_paths(&std::env::var_os(libraries).unwrap_or_default()) {
         println!("{}", path.display());
     }
@@ -87,18 +88,16 @@ fn sr_run_runs_one_crate_with_the_environment_of_cargo_run() {
     } else {
         "LD_LIBRARY_PATH"
     };
-    // A `rustc` of the user comes first in `PATH`: a copy of subrosa, which fails when a build script runs it.
+    // A `rustc` of the user comes first in `PATH`: a copy of subrosa, which answers a build script as its `cargo`.
     let fake = scratch.0.join("fake");
+    let tool = |name: &str| fake.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     fs::create_dir_all(&fake).unwrap();
-    fs::copy(
-        env!("CARGO_BIN_EXE_sr"),
-        fake.join(format!("rustc{}", std::env::consts::EXE_SUFFIX)),
-    )
-    .unwrap();
-    let path = std::env::split_paths(&std::env::var_os("PATH").unwrap()).collect::<Vec<_>>();
+    fs::copy(env!("CARGO_BIN_EXE_sr"), tool("rustc")).unwrap();
+    let mut path = vec![fake.clone()];
+    path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
     age(&scratch.0);
     let mut command = scratch.command(&["run", "--bin", "other", "--", "one", "two words", "--flag"]);
-    command.env("PATH", std::env::join_paths([vec![fake], path].concat()).unwrap());
+    command.env("PATH", std::env::join_paths(&path).unwrap());
     #[cfg(unix)]
     command.arg(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"x\xffy"));
     if cfg!(unix) {
@@ -163,13 +162,14 @@ fn sr_run_runs_one_crate_with_the_environment_of_cargo_run() {
     assert_eq!(canonical(libraries[2]), canonical(&debug));
     assert!(libraries[3].ends_with("lib") && libraries[3].to_string_lossy().contains("rustlib"));
     if cfg!(unix) {
-        assert_eq!(
-            (libraries[4..].to_vec(), Path::new(tools[3])),
-            (vec![user.as_path()], bin.as_path())
-        );
-    } else {
-        assert_eq!(libraries[4], bin);
+        assert_eq!(libraries[4..], [user.as_path()]);
     }
+    // On Windows, the directories of dynamic libraries come before these.
+    let found: Vec<PathBuf> = std::env::split_paths(tools[3]).collect();
+    assert!(
+        found.ends_with(&[vec![bin.clone()], path.clone()].concat()),
+        "{found:?}"
+    );
     let mut placed: Vec<String> = (fs::read_dir(&debug).unwrap())
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .filter(|name| !name.ends_with(".pdb"))
@@ -189,6 +189,15 @@ fn sr_run_runs_one_crate_with_the_environment_of_cargo_run() {
     };
     let saved = state();
     assert_eq!((command.output().unwrap().status.code(), state()), (Some(3), saved));
+    // `rustup` beside the `rustc` of the user is the same file, so that `rustc` is a proxy. The script runs it.
+    fs::hard_link(tool("rustc"), tool("rustup")).unwrap();
+    scratch.write("app/build.rs", &script.replace("\"-V\"", "\"--version\""));
+    let stdout = String::from_utf8(command.output().unwrap().stdout).unwrap();
+    let proxied: Vec<&str> = stdout.lines().nth(4).unwrap().split('|').collect();
+    let release = tools[0].split(' ').nth(1).unwrap();
+    assert_eq!(proxied[0], format!("cargo {release}"));
+    let found: Vec<PathBuf> = std::env::split_paths(proxied[3]).collect();
+    assert!(found.ends_with(&[path, vec![bin]].concat()), "{found:?}");
     let bare = scratch
         .command(&["run", "--bin", "other"])
         .current_dir(&debug)
@@ -341,15 +350,15 @@ fn installing(scratch: &Path, project: &Path, word: &str) -> Command {
 }
 
 /// Contract: a toolchain that subrosa installs holds the `cargo`, the `rustfmt`, and the `clippy` of its channel
-/// manifest. A build script and a test that run the `cargo` of `PATH` run that cargo, and `RUSTUP_TOOLCHAIN` names a
-/// sysroot that holds it. A test gets that cargo as `CARGO` too, as `cargo test` gives it. So `cargo metadata` gives a
-/// test the root of its workspace, as insta asks it. A test that runs `rustfmt` or `cargo clippy` runs those of that
-/// sysroot, as under the default profile of rustup. The editor formats a draft with the rustfmt of that sysroot.
-/// Catches a sysroot with no `cargo`: rustup then fails on Linux and Windows, and takes another toolchain on macOS.
-/// Catches a sysroot with no `rustfmt`. Catches a test with no `CARGO`, which panics where it reads `CARGO`. Catches an
-/// editor that knows only the toolchains of rustup and of the machine keys. Oracle: a dist that the test writes from
-/// the files of the pinned toolchain, by the file list of each rustup component, so each tool below the store comes
-/// from that dist.
+/// manifest. With no rustup, a build script and a test that run the `cargo` of `PATH` run that cargo.
+/// `RUSTUP_TOOLCHAIN` names a sysroot that holds it. A test gets that cargo as `CARGO` too, as `cargo test` gives it.
+/// So `cargo metadata` gives a test the root of its workspace, as insta asks it. A test that runs `rustfmt` or
+/// `cargo clippy` runs those of that sysroot, as under the default profile of rustup. The editor formats a draft with
+/// the rustfmt of that sysroot. Catches a sysroot with no `cargo`: a proxy of rustup then fails on Linux and Windows, and
+/// takes another toolchain on macOS. Catches a sysroot with no `rustfmt`. Catches a test with no `CARGO`, which panics
+/// where it reads `CARGO`. Catches an editor that knows only the toolchains of rustup and of the machine keys. Oracle:
+/// a dist that the test writes from the files of the pinned toolchain, by the file list of each rustup component, so
+/// each tool below the store comes from that dist.
 #[cfg(unix)]
 #[test]
 fn a_build_script_and_a_test_run_the_tools_of_the_locked_toolchain() {
@@ -422,6 +431,7 @@ fn a_build_script_and_a_test_run_the_tools_of_the_locked_toolchain() {
         ),
     );
     let output = installing(&scratch, &project, "test")
+        .env("PATH", "/usr/bin:/bin")
         .env("VIEWS", scratch.join("store/toolchains-v1/sysroots"))
         .output()
         .unwrap();

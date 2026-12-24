@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use super::{Ask, Published, answer, cycles, file, line, needs, publish_metadata, published, served};
+use super::{Ask, Published, answer, file, line, needs, publish_metadata, published, served, untested};
 use crate::{
     format::{
         lock::{Lock, Package},
@@ -324,7 +324,7 @@ fn a_ui_case_is_no_target_of_cargo() {
     } = published(
         &view,
         &Lock::default(),
-        ("macros", "crates-io"),
+        ("macros", "crates-io", ("subrosa.toml", "")),
         (|path| files.contains(&path), None, None),
         &[],
     )
@@ -441,7 +441,8 @@ fn a_git_package_has_the_source_that_cargo_gives_it() {
 /// the manifest and into the metadata of a publish: the readme and the license file by their places in the archive,
 /// and `[package.metadata]` as TOML, each key that holds no table first, a datetime as a datetime, and no header for a
 /// table of tables alone. Catches the written requirement, the `default` record as the bound, `x/f` as written, a
-/// registry name, format 4, a test edge left out with no cycle, a test edge kept in a cycle, a cycle with no warning, an
+/// registry name, format 4, a test edge left out with no cycle, a test edge kept in a cycle, a cycle with no warning, a
+/// need of built files that leaves a test with no word, or that stops a package with no line of its manifest, an
 /// index line whose registry no reader of an index knows, a readme by its path in the workspace, and metadata that is
 /// dropped or that does not read back. Oracle: the packaging rules and the manifest and lock formats of Cargo,
 /// by hand: `1` and 1.2.3 give `1.2.3`, `~1` and 1.4.0 give `~1, >=1.4.0`, and an `msrv` record 1.1.0 below a `default`
@@ -465,6 +466,8 @@ fn the_published_manifest_is_the_cargo_view_of_the_package() {
         r#"{"name":"helper","class":"test","target":{"member":"helper"}}"#.to_owned(),
         r#"{"name":"fixtures","class":"test","target":{"member":"fixtures"}}"#.to_owned(),
         r#"{"name":"cycle","class":"test","target":{"member":"cycle"}}"#.to_owned(),
+        r#"{"name":"tool","class":"test","target":{"member":"util"},"artifact":{"kinds":["bin"],"target":null,"lib":true}}"#
+            .to_owned(),
     ];
     let record = |id: &str, name: &str, version: &str, registry: &str, sum: char| {
         format!(
@@ -499,7 +502,8 @@ fn the_published_manifest_is_the_cargo_view_of_the_package() {
         record("tilde 1", "tilde", "1.4.0", "crates-io", 'd'),
         record("x 1", "x", "1.0.0", "crates-io", 'e'),
     ];
-    let view = read(&(view.join("\n") + "\n")).unwrap();
+    let text = view.join("\n") + "\n";
+    let view = read(&text).unwrap();
     let package = |identity: &str, version: &str| Package {
         identity: identity.to_owned(),
         version: Version::parse(version).unwrap(),
@@ -541,12 +545,37 @@ fn the_published_manifest_is_the_cargo_view_of_the_package() {
     assert!(metadata.contains(listing), "{metadata}");
     let files = ["src/lib.rs", "src/main.rs", "README.md"];
     assert_eq!(needs(&view, "app", "crates-io"), ["util", "fixtures"]);
-    let cycles: Vec<(&str, String)> = (cycles(&view, "app", "crates-io").iter())
+    let untested: Vec<(&str, String)> = (untested(&view, "app", "crates-io").iter())
         .map(|warning| (warning.code, warning.message.clone()))
         .collect();
     assert_eq!(
-        cycles,
-        [("SR4014", "`app` publishes with no test dependency `cycle`".to_owned())]
+        untested,
+        [
+            ("SR4014", "`app` publishes with no test dependency `cycle`".to_owned()),
+            ("SR4011", "`app` publishes with no test dependency `tool`".to_owned()),
+        ]
+    );
+    // The same need of a normal edge stops the package, at the entry of its manifest.
+    let native = "[deps]\ntool = { member = \"util\", artifact = \"bin\", lib = true }\n";
+    let needed = text.replace(r#""name":"tool","class":"test""#, r#""name":"tool","class":"normal""#);
+    let form = ("app", "crates-io", ("app/subrosa.toml", native));
+    let errors = published(&read(&needed).unwrap(), &lock, form, (|_| true, None, None), &[]).unwrap_err();
+    let refused: Vec<_> = (errors.iter())
+        .map(|error| {
+            (
+                error.code,
+                error.message.as_str(),
+                native.get(error.located().unwrap().span.clone()).unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        refused,
+        [(
+            "SR4011",
+            "`app` cannot publish its dependency `tool`: it needs built files of its package",
+            "{ member = \"util\", artifact = \"bin\", lib = true }"
+        )]
     );
     let staged = [
         ("util".to_owned(), "0.3.1".to_owned(), "f".repeat(64)),
@@ -555,7 +584,7 @@ fn the_published_manifest_is_the_cargo_view_of_the_package() {
     let Published { manifest, lock } = published(
         &view,
         &lock,
-        ("app", "crates-io"),
+        ("app", "crates-io", ("app/subrosa.toml", native)),
         (|path| files.contains(&path), Some("README.md"), Some("LICENSE")),
         &staged,
     )

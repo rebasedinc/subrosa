@@ -149,6 +149,14 @@ pub(super) async fn rendered(
     let profiles = profiles(engine.names(), &outline.settings).map_err(crate::engine::resource)?;
     let held = engine.read(runtime, &root.dir.join("Cargo.lock")).await?;
     let held = held.map_or_else(view::cargo::HeldLock::default, |bytes| view::cargo::held(&bytes));
+    let mut manifests = Vec::new();
+    for package in view.packages.iter().filter(|package| package.member) {
+        if package.deps.iter().any(|dep| dep.artifact.is_some()) {
+            let file = form::manifest_of(&package.dir);
+            let text = engine.read(runtime, &root.dir.join(&file)).await?;
+            manifests.extend(text.map(|text| (file, String::from_utf8_lossy(&text).into_owned())));
+        }
+    }
     let names = engine.names().read();
     let inputs = Inputs::of(
         &names,
@@ -157,7 +165,7 @@ pub(super) async fn rendered(
         (&profiles, &held),
         locks.iter().map(|lock| &**lock),
     );
-    let mut export = form::export(&view, &inputs)?;
+    let mut export = form::export(&view, &inputs, &manifests)?;
     export.files.extend(policies);
     export.files.sort();
     Ok(export)
@@ -344,16 +352,28 @@ async fn inner(cx: &mut Cx<'_>, root: &Root, path: &str) -> Result<bool, Failure
 }
 
 /// `sr export --check`: what the check found for the project that holds
-/// `request.start`, and the git processes that it started. SR5001 when no store is configured, and the errors of the
-/// export when git tracks a path of it and it does not render, such as SR3014.
-pub async fn check(runtime: &rt::Context, request: &Request<'_>) -> Answer<(Checked, u64)> {
+/// `request.start`, the git processes that it started, and the lines of the export ([`Exported::lines`]) when `sr
+/// export` is the next step, so each loss has its name before the write: a file differs, or git tracks none and the
+/// command runs alone. SR5001 when no store is configured, and the errors of the export when git tracks a path of it and
+/// it does not render, such as SR3014.
+pub async fn check(runtime: &rt::Context, request: &Request<'_>) -> Answer<(Checked, u64, Vec<Diagnostic>)> {
     // Git keeps its notes in the store, and runs no hook of it.
     Session::stored(runtime, request, "check the export", async |session, root, _| {
         session.lend_resolves(request.locked);
         let checked = session.engine.get::<Fresh>(runtime, root).await?;
         let outline = session.engine.get::<Load>(runtime, root).await?;
         check_reviews(session, runtime, root, &outline.settings, PolicyAction::Check).await?;
-        Ok(((*checked).clone(), request.counts.git()))
+        let next = match &*checked {
+            Checked::Files(files) if files.is_empty() => request.held.is_none(),
+            Checked::Files(files) => files.iter().any(|(_, status)| *status != Status::Fresh),
+            Checked::Unlisted(_) => false,
+        };
+        let mut lines = Vec::new();
+        // `sr export` writes no file of a project with no Cargo form, so that project loses nothing.
+        if next && let Ok(export) = rendered(&mut session.engine, runtime, root, Vec::new()).await {
+            lines = export.lines;
+        }
+        Ok(((*checked).clone(), request.counts.git(), lines))
     })
     .await
 }

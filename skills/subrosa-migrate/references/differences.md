@@ -38,6 +38,15 @@ To keep a registry declaration, give the dependency its original version and `re
 Keep the root patch. Check package identities and edges in each workspace with Cargo.
 An independent workspace such as `fuzz/` uses its own patches. On SR6013, check which dependency selects the replacement.
 
+For a dependency with `artifact`, compare the files that the consumer reads through `CARGO_BIN_FILE_*`, `CARGO_CDYLIB_FILE_*`, and `CARGO_STATICLIB_FILE_*`.
+Run the consumer from the Cargo files, the trial, the import, and the export.
+Subrosa gives the directory of these files another name, and leaves out the dep-info file (`.d`) that Cargo writes there.
+The export for a nightly toolchain keeps the dependency. Cargo still needs `-Z bindeps`, also in each project that depends on this one.
+A stable Cargo refuses a workspace that has one. The export for a stable toolchain leaves out the files, and keeps the library of an entry with `lib = true`.
+SR3012 gives the manifest and line of each lost use.
+Keep `sr` for that package, or keep a nightly toolchain. Report the export as incomplete for each package in an SR3012 warning.
+`sr package` and `sr publish` stop at a normal or build dependency of this kind (SR4011), as no registry holds it.
+
 Check SR5011 for a build script that runs a Cargo command, SR4004 for ignored `RUSTFLAGS`, and SR4023 for an undeclared cfg.
 SR5072 reports a test that failed alone and passed after another test. Check shared state and intermittent failures.
 Keep the failure in the comparison. `sr fix` leaves the test configuration unchanged.

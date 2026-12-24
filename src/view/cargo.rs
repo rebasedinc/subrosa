@@ -24,7 +24,7 @@ use crate::{
         toml,
     },
     model::hash::FastMap,
-    project::{CrateKind, Source, between},
+    project::{CrateKind, DepClass, Source, between},
     sys::fs::normal,
 };
 use features::Selection;
@@ -790,7 +790,7 @@ fn package_value(w: &mut Writer, (view, lookup): (&View, &Lookup<'_>), (package,
 /// library of a package into each other target of it. A test edge to that library has one: a dev-dependency of the
 /// package on itself, which gives its tests the features of the edge.
 pub(super) fn cargo_edge(dep: &Dep) -> bool {
-    !matches!(dep.target, Target::Crate) || (dep.class == "test" && !dep.artifact)
+    !matches!(dep.target, Target::Crate) || (dep.class == "test" && dep.artifact.is_none())
 }
 
 /// One dependency of `package`, whose directory is `dir`, in `metadata`, as its manifest declares it.
@@ -1427,6 +1427,7 @@ pub(crate) struct Published {
 
 /// The published form of the member `name` of `view` for the registry `registry`.
 /// `lock` holds the lock of its domain. The form holds each crate whose root file `contains` selects.
+/// `native` is the file name and the text of its native manifest, which each error names.
 /// `readme` and `license` name their files in the archive. `checksums` gives the
 /// name, the version, and the checksum of each member that it depends on, for its `Cargo.lock`.
 ///
@@ -1436,7 +1437,7 @@ pub(crate) struct Published {
 pub(crate) fn published(
     view: &View,
     lock: &Lock,
-    (name, registry): (&str, &str),
+    (name, registry, native): (&str, &str, (&str, &str)),
     (contains, readme, license): (impl Fn(&str) -> bool, Option<&str>, Option<&str>),
     checksums: &[(String, String, String)],
 ) -> Result<Published, Vec<Diagnostic>> {
@@ -1454,7 +1455,7 @@ pub(crate) fn published(
         |dep| match publishing((view, &lookup), lock, (package, registry), dep) {
             Ok(parts) => parts.is_some(),
             Err(error) => {
-                errors.push(error);
+                errors.push(placed(error, native, dep));
                 false
             }
         },
@@ -1747,29 +1748,32 @@ pub(crate) fn lock_members(view: &View, name: &str, registry: &str) -> Vec<Strin
     members
 }
 
-/// SR4014 for each test edge of the member `name` of `view` that the published form for `registry` leaves out, because
-/// its member publishes there and needs `name` through edges of a normal or a build table.
-pub(crate) fn cycles(view: &View, name: &str, registry: &str) -> Vec<Diagnostic> {
+/// A warning for each test edge of the member `name` of `view` that the published form for `registry` leaves out though
+/// its tests can need it. SR4011 for an edge that needs built files, which no registry holds. SR4014 for a member that
+/// publishes there and needs `name` through edges of a normal or a build table.
+pub(crate) fn untested(view: &View, name: &str, registry: &str) -> Vec<Diagnostic> {
     let Some(package) = view.member(name) else {
         return Vec::new();
     };
     (package.deps.iter())
         .filter(|dep| dep.class == "test")
-        .filter_map(|dep| match &dep.target {
-            Target::Member(other) if view.member(other).is_some_and(|other| other.publishes(registry)) => {
-                reaches(view, other, name).then_some((dep, other))
-            }
-            _ => None,
-        })
-        .map(|(dep, other)| {
-            Diagnostic::warning(
-                "SR4014",
-                format!("`{name}` publishes with no test dependency `{}`", dep.name),
+        .filter_map(|dep| {
+            let (code, why) = match &dep.target {
+                _ if dep.artifact.is_some() => ("SR4011", "a registry holds no edge to built files".to_owned()),
+                Target::Member(other)
+                    if view.member(other).is_some_and(|other| other.publishes(registry))
+                        && reaches(view, other, name) =>
+                {
+                    let why = "through its dependencies, so neither could publish before the other";
+                    ("SR4014", format!("`{other}` needs `{name}` {why}"))
+                }
+                _ => return None,
+            };
+            let message = format!("`{name}` publishes with no test dependency `{}`", dep.name);
+            Some(
+                (Diagnostic::warning(code, message).note(why))
+                    .note("the tests of the published package do not build where they need it"),
             )
-            .note(format!(
-                "`{other}` needs `{name}` through its dependencies, so neither could publish before the other"
-            ))
-            .note("the tests of the published package do not build where they need it")
         })
         .collect()
 }
@@ -1827,8 +1831,13 @@ fn publishing(
         )
         .help("a registry holds edges to versions of registries alone")),
     };
-    if dep.artifact {
-        return refused("it needs built files of its package".to_owned());
+    if dep.artifact.is_some() {
+        return refused("it needs built files of its package".to_owned()).map_err(|error| {
+            let name = &package.name;
+            error.help(format!(
+                "add the built files to `{name}`, and read them from the directory of `{name}`"
+            ))
+        });
     }
     let index = |name: &str| {
         (name != crate::source::CRATES_IO).then(|| format!("registry-index = {}", toml::quote(&index_url(view, name))))
@@ -2037,7 +2046,47 @@ fn table(mut parts: Vec<String>, dep: &Dep, owner: &str) -> String {
     if dep.optional {
         parts.push("optional = true".to_owned());
     }
+    if let Some(files) = &dep.artifact {
+        // `bin` takes each binary, and Cargo refuses a name beside it. A Cargo package has one library, with no name here.
+        let every = files.kinds.iter().any(|kind| kind == "bin");
+        let mut kinds: Vec<&str> = (files.kinds.iter())
+            .filter(|kind| !(every && kind.starts_with("bin:")))
+            .map(|kind| match kind.split_once(':') {
+                Some((library, _)) if library != "bin" => library,
+                _ => kind,
+            })
+            .collect();
+        kinds.dedup();
+        parts.push(format!("artifact = {}", toml::string_array(&kinds)));
+        // With no `target`, both tools build for the target of the consumer: the host for a build dependency.
+        let target = (files.target.as_deref()).filter(|target| match *target {
+            "host" => false,
+            "target" => dep.class == "build",
+            _ => true,
+        });
+        parts.extend(target.map(|target| format!("target = {}", toml::quote(target))));
+        if files.lib {
+            parts.push("lib = true".to_owned());
+        }
+    }
     format!("{{ {} }}", parts.join(", "))
+}
+
+/// `diagnostic` at the entry of `dep` in `text`, the native manifest `file` of its package.
+fn placed(diagnostic: Diagnostic, (file, text): (&str, &str), dep: &Dep) -> Diagnostic {
+    let table = match dep.class.as_str() {
+        "test" => DepClass::Test,
+        "build" => DepClass::Build,
+        _ => DepClass::Normal,
+    };
+    let table = match &dep.scope {
+        Some(krate) => format!("crates.{krate}.{}", table.table()),
+        None => table.table().to_owned(),
+    };
+    match crate::resolve::span(text.as_bytes(), &format!("{table}.{}", dep.name)) {
+        Some(span) => diagnostic.with_source(file, text).label(span, "declared here"),
+        None => diagnostic,
+    }
 }
 
 /// For an optional dependency, Cargo writes `x/f` where native writes `dep:x/f`, and `x?/f` where native writes `x/f`.

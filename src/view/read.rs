@@ -159,13 +159,24 @@ pub(crate) struct Dep {
     pub(crate) optional: bool,
     /// Cargo sorts by the written key and reports the normalized condition.
     pub(crate) when: Option<Box<(String, String)>>,
-    /// Whether it needs built files of its package.
-    pub(crate) artifact: bool,
+    /// The built files of its package that it needs.
+    pub(crate) artifact: Option<Files>,
     /// The crate whose `deps` declare it, or `None` for a table of the package.
     pub(crate) scope: Option<String>,
     pub(crate) public: bool,
     /// The cfgs that it passes to its package.
     pub(crate) cfg: Vec<String>,
+}
+
+/// The built files that a dependency needs, as its entry names them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Files {
+    /// Each kind, with a crate or without: `bin:<name>` or `bin`.
+    pub(crate) kinds: Vec<String>,
+    /// `host`, `target`, or a target name. `None` for the target of the consumer.
+    pub(crate) target: Option<String>,
+    /// Whether the entry also links the library.
+    pub(crate) lib: bool,
 }
 
 /// What a dependency names.
@@ -541,7 +552,7 @@ fn dep(reader: &mut Reader<'_>) -> Option<Dep> {
         default_features: true,
         optional: false,
         when: None,
-        artifact: false,
+        artifact: None,
         scope: None,
         public: false,
         cfg: Vec::new(),
@@ -552,10 +563,7 @@ fn dep(reader: &mut Reader<'_>) -> Option<Dep> {
             "class" => dep.class = reader.next_string()?,
             "member-version" => dep.member_version = Some(reader.next_string()?),
             "target" => dep.target = target(reader)?,
-            "artifact" => {
-                dep.artifact = true;
-                reader.skip_value().ok()?;
-            }
+            "artifact" => dep.artifact = Some(files(reader)?),
             "features" => dep.features = reader.next_strings()?,
             "default-features" => dep.default_features = boolean(reader)?,
             "optional" => dep.optional = boolean(reader)?,
@@ -573,6 +581,24 @@ fn dep(reader: &mut Reader<'_>) -> Option<Dep> {
         Some(())
     })?;
     Some(dep)
+}
+
+/// The built files that a dependency needs.
+fn files(reader: &mut Reader<'_>) -> Option<Files> {
+    if reader.next_event().ok()?? != Event::ObjectStart {
+        return None;
+    }
+    let mut files = Files::default();
+    object(reader, |reader, key| {
+        match key {
+            "kinds" => files.kinds = reader.next_strings()?,
+            "target" => files.target = reader.next_nullable()?,
+            "lib" => files.lib = boolean(reader)?,
+            _ => reader.skip_value().ok()?,
+        }
+        Some(())
+    })?;
+    Some(files)
 }
 
 /// The target of a dependency: an object with one member, `crate`, `member`, or `external`.

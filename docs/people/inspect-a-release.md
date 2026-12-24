@@ -9,6 +9,9 @@ See which files a consumer gets and whether the crate builds outside your worksp
 3. Run `sr package -p greet`. Look for `Verified` and the archive path under `target/package/`.
    Subrosa builds the packaged crate as a dependency with its default features.
 
+On `SR4011`, replace the dependency that no registry can hold. A dependency with `artifact` uses built files of another package.
+Add those files to your package and read them from its directory.
+
 On `SR4013`, check for a file, feature or patch that only the workspace provides.
 Fix the package and verify it again before you [publish](publish-a-crate.md).
 

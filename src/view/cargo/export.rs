@@ -3,7 +3,9 @@
 
 use std::{borrow::Cow, fmt::Write as _, io, path::Path};
 
-use super::{HeldLock, Members, entry, lock_text, locked, manifest, members, membership, workspace_metadata};
+use super::{
+    HeldLock, Lookup, Members, binding, entry, lock_text, locked, manifest, members, membership, workspace_metadata,
+};
 use crate::{
     diagnostic::Diagnostic,
     digest::{B3, Domain, Encoder},
@@ -80,6 +82,15 @@ impl<'i> Inputs<'i> {
                 .map(|build| build.release.clone())
                 .or_else(|| crate::resolve::release(channel?)),
             held,
+        }
+    }
+
+    /// Whether the locked toolchain is a nightly. Only its Cargo reads `artifact`, and only with `-Z bindeps`.
+    fn nightly(&self) -> bool {
+        let channel = (self.settings.toolchain.as_ref()).and_then(|toolchain| toolchain.channel.as_deref());
+        match &self.release {
+            Some(release) => release.pre.as_str().starts_with("nightly"),
+            None => channel.is_some_and(|channel| channel.starts_with("nightly")),
         }
     }
 }
@@ -171,17 +182,22 @@ pub(crate) fn profiles(names: &Names, settings: &Settings) -> io::Result<Vec<Res
         .collect()
 }
 
-/// The export of `view` with `inputs`.
+/// The export of `view` with `inputs`. A line of a dependency names its entry in `manifests`, the text of each native
+/// manifest by its path.
 ///
 /// # Errors
 ///
 /// SR3014 for each item with no Cargo form: a package with two library crates, two domains that bind two versions of
 /// one compatibility line, and two entries of one dependency of a package that differ.
-pub(crate) fn export(view: &View, inputs: &Inputs<'_>) -> Result<Export, Vec<Diagnostic>> {
-    let built = short(built(view), inputs.held);
+pub(crate) fn export(
+    view: &View,
+    inputs: &Inputs<'_>,
+    manifests: &[(String, String)],
+) -> Result<Export, Vec<Diagnostic>> {
+    let built = short(built(view, inputs), inputs.held);
     Ok(Export {
         files: files_of(&built, inputs)?,
-        lines: lines(view, &built, inputs),
+        lines: lines((view, &built), inputs, manifests),
     })
 }
 
@@ -190,22 +206,32 @@ pub(crate) fn export(view: &View, inputs: &Inputs<'_>) -> Result<Export, Vec<Dia
 /// own: it is no Cargo member, so `exclude` names its directory, and its own Cargo files and `Cargo.lock` stay. One of
 /// the root workspace stays a member, with each fuzz crate as the `[[bin]]` of cargo-fuzz. Cargo builds no fuzz crate of
 /// another package, so it keeps no fuzz crate and no dependency that only a fuzz crate declares, and a member of fuzz
-/// crates alone is no Cargo member.
+/// crates alone is no Cargo member. An entry whose built files Cargo cannot take ([`refused`]) keeps its library alone,
+/// and an entry with no `lib = true` leaves.
 /// Then each lock binds no record of such a dependency, and each record that no binding reaches goes, so Cargo writes no
 /// lock again.
-fn built(view: &View) -> Cow<'_, View> {
-    let fuzzed = |package: &&Package| {
+fn built<'v>(view: &'v View, inputs: &Inputs<'_>) -> Cow<'v, View> {
+    let differs = |package: &Package| {
         package.member
             && (package.separate
+                || package.deps.iter().any(|dep| dep.artifact.is_some())
                 || (!cargo_fuzz(package.metadata.as_deref())
                     && package.crates.iter().any(|krate| krate.kind == "fuzz")))
     };
-    if !view.packages.iter().any(|package| fuzzed(&package)) {
+    if !view.packages.iter().any(differs) {
         return Cow::Borrowed(view);
     }
+    let lookup = Lookup::of(view);
     let mut built = view.clone();
     let mut apart = Vec::new();
-    for package in built.packages.iter_mut().filter(|package| package.member) {
+    let declared = built.packages.iter_mut().zip(&view.packages);
+    for (package, native) in declared.filter(|(package, _)| package.member) {
+        package
+            .deps
+            .retain_mut(|dep| match refused((view, &lookup), inputs, native, dep) {
+                Some(_) => dep.artifact.take().is_some_and(|files| files.lib),
+                None => true,
+            });
         if package.separate {
             apart.push((package.dir.clone(), package.name.clone()));
             continue;
@@ -279,6 +305,54 @@ fn built(view: &View) -> Cow<'_, View> {
     Cow::Owned(built)
 }
 
+/// Why Cargo cannot take the need of built files of `dep`, an entry of the member `package`, and what to do. `None` for
+/// an entry with no such need, and for one that the export writes.
+fn refused(
+    (view, lookup): (&View, &Lookup<'_>),
+    inputs: &Inputs<'_>,
+    package: &Package,
+    dep: &Dep,
+) -> Option<(&'static str, String)> {
+    let files = dep.artifact.as_ref()?;
+    let name = &package.name;
+    // Whether `other` names the package of `dep`.
+    let same = |other: &Dep| match (&other.target, &dep.target) {
+        (Target::Member(one), Target::Member(two)) => one == two,
+        (Target::External(..), Target::External(..)) => {
+            let bound = binding(view, lookup, package, dep);
+            bound.is_some() && bound == binding(view, lookup, package, other)
+        }
+        _ => false,
+    };
+    Some(if matches!(dep.target, Target::Crate) {
+        (
+            "Cargo gives a package no built file of its own through a dependency.",
+            format!("move that crate of `{name}` into a member package of its own"),
+        )
+    } else if !inputs.nightly() {
+        (
+            "Cargo reads `artifact` only on a nightly toolchain. A stable Cargo refuses the whole workspace for it.",
+            format!("build `{name}` with `sr`, or give `[toolchain] channel` a nightly and run `sr export`"),
+        )
+    } else if files.kinds.iter().any(|kind| kind.starts_with("proc-macro")) {
+        (
+            "Cargo builds no `artifact` of the kind `proc-macro`.",
+            format!("build `{name}` with `sr`"),
+        )
+    } else if (package.deps.iter()).any(|other| other.name != dep.name && same(other)) {
+        (
+            "Cargo refuses a package that names one dependency by two names.",
+            format!(
+                "give the package of `{}` one name in `{}`",
+                dep.name,
+                manifest_of(&package.dir)
+            ),
+        )
+    } else {
+        return None;
+    })
+}
+
 /// `view` with the short `rev` of each git source that the `Cargo.lock` `held` of the project writes short. A native
 /// `rev` names a full revision, so the import writes it so. Cargo keeps the `rev` of the manifest in the source of the
 /// lock, and refuses a lock of another `rev` with `--locked`. So a `rev` of the URL and the full revision of such a source
@@ -318,7 +392,7 @@ fn short<'v>(view: Cow<'v, View>, held: &HeldLock) -> Cow<'v, View> {
 ///
 /// SR3014 for each item with no Cargo form, as [`export`] gives it.
 pub(crate) fn files(view: &View, inputs: &Inputs<'_>) -> Result<Vec<(String, String)>, Vec<Diagnostic>> {
-    files_of(&short(built(view), inputs.held), inputs)
+    files_of(&short(built(view, inputs), inputs.held), inputs)
 }
 
 /// Each file of the export of `view`, the view of the files ([`built`]), with `inputs`, as [`files`] gives it.
@@ -347,7 +421,7 @@ fn files_of(view: &View, inputs: &Inputs<'_>) -> Result<Vec<(String, String)>, V
 /// of the files that differ from their export, with one render of the view. A path that is no file of the export, or a file
 /// with no Cargo form, gives an empty text.
 pub(crate) fn exported(view: &View, inputs: &Inputs<'_>, paths: &[&str]) -> Vec<String> {
-    let view = short(built(view), inputs.held);
+    let view = short(built(view, inputs), inputs.held);
     let form = Form::of(&view, inputs);
     (paths.iter())
         .map(|path| (form.file(&view, inputs, path).and_then(Result::ok)).unwrap_or_default())
@@ -409,7 +483,17 @@ impl<'v> Form<'v> {
                     "{HEADER}[toolchain]\nchannel = {}\n",
                     toml::quote(toolchain.channel.as_ref()?)
                 );
-                for (key, items) in [("components", &toolchain.components), ("targets", &toolchain.std)] {
+                // rustup installs the standard library of the target of each built file too.
+                let mut targets = toolchain.std.clone();
+                let deps = (view.packages.iter())
+                    .filter(|package| package.member)
+                    .flat_map(|package| &package.deps);
+                for target in deps.filter_map(|dep| dep.artifact.as_ref()?.target.as_ref()) {
+                    if !matches!(target.as_str(), "host" | "target") && !targets.contains(target) {
+                        targets.push(target.clone());
+                    }
+                }
+                for (key, items) in [("components", &toolchain.components), ("targets", &targets)] {
                     if !items.is_empty() {
                         writeln!(text, "{key} = {}", toml::string_array(items)).unwrap_or_default();
                     }
@@ -486,7 +570,7 @@ fn no_cargo_form(message: String) -> Diagnostic {
 }
 
 /// The native manifest of the package in `dir`, from the root.
-fn manifest_of(dir: &str) -> String {
+pub(crate) fn manifest_of(dir: &str) -> String {
     match dir {
         "" => crate::MANIFEST.to_owned(),
         dir => format!("{dir}/{}", crate::MANIFEST),
@@ -494,8 +578,8 @@ fn manifest_of(dir: &str) -> String {
 }
 
 /// The `Cargo.toml` of the member `package`, with no header: the served form, with `version = "0.0.0"`
-/// for a member with no version, with no artifact dependency, with one entry for each dependency of a table, and with
-/// its lints. The served form names the version of each member that a normal or a build edge names.
+/// for a member with no version, with one entry for each dependency of a table, and with its lints. The served form
+/// names the version of each member that a normal or a build edge names.
 ///
 /// # Errors
 ///
@@ -503,7 +587,7 @@ fn manifest_of(dir: &str) -> String {
 fn member(members: &Members<'_>, package: &Package, settings: &Settings) -> Result<String, Diagnostic> {
     let mut kept = package.clone();
     kept.version.get_or_insert_with(|| "0.0.0".to_owned());
-    kept.deps.retain(|dep| !dep.artifact && super::cargo_edge(dep));
+    kept.deps.retain(super::cargo_edge);
     // The `deps` of each crate join the table of their class: the first entry of each key stays.
     let first = {
         let mut written: Vec<(Key<'_>, String)> = Vec::new();
@@ -980,15 +1064,20 @@ fn changed(file: &str, item: &str, cargo: &str) -> Diagnostic {
 pub(crate) const UNIFIED: &str = "Cargo unifies the features of a dependency over the packages that one command selects. \
                                   subrosa unifies them over each member of the domain.";
 
+/// The note of the SR3004 line of the artifact dependencies that the export writes.
+pub(crate) const BINDEPS: &str =
+    "Cargo reads `artifact` only with `-Z bindeps`, also in each project that depends on this one.";
+
 /// The note of a table that Cargo reads from `.cargo/config.toml`.
 const CONFIG: &str = "Cargo reads it from `.cargo/config.toml`, which the export does not write";
 
 /// One line for each native item that the export leaves out, or that Cargo reads with another meaning: the items of the
 /// root, then those of each member, then each package that Cargo needs and `subrosa.lock` lacks.
-fn lines(view: &View, built: &View, inputs: &Inputs<'_>) -> Vec<Diagnostic> {
+fn lines((view, built): (&View, &View), inputs: &Inputs<'_>, manifests: &[(String, String)]) -> Vec<Diagnostic> {
     let (settings, root) = (inputs.settings, crate::MANIFEST);
     let mut lines = Vec::new();
     let members: Vec<&Package> = view.packages.iter().filter(|package| package.member).collect();
+    let lookup = Lookup::of(view);
     let exported = built.packages.iter().filter(|package| package.member).count();
     for lint in settings.lints.iter().filter(|lint| lint.limit()) {
         lines.push(left_out(
@@ -999,6 +1088,15 @@ fn lines(view: &View, built: &View, inputs: &Inputs<'_>) -> Vec<Diagnostic> {
     }
     if exported > 1 {
         lines.push(changed(root, "the features of each dependency", UNIFIED));
+    }
+    let mut deps = built
+        .packages
+        .iter()
+        .filter(|package| package.member)
+        .flat_map(|package| &package.deps);
+    if deps.any(|dep| dep.artifact.is_some()) {
+        let help = "set `bindeps = true` below `[unstable]` in `.cargo/config.toml`";
+        lines.push(changed(root, "each artifact dependency", BINDEPS).help(help));
     }
     for (name, base, [first, dependency, host], _) in inputs.profiles {
         // A built-in default is no native item, so each line names a key that a declared table of the chain sets.
@@ -1208,13 +1306,31 @@ fn lines(view: &View, built: &View, inputs: &Inputs<'_>) -> Vec<Diagnostic> {
             lines.push(changed(&file, &format!("the `deps` of the crate `{scope}`"), cargo));
         }
         for dep in &package.deps {
-            if dep.artifact {
-                let cargo = "Cargo stable builds no artifact dependency, so the export leaves the dependency out.";
-                lines.push(left_out(
-                    &file,
-                    &format!("the artifact dependency `{}`", dep.name),
-                    cargo,
-                ));
+            if let Some(files) = &dep.artifact {
+                let line = match refused((view, &lookup), inputs, package, dep) {
+                    Some((cargo, help)) => {
+                        let item = match files.lib {
+                            true => format!("`artifact` of the dependency `{}`, and keeps its library", dep.name),
+                            false => format!("the artifact dependency `{}`", dep.name),
+                        };
+                        Some(left_out(&file, &item, cargo).help(help))
+                    }
+                    None if files.target.as_deref() == Some("host") && dep.class != "build" => {
+                        let cargo =
+                            "Cargo has no name for the host, so it builds the files for the target of the package.";
+                        Some(changed(
+                            &file,
+                            &format!("`target` of the dependency `{}`", dep.name),
+                            cargo,
+                        ))
+                    }
+                    None => None,
+                };
+                let text = manifests.iter().find(|(held, _)| *held == file);
+                lines.extend(line.map(|line| match text {
+                    Some((file, text)) => super::placed(line, (file, text), dep),
+                    None => line,
+                }));
             }
             if dep.public {
                 let cargo = "Cargo stable checks no public dependency, and warns of `public` at each run.";
@@ -1284,7 +1400,7 @@ fn missing(view: &View, inputs: &Inputs<'_>) -> Vec<Diagnostic> {
     for package in view.packages.iter().filter(|package| package.member) {
         let bound = (view.members.iter()).find(|member| member.name == package.name);
         let ids = bound.map_or(&[][..], |member| &member.deps);
-        for dep in package.deps.iter().filter(|dep| !dep.artifact) {
+        for dep in &package.deps {
             if let Target::External(name, _, _) = &dep.target
                 && !named(ids, name)
                 && !kept(&package.name, None, name)

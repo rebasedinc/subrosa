@@ -36,7 +36,7 @@ fn export_files<const N: usize>(
         release: None,
         held: &held,
     };
-    let mut files = export(view, &inputs).unwrap().files;
+    let mut files = export(view, &inputs, &[]).unwrap().files;
     paths.map(|name| {
         let at = files.iter().position(|(path, _)| path == name).unwrap();
         files.swap_remove(at).1
@@ -214,7 +214,7 @@ fn the_export_names_each_native_item_with_no_cargo_form() {
         release: None,
         held: &HeldLock::default(),
     };
-    let export = export(&view, &inputs).unwrap();
+    let export = export(&view, &inputs, &[]).unwrap();
     let file = |wanted: &str| &export.files.iter().find(|(path, _)| path == wanted).unwrap().1;
     let root = file("Cargo.toml");
     assert!(root.contains("\ndefault-members = [\".\", \"app\"]\n"), "{root}");
@@ -287,6 +287,132 @@ fn the_export_names_each_native_item_with_no_cargo_form() {
     assert_eq!(lines, expected);
 }
 
+/// Contract: the export loses no need of built files without a word. With a locked nightly, each entry holds the keys
+/// that Cargo reads with `-Z bindeps`, and `rust-toolchain.toml` names the target of each file. A stable Cargo refuses
+/// the whole workspace for `artifact`. So with a locked stable, an entry keeps its library alone, and an entry with no
+/// `lib = true` leaves the manifest and `Cargo.lock`. No Cargo takes a file of the own package, a procedural macro, or
+/// one package by two names. One line names each lost need at its entry, with what to do. Catches an export that loses
+/// the library too, a key or a value that Cargo refuses, a record of `Cargo.lock` that no manifest names, and a line
+/// with no place. Oracle: the keys of RFC 3028, and what stock Cargo refuses, by hand.
+#[test]
+fn the_export_writes_or_names_each_need_of_built_files() {
+    let files = |kinds: &str, target: &str, lib: bool| {
+        format!(r#","artifact":{{"kinds":[{kinds}],"target":{target},"lib":{lib}}}"#)
+    };
+    let own = |name: &str, class: &str, target: &str, files: &str| {
+        format!(r#"{{"name":"{name}","class":"{class}","target":{target}{files}}}"#)
+    };
+    let bin = files(r#""bin""#, "null", false);
+    let deps = [
+        dep("gen", &files(r#""cdylib:gen""#, r#""host""#, false)),
+        dep("kit", &files(r#""bin","bin:kit""#, r#""wasm32-unknown-unknown""#, true)),
+        dep("tool", &files(r#""bin:Un-Pack""#, r#""target""#, false)).replace("normal", "build"),
+        dep("plug", &files(r#""proc-macro""#, "null", false)),
+        own("root", "normal", r#"{"member":"root"}"#, ""),
+        own("twin", "normal", r#"{"member":"root"}"#, &bin),
+        own("app", "test", r#"{"crate":"app"}"#, &bin),
+    ]
+    .join(",");
+    let library = r#"{"name":"app","kind":"lib","path":"src/lib.rs","edition":"2021"}"#;
+    let view = read(&view(&deps, "gen 1,kit 1,plug 1,tool 1", library)).unwrap();
+    let native = "[deps]\ngen = 1\nkit = 2\nplug = 3\ntwin = 4\n[build-deps]\ntool = 5\n[test-deps]\napp = 6\n";
+    let manifests = [("app/subrosa.toml".to_owned(), native.to_owned())];
+    let names = names();
+    let exported = |channel: &str| {
+        let settings = Settings {
+            toolchain: Some(Toolchain {
+                channel: Some(channel.to_owned()),
+                components: Vec::new(),
+                std: Vec::new(),
+                targets: Vec::new(),
+                nightly: None,
+            }),
+            ..Settings::default()
+        };
+        let inputs = Inputs {
+            names: &names.read(),
+            settings: &settings,
+            test: &TestSettings::default(),
+            profiles: &[],
+            domains: 1,
+            solutions: false,
+            release: crate::resolve::release(channel),
+            held: &HeldLock::default(),
+        };
+        let export = export(&view, &inputs, &manifests).unwrap();
+        let file = |wanted: &str| &export.files.iter().find(|(path, _)| path == wanted).unwrap().1;
+        let manifest = file("app/Cargo.toml")
+            .split_once("\n[dependencies]\n")
+            .unwrap()
+            .1
+            .to_owned();
+        let locked: Vec<String> = (file("Cargo.lock").lines())
+            .filter_map(|line| Some(line.strip_prefix("name = \"")?.trim_end_matches('"').to_owned()))
+            .collect();
+        let lines: Vec<(&str, String, String)> = (export.lines.into_iter())
+            .filter_map(|line| {
+                let place = native.get(line.located()?.span.clone())?;
+                Some((line.code, format!("{place} {}", line.message), line.help.concat()))
+            })
+            .collect();
+        (manifest, locked, file("rust-toolchain.toml").clone(), lines)
+    };
+    let left = |place: u8, item: &str, help: &str| {
+        let message = format!("{place} `app/subrosa.toml`: the export leaves out {item}");
+        ("SR3012", message, help.to_owned())
+    };
+    let split = "move that crate of `app` into a member package of its own";
+    let (manifest, locked, toolchain, lines) = exported("nightly-2026-12-05");
+    assert_eq!(
+        manifest,
+        "gen = { version = \"^1\", artifact = [\"cdylib\"] }\n\
+         kit = { version = \"^1\", artifact = [\"bin\"], target = \"wasm32-unknown-unknown\", lib = true }\n\
+         root = { version = \"0.1.0\", path = \"..\" }\n\n\
+         [build-dependencies]\ntool = { version = \"^1\", artifact = [\"bin:Un-Pack\"], target = \"target\" }\n"
+    );
+    assert_eq!(locked, ["app", "gen", "kit", "root", "tool"]);
+    assert!(
+        toolchain.ends_with("\ntargets = [\"wasm32-unknown-unknown\"]\n"),
+        "{toolchain}"
+    );
+    assert_eq!(
+        lines,
+        [
+            (
+                "SR3004",
+                "1 `app/subrosa.toml`: Cargo reads `target` of the dependency `gen` with another meaning".to_owned(),
+                String::new()
+            ),
+            left(3, "the artifact dependency `plug`", "build `app` with `sr`"),
+            left(
+                4,
+                "the artifact dependency `twin`",
+                "give the package of `twin` one name in `app/subrosa.toml`"
+            ),
+            left(6, "the artifact dependency `app`", split),
+        ]
+    );
+    let (manifest, locked, toolchain, lines) = exported("1.90.0");
+    assert_eq!(
+        manifest,
+        "kit = { version = \"^1\" }\nroot = { version = \"0.1.0\", path = \"..\" }\n"
+    );
+    assert_eq!(locked, ["app", "kit", "root"]);
+    assert!(toolchain.ends_with("\nchannel = \"1.90.0\"\n"), "{toolchain}");
+    let help = "build `app` with `sr`, or give `[toolchain] channel` a nightly and run `sr export`";
+    assert_eq!(
+        lines,
+        [
+            left(1, "the artifact dependency `gen`", help),
+            left(2, "`artifact` of the dependency `kit`, and keeps its library", help),
+            left(5, "the artifact dependency `tool`", help),
+            left(3, "the artifact dependency `plug`", help),
+            left(4, "the artifact dependency `twin`", help),
+            left(6, "the artifact dependency `app`", split),
+        ]
+    );
+}
+
 /// Contract: a project with no Cargo form gives SR3014 and no file: a package
 /// with two library crates, two domains that bind two versions of one compatibility line, and two entries of one
 /// dependency of a package that differ. Catches an export that writes a manifest that Cargo refuses, or a lock that one
@@ -306,7 +432,7 @@ fn a_project_with_no_cargo_form_gives_sr3014_and_no_file() {
         held: &HeldLock::default(),
     };
     let errors = |view: &str| -> Vec<(&str, String)> {
-        (export(&read(view).unwrap(), &inputs).unwrap_err().into_iter())
+        (export(&read(view).unwrap(), &inputs, &[]).unwrap_err().into_iter())
             .map(|error| (error.code, error.message.clone()))
             .collect()
     };
@@ -541,7 +667,7 @@ fn the_export_binds_the_edge_of_a_record_to_a_member() {
         release: None,
         held: &held,
     };
-    let files = export(&view, &inputs).unwrap().files;
+    let files = export(&view, &inputs, &[]).unwrap().files;
     let lock = files.into_iter().find(|(path, _)| path == "Cargo.lock").unwrap().1;
     let expected = format!(
         "# This file is automatically @generated by Cargo.\n# It is not intended for manual editing.\nversion = 4\n\n\
@@ -640,7 +766,7 @@ fn the_export_leaves_a_cargo_fuzz_workspace_to_its_own_files() {
         release: None,
         held: &held,
     };
-    let files = export(&view, &inputs).unwrap().files;
+    let files = export(&view, &inputs, &[]).unwrap().files;
     let paths: Vec<&str> = files.iter().map(|(path, _)| path.as_str()).collect();
     assert_eq!(paths, ["Cargo.lock", "Cargo.toml", "tools/Cargo.toml"]);
     let manifest = &files[1].1;
@@ -680,7 +806,7 @@ fn the_export_keeps_a_cargo_fuzz_member_of_the_root_workspace() {
         release: None,
         held: &held,
     };
-    let exported = export(&view, &inputs).unwrap();
+    let exported = export(&view, &inputs, &[]).unwrap();
     // The `[[bin]]` stays, so no line says that the export leaves it out. Its `deps` go to each crate of the package.
     let lines: Vec<(&str, &str)> = (exported.lines.iter())
         .map(|line| (line.code, line.message.as_str()))
@@ -755,7 +881,7 @@ fn the_export_keeps_a_cargo_lock_with_a_member_beside_a_registry_package_of_its_
         release: None,
         held: &lock,
     };
-    let files = export(&view, &inputs).unwrap().files;
+    let files = export(&view, &inputs, &[]).unwrap().files;
     let exported = files.into_iter().find(|(path, _)| path == "Cargo.lock").unwrap().1;
     assert_eq!(exported, held);
 }

@@ -3,6 +3,7 @@
 Regenerate Cargo files from the native project. Use `--check` first to detect drift without writing.
 
 1. Run `sr --format json export --check`. Add `--locked` to refuse a required lock change.
+   If a file differs or Git tracks none, warnings name what `sr export` leaves out (`SR3012`) or changes (`SR3004`).
 2. Read all `export` records by `file`. Check `status` (`fresh`, `stale`, `missing`, `untracked`) and optional `line`.
 3. Require exit 0, no errors, `export-check.applies=true` and a fresh result for each expected tracked file.
    `applies=false` means Git tracks no export files. `processes` counts Git processes.
@@ -11,3 +12,13 @@ Regenerate Cargo files from the native project. Use `--check` first to detect dr
    Review each `written` or `unchanged` status and the diff. Repeat the check.
 6. Run `cargo metadata --locked --format-version 1` and the original Cargo build and tests.
    Compare sources, dependency edges, artifacts and named outcomes with the baseline. Report any difference.
+
+A dependency with `artifact` needs a nightly Cargo.
+
+| Toolchain of the project | Export of the dependency |
+| --- | --- |
+| Nightly | Complete, with `artifact`, `target` and `lib`. Cargo needs `bindeps = true` below `[unstable]` in `.cargo/config.toml`, also in each project that depends on this one (`SR3004`). |
+| Stable or beta | Only its library, for an entry with `lib = true`. `SR3012` gives the manifest and line of each dependency that loses its built files. |
+
+No toolchain gets the built files of the same package, a procedural macro, or one package under two names (`SR3012`).
+A Cargo build fails where a package reads files that the export leaves out. Build that package with Subrosa.

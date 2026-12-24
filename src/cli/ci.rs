@@ -1126,12 +1126,12 @@ async fn planned(
             }
             // A plan binds the source, so each shard sees the paths that git tracks here.
             "export" => match crate::ops::export::check(runtime, request).await.result {
-                Ok((Checked::Files(files), _)) if files.is_empty() => continue,
-                Ok((Checked::Files(_), _)) => {
+                Ok((Checked::Files(files), ..)) if files.is_empty() => continue,
+                Ok((Checked::Files(_), ..)) => {
                     single.push("export");
                     Status::Passed
                 }
-                Ok((Checked::Unlisted(why), _)) => Status::Missing(export::unlisted(&why)),
+                Ok((Checked::Unlisted(why), ..)) => Status::Missing(export::unlisted(&why)),
                 Err(errors) => return Err((errors, EXIT_FAILED)),
             },
             _ => Status::Missing(format!("unknown CI check `{name}`")),

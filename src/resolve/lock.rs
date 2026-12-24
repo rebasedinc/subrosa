@@ -2249,7 +2249,7 @@ async fn conflicted(cx: &mut Cx<'_>, root: &Root, file: &str, explanation: Expla
 }
 
 /// The span of the value at the dotted key `path` of the manifest `bytes`.
-fn span(bytes: &[u8], path: &str) -> Option<std::ops::Range<usize>> {
+pub(crate) fn span(bytes: &[u8], path: &str) -> Option<std::ops::Range<usize>> {
     let document = toml::parse(bytes).ok()?;
     let mut table = document.root();
     let mut segments = path.split('.').peekable();

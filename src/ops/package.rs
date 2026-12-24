@@ -190,7 +190,7 @@ pub(super) async fn packaged(
         }
     }
     let warnings = (archives.iter())
-        .flat_map(|(archive, _)| view::cargo::cycles(&view, &archive.name, &archive.registry))
+        .flat_map(|(archive, _)| view::cargo::untested(&view, &archive.name, &archive.registry))
         .collect();
     Ok(Packages {
         check,

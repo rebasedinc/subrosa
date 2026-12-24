@@ -76,8 +76,9 @@ pub(super) async fn export(
 }
 
 /// `sr export --check`, and the `export` obligation of `sr ci` in the session of `ci`: writes nothing,
-/// and gives what the check found. Then one summary line, or with JSON an `export` record for each file that it
-/// compares or requires and one `export-check` record. In `sr ci`, a project with no file to compare gives no line.
+/// and gives what the check found. The lines of `sr export` come first when it is the next step. Then one summary line,
+/// or with JSON an `export` record for each file that it compares or requires and one `export-check` record. In `sr ci`,
+/// a project with no file to compare gives no line.
 /// SR3013 when a file of the export that git tracks differs from it, or is missing. SR3013 also when git tracks the
 /// root `Cargo.toml` and not the `Cargo.toml` of a member in its repository.
 pub(super) async fn check(
@@ -98,7 +99,10 @@ pub(super) async fn check(
     let elapsed = operation.end();
     super::reports(&answer.warnings, format, environment, (stdout, stderr));
     super::lock::report(&answer.resolved, false, format, environment, (stdout, stderr));
-    let (checked, processes) = answer.result.map_err(|errors| (errors, EXIT_FAILED))?;
+    let (checked, processes, lines) = answer.result.map_err(|errors| (errors, EXIT_FAILED))?;
+    for line in &lines {
+        super::report(stderr, stdout, line, format, environment);
+    }
     let files = match &checked {
         Checked::Files(files) => files.as_slice(),
         Checked::Unlisted(_) => &[],

@@ -518,8 +518,8 @@ pub(super) const CODES: &[Code] = &[
                       of Cargo. Native lints cover each crate. A git source with no reference takes its \
                       default branch, and a short `rev` takes its full revision. `sr export` gives the code too, \
                       for a native item that Cargo reads with another meaning: Cargo unifies the features of a \
-                      dependency over the packages that one command selects, and gives each dependency of a \
-                      package to each crate. Compare the reported changes with the feature, dependency, and lint behavior your project requires.",
+                      dependency over the packages that one command selects, gives each dependency of a \
+                      package to each crate, and reads an artifact dependency only with `-Z bindeps`. Compare the reported changes with the feature, dependency, and lint behavior your project requires.",
     },
     Code {
         code: "SR3005",
@@ -589,7 +589,11 @@ pub(super) const CODES: &[Code] = &[
                       of the native files that has no Cargo form stays out of them, and the line names it with \
                       what Cargo does: a policy that Cargo does not check, a table that Cargo reads from \
                       `.cargo/config.toml`, the `public` and the `cfg` of a dependency, or a `ui` crate. subrosa \
-                      still reads each one. Review each omitted item. Run the corresponding native checks when Cargo cannot enforce the policy.",
+                      still reads each one. Review each omitted item. Run the corresponding native checks when Cargo cannot enforce the policy. \
+                      A stable Cargo refuses a workspace that has an artifact dependency. The export for a stable \
+                      toolchain leaves out the built files, and keeps the library of an entry with `lib = true`. A \
+                      Cargo build then fails where the package reads the files. Build that package with `sr`, or \
+                      select a nightly toolchain.",
     },
     Code {
         code: "SR3013",
@@ -726,7 +730,9 @@ pub(super) const CODES: &[Code] = &[
                       dependency, an edge to a member that does not publish to the same registry, and the need of \
                       built files of a package have no form in a registry. A normal or a build dependency of this \
                       kind stops the archive. A test dependency of this kind is left out, because no consumer \
-                      builds the tests of a dependency. Publish the member, or depend on a version of a registry.",
+                      builds the tests of a dependency. A warning names each one that needs built files. \
+                      Publish the member, or depend on a version of a registry. For built files, add them to the \
+                      package and read them from its directory.",
     },
     Code {
         code: "SR4012",

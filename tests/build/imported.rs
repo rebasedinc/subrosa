@@ -1681,9 +1681,9 @@ fn main() {
 /// links its library. The variable has the alias in upper case with `_` for `-`. A binary keeps its written name, and a
 /// library has its crate name. The directory variable names the directory of the last binary in the order of their
 /// bytes. Catches a binary with an upper-case name, which failed the compile of the consumer with SR5003 or can be the
-/// name of another program. Catches a variable that names another program, and a lost library. Oracle: with
-/// `-Z bindeps`, the pinned Cargo prints the same lines. Each program prints its own name, and an archive starts with
-/// `!<arch>`.
+/// name of another program. Catches a variable that names another program, a lost library, and an import that takes
+/// both needs out of `Cargo.toml`. Oracle: with `-Z bindeps`, the pinned Cargo prints the same lines. Each program
+/// prints its own name, and an archive starts with `!<arch>`.
 #[test]
 fn an_imported_consumer_reads_its_artifacts_by_the_names_of_cargo() {
     let scratch = Scratch::new("artifact-names");
@@ -1722,6 +1722,12 @@ fn an_imported_consumer_reads_its_artifacts_by_the_names_of_cargo() {
         (output.status.code(), String::from_utf8(output.stdout).unwrap()),
         (Some(0), expected.to_owned())
     );
+    // The import replaces `Cargo.toml` with its export, so a Cargo consumer reads both needs from there.
+    let exported = fs::read_to_string(scratch.0.join("ws/Cargo.toml")).unwrap();
+    let needs = "\n[dependencies]\n\
+                 My-Tool = { path = \"tool\", package = \"tool\", artifact = [\"bin:tool\", \"bin:Tool-Main\"] }\n\
+                 pay-load = { path = \"kit\", artifact = [\"bin\", \"staticlib\"], lib = true }\n";
+    assert!(exported.contains(needs), "{exported}");
 }
 
 /// Cargo compiles a library example without a main function. Catches an import that loses its crate type.

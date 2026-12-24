@@ -3312,11 +3312,13 @@ fn ci_records(dir: &Path, args: &[&str], types: &[&str]) -> (Option<i32>, Vec<js
 /// git tracks the root `Cargo.toml`, unless it is in a repository of its own. A tracked legacy `rust-toolchain`, which
 /// rustup reads in place of the exported `rust-toolchain.toml`, fails as no file of the export, with the help to remove
 /// it, and its removal passes. A stale file that git does not track passes, and with no tracked file `sr ci` has no
-/// `export` obligation and no line of it. `sr ci --plan` gives `export` one item with no context and no unit.
+/// `export` obligation and no line of it. `sr ci --plan` gives `export` one item with no context and no unit. When a
+/// file differs or git tracks none, `sr export` is the next step, so the check alone first names what that command
+/// changes or leaves out.
 /// Catches a comparison of bytes, a check of each file that exists, which fails a local export for Miri, no rule
 /// for the members, which leaves a checkout that Cargo cannot load, a false failure of a submodule, a path from the top
-/// of the checkout, and a check that writes a lock. Oracle: the export rules, by hand: the lock of
-/// `an_export_gives_cargo_the_workspace_and_its_lock` holds the version of cfg-if on line 15.
+/// of the checkout, a check that writes a lock, and a loss that has no name before the write. Oracle: the export rules,
+/// by hand: the lock of `an_export_gives_cargo_the_workspace_and_its_lock` holds the version of cfg-if on line 15.
 #[test]
 fn sr_ci_fails_on_a_tracked_cargo_file_that_differs_from_its_export() {
     let dir = scratch::Scratch::new("export-ci").unwrap();
@@ -3398,7 +3400,12 @@ fn sr_ci_fails_on_a_tracked_cargo_file_that_differs_from_its_export() {
     let (code, _, stderr) = native(&dir, &["export", "--check"]);
     let team = "\n  = note: `sr export` writes over each file whose line 1 differs, and each key of it with no native \
                 home leaves the project\n  = note: `util/Cargo.toml`, line 1: ";
-    assert_eq!((code, stderr.contains(team)), (Some(1), true), "{stderr}");
+    let named = "warning[SR3004]: `subrosa.toml`: Cargo reads the features of each dependency with another meaning\n";
+    assert_eq!(
+        (code, stderr.starts_with(named), stderr.contains(team)),
+        (Some(1), true, true),
+        "{stderr}"
+    );
     fs::write(ws.join("util/Cargo.toml"), &manifest).unwrap();
     // Dependabot raises the version of cfg-if in `Cargo.lock`, and the worktree lacks a tracked file.
     let (lock, util) = (ws.join("Cargo.lock"), ws.join("util/Cargo.toml"));
@@ -3494,14 +3501,18 @@ fn sr_ci_fails_on_a_tracked_cargo_file_that_differs_from_its_export() {
     git::run(&ws, &[&["rm", "-q", "--cached"][..], &paths[..]].concat());
     fs::write(&lock, &raised).unwrap();
     let (code, _, stderr) = native(&dir, &["ci"]);
+    let (alone, _, said) = native(&dir, &["export", "--check"]);
     assert_eq!(
         (
             code,
-            stderr.lines().any(|line| line.starts_with("export ")),
-            row(&stderr, "ci           passed ", "1 check")
+            stderr.contains("export"),
+            row(&stderr, "ci           passed ", "1 check"),
+            alone,
+            said.starts_with(named),
+            said.ends_with("\nFinished export check · git tracks no file of the export\n")
         ),
-        (Some(0), false, true),
-        "{stderr}"
+        (Some(0), false, true, Some(0), true, true),
+        "{stderr}{said}"
     );
     let (code, checked) = ci_records(&dir, &[], &["export", "export-check", "obligation"]);
     let shown: Vec<(&str, &json::Json)> = (checked.iter())

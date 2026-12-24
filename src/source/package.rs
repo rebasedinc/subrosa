@@ -353,8 +353,11 @@ impl Query for Packaged {
                     checksums.push((archive.name.clone(), archive.version.clone(), checksum));
                 }
             }
-            let published =
-                view::cargo::published(&view, &lock, (name, &registry), (contains, readme, license), &checksums)?;
+            let file = joined(&dir, crate::MANIFEST);
+            let text = cx.read(&real.join(&file)).await?;
+            let text = text.map_or_else(String::new, |bytes| String::from_utf8_lossy(&bytes).into_owned());
+            let form = (name.as_str(), registry.as_str(), (file.as_str(), text.as_str()));
+            let published = view::cargo::published(&view, &lock, form, (contains, readme, license), &checksums)?;
             Ok((lock, published))
         }
         .await

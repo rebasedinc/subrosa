@@ -103,13 +103,15 @@ pub(crate) fn left(file: &str, line: &Line) -> Option<String> {
 
 /// Whether the line `export` of the export states a fact that a line of `report` of the import states for the same
 /// item, so the report leaves it out: one fact gets one line. The line of the
-/// resolver of Cargo states its feature unification.
+/// resolver of Cargo states its feature unification, and the line of `bindeps` that the project sets it already.
 pub(crate) fn restated(export: &Diagnostic, report: &[Line]) -> bool {
-    let row = |key: &[&str]| table::manifest(key).map(|row| row.sr);
-    let fact = match export.notes.first().map(String::as_str) {
-        Some(crate::view::cargo::export::UNIFIED) => row(&["workspace", "resolver"]),
+    use crate::view::cargo::export::{BINDEPS, UNIFIED};
+    let row = match export.notes.first().map(String::as_str) {
+        Some(UNIFIED) => table::manifest(&["workspace", "resolver"]),
+        Some(BINDEPS) => table::config(&["unstable", "bindeps"]),
         _ => None,
     };
+    let fact = row.map(|row| row.sr);
     fact.is_some_and(|fact| (report.iter()).any(|line| line.diagnostic.notes.first().is_some_and(|note| note == fact)))
 }
 

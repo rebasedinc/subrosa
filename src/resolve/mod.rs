@@ -32,7 +32,7 @@ pub use lock::{
 pub(crate) use lock::{
     CargoLock, Stable, ToolBindings, ToolDeclaration, ToolSolution, allowance, cargo_edges, cargo_source, dist,
     duplicates, global_patches, identity, identity_of, keeps_cargo_lock, pinned, published as published_toolchain,
-    translate, unbound,
+    span, translate, unbound,
 };
 pub(crate) use lock::{UpdateEdits, Withdrawal, YankRequest, YankStatus};
 pub use policy::{Exclusion, Filter, Filtered};

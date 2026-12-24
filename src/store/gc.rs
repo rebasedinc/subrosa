@@ -526,11 +526,17 @@ impl Store {
         self.charge(path, charge, self.read_growth()?)
     }
 
-    pub(super) fn snapshot_room(&self, budgets: Budgets, replacing: u64) -> io::Result<u64> {
+    pub(super) fn snapshot_room(&self, budgets: Option<Budgets>, replacing: u64) -> io::Result<u64> {
         self.snapshot_room_with(budgets, Some(replacing), self.read_growth()?)
     }
 
-    fn snapshot_room_with(&self, budgets: Budgets, paid: Option<u64>, growth: Growth) -> io::Result<u64> {
+    /// The bytes that a snapshot can hold under `budgets`. One that replaces the snapshot of its slot has no budgets and
+    /// no limit: rustc removed the old session, so a refusal loses the state of the unit. The evictor and the sweeps
+    /// bound its growth.
+    fn snapshot_room_with(&self, budgets: Option<Budgets>, paid: Option<u64>, growth: Growth) -> io::Result<u64> {
+        let Some(budgets) = budgets else {
+            return Ok(u64::MAX);
+        };
         let (volume, free) = crate::sys::fs::free(&self.root)?;
         // A store with no sweep record starts at zero. A record that does not read cannot authorize an optional copy,
         // and a later close of a command writes a new one ([`Store::due`]).
@@ -543,9 +549,10 @@ impl Store {
         let room = budgets
             .budget(volume, sweep.working_set())
             .saturating_sub(used.saturating_sub(paid.unwrap_or(0)));
-        let free = free.saturating_sub(budgets.free(volume));
-        // Other copies can have reservations whose writes have not reached the volume yet.
+        // Below half of `store-free`, a build frees space.
+        let free = free.saturating_sub(budgets.free(volume) / 2);
         Ok(match paid {
+            // Other copies can have reservations whose writes have not reached the volume yet.
             None => room.min(free.saturating_sub(growth.written)),
             Some(_) if free == 0 => 0,
             Some(_) => room,
@@ -557,7 +564,7 @@ impl Store {
     /// A failed publication returns its reservation. A crash can overcount until the next sweep.
     pub(super) fn retain_snapshot(
         &self,
-        budgets: Budgets,
+        budgets: Option<Budgets>,
         paid: Option<Charge>,
         bytes: u64,
         physical: u64,
@@ -788,6 +795,8 @@ pub(crate) struct Roots {
     /// Whether the state of such a workspace did not read. Then each item that a root can hold is live, until the
     /// workspace is [`IDLE`].
     pub(crate) unread: bool,
+    /// Whether the slots of each live root are live too.
+    pub(crate) slots: bool,
 }
 
 /// A workspace that no command uses: a root that a demotion can take.
@@ -1738,6 +1747,7 @@ impl Scanning<'_> {
                 });
                 continue;
             }
+            let live = self.roots.slots && !self.roots.idle.iter().any(|idle| idle.state.ends_with(&workspace));
             for entry in self
                 .scan
                 .entries(&dir)
@@ -1771,7 +1781,7 @@ impl Scanning<'_> {
                     changed,
                     bytes,
                     logical,
-                    live: crate::sys::fs::held(&dir.join(slot)),
+                    live: live || crate::sys::fs::held(&dir.join(slot)),
                     gone: false,
                     owners: Vec::new(),
                 });

@@ -1835,7 +1835,7 @@ fn a_slot_of_an_untrusted_operation_is_emptied() {
             roots.workspaces.insert("two".to_owned());
             store.sweep(&roots, |_, _| u64::MAX, false, None).unwrap();
             assert!(!mark.exists(), "the sweep must reclaim the interrupted operation");
-            assert!(store.snapshot_room(Default::default(), 4).unwrap() >= 4);
+            assert!(store.snapshot_room(Some(super::Budgets::default()), 4).unwrap() >= 4);
         }
         let operation = store.begin(&crate::sys::fs::operation_id()).unwrap();
         let reader = slot(&operation, unit);
@@ -1902,8 +1902,37 @@ fn a_seal_waits_for_the_reservation_of_another_seal() {
     fs::remove_dir_all(root).unwrap();
 }
 
-/// Two publications share the remaining disk budget. A refusal keeps the next valid restore available.
-/// The first snapshot uses four of five bytes. Its replacement frees three bytes for the second snapshot.
+/// Contract: a volume keeps the first compiler state of a unit until a build must free space there, below half of
+/// `store-free`. Catches a volume with less than `store-free` that keeps no state, so each edit compiles from nothing.
+/// Oracle: the contract above, by hand, for `store-free` at 3/2 and at 3 times the free bytes of the volume.
+#[test]
+fn a_volume_keeps_compiler_state_until_a_build_frees_space() {
+    use std::{fs, io::ErrorKind, path::Path};
+    let root = crate::scratch::Scratch::new("short-volume").unwrap();
+    let store = super::Store::new(root.join("store"));
+    let operation = store.begin(&crate::sys::fs::operation_id()).unwrap();
+    let (_, free) = crate::sys::fs::free(&root).unwrap();
+    let kept = |level: u64, unit: &str| {
+        let disk = super::Budgets {
+            size: None,
+            free: Some(level),
+        };
+        let unit = (Path::new(unit), "check", false);
+        let slot = operation
+            .slot(store.clone(), unit, (None, false), &[], disk, None)
+            .unwrap();
+        fs::create_dir_all(&slot.state).unwrap();
+        fs::write(slot.state.join("cache"), b"warm").unwrap();
+        operation.complete_slot(&slot, None).map_err(|error| error.kind())
+    };
+    assert_eq!(kept(free / 2 * 3, "one/unit"), Ok(()));
+    assert_eq!(kept(free.saturating_mul(3), "two/unit"), Err(ErrorKind::StorageFull));
+    operation.end(&store, Vec::new(), true).unwrap();
+}
+
+/// Two publications share the remaining disk budget. A snapshot that replaces another one needs no room, so an edit in
+/// a full store starts from the compiler state of its unit and saves the next one. The first snapshot uses four of five
+/// bytes, and its replacement, under a budget of one byte, all five. The next one frees four bytes for the second unit.
 /// The fixture's file lengths determine the charge. Charging discarded files twice would reject the second
 /// valid publication.
 #[test]
@@ -1954,16 +1983,9 @@ fn snapshot_admission_charges_only_the_retained_bytes() {
             None,
         )
         .unwrap();
-    assert_eq!(
-        fs::read(constrained.state.join("cache")).unwrap_err().kind(),
-        ErrorKind::NotFound
-    );
-    write(&constrained, b"y");
-    assert_eq!(
-        first.complete_slot(&constrained, None).unwrap_err().kind(),
-        ErrorKind::StorageFull
-    );
-    assert_eq!(fs::read(constrained.dir.join("cache")).unwrap(), b"warm");
+    assert_eq!(fs::read(constrained.state.join("cache")).unwrap(), b"warm");
+    write(&constrained, b"grown");
+    first.complete_slot(&constrained, None).unwrap();
     drop(constrained);
     let pending = slot(&other, "two/another");
     write(&pending, b"OK");
@@ -1974,7 +1996,7 @@ fn snapshot_admission_charges_only_the_retained_bytes() {
     assert_eq!(fs::metadata(pending.dir.with_extension("lock")).unwrap().len(), 0);
     assert!(!pending.dir.exists());
     let restored = slot(&first, "one/unit");
-    assert_eq!(fs::read(restored.state.join("cache")).unwrap(), b"warm");
+    assert_eq!(fs::read(restored.state.join("cache")).unwrap(), b"grown");
     write(&restored, b"x");
     first.complete_slot(&restored, None).unwrap();
     other.complete_slot(&pending, None).unwrap();

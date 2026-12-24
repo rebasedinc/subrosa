@@ -1375,6 +1375,34 @@ fn a_command_below_the_floor_names_the_filesystem() {
     assert!(stderr.contains(&format!("{name}` has ")), "{stderr}");
 }
 
+/// Contract: below `store-free`, the sweep before a command keeps the incremental slots of its workspace, because the
+/// next compile writes them again. Below the floor it removes them too, also just after such a sweep. Catches a sweep
+/// that removes them above the floor, so each edit on a nearly full volume compiles from nothing, and a SR5020 while
+/// they still hold space. Oracle: the slots of the first build, for `store-free` at 3/2 of the free bytes of the volume
+/// and at 1000 TiB.
+#[test]
+fn headroom_keeps_the_slots_of_its_workspace_above_the_floor() {
+    let scratch = Scratch::new("headroom");
+    let slots = || -> Vec<PathBuf> {
+        let workspaces = super::entries(&scratch.0.join("store/incr-v1"));
+        let entries = workspaces.iter().flat_map(|workspace| super::entries(workspace));
+        entries
+            .filter(|entry| entry.is_dir() && entry.extension().is_none())
+            .collect()
+    };
+    assert_eq!(scratch.sr(&["build"]).status.code(), Some(0));
+    let kept = slots();
+    assert!(!kept.is_empty());
+    let (_, free) = subrosa::sys::fs::free(&scratch.0).unwrap();
+    for (free, code, left) in [
+        (format!("store-free={}KiB", free / 2048 * 3), 0, kept),
+        ("store-free=1000TiB".to_owned(), 1, Vec::new()),
+    ] {
+        let built = scratch.sr(&["build", "--set", &free]);
+        assert_eq!((built.status.code(), slots()), (Some(code), left), "{free}");
+    }
+}
+
 /// The project `name` in `scratch`: a library whose build script writes `mib` MiB that no filesystem compresses into
 /// `<name>.bin` of its `OUT_DIR`, and the root of its workspace.
 fn sized(scratch: &Scratch, name: &str, mib: u32) -> PathBuf {

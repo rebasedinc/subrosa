@@ -172,8 +172,9 @@ fn over(written: u64, size: u64, (class, largest): (&str, u64)) -> Diagnostic {
 /// Makes headroom on each filesystem that a command writes, before it begins its operation:
 /// that of `store`, and that of the workspace at `start`, which holds `target/`. Below `store-free` free bytes on the
 /// filesystem of the store, one sweep runs in this process until it has twice `store-free`, and starts no removal after
-/// 10 s. It runs at most once in each quarter of `store-free` that the filesystem lost since the last sweep, and not
-/// while another sweep runs. Then SR5020 for a filesystem below a quarter of `store-free`, the floor.
+/// 10 s. Above the floor, a quarter of `store-free`, it runs at most once in each quarter of `store-free` that the
+/// filesystem lost since the last sweep, and it keeps the slots of each live workspace. It does not run while another
+/// sweep runs. Then SR5020 for a filesystem below the floor.
 pub(super) async fn headroom(
     runtime: &rt::Context,
     (store, start): (Option<&Store>, &Path),
@@ -186,15 +187,18 @@ pub(super) async fn headroom(
         && left < budget.free(filesystem)
     {
         let wanted = budget.free(filesystem);
+        let below = left < wanted / 4;
         let held = store.clone();
         // A record of time 0 is of no sweep.
         let lost = runtime.blocking(0, move || match held.swept() {
-            Some(sweep) if sweep.time > 0 => sweep.free.saturating_sub(left),
+            Some(sweep) if sweep.time > 0 && !below => sweep.free.saturating_sub(left),
             _ => u64::MAX,
         });
         let mut waiting = 0;
         if lost.await >= wanted / 4 && !crate::sys::fs::held(&store.gc("run")) {
             let mut roots = roots(runtime, store, request.env).await;
+            // The next compile of a live workspace writes its slots again.
+            roots.slots = !below;
             let (held, short) = (store.clone(), wanted.saturating_mul(2).saturating_sub(left));
             let swept = runtime.blocking(0, move || {
                 let _run = held.run_lock()?;

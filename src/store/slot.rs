@@ -38,7 +38,8 @@ pub(crate) struct Slot {
     pub(crate) dir: PathBuf,
     /// The writable `-C incremental` directory. Only this attempt receives its path.
     pub(crate) state: PathBuf,
-    disk: Budgets,
+    /// The budgets of the first snapshot of the slot. One that replaces it needs no room.
+    disk: Option<Budgets>,
     /// The store whose disk budget pays for the slot.
     pub(crate) store: Store,
     paid: Option<Charge>,
@@ -220,7 +221,6 @@ impl Operation {
             // A collection can take priority. The compile still gets its private directory.
             if let Ok(_guard) = store.snapshot_guard()
                 && let Ok(old) = store.sealed_charge(&dir, saved)
-                && restore.is_none_or(|s| store.snapshot_room(disk, old.bytes()).is_ok_and(|room| s.bytes <= room))
             {
                 if !bytes.is_empty() {
                     lock.set_len(0).at(&held)?;
@@ -292,7 +292,7 @@ impl Operation {
                 state,
                 dir,
                 store,
-                disk,
+                disk: original.is_none().then_some(disk),
                 paid,
                 published: AtomicBool::new(false),
                 lock,
@@ -585,7 +585,7 @@ fn seed(
         return Ok(None);
     };
     let mut files = Vec::new();
-    let charge = store.retain_snapshot(disk, None, bytes, 0, state, |_| {
+    let charge = store.retain_snapshot(Some(disk), None, bytes, 0, state, |_| {
         let known = Known {
             pins: split,
             tokens,

@@ -278,7 +278,12 @@ impl ResolveRequest {
 
     /// The member whose directory `patch` names.
     pub(super) fn patch_member(&self, patch: &Patch) -> Option<&super::Member> {
-        let Source::Path(dir) = &patch.source else { return None };
+        self.member_at(&patch.source)
+    }
+
+    /// The member whose directory `source` names.
+    pub(super) fn member_at(&self, source: &Source) -> Option<&super::Member> {
+        let Source::Path(dir) = source else { return None };
         // Discovery sorts directories. A domain request keeps that order.
         let at = self
             .roots

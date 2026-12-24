@@ -1362,7 +1362,8 @@ fn check(root: &Path, store: &Path, [mode, format]: [&str; 2], keys: &[&str]) ->
 /// version, as Cargo fails. Catches a version that one of the three drops, so that Cargo reads the requirement `*` of the
 /// export, and a resolve that takes a package of another version. Oracle: the `req` of each dependency in `cargo
 /// metadata --no-deps` of the pinned Cargo, on the Cargo files of the team and on the export, and the rule of Cargo for
-/// a git or a path dependency. Stock Cargo must accept the first export from an empty store under `--locked`.
+/// a git or a path dependency. Stock Cargo must accept the first export from an empty store under `--locked`, also the
+/// edge of the path package `ext` to the member `base`, which the resolved view names as a member.
 #[test]
 fn a_git_or_path_dependency_keeps_its_version_through_the_import_and_the_export() {
     let dir = scratch::Scratch::new("git-version").unwrap();
@@ -1375,9 +1376,14 @@ fn a_git_or_path_dependency_keeps_its_version_through_the_import_and_the_export(
         ("up/src/lib.rs", ""),
         (
             "ext/Cargo.toml",
-            "[package]\nname = \"ext\"\nversion = \"0.3.1\"\nedition = \"2021\"\n",
+            "[package]\nname = \"ext\"\nversion = \"0.3.1\"\nedition = \"2021\"\n\n[dependencies]\nbase = { path = \"../ws/base\" }\n",
         ),
         ("ext/src/lib.rs", ""),
+        (
+            "ws/base/Cargo.toml",
+            "[package]\nname = \"base\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n",
+        ),
+        ("ws/base/src/lib.rs", ""),
         ("ws/src/lib.rs", ""),
     ] {
         fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
@@ -1394,7 +1400,7 @@ fn a_git_or_path_dependency_keeps_its_version_through_the_import_and_the_export(
     fs::write(
         ws.join("Cargo.toml"),
         format!(
-            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n\n[dependencies]\n{}",
+            "[workspace]\nmembers = [\"base\"]\n\n[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n\n[dependencies]\n{}",
             entries.concat()
         ),
     )
@@ -1406,7 +1412,8 @@ fn a_git_or_path_dependency_keeps_its_version_through_the_import_and_the_export(
             .unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let metadata = json::Json::parse(&String::from_utf8(output.stdout).unwrap());
-        let package = &metadata.get("packages").items()[0];
+        let mut packages = metadata.get("packages").items().iter();
+        let package = packages.find(|package| package.get("name").text() == "app").unwrap();
         let mut reqs: Vec<(String, String)> = (package.get("dependencies").items().iter())
             .map(|dep| (dep.get("name").text().to_owned(), dep.get("req").text().to_owned()))
             .collect();
@@ -1443,6 +1450,15 @@ fn a_git_or_path_dependency_keeps_its_version_through_the_import_and_the_export(
         .unwrap();
     assert_eq!(side.get("version").text(), "0.1.0");
     assert!(side.get("source").text().ends_with(&format!("#{rev}")));
+    let stable = format!("toolchains.stable={}", pinned::sysroot());
+    let query = ["--set", &stable, "query", "--view", "resolved", "--format", "json"];
+    let (code, view, stderr) = native(&dir, &query);
+    assert_eq!(code, Some(0), "{stderr}");
+    let ext = view
+        .lines()
+        .find(|line| line.contains(r#""id":"ext 0.3 (path ../ext)""#))
+        .unwrap();
+    assert!(ext.ends_with(r#""binds":[{"member":"base"}]}"#), "{ext}");
     // As Cargo, a resolve takes the package of the source only when it meets the version.
     for (held, wanted, name, near) in [
         ("=0.1.0", "=0.2.0", "side", "0.1.0"),

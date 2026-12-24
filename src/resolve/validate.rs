@@ -270,10 +270,10 @@ pub(super) fn tested(a: &Requirement, b: &Requirement) -> bool {
     a.dep.class == DepClass::Test || b.dep.class == DepClass::Test
 }
 
-/// Whether `dep` applies at each version that has it: an edge to a package outside the workspace, of no dev table and
-/// not optional.
+/// Whether `dep` applies at each version that has it: an edge to another package, of no dev table and not optional. An
+/// edge to a member is one too, and binds no record.
 fn applies(dep: &Dep) -> bool {
-    dep.class != DepClass::Test && !dep.spec().optional && want(dep).is_some()
+    dep.class != DepClass::Test && !dep.spec().optional && !matches!(dep.target, Target::Crate(_))
 }
 
 /// Whether `dep` is the optional edge `name`, which applies where the optional dependency `name` is on. An edge to a

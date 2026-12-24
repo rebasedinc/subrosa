@@ -1402,7 +1402,8 @@ pub enum Owner<'o> {
 /// What an edge binds in a [`Solved`].
 #[derive(Debug)]
 pub enum Bound<'s> {
-    /// The member that a root `[patch]` gives the package of the edge.
+    /// The member that a root `[patch]` gives the package of the edge, or whose directory the edge of a path package
+    /// names.
     Member,
     /// A record of the lock, with its source.
     Record(&'s Package, Source),
@@ -1546,6 +1547,10 @@ fn binding<'p>(
         _ => written,
     };
     let name = names.text(written.name);
+    // A path package outside the workspace can name the directory of a member.
+    if (request.member_at(&written.source)).is_some_and(|member| member.name == written.name) {
+        return Bound::Member;
+    }
     let patch = request.patch(names, &written.source, written.name);
     if let Some(patch) = patch
         && let Some(member) = request.patch_member(patch)

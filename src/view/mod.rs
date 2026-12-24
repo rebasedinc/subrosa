@@ -300,19 +300,18 @@ impl Records {
     ) -> Result<bool, Failure> {
         // A root `[patch]` or a path dependency can select a workspace member. Native locks omit these links.
         // Cargo must resolve them even when the store already contains every source.
-        let patched = self.outline.settings.patches.iter().any(|patch| match &patch.source {
-            Source::Path(dir) => self.packages.iter().any(|(_, member)| member.dir == Path::new(dir)),
-            _ => false,
+        let deps = self.paths.iter().flat_map(|(_, package)| &package.deps);
+        let paths = deps.filter_map(|dep| match &dep.target {
+            Target::External(written) => Some(&written.source),
+            Target::Member(_) | Target::Crate(_) => None,
         });
-        let named = self
-            .paths
-            .iter()
-            .flat_map(|(_, package)| &package.deps)
-            .any(|dep| matches!(dep.target, Target::Member(_)));
+        let mut named = false;
+        for source in (self.outline.settings.patches.iter().map(|patch| &patch.source)).chain(paths) {
+            named |= project::names_member(cx, &root.dir, &self.outline.packages, source).await?;
+        }
         let needs = {
             let names = cx.names().read();
             !sourced
-                || patched
                 || named
                 || (trees.iter().chain(&self.paths).map(|(_, package)| package))
                     .chain(self.packages.iter().map(|(_, package)| package))

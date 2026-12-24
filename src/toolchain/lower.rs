@@ -1014,7 +1014,10 @@ impl Lowering {
         if matches!(u.kind, CrateKind::Test | CrateKind::Bench) {
             out.var_at("CARGO_TARGET_TMPDIR", Symbol::Scratch, &[]);
         }
-        self.artifact_env(units, names, unit, out);
+        // As in Cargo, only the run of a build script gets the artifact variables of its package.
+        if u.kind != CrateKind::Build {
+            self.artifact_env(units, names, unit, out);
+        }
     }
 
     /// Whether the compile of `unit` runs Clippy. A compile that makes code takes rustc, so a build after a check reuses

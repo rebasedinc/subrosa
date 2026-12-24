@@ -22,6 +22,7 @@ Build and test Rust projects with Subrosa. Try it in a Cargo workspace before yo
 - [Check Rust on save in Zed](people/zed.md)
 - [Find out why a crate rebuilt](people/explain-a-build.md)
 - [Test a Rust documentation example](people/test-rust-examples.md)
+- [Embed a program](people/embed-a-program.md)
 
 ## Test reuse
 

@@ -8122,7 +8122,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (548, "1ebc3e877c63b57efa19e3a226a2d6634bf6dc70bc9d8a052a858cb93e7ed66e");
+    const PINNED: (u32, &str) = (548, "68f2396c1b11d505570c70a85dd8bab0058bb36d7cdddd0fb5342220ace4fa51");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),
@@ -8409,7 +8409,8 @@ fn a_search_keys_where_a_name_leads_and_not_the_value_of_path() {
     }
 }
 
-/// Artifact entries supply complete store files in check and build mode. Build scripts can run binary artifacts.
+/// Artifact entries supply complete store files in check and build mode. Build scripts can run binary artifacts, and
+/// only the run of a script waits for them, as in Cargo.
 /// Named kinds select a crate. `lib = true` adds its ordinary library, including host expansion macros.
 /// Catches omitted file edges or digests, metadata-only producers, host/target collapse, and missing run variables.
 /// Equal bytes reuse the consumer when a missing result forces its producer to run again.
@@ -8521,12 +8522,12 @@ fn main() {
         ]
     );
     let run = planned.actions.run_of[app].unwrap() as usize;
-    for action in [build, run] {
-        assert!(planned.actions.needs(&planned.units, action).contains(&plan::Need {
-            action: u32::try_from(maker).unwrap(),
-            artifact: plan::Artifact::File,
-        }));
-    }
+    let file = plan::Need {
+        action: u32::try_from(maker).unwrap(),
+        artifact: plan::Artifact::File,
+    };
+    let waits = [build, run].map(|action| planned.actions.needs(&planned.units, action).contains(&file));
+    assert_eq!(waits, [false, true]);
     drop(names);
     let (checked, _) = scratch.run(&root, Mode::Check);
     let checked = checked.outcome.unwrap();

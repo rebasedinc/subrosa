@@ -357,9 +357,10 @@ fn a_take_refuses_a_result_whose_run_directory_is_gone() {
 /// stored file, or its directory, went since the last build. The second run of a producer gives equal bytes in another
 /// directory than the first, and a key holds no path, so each result that can name the first directory must go too.
 /// Catches a build that succeeds with a program that names a file that is gone, for a path from the entry of its
-/// package and for one from its build script. Oracle: the fixture, by hand: the program runs both files, and each of
-/// the five actions makes a file or can name one. They are `guest` for the target and for the host, the compile and the
-/// run of the build script, and the compile of `app`. The next build finds each file.
+/// package and for one from its build script. Catches also a compile of the build script that gets the variable: Cargo
+/// gives it to the run alone. Oracle: the fixture, by hand: the program runs both files, and four of the five actions
+/// make a file or can name one. They are `guest` for the target and for the host, the run of the build script, and the
+/// compile of `app`. The next build finds each file.
 #[test]
 fn a_build_makes_a_missing_artifact_file_again_and_each_result_that_names_it() {
     let guest = format!("guest{}", std::env::consts::EXE_SUFFIX);
@@ -385,7 +386,7 @@ fn a_build_makes_a_missing_artifact_file_again_and_each_result_that_names_it() {
         for dir in scratch.outputs().into_iter().filter(|dir| dir.join(&guest).is_file()) {
             subrosa::sys::fs::remove_protected(&if whole { dir } else { dir.join(&guest) }).unwrap();
         }
-        build(5);
+        build(4);
         build(0);
     }
 }
@@ -606,6 +607,7 @@ const RUNS_TOOL: &str = r#"use std::{env, path::Path, process::Command};
 fn main() {
     let file = env::var("CARGO_BIN_FILE_TOOL_tool").unwrap();
     assert_eq!(env::var("CARGO_BIN_FILE_TOOL").unwrap(), file);
+    assert_eq!(option_env!("CARGO_BIN_FILE_TOOL"), None);
     assert_eq!(Path::new(&file).parent().unwrap(), Path::new(&env::var("CARGO_BIN_DIR_TOOL").unwrap()));
     let made = Command::new(&file).output().unwrap();
     println!("cargo::rustc-env=MADE={}", String::from_utf8(made.stdout).unwrap().trim());
@@ -750,8 +752,10 @@ fn bundle(dir: &Path) -> Vec<(String, Vec<u8>)> {
 /// `CARGO_BIN_FILE_TOOL_tool` and `CARGO_BIN_FILE_TOOL` for the dependency-named binary. `CARGO_BIN_DIR_TOOL` uses the
 /// last binary name's directory. `tool` also holds `aa`. Catches unsupported index schema 3, rejected artifact edges,
 /// and artifacts linked as libraries. Catches lowering that omits Cargo.toml artifacts and tree build scripts receiving
-/// only subrosa variable names. Also catches two-binary dependencies with missing or incorrect directories. Oracle:
-/// Cargo 3960fa69b `compiler/artifact.rs`. Its `-Z bindeps` uses the last name's directory for two or three binaries.
+/// only subrosa variable names. Also catches two-binary dependencies with missing or incorrect directories, and a
+/// compile of the script that finds a variable: each edit of the binary would then compile the script again. Oracle:
+/// Cargo 3960fa69b `compiler/artifact.rs`. Its `-Z bindeps` uses the last name's directory for two or three binaries,
+/// and gives the variables of a build dependency only to the run of the script.
 /// Hand-counted actions are `tool`, `aa`, `mid`'s build-script compile and run, `mid`, and `app`.
 #[test]
 fn a_registry_package_runs_the_binary_artifact_of_another() {

@@ -946,7 +946,9 @@ impl Nested<'_> {
                 fields.join(", ")
             ))
             .help(format!(
-                "read its path with `env!({})`",
+                "read its path with `{}({})`",
+                // Only the run of a build script gets the variables of its package.
+                if table == "deps" { "env!" } else { "std::env::var" },
                 crate::format::toml::quote(&variable)
             ));
         if own && !builder.is_some_and(|builder| builder.own) {

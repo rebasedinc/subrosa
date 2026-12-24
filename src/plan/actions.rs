@@ -619,12 +619,12 @@ impl Lowering {
                     action,
                     artifact: Artifact::Run,
                 })),
-                Input::File { unit, .. } => needs.push(Need {
+                Input::File { unit, .. } if u.kind != CrateKind::Build => needs.push(Need {
                     action: unit.raw(),
                     artifact: Artifact::File,
                 }),
-                // A test reads only the path of a binary.
-                Input::Exe(_) => {}
+                // A test reads only the path of a binary. Only the run of a build script names an artifact file.
+                Input::Exe(_) | Input::File { .. } => {}
             }
         }
         // A host library whose twin builds has the key of its twin, so it waits for the result of the twin and takes it

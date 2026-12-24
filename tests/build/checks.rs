@@ -98,7 +98,7 @@ fn a_nested_build_names_its_artifact_need() {
         format!("it builds the `cdylib` of `plugin` for `{host}`"),
         "plugin = { artifact = \"cdylib\", target = ".to_owned(),
         "[build-deps]".to_owned(),
-        "read its path with `env!(\"CARGO_CDYLIB_FILE_PLUGIN_plugin\")`".to_owned(),
+        "read its path with `std::env::var(\"CARGO_CDYLIB_FILE_PLUGIN_plugin\")`".to_owned(),
         "it requests Cargo profile `release`. The artifact uses the selected native profile".to_owned(),
     ] {
         assert!(stderr.contains(&text), "missing {text:?}: {stderr}");
@@ -136,7 +136,7 @@ fn a_nested_build_names_its_artifact_need() {
     scratch.write(
         "util/build.rs",
         r#"fn main() {
-    let path = env!("CARGO_CDYLIB_FILE_PLUGIN_plugin");
+    let path = std::env::var("CARGO_CDYLIB_FILE_PLUGIN_plugin").unwrap();
     #[cfg(unix)]
     unsafe {
         use std::ffi::{c_char, c_int, c_void, CString};

@@ -2254,8 +2254,6 @@ impl Exec<'_> {
             #[cfg(feature = "toolchain")]
             self.check_edits(cx, index, &recorded.diagnostics).await;
             self.rendered(cx, index, &recorded.diagnostics, Some(&recorded.observed));
-        } else if !self.ui(index) && recorded.diagnostics.iter().any(Reported::is_error) {
-            return Ok(None);
         }
         let tree = recorded.tree;
         Ok(Some(Reused {

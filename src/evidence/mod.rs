@@ -50,7 +50,7 @@ pub struct Record {
     /// A producer whose inputs and outputs validate now.
     pub producer: Option<Producer>,
     /// Why the producer is missing: `producer`, `dependency`, `backend`, `toolchain`, or `result`, which a colon and the
-    /// damage of its facts can follow.
+    /// damage of its facts can follow. A producer that failed has `errors`.
     pub missing: Option<String>,
     /// Producers that must complete first, by unit ID and build-script-run status.
     pub needs: Vec<(B3, bool)>,

@@ -20,8 +20,8 @@ use crate::{
 };
 
 /// Current producer bindings for the units of a request. This query schedules no action. With `failed` in its key, a
-/// check that failed with source errors and kept its facts is the producer of its unit: the editor reads those facts
-/// (task 14a, V4.2). Without it, a failed check leaves its unit with no producer, so evidence names the failure.
+/// check that failed and kept its facts is the producer of its unit: the editor reads those facts (task 14a, V4.2).
+/// Without it, a failed check leaves its unit with no producer, so evidence names the failure.
 #[derive(Debug)]
 pub(crate) struct Retained;
 
@@ -92,7 +92,9 @@ impl Query for Retained {
                 );
             }
             // A failed check keeps its facts, and no consumer has a result of it.
-            if !reused.done.rejected {
+            if reused.done.rejected {
+                records[unit].missing.get_or_insert_with(|| "errors".to_owned());
+            } else {
                 exec.done[index] = Some(reused.done);
             }
         }
@@ -218,8 +220,9 @@ impl Retained {
 
     /// The facts of each record, from the result of its producer. A result that is gone or holds another output tree
     /// makes its producer missing work. So does a damaged facts file. A result of `held` with the same output tree gives
-    /// its open facts again. A failed check has no output tree, and its record names the blob of its facts, whose items
-    /// are then partial. With no `held`, the request needs no item and no reference, so nothing reads a facts file.
+    /// its open facts again. The items of a failed check are partial. A check with a source error has no output tree, so
+    /// its record names the blob of its facts. With no `held`, the request needs no item and no reference, so nothing
+    /// reads a facts file.
     pub(crate) fn facts(store: &Store, records: Vec<Record>, held: Option<&[Known]>) -> Vec<Known> {
         records
             .into_iter()
@@ -236,8 +239,8 @@ impl Retained {
                     record.missing = Some("result".to_owned());
                 }
                 let output = |known: &Known| known.record.producer.as_ref().map(|producer| producer.output);
-                // Each failed check has the same empty output tree, so it reads its own facts.
-                let failed = result.as_ref().is_some_and(|result| result.dir.is_empty());
+                // Each check with a source error has the same empty output tree, so a failed check reads its own facts.
+                let failed = record.missing.is_some();
                 let opened = (held.into_iter().flatten())
                     .find(|known| {
                         !failed

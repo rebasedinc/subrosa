@@ -4160,24 +4160,32 @@ fn a_symbol_search_names_the_units_that_it_lacks() {
 /// Oracle: the place and signature of each name, counted by hand in the source.
 #[test]
 fn a_failed_check_keeps_the_facts_of_its_other_names() {
-    failed_check_keeps_facts(Scratch::new("lsp-failed"));
+    failed_check_keeps_facts(Scratch::new("lsp-failed"), "\"text\"");
 }
 
 /// Contract: as `a_failed_check_keeps_the_facts_of_its_other_names`, when the lints of the project name Clippy, so
-/// `clippy-driver` checks each member. Catches a failed check of Clippy that keeps no facts. A failure whose errors are
-/// only denied Clippy lints stays a published result (`fmt::sr_check_runs_clippy_where_the_lints_name_it`).
+/// `clippy-driver` checks each member. A check that fails only on a denied Clippy lint keeps its facts too. Its failure
+/// is a published result, which a build replays, and it proves no lint coverage. Catches a failed check of Clippy that
+/// keeps no facts, a reader that refuses the published failure, and a lint fact of a compile that stopped.
 #[test]
 fn a_failed_check_of_clippy_keeps_the_facts_of_its_other_names() {
-    let root = Scratch::new("lsp-failed-clippy");
-    let manifest = fs::read_to_string(root.0.join("subrosa.toml")).unwrap();
-    root.write("subrosa.toml", &format!("{manifest}\n[lints.clippy]\n"));
-    failed_check_keeps_facts(root);
+    let cases = [
+        ("lsp-failed-clippy", "", "\"text\""),
+        ("lsp-denied-clippy", "needless_return = \"deny\"\n", "return 1;"),
+    ];
+    for (name, lints, body) in cases {
+        let root = Scratch::new(name);
+        let manifest = fs::read_to_string(root.0.join("subrosa.toml")).unwrap();
+        root.write("subrosa.toml", &format!("{manifest}\n[lints.clippy]\n{lints}"));
+        failed_check_keeps_facts(root, body);
+    }
 }
 
-fn failed_check_keeps_facts(root: Scratch) {
+/// `body` is the statement that fails the check of `util`.
+fn failed_check_keeps_facts(root: Scratch, body: &str) {
     let util = "pub struct Point {\n    pub x: u8,\n}\n\npub fn make(x: u8) -> Point {\n    Point { x }\n}\n\n\
-                pub fn broken() -> u8 {\n    \"text\"\n}\n";
-    root.write("util/src/lib.rs", util);
+                pub fn broken() -> u8 {\n";
+    root.write("util/src/lib.rs", &format!("{util}    {body}\n}}\n"));
     root.write("app/src/main.rs", "fn main() {\n    util::make(1);\n}\n");
     let (lib, main) = (root.0.join("util/src/lib.rs"), root.0.join("app/src/main.rs"));
     let query = |path: &std::path::Path, args: &[&str]| {
@@ -4193,6 +4201,11 @@ fn failed_check_keeps_facts(root: Scratch) {
         "{errors}"
     );
     assert_ne!(root.sr(&["check"]).status.code(), Some(0));
+    let evidence = root.sr(&["--format", "json", "query", "evidence", "-p", "util"]);
+    let evidence = Json::parse(String::from_utf8(evidence.stdout).unwrap().trim_end());
+    let lints = evidence.get("facts").items().iter();
+    let coverage: Vec<_> = lints.map(|fact| fact.get("coverage").text()).collect();
+    assert_eq!(coverage, ["missing"; 6]);
     let (code, out, _) = query(&lib, &[&definition[..], &["5,4"]].concat());
     assert_eq!(code, Some(0));
     let agent = Json::parse(out.trim_end());

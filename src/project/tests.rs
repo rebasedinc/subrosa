@@ -1200,6 +1200,13 @@ fn feature_and_cfg_declarations_are_checked() {
             )],
         ),
         (
+            "[features]\na = []\n\n[policy]\ntest-features = [\"a\", \"mode:all\", \"b\"]\n",
+            &[(
+                "SR1013",
+                "`[policy] test-features` names `b`, which is not a feature of this package",
+            )],
+        ),
+        (
             "[cfg]\nfeature = []\nbackend = [\"gl\", \"gl\"]\n\
              os = [\"a\", \"b\", \"c\", \"d\", \"e\", \"f\", \"g\", \"h\", \"b\"]\n",
             &[

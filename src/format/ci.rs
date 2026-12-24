@@ -10,7 +10,7 @@ use super::json::{Event, Reader, Writer, object, record_type};
 use crate::digest::{B3, Domain, Encoder};
 
 /// The version of the plan file and of the shard record.
-pub const VERSION: u64 = 1;
+pub const VERSION: u64 = 2;
 /// The most bytes of a plan file.
 pub const BYTES: usize = 64 * 1024 * 1024;
 
@@ -45,7 +45,7 @@ pub struct Item {
     pub obligation: String,
     /// The recorded microseconds of its work.
     pub weight: u64,
-    /// The context of a feature or MSRV context.
+    /// The context of a check, or of a run of tests, that takes one.
     pub context: Option<Context>,
     /// The root unit, or `None` for `fmt`.
     pub unit: Option<Unit>,
@@ -62,6 +62,8 @@ pub struct Context {
     pub target: Option<String>,
     /// The `rust-version` of an MSRV context.
     pub msrv: Option<String>,
+    /// Whether it runs the tests of the package. Else it checks each crate.
+    pub tests: bool,
     /// Whether the package builds alone.
     pub isolated: bool,
     /// Whether its default features are on.
@@ -100,7 +102,12 @@ impl Item {
             for text in [&context.target, &context.msrv] {
                 e.option(text.as_ref(), |e, text| e.str(text));
             }
-            for flag in [context.isolated, context.default_features, context.all_features] {
+            for flag in [
+                context.tests,
+                context.isolated,
+                context.default_features,
+                context.all_features,
+            ] {
                 e.bool(flag);
             }
             e.count(context.features.len());
@@ -213,7 +220,7 @@ impl Item {
                     w.string(text);
                 }
                 w.key("mode");
-                w.string("check");
+                w.string(if context.tests { "test" } else { "check" });
                 for (key, text) in [("target", &context.target), ("msrv", &context.msrv)] {
                     w.key(key);
                     match text {
@@ -699,13 +706,19 @@ fn event(line: &[u8]) -> Option<(u32, bool)> {
 
 /// The context of an `assignment` record, after its `{`.
 fn read_context(reader: &mut Reader<'_>) -> Option<Context> {
-    let (mut package, mut policy, mut target, mut msrv) = (None, None, None, None);
+    let (mut package, mut policy, mut tests, mut target, mut msrv) = (None, None, None, None, None);
     let (mut isolated, mut default_features, mut all_features, mut features) = (None, None, None, None);
     while let Some(key) = reader.next_key()? {
         match &*key {
             "package" => package = Some(reader.next_string()?),
             "policy" => policy = Some(reader.next_string()?),
-            "mode" => (reader.next_string::<Cow<'_, str>>()? == "check").then_some(())?,
+            "mode" => {
+                tests = match &*reader.next_string::<Cow<'_, str>>()? {
+                    "test" => Some(true),
+                    "check" => Some(false),
+                    _ => return None,
+                }
+            }
             "target" => target = Some(reader.next_nullable()?),
             "msrv" => msrv = Some(reader.next_nullable()?),
             "isolated" => isolated = Some(reader.next_bool()?),
@@ -718,6 +731,7 @@ fn read_context(reader: &mut Reader<'_>) -> Option<Context> {
     Some(Context {
         package: package?,
         policy: policy?,
+        tests: tests?,
         target: target?,
         msrv: msrv?,
         isolated: isolated?,

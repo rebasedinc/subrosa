@@ -46,6 +46,10 @@ pub struct Context {
     pub name: String,
     /// The existing planner request. Policy contexts run in check mode.
     pub request: Request,
+    /// Whether it turns on what the default features turn on. The `test` check of `sr ci` then runs its tests.
+    pub default: bool,
+    /// Whether `sr ci` also runs the tests of the package in it, as `test-features` names it.
+    pub tested: bool,
 }
 
 impl Context {
@@ -69,7 +73,8 @@ impl Context {
     }
 }
 
-/// Derives the declared feature contexts without resolution, toolchain probes, or compiler work.
+/// Derives the declared feature contexts without resolution, toolchain probes, or compiler work: those of `[policy]
+/// features`, then each other one of `test-features`.
 /// Publishable packages also get isolated requests. Ordinary edit requests remain separate.
 ///
 /// # Errors
@@ -88,6 +93,19 @@ pub fn contexts(project: &Project, target: Option<&str>) -> Result<Vec<Context>,
         let names = project.names.read();
         let policy = (package.feature_policy.as_ref()).unwrap_or(&FeaturePolicy::Mode("default"));
         let mut selected = expand((&package, &names), policy, &base)?;
+        if let Some(policy) = &package.test_policy {
+            for mut context in expand((&package, &names), policy, &base)? {
+                context.tested = true;
+                match selected.iter_mut().find(|known| known.name == context.name) {
+                    Some(known) => *known = context,
+                    None => selected.push(context),
+                }
+            }
+        }
+        let default = enabled((&package, &names), &base);
+        for context in &mut selected {
+            context.default = enabled((&package, &names), &context.request) == default;
+        }
         if publishable(&package) {
             let isolated = selected.iter().map(|context| {
                 let mut context = context.clone();
@@ -99,6 +117,18 @@ pub fn contexts(project: &Project, target: Option<&str>) -> Result<Vec<Context>,
         contexts.append(&mut selected);
     }
     Ok(contexts)
+}
+
+/// What the features of `request` turn on in `package`. The name `default` itself turns on nothing.
+fn enabled<'n>((package, names): (&Package, &'n Interner), request: &'n Request) -> FastSet<Entry<&'n str>> {
+    let all = package.features.iter().filter(|_| request.all_features);
+    let listed = request.features.items.as_deref().unwrap_or_default();
+    let start = (all.map(|feature| names.text(feature.name)))
+        .chain(listed.iter().map(String::as_str))
+        .chain(request.default_features.then_some("default"));
+    let mut enabled = package.enabled(names, start);
+    enabled.remove(&Entry::Feature("default"));
+    enabled
 }
 
 /// Each context of `policy` once: the request `base` for `package` with the features of the context.
@@ -116,6 +146,8 @@ fn expand(
             default_features,
             ..base.clone()
         },
+        default: false,
+        tested: false,
     };
     let one = |name: &str| context(&format!("feature:{name}"), vec![name.to_owned()], false, false);
     let mode = |mode: &str| -> Result<Vec<Context>, Failure> {

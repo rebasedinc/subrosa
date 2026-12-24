@@ -7,7 +7,8 @@ Run `sr --format json ci verify PLAN RECORD...` with the release that produced t
 2. For bundles, `--native` requires each shard host to match its target. An ordinary plan gives `SR0005` with this flag.
    Repeat `--base RECORD` for base revision comparisons. Matching failures still fail.
 3. Require exit 0, one `coverage` record, empty `missing` and `verified = assignments`.
-   `missing` lists required checks that the plan does not cover. An absent shard record does not appear there.
+   `missing` lists required checks that the plan does not cover, such as `test in PACKAGE: CONTEXT`.
+   An absent shard record does not appear there.
    Match `rows` by `item` and `shard`. Require `status=verified` for every assignment. Keep `results` and nullable `base`.
 4. On `SR5041`, inspect each row with `status` `missing`, `failed` or `cancelled`. Remove duplicate records.
    If `missing` names a check, correct the policy or the inputs and replan.

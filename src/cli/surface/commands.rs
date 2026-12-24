@@ -707,6 +707,9 @@ const PACKAGE_OF_PROJECT: Opt = Opt {
 /// The invariants read the policy contexts of the selected packages, which select their own features and crate kinds.
 const INVARIANTS: [Opt; 5] = [PACKAGE_OF_PROJECT, WORKSPACE, PLAN[3], PLAN[4], PLAN[5]];
 
+/// The options that select a package and its features: its name, a list, each feature, and no default feature.
+pub(in crate::cli) const CONTEXT: [Opt; 4] = [PLAN[0], PLAN[6], PLAN[7], PLAN[8]];
+
 /// `sr fix` takes the options of the required check, and `--baseline`.
 const FIX: [Opt; 6] = [
     PACKAGE_OF_PROJECT,

@@ -5374,14 +5374,14 @@ fn the_resolved_view_gives_each_record_of_the_lock() {
         r#""default-features":true,"optional":false,"public":false,"when":null,"cfg":[]},{"name":"dep","class":"normal","#,
         r#""crate":null,"target":{"external":{"name":"dep","version":null,"source":{"path":"../vendor/dep"}}},"#,
         r#""features":[],"default-features":true,"optional":false,"public":false,"when":null,"cfg":[]}],"features":[],"#,
-        r#""feature-groups":[],"cfgs":[],"lints":[],"workspace-lints":true,"feature-policy":null,"replaced":[]}"#,
+        r#""feature-groups":[],"cfgs":[],"lints":[],"workspace-lints":true,"feature-policy":null,"test-feature-policy":null,"replaced":[]}"#,
         "\n",
         r#"{"type":"package","name":"dep","dir":"../vendor/dep","domain":null,"version":"1.2.3","publish":null,"#,
         r#""edition":"2021","rust-version":null,"license":null,"description":null,"repository":null,"#,
         r#""homepage":null,"documentation":null,"keywords":[],"categories":[],"readme":null,"license-file":null,"metadata":null,"#,
         r#""links":null,"default-run":null,"crates":[{"name":"dep","kind":"lib","path":"src/lib.rs","edition":"2021","#,
         r#""discovered":true,"harness":false,"requires":[],"test":true,"doctest":true,"doc":true,"set":null}],"deps":[],"features":[],"feature-groups":[],"cfgs":[],"#,
-        r#""lints":[],"workspace-lints":true,"feature-policy":null,"replaced":[]}"#,
+        r#""lints":[],"workspace-lints":true,"feature-policy":null,"test-feature-policy":null,"replaced":[]}"#,
         "\n",
     );
     let records = format!(

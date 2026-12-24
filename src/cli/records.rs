@@ -318,8 +318,8 @@ pub(super) fn published(kind: &str, field: &str, count: usize) -> String {
     })
 }
 
-/// A declared policy context: its package, its policy label, and its planner request. The `msrv` of an
-/// MSRV context is its `rust-version`.
+/// A declared policy context: its package, its policy label, whether its tests run, and its planner request. The `msrv`
+/// of an MSRV context is its `rust-version`.
 pub(super) fn context(context: &crate::plan::Context) -> String {
     let request = &context.request;
     record(|w| {
@@ -327,7 +327,7 @@ pub(super) fn context(context: &crate::plan::Context) -> String {
             ("type", "context"),
             ("package", request.packages[0].as_str()),
             ("policy", &context.name),
-            ("mode", "check"),
+            ("mode", if request.tests { "test" } else { "check" }),
         ] {
             w.key(key);
             w.string(text);

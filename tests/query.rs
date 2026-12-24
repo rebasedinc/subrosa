@@ -121,7 +121,7 @@ fn query_prints_the_declared_facts() {
         r#""target":{"external":{"name":"serde","version":"^1","source":{"registry":"crates-io"}}},"#,
         r#""features":[],"default-features":true,"optional":false,"public":false,"when":null,"cfg":[]}],"#,
         r#""features":[{"name":"default","enables":["x"]},{"name":"x","enables":[]}],"feature-groups":[],"cfgs":[],"lints":[],"#,
-        r#""workspace-lints":true,"feature-policy":null,"replaced":[]}"#,
+        r#""workspace-lints":true,"feature-policy":null,"test-feature-policy":null,"replaced":[]}"#,
     );
     let b_crates = concat!(
         r#"[{"name":"b","kind":"lib","path":"src/lib.rs","edition":"2024","discovered":true,"harness":false,"requires":[],"#,
@@ -139,7 +139,7 @@ fn query_prints_the_declared_facts() {
             r#""target":{{"external":{{"name":"log","version":null,"#,
             r#""source":{{"git":"https://example.com/log","tag":"v1"}}}}}},"features":[],"default-features":true,"#,
             r#""optional":false,"public":false,"when":null,"cfg":[]}}],"features":[{{"name":"fast","enables":[]}}],"#,
-            r#""feature-groups":[],"cfgs":[{{"name":"loom","values":[]}}],"lints":[],"workspace-lints":true,"feature-policy":null,"#,
+            r#""feature-groups":[],"cfgs":[{{"name":"loom","values":[]}}],"lints":[],"workspace-lints":true,"feature-policy":null,"test-feature-policy":null,"#,
             r#""replaced":[]}}"#,
         ),
         b_crates

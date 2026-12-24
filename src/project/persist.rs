@@ -515,6 +515,7 @@ persist!(Package {
     lints,
     apart,
     feature_policy,
+    test_policy,
     replaced,
     skipped
 });
@@ -915,6 +916,7 @@ persist!(PackageDraft {
     lints,
     apart,
     feature_policy,
+    test_policy,
     refs
 });
 

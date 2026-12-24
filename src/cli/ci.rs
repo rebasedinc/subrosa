@@ -246,6 +246,41 @@ fn worse(a: Option<End>, b: Option<End>) -> Option<End> {
     if rank(b) > rank(a) { b } else { a }
 }
 
+/// One required check: an obligation, or the tests of a package in one context of its `test-features`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Check {
+    obligation: &'static str,
+    context: Option<crate::plan::Context>,
+}
+
+impl Check {
+    /// The check of `obligation` with no context of its own.
+    const fn of(obligation: &'static str) -> Self {
+        Self {
+            obligation,
+            context: None,
+        }
+    }
+
+    fn name(&self) -> String {
+        named(self.obligation, self.context.as_ref())
+    }
+
+    /// Whether it holds the work of `item`. The contexts of `features` are one check, and so are those of `msrv`.
+    fn holds(&self, item: &Item) -> bool {
+        item.obligation == self.obligation
+            && (self.obligation != "test" || item.context == self.context.as_ref().map(ci::context))
+    }
+}
+
+/// The name of the check of `obligation`, or of its tests in `context`, such as `test in app: all`.
+pub(super) fn named(obligation: &str, context: Option<&crate::plan::Context>) -> String {
+    match context {
+        Some(context) => format!("{obligation} in {}", context.label()),
+        None => obligation.to_owned(),
+    }
+}
+
 /// How an obligation ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Status {
@@ -267,14 +302,16 @@ impl Status {
 }
 
 /// `sr ci`: reads the policy once, then runs the command of each obligation in the order of the manifest table of its
-/// values, then `export`, each in the session of the first. Each command writes its own output and its
-/// own diagnostics. SR5030 when an obligation failed or is missing. `--plan` prints the items of the obligations on
-/// their shards instead. `--partition` runs the items of one shard of a plan, after it checks that the
-/// plan binds the inputs of this checkout (SR5036), and writes how the work of each item ended. With `--record`, it
-/// also writes its shard record to a file, and keeps the output of its format: the human output and the GitHub
-/// annotations of a CI job. Both imply `--locked`: they read the committed lock and write none, so a lock that needs a
-/// change is SR6008. `--weights` gives a plan the weights that the shard records of an earlier run recorded. With
-/// `only`, the plan and the shards hold that one obligation in place of the policy of the project, for its own command.
+/// values, then `export`, each in the session of the first. Each command writes its own output and its own diagnostics.
+/// Each context of the `test-features` of a package runs its tests as a check of its own, after `test` or in its place.
+/// Then SR4032 names each other declared context. SR5030 when an obligation failed or is missing. `--plan` prints the
+/// items of the obligations on their shards instead. `--partition` runs the items of one shard of a plan, after it
+/// checks that the plan binds the inputs of this checkout (SR5036), and writes how the work of each item ended. With
+/// `--record`, it also writes its shard record to a file, and keeps the output of its format: the human output and the
+/// GitHub annotations of a CI job. Both imply `--locked`: they read the committed lock and write none, so a lock that
+/// needs a change is SR6008. `--weights` gives a plan the weights that the shard records of an earlier run recorded.
+/// With `only`, the plan and the shards hold that one obligation in place of the policy of the project, for its own
+/// command.
 pub(super) async fn ci(
     runtime: &rt::Context,
     (parsed, only): (&Parsed, Option<&'static str>),
@@ -291,7 +328,7 @@ pub(super) async fn ci(
     let unbundled = unbundled(parsed)?;
     let planning = bundle.is_some() || parsed.flag("plan");
     let shards = shards(parsed, planning)?;
-    let (recorded, warned) = weights(parsed, planning, &command)?;
+    let (recorded, mut warned) = weights(parsed, planning, &command)?;
     let shard = shard(
         parsed,
         (planning, &command),
@@ -312,11 +349,18 @@ pub(super) async fn ci(
         ..inputs.request()
     };
     let trial = only.is_none() && !sharded(parsed);
-    let project = rt::boxed(|| ci::native_project(runtime, &request, trial)).await.result;
+    let native = rt::boxed(|| ci::native_project(runtime, &request, trial)).await.result;
+    let project = native.and_then(|native| {
+        let declared = match (&native, only) {
+            (Some(project), None) => crate::plan::contexts(project, None)?,
+            _ => Vec::new(),
+        };
+        Ok((native, declared))
+    });
     let mut ended = Vec::new();
     let only = only.map(|name| [name]);
     let ran = match &project {
-        Ok(native) => {
+        Ok((native, declared)) => {
             let named = native
                 .as_ref()
                 .map_or(&[][..], |project| project.settings.required.as_slice());
@@ -328,12 +372,29 @@ pub(super) async fn ci(
             let unbounded = native
                 .as_ref()
                 .is_some_and(|project| crate::plan::minimums(project, None).is_ok_and(|contexts| contexts.is_empty()));
-            let mut wanted: Vec<&str> = (crate::project::REQUIRED.iter().copied())
-                .filter(|name| required.contains(name))
-                .collect();
+            let mut wanted = Vec::new();
+            for &obligation in crate::project::REQUIRED {
+                let stated = required.contains(&obligation);
+                wanted.extend(stated.then(|| Check::of(obligation)));
+                if obligation == "test" {
+                    // The check `test` covers each context that turns on what the default features turn on.
+                    let others =
+                        (declared.iter()).filter(|context| !context.request.isolated && !(stated && context.default));
+                    let (tested, untested): (Vec<_>, Vec<_>) = others.cloned().partition(|context| context.tested);
+                    let tests = stated || !tested.is_empty();
+                    warned.extend(self::untested(&untested).filter(|_| tests && ci.shard.is_none()));
+                    wanted.extend(tested.into_iter().map(|mut context| {
+                        context.request.tests = true;
+                        Check {
+                            obligation,
+                            context: Some(context),
+                        }
+                    }));
+                }
+            }
             // `fuzz` with nothing to replay is missing, as `msrv` with no minimum compiler. A corpus that does not read
             // keeps it, so that its replay reports the error.
-            let unfuzzed = match wanted.contains(&"fuzz") {
+            let unfuzzed = match required.contains(&"fuzz") {
                 true => match rt::boxed(|| query::fuzzed(runtime, &request)).await.result {
                     Ok((0, _)) => Some(NO_FUZZ_CRATE),
                     Ok((_, 0)) => Some(NO_INPUT),
@@ -343,11 +404,14 @@ pub(super) async fn ci(
             };
             // A native project checks its tracked exports. A Cargo trial reads those files as inputs.
             if only.is_none() && native.is_some() {
-                wanted.push("export");
+                wanted.push(Check::of("export"));
             }
-            let policy: Vec<String> = required.iter().map(|&name| name.to_owned()).collect();
+            let contexts = wanted.iter().filter(|check| check.context.is_some());
+            let policy: Vec<String> = (required.iter().map(|&name| name.to_owned()))
+                .chain(contexts.map(Check::name))
+                .collect();
+            super::reports(&warned, format, environment, (stdout, stderr));
             if planning {
-                super::reports(&warned, format, environment, (stdout, stderr));
                 let weighed = (policy.as_slice(), shards, &recorded);
                 let wanted = (&wanted[..], (unbounded, unfuzzed));
                 let what = (parsed, &request, bundle.is_some());
@@ -419,12 +483,12 @@ pub(super) async fn ci(
     };
     // The checks of the step summary are those of `[policy] required`, which the shards of one obligation do not run.
     if let Some(github) = environment.github.filter(|_| only.is_none()) {
-        for (name, status) in &ended {
+        for (check, status) in &ended {
             let status = match status {
                 Status::Missing(reason) => format!("missing: {reason}"),
                 _ => shown(status).to_owned(),
             };
-            github.check(name, &status);
+            github.check(&check.name(), &status);
         }
     }
     let counted = |wanted: &str| ended.iter().filter(|(_, status)| status.as_str() == wanted).count();
@@ -432,7 +496,7 @@ pub(super) async fn ci(
     let mut lines: String = match &plan {
         Some(_) => String::new(),
         None => (ended.iter())
-            .map(|(name, status)| plans::obligation(name, status.as_str()))
+            .map(|(check, status)| plans::obligation(&check.name(), status.as_str()))
             .collect(),
     };
     // A shard record ends with the `item-end` record of each item of the shard, its obligations, and its item count.
@@ -457,7 +521,7 @@ pub(super) async fn ci(
             super::term::outcome(stderr, "ci", status, started.elapsed(), &detail);
         }
     }
-    let unmet: Vec<&(&str, Status)> = ended.iter().filter(|(_, status)| *status != Status::Passed).collect();
+    let unmet: Vec<&(Check, Status)> = ended.iter().filter(|(_, status)| *status != Status::Passed).collect();
     if unmet.is_empty() {
         return match errors.is_empty() {
             true => Ok(()),
@@ -483,7 +547,8 @@ pub(super) async fn ci(
         ),
     )
     .help("fix each failed check, or remove a check that subrosa cannot run from `[policy] required`");
-    for (name, status) in unmet {
+    for (check, status) in unmet {
+        let name = check.name();
         error = error.note(match status {
             Status::Missing(reason) => format!("`{name}` is missing: {reason}"),
             _ => format!("`{name}` failed"),
@@ -500,33 +565,34 @@ async fn run(
     runtime: &rt::Context,
     parsed: &Parsed,
     ci: &Ci,
-    (wanted, (unbounded, unfuzzed)): (&[&'static str], (bool, Option<&'static str>)),
+    (wanted, (unbounded, unfuzzed)): (&[Check], (bool, Option<&'static str>)),
     (format, environment, command): (Format, Environment, &str),
     (stdout, stderr): (&mut impl Write, &mut String),
-) -> Vec<(&'static str, Status)> {
+) -> Vec<(Check, Status)> {
     let mut ended = Vec::new();
     let shared = Some(ci);
-    let assigned = |name: &str| {
+    let assigned = |check: &&Check| {
         ci.shard
             .as_ref()
-            .is_none_or(|shard| shard.items().any(|(_, item)| item.obligation == name))
+            .is_none_or(|shard| shard.items().any(|(_, item)| check.holds(item)))
     };
     let executes = |name: &str| match name {
         "fuzz" => unfuzzed.is_none(),
         "msrv" => !unbounded,
         _ => matches!(name, "check" | "test" | "features"),
     };
-    let checks = wanted.iter().copied().filter(|name| assigned(name));
-    let first = checks.clone().any(executes) && checks.clone().any(|name| name == "supply-chain");
+    let mut checks: Vec<&Check> = wanted.iter().filter(assigned).collect();
+    let first = checks.iter().any(|check| executes(check.obligation))
+        && checks.iter().any(|check| check.obligation == "supply-chain");
+    if first {
+        checks.sort_by_key(|check| check.obligation != "supply-chain");
+    }
     let mut refused = false;
-    for name in first
-        .then_some("supply-chain")
-        .into_iter()
-        .chain(checks.filter(|&name| !first || name != "supply-chain"))
-    {
+    for check in checks {
+        let (name, context) = (check.obligation, check.context.as_ref());
         if refused && executes(name) {
             ended.push((
-                name,
+                check.clone(),
                 Status::Missing("the required supply-chain check did not pass".to_owned()),
             ));
             continue;
@@ -547,13 +613,14 @@ async fn run(
                     rt::boxed(|| plan::unbundled(runtime, (parsed, ci), &bundled, format, environment, io)).await
                 }
                 None => {
-                    rt::boxed(|| plan::test(runtime, (parsed, shared), Class::Shared, format, environment, io)).await
+                    let tests = (&within(parsed, context), Some((ci, context)));
+                    rt::boxed(|| plan::test(runtime, tests, Class::Shared, format, environment, io)).await
                 }
             }),
             "fuzz" => match unfuzzed {
                 Some(reason) => Err(reason.to_owned()),
                 None => {
-                    let fuzz = (&worded(parsed, FUZZ), shared);
+                    let fuzz = (&worded(parsed, FUZZ), Some((ci, None)));
                     Ok(rt::boxed(|| plan::test(runtime, fuzz, Class::Shared, format, environment, io)).await)
                 }
             },
@@ -579,9 +646,12 @@ async fn run(
             Ok(Ok(())) => Status::Passed,
             Ok(Err((errors, _))) => {
                 if format == Format::Human {
-                    super::term::outcome(stderr, name, "failed", started.elapsed(), "");
+                    super::term::outcome(stderr, &check.name(), "failed", started.elapsed(), "");
                 }
-                for error in errors {
+                for mut error in errors {
+                    if let Some(context) = context {
+                        error = error.note(format!("in context `{}`", context.label()));
+                    }
                     let error = if ci.shard.is_some() {
                         implies(error, command)
                     } else {
@@ -607,11 +677,11 @@ async fn run(
         if name == "supply-chain" {
             refused = status != Status::Passed;
         }
-        ended.push((name, status));
+        ended.push((check.clone(), status));
     }
     // Retain the manifest table order in summaries and shard records.
     if first {
-        ended.sort_unstable_by_key(|(name, _)| wanted.iter().position(|value| value == name));
+        ended.sort_unstable_by_key(|(check, _)| wanted.iter().position(|known| known == check));
     }
     ended
 }
@@ -911,6 +981,35 @@ fn worded(parsed: &Parsed, words: &str) -> Parsed {
     }
 }
 
+/// `parsed` with the package and the features of `context`, as the command line of `sr test` gives them.
+fn within(parsed: &Parsed, context: Option<&crate::plan::Context>) -> Parsed {
+    let mut parsed = parsed.clone();
+    if let Some(context) = context {
+        let [package, features, all, bare] = &super::surface::CONTEXT;
+        let request = &context.request;
+        parsed.options.push((package, Some(request.packages[0].clone())));
+        let set = if request.all_features { all } else { bare };
+        parsed.options.push((set, None));
+        if !context.features().is_empty() {
+            parsed.options.push((features, Some(context.features().join(","))));
+        }
+    }
+    parsed
+}
+
+/// SR4032 for the declared feature contexts `contexts`, in which no check runs the tests.
+fn untested(contexts: &[crate::plan::Context]) -> Option<Diagnostic> {
+    let labels: Vec<String> = (contexts.iter())
+        .map(|context| format!("`{}`", context.label()))
+        .collect();
+    let count = super::term::count(labels.len(), "feature context");
+    (!labels.is_empty()).then(|| {
+        Diagnostic::warning("SR4032", format!("no test runs in {count}"))
+            .note(labels.join(", "))
+            .help("name each context whose tests must run in `test-features` of the `[policy]` of its package")
+    })
+}
+
 /// `parsed` with `--locked`, which `--plan` and `--partition` imply, and `sr export --check`.
 pub(super) fn locked(parsed: &Parsed) -> Parsed {
     let mut parsed = parsed.clone();
@@ -967,11 +1066,12 @@ fn command(only: Option<&str>) -> String {
 async fn planned(
     runtime: &rt::Context,
     (parsed, request, bundling): (&Parsed, &Request<'_>, bool),
-    (wanted, (unbounded, unfuzzed)): (&[&'static str], (bool, Option<&'static str>)),
+    (wanted, (unbounded, unfuzzed)): (&[Check], (bool, Option<&'static str>)),
     (policy, shards, recorded): (&[String], u32, &FastMap<B3, u64>),
-) -> Result<((Plan, Vec<Diagnostic>), Vec<(&'static str, Status)>), Failed> {
+) -> Result<((Plan, Vec<Diagnostic>), Vec<(Check, Status)>), Failed> {
     let (mut requests, mut single, mut ended) = (Vec::new(), Vec::new(), Vec::new());
-    for &name in wanted {
+    for check in wanted {
+        let name = check.obligation;
         let status = match name {
             "check" => {
                 let request = plan::request(parsed, Mode::Check)?;
@@ -979,6 +1079,7 @@ async fn planned(
                 Status::Passed
             }
             "test" => {
+                let parsed = &within(parsed, check.context.as_ref());
                 let request = plan::tests(parsed, Class::Shared)?;
                 let selector = match bundling {
                     true => plan::selector(&worded(parsed, COMPILED))?,
@@ -986,7 +1087,7 @@ async fn planned(
                 };
                 requests.push(Wanted {
                     selector,
-                    ..wanted_of("test", None, request, Mode::Build)
+                    ..wanted_of("test", check.context.clone(), request, Mode::Build)
                 });
                 Status::Passed
             }
@@ -1035,10 +1136,10 @@ async fn planned(
             },
             _ => Status::Missing(format!("unknown CI check `{name}`")),
         };
-        ended.push((name, status));
+        ended.push((check.clone(), status));
     }
     let obligations = (ended.iter())
-        .map(|(name, status)| ((*name).to_owned(), *status == Status::Passed))
+        .map(|(check, status)| (check.name(), *status == Status::Passed))
         .collect();
     let answer = ci::plan(
         runtime,
@@ -1621,7 +1722,7 @@ fn ends(counts: &[(usize, &str)]) -> String {
 
 /// The `item-end` record of each item of `shard`, and for people the counts of their ends. Marks each obligation of
 /// `ended` failed when one of its items did not run or reuse its work.
-fn covered(shard: &Shard, ended: &mut [(&'static str, Status)], format: Format, stderr: &mut String) -> String {
+fn covered(shard: &Shard, ended: &mut [(Check, Status)], format: Format, stderr: &mut String) -> String {
     let (mut counts, mut lines) = ([0_usize; 4], String::new());
     for (at, item) in shard.items() {
         let status = shard.status(at);
@@ -1632,7 +1733,7 @@ fn covered(shard: &Shard, ended: &mut [(&'static str, Status)], format: Format, 
             counts[index] += 1;
         }
         if !matches!(status, "ran" | "reused")
-            && let Some((_, ended)) = ended.iter_mut().find(|(name, _)| *name == item.obligation)
+            && let Some((_, ended)) = ended.iter_mut().find(|(check, _)| check.holds(item))
             && *ended == Status::Passed
         {
             *ended = Status::Failed;

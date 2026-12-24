@@ -59,7 +59,7 @@ _sr() {
         --publish-advisories) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
         --output) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
         --crate) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
-        --field) COMPREPLY=($(compgen -W "dir domain version publish edition rust-version license description repository homepage documentation keywords categories readme license-file metadata links default-run crates deps features feature-groups cfgs lints workspace-lints feature-policy replaced" -- "$cur")); return ;;
+        --field) COMPREPLY=($(compgen -W "dir domain version publish edition rust-version license description repository homepage documentation keywords categories readme license-file metadata links default-run crates deps features feature-groups cfgs lints workspace-lints feature-policy test-feature-policy replaced" -- "$cur")); return ;;
         --view) COMPREPLY=($(compgen -W "declared resolved contexts skeleton" -- "$cur")); return ;;
         --out) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
         --advisory) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;

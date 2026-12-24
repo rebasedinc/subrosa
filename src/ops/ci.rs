@@ -48,7 +48,7 @@ pub struct Wanted {
     /// Whether the obligation is one item for all of its requests: the unused-dependency invariant of `features`
     /// needs the facts of each of its contexts.
     pub whole: bool,
-    /// The context of a feature or MSRV context.
+    /// The context of a check, or of a run of tests, that takes one.
     pub context: Option<crate::plan::Context>,
     /// The request.
     pub request: crate::plan::Request,
@@ -71,13 +71,14 @@ pub struct Bound {
     pub paths: Vec<String>,
 }
 
-/// The context of an item for the feature or MSRV context `context`.
+/// The context of an item for the context `context` of a check or of a run of tests.
 #[must_use]
 pub fn context(context: &crate::plan::Context) -> Context {
     let request = &context.request;
     Context {
         package: request.packages[0].clone(),
         policy: context.name.clone(),
+        tests: request.tests,
         target: request.target.clone(),
         msrv: request.msrv.as_ref().map(ToString::to_string),
         isolated: request.isolated,
@@ -207,7 +208,8 @@ async fn planned(
             continue;
         }
         let mut unstable = vec![None; units.units.len()];
-        if wanted.context.is_some() {
+        // A run of tests leaves no root out, as `sr test` leaves none out.
+        if wanted.context.is_some() && wanted.mode == Mode::Check {
             let compiler = session.engine.get::<crate::plan::Compiler>(runtime, &key).await?;
             unstable = super::query::unstable(&mut session.engine, runtime, root, (&units, compiler.nightly())).await?;
             let names = session.engine.names().read();

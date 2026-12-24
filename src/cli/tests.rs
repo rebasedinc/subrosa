@@ -406,11 +406,11 @@ fn the_reference_pages_hold_each_command_code_key_and_variable() {
         ),
         (
             "codes",
-            "b3:f612df6a03972a90f08c344c89f47d5e7d45782274e6965c5d97b70efc8ae9b2",
+            "b3:85ddf7be2ea88d0bbaa9bf2b743ab805070f33bbe214ddb18e1b5e98b8ffd654",
         ),
         (
             "manifest-keys",
-            "b3:b83df07302288b369e9dab9fc7cd978ceb53c8173285cb95989c578f138880ff",
+            "b3:97026206af8845ab6216f7e70172c354f5f602841320fd6387a1a61fb3775130",
         ),
         (
             "configuration",

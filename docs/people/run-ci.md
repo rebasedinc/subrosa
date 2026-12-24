@@ -25,3 +25,16 @@ Keep separate jobs for any checks that Subrosa omits. Once the results match, us
 The action can restore the store between jobs. The test summary shows which passes Subrosa reused.
 
 [Split a slow job](split-ci.md) or [share library builds](share-builds.md).
+
+## Test optional features
+
+The `test` check uses the default features of each package. Name other feature sets to test in the `subrosa.toml` of that package:
+
+```toml
+[policy]
+features = ["mode:none", "mode:all"]
+test-features = ["mode:all"]
+```
+
+For a package named `store`, `sr ci` adds the check `test in store: all`.
+The warning `SR4032` names each set in `features` where no test runs.

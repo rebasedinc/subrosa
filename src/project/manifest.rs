@@ -106,6 +106,8 @@ pub(super) struct PackageDraft {
     pub(super) apart: bool,
     /// `[policy] features`.
     pub(super) feature_policy: Option<FeaturePolicy>,
+    /// `[policy] test-features`.
+    pub(super) test_policy: Option<FeaturePolicy>,
     /// Feature entries that name dependencies, for checks that need their targets.
     pub(super) refs: Vec<Ref>,
 }
@@ -838,6 +840,13 @@ const POLICY: &[ManifestKey] = &[
             "The feature sets that `sr ci` checks for this package. Give a mode or list individual features and modes such as `mode:default`.",
         )
     },
+    ManifestKey {
+        values: FEATURE_MODES,
+        ..key(
+            "test-features",
+            "More feature sets in which `sr ci` runs the tests of this package, in the form of `features`. The `test` check always runs them with the default features.",
+        )
+    },
 ];
 /// The rules of `[policy.allow]`. The invariant of unused dependencies reads `unused-dependencies`.
 const RULES: &[ManifestKey] = &[
@@ -1075,10 +1084,11 @@ struct Parts {
     lints: Vec<Lint>,
     apart: bool,
     feature_policy: Option<FeaturePolicy>,
+    test_policy: Option<FeaturePolicy>,
     /// Every `dep:x` and `x/f` entry, checked against `uses` once all are known.
     refs: Vec<Ref>,
-    /// A `[policy] features` list, checked against `features`.
-    policy_features: Vec<(String, Span)>,
+    /// Each entry of a list of `[policy]`, with its key, checked against `features`.
+    policy_features: Vec<(&'static str, (String, Span))>,
     /// The first package-only table, for the error when there is no package.
     first: Option<Span>,
 }
@@ -1309,6 +1319,7 @@ impl<'d, 'a> Cx<'d, 'a> {
             lints: parts.lints,
             apart: parts.apart,
             feature_policy: parts.feature_policy,
+            test_policy: parts.test_policy,
             refs: parts.refs,
         })
     }
@@ -1363,9 +1374,9 @@ impl<'d, 'a> Cx<'d, 'a> {
         let features: FastSet<Sym> = parts.features.iter().map(|feature| feature.name).collect();
         let declared =
             |names: &Interner, name: &str| names.get(name.as_bytes()).is_some_and(|sym| features.contains(&sym));
-        for (name, span) in &parts.policy_features {
+        for (key, (name, span)) in &parts.policy_features {
             if !name.starts_with("mode:") && !declared(self.names, name) {
-                let message = format!("`[policy] features` names `{name}`, which is not a feature of this package");
+                let message = format!("`[policy] {key}` names `{name}`, which is not a feature of this package");
                 self.read
                     .push(self.read.error("SR1013", *span, message, "no such feature"));
             }
@@ -3253,7 +3264,7 @@ impl<'d, 'a> Cx<'d, 'a> {
         };
         for (key, node) in self.entries(table, POLICY, "[policy]") {
             let name = &*key.name;
-            if name != "features" && self.role == Role::Member {
+            if !matches!(name, "features" | "test-features") && self.role == Role::Member {
                 let message = format!("`policy.{name}` is only allowed in the root manifest");
                 self.read
                     .push(self.read.error("SR1002", key.span, message, "not allowed in a member"));
@@ -3294,15 +3305,21 @@ impl<'d, 'a> Cx<'d, 'a> {
                 }
                 _ => {
                     parts.first.get_or_insert(key.span);
-                    parts.feature_policy = match &node.value {
+                    let (key, policy) = match name {
+                        "features" => ("features", &mut parts.feature_policy),
+                        _ => ("test-features", &mut parts.test_policy),
+                    };
+                    *policy = match &node.value {
                         Value::Array(_) => {
-                            parts.policy_features = self.read.names_matching(node, name, |entry| {
+                            let entries = self.read.names_matching(node, name, |entry| {
                                 feature_name(entry)
                                     || entry
                                         .strip_prefix("mode:")
                                         .is_some_and(|mode| FEATURE_MODES.contains(&mode))
                             });
-                            Some(FeaturePolicy::List(texts(parts.policy_features.clone())))
+                            let named = entries.iter().cloned().map(|entry| (key, entry));
+                            parts.policy_features.extend(named);
+                            Some(FeaturePolicy::List(texts(entries)))
                         }
                         _ => self.read.choice(node, name, FEATURE_MODES).map(FeaturePolicy::Mode),
                     };

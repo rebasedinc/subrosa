@@ -2323,6 +2323,7 @@ fn a_test_dependency_of_the_doctests_alone_warns_also_with_test_false() {
 
 /// Contract: each feature policy derives its linear contexts. `none` and a list take no
 /// default features. `each` takes none, then the defaults, then each other feature alone. `all` takes each feature.
+/// A context of `test-features` is a declared context too, after those of `features`.
 /// A publishable package also gets each context isolated, first. A private package gets none isolated. Packages come in
 /// the order of their directories.
 /// Catches a lost or extra context, a wrong default, a power set, and isolation of a private package.
@@ -2330,7 +2331,7 @@ fn a_test_dependency_of_the_doctests_alone_warns_also_with_test_false() {
 #[test]
 fn each_feature_policy_derives_its_linear_contexts() {
     let scratch = Scratch::new("policies");
-    let members = ["n", "d", "e", "al", "l", "p"];
+    let members = ["n", "d", "e", "al", "l", "p", "t"];
     scratch.write("subrosa.toml", &format!("[workspace]\nmembers = {members:?}\n"));
     let features = "[features]\ndefault = [\"a\"]\na = []\nb = []\n";
     for (name, rest) in [
@@ -2340,6 +2341,10 @@ fn each_feature_policy_derives_its_linear_contexts() {
         ("al", "\n[policy]\nfeatures = \"all\"\n"),
         ("l", "\n[policy]\nfeatures = [\"b\"]\n"),
         ("p", "\n[policy]\nfeatures = \"default\"\n"),
+        (
+            "t",
+            "\n[policy]\nfeatures = \"none\"\ntest-features = [\"mode:none\", \"b\"]\n",
+        ),
     ] {
         let package = match name {
             "p" => "[package]\nname = \"p\"\nversion = \"0.1.0\"\nlicense = \"MIT\"\ndescription = \"A package\"\n\
@@ -2378,6 +2383,8 @@ fn each_feature_policy_derives_its_linear_contexts() {
             "n none isolated false default false all false []",
             "p default isolated true default true all false []",
             "p default isolated false default true all false []",
+            "t none isolated false default false all false []",
+            "t feature:b isolated false default false all false [\"b\"]",
         ]
     );
 }

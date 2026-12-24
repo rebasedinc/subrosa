@@ -279,6 +279,8 @@ pub struct Package {
     pub apart: bool,
     /// Which feature contexts CI verifies.
     pub feature_policy: Option<FeaturePolicy>,
+    /// In which feature contexts CI also runs the tests.
+    pub test_policy: Option<FeaturePolicy>,
     /// Each test of its crates that a `ui` crate replaces. `sr export` reads it: a `ui`
     /// crate that replaces a test gets no SR3012 line, because `cargo test` runs the test that it replaces.
     pub replaced: Vec<Replaced>,
@@ -938,7 +940,7 @@ impl Lint {
     }
 }
 
-/// Which feature contexts CI verifies for a package.
+/// Which feature contexts CI verifies for a package, or in which it runs the tests.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FeaturePolicy {
     /// `none`, `default`, `each`, or `all`.
@@ -3404,6 +3406,7 @@ impl Resolver<'_, '_> {
             lints: package.lints.iter().filter(|lint| !lint.native()).cloned().collect(),
             apart: package.apart,
             feature_policy: package.feature_policy.clone(),
+            test_policy: package.test_policy.clone(),
             replaced,
             skipped,
         })

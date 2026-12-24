@@ -60,7 +60,7 @@ fn view(deps: &str, bound: &str, crates: &str) -> String {
             .to_owned(),
         r#"{"type":"package","name":"root","dir":"","domain":"default","version":"0.1.0","publish":[],"edition":"2021","crates":[{"name":"root","kind":"bin","path":"src/main.rs","edition":"2021","test":true}]}"#.to_owned(),
         format!(
-            r#"{{"type":"package","name":"app","dir":"app","domain":"default","version":"0.1.0","publish":[],"edition":"2021","crates":[{crates}],"deps":[{deps}],"feature-groups":[{{"name":"mode","features":["a","b"]}}],"feature-policy":"each","replaced":["app-check"]}}"#
+            r#"{{"type":"package","name":"app","dir":"app","domain":"default","version":"0.1.0","publish":[],"edition":"2021","crates":[{crates}],"deps":[{deps}],"feature-groups":[{{"name":"mode","features":["a","b"]}}],"feature-policy":"each","test-feature-policy":["a"],"replaced":["app-check"]}}"#
         ),
         format!(r#"{{"type":"member","domain":"default","name":"app","deps":[{}]}}"#, {
             let ids: Vec<String> = bound.split(',').filter(|id| !id.is_empty()).map(|id| format!("\"{id}\"")).collect();
@@ -269,6 +269,7 @@ fn the_export_names_each_native_item_with_no_cargo_form() {
         left("app/subrosa.toml", "the fuzz crate `parse`"),
         left("app/subrosa.toml", "the feature group `mode`"),
         left("app/subrosa.toml", "`[policy] features`"),
+        left("app/subrosa.toml", "`[policy] test-features`"),
         changed("app/subrosa.toml", "the `deps` of the crate `app`"),
         left("app/subrosa.toml", "`public` of the dependency `p`"),
         left("app/subrosa.toml", "`cfg` of the dependency `c`"),

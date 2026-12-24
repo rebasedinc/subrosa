@@ -931,6 +931,14 @@ pub(super) const CODES: &[Code] = &[
                       For an SDK target, supply the local SDK or configure the target linker. A universal2 build requires both Mac slices.",
     },
     Code {
+        code: "SR4032",
+        summary: "feature contexts with no test",
+        explanation: "The `test` check of `sr ci` runs the tests with the default features of each package. No test runs in \
+                      the other contexts of `[policy] features`, so a defect that only a test finds there passes. Name \
+                      each context whose tests must run in `test-features` of the same table, such as \
+                      `test-features = [\"mode:all\"]`. `sr ci` then also runs the tests of the package in it.",
+    },
+    Code {
         code: "SR5001",
         summary: "no store",
         explanation: "A build writes each output into the store, which the `store` configuration key names. Its \

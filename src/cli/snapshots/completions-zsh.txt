@@ -60,7 +60,7 @@ _sr() {
         --publish-advisories) compadd -- ; return ;;
         --output) compadd -- ; return ;;
         --crate) compadd -- ; return ;;
-        --field) compadd -- dir domain version publish edition rust-version license description repository homepage documentation keywords categories readme license-file metadata links default-run crates deps features feature-groups cfgs lints workspace-lints feature-policy replaced; return ;;
+        --field) compadd -- dir domain version publish edition rust-version license description repository homepage documentation keywords categories readme license-file metadata links default-run crates deps features feature-groups cfgs lints workspace-lints feature-policy test-feature-policy replaced; return ;;
         --view) compadd -- declared resolved contexts skeleton; return ;;
         --out) compadd -- ; return ;;
         --advisory) compadd -- ; return ;;

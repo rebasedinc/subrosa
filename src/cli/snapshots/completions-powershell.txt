@@ -52,7 +52,7 @@ Register-ArgumentCompleter -Native -CommandName sr -ScriptBlock {
         '--publish-advisories' = @()
         '--output' = @()
         '--crate' = @()
-        '--field' = @('dir', 'domain', 'version', 'publish', 'edition', 'rust-version', 'license', 'description', 'repository', 'homepage', 'documentation', 'keywords', 'categories', 'readme', 'license-file', 'metadata', 'links', 'default-run', 'crates', 'deps', 'features', 'feature-groups', 'cfgs', 'lints', 'workspace-lints', 'feature-policy', 'replaced')
+        '--field' = @('dir', 'domain', 'version', 'publish', 'edition', 'rust-version', 'license', 'description', 'repository', 'homepage', 'documentation', 'keywords', 'categories', 'readme', 'license-file', 'metadata', 'links', 'default-run', 'crates', 'deps', 'features', 'feature-groups', 'cfgs', 'lints', 'workspace-lints', 'feature-policy', 'test-feature-policy', 'replaced')
         '--view' = @('declared', 'resolved', 'contexts', 'skeleton')
         '--out' = @()
         '--advisory' = @()

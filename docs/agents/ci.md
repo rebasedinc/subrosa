@@ -4,6 +4,10 @@ Run `sr --format json ci --locked` at the trusted workspace root. Require curren
 
 - A [Cargo trial](cargo-trial.md) checks and tests all members. Native `[policy] required` accepts `check`, `test`, `fuzz`, `features`, `msrv`, `fmt` and `supply-chain`.
   Absent or empty selects `check` and `test`. Native CI also checks [tracked Cargo exports](export.md).
+- `test` uses default features. To also test a package in other feature contexts, set `[policy] test-features` in its manifest.
+  Use `none`, `default`, `each`, `all` or a list such as `["mode:all", "NAME"]`. `features` and `msrv` check these contexts too.
+  Each one adds the required check `test in PACKAGE: CONTEXT`, even if `required` omits `test`. With `test`, the default set adds none.
+  `SR4032` names every other declared context where no test runs.
 - `--since REV` selects affected work. `REV...` uses the merge base. Keep full scope for release checks.
   `--verify-reuse` [compares eligible passes](verify-test-reuse.md) when testing. Repeat `--unset-env NAME` using the [test environment rules](test.md).
 - Require exit 0 and `obligation.status=passed` for every required `name`. Inspect warnings and [case outcomes](test.md).
@@ -14,7 +18,8 @@ Run `sr --format json ci --locked` at the trusted workspace root. Require curren
 1. Save stdout from `sr --format json ci --locked --plan --shards N` outside the Git worktree.
    Planning runs no checks. Omit `--since`. Planning and partitioning imply `--locked`.
 2. `N` is a positive maximum, default 1. Repeat `--weights RECORD` for prior shard records. The last usable weight per item wins.
-   `SR5043` warns about unusable input. Read `ci-plan.shards`. Keep each `assignment` by `item`, `obligation` and `shard`.
+   `SR5043` warns about unusable input. Read `ci-plan.shards`. Keep each `assignment` by `item`, `obligation`, `context` and `shard`.
+   `context.mode=test` marks tests from `test-features`.
 3. Require exit 0 and `planned` for each required obligation. Replace planning options with `--partition K/N --plan-file PLAN --record RECORD`.
    Use one distinct record per shard. Require `1 ≤ K ≤ N` and `N ≥ ci-plan.shards`.
    Extra slots can exit 0 with `shard-end.items=0`.

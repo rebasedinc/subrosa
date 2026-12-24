@@ -100,8 +100,8 @@ pub(crate) struct Package {
     pub(crate) lints: Vec<Lint>,
     /// Whether it takes no lint of the root: `[lints] workspace = false`.
     pub(crate) apart: bool,
-    /// Whether it states `[policy] features`.
-    pub(crate) policy: bool,
+    /// Each key of `[policy]` that it states.
+    pub(crate) policy: Vec<&'static str>,
     /// Each `ui` crate that replaces a test of libtest.
     pub(crate) replaced: Vec<String>,
 }
@@ -448,8 +448,8 @@ fn package(reader: &mut Reader<'_>, line: &str, deep: bool) -> Option<Package> {
             "lints" => package.lints = objects(reader, lint)?,
             "workspace-lints" => package.apart = !boolean(reader)?,
             // `null`, a mode, or a list of feature names.
-            "feature-policy" => {
-                package.policy = match reader.next_event().ok()?? {
+            "feature-policy" | "test-feature-policy" => {
+                let stated = match reader.next_event().ok()?? {
                     Event::Null => false,
                     Event::Str(_) => true,
                     Event::ArrayStart => {
@@ -458,6 +458,10 @@ fn package(reader: &mut Reader<'_>, line: &str, deep: bool) -> Option<Package> {
                     }
                     _ => return None,
                 };
+                if stated {
+                    let test = key == "test-feature-policy";
+                    package.policy.push(if test { "test-features" } else { "features" });
+                }
             }
             "replaced" => package.replaced = reader.next_strings()?,
             _ => reader.skip_value().ok()?,

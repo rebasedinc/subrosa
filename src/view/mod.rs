@@ -811,6 +811,7 @@ pub(crate) const FIELDS: &[&str] = &[
     "lints",
     "workspace-lints",
     "feature-policy",
+    "test-feature-policy",
     "replaced",
 ];
 
@@ -833,6 +834,14 @@ pub(crate) fn package(
             w.key(name);
             field_value(w, n, (domains, domain), package, name, admits);
         }
+    }
+}
+
+fn policy(w: &mut Writer, policy: Option<&FeaturePolicy>) {
+    match policy {
+        None => w.null(),
+        Some(FeaturePolicy::Mode(mode)) => w.string(mode),
+        Some(FeaturePolicy::List(names)) => w.strings(names),
     }
 }
 
@@ -1060,11 +1069,8 @@ fn field_value(
         }
         // Whether the lints of the root cover it: no `[lints] workspace = false`.
         "workspace-lints" => w.bool(!package.apart),
-        "feature-policy" => match &package.feature_policy {
-            None => w.null(),
-            Some(FeaturePolicy::Mode(mode)) => w.string(mode),
-            Some(FeaturePolicy::List(names)) => w.strings(names),
-        },
+        "feature-policy" => policy(w, package.feature_policy.as_ref()),
+        "test-feature-policy" => policy(w, package.test_policy.as_ref()),
         // The `ui` crate of each test that one replaces.
         _ => {
             w.array_start();

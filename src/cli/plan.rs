@@ -207,6 +207,7 @@ pub(super) async fn plan(
         } else {
             let slice = std::cell::Cell::new(Vec::new());
             let what = (mode, wanted.clone(), After::Nothing(universal.then_some(&slice)));
+            let ci = ci.map(|ci| (ci, None));
             build(runtime, (parsed, ci), what, format, environment, (stdout, stderr)).await?;
             if universal {
                 slices.push(slice.into_inner());
@@ -386,7 +387,7 @@ pub(super) async fn contexts(
                         (
                             &wanted.profile,
                             &Default::default(),
-                            ci.map(|_| rebuild(obligation)).as_deref(),
+                            ci.map(|_| rebuild(obligation, parsed)).as_deref(),
                         ),
                         shown,
                         format,
@@ -627,9 +628,10 @@ pub(super) async fn executable(
 /// prints first, then one summary line. `sr bench` builds the benches in the `bench` profile and runs each one alone
 /// after the build with `--bench`, and the output of each run prints. SR5017 when a run failed. `sr test --no-run`
 /// builds the tests and runs none, as `cargo test --no-run` does: a doctest compiles only when it runs, so none builds.
+/// `sr ci` gives its session, and for the tests of one context, that context, whose features `parsed` holds.
 pub(super) async fn test(
     runtime: &rt::Context,
-    (parsed, ci): (&Parsed, Option<&Ci>),
+    (parsed, ci): (&Parsed, Option<(&Ci, Option<&plan::Context>)>),
     class: Class,
     format: Format,
     environment: Environment,
@@ -639,8 +641,11 @@ pub(super) async fn test(
     unrun(parsed)?;
     let mut wanted = tests(parsed, class)?;
     wanted.selected = ci
-        .and_then(|ci| ci.selected(obligation(&wanted, true), None))
+        .and_then(|(ci, context)| ci.selected(obligation(&wanted, true), context))
         .map(plan::Kept::new);
+    if let (Some((_, Some(context))), Format::Json) = (ci, format) {
+        super::emit(stdout, records::context(context).as_bytes());
+    }
     let what = (Mode::Build, wanted, After::Tests(class));
     build(runtime, (parsed, ci), what, format, environment, (stdout, stderr))
         .await
@@ -688,7 +693,8 @@ pub(super) async fn bundle(
     wanted.selected = Some(plan::Kept::new(roots));
     let held = std::cell::Cell::new(None);
     let what = (Mode::Build, wanted, After::Bundle(&held));
-    build(runtime, (parsed, Some(ci)), what, format, environment, (stdout, stderr)).await?;
+    let ci = Some((ci, None));
+    build(runtime, (parsed, ci), what, format, environment, (stdout, stderr)).await?;
     Ok(held.take().unwrap_or_default())
 }
 
@@ -705,7 +711,8 @@ pub(super) async fn unbundled(
     let mut wanted = tests(parsed, Class::Shared)?;
     wanted.profile.clone_from(&bundled.bundle.profile);
     let what = (Mode::Build, wanted, After::Unbundle(bundled));
-    build(runtime, (parsed, Some(ci)), what, format, environment, (stdout, stderr))
+    let ci = Some((ci, None));
+    build(runtime, (parsed, ci), what, format, environment, (stdout, stderr))
         .await
         .map(drop)
 }
@@ -902,16 +909,26 @@ pub(super) fn selector(parsed: &Parsed) -> Result<Option<Selector>, Failed> {
 }
 
 /// The command that compiles again what the build of the obligation `obligation` of `sr ci` compiled: the command of the
-/// obligation for each member, with `--no-run` for a run of tests. The help of SR5003 gives it.
-fn rebuild(obligation: &str) -> String {
-    let words = match obligation {
-        "test" => "test --workspace --no-run",
-        "fuzz" => "test --workspace --no-run kind:fuzz",
-        "features" => "check --workspace --all-contexts",
-        "msrv" => "check --workspace --msrv",
-        _ => "check --workspace",
+/// obligation for each package of `parsed`, or for each member, with `--no-run` for a run of tests, and the options of
+/// `parsed` that change its build. The help of SR5003 gives it.
+fn rebuild(obligation: &str, parsed: &Parsed) -> String {
+    let (command, option) = match obligation {
+        "test" => ("test", "--no-run"),
+        "fuzz" => ("test", "--no-run kind:fuzz"),
+        "features" => ("check", "--all-contexts"),
+        "msrv" => ("check", "--msrv"),
+        _ => ("check", ""),
     };
-    format!("{} {words}", crate::PROGRAM)
+    let packages = parsed.values("package").map(crate::format::response::quote_shell);
+    let mut scope: Vec<String> = packages.map(|package| format!("-p {package}")).collect();
+    if scope.is_empty() {
+        scope.push("--workspace".to_owned());
+    }
+    let [options, _] = rebuilt(parsed);
+    let line = [crate::PROGRAM, command, &scope.join(" "), option].map(str::to_owned);
+    let mut words: Vec<String> = line.into_iter().chain(options).collect();
+    words.retain(|word| !word.is_empty());
+    words.join(" ")
 }
 
 /// The obligation of `sr ci` whose items the build of `wanted` covers: `fuzz` for a replay of the fuzz
@@ -958,7 +975,7 @@ fn seed(parsed: &Parsed) -> Result<Option<u64>, Failed> {
 /// line. SR5003 when a crate had errors. After it, the program of `sr run`, or each run of `sr test`.
 async fn build(
     runtime: &rt::Context,
-    (parsed, ci): (&Parsed, Option<&Ci>),
+    (parsed, ci): (&Parsed, Option<(&Ci, Option<&plan::Context>)>),
     (mode, mut wanted, after): (Mode, plan::Request, After<'_>),
     format: Format,
     environment: Environment,
@@ -968,7 +985,7 @@ async fn build(
     let edits = edits(runtime, parsed).await?;
     let request = Request {
         locked: parsed.flag("locked"),
-        held: ci.map(|ci| &ci.held),
+        held: ci.map(|(ci, _)| &ci.held),
         worker: environment.worker,
         ..inputs.request()
     };
@@ -1176,8 +1193,8 @@ async fn build(
         held.set(run.report.tests.take().and_then(|tests| tests.bundle));
     }
     let obligation = obligation(&wanted, matches!(after, After::Tests(_) | After::Unbundle(_)));
-    if let Some(ci) = ci {
-        ci.cover(obligation, None, &run);
+    if let Some((ci, context)) = ci {
+        ci.cover(obligation, context, &run);
     }
     if let Some(selection) = &run.selection {
         selected(selection, format, (stdout, stderr));
@@ -1223,14 +1240,15 @@ async fn build(
             .check
             .unwrap_or_else(|| parsed.commands.first().map_or("build", |command| command.name)),
     };
+    let name = super::ci::named(name, ci.and_then(|(_, context)| context));
     let reported = finished(
         run,
         (
             &wanted.profile,
             &rebuilt(parsed),
-            ci.map(|_| rebuild(obligation)).as_deref(),
+            ci.map(|_| rebuild(obligation, parsed)).as_deref(),
         ),
-        (elapsed, streamed, Some(name)),
+        (elapsed, streamed, Some(&name)),
         format,
         environment,
         (stdout, stderr),

@@ -16,6 +16,7 @@ fn plan() -> Plan {
     let context = Context {
         package: "util".to_owned(),
         policy: "default".to_owned(),
+        tests: false,
         target: None,
         msrv: Some("1.78.0".to_owned()),
         isolated: true,
@@ -70,17 +71,26 @@ fn a_plan_file_reads_back_whole_and_refuses_each_edit() {
     let first = lines.lines().next().unwrap();
     assert_eq!(refused(""), "it holds no `ci-plan` record");
     assert_eq!(
-        refused(&lines.replace("\"version\":1", "\"version\":2")),
-        "it is of version 2, and this subrosa reads version 1"
+        refused(&lines.replace("\"version\":2", "\"version\":1")),
+        "it is of version 1, and this subrosa reads version 2"
     );
     assert_eq!(refused(&format!("{lines}{first}\n")), "line 9 is a second plan");
     assert_eq!(
         refused(&lines.replacen("\"obligation\":\"check\"", "\"obligation\":\"check\",\"extra\":1", 1)),
         "line 2 is no record of a plan"
     );
+    for (stated, edited) in [
+        ("\"features\":[\"loud\"]", "\"features\":[]"),
+        ("\"mode\":\"check\"", "\"mode\":\"test\""),
+    ] {
+        assert_eq!(
+            refused(&lines.replacen(stated, edited, 1)),
+            "the ID of item 2 does not match its fields"
+        );
+    }
     assert_eq!(
-        refused(&lines.replacen("\"features\":[\"loud\"]", "\"features\":[]", 1)),
-        "the ID of item 2 does not match its fields"
+        refused(&lines.replacen("\"mode\":\"check\"", "\"mode\":\"run\"", 1)),
+        "line 3 is no record of a plan"
     );
     assert_eq!(
         refused(&lines.replacen("\"shard\":2,\"obligation\"", "\"shard\":3,\"obligation\"", 1)),
@@ -153,8 +163,8 @@ fn a_shard_record_reads_through_its_complete_lines_and_refuses_each_fault() {
     let refused = |text: &str| shard_record(text).unwrap_err();
     assert_eq!(refused(&tail), "it holds no `shard` record");
     assert_eq!(
-        refused(&whole.replacen("\"version\":1", "\"version\":2", 1)),
-        "it is of version 2, and this subrosa reads version 1"
+        refused(&whole.replacen("\"version\":2", "\"version\":1", 1)),
+        "it is of version 1, and this subrosa reads version 2"
     );
     assert_eq!(refused(&format!("{whole}{head}")), "line 9 is a second `shard` record");
     assert_eq!(

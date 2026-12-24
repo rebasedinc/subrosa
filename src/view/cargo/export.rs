@@ -1193,8 +1193,8 @@ fn lines(view: &View, built: &View, inputs: &Inputs<'_>) -> Vec<Diagnostic> {
             let cargo = "Cargo can enable two features of one group.";
             lines.push(left_out(&file, &format!("the feature group `{group}`"), cargo));
         }
-        if package.policy {
-            lines.push(left_out(&file, "`[policy] features`", policy));
+        for key in &package.policy {
+            lines.push(left_out(&file, &format!("`[policy] {key}`"), policy));
         }
         // The `deps` of a fuzz crate go with it.
         let mut scopes: Vec<&str> = (package.deps.iter())

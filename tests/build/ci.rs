@@ -2086,6 +2086,186 @@ fn sr_ci_runs_each_required_check_and_reuses_each_validated_result() {
     assert_eq!(runs, ["app libtest", "util doctest", "util libtest"]);
 }
 
+/// Contract: `sr ci` runs the tests of a package again in each context that its `test-features` names. Each context is a
+/// required check, also when `required` leaves out `test`. Its outcome, items and errors name it, and SR4032 names each
+/// other declared context. One run, the shards of a plan, and a run with `--since` fail the same checks. A plan that
+/// leaves out such a check, and a plan with no record of one shard, each fail `sr ci verify` with a message of its own.
+/// Catches a broken optional back end that passes `sr ci`, a shard that runs the tests of another context, a selection
+/// that waives an affected context, a named context that runs nothing, a lost check that verifies, and a command in a
+/// help that does not find the error.
+/// Oracle: the fixture by hand. The default features of `util` turn on `std` alone, so `test` runs its context
+/// `feature:std`. The test of `util` passes, and fails only with the feature `disk` while its back end is broken. A back
+/// end that does not compile also fails the check of `features`.
+#[test]
+fn sr_ci_runs_the_tests_of_a_package_in_each_context_that_it_names() {
+    let scratch = required("ci-contexts", r#"["check", "test", "features"]"#);
+    let policy = |more: &str| {
+        let util = "[package]\nname = \"util\"\n\n[features]\ndefault = [\"std\"]\nstd = []\ndisk = []\n\n[policy]\n\
+                    features = [\"mode:none\", \"mode:all\", \"std\"]\n";
+        scratch.write("util/subrosa.toml", &format!("{util}{more}"));
+    };
+    let disk = |bytes: &str| {
+        let library = "pub fn greet() -> &'static str {\n    \"hi\"\n}\n\n#[cfg(not(feature = \"disk\"))]\npub const BYTES: usize = 1;\n\
+                       #[test]\nfn holds_bytes() {\n    assert_eq!(BYTES, 1);\n}\n";
+        let backend = format!("#[cfg(feature = \"disk\")]\npub const BYTES: usize = {bytes};\n");
+        scratch.write("util/src/lib.rs", &format!("{library}{backend}"));
+    };
+    let outside = scratch.0.parent().unwrap().to_path_buf();
+    let path = |name: &str| outside.join(name).to_str().unwrap().to_owned();
+    let ci = |store: &str, args: &[&str]| scratch.sr_in(store, &[&["ci", "--format", "json"], args].concat());
+    // The notes and the help of each diagnostic with the code `code`, each on one line.
+    let told = |stdout: &str, code: &str| -> String {
+        (diagnostics_of(stdout).iter())
+            .filter(|diagnostic| diagnostic.get("code").text() == code)
+            .flat_map(|diagnostic| [diagnostic.get("notes").texts(), diagnostic.get("help").texts()].concat())
+            .map(|text| text.to_owned() + "\n")
+            .collect()
+    };
+    let passed = [
+        "check passed",
+        "test passed",
+        "test in util: all passed",
+        "features passed",
+    ];
+    let failed = [
+        "check passed",
+        "test passed",
+        "test in util: all failed",
+        "features passed",
+    ];
+
+    policy("");
+    disk("0");
+    let (code, stdout) = ci("whole", &[]);
+    assert_eq!(code, Some(0), "{stdout}");
+    assert_eq!(obligations(&stdout), ["check passed", "test passed", "features passed"]);
+    let untested = told(&stdout, "SR4032");
+    assert!(untested.starts_with("`util: none`, `util: all`\n"), "{untested}");
+
+    policy("test-features = \"all\"\n");
+    let (code, stdout) = ci("whole", &[]);
+    assert_eq!(
+        (code, obligations(&stdout)),
+        (Some(1), failed.map(str::to_owned).to_vec())
+    );
+    let untested = told(&stdout, "SR4032");
+    assert!(untested.starts_with("`util: none`\n"), "{untested}");
+    let error = told(&stdout, "SR5077");
+    assert!(error.contains("in context `util: all`"), "{error}");
+    let again = "run it again with `sr test -p util --all-features test:holds_bytes";
+    assert!(error.contains(again), "{error}");
+    let human = scratch.sr(&["ci"]);
+    let stderr = String::from_utf8(human.stderr).unwrap();
+    assert!(
+        stderr.lines().any(|line| line.starts_with("test in util: all failed")),
+        "{stderr}"
+    );
+
+    disk("\"\"");
+    let (code, stdout) = ci("whole", &[]);
+    assert_eq!(code, Some(1), "{stdout}");
+    assert_eq!(
+        obligations(&stdout)[2..],
+        ["test in util: all failed", "features failed"]
+    );
+    let error = told(&stdout, "SR5003");
+    let again = "compile it again with `sr test -p util --no-run --all-features`";
+    assert_eq!(error.matches(again).count(), 1, "{error}");
+
+    disk("0");
+    scratch.write(".gitignore", "/store/\n/target/\n");
+    git::run(&scratch.0, &["init", "-q"]);
+    git::run(&scratch.0, &["add", "-A"]);
+    git::run(&scratch.0, &["commit", "-q", "-m", "broken"]);
+    // Writes the plan of two shards, and gives it with the exit code and the record of each shard.
+    let split = |file: &str, planned: &str| {
+        fs::write(path(file), planned).unwrap();
+        ["1/2", "2/2"].map(|k| {
+            let store = k.replace('/', "-of-");
+            ci(&store, &["--partition", k, "--plan-file", &path(file)])
+        })
+    };
+    let (_, planned) = ci("plan", &["--plan", "--shards", "2"]);
+    let [one, two] = split("plan.json", &planned);
+    let both = one.1 + &two.1;
+    let ends = |stdout: &str, status: &str| -> Vec<String> {
+        (obligations(stdout).into_iter())
+            .filter(|end| end.ends_with(status))
+            .collect()
+    };
+    assert_eq!(ends(&both, " failed"), ["test in util: all failed"], "{both}");
+    let item = (item_ends(&both).into_iter()).filter(|(_, status)| status == "failed");
+    let items: Vec<String> = item.map(|(item, _)| item).collect();
+    let contexts: Vec<String> = (records(&planned, "assignment").into_iter().map(Json::parse))
+        .filter(|record| items.contains(&record.get("item").text().to_owned()))
+        .map(|record| {
+            ["mode", "package", "policy"]
+                .map(|key| record.get("context").get(key).text())
+                .join(" ")
+        })
+        .collect();
+    assert_eq!(contexts, ["test util all"]);
+
+    disk("1");
+    git::run(&scratch.0, &["commit", "-q", "-a", "-m", "whole"]);
+    let runs = |expected: [&str; 4]| {
+        for since in [&[][..], &["--since", "HEAD"]] {
+            let (_, stdout) = ci("whole", since);
+            assert_eq!(obligations(&stdout), expected, "{since:?}: {stdout}");
+        }
+    };
+    disk("0");
+    runs(failed);
+    disk("1");
+    scratch.write(
+        "app/src/main.rs",
+        "fn main() {\n    println!(\"hello, {}\", util::greet());\n}\n",
+    );
+    runs(passed);
+
+    git::run(&scratch.0, &["checkout", "-q", "app/src/main.rs"]);
+    let verify = |file: &str, given: &[&str]| {
+        let mut args = vec!["ci".to_owned(), "verify".to_owned(), path(file)];
+        for (at, record) in given.iter().enumerate() {
+            args.push(path(&format!("record-{at}")));
+            fs::write(&args[args.len() - 1], record).unwrap();
+        }
+        let output = scratch.sr(&args.iter().map(String::as_str).collect::<Vec<_>>());
+        (output.status.code(), String::from_utf8(output.stderr).unwrap())
+    };
+    let (_, planned) = ci("plan", &["--plan", "--shards", "2"]);
+    let [one, two] = split("plan.json", &planned);
+    let (code, stderr) = verify("plan.json", &[&one.1, &two.1]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let unstated = "does not state the required check `test in util: all`";
+    let (code, stderr) = verify("plan.json", &[&one.1]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains("no record of shard 2") && !stderr.contains(unstated),
+        "{stderr}"
+    );
+    let mut plan = subrosa::format::ci::read(planned.as_bytes()).unwrap();
+    plan.items.retain(|item| item.context.is_none());
+    plan.obligations.retain(|(name, _)| name != "test in util: all");
+    let [one, two] = split("cut.json", &plan.lines());
+    let (code, stderr) = verify("cut.json", &[&one.1, &two.1]);
+    assert_eq!((one.0, two.0, code), (Some(0), Some(0), Some(1)), "{stderr}");
+    assert!(
+        stderr.contains(unstated) && !stderr.contains("no record of shard"),
+        "{stderr}"
+    );
+
+    disk("0");
+    let root = manifest(&["util", "app"], "\n[policy]\nrequired = [\"check\"]\n");
+    scratch.write("subrosa.toml", &root);
+    let (code, stdout) = ci("whole", &[]);
+    assert_eq!(code, Some(1), "{stdout}");
+    assert_eq!(obligations(&stdout), ["check passed", "test in util: all failed"]);
+    let untested = told(&stdout, "SR4032");
+    let named = "`app: default`, `util: none`, `util: feature:std`\n";
+    assert!(untested.starts_with(named), "{untested}");
+}
+
 /// A missing RustSec snapshot, minimum compiler, or fuzz crate cannot pass CI.
 /// The format check reports the same diff as `sr fmt --check`, and each missing check names its cause.
 #[test]

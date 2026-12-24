@@ -166,7 +166,7 @@ async fn findings(
         .collect())
 }
 
-async fn member_config(cx: &mut impl Reads, root: &Root, dir: &Path) -> Result<Option<String>, Failure> {
+pub(super) async fn member_config(cx: &mut impl Reads, root: &Root, dir: &Path) -> Result<Option<String>, Failure> {
     for at in dir.ancestors().filter(|at| !at.as_os_str().is_empty()) {
         if let Some(config) = CLIPPY.at_root(cx, &root.dir.join(at)).await? {
             let path = config

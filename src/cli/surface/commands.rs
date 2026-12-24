@@ -2616,6 +2616,14 @@ pub(in crate::cli) const LINT: Command = Command {
     hidden: true,
     options: &[
         Opt {
+            long: "check",
+            short: None,
+            value: None,
+            values: &[],
+            repeatable: false,
+            summary: "Run `sr check` first, and name each finding on which rsc and the compiler differ",
+        },
+        Opt {
             long: "compare",
             short: None,
             value: Some("rule"),

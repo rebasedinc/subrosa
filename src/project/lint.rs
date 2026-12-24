@@ -1,13 +1,15 @@
 //! Native rules read the same manifest, source listing and captured bytes as the build.
 //! The outer query owns the policy. A source check depends only on its edition and the rules that can change a match.
 
-// The catalog, the comparison with Clippy and the checked Clippy edits belong to the native linter alone.
+// The catalog, the comparisons with Clippy and the checked Clippy edits belong to the native linter alone.
 #[cfg(feature = "toolchain")]
 pub(crate) mod catalog;
 #[cfg(feature = "toolchain")]
 pub(crate) mod compare;
 #[cfg(feature = "toolchain")]
 pub(crate) mod edits;
+#[cfg(feature = "toolchain")]
+pub(crate) mod krate;
 mod modules;
 
 pub(super) use modules::ModuleScopes;

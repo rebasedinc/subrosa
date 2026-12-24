@@ -1817,6 +1817,10 @@ pub const QUERIES: &[Kind] = &[
     Kind::of::<lint::compare::RootLevels>(),
     #[cfg(feature = "toolchain")]
     Kind::of::<lint::compare::WorkspaceFeatures>(),
+    #[cfg(feature = "toolchain")]
+    Kind::of::<lint::krate::CrateLint>(),
+    #[cfg(feature = "toolchain")]
+    Kind::of::<lint::krate::FormatMacros>(),
     #[cfg(feature = "editor")]
     Kind::of::<lint::Check>(),
     #[cfg(feature = "editor")]

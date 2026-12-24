@@ -1,6 +1,6 @@
 //! The private structural check. Both output modes read the same ordered results.
 
-use std::{collections::BTreeSet, fmt::Write as _, io::Write};
+use std::{collections::BTreeSet, fmt::Write as _, io::Write, path::Path};
 
 use rsc_lint::clippy::{NEGATIVE_FEATURE_NAMES, REDUNDANT_FEATURE_NAMES};
 
@@ -9,9 +9,16 @@ use super::{
 };
 use crate::{
     diagnostic::Diagnostic,
-    ops::lint,
-    project::lint::{Example, catalog::Catalog, compare::Comparison},
+    ops::{lint, query::execute},
+    plan,
+    project::lint::{
+        Example,
+        catalog::Catalog,
+        compare::Comparison,
+        krate::{Checked, Compared, Finding, Found},
+    },
     sys::{fs::slashed, rt},
+    toolchain::Mode,
 };
 
 fn example(parsed: &Parsed) -> Result<Option<Example>, Failed> {
@@ -49,6 +56,17 @@ pub(super) async fn run(
     let inputs = query::inputs(parsed)?;
     let file = parsed.args.first().map(String::as_str);
     let example = example(parsed)?;
+    let checking = parsed.flag("check");
+    let listed = parsed.flag("list") || parsed.value("compare").is_some();
+    if checking && (file.is_some() || example.is_some() || listed) {
+        return Err(fail(
+            Diagnostic::error(
+                "SR0004",
+                "use `--check` without a file, `--list`, `--compare` or `--example`",
+            ),
+            EXIT_USAGE,
+        ));
+    }
     if parsed.value("compare").is_some() {
         if file.is_some() || example.is_some() || parsed.flag("list") {
             return Err(fail(
@@ -100,6 +118,7 @@ pub(super) async fn run(
         list(&catalog, format, stdout);
         return Ok(());
     }
+    let proving = example.is_some();
     let operation = query::Operation::start("Linting", format, environment, &inputs.counts);
     let answer = lint::check(runtime, &inputs.request(), file, example).await;
     let result = operation.answer(answer, (stdout, stderr));
@@ -151,7 +170,110 @@ pub(super) async fn run(
             super::emit(stdout, records::lint(scope, Some(report)).as_bytes());
         }
     }
+    if !proving {
+        let mut files = reports.iter().flat_map(|(_, _, files)| files);
+        let selected = file.and_then(|_| files.next()).map(|(path, ..)| path.as_path());
+        crates(
+            runtime,
+            (&inputs, selected, checking),
+            (format, environment),
+            (stdout, stderr),
+        )
+        .await?;
+    }
     if failed { Err((Vec::new(), EXIT_FAILED)) } else { Ok(()) }
+}
+
+/// The provisional result of rsc for each crate of the last check, or of the check that `--check` runs first. Clippy
+/// decides the project, so no finding here fails the command. A compile that did not reach its lints does.
+async fn crates(
+    runtime: &rt::Context,
+    (inputs, selected, checking): (&query::Inputs, Option<&Path>, bool),
+    (format, environment): (Format, Environment),
+    (stdout, stderr): (&mut impl Write, &mut String),
+) -> Result<(), Failed> {
+    let mut build = None;
+    if checking {
+        let request = plan::Request {
+            project_defaults: true,
+            ..plan::Request::default()
+        };
+        let operation = query::Operation::start("Checking", format, environment, &inputs.counts);
+        let from = inputs.request();
+        let answer = rt::boxed(|| execute(runtime, &from, (&request, None), Mode::Check, false, None)).await;
+        build = Some(operation.answer(answer, (&mut *stdout, &mut *stderr))?.0);
+    }
+    let operation = query::Operation::start("Linting", format, environment, &inputs.counts);
+    let answer = lint::crates(runtime, &inputs.request(), build.as_ref()).await;
+    let (found, _) = operation.answer(answer, (&mut *stdout, &mut *stderr))?;
+    let mut unreached = Vec::new();
+    for (found, compared) in &found {
+        let files: Vec<&Checked> = (found.report.files.iter())
+            .filter(|file| selected.is_none_or(|path| file.path == path))
+            .collect();
+        if files.is_empty() {
+            continue;
+        }
+        if format == Format::Json {
+            super::emit(stdout, records::lint_crate(found, &files, compared.as_ref()).as_bytes());
+        } else {
+            stderr.push_str(&provisional(found, &files, compared.as_ref()));
+        }
+        if checking && compared.is_none() {
+            let message = format!("the check did not reach the lints of `{}`", slashed(&found.source));
+            unreached.push(Diagnostic::error("SR8102", message).help("run `sr check` and correct its errors"));
+        }
+    }
+    if unreached.is_empty() {
+        Ok(())
+    } else {
+        Err((unreached, EXIT_FAILED))
+    }
+}
+
+/// One crate for a person. A comparison names only the findings on which rsc and the compiler differ.
+fn provisional(found: &Found, files: &[&Checked], compared: Option<&Compared>) -> String {
+    let mut lines = String::new();
+    let mut line = |from: &str, path: &str, hit: &Finding| {
+        let (start, end) = hit.range;
+        let (path, message) = (sanitize(path), sanitize(&hit.message));
+        writeln!(
+            lines,
+            "  {from}{} at {path}:{start}..{end} ({}) {message}",
+            hit.rule, hit.level
+        )
+        .unwrap_or_default();
+    };
+    let summary = if let Some(compared) = compared {
+        for (path, hit) in &compared.native {
+            line("only rsc: ", path, hit);
+        }
+        for (path, hit) in &compared.compiler {
+            line("only the compiler: ", path, hit);
+        }
+        let differ = compared.native.len() + compared.compiler.len();
+        format!(
+            "{} agree with the compiler, {differ} differ",
+            super::term::count(compared.agreed, "finding")
+        )
+    } else {
+        for file in files {
+            for hit in &file.findings {
+                line("", &slashed(&file.path), hit);
+            }
+        }
+        super::term::count(
+            files.iter().map(|file| file.findings.len()).sum(),
+            "provisional finding",
+        )
+    };
+    if let Some(cause) = &found.report.partial {
+        writeln!(lines, "  incomplete: {}", sanitize(cause)).unwrap_or_default();
+    }
+    format!(
+        "Crate `{}` · rsc · {summary}\n{lines}",
+        sanitize(&slashed(&found.source))
+    )
 }
 
 fn list(catalog: &Catalog<'_>, format: Format, stdout: &mut impl Write) {

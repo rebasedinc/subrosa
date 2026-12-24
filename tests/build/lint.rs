@@ -1,6 +1,7 @@
 //! Offline structural policy on a checkout that cannot type check.
 
 use super::{Scratch, json::Json, records};
+use std::collections::BTreeMap;
 
 /// The policy must report each authored match once. A type error, a comment and a macro body cannot change the ranges.
 #[test]
@@ -1344,4 +1345,152 @@ fn native_lint_comparison_shares_feature_links() {
         out.contains("SR8101") && records(&out, "lint-comparison").is_empty(),
         "{out}"
     );
+}
+
+/// Contract: a check with Clippy compiles each first-party crate once. The facts of a crate that passed and the
+/// provisional result of rsc for each crate then need no process. The levels come from `[lints]` and the source, the
+/// thresholds from `clippy.toml`, the format macros from the libraries, and the code from the features of the check. The
+/// compiler decides: `--check` names each finding on which the two differ, such as a rule that rsc lacks. A denied
+/// finding does not fail that comparison, and a compile that did not reach its lints does. rsc gives no
+/// `unreachable_pub` where an attribute can change its level, and it says so.
+/// Catches a second compile for the facts or for rsc, and a finding in inactive code or under an `allow`. Also a level,
+/// a range or a safe edit that differs from the compiler, a result that an edit leaves behind, an edit that lints each
+/// other crate again, a changed `[toolchain]` that makes `sr lint` start or fetch a compiler, and an error in one crate
+/// that takes the comparison from a crate that does not need it.
+/// Oracle: the pinned Clippy and rustc through the comparison, and each byte range counted by hand in the source.
+#[test]
+fn native_lint_shares_one_result_for_each_checked_crate() {
+    fn findings(crates: &[Json]) -> BTreeMap<&str, &Json> {
+        let files = crates.iter().flat_map(|krate| krate.get("files").items());
+        files
+            .map(|file| (file.get("path").text(), file.get("findings")))
+            .collect()
+    }
+    fn compared(crates: &[Json]) -> BTreeMap<&str, (&Json, &Json)> {
+        let each = crates.iter();
+        each.map(|krate| {
+            let answer = (krate.get("partial"), krate.get("comparison"));
+            (krate.get("source").text(), answer)
+        })
+        .collect()
+    }
+    let scratch = Scratch::new("lint-crate");
+    let lints = "\n[lints]\nunreachable_pub = \"warn\"\n\n[lints.clippy]\nuninlined_format_args = \"warn\"\nunreadable_literal = \"warn\"\n";
+    scratch.root(&["util", "app", "free"], lints);
+    scratch.write(
+        "clippy.toml",
+        "disallowed-names = [\"bar\"]\ntoo-many-arguments-threshold = 0\n",
+    );
+    scratch.write("free/subrosa.toml", "[package]\nname = \"free\"\n");
+    scratch.write(
+        "free/src/lib.rs",
+        "mod inner {\n    #[allow(unreachable_pub)]\n    pub fn kept() {}\n}\n",
+    );
+    scratch.write(
+        "util/subrosa.toml",
+        "[package]\nname = \"util\"\n\n[features]\nextra = []\n",
+    );
+    let library = "mod inner;\n\npub const LIMIT: i32 = 1000000;\n\npub fn f(bar: i32) -> i32 {\n    inner::hidden();\n    \
+                   return bar;\n}\n\n#[cfg(feature = \"extra\")]\npub fn g(bar: i32) -> i32 {\n    return bar;\n}\n\n\
+                   #[macro_export]\n#[clippy::format_args]\nmacro_rules! say {\n    ($($arg:tt)+) => { println!($($arg)+) };\n}\n";
+    scratch.write("util/src/lib.rs", library);
+    let inner = "fn hidden() {}\n";
+    scratch.write("util/src/inner.rs", &format!("pub {inner}"));
+    scratch.write(
+        "app/src/main.rs",
+        "#![deny(clippy::needless_return)]\n\nfn main() {\n    let code = code();\n    util::say!(\"{}\", code);\n    \
+         std::process::exit(code);\n}\n\nfn code() -> i32 {\n    return util::f(1);\n}\n",
+    );
+    let trace = scratch.0.parent().unwrap().join("lint-crate.json");
+    // The crates of the output, then how many of them rsc read, how often the driver ran, and how many processes ran.
+    let run = |args: &[&str]| {
+        let output = scratch.sr(&[args, &["--trace", trace.to_str().unwrap()]].concat());
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let log = std::fs::read_to_string(&trace).unwrap();
+        let driver = format!(
+            "\"name\":\"clippy-driver{}\",\"cat\":\"process\"",
+            std::env::consts::EXE_SUFFIX
+        );
+        let spans = [
+            "\"name\":\"LintCrate\",\"cat\":\"query\"",
+            &driver,
+            "\"cat\":\"process\"",
+        ];
+        let crates: Vec<Json> = records(&stdout, "lint-crate").into_iter().map(Json::parse).collect();
+        let work = spans.map(|span| log.matches(span).count());
+        ((output.status.code(), work), crates, stdout)
+    };
+    let (lint, check) = (["lint", "--format", "json"], ["lint", "--check", "--format", "json"]);
+    let (work, crates, _) = run(&lint);
+    assert_eq!((work, crates), ((Some(0), [0, 0, 0]), Vec::new()));
+
+    let ((code, [read, drivers, _]), checked, _) = run(&check);
+    assert_eq!((code, read, drivers), (Some(0), 3, 3));
+    let hidden = Json::parse(
+        r#"[{"rule":"unreachable_pub","level":"warn","message":"unreachable `pub` item","start":0,"end":15,"edits":[{"start":0,"end":3,"applicability":"MachineApplicable","replacement":"pub(crate)"}]}]"#,
+    );
+    let shown = Json::parse(
+        r#"[{"rule":"clippy::unreadable_literal","level":"warn","message":"long literal lacking separators","start":35,"end":42,"edits":[{"start":35,"end":42,"applicability":"MaybeIncorrect","replacement":"1_000_000"}]},{"rule":"clippy::too_many_arguments","level":"warn","message":"this function has too many arguments (1/0)","start":45,"end":70,"edits":[]},{"rule":"clippy::needless_return","level":"warn","message":"unneeded `return` statement","start":98,"end":108,"edits":[{"start":98,"end":108,"applicability":"MachineApplicable","replacement":"bar"},{"start":108,"end":109,"applicability":"MachineApplicable","replacement":""}]}]"#,
+    );
+    let denied = Json::parse(
+        r#"[{"rule":"clippy::uninlined_format_args","level":"warn","message":"variables can be used directly in the `format!` string","start":74,"end":96,"edits":[{"start":87,"end":87,"applicability":"MachineApplicable","replacement":"code"},{"start":89,"end":95,"applicability":"MachineApplicable","replacement":""}]},{"rule":"clippy::needless_return","level":"deny","message":"unneeded `return` statement","start":154,"end":171,"edits":[{"start":154,"end":171,"applicability":"MachineApplicable","replacement":"util::f(1)"},{"start":171,"end":172,"applicability":"MachineApplicable","replacement":""}]}]"#,
+    );
+    let none = Json::Array(Vec::new());
+    let (inside, outside) = ("util/src/inner.rs", "util/src/lib.rs");
+    let (program, free) = ("app/src/main.rs", "free/src/lib.rs");
+    let all = |inner| BTreeMap::from([(inside, inner), (outside, &shown), (program, &denied), (free, &none)]);
+    assert_eq!(findings(&checked), all(&hidden));
+    let lacks = r#"{"path":"util/src/lib.rs","rule":"clippy::disallowed_names","level":"warn","message":"use of a disallowed/placeholder name `bar`","start":54,"end":57,"edits":[]}"#;
+    let [util, app, clean] = [(4, lacks), (2, ""), (0, "")].map(|(agreed, compiler)| {
+        Json::parse(&format!(r#"{{"agreed":{agreed},"native":[],"compiler":[{compiler}]}}"#))
+    });
+    let unread = Json::Text("rsc reads no level of `unreachable_pub` from an attribute".to_owned());
+    let each = |[util, app]: [_; 2]| {
+        let whole = &Json::Null;
+        BTreeMap::from([
+            (outside, (whole, util)),
+            (program, (whole, app)),
+            (free, (&unread, &clean)),
+        ])
+    };
+    assert_eq!(compared(&checked), each([&util, &app]));
+
+    // The next command reads the same result, and the facts of the same compile give the definition of `hidden`.
+    let (work, crates, _) = run(&lint);
+    assert_eq!((work, findings(&crates)), ((Some(0), [0, 0, 0]), all(&hidden)));
+    let library = scratch.0.join(outside);
+    let definition = [
+        "query",
+        "code",
+        "--operation",
+        "definition",
+        "--position",
+        "5,12",
+        library.to_str().unwrap(),
+    ];
+    let (work, _, stdout) = run(&definition);
+    assert_eq!(work, (Some(0), [0, 0, 0]));
+    let found = Json::parse(stdout.trim_end());
+    assert!(
+        found.get("result").items()[0].get("uri").text().ends_with(inside),
+        "{stdout}"
+    );
+
+    // An edit reads its own crate again. Another toolchain waits for the next check.
+    scratch.write(inside, &format!("pub(crate) {inner}"));
+    let manifest = std::fs::read_to_string(scratch.0.join("subrosa.toml")).unwrap();
+    scratch.write("subrosa.toml", &manifest.replace(super::pinned::channel(), "1.0.0"));
+    let (work, crates, _) = run(&lint);
+    assert_eq!((work, findings(&crates)), ((Some(0), [1, 0, 0]), all(&none)));
+
+    // A type error stops its crate and the crate that needs it before their lints.
+    scratch.write("subrosa.toml", &manifest);
+    scratch.write(outside, "pub fn f(bar: i32) -> i32 {\n    \"text\"\n}\n");
+    let ((code, _), crates, stdout) = run(&check);
+    assert_eq!((code, compared(&crates)), (Some(1), each([&Json::Null; 2])));
+    let messages: Vec<Json> = records(&stdout, "diagnostic").into_iter().map(Json::parse).collect();
+    let mut messages: Vec<&str> = messages.iter().map(|record| record.get("message").text()).collect();
+    messages.sort_unstable();
+    let unreached = [program, outside].map(|source| format!("the check did not reach the lints of `{source}`"));
+    assert_eq!(messages, unreached);
 }

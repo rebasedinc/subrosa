@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeSet, path::Path, sync::Arc};
 
-use super::query::{Answer, Request, Session};
+use super::query::{Answer, Build, Request, Session};
 use crate::{
     diagnostic::Diagnostic,
     engine::{At, Value},
@@ -10,6 +10,7 @@ use crate::{
         Check, DEFINITIONS, Example, Report,
         catalog::{Packages, Settings},
         compare::{self, Comparison},
+        krate,
     },
     sys::{fs::normal, rt},
 };
@@ -68,6 +69,29 @@ pub(crate) async fn compare(
             rules,
         )
         .await
+    })
+    .await
+}
+
+/// What rsc finds in each crate of the last check. It starts no compiler. With `build`, the finished check, each crate
+/// also has its comparison with the compile of that crate, when the compile reached its lints.
+pub(crate) async fn crates(
+    runtime: &rt::Context,
+    request: &Request<'_>,
+    build: Option<&Build>,
+) -> Answer<Vec<(krate::Found, Option<krate::Compared>)>> {
+    Session::found(runtime, request, async move |session, root| {
+        let found = krate::reports(runtime, &mut session.engine, root).await?;
+        let compared = |found: &krate::Found| {
+            let build = build?;
+            (found.report).compare(found.unit, &build.report, build.outcome.is_ok())
+        };
+        Ok((found.into_iter())
+            .map(|found| {
+                let compared = compared(&found);
+                (found, compared)
+            })
+            .collect())
     })
     .await
 }

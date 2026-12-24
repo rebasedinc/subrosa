@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// Qualified selector, level and manifest in compiler order.
-type Setting = (String, String, String);
+pub(super) type Setting = (String, String, String);
 pub(crate) type Packages = Vec<(String, Vec<Setting>)>;
 
 pub(crate) struct Settings;
@@ -207,7 +207,7 @@ impl<'a> Scope<'a> {
         }
     }
 
-    fn compiler_setting(&self, mut selected: Option<&'a Setting>, default: &str) -> Option<&'a Setting> {
+    pub(super) fn compiler_setting(&self, mut selected: Option<&'a Setting>, default: &str) -> Option<&'a Setting> {
         if selected.is_some_and(|s| s.1 == "force-warn") {
             return selected;
         }

@@ -1868,6 +1868,94 @@ pub(super) fn lint_comparison(report: &crate::project::lint::compare::Comparison
     })
 }
 
+/// What rsc finds in one crate of the last check. It decides nothing: each finding is provisional, and each edit is a
+/// proposal. The ranges hold for the bytes of `revision`. `compared` holds what only one of rsc and the compiler finds.
+#[cfg(feature = "toolchain")]
+pub(super) fn lint_crate(
+    found: &crate::project::lint::krate::Found,
+    files: &[&crate::project::lint::krate::Checked],
+    compared: Option<&crate::project::lint::krate::Compared>,
+) -> String {
+    use crate::project::lint::krate::Finding;
+    fn findings<'f>(w: &mut Writer, hits: impl Iterator<Item = (Option<&'f str>, &'f Finding)>) {
+        w.array_start();
+        for (path, hit) in hits {
+            w.object_start();
+            if let Some(path) = path {
+                w.key("path");
+                w.string(path);
+            }
+            for (key, text) in [("rule", &hit.rule), ("level", &hit.level), ("message", &hit.message)] {
+                w.key(key);
+                w.string(text);
+            }
+            range(w, hit.range);
+            w.key("edits");
+            w.array_start();
+            for (at, applicability, replacement) in &hit.edits {
+                w.object_start();
+                range(w, *at);
+                w.key("applicability");
+                w.string(applicability);
+                w.key("replacement");
+                w.string(replacement);
+                w.object_end();
+            }
+            w.array_end();
+            w.object_end();
+        }
+        w.array_end();
+    }
+    fn range(w: &mut Writer, (start, end): (usize, usize)) {
+        w.key("start");
+        w.u64(start as u64);
+        w.key("end");
+        w.u64(end as u64);
+    }
+
+    record(|w| {
+        w.key("type");
+        w.string("lint-crate");
+        w.key("source");
+        w.string(&slashed(&found.source));
+        w.key("toolchain");
+        w.string(rsc_lint::catalog::CHANNEL);
+        w.key("provisional");
+        w.bool(true);
+        w.key("partial");
+        match &found.report.partial {
+            Some(cause) => w.string(cause),
+            None => w.null(),
+        }
+        w.key("files");
+        w.array_start();
+        for file in files {
+            w.object_start();
+            w.key("path");
+            w.string(&slashed(&file.path));
+            w.key("revision");
+            w.string(&file.digest.to_string());
+            w.key("findings");
+            findings(w, file.findings.iter().map(|hit| (None, hit)));
+            w.object_end();
+        }
+        w.array_end();
+        w.key("comparison");
+        let Some(compared) = compared else {
+            w.null();
+            return;
+        };
+        w.object_start();
+        w.key("agreed");
+        w.u64(compared.agreed as u64);
+        for (key, only) in [("native", &compared.native), ("compiler", &compared.compiler)] {
+            w.key(key);
+            findings(w, only.iter().map(|(path, hit)| (Some(path.as_str()), hit)));
+        }
+        w.object_end();
+    })
+}
+
 /// One private result per package. An incomplete selection gives no usable revision or partial findings.
 #[cfg(feature = "toolchain")]
 pub(super) fn lint(scope: &str, report: Option<&crate::project::lint::Report>) -> String {

@@ -447,20 +447,21 @@ fn draft_and_saved_bytes_follow_the_negotiated_encoding() {
 /// `sr fmt` writes the file. A Cargo checkout gets the format of its `cargo fmt`. A draft that does not parse gets the
 /// reason and no edit. The native formatter takes a draft only where `[format] engine` selects it. Catches a draft that
 /// the other engine takes, a configuration that the editor drops, and a reply that says only that rustfmt failed.
-/// Oracle: rustfmt indents with a tab under `hard_tabs`, which the native formatter refuses (SR8202). The Rust reference
-/// requires an identifier after `fn`.
+/// Oracle: rustfmt starts a row for the brace under `brace_style`, which the native formatter refuses (SR8202). The Rust
+/// reference requires an identifier after `fn`.
 #[test]
 fn a_draft_takes_the_format_that_sr_fmt_writes() {
     let project = Scratch::new("lsp-format");
-    project.write("util/rustfmt.toml", "hard_tabs = true\n");
+    let style = "brace_style = 'AlwaysNextLine'\n";
+    project.write("util/rustfmt.toml", style);
     let cargo = Scratch(super::scratch::Scratch::new("lsp-format-cargo").unwrap());
     let pin = pinned::channel();
     cargo.write("Cargo.toml", "[package]\nname = \"util\"\nedition = \"2024\"\n");
     cargo.write("rust-toolchain.toml", &format!("[toolchain]\nchannel = \"{pin}\"\n"));
-    cargo.write("rustfmt.toml", "hard_tabs = true\n");
+    cargo.write("rustfmt.toml", style);
     cargo.write("src/lib.rs", "");
     let draft = "pub fn f() {\nlet _x = 1;\n}\n";
-    let edits = r#"[{"range":{"start":{"line":0,"character":0},"end":{"line":3,"character":0}},"newText":"pub fn f() {\n\tlet _x = 1;\n}\n"}]"#;
+    let edits = r#"[{"range":{"start":{"line":0,"character":0},"end":{"line":3,"character":0}},"newText":"pub fn f()\n{\n    let _x = 1;\n}\n"}]"#;
     for (root, file) in [(&project, "util/src/lib.rs"), (&cargo, "src/lib.rs")] {
         let uri = uri(root, file);
         let mut server = Server::new(root);

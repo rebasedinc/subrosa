@@ -419,11 +419,11 @@ fn sr_fmt_formats_each_module_natively() {
         assert_eq!((code, text.as_str()), (Some(0), output), "{stderr}");
     }
     scratch.write("util/src/inner/mod.rs", "pub fn   x() {}\n");
-    scratch.write("util/rustfmt.toml", "hard_tabs = true\n");
+    scratch.write("util/rustfmt.toml", "brace_style = 'AlwaysNextLine'\n");
     let (code, _, stderr, _) = run(&["fmt"]);
     assert_eq!(code, Some(1), "{stderr}");
     assert!(
-        stderr.contains("SR8202") && stderr.contains("hard_tabs") && stderr.contains("rustfmt.toml"),
+        stderr.contains("SR8202") && stderr.contains("brace_style") && stderr.contains("rustfmt.toml"),
         "{stderr}"
     );
     assert_eq!(
@@ -568,15 +568,15 @@ fn sr_fmt_stdin_reads_the_settings_of_rustfmt() {
     let flat =
         "fn f() {\n    let value = compute(first_argument_value, second_argument_value, third_argument_value);\n}\n";
     let vertical = "fn f() {\n    let value = compute(\n        first_argument_value,\n        second_argument_value,\n        third_argument_value,\n    );\n}\n";
-    let windows = flat.replace('\n', "\r\n");
+    let (windows, tabs) = (flat.replace('\n', "\r\n"), flat.replace("    ", "\t"));
     let settings = dir.join("rustfmt.toml");
     for (config, input, expected) in [
         ("", flat, vertical),
         ("max_width = 120", vertical, flat),
         (
-            "use_small_heuristics = \"max\"\ntab_spaces = 4\nhard_tabs = false",
+            "use_small_heuristics = \"max\"\ntab_spaces = 4\nhard_tabs = true",
             vertical,
-            flat,
+            tabs.as_str(),
         ),
         ("max_width = 120\nnewline_style = \"Unix\"", windows.as_str(), flat),
         (

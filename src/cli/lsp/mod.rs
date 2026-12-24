@@ -157,6 +157,7 @@ impl Coded {
             }
             "textDocument/prepareCallHierarchy" => at(Asked::Item),
             "textDocument/signatureHelp" => Ok(Some(Self::Signature(position()?))),
+            "textDocument/typeDefinition" => at(Asked::Type),
             "textDocument/references" => {
                 let context = object(&call.params, ["context"]).and_then(|c| c[0]);
                 let declaration = context.and_then(|c| object(c, ["includeDeclaration"])?[0]);
@@ -1154,6 +1155,7 @@ pub(super) async fn code(
         ("definition", Some(at)) => Coded::At(Asked::Definition, at),
         ("references", Some(at)) => Coded::At(Asked::References(true), at),
         ("implementations", Some(at)) => Coded::At(Asked::Implementations, at),
+        ("type-definition", Some(at)) => Coded::At(Asked::Type, at),
         ("hover", Some(at)) => Coded::At(Asked::Hover, at),
         ("symbols", None) => Coded::Symbols(parsed.value("query").unwrap_or_default().to_owned()),
         _ => {

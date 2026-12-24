@@ -7,8 +7,8 @@ of Subrosa.
 
 - Syntax errors, highlighting, folding, selection ranges, document symbols and formatting while you type.
 - The compiler check of each save: rustc and Clippy diagnostics, with the fixes that they suggest as quick fixes.
-- Go to definition and implementation, find references, call hierarchy, workspace symbols and hover, from the compiler
-  facts of the saved check.
+- Go to definition, type definition and implementation, find references, call hierarchy, workspace symbols and hover,
+  from the compiler facts of the saved check.
 - Completion of paths, names in scope and members after `.`. Completion and quick fixes import a name that is not in
   scope.
 - Signature help, and inlay hints for types, parameter names and the ends of long blocks.
@@ -56,6 +56,7 @@ of Subrosa.
   - the types in a method chain, as inlay hints;
   - signature help for a closure, a struct literal or generic arguments;
   - completion after `HashMap::` while `HashMap` is not in scope;
+  - go to type definition from a call whose type only the compiler infers, such as `collect()`;
   - the import of an item that a package exports only through another crate.
 - The extension and the rust-analyzer extension do not run together. Disable one of them.
 

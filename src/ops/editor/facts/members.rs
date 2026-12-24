@@ -30,6 +30,8 @@ use crate::{
     sys::rt,
 };
 
+mod types;
+
 /// The `DefPathHash` of a definition, which names it in each crate.
 type Id = [u8; 16];
 
@@ -1479,7 +1481,8 @@ impl Facts {
             .max_by_key(|(_, block)| block.range().start);
         let Some((item, _)) = function else { return Ty::Unknown };
         let locals = Locals::scope(item, range.start);
-        let declared = (locals.visible().iter())
+        // The declaring name is before the scope of its local.
+        let declared = (locals.at(range.start).iter().chain(locals.visible()))
             .filter_map(|&local| locals.get(local))
             .find(|local| context.text.get(local.name.clone()) == Some(name));
         let Some(local) = declared else {

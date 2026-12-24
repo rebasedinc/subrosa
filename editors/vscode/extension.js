@@ -234,6 +234,9 @@ function register(caps) {
       provideReferences: (d, p, c, t) =>
         ask('textDocument/references', { ...at(d, p), context: c }, t, (r) => r.map(location)),
     }),
+    caps.typeDefinitionProvider && l.registerTypeDefinitionProvider(RUST, {
+      provideTypeDefinition: (d, p, t) => ask('textDocument/typeDefinition', at(d, p), t, (r) => r.map(location)),
+    }),
     caps.implementationProvider && l.registerImplementationProvider(RUST, {
       provideImplementation: (d, p, t) => ask('textDocument/implementation', at(d, p), t, (r) => r.map(location)),
     }),

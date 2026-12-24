@@ -87,6 +87,8 @@ const OUTSIDE: &[&str] = &[
 pub(crate) enum Asked {
     /// The place of its definition.
     Definition,
+    /// The definition of each type and trait that its type names, the outer one first.
+    Type,
     /// Each impl of a trait or of a type, and each item that implements an item of a trait.
     Implementations,
     /// Each place that names it, and the place of its definition when `true`.
@@ -287,7 +289,7 @@ pub(crate) struct Facts {
 fn empty(asked: Asked) -> Answer {
     match asked {
         Asked::Hover => Answer::Hover(None),
-        Asked::Definition | Asked::Implementations | Asked::References(_) => Answer::Places(Vec::new()),
+        Asked::Definition | Asked::Type | Asked::Implementations | Asked::References(_) => Answer::Places(Vec::new()),
         Asked::Item | Asked::Callers | Asked::Callees => Answer::Calls(asked, Vec::new()),
     }
 }
@@ -635,7 +637,12 @@ impl Facts {
                     asked,
                     (open, &changes),
                 );
-                return answer.await;
+                let answer = answer.await?;
+                // The place of a type is in the saved bytes. Each other place is in the edited function.
+                return Ok(match asked {
+                    Asked::Type => self.edited(runtime, open, changes, answer).await,
+                    _ => answer,
+                });
             }
             (Position::Local { .. } | Position::Nothing, _) => return Ok(empty(asked)),
         };
@@ -762,6 +769,11 @@ impl Facts {
                 let place = definition.name_place.map(|place| self.located(holder, place));
                 Answer::Places(place.into_iter().collect())
             }
+            (Asked::Type, _) => {
+                let at = placed(drafts.1, self.located(collected, place)).map(|place| place.range.start);
+                let types = self.type_definitions(runtime, (file, text, edit), at, Some((collected, target)));
+                Answer::Places(types.await.unwrap_or_default())
+            }
             (Asked::References(declaration), _) => Answer::Places(self.references(&found, declaration)),
             (Asked::Implementations, Target::Definition(index)) => {
                 Answer::Places(self.implementations(runtime, collected, index).await)
@@ -773,7 +785,7 @@ impl Facts {
                 Answer::Calls(asked, self.calls(collected, index, asked))
             }
         };
-        if let Answer::Places(places) = &mut answer {
+        if let (Answer::Places(places), false) = (&mut answer, matches!(asked, Asked::Type)) {
             places.retain(|place| self.files.contains_key(&place.file));
         }
         Ok(answer)
@@ -792,7 +804,8 @@ impl Facts {
         edit: Option<&Edit>,
     ) -> Result<Vec<(&Collected, Place, Target)>, Diagnostic> {
         let at = u32::try_from(at).map_err(|_| declined("the file is larger than its facts"))?;
-        let hover = matches!(asked, Asked::Hover);
+        // The type of a local is part of its hover.
+        let hover = matches!(asked, Asked::Hover | Asked::Type);
         // The code of an item of the impl of a trait is its own. Each other request asks for the item of the trait.
         let own = hover || matches!(asked, Asked::Item | Asked::Callees);
         let found = self.found(file, at, own);
@@ -887,6 +900,9 @@ impl Facts {
             return Ok(Answer::Places(Vec::new()));
         };
         let place = |range: Range<usize>| edit.located(range, file.to_owned());
+        let named = (locals.names(local)).find(|name| name.start <= at && at <= name.end);
+        let unsaved =
+            || declined("the type of a local of an edited function needs a save").help("save the file, then ask again");
         Ok(match asked {
             Asked::Definition => Answer::Places(place(declared.name.clone()).into_iter().collect()),
             Asked::References(declaration) => Answer::Places(
@@ -895,21 +911,21 @@ impl Facts {
                     .filter_map(place)
                     .collect(),
             ),
-            Asked::Hover if matches!(declared.kind, LocalKind::Parameter | LocalKind::Generic) => {
-                let hovered = (locals.names(local)).find(|name| name.start <= at && at <= name.end);
+            Asked::Hover | Asked::Type if matches!(declared.kind, LocalKind::Parameter | LocalKind::Generic) => {
                 let Some(saved) = edit.saved(declared.name.start) else {
-                    return Ok(Answer::Hover(None));
+                    return Ok(empty(asked));
                 };
-                let saved = self.saved(runtime, (file, text, saved), Asked::Hover, false, drafts);
-                match saved.await? {
-                    Answer::Hover(Some((_, text))) => Answer::Hover(hovered.and_then(place).map(|place| (place, text))),
-                    _ => Answer::Hover(None),
+                match self.saved(runtime, (file, text, saved), asked, false, drafts).await? {
+                    Answer::Hover(Some((_, text))) => Answer::Hover(named.and_then(place).map(|place| (place, text))),
+                    answer => answer,
                 }
             }
-            Asked::Hover => {
-                return Err(declined("the type of a local of an edited function needs a save")
-                    .help("save the file, then ask again"));
+            Asked::Type => {
+                let at = named.map(|name| name.start);
+                let types = self.type_definitions(runtime, (file, text, Some(edit)), at, None).await;
+                Answer::Places(types.ok_or_else(unsaved)?)
             }
+            Asked::Hover => return Err(unsaved()),
             Asked::Implementations | Asked::Item | Asked::Callers | Asked::Callees => empty(asked),
         })
     }

@@ -62,6 +62,7 @@ It needs no rustfmt. It supports most stable settings of `rustfmt.toml`. `SR8202
   - the types in a method chain, as inlay hints;
   - signature help for a closure, a struct literal or generic arguments;
   - completion after `HashMap::` while `HashMap` is not in scope;
+  - go to type definition from a call whose type only the compiler infers, such as `collect()`;
   - the import of an item that a package exports only through another crate.
 - RustRover and the JetBrains Rust plugin are not supported. Their own analysis shows each finding and completion a
   second time.

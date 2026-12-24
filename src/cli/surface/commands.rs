@@ -2687,6 +2687,7 @@ pub(in crate::cli) const CODE: Command = Command {
             value: Some("name"),
             values: &[
                 "definition",
+                "type-definition",
                 "references",
                 "implementations",
                 "callers",

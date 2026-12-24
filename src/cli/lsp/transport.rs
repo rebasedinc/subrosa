@@ -164,6 +164,7 @@ fn initialize(encoding: Encoding, versioned: bool) -> String {
         "inlayHintProvider",
         "referencesProvider",
         "selectionRangeProvider",
+        "typeDefinitionProvider",
         "workspaceSymbolProvider",
     ] {
         out.key(name);

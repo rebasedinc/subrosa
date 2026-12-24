@@ -2346,6 +2346,113 @@ fn the_implementations_of_a_name_are_its_impls() {
     server.close();
 }
 
+/// Contract: after a check, the type definition of a name is the declaration of each type and trait that its type names,
+/// the outer one first: of a local, of a field, of a constant, of an alias, of a variant, and of the value that a function
+/// returns. A name whose type names none, such as `u32`, has none. A type parameter in the type of a field or of a call
+/// is the argument of its receiver, and a value of type `S: Shape` gives the trait. In an edited function, a local has the
+/// type that the text gives it, else the request declines with its reason. `sr query code` gives the same places.
+/// Catches an argument of `Option` that the answer loses, the allocator of a `Vec` and the marker `Sized` that no source
+/// states, a `T` with no type, a local with no type after an edit, and a place that an edit does not move.
+/// Oracle: the declaration of each name in the fixture, and the file of the standard library that declares the type.
+#[test]
+fn the_type_definition_of_a_name_is_what_its_type_names() {
+    let root = Scratch::new("lsp-types");
+    let util = "pub fn kind<S: Shape>(shape: &S, holder: Holder<Square>) -> Kind {\n    let first = holder.held();\n    \
+                let list = Squares::new();\n    let side = shape.side();\n    \
+                let _ = (first, list, side, &holder.value, NONE);\n    Kind::Flat(holder.shape)\n}\n\n\
+                pub trait Shape {\n    fn side(&self) -> u32;\n}\n\npub struct Square(pub u32);\n\n\
+                pub enum Kind {\n    Flat(Square),\n}\n\npub struct Holder<T> {\n    pub value: Option<T>,\n    \
+                pub shape: Square,\n}\n\nimpl<T> Holder<T> {\n    pub fn held(&self) -> Option<&T> {\n        \
+                self.value.as_ref()\n    }\n}\n\npub type Squares = Vec<Square>;\n\n\
+                pub const NONE: Option<Square> = None;\n";
+    let mut server = saved_util(&root, util);
+    let lib = uri(&root, "util/src/lib.rs");
+    // The line and the column at the end of the first `typed` in `text`.
+    let after = |text: &str, typed: &str| -> (u8, u8) {
+        let before = text.split_at(text.find(typed).unwrap() + typed.len()).0;
+        let line = before.matches('\n').count().try_into().unwrap();
+        (line, before.rsplit('\n').next().unwrap().len().try_into().unwrap())
+    };
+    // The line of each place in `text` up to its name, which is in `«»`, or the file of a place outside the project.
+    let declared = |text: &str, places: &Json| -> Vec<String> {
+        let places = places.items().iter().map(|place| {
+            let point = |end: &str, key: &str| match place.get("range").get(end).get(key) {
+                Json::Number(number) => usize::try_from(*number).unwrap(),
+                other => panic!("{other:?}"),
+            };
+            let file = place.get("uri").text();
+            if file != lib {
+                return file.rsplit('/').next().unwrap().to_owned();
+            }
+            let line = text.lines().nth(point("start", "line")).unwrap();
+            let (before, name) = line.split_at(point("start", "character"));
+            let name = name.split_at(point("end", "character") - before.len()).0;
+            format!("{before}«{name}»")
+        });
+        places.collect()
+    };
+    let (shape, square, kind) = ("pub trait «Shape»", "pub struct «Square»", "pub enum «Kind»");
+    let (option, vec) = ("option.rs", "mod.rs");
+    for (typed, expected) in [
+        ("let fir", &[option, square][..]),
+        ("let li", &[vec, square]),
+        ("let si", &[]),
+        ("(sha", &[shape]),
+        ("holder.he", &[option, square]),
+        ("holder.val", &[option, square]),
+        ("holder.sha", &[square]),
+        (", NO", &[option, square]),
+        ("= Squa", &[vec, square]),
+        ("Kind::Fl", &[kind]),
+        ("fn ki", &[kind]),
+        ("fn si", &[]),
+        ("struct Squ", &[square]),
+    ] {
+        let (line, column) = after(util, typed);
+        let place = format!("{{{}}}", at(&lib, line, column));
+        let found = server.call("textDocument/typeDefinition", &place);
+        assert_eq!(declared(util, found.get("result")), expected, "{typed}");
+    }
+    let (line, column) = after(util, "let fir");
+    let (position, path) = (format!("{line},{column}"), root.0.join("util/src/lib.rs"));
+    let args = [
+        "query",
+        "code",
+        "--operation",
+        "type-definition",
+        "--position",
+        &position,
+    ];
+    let output = root.sr(&[&args[..], &[path.to_str().unwrap()]].concat());
+    assert_eq!(output.status.code(), Some(0));
+    let agent = Json::parse(String::from_utf8(output.stdout).unwrap().trim_end());
+    assert_eq!(declared(util, agent.get("result")), [option, square]);
+    let edited = util.replacen(
+        "let li",
+        "let made = Square(1);\n    let size = made.0 + 1;\n    let li",
+        1,
+    );
+    server.notify("textDocument/didChange", &changed(&lib, 2, &edited));
+    for (typed, expected) in [
+        ("let ma", &[square][..]),
+        ("let fir", &[option, square]),
+        ("(sha", &[shape]),
+    ] {
+        let (line, column) = after(&edited, typed);
+        let place = format!("{{{}}}", at(&lib, line, column));
+        let found = server.call("textDocument/typeDefinition", &place);
+        assert_eq!(declared(&edited, found.get("result")), expected, "{typed}");
+    }
+    let (line, column) = after(&edited, "let si");
+    refused(
+        &mut server,
+        "textDocument/typeDefinition",
+        format!("{{{}}}", at(&lib, line, column)),
+        "the type of a local of an edited function needs a save",
+    );
+    server.close();
+}
+
 /// Contract: while the arguments of a call are typed, signature help gives the signature of the function, the method, the
 /// tuple struct or the tuple variant that it calls, with the place of each parameter, the number of the present argument
 /// and the documentation. The text is that of the current file, also for an item that no save knows. A method call has no

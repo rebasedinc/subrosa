@@ -4009,7 +4009,7 @@ mod build_abi {
         let planned = rt::Runtime::new()
             .unwrap()
             .run(async |runtime| super::super::plan(runtime, &request, &Request::default(), Mode::Check).await);
-        let key = collected::key(&planned.result.unwrap().actions.toolchain);
+        let key = collected::key(&planned.result.unwrap().actions.compilers[0].identity);
         scratch.write(&format!("store/toolchains-v1/{}", collected::file(&key)), "");
         let (checked, _, _) = lowered(&scratch, &Request::default(), Mode::Check);
         let app = action(&checked, "<app Lib>");
@@ -4337,7 +4337,7 @@ fn graph(scratch: &Scratch, plan: &crate::plan::Request, mode: Mode) -> (Vec<Str
     let mut keys = Vec::new();
     for index in 0..actions.len() {
         let edges = actions.needs(units, index);
-        let mut key = actions.key(units, &names, &edges);
+        let mut key = actions.key(units, &names, index, &edges);
         actions.lower(units, &names, index, &mut key);
         let digest = key.map(crate::plan::Key::finish);
         let needs: Vec<String> = (edges.iter())

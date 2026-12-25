@@ -76,31 +76,18 @@ pub(super) struct Exec<'p> {
     pub(super) served: Option<PathBuf>,
     /// The directory of the final artifacts of the request.
     pub(super) target: PathBuf,
-    pub(super) rustc: PathBuf,
-    /// The sysroot of the toolchain, whose identity keys each file in it.
-    pub(super) sysroot: PathBuf,
-    /// The sysroot that rustup installed, when `sysroot` is a view of it: a compiler opens each linked file by its real
-    /// path. Else `sysroot`.
-    pub(super) base: PathBuf,
-    /// Whether the toolchain is a nightly: a build script that sets `RUSTC_BOOTSTRAP` then gets a warning, not an error,
-    /// as in Cargo.
-    pub(super) nightly: bool,
+    /// Each compiler of the plan, in the order of `Lowering::compilers`.
+    pub(super) compilers: Vec<Compiler>,
     /// Whether this rustdoc can write and combine per-crate index metadata.
     pub(super) doc_parts: bool,
     /// Whether the stable compiler writes symbol-ordered rows in a Stringdex search index.
     pub(super) native_doc_index: bool,
-    /// Whether native GNU doctests select the system linker for a reusable pass.
-    pub(super) system_doctest_linker: bool,
-    /// The host of the toolchain: that of rustc, of rustdoc, and of each build script, which the tracer must serve.
-    pub(super) toolchain_host: String,
     /// The target of the request, when this host is of another one.
     pub(super) foreign: Option<String>,
     /// The tools of Xcode on a macOS host, with the SDK of `SDKROOT` when the user names one.
     pub(super) xcode: Option<Xcode>,
     /// The C and C++ drivers of a Mac build script. An embedding caller can use the drivers in `/usr/bin`.
     pub(super) apple_drivers: Option<PathBuf>,
-    /// The fact collector that each check of a member loads, for the key in the plan (`Lowering::collector`).
-    pub(super) collector: Option<PathBuf>,
     /// Whether a user variable read by a build script names each tool kind: `CC`, `CXX`, or `AR`. subrosa supplies no tool
     /// of a named kind.
     pub(super) named: [bool; 3],
@@ -198,6 +185,54 @@ pub(super) struct Exec<'p> {
     pub(super) cases: FastMap<usize, Vec<Reported>>,
     /// The doc request of the build while it runs, with the claim of its doc directory.
     pub(super) docs: Option<super::doc::Docs>,
+}
+
+/// A compiler of the plan on this host.
+#[derive(Default)]
+pub(super) struct Compiler {
+    pub(super) rustc: PathBuf,
+    /// Its sysroot, whose identity keys each file in it.
+    pub(super) sysroot: PathBuf,
+    /// The sysroot that rustup installed, when `sysroot` is a view of it: a compiler opens each linked file by its real
+    /// path. Else `sysroot`.
+    pub(super) base: PathBuf,
+    /// Its host: that of rustc, of rustdoc, and of each build script, which the tracer must serve.
+    pub(super) host: String,
+    /// Whether it is a nightly: a build script that sets `RUSTC_BOOTSTRAP` then gets a warning, not an error, as in
+    /// Cargo.
+    pub(super) nightly: bool,
+    /// Whether its native GNU doctests select the system linker for a reusable pass.
+    pub(super) system_doctest_linker: bool,
+    /// The fact collector that each check of a member loads, for the key in the plan (`lower::Compiler::collector`).
+    pub(super) collector: Option<PathBuf>,
+}
+
+impl Compiler {
+    /// The compiler of `toolchain`, with its `rustc` and its sysroot.
+    pub(super) fn of(toolchain: &crate::toolchain::Toolchain, (rustc, sysroot): (PathBuf, PathBuf)) -> Self {
+        Self {
+            rustc,
+            sysroot,
+            base: toolchain.sysroot.clone(),
+            host: toolchain.host.clone(),
+            nightly: toolchain.nightly(),
+            ..Self::default()
+        }
+    }
+
+    /// The `bin` directory of its sysroot, which holds its tools.
+    pub(super) fn tools(&self) -> PathBuf {
+        self.sysroot.join("bin")
+    }
+
+    pub(super) fn tool(&self, name: &str) -> PathBuf {
+        self.tools().join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+    }
+
+    /// The directory of its standard library for `triple`.
+    fn libraries(&self, triple: &str) -> PathBuf {
+        self.sysroot.join("lib/rustlib").join(triple).join("lib")
+    }
 }
 
 /// The exact value of a variable that an action gets, or `None` when it is unset.
@@ -749,7 +784,7 @@ impl Exec<'_> {
     /// The selected image on a host whose dynamic loader reports both candidate paths and mapped images.
     fn observed_backend(&self, names: &Interner, index: usize) -> Option<&crate::toolchain::Backend> {
         if !cfg!(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))
-            || self.lowering.backends.is_empty()
+            || (self.lowering.compilers.iter()).all(|compiler| compiler.backends.is_empty())
         {
             return None;
         }
@@ -1449,7 +1484,7 @@ impl Exec<'_> {
     /// A test can import its own package through a development dependency. Only the compiler knows whether
     /// generated code uses that alias. Its last verdict predicts scheduling. The new verdict controls publication.
     pub(super) async fn predict_tests(&mut self, runtime: &rt::Context) {
-        if !self.lowering.tests || !self.lowering.pipelined || self.before.is_empty() {
+        if !self.lowering.tests || self.before.is_empty() {
             return;
         }
         let mut candidates = Vec::new();
@@ -1458,6 +1493,7 @@ impl Exec<'_> {
                 || unit.kind != CrateKind::Lib
                 || !self.lowering.unused_externs[index]
                 || self.lowering.checks(index)
+                || !self.lowering.compiler(unit).pipelined
                 || !self.units.codegen[unit.codegen.index()].rustflags.is_empty()
             {
                 continue;
@@ -1548,7 +1584,7 @@ impl Exec<'_> {
         let outputs = (!matches!(files, Files::Names)).then_some(&outputs as &dyn Fn(u32, &str) -> B3);
         let mut key = self
             .lowering
-            .invocation(self.units, &names, outputs, Some(&found), closures);
+            .invocation((self.units, &names), index, outputs, Some(&found), closures);
         let (unit, run) = self.lowering.unit(index);
         if run {
             for name in self.script_variables() {
@@ -1567,7 +1603,7 @@ impl Exec<'_> {
         }
         if let Some(backend) = self.observed_backend(&names, index) {
             let mut env = self.started(true);
-            self.loader(self.loaded(index), &mut env);
+            self.loader(index, &mut env);
             key.backend_host(crate::sys::fs::boot().unwrap_or_default(), &env, &backend.library);
         }
         self.lowering.lower_with(self.units, &names, index, test, &mut key);
@@ -1983,7 +2019,7 @@ impl Exec<'_> {
         (self.observed_backend(names, index))
             .filter(|backend| backend.distribution)
             .map(|backend| backend.library.clone())
-            .or_else(|| self.collector.clone().filter(|_| collects))
+            .or_else(|| self.compiler(unit).collector.clone().filter(|_| collects))
     }
 
     /// The key of the claim and of the output directory of action `index`, from `key`. The run of a build script that can
@@ -2010,17 +2046,23 @@ impl Exec<'_> {
             .collect()
     }
 
-    /// The sink that resolves an invocation with the output directory `out` and the slot `slot`. It starts with the
-    /// variables `env`.
+    /// The compiler of the unit `unit`.
+    pub(super) fn compiler(&self, unit: usize) -> &Compiler {
+        &self.compilers[self.lowering.compiler_at(&self.units.units[unit])]
+    }
+
+    /// The sink that resolves an invocation of the unit `unit` with the output directory `out` and the slot `slot`. It
+    /// starts with the variables `env`.
     fn resolved<'e>(
         &'e self,
-        names: &'e Interner,
+        (names, unit): (&'e Interner, usize),
         (out, slot): (&'e Path, Option<&'e Slot>),
         env: Vec<(OsString, OsString)>,
     ) -> Resolved<'e> {
         Resolved {
             exec: self,
             names,
+            unit,
             out,
             slot,
             program: PathBuf::new(),
@@ -2033,12 +2075,13 @@ impl Exec<'_> {
     /// The variables of the invocation of action `index` whose values its key does not hold, with their values now.
     fn unkeyed_env(&self, index: usize) -> UnkeyedEnv {
         let names = self.names.read();
+        let (unit, run) = self.lowering.unit(index);
         let mut unkeyed = Unkeyed {
-            resolved: self.resolved(&names, (Path::new(""), None), Vec::new()),
+            resolved: self.resolved((&names, unit), (Path::new(""), None), Vec::new()),
             env: UnkeyedEnv::default(),
         };
         self.lowering.lower(self.units, &names, index, &mut unkeyed);
-        if !self.lowering.unit(index).1 {
+        if !run {
             unkeyed.env.selected.extend(self.revisions.iter().cloned());
         }
         unkeyed.env
@@ -2503,7 +2546,7 @@ impl Exec<'_> {
     /// `copy` names.
     fn package_at(&self, names: &Interner, unit: usize, copy: Option<Symbol>, out: &Path) -> PathBuf {
         let (place, below) = crate::toolchain::lower::package_dir(names, &self.units.units[unit], copy);
-        PathBuf::from(self.path(names, place, out, None, &below.concat()))
+        PathBuf::from(self.path((names, unit), place, out, None, &below.concat()))
     }
 
     /// A local documentation step can need a new render even when the store has its record.
@@ -2772,7 +2815,7 @@ impl Exec<'_> {
             None if debug_output => out.strip_prefix(&self.root).unwrap_or(&out),
             None => &out,
         };
-        let mut resolved = self.resolved(&names, (compiler_out, slot), self.started(!run));
+        let mut resolved = self.resolved((&names, unit), (compiler_out, slot), self.started(!run));
         match miss.copy.is_some() {
             true => (self.lowering).lower_copy(self.units, &names, index, &mut resolved),
             false => self
@@ -2828,11 +2871,11 @@ impl Exec<'_> {
         }
         if run {
             if let Some((_, path)) = env.iter_mut().find(|(name, _)| name == "PATH") {
-                *path = super::materialize::search(self.tools(), path);
+                *path = super::materialize::search(self.compiler(unit).tools(), path);
             }
             env.extend(miss.declared.iter().map(|(name, value)| (name.into(), value.clone())));
         }
-        self.loader(self.loaded(index), &mut env);
+        self.loader(index, &mut env);
         if observe_loader {
             // Only rustc loads the backend. Rustc reports loader logs from the linker as warnings.
             if cfg!(target_os = "macos") {
@@ -2916,7 +2959,7 @@ impl Exec<'_> {
         let draft = self
             .candidate
             .as_ref()
-            .filter(|_| !run && program == self.rustc && miss.trace.is_some())
+            .filter(|_| !run && program == self.compiler(unit).rustc && miss.trace.is_some())
             .and_then(|view| {
                 view.project(
                     &self
@@ -2992,7 +3035,7 @@ impl Exec<'_> {
             let policy = build
                 .confine(
                     &mut strict,
-                    (self.store.root(), &self.sysroot),
+                    (self.store.root(), &self.compiler(unit).sysroot),
                     &out,
                     &inputs,
                     &miss.operation,
@@ -3174,7 +3217,8 @@ impl Exec<'_> {
         let skip = self.skipped(index);
         let out = self.store.path(&miss.dir);
         let names = self.names.read();
-        let mut resolved = self.resolved(&names, (&out, None), self.started(true));
+        let unit = self.lowering.unit(index).0;
+        let mut resolved = self.resolved((&names, unit), (&out, None), self.started(true));
         self.lowering.lower(self.units, &names, index, &mut resolved);
         super::doc::arguments(self.lowering, index, self.doc_parts, &mut resolved);
         let Resolved {
@@ -3184,8 +3228,7 @@ impl Exec<'_> {
             mut env,
             ..
         } = resolved;
-        self.loader(self.loaded(index), &mut env);
-        let unit = self.lowering.unit(index).0;
+        self.loader(index, &mut env);
         let own = (self.own.contains(&index))
             .then(|| self.own_out_dir(&names, unit, &miss.operation.temporary().join(index.to_string())))
             .flatten();
@@ -3314,7 +3357,8 @@ impl Exec<'_> {
         // A tool can name a path of the store by its real path, as Clippy names its configuration.
         let store = self.store.path("");
         let real = (cx.runtime().real_path(store.clone()).await).unwrap_or_else(|_| store.clone());
-        let skipped = [store, real, self.sysroot.clone(), self.base.clone()];
+        let compiler = self.compiler(self.lowering.unit(index).0);
+        let skipped = [store, real, compiler.sysroot.clone(), compiler.base.clone()];
         // A variable that the invocation keys stays out of the set.
         let (mut env, mut unkeyed) = (Vec::with_capacity(info.env.len()), None);
         for (name, _) in info.env {
@@ -3789,23 +3833,21 @@ impl Exec<'_> {
         files
     }
 
-    /// The `bin` directory of the sysroot, which holds the tools of the toolchain.
-    pub(super) fn tools(&self) -> PathBuf {
-        self.sysroot.join("bin")
-    }
-
     /// The scratch directory of the tests and benches of the request, which `CARGO_TARGET_TMPDIR` names.
     pub(super) fn scratch(&self) -> PathBuf {
         super::materialize::scratch(&self.target)
     }
 
-    pub(super) fn tool(&self, name: &str) -> PathBuf {
-        self.tools().join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
-    }
-
-    /// The path of `symbol` for the action whose output directory is `out`, with its incremental slot `slot`. A compile
-    /// that reads its libraries in its slot reads each library that it links there.
-    fn path(&self, names: &Interner, symbol: Symbol, out: &Path, slot: Option<&Slot>, after: &str) -> OsString {
+    /// The path of `symbol` for the action of the unit `unit` whose output directory is `out`, with its incremental slot
+    /// `slot`. A compile that reads its libraries in its slot reads each library that it links there.
+    fn path(
+        &self,
+        (names, unit): (&Interner, usize),
+        symbol: Symbol,
+        out: &Path,
+        slot: Option<&Slot>,
+        after: &str,
+    ) -> OsString {
         let libraries = slot.and_then(|slot| slot.libraries.as_deref());
         let after = native(after);
         let mut value = match symbol {
@@ -3841,13 +3883,13 @@ impl Exec<'_> {
             Symbol::Doc => self.doc_dir().into_os_string(),
             Symbol::Jobs => OsString::from(self.jobs.to_string()),
             Symbol::Cargo => self.sr.clone().into_os_string(),
-            Symbol::ToolchainCargo => self.tool("cargo").into_os_string(),
-            Symbol::Rustc => self.rustc.clone().into_os_string(),
-            Symbol::Rustdoc => self.tool("rustdoc").into_os_string(),
-            Symbol::Rustfmt => self.tool("rustfmt").into_os_string(),
-            Symbol::Clippy => self.tool("clippy-driver").into_os_string(),
-            Symbol::Collector => self.collector.clone().unwrap_or_default().into_os_string(),
-            Symbol::Sysroot => self.sysroot.clone().into_os_string(),
+            Symbol::ToolchainCargo => self.compiler(unit).tool("cargo").into_os_string(),
+            Symbol::Rustc => self.compiler(unit).rustc.clone().into_os_string(),
+            Symbol::Rustdoc => self.compiler(unit).tool("rustdoc").into_os_string(),
+            Symbol::Rustfmt => self.compiler(unit).tool("rustfmt").into_os_string(),
+            Symbol::Clippy => self.compiler(unit).tool("clippy-driver").into_os_string(),
+            Symbol::Collector => (self.compiler(unit).collector.clone().unwrap_or_default()).into_os_string(),
+            Symbol::Sysroot => self.compiler(unit).sysroot.clone().into_os_string(),
         };
         value.push(&*after);
         value
@@ -3892,15 +3934,17 @@ impl Exec<'_> {
         libraries
     }
 
-    /// Adds the search paths for code that runs on the compiler host.
-    fn loader(&self, libraries: Vec<Id<Unit>>, env: &mut Vec<(OsString, OsString)>) {
+    /// Adds the search paths for code of action `index` that runs on the compiler host.
+    fn loader(&self, index: usize, env: &mut Vec<(OsString, OsString)>) {
+        let libraries = self.loaded(index);
         if libraries.is_empty() {
             return;
         }
         let dirs = libraries
             .into_iter()
             .filter_map(|id| Some(self.store.path(self.dir(id.index())?)));
-        let sysroot = self.sysroot_libraries(&self.toolchain_host);
+        let compiler = self.compiler(self.lowering.unit(index).0);
+        let sysroot = compiler.libraries(&compiler.host);
         let (name, dirs) = super::materialize::libraries(dirs.chain([sysroot]).collect(), |name| {
             env.iter()
                 .rev()
@@ -3916,14 +3960,14 @@ impl Exec<'_> {
     /// A doctest links its test dependencies and can expand procedural macros on the host.
     pub(super) fn program(&self, unit: usize, doctest: Option<&[Input]>) -> (Vec<(OsString, OsString)>, Vec<PathBuf>) {
         let names = self.names.read();
-        let mut resolved = self.resolved(&names, (Path::new(""), None), self.entries.clone());
+        let mut resolved = self.resolved((&names, unit), (Path::new(""), None), self.entries.clone());
         self.lowering.program(self.units, &names, unit, &mut resolved);
         let u = &self.units.units[unit];
         let triple = names.text(u.triple);
         let inputs = doctest.unwrap_or(&u.inputs);
         let macros = doctest.map_or_else(Vec::new, |inputs| self.host_libraries(inputs, false));
-        let host =
-            (!macros.is_empty() && triple != self.toolchain_host).then(|| self.sysroot_libraries(&self.toolchain_host));
+        let compiler = self.compiler(unit);
+        let host = (!macros.is_empty() && triple != compiler.host).then(|| compiler.libraries(&compiler.host));
         let dynamic = self
             .dynamic(inputs)
             .into_iter()
@@ -3931,21 +3975,17 @@ impl Exec<'_> {
             .filter_map(|id| Some(self.store.path(self.dir(id.index())?)));
         let libraries = (resolved.args.into_iter().map(PathBuf::from))
             .chain(dynamic)
-            .chain([self.target.clone(), self.sysroot_libraries(triple)])
+            .chain([self.target.clone(), compiler.libraries(triple)])
             .chain(host)
             .collect();
         (resolved.env, libraries)
-    }
-
-    fn sysroot_libraries(&self, triple: &str) -> PathBuf {
-        self.sysroot.join("lib/rustlib").join(triple).join("lib")
     }
 
     /// What the compile of `unit` gets: each `--cfg` value in order, each variable, and its working
     /// directory. A variable that names the output of an action with no result is left out.
     pub(super) fn compile(&self, names: &Interner, unit: usize) -> Compiled {
         let mut compiled = Compiling {
-            resolved: self.resolved(names, (Path::new(""), None), Vec::new()),
+            resolved: self.resolved((names, unit), (Path::new(""), None), Vec::new()),
             cfg: Vec::new(),
             after: false,
         };
@@ -3963,13 +4003,13 @@ impl Exec<'_> {
     /// that write no record, so no run of the doctests is reused.
     pub(super) fn doctest(&self, at: usize) -> ProcessSpec {
         let names = self.names.read();
-        let mut resolved = self.resolved(&names, (Path::new(""), None), Vec::new());
         let (lib, inputs) = &self.units.doctests[at];
+        let mut resolved = self.resolved((&names, lib.index()), (Path::new(""), None), Vec::new());
         self.lowering.doctest(
             self.units,
             &names,
             (lib.index(), inputs),
-            self.system_doctest_linker,
+            self.compiler(lib.index()).system_doctest_linker,
             &mut resolved,
         );
         let u = &self.units.units[lib.index()];
@@ -4255,6 +4295,7 @@ pub(super) async fn read(cx: &mut Cx<'_>, path: &Path) -> Result<rt::Bytes, Fail
 struct Resolved<'e> {
     exec: &'e Exec<'e>,
     names: &'e Interner,
+    unit: usize,
     out: &'e Path,
     slot: Option<&'e Slot>,
     program: PathBuf,
@@ -4269,7 +4310,7 @@ impl Resolved<'_> {
             Arg::Text(text) => OsString::from(text),
             Arg::At { before, at, after } => {
                 let mut text = OsString::from(before);
-                text.push(self.exec.path(self.names, at, self.out, self.slot, after));
+                text.push(self.exec.path((self.names, self.unit), at, self.out, self.slot, after));
                 text
             }
         }

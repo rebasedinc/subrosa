@@ -583,8 +583,8 @@ impl Query for Unbundled {
         };
         let units = crate::plan::Units::none(cx.intern(&bundle.profile)?);
         let lowering = crate::toolchain::Lowering::none(bundle.plan.toolchain);
-        let tools = (PathBuf::new(), PathBuf::new(), false, String::new());
-        let mut exec = super::scope(cx, (root, request, store), (&units, &lowering), tools).await?;
+        let compilers = vec![Default::default()];
+        let mut exec = super::scope(cx, (root, request, store), (&units, &lowering), compilers).await?;
         exec.foreign = foreign(Some(&bundle.target));
         let (target, held, records) = (exec.target.clone(), exec.store.clone(), bundle.units.clone());
         let placed = cx

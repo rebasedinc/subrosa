@@ -2,7 +2,10 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use super::{action::Access, scope};
+use super::{
+    action::{Access, Compiler},
+    scope,
+};
 use crate::{
     diagnostic::Diagnostic,
     digest::{B3, Domain, Encoder},
@@ -37,13 +40,8 @@ impl Query for Retained {
         let units = cx.get::<Plan>(&Plan::key(root, request, *mode)).await?;
         let lowering = cx.get::<Lowered>(&(root.clone(), request.clone(), *mode)).await?;
         let toolchain = request.toolchain(cx, root).await?;
-        let paths = (
-            toolchain.rustc.clone(),
-            toolchain.sysroot.clone(),
-            toolchain.nightly(),
-            toolchain.host.clone(),
-        );
-        let mut exec = scope(cx, (root, request, store), (&units, &lowering), paths).await?;
+        let compiler = Compiler::of(&toolchain, (toolchain.rustc.clone(), toolchain.sysroot.clone()));
+        let mut exec = scope(cx, (root, request, store), (&units, &lowering), vec![compiler]).await?;
         let mut records = records(&units, &exec.names.read());
         // Each producer comes before its consumers, and each build-script run after its compile.
         let inputs: Vec<_> = (0..lowering.len()).map(|index| lowering.needs(&units, index)).collect();
@@ -130,25 +128,25 @@ fn bind(
         record.missing = Some("toolchain".to_owned());
     } else {
         let mut components = Encoder::new(Domain::Toolchain);
-        components.digest(&lowering.toolchain);
-        if let Some((_, facts)) = (lowering.facts.iter()).find(|(triple, _)| *triple == units.units[unit].triple)
+        let compiler = lowering.compiler(&units.units[unit]);
+        components.digest(&compiler.identity);
+        if let Some((_, facts)) = (compiler.facts.iter()).find(|(triple, _)| *triple == units.units[unit].triple)
             && let Some(library) = &facts.library
         {
             components.digest(&library.digest);
         }
-        let collector = lowering.clippy.as_ref().filter(|_| lowering.runs_clippy(unit));
         record.producer = Some(Producer {
             toolchain: components.finish(),
             compiler: "rustc".to_owned(),
-            compiler_identity: lowering.toolchain,
+            compiler_identity: compiler.identity,
             backend: lowering
                 .backend(units, names, unit)
                 .unwrap_or("toolchain-default")
                 .to_owned(),
             backend_identity: lowering
                 .backend_library(units, names, unit)
-                .map_or(lowering.toolchain, |backend| backend.identity),
-            collector: collector.map(|clippy| clippy.driver),
+                .map_or(compiler.identity, |backend| backend.identity),
+            collector: compiler.clippy.filter(|_| lowering.runs_clippy(unit)),
             action,
             inputs,
             output,

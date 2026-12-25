@@ -123,9 +123,13 @@ impl Query for Lowered {
             package.push(index);
         }
         // Documentation needs metadata for the API rustdoc sees. Clippy sets its own cfg and can change that API.
-        let clippy = match *mode == Mode::Check && request.docs.is_none() && abi.iter().any(|abi| abi.clippy) {
-            true => Some(clippy(cx, (root, &outline.packages), (&selection, &platform.toolchain)).await?),
-            false => None,
+        let (driver, clippy) = match *mode == Mode::Check && request.docs.is_none() && abi.iter().any(|abi| abi.clippy)
+        {
+            true => (
+                Some(clippy_driver(cx, (&selection, &platform.toolchain)).await?),
+                Some(clippy(cx, root, &outline.packages).await?),
+            ),
+            false => (None, None),
         };
         // An explicit unpacked layout on older Linux compilers needs a separate output directory for each build.
         let old_unpacked = !toolchain::unique_dwo(
@@ -142,6 +146,30 @@ impl Query for Lowered {
                         && project::split_debug(code.flags(&names)).0.or(code.split_debuginfo) == Some("unpacked")
                 })
             };
+        let compiler = toolchain::lower::Compiler {
+            name: 0,
+            identity: platform.toolchain.identity.digest(),
+            facts: [platform.host, platform.target]
+                .into_iter()
+                .map(|facts| Ok((cx.intern(&facts.target)?, (*facts).clone())))
+                .collect::<Result<_, Failure>>()?,
+            files: Vec::new(),
+            check_cfg: has("check-cfg"),
+            pipelined: has("json-artifacts"),
+            embed_metadata: has("embed-metadata"),
+            lld: has("lld"),
+            lld_link: has("lld-link"),
+            remap_cwd: has("remap-cwd-prefix"),
+            builtin_llvm: platform.toolchain.identity.field("LLVM version").is_some(),
+            backends: toolchain::selected_backends(cx, &platform.toolchain, &units, &root.dir).await?,
+            nightly: platform.toolchain.nightly(),
+            clippy: driver,
+            // The editor and agent queries read the facts.
+            collector: match *mode == Mode::Check && request.docs.is_none() {
+                true => platform.toolchain.collector(cx).await?.map(|(key, _)| key),
+                false => None,
+            },
+        };
         let mut lowering = Lowering {
             abi,
             package,
@@ -150,38 +178,19 @@ impl Query for Lowered {
             twins: Vec::new(),
             shared: Vec::new(),
             lints: outline.settings.lints.clone(),
-            facts: [platform.host, platform.target]
-                .into_iter()
-                .map(|facts| Ok((cx.intern(&facts.target)?, (*facts).clone())))
-                .collect::<Result<_, Failure>>()?,
-            check_cfg: has("check-cfg"),
-            pipelined: has("json-artifacts"),
-            embed_metadata: has("embed-metadata"),
-            lld: has("lld"),
-            lld_link: has("lld-link"),
-            remap_cwd: has("remap-cwd-prefix"),
+            compilers: vec![compiler],
             unused_externs,
             msvc_entry: cfg!(windows) && *cx.get::<crate::exec::LinkerEntry>(&0).await?,
-            toolchain: platform.toolchain.identity.digest(),
-            builtin_llvm: platform.toolchain.identity.field("LLVM version").is_some(),
-            backends: toolchain::selected_backends(cx, &platform.toolchain, &units, &root.dir).await?,
             release,
             once: request.once || old_unpacked,
             generated: Vec::new(),
             tests: request.tests,
-            nightly: platform.toolchain.nightly(),
             sanitizer: request.sanitizer,
             mode: *mode,
             expands,
             debugged,
-            files: Vec::new(),
             builds: Vec::new(),
             clippy,
-            // The editor and agent queries read the facts.
-            collector: match *mode == Mode::Check && request.docs.is_none() {
-                true => platform.toolchain.collector(cx).await?.map(|(key, _)| key),
-                false => None,
-            },
             deployment: (outline.settings.env.iter())
                 .filter(|(name, _)| DEPLOYMENT.iter().any(|(_, variable)| variable == name))
                 .filter_map(|(name, value)| match value {
@@ -228,23 +237,31 @@ impl Query for Lowered {
     }
 }
 
-/// The driver of each Clippy compile of the project at `root`, whose members are in `packages`, the configuration of
-/// its root, and the nearest configuration below the root of each member, with the toolchain that
-/// `selection` selects.
+/// The identity of the driver of each Clippy compile with `toolchain`, which `selection` selects.
 ///
 /// # Errors
 ///
-/// SR2005 for a toolchain with no `clippy-driver`, and SR1021 for an `msrv` in the configuration of the root.
-async fn clippy(
+/// SR2005 for a toolchain with no `clippy-driver`.
+async fn clippy_driver(
     cx: &mut Cx<'_>,
-    (root, packages): (&Root, &crate::sys::fs::Paths),
     (selection, toolchain): (&Selection, &toolchain::Toolchain),
-) -> Result<Clippy, Failure> {
+) -> Result<B3, Failure> {
     let path = Path::new("bin").join(format!("clippy-driver{}", std::env::consts::EXE_SUFFIX));
-    let driver = match toolchain::tool(cx, (selection, toolchain), ("clippy", &toolchain.host, &path)).await? {
-        toolchain::Tool::Local(path) => (*cx.get::<Digest>(&path).await?).unwrap_or_else(|| B3::of(b"")),
-        toolchain::Tool::Installed(component) => B3::of(component.archives.gzip.hash.as_bytes()),
-    };
+    Ok(
+        match toolchain::tool(cx, (selection, toolchain), ("clippy", &toolchain.host, &path)).await? {
+            toolchain::Tool::Local(path) => (*cx.get::<Digest>(&path).await?).unwrap_or_else(|| B3::of(b"")),
+            toolchain::Tool::Installed(component) => B3::of(component.archives.gzip.hash.as_bytes()),
+        },
+    )
+}
+
+/// The configuration of Clippy at the root of the project at `root`, and the nearest one below the root of each member
+/// of `packages`.
+///
+/// # Errors
+///
+/// SR1021 for an `msrv` in the configuration of the root.
+async fn clippy(cx: &mut Cx<'_>, root: &Root, packages: &crate::sys::fs::Paths) -> Result<Clippy, Failure> {
     let real = project::real(cx, root).await?;
     let mut members = Vec::new();
     for dir in packages.iter() {
@@ -253,7 +270,6 @@ async fn clippy(
         }
     }
     Ok(Clippy {
-        driver,
         config: clippy_config(cx, &real).await?.is_some(),
         members,
     })
@@ -531,27 +547,28 @@ impl Lowering {
         for unit in &units.units {
             let sanitizer = self.sanitizer_of(unit);
             let held = |(triple, facts): &(Sym, Facts)| *triple == unit.triple && facts.sanitizer == sanitizer;
-            if !self.facts.iter().any(held) {
+            if !self.compiler(unit).facts.iter().any(held) {
                 let triple = cx.names().read().text(unit.triple).to_owned();
                 let facts = cx
                     .get::<toolchain::Target>(&(selection.clone(), triple, sanitizer))
                     .await?;
-                self.facts.push((unit.triple, (*facts).clone()));
+                let at = self.compiler_at(unit);
+                self.compilers[at].facts.push((unit.triple, (*facts).clone()));
             }
             distinct_variables(units, &cx.names().read(), unit)?;
             for input in &unit.inputs {
                 if let Input::File { unit: producer, .. } = *input {
                     let artifact = &units.units[producer.index()];
-                    if !self
-                        .files
-                        .iter()
+                    if !(self.compiler(artifact).files.iter())
                         .any(|(triple, kind, _)| *triple == artifact.triple && *kind == artifact.kind)
                     {
                         let triple = cx.names().read().text(artifact.triple).to_owned();
                         let file = cx
                             .get::<toolchain::ArtifactName>(&(selection.clone(), triple, artifact.kind))
                             .await?;
-                        self.files.push((artifact.triple, artifact.kind, (*file).clone()));
+                        let name = (artifact.triple, artifact.kind, (*file).clone());
+                        let at = self.compiler_at(artifact);
+                        self.compilers[at].files.push(name);
                     }
                 }
             }
@@ -611,7 +628,7 @@ impl Lowering {
             match *input {
                 Input::Link { unit: library, .. } => {
                     let proc_macro = units.units[library.index()].kind == CrateKind::ProcMacro;
-                    let metadata = self.pipelined && !proc_macro && self.reads_metadata(units, unit);
+                    let metadata = self.compiler(u).pipelined && !proc_macro && self.reads_metadata(units, unit);
                     needs.push(Need {
                         action: library.raw(),
                         artifact: if metadata {
@@ -646,10 +663,8 @@ impl Lowering {
 
     /// The symbolic key of an action with no pending artifact inputs.
     #[must_use]
-    pub fn key<'a>(&'a self, units: &'a Units, names: &'a Interner, needs: &[Need]) -> Option<Key<'a>> {
-        needs
-            .is_empty()
-            .then(|| self.invocation(units, names, None, None, None))
+    pub fn key<'a>(&'a self, units: &'a Units, names: &'a Interner, index: usize, needs: &[Need]) -> Option<Key<'a>> {
+        (needs.is_empty()).then(|| self.invocation((units, names), index, None, None, None))
     }
 
     /// A plan can print a complete key when each input is known before execution.
@@ -660,7 +675,7 @@ impl Lowering {
         index: usize,
         needs: &[Need],
     ) -> Option<Key<'a>> {
-        self.key(units, names, needs)
+        self.key(units, names, index, needs)
             .filter(|_| !self.observes_native(units, names, index, |_| None))
     }
 
@@ -683,18 +698,20 @@ impl Lowering {
     #[must_use]
     pub(crate) fn invocation<'a>(
         &'a self,
-        units: &'a Units,
-        names: &'a Interner,
+        (units, names): (&'a Units, &'a Interner),
+        index: usize,
         outputs: Option<Outputs<'a>>,
         found: Option<Founds<'a>>,
         closures: Option<Closures<'a>>,
     ) -> Key<'a> {
+        let compiler = self.compiler(&units.units[self.unit(index).0]);
         let mut e = Encoder::new(Domain::Invocation);
-        e.digest(&self.toolchain);
+        e.digest(&compiler.identity);
         e.u64(crate::format::trace::OBSERVATION);
         Key {
             e,
             lowering: self,
+            compiler,
             units,
             names,
             outputs,
@@ -762,6 +779,7 @@ fn distinct_variables(units: &Units, names: &Interner, unit: &Unit) -> Result<()
 pub struct Key<'a> {
     e: Encoder<Hashing>,
     lowering: &'a Lowering,
+    compiler: &'a toolchain::lower::Compiler,
     units: &'a Units,
     names: &'a Interner,
     outputs: Option<Outputs<'a>>,
@@ -860,12 +878,12 @@ impl Key<'_> {
                     Symbol::Exe(bin) => self.e.str(self.names.text(self.units.units[bin.index()].krate)),
                     Symbol::File(unit) => self.e.digest(&self.units.units[unit.index()].id),
                     Symbol::Clippy => {
-                        if let Some(clippy) = &self.lowering.clippy {
-                            self.e.digest(&clippy.driver);
+                        if let Some(driver) = &self.compiler.clippy {
+                            self.e.digest(driver);
                         }
                     }
                     Symbol::Collector => {
-                        if let Some(key) = &self.lowering.collector {
+                        if let Some(key) = &self.compiler.collector {
                             self.e.digest(key);
                         }
                     }

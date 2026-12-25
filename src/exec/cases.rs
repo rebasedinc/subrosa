@@ -166,7 +166,7 @@ impl Exec<'_> {
         CaseRun {
             diagnostics: self.cases.get(&unit).cloned(),
             record: (self.store.clone(), self.workspace.clone(), done),
-            host: self.toolchain_host.clone(),
+            host: self.compiler(unit).host.clone(),
             package: names.text(u.dir).to_owned(),
             expected: self.package_dir(unit, names).join(&path).with_extension("stderr"),
             path,

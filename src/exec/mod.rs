@@ -39,7 +39,7 @@ use std::{
     time::Instant,
 };
 
-use action::Exec;
+use action::{Compiler, Exec};
 pub use bundle::{Bundle, Files, Held, Runnable, not_intact, write};
 pub(crate) use bundle::{Bundled, Unbundled, ended as unbundled};
 pub use cases::Blessed;
@@ -684,7 +684,7 @@ async fn view(
         None
     };
     let tools = crate::toolchain::declared(cx, (&selection, &toolchain), settings, mingw).await?;
-    let targets = lowering.facts.iter().map(|(_, facts)| facts);
+    let targets = lowering.targets().map(|(_, facts)| facts);
     let (rustc, sysroot) = crate::toolchain::paths(cx, &toolchain, targets, &tools).await?;
     if let Some(name) = link {
         crate::toolchain::portable::prepare(cx, &toolchain, &rustc, name).await?;
@@ -701,7 +701,7 @@ async fn executor<'p>(
 ) -> Result<Exec<'p>, Failure> {
     utf8(&project::real(cx, root).await?)?;
     let toolchain = request.toolchain(cx, root).await?;
-    let (rustc, sysroot) = view(cx, (root, request), (units, lowering)).await?;
+    let mut compiler = Compiler::of(&toolchain, view(cx, (root, request), (units, lowering)).await?);
     if lowering.clippy.as_ref().is_some_and(|clippy| !clippy.config) {
         let dir = Path::new(store).join(crate::store::EMPTY);
         let empty = move || -> std::io::Result<()> {
@@ -738,30 +738,24 @@ async fn executor<'p>(
         return Err(vec![Diagnostic::error("SR4026", message).help(help)]);
     }
     if instrumented {
-        coverage::runtime(cx, (units, &sysroot)).await?;
+        coverage::runtime(cx, (units, &compiler.sysroot)).await?;
     }
-    let mut exec = scope(
-        cx,
-        (root, request, store),
-        (units, lowering),
-        (rustc, sysroot, toolchain.nightly(), toolchain.host.clone()),
-    )
-    .await?;
-    exec.base.clone_from(&toolchain.sysroot);
-    if lowering.collector.is_some() {
-        exec.collector = toolchain.collector(cx).await?.map(|(_, library)| library);
+    if lowering.compilers[0].collector.is_some() {
+        compiler.collector = toolchain.collector(cx).await?.map(|(_, library)| library);
     }
+    compiler.system_doctest_linker = reuse
+        && toolchain.host == "x86_64-unknown-linux-gnu"
+        && (toolchain.release.major, toolchain.release.minor) >= (1, 90);
+    let team = team::policy(cx, &toolchain, &compiler.sysroot, (root, request)).await?;
+    let mut exec = scope(cx, (root, request, store), (units, lowering), vec![compiler]).await?;
+    exec.team = team;
     // rust-lang/rust#159415 added the metadata flags on 2026-07-17, during the 1.99 release cycle.
     exec.doc_parts = toolchain.nightly()
         && toolchain
             .identity
             .field("commit-date")
             .is_some_and(|date| date > "2026-07-17");
-    exec.team = team::policy(cx, &toolchain, &exec.sysroot, (root, request)).await?;
     exec.native_doc_index = !toolchain.nightly() && (toolchain.release.major, toolchain.release.minor) == (1, 100);
-    exec.system_doctest_linker = reuse
-        && toolchain.host == "x86_64-unknown-linux-gnu"
-        && (toolchain.release.major, toolchain.release.minor) >= (1, 90);
     // A native test can write even while it lists cases. UI cases only compare compiler diagnostics. A host that keeps
     // the saved workspace read-only to each process of a test runs the test under that rule (`runner::Draft`). The
     // rule keeps a path, so it keeps no saved file that has another name.
@@ -809,7 +803,7 @@ async fn scope<'p>(
     cx: &mut Cx<'_>,
     (root, request, store): (&Root, &Request, &Path),
     (units, lowering): (&'p Units, &'p Lowering),
-    (rustc, sysroot, nightly, toolchain_host): (PathBuf, PathBuf, bool, String),
+    compilers: Vec<Compiler>,
 ) -> Result<Exec<'p>, Failure> {
     let real = project::real(cx, root).await?;
     // The output directory holds the outputs of builds and the scratch files of their runs, which are no sources.
@@ -856,7 +850,7 @@ async fn scope<'p>(
     // The `cc` crate takes a tool from the first of these variables that is set.
     let mut named = [false; 3];
     if xcode.is_some() || request.target.as_deref() == Some("aarch64-linux-android") {
-        let triples: Vec<String> = (lowering.facts.iter())
+        let triples: Vec<String> = (lowering.targets())
             .map(|(triple, _)| cx.names().read().text(*triple).to_owned())
             .collect();
         for (named, tool) in named.iter_mut().zip(["CC", "CXX", "AR"]) {
@@ -946,18 +940,12 @@ async fn scope<'p>(
         workspace_view: None,
         facts: false,
         served: None,
-        rustc,
-        base: sysroot.clone(),
-        sysroot,
-        nightly,
+        compilers,
         doc_parts: false,
         native_doc_index: false,
-        system_doctest_linker: false,
-        toolchain_host,
         foreign: foreign(request.target.as_ref()),
         xcode,
         apple_drivers,
-        collector: None,
         named,
         jobs: (cx.lent::<Report>().map(|report| report.jobs)).unwrap_or_else(|| cx.runtime().tokens().count()),
         host,

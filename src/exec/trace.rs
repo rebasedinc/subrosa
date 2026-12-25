@@ -225,10 +225,8 @@ impl Exec<'_> {
     /// The tracer of the runs of the build (see [`tracer`]).
     pub(super) async fn take_tracer(&self, runtime: &rt::Context) -> Result<Tracer, Failed> {
         let entered = self.xcode.as_ref().map(|xcode| xcode.developer.clone());
-        let toolchain = (
-            vec![self.sysroot.clone(), self.base.clone()],
-            self.toolchain_host.clone(),
-        );
+        let sysroots = (self.compilers.iter()).flat_map(|compiler| [compiler.sysroot.clone(), compiler.base.clone()]);
+        let toolchain = (sysroots.collect(), self.compilers[0].host.clone());
         let mut tracer = tracer(runtime, Arc::clone(&self.shared), toolchain, (entered, &self.host)).await?;
         tracer.sdk = self.xcode.is_some() && self.given(DEVELOPER_DIR).is_none();
         // A nested Cargo opens the locks of its home and its record of the last uses to read and to write. They decide

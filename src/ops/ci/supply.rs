@@ -561,7 +561,7 @@ async fn assess(
         let planned = session
             .planned(runtime, request, root, (&plan, Mode::Check), None)
             .await?;
-        for (_, facts) in &planned.actions.facts {
+        for (_, facts) in planned.actions.targets() {
             let cfg = |key: &str| {
                 facts
                     .cfg
@@ -1613,10 +1613,7 @@ fn inspect(
                 format!("consider `{api}` from Rust 1.{minor} for the API it replaces"),
             );
         }
-        let facts = plan
-            .actions
-            .facts
-            .iter()
+        let facts = (plan.actions.compiler(u).facts.iter())
             .find(|(triple, _)| *triple == u.triple)
             .map(|(_, facts)| facts);
         let cfg = |key| {

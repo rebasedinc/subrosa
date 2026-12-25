@@ -96,7 +96,7 @@ impl Exec<'_> {
                     let message =
                         format!("cannot set `RUSTC_BOOTSTRAP={value}`: a crate cannot change the channel of Rust");
                     // As in Cargo: a nightly does not change, so the directive is only a warning there.
-                    match self.nightly {
+                    match self.compiler(self.lowering.unit(index).0).nightly {
                         true => said.warnings.push(self.warning(index, &message)),
                         false => errors.push(message),
                     }
@@ -482,8 +482,9 @@ impl Exec<'_> {
         if let Ok(stderr) = result.stderr.reader() {
             let outline = cx.get::<crate::project::Load>(&self.project).await?;
             let std = (outline.settings.toolchain.as_ref()).map_or(&[][..], |toolchain| &toolchain.std);
-            let installed = self.sysroot.starts_with(self.store.toolchains(""));
-            if let Some((note, help)) = crate::toolchain::lacked_std(stderr, &self.sysroot, installed.then_some(std)) {
+            let sysroot = &self.compiler(self.lowering.unit(index).0).sysroot;
+            let installed = sysroot.starts_with(self.store.toolchains(""));
+            if let Some((note, help)) = crate::toolchain::lacked_std(stderr, sysroot, installed.then_some(std)) {
                 failed = failed.note(note).help(help);
             }
         }
@@ -519,12 +520,7 @@ impl Exec<'_> {
         let Some(consumer) = consumer else {
             return Ok(None);
         };
-        let host = self
-            .lowering
-            .facts
-            .first()
-            .map(|(triple, _)| names.text(*triple))
-            .unwrap_or("host");
+        let host = &self.lowering.compiler(unit).facts[0].1.target;
         Ok(Some(nested_need(command, consumer, &view, &dir, host)))
     }
 

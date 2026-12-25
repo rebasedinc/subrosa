@@ -1052,7 +1052,7 @@ pub(super) fn through(runner: Option<&(PathBuf, Vec<String>)>, binary: &Path) ->
 /// order of the manifest, whose condition holds on the target and that names one. `doctests` says whether rustdoc takes
 /// a runner.
 pub(super) fn runners(lowering: &Lowering, targets: &[TargetFlags], doctests: bool) -> Vec<Runner> {
-    (lowering.facts.iter())
+    (lowering.targets())
         .filter_map(|(triple, facts)| {
             let entry = (targets.iter())
                 .find(|entry| !entry.runner.is_empty() && facts.holds(&entry.condition, &|_, _| false))?;
@@ -1992,7 +1992,7 @@ async fn ui_binaries(cx: &mut Cx<'_>, exec: &Exec<'_>) -> FastMap<(Sym, Sym, Sym
                 .or_insert(digest);
         }
     }
-    let Some(triple) = exec.names.read().get(exec.toolchain_host.as_bytes()) else {
+    let Some(triple) = exec.names.read().get(exec.compilers[0].host.as_bytes()) else {
         return covered;
     };
     for &((package, set), krate, _) in &exec.units.replaced {

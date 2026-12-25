@@ -5,7 +5,7 @@ use std::io;
 
 use crate::{
     diagnostic::Diagnostic,
-    engine::{Cx, Failure, Value},
+    engine::{Cx, Failure},
     format::cfg::Condition,
     model::{Interner, Names, Sym},
     project::{BUILTIN_PROFILES, Profile, ProfileSettings, TargetFlags},
@@ -266,14 +266,14 @@ const STACK_DEPTH: &str = "-Cllvm-args=-sanitizer-coverage-stack-depth";
 /// and dependency classes take the flags of subrosa, and the host class takes none. In a profile based on `fuzz`, they
 /// take [`FUZZ`]. On a target with a sanitizer, they take `-Zsanitizer=<kind>`. A `fuzz`
 /// profile on a triple that holds `-linux-` then takes [`STACK_DEPTH`], as cargo-fuzz adds it.
-pub(super) fn targets(
+pub(super) fn targets<'a>(
     cx: &Cx<'_>,
-    (classes, fuzz, unique_dwo): (&[Codegen; 3], bool, bool),
+    (classes, fuzz): (&[Codegen; 3], bool),
     entries: &[TargetFlags],
-    targets: &[Value<Facts>],
+    targets: impl Iterator<Item = (&'a Facts, bool)>,
 ) -> Result<Vec<[Codegen; 3]>, Failure> {
-    (targets.iter())
-        .map(|facts| {
+    targets
+        .map(|(facts, unique_dwo)| {
             let linker = target_linker(entries, facts)?.map(|name| cx.intern(name)).transpose()?;
             let flags: Vec<Sym> = (entries.iter())
                 .filter(|entry| facts.holds(&entry.condition, &|_, _| false))

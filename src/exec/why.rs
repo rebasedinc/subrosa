@@ -205,7 +205,10 @@ pub(crate) fn lines(
     };
     lowering.lower(units, names, index, &mut text);
     super::doc::arguments(lowering, index, doc_parts, &mut text);
-    let mut lines = vec![format!("toolchain {}", lowering.toolchain)];
+    let mut lines = vec![format!(
+        "toolchain {}",
+        lowering.compiler(&units.units[lowering.unit(index).0]).identity
+    )];
     let mut parts = text.parts.into_iter().peekable();
     while let Some(part) = parts.next() {
         let option = part.starts_with('-') && !part.contains('=');

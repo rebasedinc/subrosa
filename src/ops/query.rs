@@ -419,7 +419,7 @@ pub struct Planned {
 impl Planned {
     /// Check link prerequisites for a build preview. A caller that only inspects compiler arguments needs no SDK.
     pub(crate) fn check_linkers(&self) -> Result<(), Vec<Diagnostic>> {
-        if let Some((_, host)) = self.actions.facts.first() {
+        if let Some((_, host)) = self.actions.compilers[0].facts.first() {
             let names = self.names.read();
             for (index, unit) in self.units.units.iter().enumerate() {
                 if unit.role != crate::plan::Role::Target

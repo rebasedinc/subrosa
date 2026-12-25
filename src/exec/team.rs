@@ -415,7 +415,7 @@ impl Exec<'_> {
             policy.host?
         };
         let plain = !run
-            && names.text(u.triple) == self.toolchain_host
+            && names.text(u.triple) == self.compiler(unit).host
             && !u.harness
             && u.set.is_none()
             && self.lowering.run_of[unit].is_none()
@@ -631,7 +631,7 @@ impl Exec<'_> {
             if policy.image.is_none() {
                 let dest = operation.file("compiler");
                 let tools = Arc::clone(&policy.tools);
-                let root = self.sysroot.clone();
+                let root = self.compilers[0].sysroot.clone();
                 let copied = cx
                     .runtime()
                     .blocking(0, move || {
@@ -668,7 +668,7 @@ impl Exec<'_> {
         };
         let mut private = Vec::new();
         let home = std::env::home_dir();
-        for path in [self.root.as_path(), &self.sysroot, self.store.root(), &cwd]
+        for path in [self.root.as_path(), &self.compilers[0].sysroot, self.store.root(), &cwd]
             .into_iter()
             .chain(home.as_deref())
         {

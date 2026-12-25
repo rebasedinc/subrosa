@@ -233,6 +233,7 @@ impl Persist for Unit {
         self.path.encode(e);
         self.edition.encode(e);
         self.role.encode(e);
+        self.compiler.encode(e);
         self.triple.encode(e);
         self.harness.encode(e);
         self.codegen.encode(e);
@@ -254,6 +255,7 @@ impl Persist for Unit {
             path: Persist::decode(d)?,
             edition: Persist::decode(d)?,
             role: Persist::decode(d)?,
+            compiler: Persist::decode(d)?,
             triple: Persist::decode(d)?,
             harness: Persist::decode(d)?,
             codegen: Persist::decode(d)?,

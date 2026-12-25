@@ -99,7 +99,7 @@ async fn sysroot(cx: &mut Cx<'_>, root: &Root, lowering: &Lowering) -> Result<Pa
     match toolchain::tool(cx, (&selection, &toolchain), ("rust-src", "*", &rust_src())).await? {
         Tool::Local(_) => Ok(toolchain.sysroot.clone()),
         Tool::Installed(component) => {
-            let targets = lowering.facts.iter().map(|(_, facts)| facts);
+            let targets = lowering.targets().map(|(_, facts)| facts);
             Ok(toolchain::paths(cx, &toolchain, targets, &[component]).await?.1)
         }
     }

@@ -526,7 +526,7 @@ impl Facts {
         let (store, held, collector) = (
             Store::new(self.store.clone()),
             std::mem::take(&mut self.api),
-            lowering.collector,
+            lowering.compilers[0].collector,
         );
         let library = collector.map(|key| store.toolchains(&collected::file(&key)));
         self.compiler = Some((toolchain, library));

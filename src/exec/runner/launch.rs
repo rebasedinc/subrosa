@@ -227,7 +227,7 @@ impl Exec<'_> {
             path: spec.program.clone(),
             env,
             libraries,
-            tools: Some(self.tools()),
+            tools: Some(self.compiler(run_unit.unit()).tools()),
             runner,
         };
         let names = self.names.read();
@@ -615,7 +615,10 @@ impl<'r> Launch<'r> {
             None
         };
         let reusing = forced.is_none();
-        let context = reuse::context(&exec.lowering.toolchain, &spec);
+        let compiler = (exec.tests.get(test)).map_or(&exec.lowering.compilers[0], |test| {
+            exec.lowering.compiler(&exec.units.units[test.unit()])
+        });
+        let context = reuse::context(&compiler.identity, &spec);
         // A campaign of `sr fuzz`, or its one input, runs in place of the replay. A campaign reads the
         // committed corpus when that directory holds an entry. The scratch corpus of `--seconds` is below `target/`,
         // and that of `--runs` is below the directory of the operation, as its found inputs are.

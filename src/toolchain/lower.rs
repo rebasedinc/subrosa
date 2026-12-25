@@ -464,35 +464,15 @@ pub struct Lowering {
     /// link of the host, also where LTO of the target needs only its bitcode.
     pub(crate) shared: Vec<bool>,
     pub(crate) lints: Vec<Lint>,
-    /// The facts of each target in the plan, with the sanitizer of each role that builds for it.
-    pub(crate) facts: Vec<(Sym, Facts)>,
-    /// Artifact output prefixes and extensions, by triple and crate kind.
-    pub(crate) files: Vec<(Sym, CrateKind, (String, String))>,
+    /// Each compiler of the plan, that of the request first.
+    pub(crate) compilers: Vec<Compiler>,
     /// Units that emit complete code, also for an artifact need in check mode.
     pub(crate) builds: Vec<bool>,
-    /// Whether the toolchain checks cfg names (the `check-cfg` capability).
-    pub(crate) check_cfg: bool,
-    /// Whether a crate can start from the metadata of its inputs (the `json-artifacts` capability).
-    pub(crate) pipelined: bool,
-    /// Whether rustc supports a library with separate metadata (`-C embed-metadata`).
-    pub(crate) embed_metadata: bool,
-    /// Whether the toolchain has its own lld for a C driver (the `lld` capability).
-    pub(crate) lld: bool,
-    /// Whether the toolchain has its own lld as an MSVC linker (the `lld-link` capability).
-    pub(crate) lld_link: bool,
-    /// Whether the toolchain remaps the working directory of a compile (the `remap-cwd-prefix` capability).
-    pub(crate) remap_cwd: bool,
     /// Whether the compile of each unit keeps a record of its unused direct aliases. The lowering of the
     /// plan decides it for each unit (`plan::actions`).
     pub(crate) unused_externs: Vec<bool>,
     /// Whether the host program handles private MSVC links.
     pub(crate) msvc_entry: bool,
-    /// The digest of the identity of the toolchain.
-    pub(crate) toolchain: B3,
-    /// Whether this compiler reports its built-in LLVM version.
-    pub(crate) builtin_llvm: bool,
-    /// The selected libraries, sorted by codegen profile.
-    pub(crate) backends: Vec<(u32, super::Backend)>,
     /// Whether the built-in profile of the request is `release`, `bench`, `dist`, `profiling`, or `fuzz`.
     pub(crate) release: bool,
     /// Whether the request builds once (`Request::once`), so no unit is incremental.
@@ -503,8 +483,6 @@ pub struct Lowering {
     /// Whether the request runs tests (`Request::tests`), so each example that it links proves only that it links
     /// ([`Lowering::proves`]).
     pub(crate) tests: bool,
-    /// Whether the toolchain is a nightly, so an instrumented compile also takes `--cfg coverage_nightly`.
-    pub(crate) nightly: bool,
     /// The sanitizer of the request, whose facts each unit of the target role takes.
     pub(crate) sanitizer: Option<Sanitizer>,
     pub(crate) mode: Mode,
@@ -513,11 +491,8 @@ pub struct Lowering {
     /// Whether each compile keeps the debug information of the units that it links, as Cargo decides it
     /// (`plan::actions`).
     pub(crate) debugged: Vec<bool>,
-    /// The driver of each Clippy compile, in check mode where a member runs Clippy.
+    /// The configuration of Clippy, in check mode where a member runs Clippy.
     pub(crate) clippy: Option<Clippy>,
-    /// The key of the fact collector that each check of a member loads (`evidence::collected`), while the store holds it
-    /// (`Toolchain::collector`). A stable compiler loads it with `RUSTC_BOOTSTRAP` for that crate alone.
-    pub(crate) collector: Option<B3>,
     /// Each entry of the root `[env]` that names the deployment target of an OS of Apple ([`DEPLOYMENT`]), with its
     /// value.
     pub(crate) deployment: Vec<(Sym, Sym)>,
@@ -525,6 +500,43 @@ pub struct Lowering {
     pub(crate) steps: Vec<Step>,
     /// Each crate that the docs leave out for another crate of its name, beside the crate that stays (SR4027).
     pub(crate) left: Vec<(Id<Unit>, Id<Unit>)>,
+}
+
+/// What lowering reads of one compiler.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Compiler {
+    /// The compiler, as [`Unit::compiler`] names it.
+    pub(crate) name: usize,
+    /// The digest of its identity.
+    pub(crate) identity: B3,
+    /// The facts of its host, then those of each other target that it builds for, with the sanitizer of the role.
+    pub(crate) facts: Vec<(Sym, Facts)>,
+    /// Artifact output prefixes and extensions, by triple and crate kind.
+    pub(crate) files: Vec<(Sym, CrateKind, (String, String))>,
+    /// Whether it checks cfg names (the `check-cfg` capability).
+    pub(crate) check_cfg: bool,
+    /// Whether a crate can start from the metadata of its inputs (the `json-artifacts` capability).
+    pub(crate) pipelined: bool,
+    /// Whether it supports a library with separate metadata (`-C embed-metadata`).
+    pub(crate) embed_metadata: bool,
+    /// Whether it has its own lld for a C driver (the `lld` capability).
+    pub(crate) lld: bool,
+    /// Whether it has its own lld as an MSVC linker (the `lld-link` capability).
+    pub(crate) lld_link: bool,
+    /// Whether it remaps the working directory of a compile (the `remap-cwd-prefix` capability).
+    pub(crate) remap_cwd: bool,
+    /// Whether it reports its built-in LLVM version.
+    pub(crate) builtin_llvm: bool,
+    /// The selected libraries of its backends, sorted by codegen profile.
+    pub(crate) backends: Vec<(u32, super::Backend)>,
+    /// Whether it is a nightly, so an instrumented compile also takes `--cfg coverage_nightly`.
+    pub(crate) nightly: bool,
+    /// The identity of its `clippy-driver`, in check mode where a member runs Clippy: the SHA-256 of the gzip archive
+    /// of its component, else the BLAKE3 of the binary.
+    pub(crate) clippy: Option<B3>,
+    /// The key of the fact collector that each check of a member loads (`evidence::collected`), while the store holds it
+    /// (`Toolchain::collector`). A stable compiler loads it with `RUSTC_BOOTSTRAP` for that crate alone.
+    pub(crate) collector: Option<B3>,
 }
 
 /// One run of rustdoc for one documented crate of a doc request.
@@ -555,11 +567,9 @@ pub(crate) const DEPLOYMENT: [(&str, &str); 5] = [
     ("visionos", "XROS_DEPLOYMENT_TARGET"),
 ];
 
-/// What a Clippy compile runs and reads beyond a compile of `rustc`.
+/// The configuration that a Clippy compile reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Clippy {
-    /// The identity of `clippy-driver`: the SHA-256 of the gzip archive of its component, else the BLAKE3 of the binary.
-    pub(crate) driver: B3,
     /// Whether the root holds a configuration of Clippy.
     pub(crate) config: bool,
     /// Each member directory with a configuration of Clippy below the root, and the directory of its nearest one, each
@@ -590,6 +600,23 @@ impl Lowering {
     /// The lowering of a plan with no unit, with the identity of the toolchain `toolchain`: that of the run of a bundle,
     /// which builds nothing.
     pub(crate) fn none(toolchain: B3) -> Self {
+        let compiler = Compiler {
+            name: 0,
+            identity: toolchain,
+            facts: Vec::new(),
+            files: Vec::new(),
+            check_cfg: false,
+            pipelined: false,
+            embed_metadata: false,
+            lld: false,
+            lld_link: false,
+            remap_cwd: false,
+            builtin_llvm: false,
+            backends: Vec::new(),
+            nightly: false,
+            clippy: None,
+            collector: None,
+        };
         Self {
             abi: Vec::new(),
             package: Vec::new(),
@@ -598,31 +625,19 @@ impl Lowering {
             twins: Vec::new(),
             shared: Vec::new(),
             lints: Vec::new(),
-            facts: Vec::new(),
-            files: Vec::new(),
+            compilers: vec![compiler],
             builds: Vec::new(),
-            check_cfg: false,
-            pipelined: false,
-            embed_metadata: false,
-            lld: false,
-            lld_link: false,
-            remap_cwd: false,
             unused_externs: Vec::new(),
             msvc_entry: false,
-            toolchain,
-            builtin_llvm: false,
-            backends: Vec::new(),
             release: false,
             once: false,
             generated: Vec::new(),
             tests: false,
-            nightly: false,
             sanitizer: None,
             mode: Mode::Build,
             expands: Vec::new(),
             debugged: Vec::new(),
             clippy: None,
-            collector: None,
             deployment: Vec::new(),
             steps: Vec::new(),
             left: Vec::new(),
@@ -770,7 +785,8 @@ impl Lowering {
             (false, _) => "--emit=dep-info,link",
         }]);
         // A workspace library with declared output types can become a public file in `target/`.
-        if self.embed_metadata
+        let compiler = self.compiler(u);
+        if compiler.embed_metadata
             && !self.checks(unit)
             && u.kind == CrateKind::Lib
             && !u.harness
@@ -797,8 +813,8 @@ impl Lowering {
         }
         // The default GNU host driver can select toolchain lld. A direct linker rejects these driver arguments.
         let facts = self.facts(u);
-        let host = self.facts.first().map(|(triple, _)| *triple);
-        if self.lld
+        let host = compiler.facts.first().map(|(triple, _)| *triple);
+        if compiler.lld
             && linked(u)
             && !self.checks(unit)
             && host == Some(u.triple)
@@ -850,11 +866,11 @@ impl Lowering {
         }
         if codegen.coverage {
             out.option("--cfg", &["coverage"]);
-            if self.nightly {
+            if compiler.nightly {
                 out.option("--cfg", &["coverage_nightly"]);
             }
         }
-        if self.check_cfg {
+        if compiler.check_cfg {
             out.option("--check-cfg", &["cfg(docsrs,test)"]);
             for &check in &abi.checks {
                 out.option("--check-cfg", &[names.text(check)]);
@@ -916,7 +932,7 @@ impl Lowering {
         // feature is not allowed, and a stable one is a denied lint.
         if self.collects(units, names, unit) {
             out.arg_at(&["-Zcodegen-backend="], Symbol::Collector, &[]);
-            if !self.nightly {
+            if !compiler.nightly {
                 out.arg(&["-Zallow-features="]);
                 out.option("-D", &["stable_features"]);
                 out.var("RUSTC_BOOTSTRAP", &[&krate]);
@@ -1034,7 +1050,7 @@ impl Lowering {
 
     /// Whether the compile of `unit` loads the fact collector: a check of a member that selects no backend.
     pub(crate) fn collects(&self, units: &Units, names: &Interner, unit: usize) -> bool {
-        self.collector.is_some()
+        self.compiler(&units.units[unit]).collector.is_some()
             && self.checks(unit)
             && units.units[self.twin(unit)].member()
             && self.backend(units, names, unit).is_none()
@@ -1234,7 +1250,7 @@ impl Lowering {
         for &cfg in &u.cfg {
             out.option("--cfg", &[names.text(cfg)]);
         }
-        if self.check_cfg {
+        if self.compiler(u).check_cfg {
             out.option("--check-cfg", &["cfg(docsrs,test)"]);
             for &check in &abi.checks {
                 out.option("--check-cfg", &[names.text(check)]);
@@ -1329,7 +1345,7 @@ impl Lowering {
         w.key("target");
         w.string(names.text(triple));
         w.key("host");
-        w.string(&self.facts[0].1.target);
+        w.string(&self.compiler(u).facts[0].1.target);
         w.key("features");
         features(&mut w, u);
         w.object_end();
@@ -1449,7 +1465,7 @@ impl Lowering {
                 out.arg(&["--cfg"]);
                 out.part("", part, *run);
             }
-            for part in found.checks.iter().filter(|_| self.check_cfg) {
+            for part in found.checks.iter().filter(|_| self.compiler(u).check_cfg) {
                 out.arg(&["--check-cfg"]);
                 out.part("", part, *run);
             }
@@ -1465,21 +1481,19 @@ impl Lowering {
     /// The selected library of this unit, if the compiler searches the directory used by the plan.
     pub(crate) fn backend_library(&self, units: &Units, names: &Interner, unit: usize) -> Option<&super::Backend> {
         let u = &units.units[self.twin(unit)];
-        let index = self
-            .backends
-            .binary_search_by_key(&u.codegen.raw(), |entry| entry.0)
-            .ok()?;
+        let backends = &self.compiler(u).backends;
+        let index = (backends.binary_search_by_key(&u.codegen.raw(), |entry| entry.0)).ok()?;
         let name = self.backend(units, names, unit)?;
         if name.contains('.') && Path::new(name).is_relative() && package_dir(names, u, None).0 != Symbol::Root {
             return None;
         }
-        Some(&self.backends[index].1)
+        Some(&backends[index].1)
     }
 
     /// Whether the selected backend can load a library outside the compiler identity.
     pub(crate) fn opaque_backend(&self, units: &Units, names: &Interner, unit: usize) -> bool {
         self.backend(units, names, unit)
-            .is_some_and(|backend| backend != "llvm" || !self.builtin_llvm)
+            .is_some_and(|backend| backend != "llvm" || !self.compiler(&units.units[unit]).builtin_llvm)
     }
 
     /// Whether action `index`'s compile gets search directories from run results in `found`, or directories or
@@ -1543,10 +1557,8 @@ impl Lowering {
         let u = &units.units[consumer.index()];
         let codegen = &units.codegen[u.codegen.index()];
         let facts = self.facts(u);
-        for library in [&self.facts[0].1, facts]
-            .into_iter()
-            .filter_map(|facts| facts.library.as_ref())
-        {
+        let host = &self.compiler(u).facts[0].1;
+        for library in [host, facts].into_iter().filter_map(|facts| facts.library.as_ref()) {
             out.sink.library(&library.digest);
         }
         self.file(units, names, build.index(), false, |file| {
@@ -1605,7 +1617,7 @@ impl Lowering {
         out.var("CARGO_TRIM_PATHS_SCOPE", &["object"]);
         out.var("DEBUG", &[if codegen.debug == "none" { "false" } else { "true" }]);
         self.metadata(units, names, run, out);
-        out.var("HOST", &[&self.facts[0].1.target]);
+        out.var("HOST", &[&host.target]);
         out.var_at("NUM_JOBS", Symbol::Jobs, &[]);
         out.var("OPT_LEVEL", &[codegen.opt_level]);
         let action = u32::try_from(self.package.len() + run).unwrap_or(u32::MAX);
@@ -1707,8 +1719,12 @@ impl Lowering {
 
     /// Whether the compile of `unit` targets the host MSVC toolchain with managed lld.
     fn managed_msvc(&self, unit: usize, u: &Unit) -> bool {
-        let host = self.facts.first().map(|(triple, _)| *triple);
-        self.lld_link && !self.checks(unit) && host == Some(u.triple) && self.facts(u).has("target_env", Some("msvc"))
+        let compiler = self.compiler(u);
+        let host = compiler.facts.first().map(|(triple, _)| *triple);
+        compiler.lld_link
+            && !self.checks(unit)
+            && host == Some(u.triple)
+            && self.facts(u).has("target_env", Some("msvc"))
     }
 
     /// Whether action `index` uses the stable managed MSVC entry. Explicit link policy keeps its existing linker.
@@ -1808,11 +1824,11 @@ impl Lowering {
             false => ("build", self.libraries_in_slot(u)),
         };
         Some(SlotPlan {
-            unit: if clippy && let Some(driver) = &self.clippy {
+            unit: if let Some(driver) = &self.compiler(u).clippy.filter(|_| clippy) {
                 let mut key = crate::digest::Encoder::new(crate::digest::Domain::Fingerprint);
                 key.str("clippy slot");
                 key.digest(&u.id);
-                key.digest(&driver.driver);
+                key.digest(driver);
                 key.finish()
             } else {
                 u.id
@@ -1835,7 +1851,7 @@ impl Lowering {
     pub(crate) fn seeds(&self, units: &Units, names: &Interner, unit: usize) -> bool {
         let u = &units.units[self.twin(unit)];
         self.incremental(units, names, unit)
-            && (self.remap_cwd || self.collects(units, names, unit))
+            && (self.compiler(u).remap_cwd || self.collects(units, names, unit))
             && (!self.msvc_debug(units, unit) || (self.msvc_entry || !linked(u)) && self.managed_msvc(unit, u))
     }
 
@@ -1947,8 +1963,26 @@ impl Lowering {
     /// The facts of this unit's target and role. A saved action can supply facts only for a matching unit.
     pub(crate) fn target_facts(&self, unit: &Unit) -> Option<&Facts> {
         let sanitizer = self.sanitizer_of(unit);
-        (self.facts.iter())
+        let compiler = (self.compilers.iter()).find(|compiler| compiler.name == unit.compiler)?;
+        (compiler.facts.iter())
             .find_map(|(triple, facts)| (*triple == unit.triple && facts.sanitizer == sanitizer).then_some(facts))
+    }
+
+    /// The index in `compilers` of the compiler of `unit`.
+    pub(crate) fn compiler_at(&self, unit: &Unit) -> usize {
+        (self.compilers.iter())
+            .position(|compiler| compiler.name == unit.compiler)
+            .expect("the plan holds the compiler of each unit")
+    }
+
+    /// The compiler of `unit`.
+    pub(crate) fn compiler(&self, unit: &Unit) -> &Compiler {
+        &self.compilers[self.compiler_at(unit)]
+    }
+
+    /// The facts of each target of the plan, for each compiler.
+    pub(crate) fn targets(&self) -> impl Iterator<Item = &(Sym, Facts)> {
+        self.compilers.iter().flat_map(|compiler| &compiler.facts)
     }
 
     /// The sanitizer of the facts of `unit`: that of the request for the target role, and none for the host role.
@@ -2165,7 +2199,7 @@ impl Lowering {
         let mut emit =
             |prefix: &str, extension: &str| file_name(names, library, (prefix, extension), primary, &mut write);
         if library.kind == CrateKind::Lib && !library.harness {
-            if metadata || self.embed_metadata {
+            if metadata || self.compiler(library).embed_metadata {
                 emit("lib", ".rmeta");
             }
             if metadata {
@@ -2178,9 +2212,7 @@ impl Lowering {
                 return;
             }
         }
-        let (prefix, extension) = if let Some((_, _, (prefix, extension))) = self
-            .files
-            .iter()
+        let (prefix, extension) = if let Some((_, _, (prefix, extension))) = (self.compiler(library).files.iter())
             .find(|(triple, kind, _)| *triple == library.triple && *kind == library.kind)
         {
             (prefix.as_str(), extension.as_str())
@@ -2676,31 +2708,19 @@ impl Persist for Lowering {
         self.twins.encode(e);
         self.shared.encode(e);
         self.lints.encode(e);
-        self.facts.encode(e);
-        self.check_cfg.encode(e);
-        self.pipelined.encode(e);
-        self.embed_metadata.encode(e);
-        self.lld.encode(e);
-        self.lld_link.encode(e);
-        self.remap_cwd.encode(e);
+        self.compilers.encode(e);
         self.unused_externs.encode(e);
         self.msvc_entry.encode(e);
-        self.toolchain.encode(e);
-        self.builtin_llvm.encode(e);
-        self.backends.encode(e);
         self.release.encode(e);
         self.once.encode(e);
         self.generated.encode(e);
         self.tests.encode(e);
-        self.nightly.encode(e);
         self.sanitizer.encode(e);
         self.mode.encode(e);
         self.expands.encode(e);
         self.debugged.encode(e);
-        self.files.encode(e);
         self.builds.encode(e);
         self.clippy.encode(e);
-        self.collector.encode(e);
         self.deployment.encode(e);
         self.steps.encode(e);
         let left: Vec<(u32, u32)> = self.left.iter().map(|(gone, kept)| (gone.raw(), kept.raw())).collect();
@@ -2722,31 +2742,19 @@ impl Persist for Lowering {
             twins: Persist::decode(d)?,
             shared: Persist::decode(d)?,
             lints: Persist::decode(d)?,
-            facts: Persist::decode(d)?,
-            check_cfg: Persist::decode(d)?,
-            pipelined: Persist::decode(d)?,
-            embed_metadata: Persist::decode(d)?,
-            lld: Persist::decode(d)?,
-            lld_link: Persist::decode(d)?,
-            remap_cwd: Persist::decode(d)?,
+            compilers: Persist::decode(d)?,
             unused_externs: Persist::decode(d)?,
             msvc_entry: Persist::decode(d)?,
-            toolchain: Persist::decode(d)?,
-            builtin_llvm: Persist::decode(d)?,
-            backends: Persist::decode(d)?,
             release: Persist::decode(d)?,
             once: Persist::decode(d)?,
             generated: Persist::decode(d)?,
             tests: Persist::decode(d)?,
-            nightly: Persist::decode(d)?,
             sanitizer: Persist::decode(d)?,
             mode: Persist::decode(d)?,
             expands: Persist::decode(d)?,
             debugged: Persist::decode(d)?,
-            files: Persist::decode(d)?,
             builds: Persist::decode(d)?,
             clippy: Persist::decode(d)?,
-            collector: Persist::decode(d)?,
             deployment: Persist::decode(d)?,
             steps: Persist::decode(d)?,
             left: (<Vec<(u32, u32)>>::decode(d)?.into_iter())
@@ -2776,11 +2784,25 @@ impl Persist for Step {
     }
 }
 
-persist!(Clippy {
-    driver,
-    config,
-    members
+persist!(Compiler {
+    name,
+    identity,
+    facts,
+    files,
+    check_cfg,
+    pipelined,
+    embed_metadata,
+    lld,
+    lld_link,
+    remap_cwd,
+    builtin_llvm,
+    backends,
+    nightly,
+    clippy,
+    collector
 });
+
+persist!(Clippy { config, members });
 
 impl Persist for Part {
     fn encode(&self, e: &mut Writer<'_, impl digest::Sink>) {

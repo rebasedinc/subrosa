@@ -63,7 +63,12 @@ impl Exec<'_> {
         }
         let unit = self.lowering.unit(index).0;
         let triple = names.text(self.units.units[unit].triple);
-        let linker = self.sysroot.join("lib/rustlib").join(triple).join("bin/rust-lld.exe");
+        let linker = self
+            .compiler(unit)
+            .sysroot
+            .join("lib/rustlib")
+            .join(triple)
+            .join("bin/rust-lld.exe");
         env.extend([
             (MSVC_LINKER.into(), linker.into_os_string()),
             (MSVC_OUT.into(), alias.unwrap_or(out).as_os_str().to_owned()),

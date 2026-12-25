@@ -459,7 +459,7 @@ impl Query for Program {
             path: file.path.clone(),
             env,
             libraries,
-            tools: Some(exec.tools()),
+            tools: Some(exec.compiler(unit).tools()),
             runner,
         }))
     }

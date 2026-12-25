@@ -1,9 +1,12 @@
 //! The request of one domain.
 
+use std::path::Path;
+
 use super::{Key, Member, Policy, Requirement, ResolveRequest, release};
 use crate::{
     diagnostic::Diagnostic,
     engine::{Cx, Failure, Query, Value},
+    format::semver::{Version, VersionReq},
     model::{Interner, Sym, hash::FastMap},
     project::{self, CrateKind, Dep, DepClass, Entry, Package, Root, Target},
     toolchain,
@@ -107,18 +110,45 @@ impl Query for Request {
             registries: settings.registries.clone(),
             indexes: super::indexes(&settings.registries),
         };
-        // Whether each dependency of each package names a member, which planning reads as that member.
+        // Whether the path of each dependency names a member, which planning reads as that member. An entry on a member
+        // selects no version, so the member meets the `version` beside it, as in Cargo.
         let members = outline.members(*domain);
         let mut named = Vec::with_capacity(packages.len());
         for package in &packages {
             let mut of = Vec::with_capacity(package.deps.len());
             for dep in &package.deps {
-                of.push(match &dep.target {
+                let (member, required) = match &dep.target {
                     Target::External(written) => {
-                        project::names_member(cx, &root.dir, &members, &written.source).await?
+                        let member = project::names_member(cx, &root.dir, &members, &written.source).await?;
+                        (member.map(Path::to_path_buf), written.version.clone())
                     }
-                    _ => false,
-                });
+                    // Beside `member`, `*` stands for no version: an import writes it, and an export leaves it out.
+                    Target::Member(name)
+                        if let Some(required) = &dep.spec().member_version
+                            && required != "*" =>
+                    {
+                        let name = cx.names().read().text(*name).to_owned();
+                        let member = cx.get::<project::MemberDir>(&(root.clone(), name)).await?;
+                        // The reader of the manifest refused a text that is no requirement.
+                        ((*member).clone(), VersionReq::parse(required).ok())
+                    }
+                    _ => (None, None),
+                };
+                if let (Some(dir), Some(required)) = (&member, required) {
+                    let member = cx.get::<project::Resolve>(&(root.clone(), dir.clone())).await?;
+                    let version = member.version.as_deref().cloned().unwrap_or(Version::new(0, 0, 0));
+                    if !required.matches(&version) {
+                        let entry = entry(package, dep, &cx.names().read());
+                        let manifest = project::display(&package.dir, crate::MANIFEST);
+                        let message = format!(
+                            "`{entry}` in `{manifest}` needs version `{required}`, and the member has version {version}"
+                        );
+                        return Err(vec![
+                            Diagnostic::error("SR1007", message).help("correct or remove `version`"),
+                        ]);
+                    }
+                }
+                of.push(member.is_some());
             }
             named.push(of);
         }

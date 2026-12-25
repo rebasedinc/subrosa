@@ -227,6 +227,45 @@ fn a_reorder_of_entries_keeps_the_request() {
     assert_eq!(text(second, [patches[1], patches[0]]), expected);
 }
 
+/// Contract: an entry on a member, by its name or by its path, meets the version of that member, as in Cargo. The error
+/// names the entry. An import writes `*` beside `member` for a Cargo entry with no version, which takes each version.
+/// Catches a wrong version that builds here, although Cargo refuses the exported manifest, and a refused workspace whose
+/// member has a pre-release version. Oracle: the rules of Cargo, by hand.
+#[test]
+fn a_member_meets_the_version_of_each_entry() {
+    for (source, version, member, meets) in [
+        ("path = \"../base\"", "1", "1.0.0", true),
+        ("path = \"../base\"", "2", "1.0.0", false),
+        ("member = \"base\"", "=1.0.0", "1.0.0", true),
+        ("member = \"base\"", "2", "1.0.0", false),
+        ("member = \"base\"", "*", "4.0.0-dev", true),
+    ] {
+        let app = format!("[package]\nname = \"app\"\n\n[deps]\nbase = {{ {source}, version = \"{version}\" }}\n");
+        let base = format!("[package]\nname = \"base\"\nversion = \"{member}\"\n");
+        let scratch = Scratch::new(&[
+            ("subrosa.toml", "[workspace]\nmembers = [\"app\", \"base\"]\n"),
+            ("app/subrosa.toml", &app),
+            ("app/src/lib.rs", ""),
+            ("base/subrosa.toml", &base),
+            ("base/src/lib.rs", ""),
+        ]);
+        let found = match scratch.requests(&[0]) {
+            Ok((requests, _)) => Ok(keyed(&requests[0], false)),
+            Err(errors) => Err(errors
+                .iter()
+                .map(|error| (error.code, error.message.clone()))
+                .collect::<Vec<_>>()),
+        };
+        let message = "`deps.base` in `app/subrosa.toml` needs version `^2`, and the member has version 1.0.0";
+        let expected = if meets {
+            Ok(Vec::new())
+        } else {
+            Err(vec![("SR1007", message.to_owned())])
+        };
+        assert_eq!(found, expected, "{app}");
+    }
+}
+
 /// A candidate of `name` from crates.io.
 fn candidate(names: &mut Interner, name: &str, version: &str) -> Candidate {
     Candidate {

@@ -181,7 +181,7 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR1007",
         summary: "version on a workspace crate or member",
-        explanation: "A crate of the same package or a workspace member is part of the workspace, so a version alone does not name another package. Name it with `true`, a feature list, or a table of use keys. To take another package of that name, write its source: `registry`, `git`, or `path`.",
+        explanation: "A crate of the same package or a workspace member is part of the workspace, so a version alone does not name another package. Name it with `true`, a feature list, or a table of use keys. To take another package of that name, write its source: `registry`, `git`, or `path`. Or the entry names a member by `member` or `path`, and the version of that member does not meet `version`. Correct or remove `version`.",
     },
     Code {
         code: "SR1008",

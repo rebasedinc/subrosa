@@ -2325,7 +2325,7 @@ struct Index {
 
 /// The directory of the package named in the key, the first if repeated.
 #[derive(Debug)]
-struct MemberDir;
+pub(crate) struct MemberDir;
 
 impl Query for MemberDir {
     const NAME: &'static str = "MemberDir";

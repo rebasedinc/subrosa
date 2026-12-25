@@ -1011,19 +1011,19 @@ impl Query for Inside {
     }
 }
 
-/// Whether `source` is a path to the directory of one of `members`, from the absolute `root`. Such a path names that
-/// member, as planning reads it, so it constrains no version.
-pub(crate) async fn names_member(
+/// The directory of the one of `members` that `source` is a path to, from the absolute `root`. Such a path names that
+/// member, as planning reads it, so it selects no version.
+pub(crate) async fn names_member<'m>(
     cx: &mut Cx<'_>,
     root: &Path,
-    members: &Paths,
+    members: &'m Paths,
     source: &Source,
-) -> Result<bool, Failure> {
+) -> Result<Option<&'m Path>, Failure> {
     let Source::Path(path) = source else {
-        return Ok(false);
+        return Ok(None);
     };
     let dir = inside(cx, root, path).await?;
-    Ok(members.iter().any(|member| member == Path::new(&dir)))
+    Ok(members.iter().find(|member| *member == Path::new(&dir)))
 }
 
 /// The configuration of a tool, which each crate or member takes from the nearest directory up to the root, as the tool

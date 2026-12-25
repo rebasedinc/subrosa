@@ -1606,10 +1606,12 @@ pub(crate) async fn path_candidate(
     let mut deps = Vec::with_capacity(package.deps.len());
     for dep in &package.deps {
         deps.push(match &dep.target {
-            Target::External(written) if names_member(cx, &root.dir, members, &written.source).await? => Dep {
-                target: Target::Member(written.name),
-                ..dep.clone()
-            },
+            Target::External(written) if names_member(cx, &root.dir, members, &written.source).await?.is_some() => {
+                Dep {
+                    target: Target::Member(written.name),
+                    ..dep.clone()
+                }
+            }
             _ => dep.clone(),
         });
     }

@@ -307,7 +307,9 @@ impl Records {
         });
         let mut named = false;
         for source in (self.outline.settings.patches.iter().map(|patch| &patch.source)).chain(paths) {
-            named |= project::names_member(cx, &root.dir, &self.outline.packages, source).await?;
+            named |= project::names_member(cx, &root.dir, &self.outline.packages, source)
+                .await?
+                .is_some();
         }
         let needs = {
             let names = cx.names().read();

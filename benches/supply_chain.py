@@ -59,6 +59,9 @@ def cargo_deny(result):
         fields = event["fields"]
         if event["type"] != "diagnostic" or fields["severity"] not in ("error", "warning"):
             continue
+        # cargo-deny checks the versions of a crate at the same time. The last one to end decides about this warning.
+        if fields["code"] == "allowed-crate-without-build-script":
+            continue
         rule = (fields.get("advisory") or {}).get("id", fields["code"])
         packages = [g["Krate"] for g in fields.get("graphs", []) if "Krate" in g]
         subject = fields["message"]

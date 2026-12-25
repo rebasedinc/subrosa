@@ -50,9 +50,12 @@ class Projects(unittest.TestCase):
             audit((0, stream, ""), "b" * 64, "file", [])
 
     def test_deny_status(self):
-        """A ban and a license refusal set independent exit bits even when both concern one package."""
+        """A ban and a license refusal set independent exit bits even when both concern one package. A warning that depends on
+        the order of the threads of cargo-deny is no finding, because two runs of one project then differ."""
         fields = {"severity": "error", "graphs": [{"Krate": {"name": "demo", "version": "1.0.0"}}], "message": "policy"}
         events = [{"type": "diagnostic", "fields": {**fields, "code": code}} for code in ("banned", "rejected")]
+        events.append({"type": "diagnostic", "fields": {**fields, "severity": "warning", "graphs": [],
+                                                       "code": "allowed-crate-without-build-script"}})
         events.append({"type": "summary", "fields": {"advisories": {"errors": 0}, "bans": {"errors": 1},
                                                     "licenses": {"errors": 1}, "sources": {"errors": 0}}})
         stderr = "\n".join(map(json.dumps, events))

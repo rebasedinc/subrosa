@@ -690,15 +690,14 @@ fn binding<'v>(view: &'v View, lookup: &Lookup<'v>, owner: &Package, dep: &Dep) 
 
 /// The code name for dependency `dep` on `target`. Uses its rename or target library name, replacing `-` with `_`.
 fn extern_name(target: &Package, dep: &Dep) -> String {
-    let renamed = match &dep.target {
-        Target::Member(name) | Target::External(name, ..) => dep.name != *name,
-        Target::Crate => false,
+    let package = match &dep.target {
+        Target::Member(name) | Target::External(name, ..) => name,
+        Target::Crate => &target.name,
     };
     let library = (target.crates.iter()).find(|krate| matches!(krate.kind.as_str(), "lib" | "proc-macro"));
-    let name = match (renamed, library) {
-        (false, Some(library)) => library.name.as_str(),
-        _ => dep.name.as_str(),
-    };
+    let name = library
+        .filter(|_| dep.name == *package)
+        .map_or(&dep.name, |library| &library.name);
     name.replace('-', "_")
 }
 

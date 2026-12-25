@@ -3259,7 +3259,7 @@ impl Resolver<'_, '_> {
         let mut first: Vec<(Span, usize)> = Vec::new();
         for dep in &package.uses {
             self.cx.cooperate().await;
-            let Some(mut target) = self.target(draft, dep, crates, errors).await? else {
+            let Some(mut target) = self.target((draft, &package.name), dep, crates, errors).await? else {
                 continue;
             };
             if let Target::External(written) = &mut target {
@@ -3468,11 +3468,11 @@ impl Resolver<'_, '_> {
 
     /// Resolves a dependency to exactly one target.
     /// A dependency written with a requirement is external. A bare name is a
-    /// crate of the same package, a member, or a shared requirement. If there
+    /// crate of the same package `package`, that package for its library, a member, or a shared requirement. If there
     /// is no single target, pushes the diagnostic and returns `None`.
     async fn target(
         &mut self,
-        draft: &Draft,
+        (draft, package): (&Draft, &str),
         dep: &Use,
         crates: &[Crate],
         errors: &mut Vec<Diagnostic>,
@@ -3482,7 +3482,11 @@ impl Resolver<'_, '_> {
         // An artifact entry can name a binary of this package. Other entries link only library crates.
         let library =
             |krate: &Crate| krate.kind.is_library() || (dep.spec.artifact.is_some() && krate.kind == CrateKind::Bin);
-        let krate = crates.iter().position(|krate| krate.name == symbol && library(krate));
+        let krate = (crates.iter().position(|krate| krate.name == symbol && library(krate))).or_else(|| {
+            crates
+                .iter()
+                .position(|krate| name == package && krate.kind.is_library())
+        });
         let member = self.member(name).await?.is_some();
         let mut fail = |code, message: String, help: String| {
             errors.push(draft.error(code, dep.span, message, "here").help(help));

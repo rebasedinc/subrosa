@@ -342,11 +342,9 @@ impl Manifest<'_, '_, '_> {
                 let group = std::iter::once(dep).chain(others.iter().copied());
                 let shared = cargo::shared(dep, context.workspace);
                 let target = cargo::member_of(dep, shared, Path::new(member.dir), context);
-                // A dependency of a package on itself names its library, as a test dependency on a crate of the
-                // package. Native has no entry for one with no library.
-                let library = (member.package.crates.iter())
-                    .any(|krate| krate.kind.is_library() && names.text(krate.name) == dep.name);
-                if let Some(target) = target.filter(|target| target.dir == member.dir && !library) {
+                // Native has no entry for a dependency of a package on itself when the package has no library.
+                let library = (member.package.crates.iter()).find(|krate| krate.kind.is_library());
+                if let Some(target) = target.filter(|target| target.dir == member.dir && library.is_none()) {
                     let name = &target.name;
                     let features: Vec<String> = (dep.enabled_features(shared).iter())
                         .map(|feature| format!("`{feature}`"))
@@ -358,16 +356,19 @@ impl Manifest<'_, '_, '_> {
                     explained.push(dep.name.clone());
                     continue;
                 }
-                // A dependency of a package on itself names its library, whose name can differ from that of the package
-                // (servo `net` of `servo-net`).
                 let local_crate = |name: &str| {
                     member.package.crates.iter().any(|krate| {
                         (krate.kind.is_library() || dep.artifact.is_some() && krate.kind == CrateKind::Bin)
                             && names.text(krate.name) == name
                     })
                 };
+                // A dependency of a package on itself has the name of its library, such as `net` of servo `servo-net`,
+                // or it names the package.
                 let member_name = target.map(|target| match target.dir == member.dir {
-                    true => (dep.name.as_str(), false, None),
+                    true if library.is_some_and(|library| names.text(library.name) == dep.name) => {
+                        (dep.name.as_str(), false, None)
+                    }
+                    true => (target.name.as_str(), false, None),
                     false => (target.name.as_str(), local_crate(&target.name), Some(&target.version)),
                 });
                 // A Cargo dependency can share the name of a workspace member or a library of this package.

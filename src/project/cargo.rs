@@ -646,16 +646,6 @@ pub(super) fn read(relative: &Path, bytes: &[u8]) -> Result<CargoManifest, Failu
             ..dep
         }));
     }
-    // A dependency of a package on itself has the name of the package, and it names the library. Cargo gives a library
-    // this name, with `_` for each `-`, so a `[lib]` that repeats it gives no other name.
-    if let Some(CargoPackage { name, .. }) = &manifest.package
-        && manifest.deps.iter().any(|dep| dep.name == *name)
-    {
-        let default = name.replace('-', "_");
-        for target in (manifest.targets.iter_mut()).filter(|target| target.kind.rust_library()) {
-            target.name.take_if(|name| *name == default);
-        }
-    }
     if reader.errors.is_empty() {
         Ok(manifest)
     } else {
@@ -1781,9 +1771,8 @@ fn deps(
         let source = shared.unwrap_or(dep);
         let package = source.package.as_deref().unwrap_or(&dep.name);
         let member = member_of(dep, shared, relative, context);
-        // A dependency of a package on itself names its library, as a native entry names a crate of its package.
-        let name = cx.intern(&dep.name)?;
-        let own = (crates.iter()).position(|krate| krate.kind.is_library() && krate.name == name);
+        // A dependency of a package on itself is one on its library.
+        let own = crates.iter().position(|krate| krate.kind.is_library());
         let target = match (member, own) {
             (Some(member), Some(own)) if Path::new(&member.dir) == relative => Target::Crate(own),
             (Some(member), _) => Target::Member(cx.intern(&member.name)?),
@@ -1844,7 +1833,7 @@ fn deps(
             artifact,
         };
         deps.push(Dep {
-            name,
+            name: cx.intern(&dep.name)?,
             class,
             krate: None,
             target,

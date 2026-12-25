@@ -1254,10 +1254,11 @@ fn an_msrv_check_uses_the_exact_minimum_compiler_and_its_solution() {
 /// Contract: after `sr import`, `sr test` runs each test that `cargo test --workspace` runs. An example and a bench
 /// with `test = true` build with their harness and run. A dev-dependency of a package on itself gives its features to
 /// the tests of the package, also to a test crate with `required-features`, and also through a feature that names the
-/// package (`own/extra`, as agave `rpc` writes it). A proc macro that dev-depends on a member with a feature gives that
-/// feature to the tests of the member. Catches an import that drops `test = true` of an example, a dependency on itself
-/// that the import drops or a feature of it that the load refuses (SR1013), so a test does not compile or does not run,
-/// and a feature of a proc macro that reaches only the host build of the member, so its test silently does not run. Oracle:
+/// package (`own/extra`, as agave `rpc` writes it). The tests link its library by the name of the library. A proc macro
+/// that dev-depends on a member with a feature gives that feature to the tests of the member. Catches an import that
+/// drops `test = true` of an example, a dependency on itself that the import drops or a feature of it that the load
+/// refuses (SR1013), so a test does not compile or does not run, and a feature of a proc macro that reaches only the
+/// host build of the member, so its test silently does not run. Oracle:
 /// `cargo test --workspace` of these files, run by hand with the pinned toolchain, runs these six tests, and each
 /// passes. A locked export must retain the test selection of each example and bench.
 /// The example also needs a feature that only a request on a test dependency supplies.
@@ -1300,7 +1301,7 @@ fn sr_test_runs_the_test_set_of_cargo_test() {
             "own/Cargo.toml",
             package(
                 "own",
-                "\n[features]\nextra = []\ntesting = [\"own/extra\"]\n\n[dev-dependencies]\n\
+                "\n[lib]\nname = \"other\"\n\n[features]\nextra = []\ntesting = [\"own/extra\"]\n\n[dev-dependencies]\n\
                  own = { path = \".\", features = [\"testing\"] }\n\n\
                  [[test]]\nname = \"gated\"\nrequired-features = [\"extra\"]\n",
             ),
@@ -1308,7 +1309,7 @@ fn sr_test_runs_the_test_set_of_cargo_test() {
         ("own/src/lib.rs", extra.to_owned()),
         (
             "own/tests/main.rs",
-            "#[test]\nfn extra_is_on() {\n    assert_eq!(own::extra(), 1);\n}\n".to_owned(),
+            "#[test]\nfn extra_is_on() {\n    assert_eq!(other::extra(), 1);\n}\n".to_owned(),
         ),
         ("own/tests/gated.rs", "#[test]\nfn gated_runs() {}\n".to_owned()),
         (

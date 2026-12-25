@@ -3516,9 +3516,9 @@ impl Walk {
             // A dependency with no rename takes the name of the library of its package, as in Cargo: the package
             // `md-5` names its library `md5`.
             let pkg = &self.pkgs[package];
-            let name = match (own, pkg.lib) {
-                (None, Some(lib)) => link_name(dep.name, pkg.package.name, pkg.package.crates[lib].name),
-                _ => dep.name,
+            let name = match own.or(pkg.lib) {
+                Some(lib) => link_name(dep.name, pkg.package.name, pkg.package.crates[lib].name),
+                None => dep.name,
             };
             match linked.iter().find(|(held, ..)| *held == name) {
                 Some(&(_, other, first)) if other != package => {

@@ -1844,11 +1844,12 @@ fn a_dependency_on_itself_compares_by_its_crate() {
     );
 }
 
-/// Contract: a dependency of a package on itself names its library, whose name can differ from the name of the
-/// package. A `[lib]` that repeats the default name of Cargo gives no other name, so a feature can name the package.
+/// Contract: a dependency of a package on itself gives its library, by the name of the package, by the name of the
+/// library or by a name of its own. A feature can name it too.
 /// Catches an entry that names no crate, member, or shared requirement, so the load of the import fails with SR1006
 /// (servo `components/net`), and a lost entry, so it fails with SR1013 (agave `rpc`). Oracle: the manifests of servo
-/// `components/net` at v0.8.0 and agave `rpc` at 5bb304027, cut to the library, a feature, and the dependency on itself.
+/// `components/net` at v0.8.0 and agave `rpc` at 5bb304027, cut to the library, a feature, and the dependency on itself,
+/// and by hand for the third name.
 #[test]
 fn a_dependency_on_itself_names_its_library() {
     for (package, tables, entry) in [
@@ -1863,6 +1864,12 @@ fn a_dependency_on_itself_names_its_library() {
             "[lib]\nname = \"solana_rpc\"\n\n[features]\nutils = []\ndev = [\"solana-rpc/utils\"]\n\n\
              [dev-dependencies]\nsolana-rpc = { path = \".\", features = [\"dev\"] }\n",
             "solana-rpc = [\"dev\"]",
+        ),
+        (
+            "renamed",
+            "[lib]\nname = \"other\"\n\n[features]\nutils = []\n\n\
+             [dev-dependencies]\nthird = { package = \"renamed\", path = \".\", features = [\"utils\"] }\n",
+            "third = { package = \"renamed\", features = [\"utils\"] }",
         ),
     ] {
         let root = crate::scratch::Scratch::new("import-itself-lib").unwrap();

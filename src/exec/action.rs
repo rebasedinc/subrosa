@@ -1755,7 +1755,9 @@ impl Exec<'_> {
         facts: crate::engine::Value<String>,
         reports: &Path,
     ) -> Result<PathBuf, Failed> {
-        let tree = self.store.path(&view::directory(&facts));
+        // A view of the declarations alone has no lock, because the resolved view failed.
+        let lock = cx.prepare::<view::ServedLock>(&self.project).await.ok();
+        let tree = (self.store).path(&view::directory(&facts, lock.as_deref().map(String::as_str)));
         self.store.hold(&tree);
         let served = tree.join("cargo");
         // The link is new: a running build script can read it, so no later action of this build links it again. An
@@ -1777,7 +1779,8 @@ impl Exec<'_> {
                 let last = self.store.path(&store::last_view(&self.workspace));
                 let budget = cx.runtime().buffers().clone();
                 let published = move || {
-                    let files = view::publish(budget, &tree, &facts, &last)?;
+                    let lock = lock.as_deref().map(String::as_str);
+                    let files = view::publish(budget, &tree, &facts, lock, &last)?;
                     link(&tree, &path).map(|()| files)
                 };
                 cx.runtime().blocking(bytes, published).await

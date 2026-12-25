@@ -155,6 +155,28 @@ impl Query for CargoMetadata {
     }
 }
 
+/// The root `Cargo.lock` that a process of a build reads ([`cargo::lock`]). It needs no index of a registry, so it takes
+/// each package that only the lock rule of Cargo needs from the `Cargo.lock` of the project.
+pub(crate) struct ServedLock;
+
+impl Query for ServedLock {
+    const NAME: &'static str = "ServedLock";
+    type Key = Root;
+    type Value = String;
+
+    async fn compute(cx: &mut Cx<'_>, root: &Root) -> Result<String, Failure> {
+        let facts = cx.get::<Facts>(root).await?;
+        let view = read::shared(&facts).ok_or_else(read::unread)?;
+        Ok(cargo::lock(&view, &held(cx, root).await?))
+    }
+}
+
+/// The root `Cargo.lock` that the project holds. A project with no such file holds no package.
+async fn held(cx: &mut Cx<'_>, root: &Root) -> Result<cargo::HeldLock, Failure> {
+    let bytes = cx.read(&root.dir.join("Cargo.lock")).await?;
+    Ok(bytes.map_or_else(cargo::HeldLock::default, |bytes| cargo::held(&bytes)))
+}
+
 /// The path and content digest of each exported file, in path order.
 /// Export uses registry metadata when the store lacks a source tree. It needs no compiler.
 /// SR3014 means that the project has no Cargo form.
@@ -187,8 +209,7 @@ pub(crate) async fn exported<T>(
     let view = read::read(&cx.get::<Sourced>(root).await?).ok_or_else(read::unread)?;
     let test = cx.get::<project::TestTable>(root).await?;
     let profiles = cargo::export::profiles(cx.names(), &records.outline.settings).map_err(crate::engine::resource)?;
-    let held = cx.read(&root.dir.join("Cargo.lock")).await?;
-    let held = held.map_or_else(cargo::HeldLock::default, |bytes| cargo::held(&bytes));
+    let held = held(cx, root).await?;
     let locks = records.locks.iter().map(|lock| &**lock);
     Ok(render(
         &view,
@@ -270,7 +291,13 @@ impl Records {
             records.locks.push(cx.get::<Replayed>(&(root.clone(), domain)).await?);
             records.requests.push(cx.get::<Request>(&(root.clone(), domain)).await?);
         }
-        let mut dirs: Vec<String> = (records.locks.iter().flat_map(|lock| &lock.packages))
+        records.read_paths(cx, root).await?;
+        Ok(records)
+    }
+
+    /// Reads each path package that the locks name.
+    async fn read_paths(&mut self, cx: &mut Cx<'_>, root: &Root) -> Result<(), Failure> {
+        let mut dirs: Vec<String> = (self.locks.iter().flat_map(|lock| &lock.packages))
             .filter_map(|record| match identity_of(&record.identity)?.2 {
                 Source::Path(dir) => Some(dir),
                 _ => None,
@@ -278,15 +305,15 @@ impl Records {
             .collect();
         dirs.sort();
         dirs.dedup();
-        records.paths = Vec::with_capacity(dirs.len());
+        self.paths = Vec::with_capacity(dirs.len());
         for dir in dirs {
             let key = (
                 root.dir.clone(),
                 PathBuf::from(project::inside(cx, &root.dir, &dir).await?),
             );
-            records.paths.push((dir, cx.get::<Dependency>(&key).await?));
+            self.paths.push((dir, cx.get::<Dependency>(&key).await?));
         }
-        Ok(records)
+        Ok(())
     }
 
     /// Replaces the native locks when Cargo needs to resolve the graph and returns whether it did so.
@@ -326,6 +353,7 @@ impl Records {
                     *lock = cx.get::<crate::resolve::CargoLock>(&(root.clone(), domain)).await?;
                 }
             }
+            self.read_paths(cx, root).await?;
         }
         Ok(needs)
     }
@@ -401,13 +429,14 @@ impl Records {
     }
 }
 
-/// Publishes view directory `tree` from `facts`. Includes facts and generated Cargo files under
-/// `cargo/`, using flat names ([`cargo::flat`]). The writer of the trees of the store makes each file read-only, and
-/// one rename publishes the directory. When another operation publishes it first, its tree stays, with the same
-/// bytes. The writer takes the rules of this host alone, so each member that the host holds publishes. `last` names
-/// the last view of the workspace that this build of subrosa published. Its files are this render of its facts. Equal file
-/// bytes use no new blocks. macOS clones the previous view directory in one call. Other hosts use hard links. Gives each
-/// file that the publication wrote, for the flush of its operation ([`archive::Writer::publish`]).
+/// Publishes view directory `tree` from `facts` and `lock`, its root `Cargo.lock`. Includes facts and generated Cargo
+/// files under `cargo/`, using flat names ([`cargo::flat`]). The writer of the trees of the store makes each file
+/// read-only, and one rename publishes the directory. When another operation publishes it first, its tree stays, with
+/// the same bytes. The writer takes the rules of this host alone, so each member that the host holds publishes. `last`
+/// names the last view of the workspace that this build of subrosa published. Its files are this render of its facts and
+/// its lock. Equal file bytes use no new blocks. macOS clones the previous view directory in one call. Other hosts use
+/// hard links. Gives each file that the publication wrote, for the flush of its operation
+/// ([`archive::Writer::publish`]).
 ///
 /// # Errors
 ///
@@ -416,6 +445,7 @@ pub(crate) fn publish(
     budget: crate::sys::rt::Budget,
     tree: &Path,
     facts: &str,
+    lock: Option<&str>,
     last: &Path,
 ) -> io::Result<Vec<PathBuf>> {
     let refused = |refused| match refused {
@@ -427,10 +457,13 @@ pub(crate) fn publish(
     };
     let before = store::previous_view(last);
     let kept: FastMap<String, String> = (before.as_ref())
-        .and_then(|dir| std::fs::read_to_string(dir.join("facts")).ok())
-        .and_then(|facts| Some(cargo::served(&read::read(&facts)?).into_iter().collect()))
+        .and_then(|dir| {
+            let lock = std::fs::read_to_string(dir.join("cargo/Cargo.lock")).ok();
+            let facts = std::fs::read_to_string(dir.join("facts")).ok()?;
+            Some(cargo::served(&read::read(&facts)?, lock).into_iter().collect())
+        })
         .unwrap_or_default();
-    let files = cargo::served(&read::shared(facts).unwrap_or_default());
+    let files = cargo::served(&read::shared(facts).unwrap_or_default(), lock.map(str::to_owned));
     let mut writer = archive::Writer::new(budget, parent, name, String::new(), u64::MAX)?.local();
     // On macOS one clone takes `cargo/` of the last view, with no file that changed or went.
     #[cfg(target_os = "macos")]
@@ -495,9 +528,9 @@ fn written(writer: &mut archive::Writer, path: &str, text: &str) -> Result<(), R
     writer.entry(file).and_then(|()| writer.data(text.as_bytes()))
 }
 
-/// The store directory of the view of `facts`.
-pub(crate) fn directory(facts: &str) -> String {
-    store::view_dir(facts.lines().next().unwrap_or_default())
+/// The store directory of the view of `facts` that serves `lock`.
+pub(crate) fn directory(facts: &str, lock: Option<&str>) -> String {
+    store::view_dir(&[facts.lines().next().unwrap_or_default(), lock.unwrap_or_default()].concat())
 }
 
 /// Digest of a build-time subrosa answer, keyed by root, kind, and name. Uses [`cargo::Ask::text`]'s
@@ -521,11 +554,11 @@ impl Query for Answer {
             let toolchain = project::toolchain(cx, root).await?;
             return Ok(Some(B3::of(cargo::version(&toolchain.release).as_bytes())));
         }
+        if *look == Look::Served && name == "Cargo.lock" {
+            return Ok(Some(B3::of(cx.get::<ServedLock>(root).await?.as_bytes())));
+        }
         // The observed answer must use the same declarations as the action that read it.
-        let workspace = match look {
-            Look::Served => name != "Cargo.lock",
-            _ => cargo::Ask::workspace_query(name),
-        };
+        let workspace = *look == Look::Served || cargo::Ask::workspace_query(name);
         let facts = if workspace {
             cx.get::<CargoWorkspace>(&(root.clone(), false)).await?
         } else {

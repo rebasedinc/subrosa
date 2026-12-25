@@ -124,7 +124,7 @@ fn cleanup_preserves_each_reused_view_file() {
         let store = store(&format!("shared-{case}"));
         let parent = store.join("src-v1");
         let (view, last, blocked) = (parent.join("published"), parent.join("last"), parent.join("blocked"));
-        let mut published = crate::view::publish(budget.clone(), &view, facts, &last).unwrap();
+        let mut published = crate::view::publish(budget.clone(), &view, facts, Some("lock"), &last).unwrap();
         published.sort();
         let mut files = vec![view.join("facts")];
         files.extend((fs::read_dir(view.join("cargo")).unwrap()).map(|entry| entry.unwrap().path()));
@@ -135,7 +135,7 @@ fn cleanup_preserves_each_reused_view_file() {
         let bytes = fs::read(&source).unwrap();
         match case {
             "lost" => {
-                let lost = crate::view::publish(budget.clone(), &view, facts, &last).unwrap();
+                let lost = crate::view::publish(budget.clone(), &view, facts, Some("lock"), &last).unwrap();
                 assert_eq!(lost, Vec::<PathBuf>::new());
             }
             _ => {
@@ -164,16 +164,16 @@ fn cleanup_preserves_each_reused_view_file() {
     }
 }
 
-/// Contract: a view that starts from the last view holds each file of its facts, as a view of those
-/// facts alone holds it. On macOS, one clone takes each file of the last view that stayed. Catches a clone that takes
-/// no file, and a file of the last view that changed but stays. Oracle: the view of the same facts with no last view,
-/// which writes each file, and the view of the first facts.
+/// Contract: a view that starts from the last view holds each file of its facts and its lock, as a view of those
+/// alone holds it. On macOS, one clone takes each file of the last view that stayed. Catches a clone that takes
+/// no file, and a file of the last view that changed but stays. Oracle: the view of the same facts and lock with no last
+/// view, which writes each file, and the views before it.
 #[test]
 fn a_view_from_the_last_view_holds_the_files_of_its_facts() {
     let budget = crate::sys::rt::Runtime::new()
         .unwrap()
         .run(async |context| context.buffers().clone());
-    // An edition changes the `Cargo.toml` of the view, and its `Cargo.lock` stays.
+    // An edition changes the `Cargo.toml` of the view alone, and a lock its `Cargo.lock` alone.
     let facts = |edition: &str| {
         format!(
             "{{\"type\":\"package\",\"name\":\"app\",\"dir\":\"\",\"domain\":\"default\",\"version\":\"0.1.0\",\
@@ -195,19 +195,23 @@ fn a_view_from_the_last_view_holds_the_files_of_its_facts() {
         files.sort();
         files
     };
-    let publish = |view: &str, edition: &str, last: &str| {
-        crate::view::publish(budget.clone(), &parent.join(view), &facts(edition), &parent.join(last)).unwrap();
+    let publish = |view: &str, edition: &str, lock: &str, last: &str| {
+        let (view, last) = (parent.join(view), parent.join(last));
+        crate::view::publish(budget.clone(), &view, &facts(edition), Some(lock), &last).unwrap();
     };
-    publish("one", "2021", "last");
-    publish("two", "2024", "last");
-    publish("alone", "2024", "none");
-    let (one, two) = (files("one"), files("two"));
-    let kept: Vec<&str> = (one.iter())
-        .filter(|file| two.contains(file))
-        .map(|(name, _)| name.as_str())
-        .collect();
-    assert_eq!((one.len(), kept), (2, vec!["Cargo.lock"]));
-    assert_eq!(two, files("alone"));
+    publish("one", "2021", "a", "last");
+    publish("two", "2024", "a", "last");
+    publish("three", "2024", "b", "last");
+    publish("alone", "2024", "b", "none");
+    let kept = |one: &str, two: &str| {
+        let (one, two) = (files(one), files(two));
+        assert_eq!((one.len(), two.len()), (2, 2));
+        let same = one.into_iter().filter(|file| two.contains(file));
+        same.map(|(name, _)| name).collect::<Vec<_>>()
+    };
+    assert_eq!(kept("one", "two"), ["Cargo.lock"]);
+    assert_eq!(kept("two", "three"), ["Cargo.toml"]);
+    assert_eq!(files("three"), files("alone"));
     fs::remove_dir_all(&store).unwrap();
 }
 

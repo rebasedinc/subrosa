@@ -1903,6 +1903,8 @@ pub const QUERIES: &[Kind] = &[
     Kind::of::<crate::exec::Editor>(),
     Kind::of::<crate::view::Facts>(),
     Kind::of::<crate::view::CargoWorkspace>(),
+    Kind::of::<crate::view::CargoMetadata>(),
+    Kind::of::<crate::view::ServedLock>(),
     Kind::of::<crate::view::Answer>(),
     Kind::of::<crate::view::Export>(),
     Kind::of::<crate::view::Sourced>(),

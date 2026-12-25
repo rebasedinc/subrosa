@@ -1199,17 +1199,15 @@ fn members(view: &View) -> Members<'_> {
 }
 
 /// Workspace Cargo files served to traced processes, keyed by root-relative path with text. Includes
-/// root and member `Cargo.toml` files and root `Cargo.lock`.
-pub(crate) fn served(view: &View) -> Vec<(String, String)> {
+/// root and member `Cargo.toml` files and `lock`, the root `Cargo.lock` ([`lock`]).
+pub(crate) fn served(view: &View, lock: Option<String>) -> Vec<(String, String)> {
     let members = members(view);
     let mut files: Vec<(String, String)> = (view.packages.iter())
         .filter(|package| package.member && !package.dir.is_empty())
         .map(|package| (format!("{}/Cargo.toml", package.dir), member(&members, package)))
         .collect();
     files.push(("Cargo.toml".to_owned(), workspace(view, &members)));
-    if !view.unresolved {
-        files.push(("Cargo.lock".to_owned(), lock(view)));
-    }
+    files.extend(lock.map(|lock| ("Cargo.lock".to_owned(), lock)));
     files
 }
 
@@ -1238,11 +1236,10 @@ pub(crate) fn logical(path: &Path) -> Option<String> {
     (flat(&logical).as_deref() == Some(name)).then_some(logical)
 }
 
-/// The text of the Cargo file `name` that subrosa serves, from `view`, or `None` when subrosa serves no such file.
+/// The text of the `Cargo.toml` `name` that subrosa serves, from `view`, or `None` when subrosa serves no such file.
 pub(crate) fn file(view: &View, name: &str) -> Option<String> {
     let members = members(view);
     match name {
-        "Cargo.lock" => (!view.unresolved).then(|| lock(view)),
         "Cargo.toml" => Some(workspace(view, &members)),
         _ => {
             let dir = name.strip_suffix("/Cargo.toml")?;
@@ -2211,9 +2208,11 @@ pub(crate) fn held(bytes: &[u8]) -> HeldLock {
     }
 }
 
-/// Root `Cargo.lock`, format 4: each member and each record of each `default` solution once.
-fn lock(view: &View) -> String {
-    text(locked(view, &[]), 4, crate::NAME)
+/// The text of the root `Cargo.lock` that a process of a build reads: the packages of `view`, and each one that only the
+/// lock rule of Cargo needs, as the `Cargo.lock` `held` of the project binds it. A nested Cargo compares its own text
+/// with this one, and writes a text that differs into the checkout.
+pub(crate) fn lock(view: &View, held: &HeldLock) -> String {
+    lock_text(locked(view, &held.packages), held, 4)
 }
 
 /// The packages of the root `Cargo.lock`: each member, then each record of each `default` solution once, by its

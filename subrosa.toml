@@ -244,8 +244,3 @@ fuzzing = []
 [test]
 timeout = 600
 slow = 60
-
-# These tests need the checkout's admission service to themselves. Reserve the runner before starting each test.
-[test.groups.machine-lease]
-tests = ["test:*::machine_lease_*"]
-cores = "all"

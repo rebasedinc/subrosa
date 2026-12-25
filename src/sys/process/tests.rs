@@ -1389,8 +1389,7 @@ const PARENT: &str = "SUBROSA_PROCESS_TEST_PARENT";
 /// then writes the CPU time that the system counted for the descendant. The tree holds at least that. Load changes
 /// the wall time of the loop, not its CPU time. A sleep uses almost none of its wall time.
 #[test]
-fn machine_lease_the_cpu_time_of_a_tree_holds_its_descendants() {
-    // Two clients run CPU-bound descendants together. Reserve the runner before starting their deadlines.
+fn the_cpu_time_of_a_tree_holds_its_descendants() {
     let scratch = crate::scratch::Scratch::new("process-cpu").unwrap();
     #[cfg(unix)]
     let (busy, idle) = (

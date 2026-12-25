@@ -3334,7 +3334,7 @@ fn github_results<'a, const N: usize>(stderr: &'a str, checks: [&str; N]) -> [&'
 /// Reuse the script compile so the five-second checkpoint does not depend on compiler speed.
 /// The script waits six seconds after an input change. Both crates wait for the script.
 #[test]
-fn machine_lease_a_slow_ci_check_prints_a_plain_checkpoint() {
+fn own_machine_a_slow_ci_check_prints_a_plain_checkpoint() {
     let scratch = required("ci-checkpoint", r#"["check"]"#);
     scratch.write(
         "util/build.rs",

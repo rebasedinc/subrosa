@@ -506,9 +506,9 @@ fn the_doctests_get_the_test_dependencies_also_with_test_false() {
 /// its token, and a grant above `jobs`. Oracle: with two jobs, the one case of `a` holds its token for 1 s, and `b`
 /// starts with the other. No other request waits when `a` ends. Each of the six cases of `b` marks itself running for
 /// 500 ms, then counts the marks of its binary: two after `a` ends, and never more, by hand.
-/// The grant of `b` grows to two tokens, which needs two CPU slots. The machine lease keeps both slots available.
+/// The grant of `b` grows to two tokens, which needs two CPU slots. Its own machine keeps both slots available.
 #[test]
-fn machine_lease_a_test_harness_grows_its_grant_when_a_token_comes_free() {
+fn own_machine_a_test_harness_grows_its_grant_when_a_token_comes_free() {
     let scratch = Scratch::new("test-threads");
     scratch.write(
         "subrosa.toml",
@@ -866,7 +866,7 @@ fn a_case_runs_sr_while_its_body_holds_each_thread() {
 /// nested request to the machine for capacity that its own caller holds: under the exclusive reservation of a bench, it
 /// waits until the bench stops it after 120 s. Oracle: the nested `sr check` passes, so the bench passes.
 #[test]
-fn machine_lease_a_nested_sr_without_its_variable_uses_the_reservation_of_its_caller() {
+fn own_machine_a_nested_sr_without_its_variable_uses_the_reservation_of_its_caller() {
     let scratch = Scratch::new("nested-bench");
     let inner = Scratch::new("nested-bench-inner");
     let pin = pinned::channel();
@@ -1026,10 +1026,10 @@ fn a_first_link_after_a_check_reserves_its_libraries() {
 /// final files of the build, and a final file that is not there when the test runs it. Oracle: the build script of
 /// `app` waits until the test of `util` runs the binary `util` and writes its mark, so the build ends only when that
 /// test ran first. Without the overlap, the script stops waiting after 20 s and fails the build.
-/// The build script of `app` holds one CPU slot, and the test of `util` needs another. The machine lease keeps both
+/// The build script of `app` holds one CPU slot, and the test of `util` needs another. Its own machine keeps both
 /// slots available.
 #[test]
-fn machine_lease_a_test_binary_runs_once_its_link_ends() {
+fn own_machine_a_test_binary_runs_once_its_link_ends() {
     let scratch = Scratch::new("test-overlap");
     scratch.write(
         "util/src/main.rs",
@@ -1092,7 +1092,6 @@ fn a_test_ends_each_sr_that_it_started() {
         }
         return;
     }
-    // A Scratch here would hold the machine lease that the inner run needs.
     let gate = std::env::temp_dir().join(format!("sr-left-{}.lock", std::process::id()));
     let release = fs::File::create(&gate).unwrap();
     release.lock().unwrap();
@@ -1154,7 +1153,7 @@ pub(super) fn settled(store: &Path) {
 /// `--bench`. Oracle: each bench takes a lock file, which a second bench at once cannot create, and the build script of
 /// `zslow`, whose bench comes last, fails when a bench ran before its end. The benches of `util` link first.
 #[test]
-fn machine_lease_sr_bench_runs_each_bench_alone_after_the_build() {
+fn own_machine_sr_bench_runs_each_bench_alone_after_the_build() {
     let scratch = Scratch::new("bench");
     let root = format!(
         "[workspace]\nmembers = [\"util\", \"app\", \"zslow\"]\n\n[toolchain]\nchannel = \"{}\"\n",
@@ -2786,10 +2785,10 @@ fn the_longest_case_starts_first_and_its_run_first() {
 /// alone, `ignored` is ignored, `--skip other` keeps `other` out, and the doctest of `a&b.rs` passes. Only each `time`
 /// varies, so the oracle compares it as `T`. In GitHub Actions, the step summary gives the row of SR5077 for each failed
 /// case, and no row for the flaky case.
-/// The expected text of `fails` is that of a harness with two threads, which needs two CPU slots. The machine lease
+/// The expected text of `fails` is that of a harness with two threads, which needs two CPU slots. Its own machine
 /// keeps both slots available.
 #[test]
-fn machine_lease_a_junit_report_names_each_case_of_each_run() {
+fn own_machine_a_junit_report_names_each_case_of_each_run() {
     let scratch = Scratch::new("junit");
     let root = format!(
         "[workspace]\nmembers = [\"app\"]\n\n[toolchain]\nchannel = \"{}\"\n\n[test]\nreuse = false\nretries = 1\n",
@@ -2955,9 +2954,9 @@ fn a_case_binds_a_socket_where_cargo_test_binds_it() {
 /// that takes one token. Oracle: the written contract of `threads` and `cores`. Each grouped case fails when another
 /// grouped case runs at once ([`grouped_cases`]). The case `meets` of each binary waits up to 30 s for the mark of the
 /// other, so the two binaries run at once.
-/// The two cases `meets` need two CPU slots at one time. The machine lease keeps both slots available.
+/// The two cases `meets` need two CPU slots at one time. Its own machine keeps both slots available.
 #[test]
-fn machine_lease_a_group_bounds_its_cases_across_binaries() {
+fn own_machine_a_group_bounds_its_cases_across_binaries() {
     let meets = "\n#[test]\nfn meets() {\n    let marks = marks(\"meets\");\n    \
                  std::fs::write(marks.join(env!(\"CARGO_CRATE_NAME\")), \"\").unwrap();\n    \
                  let end = std::time::Instant::now() + std::time::Duration::from_secs(30);\n    \
@@ -3144,10 +3143,10 @@ fn the_thread_bound_holds_across_binaries() {
 /// Each binary first marks its quick case. Its last case waits for the other binary's mark.
 /// With two slots, the second binary can start only after the first returns a token and its share of the thread cap.
 /// Run once with a job limit and once with the same limit on test threads.
-/// The case `b_hold` of one binary holds one CPU slot, and the other binary needs another. The machine lease keeps both
+/// The case `b_hold` of one binary holds one CPU slot, and the other binary needs another. Its own machine keeps both
 /// slots available.
 #[test]
-fn machine_lease_a_grant_gives_back_each_token_that_its_cases_do_not_use() {
+fn own_machine_a_grant_gives_back_each_token_that_its_cases_do_not_use() {
     let more = "\n#[test]\nfn a_quick() {\n    \
                 std::fs::write(marks(\"quick\").join(env!(\"CARGO_CRATE_NAME\")), \"\").unwrap();\n}\n\n\
                 #[test]\nfn b_hold() {\n    let marks = marks(\"quick\");\n    \
@@ -3190,7 +3189,7 @@ fn machine_lease_a_grant_gives_back_each_token_that_its_cases_do_not_use() {
 /// keeps one token, so the other binary runs, and the run ends before the test reaps the member at 30 s.
 #[cfg(target_os = "macos")]
 #[test]
-fn machine_lease_the_last_case_of_a_grant_leaves_only_the_token_of_a_cleanup() {
+fn own_machine_the_last_case_of_a_grant_leaves_only_the_token_of_a_cleanup() {
     use std::os::unix::process::CommandExt;
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     assert!(
@@ -3906,10 +3905,10 @@ fn a_run_of_doctests_asks_for_the_tokens_that_its_last_run_used() {
 /// `--test-threads=1` gives the test runs one thread, and the case `holds` of the library sleeps 6 s on it. On the
 /// second run, the run unit with the longest case starts first, so the doctests wait about 6 s for their grant. Their
 /// record of the run lasts more than 5 s more than the time of their note.
-/// The run of the library and the run of the doctests hold two CPU slots at one time. The machine lease keeps both
+/// The run of the library and the run of the doctests hold two CPU slots at one time. Its own machine keeps both
 /// slots available.
 #[test]
-fn machine_lease_a_run_that_waits_for_its_grant_records_the_time_of_its_processes() {
+fn own_machine_a_run_that_waits_for_its_grant_records_the_time_of_its_processes() {
     let scratch = Scratch::new("doctest-wait");
     scratch.root(&["util"], "[test]\nreuse = false\n");
     let lib = "/// ```\n/// util::a();\n/// ```\npub fn a() {}\n\n\

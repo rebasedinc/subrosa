@@ -14,12 +14,13 @@ pub(crate) use machine::helper_program;
 pub(crate) use machine::memory_root;
 #[cfg(unix)]
 pub(crate) use machine::private_root;
+pub use machine::process_namespace;
 #[cfg(target_os = "macos")]
 pub use machine::short_temporary;
 pub(crate) use machine::{
     Holder, ROOT as ADMISSION_ROOT, capacity, chosen_root, flush, holders, installed, memory, record, waiting,
 };
-pub(crate) use machine::{coordinator, independent, process_namespace};
+pub(crate) use machine::{coordinator, independent};
 mod tokens;
 mod trace;
 

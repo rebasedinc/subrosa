@@ -20,7 +20,7 @@ use std::process::Command;
 /// `holder` holds each CPU slot. The SR5029 of the build of `waiter` names the process, the slots, and the directory
 /// of `sr bench`. After the test kills the service, both commands pass, and the program of `waiter` prints `hi`.
 #[test]
-fn machine_lease_a_wait_for_the_machine_names_its_holder_and_outlives_the_service() {
+fn own_machine_a_wait_for_the_machine_names_its_holder_and_outlives_the_service() {
     use std::{
         io::BufRead,
         time::{Duration, Instant},
@@ -99,11 +99,11 @@ fn machine_lease_a_wait_for_the_machine_names_its_holder_and_outlives_the_servic
 }
 
 /// Seeds a native case estimate from the planned test harness and its case name.
-fn seed_case_peaks(fixture: &Scratch, root: &Path, names: &[&str]) -> PathBuf {
+fn seed_case_peaks(fixture: &Scratch, names: &[&str]) -> PathBuf {
     use subrosa::format::admission::{self, Measure, Message, Sample, Unit, Work};
 
     use super::json::Json;
-    let mut cmd = fixture.command(&[
+    let plan = bounded(&mut fixture.command(&[
         "build",
         "--plan",
         "--profile",
@@ -114,8 +114,7 @@ fn seed_case_peaks(fixture: &Scratch, root: &Path, names: &[&str]) -> PathBuf {
         "util",
         "--format",
         "json",
-    ]);
-    let plan = bounded(cmd.env("SUBROSA_ADMISSION", root));
+    ]));
     assert!(plan.status.success(), "{}", String::from_utf8_lossy(&plan.stderr));
     let stdout = String::from_utf8(plan.stdout).unwrap();
     let units: Vec<_> = super::records(&stdout, "unit")
@@ -145,8 +144,9 @@ fn seed_case_peaks(fixture: &Scratch, root: &Path, names: &[&str]) -> PathBuf {
         })
         .collect();
     settled(&fixture.0.join("store"));
-    scratch::end_services(root).unwrap();
-    let namespace = fs::read_dir(root).unwrap().next().unwrap().unwrap().path();
+    let (_, root) = scratch::admission().unwrap();
+    scratch::end_services(&root).unwrap();
+    let namespace = admission_namespaces().remove(0);
     fs::write(
         namespace.join("history"),
         admission::write(&Message::History(samples)).unwrap(),
@@ -159,7 +159,7 @@ fn seed_case_peaks(fixture: &Scratch, root: &Path, names: &[&str]) -> PathBuf {
 /// A recorded peak above capacity makes the test process run alone without allocating that memory in the fixture.
 /// The held compiler leaves other CPU slots free. On one core even the input check must wait for CPU.
 #[test]
-fn a_cached_test_needs_process_memory_only_if_it_runs() {
+fn own_machine_a_cached_test_needs_process_memory_only_if_it_runs() {
     use std::time::{Duration, Instant};
 
     let test = Scratch::new("cached-admission");
@@ -168,29 +168,23 @@ fn a_cached_test_needs_process_memory_only_if_it_runs() {
         "[package]\nname = \"util\"\n[crates.util]\nkind = \"lib\"\ndoctest = false\n",
     );
     test.write("util/src/lib.rs", "#[test] fn sum() { assert_eq!(2 + 2, 4); }\n");
-    let root = test.0.parent().unwrap().join("m");
-    let run = |fixture: &Scratch, args: &[&str]| {
-        let mut command = fixture.command(args);
-        command.env("SUBROSA_ADMISSION", &root);
-        command
-    };
     let args = ["--format", "json", "test", "-p", "util"];
-    let first = bounded(&mut run(&test, &args));
+    let first = bounded(&mut test.command(&args));
     assert_eq!(
         first.status.code(),
         Some(0),
         "{}",
         String::from_utf8_lossy(&first.stderr)
     );
-    seed_case_peaks(&test, &root, &["sum"]);
+    seed_case_peaks(&test, &["sum"]);
 
     let holder = Scratch::new("held-compile");
     let mut gate = Gate::new(&holder);
-    let mut build = reaped::Reaped(Some(run(&holder, &["build", "-j", "1"]).spawn().unwrap()));
+    let mut build = reaped::Reaped(Some(holder.command(&["build", "-j", "1"]).spawn().unwrap()));
     gate.reached();
     let start = |name: &str, extra: &[&str]| {
         let log = test.0.join(name);
-        let mut command = run(&test, &args);
+        let mut command = test.command(&args);
         let child = command
             .args(extra)
             .stdout(fs::File::create(&log).unwrap())
@@ -222,7 +216,7 @@ fn a_cached_test_needs_process_memory_only_if_it_runs() {
             "util/src/lib.rs",
             &format!("#[test] fn light() {{ std::fs::write({result:?}, b\"fresh\").unwrap(); }}"),
         );
-        let light = bounded(&mut run(&light, &args));
+        let light = bounded(&mut light.command(&args));
         assert_eq!(
             light.status.code(),
             Some(0),
@@ -242,7 +236,6 @@ fn a_cached_test_needs_process_memory_only_if_it_runs() {
             Some(0)
         );
     }
-    scratch::end_services(&root).unwrap();
     assert!(!cached_state.contains(memory), "{cached_state}");
     if !one_cpu {
         assert!(cached_state.contains(r#""origin":"this machine""#), "{cached_state}");
@@ -255,17 +248,11 @@ fn a_cached_test_needs_process_memory_only_if_it_runs() {
 /// At one job, a blocked heavy case lets a light case of the same binary finish beside another root.
 /// The heavy case runs after the holder exits. Each case takes the same native lock to check the local limit.
 #[test]
-fn a_light_case_finishes_before_a_blocked_case_of_the_same_command() {
+fn own_machine_a_light_case_finishes_before_a_blocked_case_of_the_same_command() {
     use std::time::{Duration, Instant};
 
     let cases = Scratch::new("one-place-cases");
     let holder = Scratch::new("one-place-holder");
-    let namespace = cases.0.parent().unwrap().join("m");
-    let run = |fixture: &Scratch, args: &[&str]| {
-        let mut command = fixture.command(args);
-        command.env("SUBROSA_ADMISSION", &namespace);
-        command
-    };
     let args = ["--format", "json", "test", "-p", "util", "-j", "1"];
     let manifest = "[package]\nname = \"util\"\n[crates.util]\nkind = \"lib\"\ndoctest = false\n";
     let [heavy, light, lock] = ["heavy", "light", "lock"].map(|name| cases.0.join("store").join(name));
@@ -327,15 +314,14 @@ fn a_light_case_finishes_before_a_blocked_case_of_the_same_command() {
         }}"#
         ),
     );
-    let mut first = run(&cases, &args);
-    let warm = bounded(first.arg("test:a_heavy_00"));
+    let warm = bounded(cases.command(&args).arg("test:a_heavy_00"));
     assert!(warm.status.success(), "{}", String::from_utf8_lossy(&warm.stderr));
     let names: Vec<_> = names.iter().map(String::as_str).collect();
-    let directory = seed_case_peaks(&cases, &namespace, &names);
+    let directory = seed_case_peaks(&cases, &names);
     fs::remove_file(&heavy).unwrap();
-    let mut other = reaped::Reaped(Some(run(&holder, &args).spawn().unwrap()));
+    let mut other = reaped::Reaped(Some(holder.command(&args).spawn().unwrap()));
     started(other.0.as_mut().unwrap(), &holding);
-    let mut both = reaped::Reaped(Some(run(&cases, &args).arg("--verify-reuse").spawn().unwrap()));
+    let mut both = reaped::Reaped(Some(cases.command(&args).arg("--verify-reuse").spawn().unwrap()));
     let end = Instant::now() + Duration::from_secs(12);
     while !light.exists() {
         assert!(!heavy.exists(), "the heavy case started beside the holder");
@@ -364,21 +350,14 @@ fn a_light_case_finishes_before_a_blocked_case_of_the_same_command() {
         );
     }
     assert!(heavy.is_file(), "the heavy case must run after the holder exits");
-    scratch::end_services(&namespace).unwrap();
 }
 
 /// At one job, a ready case in another binary can finish while the first binary waits for memory.
 /// A saved failure puts the heavy binary first. Its body needs the holder's native lock.
 #[test]
-fn a_light_case_in_a_second_binary_finishes_during_the_first_binarys_memory_wait() {
+fn own_machine_a_light_case_in_a_second_binary_finishes_during_the_first_binarys_memory_wait() {
     let cases = Scratch::new("two-binary-cases");
     let holder = Scratch::new("two-binary-holder");
-    let root = cases.0.parent().unwrap().join("m");
-    let run = |fixture: &Scratch, args: &[&str]| {
-        let mut command = fixture.command(args);
-        command.env("SUBROSA_ADMISSION", &root);
-        command
-    };
     let (heavy, light) = (cases.0.join("store/heavy"), cases.0.join("store/light"));
     let (holding, release) = (holder.0.join("store/holding"), holder.0.join("store/release"));
     let lock = holder.0.join("store/held.lock");
@@ -417,13 +396,13 @@ fn a_light_case_in_a_second_binary_finishes_during_the_first_binarys_memory_wait
         ),
     );
     let args = ["--format", "json", "test", "-j", "1"];
-    let warm = bounded(&mut run(&cases, &args));
+    let warm = bounded(&mut cases.command(&args));
     assert!(!warm.status.success());
     fs::remove_file(&light).unwrap();
-    seed_case_peaks(&cases, &root, &["heavy"]);
-    let mut other = reaped::Reaped(Some(run(&holder, &args).args(["-p", "util"]).spawn().unwrap()));
+    seed_case_peaks(&cases, &["heavy"]);
+    let mut other = reaped::Reaped(Some(holder.command(&args).args(["-p", "util"]).spawn().unwrap()));
     started(other.0.as_mut().unwrap(), &holding);
-    let mut both = reaped::Reaped(Some(run(&cases, &args).arg("--verify-reuse").spawn().unwrap()));
+    let mut both = reaped::Reaped(Some(cases.command(&args).arg("--verify-reuse").spawn().unwrap()));
     let end = std::time::Instant::now() + std::time::Duration::from_secs(12);
     while !light.exists() {
         assert!(
@@ -443,24 +422,17 @@ fn a_light_case_in_a_second_binary_finishes_during_the_first_binarys_memory_wait
         );
     }
     assert_eq!(fs::read(&heavy).unwrap(), b"heavy");
-    scratch::end_services(&root).unwrap();
 }
 
 /// Two worktrees can each run a case on local CPU quota. Each case keeps its machine memory until native cleanup.
 /// An exclusive benchmark must see both holders and must acquire both case locks after one exit and one cancellation.
 #[test]
-fn machine_lease_live_test_memory_survives_cpu_handoff_and_cancel() {
+fn own_machine_live_test_memory_survives_cpu_handoff_and_cancel() {
     use std::time::{Duration, Instant};
 
     let left = Scratch::new("case-memory-left");
     let right = Scratch::new("case-memory-right");
     let probe = Scratch::new("case-memory-probe");
-    let root = left.0.parent().unwrap().join("m");
-    let run = |fixture: &Scratch, args: &[&str]| {
-        let mut command = fixture.command(args);
-        command.env("SUBROSA_ADMISSION", &root);
-        command
-    };
     let start = |fixture: &Scratch| {
         fixture.write(
             "util/subrosa.toml",
@@ -477,7 +449,8 @@ fn machine_lease_live_test_memory_survives_cpu_handoff_and_cancel() {
                  std::thread::sleep(std::time::Duration::from_millis(10));\n    }}\n}}\n"
             ),
         );
-        let mut child = reaped::Reaped(Some(run(fixture, &["test", "-p", "util", "-j", "1"]).spawn().unwrap()));
+        let mut test = fixture.command(&["test", "-p", "util", "-j", "1"]);
+        let mut child = reaped::Reaped(Some(test.spawn().unwrap()));
         started(child.0.as_mut().unwrap(), &ready);
         child
     };
@@ -495,7 +468,7 @@ fn machine_lease_live_test_memory_survives_cpu_handoff_and_cancel() {
         ),
     );
     let log = probe.0.join("waiting.jsonl");
-    let mut command = run(&probe, &["--format", "json", "bench", "-p", "util"]);
+    let mut command = probe.command(&["--format", "json", "bench", "-p", "util"]);
     let mut bench = reaped::Reaped(Some(command.stdout(fs::File::create(&log).unwrap()).spawn().unwrap()));
     let holders =
         [&first, &second].map(|child| format!("process {} holds 0 CPU slots and ", child.0.as_ref().unwrap().id()));
@@ -509,11 +482,10 @@ fn machine_lease_live_test_memory_survives_cpu_handoff_and_cancel() {
         assert!(Instant::now() < deadline, "{notes}");
         std::thread::sleep(Duration::from_millis(10));
     }
-    let services = admission_services(&root);
-    let [service] = services.as_slice() else {
-        panic!("expected one service in the test namespace: {services:?}")
-    };
-    assert!(kill(service), "the waiting benchmark must recover both case leases");
+    assert!(
+        kill(&admission_service()),
+        "the waiting benchmark must recover both case leases"
+    );
     fs::write(left.0.join("release"), []).unwrap();
     assert_eq!(
         super::exit_of(first.0.take().unwrap(), "the released case").code(),
@@ -525,7 +497,6 @@ fn machine_lease_live_test_memory_survives_cpu_handoff_and_cancel() {
         super::exit_of(bench.0.take().unwrap(), "the exclusive probe").code(),
         Some(0)
     );
-    scratch::end_services(&root).unwrap();
 }
 
 /// Contract (`SUBROSA_ADMISSION`, `src/sys/rt/machine.rs`): a command that names another admission root waits for no
@@ -537,8 +508,8 @@ fn a_command_of_another_admission_root_waits_for_no_command_of_this_one() {
     let holder = Scratch::new("root-holder");
     let (begun, release) = (holder.0.join("started"), holder.0.join("release"));
     holding(&holder, &begun, &release);
-    let (variable, root) = scratch::admission().unwrap();
-    let other = root.with_extension("other");
+    let (variable, _) = scratch::admission().unwrap();
+    let other = holder.0.parent().unwrap().join("m");
     let mut bench = reaped::Reaped(Some(holder.command(&["bench"]).env(variable, &other).spawn().unwrap()));
     started(bench.0.as_mut().unwrap(), &begun);
     let built = bounded(&mut Scratch::new("root-builder").command(&["build"]));
@@ -579,14 +550,11 @@ fn an_admission_root_too_long_for_a_socket_fails_at_once() {
 /// root, the process ends within ten seconds. Unix only: Windows removes no namespace whose service runs.
 #[cfg(unix)]
 #[test]
-fn the_admission_service_waits_for_its_next_client_and_ends_with_its_root() {
+fn own_machine_the_admission_service_waits_for_its_next_client_and_ends_with_its_root() {
     let scratch = Scratch::new("idle-service");
-    let (variable, root) = scratch::admission().unwrap();
-    let root = root.with_extension("idle");
-    // Only a run that ended early leaves the root, and its service then ends with it. So a missing root is no error.
-    drop(fs::remove_dir_all(&root));
+    let (_, root) = scratch::admission().unwrap();
     let query = || {
-        let queried = bounded(scratch.command(&["query"]).env(variable, &root));
+        let queried = bounded(&mut scratch.command(&["query"]));
         assert_eq!(
             queried.status.code(),
             Some(0),
@@ -618,8 +586,8 @@ fn admission_services(root: &Path) -> Vec<String> {
         .collect()
 }
 
-/// The process ID of the one machine admission service of the admission root of this checkout. Waits while no service,
-/// or more than one, runs: a client that takes over starts the next service at once.
+/// The process ID of the one machine admission service of the admission root of this test. Waits while no service, or
+/// more than one, runs: a client that takes over starts the next service at once.
 fn admission_service() -> String {
     let (_, root) = scratch::admission().unwrap();
     let start = std::time::Instant::now();
@@ -642,8 +610,8 @@ fn kill(process: &str) -> bool {
     killed.unwrap().success()
 }
 
-/// Kills the machine admission service of this checkout, then waits for the next one, which a waiting client starts when
-/// it takes over.
+/// Kills the machine admission service of this test, then waits for the next one, which a waiting client starts when it
+/// takes over.
 fn kill_admission_service() {
     let ended = admission_service();
     kill(&ended);
@@ -698,7 +666,7 @@ fn started(child: &mut std::process::Child, started: &Path) {
 /// slot, and an exclusive bench waits (SR5029). A build of nine crates, so nine grants, passes and flushes while the
 /// bench waits. After the gate opens, the held build and the bench pass.
 #[test]
-fn machine_lease_a_bench_that_waits_for_the_machine_stops_no_other_command() {
+fn own_machine_a_bench_that_waits_for_the_machine_stops_no_other_command() {
     use std::io::BufRead;
 
     let limit = std::time::Duration::from_secs(60);
@@ -780,7 +748,7 @@ fn machine_lease_a_bench_that_waits_for_the_machine_stops_no_other_command() {
     );
 }
 
-/// The admission namespace of each boot below the admission root of this checkout.
+/// The admission namespace of each boot below the admission root of this test.
 fn admission_namespaces() -> Vec<PathBuf> {
     (fs::read_dir(scratch::admission().unwrap().1)
         .into_iter()
@@ -880,7 +848,7 @@ fn measured_case(command: &mut Command, fixture: &Scratch, began: &Path, release
 /// The heavy case holds 32 MiB while its nested build script holds 128 MiB in another process group.
 /// On a multicore host a second case holds 16 MiB. Its exit must release only its own charge.
 #[test]
-fn machine_lease_overlapping_cases_charge_nested_memory_once() {
+fn own_machine_overlapping_cases_charge_nested_memory_once() {
     use super::pinned;
     use std::time::{Duration, Instant};
 
@@ -1033,7 +1001,7 @@ fn hold(ready: &str, release: &str) {
 /// fills 768 MiB, more than the 640 MiB of a unit with no sample, and waits. A slot row of the build then holds a
 /// footprint of 768 MiB or more. After the build, neither its first process nor its worker holds a slot.
 #[test]
-fn machine_lease_the_ledger_follows_the_footprint_of_a_running_action() {
+fn own_machine_the_ledger_follows_the_footprint_of_a_running_action() {
     const FILLED: u64 = 768 << 20;
     let scratch = Scratch::new("machine-footprint");
     // The script looks for `release` below the store, which its trace leaves out. A path of the workspace that changes
@@ -1086,7 +1054,7 @@ fn machine_lease_the_ledger_follows_the_footprint_of_a_running_action() {
 /// holder record, which a root that takes the row replaces. So the words of the row become 0 while the record still
 /// names `client`. A next exclusive bench then passes.
 #[test]
-fn machine_lease_a_client_that_took_over_admission_and_died_gives_back_its_row_and_its_slots() {
+fn own_machine_a_client_that_took_over_admission_and_died_gives_back_its_row_and_its_slots() {
     let holder = Scratch::new("takeover-holder");
     let client = Scratch::new("takeover-client");
     let (held, release) = (holder.0.join("started"), holder.0.join("release"));
@@ -1150,7 +1118,7 @@ fn machine_lease_a_client_that_took_over_admission_and_died_gives_back_its_row_a
 /// process.
 #[cfg(unix)]
 #[test]
-fn machine_lease_a_command_whose_service_ends_before_its_welcome_reaches_the_next_one() {
+fn own_machine_a_command_whose_service_ends_before_its_welcome_reaches_the_next_one() {
     let scratch = Scratch::new("start-reach");
     // Whether the query waited for the welcome of a service that only the test ended.
     let tried = || {
@@ -1181,8 +1149,7 @@ fn machine_lease_a_command_whose_service_ends_before_its_welcome_reaches_the_nex
     assert!(tried(), "another process killed the stopped service");
 }
 
-/// A stopped service, which its drop kills, so no exit path of a test leaves the service of the checkout stopped. A
-/// stopped service takes no connection from its queue and answers nothing.
+/// A stopped service, which its drop kills. It takes no connection from its queue and answers nothing.
 #[cfg(unix)]
 struct Stopped(String);
 
@@ -1211,7 +1178,7 @@ impl Drop for Stopped {
 /// Both queries reach the stopped service. The survivor must complete with the original service after it resumes.
 #[cfg(unix)]
 #[test]
-fn machine_lease_cancelling_a_registration_keeps_the_service_for_the_next_command() {
+fn own_machine_cancelling_a_registration_keeps_the_service_for_the_next_command() {
     let scratch = Scratch::new("cancel-registration");
     assert_eq!(scratch.sr(&["query"]).status.code(), Some(0));
     let service = Stopped::new(admission_service()).expect("the original service runs");
@@ -1264,7 +1231,7 @@ fn machine_lease_cancelling_a_registration_keeps_the_service_for_the_next_comman
 /// signal that stops a process.
 #[cfg(unix)]
 #[test]
-fn machine_lease_a_command_whose_service_ends_during_its_flush_handoff_reaches_the_next_one() {
+fn own_machine_a_command_whose_service_ends_during_its_flush_handoff_reaches_the_next_one() {
     let scratch = Scratch::new("handoff-reach");
     let mut gate = Gate::new(&scratch);
     // The compile of `util` is the last action, so the build needs no grant after the gate.
@@ -1303,8 +1270,8 @@ fn machine_lease_a_command_whose_service_ends_during_its_flush_handoff_reaches_t
     flushed::flushed(&scratch.0.join("store"));
 }
 
-/// Each pending record of a flush handoff of this checkout whose mark is below `store`: its path and its bytes, which are the
-/// bytes of the handoff message. The service keeps it until its batch ends.
+/// Each pending record of a flush handoff to the service of this test whose mark is below `store`: its path and its
+/// bytes, which are the bytes of the handoff message. The service keeps it until its batch ends.
 pub(super) fn pending_handoffs(store: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     use subrosa::format::{
         admission::{self, Message},
@@ -1340,13 +1307,13 @@ type Control = fs::File;
 /// A byte on the completion FIFO makes the real wait fail while the process tree can still own the slot.
 #[cfg(unix)]
 #[test]
-fn custody_reports_failed_cleanup_and_holds_the_slot_until_native_completion() {
+fn own_machine_custody_reports_failed_cleanup_and_holds_the_slot_until_native_completion() {
     use std::{io::Write as _, time::Duration};
     use subrosa::format::admission::{Message, write};
 
     let scratch = Scratch::new("custody-failure");
     let pid = std::process::id();
-    let root = scratch::admission().unwrap().1.with_file_name(format!("c-{pid:x}"));
+    let (_, root) = scratch::admission().unwrap();
     let endpoint = "jobserver-0-0-0-1";
     let name = format!(
         "c-{}.sock",
@@ -1407,9 +1374,6 @@ fn custody_reports_failed_cleanup_and_holds_the_slot_until_native_completion() {
     drop(writer);
     assert_eq!(ask(&mut peer, Message::Quiesce(20)), Message::Adopted(20));
     slot.try_lock().unwrap();
-    drop(peer);
-    drop(server);
-    fs::remove_dir_all(root).unwrap();
 }
 
 /// A connection to the control endpoint of the service of `namespace`, as a client of the service opens it.
@@ -1478,7 +1442,7 @@ fn asked(control: &mut Control, message: &[u8]) -> Option<subrosa::format::admis
 /// retain another worker. A premature stop loses the original compile. A cycle leaks both workers.
 /// The third worker's exit proves that the service handled the first disconnect before the next claim.
 #[test]
-fn machine_lease_only_live_callers_keep_shared_claims_running() {
+fn own_machine_only_live_callers_keep_shared_claims_running() {
     use std::{io::Read, sync::mpsc, time::Duration};
     use subrosa::{
         digest::B3,
@@ -1545,7 +1509,7 @@ fn machine_lease_only_live_callers_keep_shared_claims_running() {
 /// The service must also receive a mark without the sparse observation reports that would bloat a container image.
 /// Holding the flush exposes its manifest. Two script versions give different directives and the same empty output tree.
 #[test]
-fn a_flush_keeps_new_script_indexes_and_removes_observation_reports() {
+fn own_machine_a_flush_keeps_new_script_indexes_and_removes_observation_reports() {
     use subrosa::format::{
         admission::{self, Message},
         state::{Decoder, Persist},
@@ -1612,7 +1576,7 @@ fn a_flush_keeps_new_script_indexes_and_removes_observation_reports() {
 /// no record. After the gate opens and the mark goes, they get `Adopted(1)` again. A mark with a lock and no manifest
 /// gets `Failed` with the error of the system, and a relative path gets `Failed`. The next build flushes.
 #[test]
-fn machine_lease_a_service_answers_a_flush_handoff_that_it_holds_or_whose_mark_is_gone() {
+fn own_machine_a_service_answers_a_flush_handoff_that_it_holds_or_whose_mark_is_gone() {
     use subrosa::format::admission::Message;
 
     let scratch = Scratch::new("handoff-held");

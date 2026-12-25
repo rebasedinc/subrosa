@@ -4361,7 +4361,7 @@ fn an_import_writes_the_default_profile_of_nextest_into_test() {
             .collect()
     };
     let slow = "nextest warns of each test that runs for 60 s: set `slow = 60` in `[test]`";
-    // The tests of this repository that take the machine lease alone, one at a time.
+    // The tests that an earlier revision of this repository ran one at a time.
     let leases = [
         "sr_bench_runs_each_bench_alone_after_the_build",
         "a_nested_sr_without_its_variable_uses_the_reservation_of_its_caller",

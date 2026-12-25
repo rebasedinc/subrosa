@@ -10,60 +10,31 @@ use std::{
 };
 
 thread_local! {
-    /// The machine lease of the test of this thread. The end of the thread, which ends the test, gives it back.
-    static LEASE: std::cell::OnceCell<fs::File> = const { std::cell::OnceCell::new() };
+    /// The admission root of the test of this thread, when the test has a machine of its own ([`admission`]).
+    static OWN: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
-/// The variable and the admission root of this checkout, after the machine lease of the test. Each test gives it to
-/// each `sr` that it starts, so the tests of a checkout share one bounded admission, and no command of another
-/// worktree or of the user waits for them.
+/// The variable and the admission root of the test, for each `sr` that it starts. The tests of a checkout share one
+/// root, so one bounded admission, and no command of another worktree or of the user waits for them. That root is beside
+/// the admission namespace of this process. So the trace of `sr test` leaves it out: it decides when a command starts,
+/// and not what a test gives. A test that needs two CPU slots at one time, or that stops or holds the service, has the
+/// name `own_machine_*`, and a root of its own in its first fixture.
 pub(crate) fn admission() -> io::Result<(&'static str, PathBuf)> {
-    lease()?;
-    Ok(("SUBROSA_ADMISSION", root()?))
-}
-
-/// The admission root of this checkout and protocol version. An older service can still wait for clients after a build.
-/// The short name fits a Unix socket path. Its suffix distinguishes this root from fixture directories on Windows.
-fn root() -> io::Result<PathBuf> {
-    use subrosa::format::admission::WIRE;
-    let checkout = hash(env!("CARGO_MANIFEST_DIR"));
-    Ok(lease_dir()?.join(format!("{checkout:08x}-v{WIRE}-admission")))
-}
-
-/// Takes the machine lease of the test of this thread once: the lock beside the admission root. A test that stops or
-/// kills the shared admission service takes it alone, and then ends each `sr` in the root, which a stopped test left.
-/// Each other test takes it shared.
-fn lease() -> io::Result<()> {
-    LEASE.with(|held| {
-        if held.get().is_some() {
-            return Ok(());
+    let root = match OWN.with_borrow(Clone::clone) {
+        Some(root) => root,
+        None => {
+            subrosa::sys::rt::process_namespace()?.with_file_name(format!("{:08x}", hash(env!("CARGO_MANIFEST_DIR"))))
         }
-        let root = root()?;
-        fs::create_dir_all(root.parent().unwrap_or(&root))?;
-        let file = fs::File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(root.with_extension("lock"))?;
-        let thread = std::thread::current();
-        let exclusive = thread.name().is_some_and(|name| name.contains("::machine_lease_"));
-        if exclusive {
-            file.lock()?;
-            end(&root, None);
-        } else {
-            file.lock_shared()?;
-        }
-        drop(held.set(file));
-        Ok(())
-    })
+    };
+    Ok(("SUBROSA_ADMISSION", root))
 }
 
-/// Kills each `sr` that holds a root of the admission root `root`, or only each one that runs below `within`. Then it
-/// waits for the lock of each killed root ([`ended`]), so a flush of the fixture waits for none. A killed `sr` gives up
-/// its groups, which its guardian kills.
-fn end(root: &Path, within: Option<&Path>) {
-    let within = within.map(|dir| fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()));
+/// Ends each `sr` below `within` that holds a root of the admission root `root`: one second after its command, a worker
+/// that still runs is killed. Then it waits for the lock of each killed root ([`ended`]), so a flush of the fixture waits
+/// for none. A killed `sr` gives up its groups, which its guardian kills.
+fn end(root: &Path, within: &Path) {
+    // Another test can own the directory of a record. A lookup of it would be an input of this test.
+    let within = [Some(within.to_path_buf()), fs::canonicalize(within).ok()];
     let mut killed = Vec::new();
     for namespace in fs::read_dir(root).into_iter().flatten().flatten() {
         for entry in fs::read_dir(namespace.path()).into_iter().flatten().flatten() {
@@ -79,8 +50,10 @@ fn end(root: &Path, within: Option<&Path>) {
             let Some((process, _, dir)) = subrosa::format::admission::holder_read(&record) else {
                 continue;
             };
-            let dir = fs::canonicalize(&dir).unwrap_or(dir);
-            if process != std::process::id() && within.as_ref().is_none_or(|within| dir.starts_with(within)) {
+            if process != std::process::id()
+                && within.iter().flatten().any(|within| dir.starts_with(within))
+                && ended(&lock, WORKER).is_err()
+            {
                 kill(process);
                 killed.push(lock);
             }
@@ -88,7 +61,7 @@ fn end(root: &Path, within: Option<&Path>) {
     }
     // A drop does not panic, so a failed test keeps its own message.
     for lock in killed {
-        if let Err(error) = ended(&lock) {
+        if let Err(error) = ended(&lock, TEARDOWN) {
             eprintln!("a killed `sr` does not end: {error}");
         }
     }
@@ -100,7 +73,7 @@ pub(crate) fn admission_services() -> io::Result<Vec<(u32, PathBuf)>> {
     #[cfg(unix)]
     let (listed, role) = {
         let listed = std::process::Command::new("ps")
-            .args(["-ww", "-U", &user()?, "-o", "pid=,args="])
+            .args(["xww", "-o", "pid=,args="])
             .output()?;
         (listed, " --sr-admission-serve")
     };
@@ -136,7 +109,7 @@ pub(crate) fn end_services(scope: &Path) -> io::Result<()> {
         }
         kill(process);
         for namespace in fs::read_dir(&root).into_iter().flatten().flatten() {
-            ended(&namespace.path().join("service.lock"))?;
+            ended(&namespace.path().join("service.lock"), TEARDOWN)?;
         }
     }
     #[cfg(windows)]
@@ -238,8 +211,11 @@ pub(crate) fn wait_for_flushes(store: &Path, all: bool) -> io::Result<()> {
     Ok(())
 }
 
-/// Waits until no process holds the lock file `lock`, at most [`TEARDOWN`].
-fn ended(lock: &Path) -> io::Result<()> {
+/// The longest life of the worker of a command after that command.
+const WORKER: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Waits until no process holds the lock file `lock`, at most `limit`.
+fn ended(lock: &Path, limit: std::time::Duration) -> io::Result<()> {
     let Ok(file) = fs::File::open(lock) else {
         return Ok(());
     };
@@ -247,7 +223,7 @@ fn ended(lock: &Path) -> io::Result<()> {
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(()),
-            Err(fs::TryLockError::WouldBlock) if start.elapsed() < TEARDOWN => {
+            Err(fs::TryLockError::WouldBlock) if start.elapsed() < limit => {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             Err(fs::TryLockError::WouldBlock) => {
@@ -263,36 +239,6 @@ fn hash(value: &str) -> u64 {
     let mut hash = DefaultHasher::new();
     value.hash(&mut hash);
     hash.finish() & u64::from(u32::MAX)
-}
-
-/// The directory of the admission roots and the leases of the fixtures: one for each user. It is not below the temporary
-/// directory, because `sr test` gives each case a private one.
-fn lease_dir() -> io::Result<PathBuf> {
-    #[cfg(unix)]
-    let dir = PathBuf::from(format!("/tmp/sr-tests-{}", user()?));
-    #[cfg(windows)]
-    let dir = std::env::var_os("LOCALAPPDATA")
-        .map(|local| PathBuf::from(local).join("Temp/sr-tests"))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "LOCALAPPDATA is not set"))?;
-    Ok(dir)
-}
-
-/// The ID of the user of this process. The first result serves each later call, because the ID does not change.
-#[cfg(unix)]
-pub(crate) fn user() -> io::Result<String> {
-    static USER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    if let Some(user) = USER.get() {
-        return Ok(user.clone());
-    }
-    let output = std::process::Command::new("id").arg("-u").output()?;
-    if !output.status.success() {
-        return Err(io::Error::other(format!("`id -u` failed ({})", output.status)));
-    }
-    let user = String::from_utf8(output.stdout)
-        .map_err(io::Error::other)?
-        .trim()
-        .to_owned();
-    Ok(USER.get_or_init(|| user).clone())
 }
 
 /// Removes a fixture whose commands ended. Some tools leave read-only directories.
@@ -351,14 +297,13 @@ impl Scratch {
             if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 continue;
             }
-            ended(&entry.path().join("gc-v2/run.lock")).expect("cannot wait for a fixture sweep");
+            ended(&entry.path().join("gc-v2/run.lock"), TEARDOWN).expect("cannot wait for a fixture sweep");
             wait_for_flushes(&entry.path(), false).expect("cannot wait for a fixture flush");
         }
     }
 
     /// Clears the first free slot for this checkout, test, and fixture name.
     pub(crate) fn new(name: &str) -> io::Result<Self> {
-        // The test takes its machine lease and its admission root before its first command.
         let (_, root) = admission()?;
         let thread = std::thread::current();
         let name = format!("{}-{}-{name}", env!("CARGO_CRATE_NAME"), thread.name().unwrap_or("lab"));
@@ -382,10 +327,13 @@ impl Scratch {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
                 Err(error) => return Err(error),
             };
-            // A run of this test that a stop ended left the commands of its fixture.
-            end(&root, Some(&scope));
-            // A kept trial of the lab left the admission service of its own root.
+            // A run of this test that a stop ended left the commands of its fixture. A kept trial of the lab left the
+            // admission service of its own root.
+            let own = scope.join("m");
             if scope.try_exists()? {
+                for root in [&root, &own] {
+                    end(root, &scope);
+                }
                 end_services(&scope)?;
             }
             match clear(&scope) {
@@ -395,6 +343,11 @@ impl Scratch {
             }
             let path = scope.join("r");
             fs::create_dir_all(&path)?;
+            if thread.name().is_some_and(|name| name.contains("::own_machine_")) {
+                OWN.with_borrow_mut(|root| {
+                    root.get_or_insert(own);
+                });
+            }
             return Ok(Self {
                 path,
                 scope,
@@ -409,13 +362,18 @@ impl Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         // Each command of the fixture ends first, because a flush of its store waits for it.
-        if let Ok(root) = root() {
-            end(&root, Some(&self.path));
+        if let Ok((_, root)) = admission() {
+            end(&root, &self.path);
         }
         if self.keep || std::thread::panicking() {
             eprintln!("kept fixture: {}", self.scope.display());
         } else {
             self.flushed();
+            let own = self.scope.join("m");
+            if own.exists() {
+                end_services(&own).expect("cannot end the admission service of a fixture");
+            }
+            OWN.with_borrow_mut(|root| root.take_if(|root| *root == own));
             if let Err(error) = clear(&self.scope) {
                 assert_eq!(
                     error.kind(),

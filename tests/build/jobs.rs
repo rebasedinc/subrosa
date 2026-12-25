@@ -128,7 +128,7 @@ fn a_wide_build_holds_a_slot_only_for_each_running_compile() {
 /// The machine has two active actions before the gate opens and one after the last compile ends.
 /// The fixture uses the jobserver that the build script receives.
 #[test]
-fn machine_lease_a_build_script_takes_each_free_slot_beside_a_compile() {
+fn own_machine_a_build_script_takes_each_free_slot_beside_a_compile() {
     let scratch = Scratch::new("script-slots");
     let mut gate = Gate::new(&scratch);
     let root = fs::read_to_string(scratch.0.join("subrosa.toml")).unwrap();
@@ -287,10 +287,10 @@ fn main() {
 /// failing builds, incremental findings, broken final files, and keys recording ancestor directory kinds absent from
 /// the second worktree. Oracle: the [`Gate`] holds the first compile of `util` until the test opens it, and lets each
 /// later compile go at once. The store lies in the first worktree. No ancestor kind enters keys.
-/// The first compile of `util` holds one CPU slot at the gate, and `sr check` needs another. The machine lease keeps
+/// The first compile of `util` holds one CPU slot at the gate, and `sr check` needs another. Its own machine keeps
 /// both slots available.
 #[test]
-fn machine_lease_a_build_waits_only_for_a_compile_of_equal_inputs() {
+fn own_machine_a_build_waits_only_for_a_compile_of_equal_inputs() {
     let scratch = Scratch::new("concurrent");
     let mut gate = Gate::new(&scratch);
     let two = scratch.0.join("two");
@@ -794,9 +794,9 @@ fn a_command_and_its_worker_build_one_state_of_the_project() {
 }
 
 /// Both waiters must reuse the script after its caller leaves. The first script reaches the gate before
-/// the test sets the mark. A replacement sees the mark and fails. The machine lease covers the blocked script.
+/// the test sets the mark. A replacement sees the mark and fails. Its own machine covers the blocked script.
 #[test]
-fn machine_lease_canceling_the_publisher_preserves_the_shared_script() {
+fn own_machine_canceling_the_publisher_preserves_the_shared_script() {
     let scratch = Scratch::new("shared-script");
     let mut gate = Gate::closed(&scratch);
     scratch.write(
@@ -855,10 +855,10 @@ fn machine_lease_canceling_the_publisher_preserves_the_shared_script() {
 /// A workspace link gives the first editor another path. Keying interest by that spelling loses the reader.
 /// A restart can give the correct fix and hide a lost compile. Only the first compiler holds the gate after it closes.
 /// Each draft has one job, so the open claim identifies the compile at the gate.
-/// Only macOS runs procedural macros in drafts. The machine lease covers the blocked compiler.
+/// Only macOS runs procedural macros in drafts. Its own machine covers the blocked compiler.
 #[cfg(target_os = "macos")]
 #[test]
-fn machine_lease_canceling_the_first_editor_preserves_the_shared_compile() {
+fn own_machine_canceling_the_first_editor_preserves_the_shared_compile() {
     use std::os::unix::process::ExitStatusExt;
 
     let scratch = Scratch::new("editor-cancel");

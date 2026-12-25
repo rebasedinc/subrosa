@@ -1497,8 +1497,8 @@ fn fail_fast_starts_no_action_after_the_first_failure() {
 
 /// The waits for the machine that another test of the checkout or the host can cause. The fixtures of a checkout share
 /// one admission root, so another fixture can hold the CPU slots of its service. The room of its service is the memory
-/// that the host has free, which other processes of the host take, and the host can be under pressure. A bench that
-/// holds the whole machine takes the machine lease of the checkout alone, so no test waits for it.
+/// that the host has free, which other processes of the host take, and the host can be under pressure. A test whose
+/// bench holds the whole machine has a machine of its own, so no other test waits for it.
 const MACHINE_WAITS: [&str; 3] = ["cpu", "memory", "pressure"];
 
 /// Contract: with `--format json`, a build writes one `actions` record, then

@@ -927,9 +927,9 @@ fn a_save_replaces_the_compiler_result_of_each_file() {
 /// after its first list, and a progress that ends while the check runs.
 /// Oracle: the gate holds one compiler of `held` until the test opens it, so the check cannot end before. rustc
 /// gives E0308 at bytes 19..24 of `wrong/src/lib.rs` and `unused_mut` at bytes 27..28 of `held/src/lib.rs`, read by
-/// hand. The machine lease covers the compiler at the gate.
+/// hand. Its own machine covers the compiler at the gate.
 #[test]
-fn machine_lease_a_save_shows_an_error_before_the_check_ends() {
+fn own_machine_a_save_shows_an_error_before_the_check_ends() {
     let root = Scratch(super::scratch::Scratch::new("lsp-save-early").unwrap());
     root.root(&["gate", "held", "wrong"], "");
     let mut gate = super::jobs::Gate::closed(&root);

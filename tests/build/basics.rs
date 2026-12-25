@@ -195,9 +195,9 @@ fn a_directory_outside_the_checkout_can_change_while_a_script_examines_it() {
 /// no result, so the build reports SR5012 and goes on. Catches a run whose two answers, no entry and then an entry,
 /// stop the build with SR5032 as two revisions of one input do. Oracle: the fixture, by hand. The script of `app`
 /// finds no `marks/two`, makes `marks/one`, and waits for `marks/two`, which the script of `util` makes.
-/// The two build scripts need two CPU slots at one time. The machine lease keeps both slots available.
+/// The two build scripts need two CPU slots at one time. Its own machine keeps both slots available.
 #[test]
-fn machine_lease_a_file_of_another_script_that_comes_while_a_script_waits_stops_no_build() {
+fn own_machine_a_file_of_another_script_that_comes_while_a_script_waits_stops_no_build() {
     let scratch = Scratch::new("awaited-entry");
     let marks = scratch.0.join("marks");
     fs::create_dir(&marks).unwrap();
@@ -240,9 +240,9 @@ fn machine_lease_a_file_of_another_script_that_comes_while_a_script_waits_stops_
 /// other one found it too. So the second one meets two states. Each writes `both`, so that file is no input. On Unix
 /// the scripts name it through a link, and the reply of the open file names its real path. The first build passes, and
 /// the second build starts nothing.
-/// The two build scripts need two CPU slots at one time. The machine lease keeps both slots available.
+/// The two build scripts need two CPU slots at one time. Its own machine keeps both slots available.
 #[test]
-fn machine_lease_build_scripts_fill_one_directory_at_one_time() {
+fn own_machine_build_scripts_fill_one_directory_at_one_time() {
     let scratch = Scratch::new("shared-directory");
     let beside = scratch.0.parent().unwrap();
     #[cfg(unix)]

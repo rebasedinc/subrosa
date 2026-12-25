@@ -738,7 +738,7 @@ pub(super) fn bounded(command: &mut Command) -> Output {
 }
 
 /// The exit status of `child`, which a failure names `what`. A child that does not end in 300 s is killed, and the test
-/// fails, so a wait that cannot end holds no build slot and no machine lease.
+/// fails, so a wait that cannot end holds no build slot.
 pub(super) fn exit_of(child: std::process::Child, what: impl std::fmt::Display) -> std::process::ExitStatus {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
     let mut child = reaped::Reaped(Some(child));
@@ -1305,11 +1305,11 @@ fn the_replay_reads_the_lines_of_libfuzzer() {
 /// libFuzzer fuzzes with no limit, a missing final file, a dependency under `cfg(fuzzing)` that does not link, and a `sr
 /// fuzz` that fuzzes nothing or leaves out a named crate and passes. Oracle: the command above and the lines of
 /// the probe of libFuzzer, which the fixture prints, by hand.
-/// The campaigns of `lex` and `parse` run at one time, which needs two CPU slots. The machine lease keeps both slots
+/// The campaigns of `lex` and `parse` run at one time, which needs two CPU slots. Its own machine keeps both slots
 /// available.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn machine_lease_a_campaign_gets_a_reproducible_command() {
+fn own_machine_a_campaign_gets_a_reproducible_command() {
     let crates = ["parse", "lex", "boom", "bang", "bare", "slow"];
     let scratch = fuzzed("fuzz-campaign", &crates, &[("a-seed", "hello")]);
     // `lex` holds one directory, and `bare` has no corpus. `boom` and `bang` crash, and `slow` finds a slow unit.

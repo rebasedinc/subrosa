@@ -2160,7 +2160,7 @@ fn a_case_that_reads_no_variable_keeps_its_pass_when_another_value_changes() {
 /// still fail the command. A record that waits for the end of its binary or for the summary leaves both at the barrier.
 /// The failure then goes first and holds the one place of `-j 1`. A saved pass needs no place, so its record still comes.
 #[test]
-fn machine_lease_a_final_case_precedes_an_independent_failure() {
+fn own_machine_a_final_case_precedes_an_independent_failure() {
     use std::{
         io::{BufRead as _, BufReader},
         process::Stdio,
@@ -2239,7 +2239,7 @@ fn machine_lease_a_final_case_precedes_an_independent_failure() {
 /// of the case names its record (`proc_pid_maps(5)`), which is below `/dev/shm` on a host with room there.
 #[cfg(target_os = "linux")]
 #[test]
-fn machine_lease_the_next_command_removes_the_records_of_a_killed_one() {
+fn own_machine_the_next_command_removes_the_records_of_a_killed_one() {
     let case = r#"
 #[test] fn waits() {
     let maps = std::fs::read_to_string("/proc/self/maps").unwrap();

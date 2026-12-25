@@ -2013,7 +2013,7 @@ const WIDE: &[(&str, &str)] = &[
 /// the failed library never starts. Catches serial scheduling, failures that stop the whole build, and dependents
 /// that start after an input fails. The fixture has four independent libraries. Two can overlap when two CPU slots exist.
 #[test]
-fn machine_lease_independent_actions_run_at_once_and_a_failure_stops_only_its_dependents() {
+fn independent_actions_run_at_once_and_a_failure_stops_only_its_dependents() {
     let scratch = Scratch::new();
     let wide = scratch.write("wide", WIDE);
     scratch.plan(&wide);
@@ -2794,7 +2794,7 @@ fn a_consumer_starts_at_the_metadata_of_its_producer() {
 /// Hold the producer until the first test waits to publish. The second test must link the current archive.
 /// The last process runs the case. Its trace must show a file worker reading the tree without blocking the root.
 #[test]
-fn machine_lease_a_generated_test_can_start_using_its_own_library() {
+fn a_generated_test_can_start_using_its_own_library() {
     let mut scratch = Scratch::new();
     scratch.tests = true;
     scratch.request.tests = true;

@@ -132,7 +132,7 @@ pub(crate) fn chosen_root() -> Option<std::path::PathBuf> {
 }
 
 /// The directory of the checked user namespace of this boot. On Unix it also owns native process completion files.
-pub(crate) fn process_namespace() -> io::Result<std::path::PathBuf> {
+pub fn process_namespace() -> io::Result<std::path::PathBuf> {
     Ok(host::Namespace::open()?.dir)
 }
 

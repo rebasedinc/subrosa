@@ -430,7 +430,7 @@ fn invalid_drafts_repair_and_context_changes() {
 /// A full queue must not displace an existing reader. Timeouts, edits and closes must release the queue.
 /// Hold the actual compute slot until both readers wait. Canceled work must not run behind the surviving request.
 #[test]
-fn machine_lease_syntax_admission_and_cancellation() {
+fn syntax_admission_and_cancellation() {
     let dir = super::scratch::Scratch::new("syntax-queue").unwrap();
     let trace = dir.join("trace");
     rt::Runtime::new().unwrap().run(async |runtime| {

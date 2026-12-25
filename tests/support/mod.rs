@@ -85,7 +85,7 @@ pub(super) fn linked(dir: &std::path::Path, sysroot: &str, guests: &[&str]) -> S
     host.to_owned()
 }
 
-/// `sr` in `dir`, with no variable but the admission that the tests of a checkout share ([`scratch::admission`]).
+/// `sr` in `dir`, with no variable but the admission root of the test ([`scratch::admission`]).
 pub(super) fn sr(dir: impl AsRef<std::path::Path>) -> std::process::Command {
     let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_sr"));
     command

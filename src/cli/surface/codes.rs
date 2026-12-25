@@ -702,8 +702,8 @@ pub(super) const CODES: &[Code] = &[
                       publishing a tree. It refuses an entry outside its package directory or a name that differs \
                       between hosts. Unpacked entries may total at most the larger of 512 MiB and 20 times the \
                       compressed size. subrosa refuses a Cargo cache archive over 512 MiB or one that grows during \
-                      the read. For a damaged crates.io cache archive, run `sr fetch --locked` online. For a registry \
-                      or mirror, check that it serves the archive named by the lock.",
+                      the read. For a damaged crates.io cache archive, run the command online. For a registry or mirror, check \
+                      that it serves the archive named by the lock.",
     },
     Code {
         code: "SR4009",
@@ -1897,8 +1897,9 @@ pub(super) const CODES: &[Code] = &[
         explanation: "subrosa runs offline, as `--offline` or the machine key `offline` says, so it sends no request, \
                       and the store does not hold what the command needs: the index file of a package, the \
                       source of a version, a component of a toolchain, a channel manifest, or a proof of a \
-                      checksum log. The message names each one. Run the command once with the network, or run \
-                      `sr fetch`, which acquires the sources and the toolchains of the project, then run offline.",
+                      checksum log. The message names each one. Run the command once with the network, then run it \
+                      offline. In a project with a `subrosa.toml`, `sr fetch` acquires the sources and the \
+                      toolchains with no build.",
     },
     Code {
         code: "SR7008",

@@ -249,14 +249,13 @@ pub(super) async fn prove(
         return Ok(());
     }
     if net.offline() {
-        let message = format!(
+        let error = super::offline(format!(
             "the store holds no proof from the checksum log `{}` of each version below, and subrosa runs offline",
             log.url
-        );
-        let error = (todo.iter()).fold(Diagnostic::error("SR7007", message), |error, (.., named)| {
+        ));
+        return Err((todo.iter()).fold(error, |error, (.., named)| {
             error.note(format!("`{named}` enters the lock"))
-        });
-        return Err(error.help("run the command once with the network, then run it offline"));
+        }));
     }
     let url = format!("{}/checkpoint", log.url);
     let text = match sparse::file(runtime, net, None, (&url, None), (Class::Wait, false)).await? {

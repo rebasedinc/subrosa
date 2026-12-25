@@ -141,14 +141,10 @@ impl Sources {
     fn online(&self, origin: &Origin, shown: &str) -> Result<(), Diagnostic> {
         match self.net.offline() {
             false => Ok(()),
-            true => {
-                let message = format!(
-                    "the git source `{}` at {shown} is not in the store, and subrosa runs offline",
-                    origin.url()
-                );
-                Err(Diagnostic::error("SR7007", message)
-                    .help("run the command once with the network, or `sr fetch`, then run it offline"))
-            }
+            true => Err(super::offline(format!(
+                "the git source `{}` at {shown} is not in the store, and subrosa runs offline",
+                origin.url()
+            ))),
         }
     }
 }

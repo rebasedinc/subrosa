@@ -5338,7 +5338,8 @@ enum Class {
 /// the command makes no store, and the help of the error names `sr import`. With `--offline` and an empty source cache, `sr
 /// fix` gives SR1010, not an error of the fetch of its dependency. `sr new` refuses because its package joins the
 /// project above it, and `sr fmt --stdin` and `sr editor` refuse at the project of their path. Each command that needs
-/// no project gives the exit code and the output that it gives outside a project. Catches a refusal after the store
+/// no project gives the exit code and the output that it gives outside a project. The help of an offline trial names no
+/// command that the checkout refuses, such as `sr fetch`. Catches a refusal after the store
 /// operation of a session, after a fetch, or after the write of a new package. Catches a command that needs no project
 /// but stops with SR1010, and a command of the surface with no class. Oracle: the table below, by hand from the
 /// first-use spec and the summary of each command, against each command that `sr debug surface` lists. The text of
@@ -5536,6 +5537,14 @@ fn each_project_command_of_a_cargo_checkout_stops_before_any_effect() {
             Class::Trial | Class::Own | Class::Replaces => {}
         }
     }
+    let (code, stdout) = sr(&ws, &free, &["build"]);
+    let record = json::Json::parse(stdout.lines().next().unwrap_or("null"));
+    let help = "run the command once with the network, then run it offline";
+    assert_eq!(
+        (code, record.get("code").text(), record.get("help").texts()),
+        (Some(1), "SR7007", vec![help]),
+        "{stdout}"
+    );
 }
 
 /// Adds the path of each command of `commands`, a list of the surface record, and of each of its subcommands to `into`.

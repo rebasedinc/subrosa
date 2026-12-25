@@ -1504,6 +1504,11 @@ fn one(errors: Vec<Diagnostic>) -> Diagnostic {
     })
 }
 
+/// SR7007: a run with no network needs what `message` names.
+pub(crate) fn offline(message: String) -> Diagnostic {
+    Diagnostic::error("SR7007", message).help("run the command once with the network, then run it offline")
+}
+
 /// SR6006: metadata that this machine cannot read. It is never an incompatibility.
 fn unavailable(what: &str) -> Diagnostic {
     Diagnostic::error(

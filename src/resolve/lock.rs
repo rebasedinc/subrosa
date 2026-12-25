@@ -2786,14 +2786,10 @@ fn delisted(
                             "check why the registry removed it, then run `sr update {name}`"
                         ))
                     }
-                    true => {
-                        let message = format!(
-                            "`{name} {version}` of `{file}` is not in the copy of the index of `{registry}` that the \
-                             store holds, and subrosa runs offline"
-                        );
-                        Diagnostic::error("SR7007", message)
-                            .help("run the command once with the network, then run it offline")
-                    }
+                    true => crate::source::offline(format!(
+                        "`{name} {version}` of `{file}` is not in the copy of the index of `{registry}` that the \
+                         store holds, and subrosa runs offline"
+                    )),
                 });
             }
         }

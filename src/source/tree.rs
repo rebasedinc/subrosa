@@ -110,12 +110,10 @@ impl Config {
         tree: &Tree,
     ) -> Result<((archive::Source, String), sparse::Token), Diagnostic> {
         let offline = || {
-            let message = format!(
+            super::offline(format!(
                 "the source of `{} {}` is not in the store, and subrosa runs offline",
                 tree.name, tree.version
-            );
-            Diagnostic::error("SR7007", message)
-                .help("run the command once with the network, or `sr fetch`, then run it offline")
+            ))
         };
         match self {
             Self::Remote { .. } if net.offline() => Err(offline()),

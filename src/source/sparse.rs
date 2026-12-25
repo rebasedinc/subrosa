@@ -293,11 +293,9 @@ pub(crate) fn failure(url: &str, error: &net::Error) -> Diagnostic {
         net::Error::Stalled => format!("{host} sent less than 10 bytes each second for 30 s"),
         net::Error::Stopped => "the client of the network stopped".to_owned(),
         net::Error::Offline => {
-            return Diagnostic::error(
-                "SR7007",
-                format!("cannot fetch `{url}`: subrosa runs offline, and the store does not hold it"),
-            )
-            .help("run the command once with the network, or `sr fetch`, then run it offline");
+            return super::offline(format!(
+                "cannot fetch `{url}`: subrosa runs offline, and the store does not hold it"
+            ));
         }
     };
     failed(url, &cause)

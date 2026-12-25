@@ -68,7 +68,11 @@ impl Query for Editor {
         let sysroot = sysroot(cx, root, &lowering).await?;
         let mut library = Vec::new();
         for &(name, deps) in SYSROOT {
-            let path = sysroot.join(rust_src()).join(name).join("src").join("lib.rs");
+            let path = sysroot
+                .join(toolchain::library_dir())
+                .join(name)
+                .join("src")
+                .join("lib.rs");
             if cx.get::<PathKind>(&path).await?.is_some() {
                 library.push((name, deps, path));
             }
@@ -86,17 +90,18 @@ impl Query for Editor {
     }
 }
 
-/// The library of `rust-src` below a sysroot.
-fn rust_src() -> PathBuf {
-    ["lib", "rustlib", "src", "rust", "library"].iter().collect()
-}
-
 /// The sysroot of the project file for the actions `lowering` of the project at `root`: a local sysroot, or the view of
 /// the toolchain with `rust-src`, which subrosa installs. SR2005 for a toolchain with no `rust-src`.
 async fn sysroot(cx: &mut Cx<'_>, root: &Root, lowering: &Lowering) -> Result<PathBuf, Failure> {
     let toolchain = project::toolchain(cx, root).await?;
     let selection = cx.get::<Selected>(root).await?;
-    match toolchain::tool(cx, (&selection, &toolchain), ("rust-src", "*", &rust_src())).await? {
+    match toolchain::tool(
+        cx,
+        (&selection, &toolchain),
+        ("rust-src", "*", &toolchain::library_dir()),
+    )
+    .await?
+    {
         Tool::Local(_) => Ok(toolchain.sysroot.clone()),
         Tool::Installed(component) => {
             let targets = lowering.targets().map(|(_, facts)| facts);
@@ -167,7 +172,7 @@ fn project(exec: &Exec<'_>, root: &Root, (sysroot, library): (&Path, &[Library])
     w.key("sysroot");
     w.string(&sysroot.to_string_lossy());
     w.key("sysroot_src");
-    w.string(&sysroot.join(rust_src()).to_string_lossy());
+    w.string(&sysroot.join(toolchain::library_dir()).to_string_lossy());
     w.key("sysroot_project");
     w.object_start();
     w.key("crates");

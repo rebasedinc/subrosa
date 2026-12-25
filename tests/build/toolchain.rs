@@ -840,6 +840,107 @@ fn a_build_sees_a_changed_library_of_a_sysroot_that_it_did_not_install() {
     }
 }
 
+/// Contract: for a target whose library the toolchain lacks and Rust does not publish, the build makes `core` and
+/// `alloc` from the sources in the toolchain, one time. Another profile and another checkout take that library. A
+/// changed source or `rustc` gives a new library, and each program compiles again. No build writes into the toolchain.
+/// An archive names its sources as an archive of Rust does. The error of a crate that needs `std` names the crate and
+/// the target. Catches a library for each profile or checkout, a program that keeps the library of old sources or of
+/// another compiler, files left in the toolchain, and an archive with a directory of its user. Oracle: rustc, which
+/// refuses `page` when `alloc` has no item `one`, the archives of `alloc` in the store, and the files of the toolchain.
+#[test]
+fn a_build_makes_the_library_that_rust_does_not_publish() {
+    let scratch = Scratch::new("library-source");
+    let dir = scratch.0.parent().unwrap();
+    let (linked, guest) = (dir.join("linked"), "riscv32e-unknown-none-elf");
+    // The names of the guests are bytes of `rustc`, so another list gives another `rustc`.
+    let install = |guests: &[&str]| {
+        super::support::linked(&linked, pinned::sysroot(), guests);
+        fs::remove_dir_all(linked.join("lib/rustlib").join(guest)).unwrap();
+    };
+    install(&[guest]);
+    let alloc = linked.join("lib/rustlib/src/rust/library/alloc");
+    fs::create_dir_all(alloc.join("src")).unwrap();
+    let features = "[features]\ncompiler-builtins-mem = []\ncompiler-builtins-c = [\"absent/c\"]\n";
+    let manifest = format!("[package]\nname = \"alloc\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n{features}");
+    fs::write(alloc.join("Cargo.toml"), manifest).unwrap();
+    let library = |module: &str| {
+        let stable = "stable(feature = \"fixture\", since = \"1.0.0\")";
+        let text = format!(
+            "#![feature(no_core, staged_api)]\n#![no_core]\n#![{stable}]\n#[{stable}]\npub mod {module} {{}}\n"
+        );
+        fs::write(alloc.join("src/lib.rs"), text).unwrap();
+    };
+    library("one");
+    let toolchain = super::basics::tree(&linked);
+    let second = dir.join("second");
+    for root in [&scratch.0, &second] {
+        for (file, text) in [
+            ("subrosa.toml", super::manifest(&["page", "rich"], "")),
+            ("page/subrosa.toml", "[package]\nname = \"page\"\n".to_owned()),
+            (
+                "page/src/lib.rs",
+                format!("{BARE}extern crate alloc;\npub use alloc::one;\n"),
+            ),
+            ("rich/subrosa.toml", "[package]\nname = \"rich\"\n".to_owned()),
+            ("rich/src/lib.rs", String::new()),
+        ] {
+            fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+            fs::write(root.join(file), text).unwrap();
+        }
+    }
+    let key = format!("toolchains.{}={}", pinned::channel(), linked.display());
+    let build = |root: &Path, package: &[&str]| {
+        let args = [&["--set", &key, "build", "--target", guest, "-p"], package].concat();
+        scratch.command(&args).current_dir(root).output().unwrap()
+    };
+    let made = || {
+        let outputs = fs::read_dir(scratch.0.join("store/out")).unwrap().flatten();
+        let files = outputs.flat_map(|output| fs::read_dir(output.path()).unwrap().flatten());
+        let archive = |name: &str| name.starts_with("liballoc-") && name.ends_with(".rlib");
+        let archives = files.filter(|file| archive(file.file_name().to_str().unwrap()));
+        archives.map(|file| file.path()).collect::<Vec<_>>()
+    };
+    let archives = || made().len();
+    let runs: [(&Path, &[&str], &str, usize); 4] = [
+        (&scratch.0, &["page"], "profile=dev · 1 compiled, 0 reused\n", 1),
+        (
+            &scratch.0,
+            &["page", "--release"],
+            "profile=release · 1 compiled, 0 reused\n",
+            1,
+        ),
+        (&second, &["page"], "profile=dev · 0 compiled, 1 reused\n", 1),
+        (&scratch.0, &["page"], "profile=dev · 0 compiled, 1 reused\n", 1),
+    ];
+    for (root, package, counts, made) in runs {
+        let built = build(root, package);
+        let stderr = String::from_utf8_lossy(&built.stderr);
+        assert_eq!((&*summary(&built), archives()), (counts, made), "{package:?}: {stderr}");
+    }
+    let archive = fs::read(&made()[0]).unwrap();
+    let holds = |text: &str| archive.windows(text.len()).any(|bytes| bytes == text.as_bytes());
+    let source = ["/library", "alloc", "src", "lib.rs"].join(std::path::MAIN_SEPARATOR_STR);
+    assert_eq!((holds(&source), holds("library-source")), (true, false));
+    let refused = build(&scratch.0, &["rich"]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    let note =
+        format!("`rich` needs `std`, and the library of the toolchain for `{guest}` holds `core` and `alloc` only");
+    assert!(refused.status.code() == Some(1) && stderr.contains(&note), "{stderr}");
+    assert_eq!(super::basics::tree(&linked), toolchain);
+    for (module, code) in [("two", 1), ("one", 0)] {
+        library(module);
+        let built = build(&scratch.0, &["page"]);
+        let stderr = String::from_utf8_lossy(&built.stderr);
+        assert_eq!((built.status.code(), archives()), (Some(code), 2), "{module}: {stderr}");
+    }
+    fs::remove_dir_all(linked.join("bin")).unwrap();
+    install(&[guest, "other"]);
+    let built = build(&scratch.0, &["page"]);
+    let stderr = String::from_utf8_lossy(&built.stderr);
+    let compiled = "profile=dev · 1 compiled, 0 reused\n";
+    assert_eq!((&*summary(&built), archives()), (compiled, 3), "{stderr}");
+}
+
 /// A program that a host program embeds holds the code of its entry point. With no entry point, the linker of a chip keeps
 /// no code and still passes. The build then fails, names the program and its target, and places nothing. Catches a pass
 /// with firmware that never starts, and a check that reads only the files in `target/`, where no embedded program

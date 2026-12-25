@@ -29,7 +29,7 @@ pub(crate) use facts::{ArtifactName, probed};
 pub use facts::{Facts, Library, Sanitizer, Target};
 #[cfg(feature = "editor")]
 pub(crate) use install::no_dist;
-pub(crate) use install::{Install, Release, Requested, Sysroot, held, held_by, host};
+pub(crate) use install::{Install, Release, Requested, Sysroot, held, held_by, host, keep};
 pub use lower::{Arg, Found, Lowering, Mode, Part, Sink, Symbol};
 
 use crate::{
@@ -106,15 +106,16 @@ impl Toolchain {
             .map(|name| Path::new(name).display())
     }
 
-    /// SR2003 for the standard library of `target`, which it lacks. `dist` tells whether a dist was there to give it.
-    pub(crate) fn lacks(&self, target: &str, dist: bool) -> Diagnostic {
-        let name = match &self.origin {
-            Origin::Local(name) if !dist || self.manifest.is_none() => name,
-            Origin::Installed(name) | Origin::Local(name) => return install::lacks(name, "rust-std", target),
-        };
+    /// SR2003 for the standard library of `target`, which it lacks. Where Rust has none `published`, subrosa lacks the
+    /// sources of one.
+    fn lacks(&self, target: &str, published: bool) -> Diagnostic {
+        let (Origin::Installed(name) | Origin::Local(name)) = &self.origin;
         let help = match self.rustup() {
-            Some(toolchain) => format!("run `rustup target add {target} --toolchain {toolchain}`"),
-            None => format!("install it in the sysroot `{}`", self.sysroot.display()),
+            Some(toolchain) if published => format!("run `rustup target add {target} --toolchain {toolchain}`"),
+            Some(toolchain) => {
+                format!("run `rustup component add rust-src --toolchain {toolchain}`, and subrosa builds the library")
+            }
+            None => format!("install it, or `rust-src`, in the sysroot `{}`", self.sysroot.display()),
         };
         let message = format!("the toolchain `{name}` has no standard library for `{target}`");
         Diagnostic::error("SR2003", message).help(help)
@@ -274,11 +275,12 @@ pub(crate) async fn paths<'f>(
     ))
 }
 
-/// The sysroot of `toolchain` with the components `set` of the channel manifest of the lock: its own with none of them.
+/// The sysroot of `toolchain` with the components `set`: its own with none of them.
 async fn view(cx: &mut Cx<'_>, toolchain: &Toolchain, mut set: Vec<Component>) -> Result<PathBuf, Failure> {
-    let Some(manifest) = toolchain.manifest.filter(|_| !set.is_empty()) else {
+    if set.is_empty() {
         return Ok(toolchain.sysroot.clone());
-    };
+    }
+    let manifest = toolchain.manifest.unwrap_or_else(|| Sha256::of(b""));
     set.sort_by_cached_key(Component::id);
     set.dedup();
     let base = match toolchain.origin {
@@ -294,6 +296,61 @@ async fn view(cx: &mut Cx<'_>, toolchain: &Toolchain, mut set: Vec<Component>) -
         }
     };
     Ok((*cx.get::<Sysroot>(&(base, manifest, set)).await?).clone())
+}
+
+/// The workspace of the standard library in a sysroot, which `rust-src` holds.
+pub(crate) fn library_dir() -> PathBuf {
+    ["lib", "rustlib", "src", "rust", "library"].iter().collect()
+}
+
+/// The sysroot whose standard library is in `dir`.
+pub(crate) fn sysroot_of(dir: &Path) -> Option<&Path> {
+    dir.ends_with(library_dir()).then(|| dir.ancestors().nth(5)).flatten()
+}
+
+/// The sysroot of `toolchain` with the sources of its standard library: its own when it holds them, else a view with
+/// the `rust-src` of the channel manifest of the lock. `host` gives the library of the build scripts there.
+///
+/// # Errors
+///
+/// SR2003 for `target`, whose library the toolchain lacks, when no `rust-src` is there, and when Rust publishes that
+/// library: it can hold `std`, which no build of these sources gives.
+pub(crate) async fn sources(
+    cx: &mut Cx<'_>,
+    (selection, toolchain): (&Selection, &Toolchain),
+    (host, target): (&Facts, &str),
+) -> Result<PathBuf, Failure> {
+    if facts::listed(cx, &toolchain.sysroot, target).await? {
+        return Err(vec![toolchain.lacks(target, true)]);
+    }
+    let tools: Vec<_> = rust_src(cx, (selection, toolchain), target)
+        .await?
+        .into_iter()
+        .collect();
+    Ok(paths(cx, toolchain, std::iter::once(host), &tools).await?.1)
+}
+
+/// The `rust-src` of the channel manifest of the lock, for the library of `target`. `None` when the sysroot of
+/// `toolchain` holds the sources. The errors are those of [`sources`].
+async fn rust_src(
+    cx: &mut Cx<'_>,
+    (selection, toolchain): (&Selection, &Toolchain),
+    target: &str,
+) -> Result<Option<Component>, Failure> {
+    let alloc = toolchain.sysroot.join(library_dir()).join("alloc/Cargo.toml");
+    if cx.get::<PathKind>(&alloc).await?.is_some() {
+        return Ok(None);
+    }
+    let (Origin::Installed(name) | Origin::Local(name)) = &toolchain.origin;
+    match &selection.pin {
+        Some(pin) if toolchain.manifest.is_some() && crate::resolve::dist(cx).await?.is_some() => {
+            let sources = install::published(cx, pin, &[("rust-src", "*")]).await?.pop().flatten();
+            sources
+                .map(Some)
+                .ok_or_else(|| vec![install::lacks(name, "rust-std", target)])
+        }
+        _ => Err(vec![toolchain.lacks(target, false)]),
+    }
 }
 
 /// A part of a toolchain beside `rustc`.
@@ -503,7 +560,19 @@ pub(crate) async fn acquire(
     targets: &[&str],
 ) -> Result<usize, Failure> {
     let mut set = toolchain.installed.clone();
-    set.extend(declared(cx, (selection, toolchain), settings, targets.iter().copied()).await?);
+    let mut published = Vec::with_capacity(targets.len());
+    for &target in targets {
+        let triple = portable::split(target)?.0;
+        // A build makes the library of a target for which Rust publishes none.
+        if facts::library(cx, selection, triple).await?.is_none()
+            && !facts::listed(cx, &toolchain.sysroot, triple).await?
+        {
+            set.extend(rust_src(cx, (selection, toolchain), triple).await?);
+        } else {
+            published.push(target);
+        }
+    }
+    set.extend(declared(cx, (selection, toolchain), settings, published).await?);
     set.sort_by_cached_key(Component::id);
     set.dedup();
     let count = set.len();

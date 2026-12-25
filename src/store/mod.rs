@@ -949,12 +949,15 @@ impl Store {
         record::read(fs::read(self.toolchains("components").join(id)).ok()?, COMPONENT)
     }
 
-    /// Writes the record of the component `id` in one replacement. The caller holds the lock of the component.
+    /// Writes the record of the component `id` in one replacement.
     pub(crate) fn write_component(&self, id: &str, write: impl FnOnce(&mut Vec<u8>)) -> io::Result<()> {
-        let path = self.toolchains("components").join(id);
+        let components = self.toolchains("components");
         let mut bytes = record::start(COMPONENT);
         write(&mut bytes);
-        crate::sys::fs::replace(&path, &record::seal(bytes)).map_err(|(error, _)| error)
+        let bytes = record::seal(bytes);
+        within(&components, || {
+            crate::sys::fs::replace(&components.join(id), &bytes).map_err(|(error, _)| error)
+        })
     }
 
     /// Whether the records of the lock whose bytes have the digest `lock` solve together.

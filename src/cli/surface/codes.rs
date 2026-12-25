@@ -428,9 +428,11 @@ pub(super) const CODES: &[Code] = &[
                       dependency does not support the requested crate type. subrosa stops before the first compile, \
                       and never substitutes the host for a requested target. For a missing library, the error names \
                       the toolchain and the target. The dist gives each library that the channel manifest of \
-                      `subrosa.lock` holds, also for a toolchain of rustup, whose files stay as they are. When the key \
-                      `dist` names no dist, run the `rustup target add` command that the error gives, or install the \
-                      library in the sysroot that it names. For a crate type, select a target that supports it.",
+                      `subrosa.lock` holds, also for a toolchain of rustup, whose files stay as they are. When that \
+                      manifest lists no library for the target, subrosa builds `core` and `alloc` from the `rust-src` \
+                      of the toolchain, and no `std`. When the key `dist` names no dist, run the `rustup` command that \
+                      the error gives, or install the library or `rust-src` in the sysroot that it names. For a crate \
+                      type, select a target that supports it.",
     },
     Code {
         code: "SR2004",

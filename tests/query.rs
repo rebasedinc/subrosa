@@ -886,8 +886,9 @@ fn manifest(xz: bool) -> String {
 /// install from the xz archives. Offline, an install sends no request: the manifest or the archive that the store
 /// lacks is SR7007, and a store that holds the toolchain answers. `sr fetch` installs the `rustc` and the standard
 /// library of the host and of each declared target, and each standard library and component of `[toolchain] std` and
-/// `components`, which change no lock. A declared component that the manifest lacks is SR2001. A declared target
-/// whose `rust-std` the manifest lacks is SR2003, and a channel with no `rustfmt` is SR2005 for `sr fmt`.
+/// `components`, which change no lock. A declared component that the manifest lacks is SR2001. For a declared target
+/// whose `rust-std` the manifest lacks, it installs `rust-src`, from which a build makes that library. A library of
+/// `[toolchain] std` that the manifest lacks is SR2003, and a channel with no `rustfmt` is SR2005 for `sr fmt`.
 /// `sr editor project` installs `rust-src`, the component of the target `*`, and lists each crate of its library
 /// whose root it holds. A warm query computes no selection, components, or toolchain. The `rust-std` of its target
 /// keys a unit of an installed toolchain, also for a target other than the host.
@@ -1086,23 +1087,33 @@ fn sr_installs_the_toolchain_that_its_lock_records() {
         "{}",
         String::from_utf8_lossy(&unknown.stderr)
     );
+    // A build makes the library of a declared target that the channel manifest lacks. The program of a build script
+    // gets none, so its library is SR2003.
+    let lacking = |key: &str| {
+        let project = format!("lacking-{key}");
+        fs::create_dir_all(scratch.0.join(&project)).unwrap();
+        fs::write(
+            scratch.0.join(&project).join("subrosa.toml"),
+            format!(
+                "[package]\nname = \"c\"\n\n[toolchain]\nchannel = \"1.99.1\"\n{key} = [\"wasm32-unknown-unknown\"]\n"
+            ),
+        )
+        .unwrap();
+        let fetched = sr(&project, "fetched", &url, &["fetch"]).output().unwrap();
+        (
+            fetched.status.code(),
+            String::from_utf8_lossy(&fetched.stderr).into_owned(),
+        )
+    };
+    let (code, stderr) = lacking("targets");
+    let sources = (fs::read_dir(scratch.0.join("fetched/toolchains-v1/components")).unwrap())
+        .any(|entry| entry.unwrap().file_name().to_string_lossy().starts_with("rust-src-"));
+    assert_eq!((code, sources), (Some(0), true), "{stderr}");
+    let (code, stderr) = lacking("std");
+    let lacks = "error[SR2003]: the toolchain `1.99.1` has no standard library for `wasm32-unknown-unknown`\n";
+    assert_eq!((code, stderr.starts_with(lacks)), (Some(1), true), "{stderr}");
     // The downloads of these stores are no downloads of the store below.
     origin::taken(&log);
-    // A declared target whose standard library the channel manifest lacks is SR2003.
-    fs::create_dir_all(scratch.0.join("lacking")).unwrap();
-    fs::write(
-        scratch.0.join("lacking/subrosa.toml"),
-        "[package]\nname = \"c\"\n\n[toolchain]\nchannel = \"1.99.1\"\ntargets = [\"wasm32-unknown-unknown\"]\n",
-    )
-    .unwrap();
-    let lacking = sr("lacking", "fetched", &url, &["fetch"]).output().unwrap();
-    let stderr = String::from_utf8_lossy(&lacking.stderr);
-    let lacks = "error[SR2003]: the toolchain `1.99.1` has no standard library for `wasm32-unknown-unknown`\n";
-    assert_eq!(
-        (lacking.status.code(), stderr.starts_with(lacks)),
-        (Some(1), true),
-        "{stderr}"
-    );
     // A channel with no `rustfmt` is SR2005 for `sr fmt` where `[format] engine` selects rustfmt.
     {
         let path = scratch.0.join("fetch/subrosa.toml");
@@ -1405,11 +1416,12 @@ fn sr_uses_the_sysroot_that_rustup_installed_for_the_locked_release() {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     };
     rustc("58cf8f9c35b355199727627d07ae34a4e2846d67");
-    fs::write(
-        rustlib.join("multirust-channel-manifest.toml"),
-        "manifest-version = \"2\"\n",
-    )
-    .unwrap();
+    // A manifest of rustup lists the library of each target that Rust publishes, also when the sysroot lacks it.
+    let published = format!(
+        "manifest-version = \"2\"\n\n[pkg.rust-std.target.x86_64-unknown-test]\navailable = true\nurl = \
+         \"https://static.rust-lang.org/dist/rust-std.tar.gz\"\nhash = \"{digest}\"\n"
+    );
+    fs::write(rustlib.join("multirust-channel-manifest.toml"), &published).unwrap();
     let components =
         format!("rustc-{host}\ncargo-{host}\nrustfmt-preview-{host}\nclippy-preview-{host}\nrust-std-{host}\n");
     fs::write(rustlib.join("components"), &components).unwrap();
@@ -1531,11 +1543,7 @@ fn sr_uses_the_sysroot_that_rustup_installed_for_the_locked_release() {
     assert!(stderr.contains("sr toolchain run rustfmt"), "{stderr}");
     assert_eq!(origin::taken(&log), Vec::<String>::new());
     fs::remove_dir_all(project.join("src")).unwrap();
-    fs::write(
-        rustlib.join("multirust-channel-manifest.toml"),
-        "manifest-version = \"2\"\n",
-    )
-    .unwrap();
+    fs::write(rustlib.join("multirust-channel-manifest.toml"), &published).unwrap();
     fs::write(rustlib.join("components"), &components).unwrap();
     // A declared standard library that the sysroot lacks changes no toolchain, and neither does that of a requested
     // target: a build takes the library alone from the dist.

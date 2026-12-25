@@ -3,7 +3,7 @@
 use super::table;
 use super::{CargoFile, Lines, Text, Toolchain, line, outside, setting, words};
 use crate::{
-    format::toml::{Document, Table, Value, key, quote},
+    format::toml::{Array, Document, Table, Value, key, quote},
     model::hash::FastSet,
     project::rooted,
     source::CRATES_IO,
@@ -273,6 +273,21 @@ pub(super) fn registries_text(document: &Document<'_>, used: &[String], text: &m
                         replaced(document, (entries, name), &indexes, (lines, &mut vendor));
                     }
                 }
+                (["unstable", "build-std"], Value::Array(array)) if only(document, array, &["core", "alloc"]) => lines
+                    .push(
+                        "SR3008",
+                        &path,
+                        "subrosa builds both from `rust-src` for a target that has no published library",
+                    ),
+                (["unstable", "build-std-features"], Value::Array(array))
+                    if only(document, array, &["compiler-builtins-mem"]) =>
+                {
+                    lines.push(
+                        "SR3008",
+                        &path,
+                        "subrosa selects it for a library that it builds, when the target has no C library",
+                    );
+                }
                 // Each build ignores the flags of rustc that a source outside the root gives, as `RUSTFLAGS`.
                 (["build", "rustflags"], _)
                     if !lines.project
@@ -293,6 +308,11 @@ pub(super) fn registries_text(document: &Document<'_>, used: &[String], text: &m
     if let Some(dir) = vendor {
         writeln!(text, "\n[vendor]\ndir = {}", quote(&dir)).unwrap_or_default();
     }
+}
+
+/// Whether each item of `array` is one of `known`.
+fn only(document: &Document<'_>, array: &Array, known: &[&str]) -> bool {
+    (document.items(array)).all(|item| matches!(&item.value, Value::String(text) if known.contains(&&**text)))
 }
 
 /// The sparse index of the registry `name` of the Cargo configuration, which `[registries]` takes. crates.io has none.

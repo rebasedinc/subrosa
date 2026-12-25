@@ -12,6 +12,9 @@ Produce artifacts with `sr --format json build --locked` and the [shared options
 When the build runs, match `build` and each requested `artifact` by `crate`, `kind`, `profile`, `target` and `path`.
 For `aarch64-unknown-linux-gnu.2.17`, expect `artifact.target=aarch64-unknown-linux-gnu` and the full suffixed target in `artifact.path`.
 
+When Rust publishes no library for a target, the first build makes `core` and `alloc` from `rust-src` in the store.
+On `SR5003` with the note that a crate needs `std`, change its features or the target. Add no Cargo flag.
+
 On `SR4031`, inspect the baseline, linker and SDK. For a chip, inspect its linker script. Never silently drop the suffix.
 An Android link preview needs a linker. Set `ANDROID_NDK_HOME` to the local NDK. A metadata check can pass without it.
 

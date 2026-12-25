@@ -655,6 +655,15 @@ impl<'e> Cx<'e> {
     pub(crate) const fn runtime(&self) -> &'e rt::Context {
         self.runtime
     }
+
+    /// An engine with no facts for a build of its own inside this computation, with the environment, the store, and the
+    /// counts of this run. The computation takes each input of that build as a dependency.
+    pub(crate) fn apart(&self) -> Engine {
+        let mut engine = Engine::new(self.runtime, self.engine.env.clone());
+        engine.shared.clone_from(&self.engine.shared);
+        engine.count_into(Arc::clone(&self.engine.work.counts));
+        engine
+    }
 }
 
 impl fmt::Debug for Cx<'_> {

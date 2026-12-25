@@ -1452,7 +1452,7 @@ fn the_import_report_gives_each_line_its_class() {
 /// `[target]` entry, in the order of Cargo: each target name, then each `cfg(…)` by its text. `build.rustflags` comes
 /// first in `cfg(all())`, with a SR3004 line, because Cargo takes it only where no flag of a target holds.
 /// A GNU linker option stays with its target. A `target.<platform>.runner` becomes the `runner` of its entry, by its path
-/// or by its name in `PATH`.
+/// or by its name in `PATH`. `build-std` of `core` and `alloc` is SR3008, because subrosa builds both.
 /// Preserve a cap and a forced warning after ordinary workspace levels. They affect later source directives.
 /// The load of each import passes. Catches the `crt-static` entries lost, `-D warnings` kept in `rustflags` (SR1015 at
 /// the load), a missing linker flag, the flags of `build.rustflags` after those of `cfg(all())`, and a runner lost.
@@ -1640,7 +1640,8 @@ fn committed_rustflags_take_their_typed_homes() {
                   [target.'cfg(target_os = \"windows\")']\nrustflags = [\n    \"--cfg\",\n    \"windows_slim_errors\",\n    \
                   \"-C\",\n    \"target-feature=+crt-static\",\n]\nrunner = \"tools/run --quiet\"\n\n\
                   [target.aarch64-unknown-linux-gnu]\nrustflags = [\"-C\", \"link-arg=-fuse-ld=tools/ld\"]\n\n\
-                  [build]\nrustflags = [\"-W\", \"unused_qualifications\", \"-C\", \"relocation-model=pic\"]\n";
+                  [build]\nrustflags = [\"-W\", \"unused_qualifications\", \"-C\", \"relocation-model=pic\"]\n\n\
+                  [unstable]\nbuild-std = [\"core\", \"alloc\"]\nbuild-std-features = [\"compiler-builtins-mem\"]\n";
     let (lines, written) = import(
         "lone",
         &[
@@ -1679,6 +1680,18 @@ fn committed_rustflags_take_their_typed_homes() {
             ),
             line("SR3004", "target.cfg(target_os = \"windows\").runner", &[runner], &[]),
             line("SR3004", "target.x86_64-unknown-linux-musl.runner", &[runner], &[]),
+            line(
+                "SR3008",
+                "unstable.build-std-features",
+                &["subrosa selects it for a library that it builds, when the target has no C library"],
+                &[],
+            ),
+            line(
+                "SR3008",
+                "unstable.build-std",
+                &["subrosa builds both from `rust-src` for a target that has no published library"],
+                &[],
+            ),
         ]
     );
     let crt = "rustflags = [\"-C\", \"target-feature=+crt-static\"]\n";

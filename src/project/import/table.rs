@@ -694,7 +694,7 @@ pub(crate) const CARGO: &[Row] = &[
     row(
         Config("unstable.build-std"),
         Later("keep Cargo for the builds that need it"),
-        "subrosa builds no standard library",
+        "subrosa builds no `std` from source",
     ),
     row(
         Config("unstable.feature-unification"),

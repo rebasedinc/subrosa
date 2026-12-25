@@ -193,7 +193,7 @@ pub trait Sink {
     fn var(&mut self, name: &str, value: Arg<'_>);
     /// Binds the selected compiler backend to a key. Process arguments already select the library.
     fn backend(&mut self, _identity: &B3, _file: &B3) {}
-    /// Binds a standard library that the `rustc` of a build script reads to the key of its run.
+    /// Binds a standard library that the `rustc` of the action reads to its key.
     fn library(&mut self, _digest: &B3) {}
     /// The variable `name` that the invocation key omits, or `None` when unset.
     /// Compiler dep-info identifies named reads. The run of a build script keys each variable that it gets.
@@ -737,6 +737,7 @@ impl Lowering {
         if let Some(backend) = self.backend_library(units, names, unit) {
             out.sink.backend(&backend.identity, &backend.file);
         }
+        self.library(u, out);
         // A case of a `ui` crate takes the crate name that trybuild gives it.
         let krate = match u.set {
             Some(_) => Cow::Borrowed(crate::exec::CASE_CRATE),
@@ -1240,6 +1241,7 @@ impl Lowering {
     ) {
         let u = &units.units[unit];
         let abi = &self.abi[self.package[unit] as usize];
+        self.library(u, out);
         self.generated_prefix(unit, out);
         out.option("--crate-name", &[&crate_name(names.text(u.krate))]);
         out.arg(&["--edition=", u.edition.as_str()]);
@@ -1961,6 +1963,14 @@ impl Lowering {
 
     fn facts(&self, unit: &Unit) -> &Facts {
         self.target_facts(unit).expect("each unit has its target facts")
+    }
+
+    /// The standard library that the compile of `unit` reads. The plan knows no library that a build makes from source,
+    /// so the ID of the unit does not hold it.
+    fn library(&self, unit: &Unit, out: &mut Parts<'_, impl Sink>) {
+        if let Some(library) = &self.facts(unit).library {
+            out.sink.library(&library.digest);
+        }
     }
 
     /// The facts of this unit's target and role. A saved action can supply facts only for a matching unit.

@@ -1122,11 +1122,11 @@ fn a_target_view_keeps_each_dependency_that_can_apply() {
     assert_eq!(kept, ["web", "quick", "exact", "plain", "gen"]);
 }
 
-/// Artifact paths use the compiler's target file name and require that target's installed standard library.
-/// Catches a host suffix or library used for a foreign artifact, and a missing capability hidden by cached facts.
-/// Also catches malformed file names, unrelated files accepted as the standard library, and a bare-metal target refused
-/// for its missing `std`.
-/// Oracle: the fixture compiler names `___.wasm`. Its target library directory starts empty, gains `core`, then loses it.
+/// Artifact paths use the compiler's target file name and require that target's installed standard library, or the
+/// sources of it, because the manifest of the fixture lists none. Catches a host suffix or library used for a foreign
+/// artifact, and a missing capability hidden by cached facts. Also catches malformed file names, unrelated files
+/// accepted as the standard library, and a bare-metal target refused for its missing `std`. Oracle: the fixture
+/// compiler names `___.wasm`. Its target library directory starts empty, gains `core`, then loses it.
 #[cfg(unix)]
 #[test]
 fn artifact_files_require_the_selected_targets_libraries() {
@@ -1169,7 +1169,7 @@ fn artifact_files_require_the_selected_targets_libraries() {
         "SR2003",
         "the toolchain `stable` has no standard library for `wasm32-unknown-unknown`",
     )
-    .help("run `rustup target add wasm32-unknown-unknown --toolchain rust`")];
+    .help("run `rustup component add rust-src --toolchain rust`, and subrosa builds the library")];
     assert_eq!(failure(), missing);
     for name in ["libcore-fixture.so", "libother-fixture.rlib"] {
         scratch.write(&format!("{library}/{name}"), "");

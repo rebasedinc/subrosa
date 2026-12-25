@@ -200,7 +200,7 @@ pub(crate) async fn probed(
 
 /// The standard library of `target` for a build with the toolchain of `selection`: that of the channel manifest of the
 /// lock when it supplies one ([`supplied`]), else that of the sysroot. `None` with neither.
-async fn library(cx: &mut Cx<'_>, selection: &Selection, target: &str) -> Result<Option<Library>, Failure> {
+pub(super) async fn library(cx: &mut Cx<'_>, selection: &Selection, target: &str) -> Result<Option<Library>, Failure> {
     let toolchain = cx.get::<Find>(selection).await?;
     let supplied = supplied(cx, &toolchain, target).await?;
     let Some(pin) = selection.pin.as_ref().filter(|_| supplied) else {
@@ -239,8 +239,17 @@ pub(super) async fn supplied(cx: &mut Cx<'_>, toolchain: &Toolchain, target: &st
             toolchain.manifest.is_some()
                 && crate::resolve::dist(cx).await?.is_some()
                 && borrowed(cx, &toolchain.sysroot, target).await?.is_none()
+                && listed(cx, &toolchain.sysroot, target).await?
         }
     })
+}
+
+/// Whether the channel manifest in `sysroot` lists a standard library of `target`. `false` for a sysroot with no
+/// manifest.
+pub(super) async fn listed(cx: &mut Cx<'_>, sysroot: &Path, target: &str) -> Result<bool, Failure> {
+    let manifest = cx.take(&sysroot.join("lib/rustlib").join(super::MANIFEST)).await?;
+    let library = |bytes| super::component(&crate::format::toml::parse(bytes).ok()?, "rust-std", target).ok()?;
+    Ok(manifest.as_deref().is_some_and(|bytes| library(bytes).is_some()))
 }
 
 /// The digest of the standard library of `target` in `sysroot`, which subrosa did not install. `None` when it has none.

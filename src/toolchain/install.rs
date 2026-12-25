@@ -26,7 +26,7 @@ use std::{
 };
 
 use super::{
-    Archive, Component, Origin, Selection,
+    Archive, Archives, Component, Origin, Selection,
     discover::{self, Located},
 };
 use crate::model::hash::FastSet;
@@ -445,7 +445,7 @@ pub(crate) fn host() -> Option<String> {
 ///
 /// # Errors
 ///
-/// SR5001 with no store, and SR2001 with an empty `dist` or no client.
+/// SR5001 with no store, and SR2001 with no client.
 async fn installer(cx: &mut Cx<'_>) -> Result<(Store, Option<(Arc<Net>, Location)>), Failure> {
     let key = cx.get::<Machine>(&"dist".to_owned()).await?;
     let net = cx.lent::<Origins>().map(|origins| Arc::clone(&origins.net));
@@ -458,8 +458,8 @@ async fn installer(cx: &mut Cx<'_>) -> Result<(Store, Option<(Arc<Net>, Location
     };
     match (net, key.as_deref()) {
         (_, None) => Ok((store, None)),
-        (Some(net), Some(dist)) if !dist.is_empty() => Ok((store, Some((net, Location::parse(dist))))),
-        _ => Err(vec![no_dist()]),
+        (Some(net), Some(dist)) => Ok((store, Some((net, Location::parse(dist))))),
+        (None, _) => Err(vec![no_dist()]),
     }
 }
 
@@ -483,8 +483,8 @@ pub(super) fn stored(error: &io::Error) -> Diagnostic {
 ///
 /// # Errors
 ///
-/// SR7001 to SR7004 for a failed request, SR2004 for an archive that does not verify or unpack, and SR5002 for a store
-/// that fails.
+/// SR2001 with an empty `dist`, SR7001 to SR7004 for a failed request, SR2004 for an archive that does not verify or
+/// unpack, and SR5002 for a store that fails.
 pub(crate) async fn install(
     runtime: &rt::Context,
     (net, store, dist): (&Net, &Store, &Location),
@@ -512,6 +512,9 @@ pub(crate) async fn install(
     if let Some(record) = verified().await.map_err(|error| stored(&error))? {
         return Ok(record);
     }
+    if matches!(dist, Location::Dir(dir) if dir.as_os_str().is_empty()) {
+        return Err(no_dist());
+    }
     let download = download(
         runtime,
         (net, store, dist),
@@ -521,19 +524,71 @@ pub(crate) async fn install(
     );
     let record = download.await?;
     let owned = store.clone();
-    let commit = runtime.blocking(0, move || -> io::Result<Record> {
-        let mut files: Vec<_> = blobs(&owned, &record).map(|(path, ..)| path).collect();
-        files.sort_unstable();
-        files.dedup();
-        crate::sys::fs::flush(owned.root(), &files)?;
-        owned.write_component(&id, |bytes| written(&record, bytes)).at(&path)?;
-        crate::sys::fs::flush(owned.root(), std::slice::from_ref(&path))?;
-        Ok(record)
-    });
+    let commit = runtime.blocking(0, move || commit(&owned, &id, &record).map(|_| record));
     let record = commit.await.map_err(|error| stored(&error))?;
     counts.installed.fetch_add(1, Ordering::Release);
     drop(lock);
     Ok(record)
+}
+
+/// Writes the record of the component `id` after its files. Each path of the component in the store.
+fn commit(store: &Store, id: &str, record: &Record) -> io::Result<Vec<PathBuf>> {
+    let mut files: Vec<_> = blobs(store, record).map(|(path, ..)| path).collect();
+    files.sort_unstable();
+    files.dedup();
+    let path = store.toolchains("components").join(id);
+    store.hold_each(files.iter().chain([&path]).map(PathBuf::as_path));
+    crate::sys::fs::flush(store.root(), &files)?;
+    store.write_component(id, |bytes| written(record, bytes)).at(&path)?;
+    crate::sys::fs::flush(store.root(), std::slice::from_ref(&path))?;
+    files.push(path);
+    Ok(files)
+}
+
+/// The `rust-std` of `target` that a build made from source: `archives`, each by its name and its path. Its record
+/// names it, so equal archives are one component. With it, each path of the component in the store.
+///
+/// # Errors
+///
+/// SR5002 for a store that fails.
+pub(crate) async fn keep(
+    runtime: &rt::Context,
+    store: &Store,
+    (target, archives): (&str, Vec<(String, PathBuf)>),
+) -> Result<(Component, Vec<PathBuf>), Diagnostic> {
+    let mut extract = Extract::new(runtime.buffers().clone(), store, "library", None);
+    let (store, target) = (store.clone(), target.to_owned());
+    let kept = move || {
+        for (name, path) in archives {
+            let bytes = fs::read(&path).at(&path).map_err(Refused::Io)?;
+            extract.write(Event::Entry(tar::Entry {
+                path: format!("library/rust-std/lib/rustlib/{target}/lib/{name}").as_bytes(),
+                kind: tar::Kind::File,
+                mode: 0,
+                size: bytes.len() as u64,
+                target: &[],
+            }))?;
+            extract.write(Event::Data(&bytes))?;
+        }
+        let record = extract.finish()?;
+        let mut bytes = Vec::new();
+        written(&record, &mut bytes);
+        let gzip = Archive {
+            url: String::new(),
+            hash: Sha256::of(&bytes),
+        };
+        let component = Component {
+            name: "rust-std".to_owned(),
+            target,
+            archives: Archives { gzip, xz: None },
+        };
+        let paths = commit(&store, &component.id(), &record).map_err(Refused::Io)?;
+        Ok((component, paths))
+    };
+    runtime
+        .blocking(0, kept)
+        .await
+        .map_err(|refused: Refused| Diagnostic::error("SR5002", format!("the store failed: {refused}")))
 }
 
 /// The files of `component` in a private directory of `store`, which goes when the writer drops. No record names them, so

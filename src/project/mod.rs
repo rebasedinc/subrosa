@@ -1707,6 +1707,14 @@ impl Query for Selected {
     type Value = toolchain::Selection;
 
     async fn compute(cx: &mut Cx<'_>, root: &Root) -> Result<toolchain::Selection, Failure> {
+        // The sources of a standard library build with the compiler beside them. No machine key names its path.
+        if let Some(sysroot) = toolchain::sysroot_of(&root.dir) {
+            return Ok(toolchain::Selection {
+                channel: Some(sysroot.display().to_string()),
+                rustup: Some(sysroot.to_owned()),
+                ..toolchain::Selection::default()
+            });
+        }
         let key = (root.native(), PathBuf::new(), role(root, Path::new("")));
         let draft = cx.get::<Manifest>(&key).await?;
         let settings = (*draft).as_ref().and_then(|draft| draft.settings.toolchain.as_ref());
@@ -1951,6 +1959,7 @@ pub const QUERIES: &[Kind] = &[
     Kind::of::<crate::plan::Lowered>(),
     Kind::of::<crate::plan::Fetched>(),
     Kind::of::<crate::exec::Severity>(),
+    Kind::of::<crate::exec::Sourced>(),
     Kind::of::<crate::exec::Built>(),
     Kind::of::<crate::exec::Recall>(),
     Kind::of::<crate::exec::Retained>(),

@@ -275,7 +275,7 @@ pub(crate) fn set_value(settings: &mut Vec<Setting>, name: &str, value: String, 
 }
 
 /// The effective value of each machine key in one operation, which the operation lends to the engine for [`Machine`].
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Settings(pub Vec<Setting>);
 
 /// The value of one machine key, by its name, in the [`Settings`] that the operation lent: the default, the config

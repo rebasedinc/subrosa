@@ -71,7 +71,7 @@ pub(crate) const CRATES_IO: &str = "crates-io";
 pub(crate) const CRATES_IO_SPARSE: &str = "https://index.crates.io";
 
 /// Where the sources of a run come from, which the operation lends to the engine for the run.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Origins {
     /// The index of `crates-io`, from the machine key `index`.
     pub index: Option<Location>,

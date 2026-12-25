@@ -51,10 +51,10 @@ pub(super) fn build_outcome(line: &str) -> Option<String> {
     ))
 }
 
-/// Makes a toolchain in `dir` that `sr` did not install. Its `rustc` starts the one of `sysroot`. The library of its host
-/// and of each of `guests` is one empty file, because a host of the tests can lack the library of a guest. A compile for
-/// a guest looks for its library in `dir`, so its crate takes no `core`. On Windows `sr` names the guest in an argument
-/// file. Gives the host.
+/// Makes a toolchain in `dir` that `sr` did not install. Its `rustc` starts the one of `sysroot`. The library of its
+/// host and of each of `guests` is one empty file, because a host of the tests can lack the library of a guest. A
+/// compile for a guest looks for its library in `dir`, or in the view of `sr` that holds a copy of its `rustc`, so its
+/// crate takes no `core`. On Windows `sr` names the guest in an argument file. Gives the host.
 pub(super) fn linked(dir: &std::path::Path, sysroot: &str, guests: &[&str]) -> String {
     let name = format!("bin/rustc{}", std::env::consts::EXE_SUFFIX);
     let compiler = std::path::Path::new(sysroot).join(&name);
@@ -74,7 +74,7 @@ pub(super) fn linked(dir: &std::path::Path, sysroot: &str, guests: &[&str]) -> S
          let file = file.map_or(String::new(), |file| std::fs::read_to_string(file).unwrap());\n    \
          let mut rustc = std::process::Command::new({compiler:?});\n    \
          if args.iter().filter_map(|arg| arg.to_str()).chain(file.lines()).any(|arg| guests.contains(&arg)) {{\n        \
-         rustc.args([\"--sysroot\", {dir:?}]);\n    }}\n    \
+         rustc.arg(\"--sysroot\").arg(std::env::current_exe().unwrap().ancestors().nth(2).unwrap());\n    }}\n    \
          std::process::exit(rustc.args(args).status().unwrap().code().unwrap());\n}}\n"
     );
     std::fs::write(dir.join("rustc.rs"), program).unwrap();

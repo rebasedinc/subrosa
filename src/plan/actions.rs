@@ -233,13 +233,24 @@ impl Query for Lowered {
             .map(|unit| unit.kind == CrateKind::Ui && !passes.contains(&(unit.package, unit.set)))
             .collect();
         lowering.artifacts(cx, &units, &checks).await?;
-        let lacking = units.units.iter().find_map(|unit| {
-            let facts = lowering.target_facts(unit)?;
-            (facts.library.is_none()).then(|| (&toolchains[lowering.compiler_at(unit)], facts))
-        });
-        if let Some((toolchain, facts)) = lacking {
-            let dist = crate::resolve::dist(cx).await?.is_some();
-            return Err(vec![toolchain.lacks(&facts.target, dist)]);
+        // The sources of a library need none. Each other project takes the library that its toolchain lacks from them.
+        if toolchain::sysroot_of(&root.dir).is_none() {
+            for (at, toolchain) in toolchains.iter().enumerate() {
+                for index in 0..lowering.compilers[at].facts.len() {
+                    let compiler = &lowering.compilers[at];
+                    let facts = &compiler.facts[index].1;
+                    let read = |unit| {
+                        lowering
+                            .target_facts(unit)
+                            .is_some_and(|read| std::ptr::eq(read, facts))
+                    };
+                    if facts.library.is_none() && units.units.iter().any(read) {
+                        let entries = &outline.settings.targets;
+                        let library = crate::exec::library(cx, (compiler, toolchain), (facts, entries)).await?;
+                        lowering.compilers[at].facts[index].1.library = Some(library);
+                    }
+                }
+            }
         }
         lowering.twins(&units);
         lowering.runs(&units);

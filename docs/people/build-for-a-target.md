@@ -32,6 +32,9 @@ A 2.44 build can require older symbols. Test the executable on the systems you d
 | WASI module | `sr build --target wasm32-wasip1` |
 | Windows x64 executable | `sr build -r --target x86_64-pc-windows-gnu` |
 
+Rust publishes no library for some targets, such as `riscv32e-unknown-none-elf`.
+Subrosa then builds `core` and `alloc` from the Rust sources, once for all your projects. A crate that needs `std` cannot build there.
+
 On `SR2003`, the selected toolchain has no standard library for the target. Run the command in the error.
 On `SR4031`, check the version suffix, linker override and [target requirements](target-support.md).
 For a chip, add its linker script to the `rustflags` of the target.

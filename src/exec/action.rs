@@ -3358,7 +3358,9 @@ impl Exec<'_> {
         let store = self.store.path("");
         let real = (cx.runtime().real_path(store.clone()).await).unwrap_or_else(|_| store.clone());
         let compiler = self.compiler(self.lowering.unit(index).0);
-        let skipped = [store, real, compiler.sysroot.clone(), compiler.base.clone()];
+        let mut skipped = vec![store, real, compiler.sysroot.clone(), compiler.base.clone()];
+        // The sources of a standard library are in their own sysroot. No key holds them, and a trace leaves them out.
+        let inside = skipped.extract_if(.., |dir| self.root.starts_with(dir)).count() > 0;
         // A variable that the invocation keys stays out of the set.
         let (mut env, mut unkeyed) = (Vec::with_capacity(info.env.len()), None);
         for (name, _) in info.env {
@@ -3410,6 +3412,9 @@ impl Exec<'_> {
             Some(trace) => {
                 env.extend(self.variables(index, &trace.variables, &env));
                 let mut names = std::mem::take(&mut trace.paths);
+                if inside {
+                    names.extend(files.into_iter().map(|name| (name, Look::Content)));
+                }
                 // A traced compile keeps the order of its dep-info, as a compile with no trace does. Each other path
                 // follows in name order. So a trace changes no reason that the order gives, such as the change that
                 // `--since` names.

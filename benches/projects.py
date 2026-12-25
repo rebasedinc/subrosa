@@ -4,6 +4,7 @@ import os
 import re
 import sys
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 from benchmark_checks import ROOT
@@ -46,7 +47,9 @@ def plan(operation, selection):
     host = next(host for host, target in HOSTS.items() if target == triple)
     if os.name == "nt" and operation in ("resolution", "all"):
         raise ValueError("The resolution comparison needs a Unix host")
-    data = {"revision": execute(["git", "rev-parse", "HEAD"]), "toolchain": CHANNEL, "selection": selection}
+    data = {"revision": execute(["git", "rev-parse", "HEAD"]), "toolchain": CHANNEL, "selection": selection,
+            "date": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "host": json.loads(execute([XTASK, "lab", "machine"]))}
     if operation == "supply-chain":
         # The CLI uses the release pin in each fresh store. Both Cargo tools need the same Git revision.
         source = (ROOT / "src/source/advisory.rs").read_text(encoding="utf-8")

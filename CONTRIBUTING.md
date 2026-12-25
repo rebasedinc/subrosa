@@ -123,7 +123,9 @@ A check that passed does not run again. The command does these steps:
 4. It finds the last agent run of the [migration skill](skills/subrosa-migrate/SKILL.md) in the Git reference `refs/skill`.
    That run counts until the skill changes, or a file that an import or an export writes in a pinned repository.
    The command then names what changed and stops. Run `cargo xtask skill` with one of the repositories and start again.
-5. With release notes and a green CI run, it uploads the files to a draft and compares each checksum.
+5. It writes `report.json` for the website, from the results of `builds` and `resolve`. The file holds the counts and the
+   differences. The complete rows go beside it. The command prints each count beside that of the last release.
+6. With release notes and a green CI run, it uploads the files to a draft and compares each checksum.
    Then it publishes the draft, and GitHub creates the tag in the same step.
    `release.yml` publishes the two static Linux archives as the container image on GHCR and attests its index.
 

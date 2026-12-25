@@ -599,9 +599,9 @@ pub(crate) fn host_json() -> String {
         capture("uname", &["-sr"])
     };
     field(&mut w, "kernel", &kernel);
+    field(&mut w, "model", &model());
     if cfg!(target_os = "macos") {
         field(&mut w, "cpu", &capture("sysctl", &["-n", "machdep.cpu.brand_string"]));
-        field(&mut w, "model", &capture("sysctl", &["-n", "hw.model"]));
         field(&mut w, "cores", &capture("sysctl", &["-n", "hw.ncpu"]));
         field(&mut w, "memory_bytes", &capture("sysctl", &["-n", "hw.memsize"]));
         field(&mut w, "os_version", &capture("sw_vers", &["-productVersion"]));

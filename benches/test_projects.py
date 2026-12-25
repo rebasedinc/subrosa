@@ -12,6 +12,7 @@ from migration import changed_files, policy_changes, same_errors
 from project_report import assigned, collect, label, report, verdict
 from project_worker import CHANNEL, cargo_tests, channels, compare_tests, execute, sr_tests
 from projects import batches
+from results import main as publish
 from supply_chain import audit, cargo_audit, cargo_deny
 
 LOCK = "sha256:" + "a" * 64
@@ -360,6 +361,65 @@ error: 1 target failed:
             self.assertNotIn("migration_failures", summary)
             self.assertEqual(summary["results"]["build-linux-x64"]["counts"],
                              {"cargo works, sr works": 2, "tests not compared": 1, "tests equal": 1})
+
+    def test_published_results(self):
+        """The website reads each number from this file. A lost part of the builds, a repository that counts as a crate, or a
+        hidden difference makes a number wrong."""
+        def ran(tool, result="works", passed=None, reason=None):
+            tests = passed and {"passed": passed, "failed": 0, "ignored": 0}
+            return {"tool": tool, "result": result, "tests": tests, "reason": reason}
+        parts = {
+            "build-linux-x64": [("a 1.0.0", ran("cargo", passed=3), ran("sr", passed=3)),
+                                ("github:o/r 0a", ran("cargo", passed=9), ran("sr", passed=9)),
+                                ("slow 1.0.0", ran("cargo", reason="tests · too long"), ran("sr", reason="tests · too long"))],
+            "build-windows-x64": [("a 1.0.0", ran("cargo", passed=3), ran("sr", "fails", reason="sr SR5011 · a nested build"))],
+        }
+        counts = {"works": 5, "needsRule": 0, "fails": 1, "unusedInLock": 2}
+        graphs = {"crates": 6, "noDependencies": 1, "against": {}, "popular": {}, "differences": [],
+                  "tools": {"cargo": counts}, "index": {"commit": "c", "date": "d", "differences": ["x"]}}
+        host = {"cargo": "cargo 1.101.0", "model": "c8a.8xlarge", "cpu": "AMD", "cores": "32", "memory": "MemTotal: 64 kB", "kernel": "Linux 7"}
+        plan = {"revision": "0b", "date": "2026-12-25", "published": "2026-12-24", "host": host}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tested = {"counts": {"cargo works, sr works": 9, "tests equal": 6, "tests differ": 1, "tests not compared": 2, "cargo works, sr fails": 1}}
+            resolved = {"resolution-linux-arm64": graphs | {"versions": {"cargo": "1.101.0"}}, "graphs-linux-arm64": tested}
+            for group, items in [(group, {group: {}}) for group in (*parts, "migration-linux-x64")] + [("resolution-linux-arm64", resolved)]:
+                folder = root / "results" / group / "benchmark_results/projects" / group
+                folder.mkdir(parents=True)
+                (folder / "summary.json").write_text(json.dumps(plan | {"results": items}))
+                folder = folder / group if len(items) > 1 else folder
+                folder.mkdir(exist_ok=True)
+                (folder / "resolution.csv.gz").write_text("table")
+                (folder / "builds.jsonl").write_text("".join(
+                    json.dumps(row | {"project": project, "platform": group.removeprefix("build-")}) + "\n"
+                    for project, *rows in parts.get(group, []) for row in rows))
+            (root / "archives").mkdir()
+            (root / "archives/sr.tar.gz").write_text("sr")
+            with redirect_stdout(None):
+                publish(root / "results", root / "archives", root / "out", "0.4.0", "0c", "0.3.0", "0d", "https://run", "now")
+            found = json.loads((root / "out/report.json").read_text())
+            self.assertEqual((root / "out/resolution.csv.gz").read_text(), "table")
+            with gzip.open(root / "out/builds.jsonl.gz", "rt") as rows:
+                self.assertEqual(len(rows.readlines()), 8)
+        self.assertEqual((found["revision"], found["previous"]), ("0c", {"version": "0.3.0", "revision": "0d"}))
+        self.assertEqual(found["machines"], dict.fromkeys(
+            ["build-linux-x64", "build-windows-x64", "resolution-linux-arm64"],
+            {"name": "c8a.8xlarge", "cpu": "AMD", "cores": 32, "memory": 65536, "os": "Linux 7"}))
+        self.assertEqual(found["resolution"]["tools"], {"cargo": {"version": "1.101.0"} | counts})
+        self.assertEqual(found["resolution"]["index"], {"commit": "c", "date": "d"})
+        self.assertEqual(found["resolution"]["tested"], {"crates": 8, "same": 6})
+        sr, cargo = ({"version": version, "needsRule": 0} for version in ("0.4.0", "cargo 1.101.0"))
+        self.assertEqual(found["builds"]["platforms"], {
+            "linux-x64": {"cargo": cargo | {"works": 2, "fails": 0, "tests": 3}, "sr": sr | {"works": 2, "fails": 0, "tests": 3}},
+            "windows-x64": {"cargo": cargo | {"works": 1, "fails": 0, "tests": 3}, "sr": sr | {"works": 0, "fails": 1, "tests": 0}}})
+        self.assertEqual(found["builds"]["differences"], [
+            {"crate": "a", "version": "1.0.0", "platform": "windows-x64", "results": {"cargo": "works", "sr": "fails"},
+             "reason": "sr SR5011 · a nested build"}])
+        self.assertEqual([(row["name"], row["version"]) for row in found["builds"]["projects"]], [("o/r", "0a")])
+        self.assertEqual(found["supplyChain"]["files"][0] | {"builder": ""}, {
+            "name": "sr.tar.gz", "bytes": 2, "builder": "",
+            "sha256": "cc8844298c08e2fb7ba75080b9fad6fbd23d63bf3534c713e87ad87cee8f5b57"})
+        self.assertEqual(found["supplyChain"]["advisories"], {"checked": "now", "open": 0})
 
     def test_warning_and_blocked_export(self):
         """A warning on an equivalent export must not hide a second project's failed export."""

@@ -4,7 +4,8 @@
 //! 2. This Mac checks the provenance of each archive and signs its checksum.
 //! 3. `pre-release.yml` runs each of the [`CHECKS`] that has no pass yet. This Mac runs the full gate.
 //! 4. The last agent run of the migration skill must cover the skill, and the files that an import and an export write.
-//! 5. This Mac puts the files in a draft, compares each checksum and publishes. GitHub creates the tag in the same call.
+//! 5. This Mac writes `report.json` from the results, and prints its counts beside those of the last release.
+//! 6. This Mac puts the files in a draft, compares each checksum and publishes. GitHub creates the tag in the same call.
 //!
 //! A check that passed does not run again, so a second start continues after a failure.
 //! Before the last call, GitHub has no tag and no public file. After it, the release is complete.
@@ -161,6 +162,9 @@ cargo xtask compat build "list:$PART/4" --sr "archives/subrosa-$TARGET/sr""#,
     },
 ];
 
+/// The jobs whose results the release command reads: the files of each import, and the counts of `report.json`.
+const READ: &[&str] = &["migrate x86_64-unknown-linux-gnu ", "builds ", "resolve "];
+
 /// The entries of the root that no archive is built from. Each other one is the product, so a new directory counts until
 /// someone names it here. A text such as `README.md` never counts.
 const OTHER: &[&str] = &[
@@ -220,6 +224,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     sign(&root().join("target/dist/commit"), &commit, &key)?;
     // A pass has no date, and an advisory of today can name a crate of the release.
     gate::dependencies("advisories")?;
+    let checked = compat::now()?;
 
     let ci = newest("ci.yml", &format!("branch=main&head_sha={commit}"))?;
     if ci.is_empty() {
@@ -248,7 +253,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             .arg(&dir),
     )?;
     let Signed {
-        files,
+        mut files,
         sums,
         signatures,
     } = archives(&dir, &commit, &key)?;
@@ -286,11 +291,12 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     if early {
         finished(&ci, None)?;
     }
-    results(&jobs, "migrate x86_64-unknown-linux-gnu")?;
+    let run = results(&jobs)?;
     step(
         "find the agent run of the migration skill",
         compat::python("skill.py").arg("check"),
     )?;
+    files.extend(report(&dir, &commit, &tag, &run, &checked)?);
 
     let Some(notes) = notes else {
         println!("{tag} is ready. `cargo xtask release NOTES` publishes it with the text of the file NOTES");
@@ -477,22 +483,65 @@ fn passes() -> Result<BTreeMap<String, String>, String> {
     Ok(passes)
 }
 
-/// Downloads what each job whose name starts with `check` wrote to `target/dist/results`.
-fn results(jobs: &[Job], check: &str) -> Result<(), String> {
+/// Downloads what each job of [`READ`] wrote to `target/dist/results`. Gives the run of the last one.
+fn results(jobs: &[Job]) -> Result<String, String> {
     let dir = root().join("target/dist/results");
     if dir.exists() {
         fs::remove_dir_all(&dir).map_err(named(&dir))?;
     }
     let passes = passes()?;
-    for Job { name, .. } in jobs.iter().filter(|job| job.name.starts_with(check)) {
-        let run = passes.get(name).ok_or_else(|| format!("{name} has no pass"))?;
+    let mut last = String::new();
+    for Job { name, .. } in jobs {
+        if !READ.iter().any(|check| name.starts_with(check)) {
+            continue;
+        }
+        last.clone_from(passes.get(name).ok_or_else(|| format!("{name} has no pass"))?);
         step(
             &format!("download the results of {name}"),
-            gh().args(["run", "download", run, "--name", name, "--dir"])
+            gh().args(["run", "download", &last, "--name", name, "--dir"])
                 .arg(dir.join(name)),
         )?;
     }
-    Ok(())
+    Ok(last)
+}
+
+/// Writes `report.json` and the complete rows beside it, and prints each count beside that of the last release.
+fn report(archives: &Path, commit: &str, tag: &str, run: &str, checked: &str) -> Result<Vec<PathBuf>, String> {
+    let dir = root().join("target/dist/report");
+    if dir.exists() {
+        fs::remove_dir_all(&dir).map_err(named(&dir))?;
+    }
+    // The first release with such a file finds none in the last one.
+    let last = api(
+        "/releases?per_page=100",
+        &format!(
+            r#"[.[] | select((.draft | not) and .tag_name != "{tag}")][0] | .tag_name, (.assets[].name | select(. == "report.json"))"#
+        ),
+    )?;
+    let (last, held) = last.split_once('\n').unwrap_or((&last, ""));
+    if !held.is_empty() {
+        step(
+            &format!("download the counts of {last}"),
+            gh().args(["release", "download", last, "--pattern", held, "--dir"])
+                .arg(&dir),
+        )?;
+    }
+    let (_, version) = last
+        .rsplit_once("-v")
+        .ok_or_else(|| format!("{REPOSITORY} has no earlier release"))?;
+    let revision = tagged(last)?;
+    let address = format!("{}/actions/runs/{run}", subrosa::REPOSITORY);
+    let revision = revision.split('\t').next().unwrap_or_default();
+    step(
+        "write the results of the release",
+        compat::python("results.py")
+            .arg(root().join("target/dist/results"))
+            .args([archives, &dir])
+            .args([subrosa::VERSION, commit, version, revision, &address, checked]),
+    )?;
+    Ok(["report.json", "resolution.csv.gz", "builds.jsonl.gz"]
+        .map(|name| dir.join(name))
+        .into())
 }
 
 /// The Git objects of all that an archive of `commit` is built from.

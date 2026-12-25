@@ -201,7 +201,7 @@ fn list(args: &[String]) -> Result<(), String> {
 }
 
 /// The time now, as crates.io writes it. A selection and each Cargo lock share one such time.
-fn now() -> Result<String, String> {
+pub(crate) fn now() -> Result<String, String> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|error| error.to_string())?;

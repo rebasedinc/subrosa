@@ -446,8 +446,10 @@ fn a_build_makes_a_missing_artifact_file_again_and_each_result_that_names_it() {
 /// source that a `#[path]` names through `..`, and a saved run of the script that leaves the source of a later run in
 /// place: the compile then keeps the old text. Catches SR5032 for a file that went with the last directory, where the
 /// script declares `src`. Catches also a run that its own write makes stale, or that `remove_dir_all` leaves with no
-/// result on Windows: each build then runs it again.
-/// Oracle: the word of the edit, and no action after no edit.
+/// result on Windows: each build then runs it again. The first happens when the script declares `.` and the engine
+/// reads the source at a second path, `<root>/./src/word.rs`.
+/// Oracle: the word of the edit, and no action after no edit. A run that adds a file to a directory that it declares
+/// runs one more time, because its input changed.
 #[test]
 fn a_source_that_a_build_script_writes_reaches_the_compile_of_its_package() {
     let manifest = format!(
@@ -465,41 +467,40 @@ fn a_source_that_a_build_script_writes_reaches_the_compile_of_its_package() {
                      let _ = fs::rename(\"src/word\", \"src/last\");\n    \
                      fs::rename(\"src/next\", \"src/word\").unwrap();\n    \
                      let _ = fs::remove_dir_all(\"src/last\");";
-    for (name, declared, write, path) in [
-        ("script-source", "word.txt", file, ""),
-        ("script-path", "word.txt", file, "#[path = \"../src/word.rs\"]\n"),
-        ("script-directory", "word.txt", directory, ""),
-        ("script-declared", "src", directory, ""),
+    // The last value counts the edits whose run adds a file to a directory that it declares.
+    for (name, declared, write, path, adds) in [
+        ("script-source", "word.txt", file, "", 0),
+        ("script-path", "word.txt", file, "#[path = \"../src/word.rs\"]\n", 0),
+        ("script-directory", "word.txt", directory, "", 0),
+        ("script-declared", "src", directory, "", 3),
+        ("script-root", ".", file, "", 1),
     ] {
+        // The store is not in the workspace, because the tree of `.` holds each entry of the root.
         let scratch = Scratch::new(name);
-        scratch.write("subrosa.toml", &manifest);
+        let root = scratch.0.parent().unwrap().join("root");
+        scratch.write("../root/subrosa.toml", &manifest);
         let script = format!(
             "use std::fs;\n\nfn main() {{\n    println!(\"cargo::rerun-if-changed=word.txt\");\n    \
              println!(\"cargo::rerun-if-changed={declared}\");\n    \
              let text = fs::read_to_string(\"word.txt\").unwrap();\n    {write}\n}}\n"
         );
-        scratch.write("build.rs", &script);
+        scratch.write("../root/build.rs", &script);
         let program = "mod word;\n\nfn main() {\n    print!(\"{}\", word::WORD);\n}\n";
-        scratch.write("src/main.rs", &[path, program].concat());
-        for word in ["one", "two", "one"] {
-            scratch.write("word.txt", &format!("pub const WORD: &str = \"{word}\";\n"));
-            assert_eq!(word_build(&scratch, &scratch.0).1, word, "{name}");
-            age(&scratch.0.join("src"));
-            if declared == "src" {
-                // The run changed what it declares, so the next build can run it one more time.
-                assert_eq!(word_build(&scratch, &scratch.0).1, word, "{name}");
+        scratch.write("../root/src/main.rs", &[path, program].concat());
+        for (edit, word) in ["one", "two", "one"].into_iter().enumerate() {
+            scratch.write("../root/word.txt", &format!("pub const WORD: &str = \"{word}\";\n"));
+            assert_eq!(word_build(&scratch, &root).1, word, "{name}");
+            age(&root.join("src"));
+            if edit < adds {
+                assert_eq!(word_build(&scratch, &root).1, word, "{name}");
             }
-            assert_eq!(
-                word_build(&scratch, &scratch.0),
-                (finished(0), word.to_owned()),
-                "{name}"
-            );
+            assert_eq!(word_build(&scratch, &root), (finished(0), word.to_owned()), "{name}");
         }
-        let source = scratch.0.join("src/word");
+        let source = root.join("src/word");
         fs::remove_file(source.with_extension("rs"))
             .or_else(|_| fs::remove_dir_all(source))
             .unwrap();
-        assert_eq!(word_build(&scratch, &scratch.0).1, "one", "{name}");
+        assert_eq!(word_build(&scratch, &root).1, "one", "{name}");
     }
 }
 
@@ -600,6 +601,58 @@ fn the_target_of_a_link_is_an_input_of_its_own() {
     passed("1 test passed");
     scratch.write("data/tests/main.rs", "#[test]\nfn it_runs() {}\n");
     passed("2 tests passed");
+}
+
+/// Contract: a path dependency outside the root of the workspace builds as a member does. A build has one state of each
+/// file, also when two tools name it by two paths. Here rustc and the script name a source by its absolute path, and a
+/// trace names it from the root. So one build prints the text of the last edit, and a build after no edit runs nothing.
+/// Catches SR5012 for a source that nobody changed: its compile then runs again. Catches also a build that passes with
+/// the old program, because the compile takes the digest from before the script wrote the source.
+/// Oracle: the word of the edit, by hand. The five actions are `mac`, the build script, its run, `outer`, and `app`.
+#[test]
+fn a_package_outside_the_root_builds_as_a_member_does() {
+    let scratch = Scratch::new("outside-root");
+    let package = |name: &str, more: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n{more}")
+    };
+    let app = "[package]\nname = \"app\"\n\n[deps]\nouter = { path = \"../outer\" }\n\n[toolchain]\nchannel = ";
+    scratch.write("subrosa.toml", &format!("{app}\"{}\"\n", pinned::channel()));
+    scratch.write("src/main.rs", "fn main() {\n    print!(\"{}\", outer::WORD);\n}\n");
+    // The directory above the root is the top of a checkout, so a trace names each file there from the root.
+    fs::create_dir(scratch.0.join("../.git")).unwrap();
+    scratch.write("../mac/Cargo.toml", &package("mac", "[lib]\nproc-macro = true\n"));
+    scratch.write(
+        "../mac/src/lib.rs",
+        "use proc_macro::TokenStream;\n\n#[proc_macro]\npub fn word(_: TokenStream) -> TokenStream {\n    \
+         \"word::WORD\".parse().unwrap()\n}\n",
+    );
+    scratch.write(
+        "../outer/Cargo.toml",
+        &package("outer", "[dependencies]\nmac = { path = \"../mac\" }\n"),
+    );
+    let script = r#"use std::{env, fs, path::Path};
+
+fn main() {
+    let word = Path::new(&env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("src/word.rs");
+    println!("cargo::rerun-if-changed=word.txt");
+    println!("cargo::rerun-if-changed={}", word.display());
+    fs::write(word, fs::read("word.txt").unwrap()).unwrap();
+}
+"#;
+    scratch.write("../outer/build.rs", script);
+    scratch.write(
+        "../outer/src/lib.rs",
+        "mod word;\n\npub const WORD: &str = mac::word!();\n",
+    );
+    let unchanged = "profile=dev · 0 compiled, 5 reused\n";
+    for word in ["one", "two"] {
+        scratch.write("../outer/word.txt", &format!("pub const WORD: &str = \"{word}\";\n"));
+        assert_eq!(word_build(&scratch, &scratch.0).1, word);
+        assert_eq!(
+            word_build(&scratch, &scratch.0),
+            (unchanged.to_owned(), word.to_owned())
+        );
+    }
 }
 
 /// Contract: two worktrees that share a store each get their own observable package paths. A proc macro is code of

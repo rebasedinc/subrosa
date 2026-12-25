@@ -5092,9 +5092,9 @@ fn a_package_keeps_its_own_writes_in_each_spelling_of_its_root() {
 /// own at its real path, also when the request names the root through a link, and the directory is a link too. The
 /// build script lists `../shared` and writes a file into it, as git of Windows lists `.git` and writes its index there.
 /// The write moves the time of the listing, so the run keeps no result (SR5012), and the build passes. Catches a false
-/// SR5032 for `../shared`: a check of own writes that compares that name as text, which holds `..`, or in lexical
-/// normal form, which names the link and not its target. Oracle: a change of a write of the build is no
-/// change of another writer.
+/// SR5032 for `../shared`: a check of own writes that compares its path as text, which names the link and not its
+/// target. Oracle: a change of a write of the build is no change of another writer. A message gives the absolute path
+/// of a file that is not below the root.
 #[test]
 fn a_write_above_the_root_is_its_own_in_each_spelling_of_the_root() {
     let scratch = Scratch::new();
@@ -5121,9 +5121,11 @@ fn a_write_above_the_root_is_its_own_in_each_spelling_of_the_root() {
         .filter(|warning| warning.code == "SR5012")
         .map(|warning| warning.message.as_str())
         .collect();
+    let shared = crate::sys::fs::real(root.parent().unwrap()).unwrap().join("shared");
+    let message = format!("`{}` changed while the build script of `above` ran", shared.display());
     assert_eq!(
         (changed, build.stale.as_ref().map(|stale| stale.message.as_str())),
-        (vec!["`../shared` changed while the build script of `above` ran"], None)
+        (vec![message.as_str()], None)
     );
 }
 
@@ -5192,7 +5194,8 @@ fn a_change_beside_the_link_of_the_root_is_no_write_of_the_run() {
 /// The build script opens the directory `opened`, tells the test that it runs, then waits for a lock that the test holds.
 /// The test writes the file, adds an entry to both directories, and releases the lock. The script then reads the file
 /// and lists the directory `listed`. The build passes with no SR5012 and no SR5032, the script saw the new bytes and the
-/// new entry, and the next build runs nothing.
+/// new entry, and the next build runs nothing. The script declares the file by its absolute path, and its trace names
+/// the file from the root. Catches a check that finds the open under one of the two names only.
 /// Catches a check that compares the change time of each read file with the start of the run. It fails a build for a
 /// file that changed before its read, as MSBuild loads a native image that NGen just wrote. It fails one of two nested
 /// Cargos that unpack one package, and each nested Cargo on macOS, which opens its registry to mark it. Oracle: the
@@ -5204,6 +5207,7 @@ fn a_file_that_changes_before_its_run_opens_it_is_a_correct_input() {
     // Windows opens a directory only with a flag that std does not set.
     let script = format!(
         "fn main() {{\n    let _opened = cfg!(unix).then(|| std::fs::File::open(\"opened\").unwrap());\n    \
+         println!(\"cargo::rerun-if-changed={{}}/input.txt\", std::env::var(\"CARGO_MANIFEST_DIR\").unwrap());\n    \
          std::fs::write({started:?}, \"\").unwrap();\n    \
          std::fs::File::open({lock:?}).unwrap().lock_shared().unwrap();\n    \
          let input = std::fs::read_to_string(\"input.txt\").unwrap();\n    \

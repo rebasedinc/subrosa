@@ -1669,7 +1669,8 @@ impl Exec<'_> {
             .map_err(|error| vec![store_error(&error)])?;
         let mut miss = self.run_in(cx, dir, keyed.invocation).await?;
         miss.captured = (keyed.checked.into_iter())
-            .flat_map(|now| now.paths.into_iter().map(|(path, look, _)| (path, look)))
+            .flat_map(|now| now.paths)
+            .map(|(name, look, _)| (super::trace::path(&self.root, &name), look))
             .collect();
         (miss.consumed, miss.lines, miss.sets) = (consumed, lines, keyed.sets);
         Ok(miss)

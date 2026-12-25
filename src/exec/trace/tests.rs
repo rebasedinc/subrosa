@@ -33,9 +33,9 @@ fn joined(tag: &[u8], fd: u64, time: u64, (local, remote): (SocketAddr, SocketAd
 }
 
 /// Contract: the path of an observed name has the form that a listing gives each entry, so the engine, which keys a
-/// path by its bytes, holds one node for a file. A name above the root keeps each `..`, and an absolute name is its own
-/// path. Catches a path that keeps the `/` of the name on Windows, which gives one directory two nodes. Oracle: the
-/// join of each part, by hand.
+/// path by its bytes, holds one node for a file. Each leading `..` of a name removes a directory of the root, and an
+/// absolute name is its own path. Catches a path that keeps the `/` of the name on Windows, or a `..`, which gives one
+/// directory two nodes. Oracle: the join of each part, by hand.
 #[cfg(windows)]
 #[test]
 fn the_path_of_an_observed_name_has_the_separator_of_the_host() {
@@ -43,7 +43,7 @@ fn the_path_of_an_observed_name_has_the_separator_of_the_host() {
     let paths = ["util/src/lib.rs", "../shared/f", r"D:\other\f"].map(|name| super::path(root, name.as_ref()));
     assert_eq!(
         paths.map(PathBuf::into_os_string),
-        [r"C:\root\util\src\lib.rs", r"C:\root\..\shared\f", r"D:\other\f"].map(std::ffi::OsString::from)
+        [r"C:\root\util\src\lib.rs", r"C:\shared\f", r"D:\other\f"].map(std::ffi::OsString::from)
     );
 }
 

@@ -366,8 +366,9 @@ pub(super) struct Miss {
     pub(super) invocation: B3,
     /// The claim, held through publication: of the invocation, or of the prediction of an incremental compile.
     pub(super) claim: Option<InvocationClaim>,
-    /// Each input that keying read before the run, and each one that the run left ([`Exec::trace`]).
-    pub(super) captured: FastSet<(OsString, Look)>,
+    /// The path of each input that keying read before the run, and of each one that the run left ([`Exec::trace`]). Two
+    /// names can give one file, as a trace and a directive of a build script do.
+    pub(super) captured: FastSet<(PathBuf, Look)>,
     /// When its process started, in ns since the Unix epoch.
     pub(super) started: i64,
     pub(super) dir: String,
@@ -1342,8 +1343,9 @@ impl Exec<'_> {
         let artifacts = self.artifact_names(index, top.as_deref()).into_iter();
         let captured = checked
             .into_iter()
-            .flat_map(|now| now.paths.into_iter().map(|(path, look, _)| (path, look)))
-            .chain(artifacts.map(|path| (path, Look::Content)))
+            .flat_map(|now| now.paths.into_iter().map(|(name, look, _)| (name, look)))
+            .chain(artifacts.map(|name| (name, Look::Content)))
+            .map(|(name, look)| (trace::path(&self.root, &name), look))
             .collect();
         let store = self.store.clone();
         let dir = cx
@@ -3465,7 +3467,7 @@ impl Exec<'_> {
         let drifted = (trace.as_ref())
             .and_then(|trace| trace.drifted(&paths))
             .map(|name| trace::path(&self.root, name));
-        let mut opens = trace
+        let opens = trace
             .as_mut()
             .map(|trace| std::mem::take(&mut trace.opens))
             .unwrap_or_default();
@@ -3475,9 +3477,6 @@ impl Exec<'_> {
                 if *look != Look::Served
                     && let Some(absolute) = fixed.get(name)
                 {
-                    if let Some(held) = opens.remove(name) {
-                        opens.insert(absolute.clone(), held);
-                    }
                     name.clone_from(absolute);
                 }
             }
@@ -3644,7 +3643,7 @@ impl Exec<'_> {
         // A tree that the run declares must hold the same before and after it.
         let declared: Vec<PathBuf> = (miss.captured.iter())
             .filter(|(_, look)| *look == Look::Tree)
-            .map(|(name, _)| trace::path(&self.root, name))
+            .map(|(path, _)| path.clone())
             .collect();
         // The real root names observed paths, and the root of the request names those of the plan. A process names a
         // path from its working directory, and on Unix `..` after a link names the parent of the target of the link.
@@ -3663,9 +3662,8 @@ impl Exec<'_> {
             cx.wrote(&self.project.dir.join(name))?;
             // Keying read an input before the run left it, so the key of the run reads it again.
             for look in [Look::Content, Look::Entries, Look::Kind] {
-                let left = (name.clone(), look);
                 let kept = look == Look::Entries && declared.iter().any(|dir| path.starts_with(dir));
-                if !run || kept || trace.paths.binary_search(&left).is_err() {
+                if !run || kept || trace.paths.binary_search(&(name.clone(), look)).is_err() {
                     continue;
                 }
                 match look {
@@ -3673,7 +3671,7 @@ impl Exec<'_> {
                     Look::Entries => drop(cx.renew::<DirEntries>(&path).await?),
                     _ => drop(cx.renew::<PathKind>(&path).await?),
                 }
-                miss.captured.insert(left);
+                miss.captured.insert((path.clone(), look));
             }
         }
         // An input that a process linked, at the path that the check of its run takes.
@@ -3737,15 +3735,16 @@ impl Exec<'_> {
         let (mut files, mut dirs, mut listed, mut kinds, mut rights) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (name, look, _) in &observed.paths {
-            let known = || miss.captured.contains(&(name.clone(), *look));
-            let path = || trace::path(&self.root, name);
-            let opened = || opens.get(name).copied();
+            let input = (trace::path(&self.root, name), *look);
+            let known = miss.captured.contains(&input);
+            let path = input.0;
+            let opened = opens.get(&path).copied();
             match look {
-                Look::Content | Look::Loader => files.push((path(), known(), opened())),
-                Look::Tree => dirs.push(((path(), true), known())),
-                Look::Entries => listed.push((path(), known(), opened())),
-                Look::Kind => kinds.push((path(), known())),
-                Look::Rights => rights.push((path(), known())),
+                Look::Content | Look::Loader => files.push((path, known, opened)),
+                Look::Tree => dirs.push(((path, true), known)),
+                Look::Entries => listed.push((path, known, opened)),
+                Look::Kind => kinds.push((path, known)),
+                Look::Rights => rights.push((path, known)),
                 // The trace checked the native result after execution. The engine checks its value again at publication.
                 Look::Metadata(_) => {}
                 // `PATH` is a variable of the host, which a run reads at its start. An answer and a served file come

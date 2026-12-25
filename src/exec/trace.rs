@@ -615,7 +615,7 @@ pub(super) struct Trace {
     unsampled: bool,
     /// The state that each lookup keys for a later build.
     metadata: BTreeMap<trace::Call, FastMap<OsString, B3>>,
-    /// What the open of each read and of each listing gave, by the name of its path ([`Opens`]).
+    /// What the open of each read and of each listing gave ([`Opens`]).
     pub(super) opens: Opens,
     /// Whether a process of the run of a build script asked the `xcrun` of the host for the path or the version of the
     /// SDK of macOS ([`Look::Sdk`]).
@@ -624,11 +624,11 @@ pub(super) struct Trace {
     pub(super) cargo: Vec<Vec<String>>,
 }
 
-/// The identity of each file that a run opened to read, and of each directory that it listed, by the name of its path:
+/// The identity of each file that a run opened to read, and of each directory that it listed, by its path ([`path`]):
 /// the file, its size, and its change time at the open, and the time of the earliest open. A path is here only when each
 /// open of it by the run gave the same file, size, and change time. So a new stat with these three, whose change time
 /// comes before the open, shows no change after the run opened it ([`crate::engine::Cx::changed`]).
-pub(super) type Opens = FastMap<OsString, trace::Held>;
+pub(super) type Opens = FastMap<PathBuf, trace::Held>;
 
 /// What two opens of one path show of its file together: the identity of both with the earlier open time when they
 /// agree, and none when an open has none or the two differ.
@@ -1784,13 +1784,13 @@ impl Seen {
                 }
             }
         }
-        // Two spellings of one name agree as two opens of one path do.
-        let mut opens = FastMap::<OsString, Option<trace::Held>>::default();
+        // Two spellings of one path agree as two opens of it do.
+        let mut opens = FastMap::<PathBuf, Option<trace::Held>>::default();
         for (bytes, held) in std::mem::take(&mut self.held) {
             if let Some(path) = self.exact(&bytes) {
-                let name = name(place, &normal(&path));
-                let held = opens.get(&name).map_or(held, |known| agreed(*known, held));
-                opens.insert(name, held);
+                let path = self::path(place.0, &name(place, &path));
+                let held = opens.get(&path).map_or(held, |known| agreed(*known, held));
+                opens.insert(path, held);
             }
         }
         let served = served.map(normal);
@@ -2170,7 +2170,7 @@ impl Seen {
             moved,
             unsampled: self.unsampled,
             opens: (opens.into_iter())
-                .filter_map(|(name, held)| Some((name, held?)))
+                .filter_map(|(path, held)| Some((path, held?)))
                 .collect(),
             sdk: self.sdk,
             cargo: self.cargo,
@@ -2336,19 +2336,25 @@ pub(super) fn name(place: Place<'_>, path: &Path) -> OsString {
     name
 }
 
-/// Restore an observed name to a path. On Unix a final `/.` requires a directory.
-/// On Windows use host separators so the path has the same bytes as a directory entry.
+/// The path of the observed name `name` of the project whose real root is `root`: the inverse of [`name`]. The engine
+/// keys a path by its bytes, so a relative name and an absolute one of one file must give the same path. Each leading
+/// `..` thus removes a directory of the root, which holds no link, and `.` is the root itself. On Windows, the path has
+/// the separators of a directory entry. On Unix, a final `/.` requires a directory.
 pub(super) fn path(root: &Path, name: &OsStr) -> PathBuf {
+    use std::path::Component;
     let name = Path::new(name);
     if name.is_absolute() {
         return name.to_path_buf();
     }
     let mut path = PathBuf::with_capacity(root.as_os_str().len() + 1 + name.as_os_str().len());
     path.push(root);
-    if cfg!(unix) {
-        path.push(name);
-    } else {
-        path.extend(name.components());
+    let mut parts = name.components().peekable();
+    while parts.next_if_eq(&Component::ParentDir).is_some() {
+        path.pop();
+    }
+    path.extend(parts.filter(|part| *part != Component::CurDir));
+    if cfg!(unix) && name.as_os_str().as_encoded_bytes().ends_with(b"/.") {
+        path.push(".");
     }
     path
 }

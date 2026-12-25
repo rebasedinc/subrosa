@@ -1,8 +1,8 @@
 //! The selector of the tests of `sr test`: its words before `--`.
 //!
-//! Each word is a term. `package:<pattern>`, `crate:<pattern>`, and `test:<pattern>` take each test whose package,
-//! crate, or name the pattern takes whole, where `*` stands for any text. `kind:<kind>` takes each test of a crate of
-//! that kind, or each doctest. Each other word takes each test whose name holds it, as `cargo test <word>` does. A path
+//! Each word is a term. `package:<pattern>`, `crate:<pattern>`, `kind:<pattern>`, and `test:<pattern>` take each test
+//! whose package, crate, kind, or name the pattern takes whole, where `*` stands for any text. The kind is that of its
+//! crate, or `doctest`. Each other word takes each test whose name holds it, as `cargo test <word>` does. A path
 //! such as `tests::name` is such a word. `!` before a term keeps out each test that the term takes. A test is selected
 //! when, for each key of the terms with no `!`, one term of that key takes it, and no term with `!` takes it. A test can
 //! have more than one identity, and a term takes it when the term takes one of them: a case of a `ui` crate is also the
@@ -104,20 +104,18 @@ impl Selector {
                 Some(("test", name)) => {
                     terms.exact.insert(name.to_owned());
                 }
-                Some((_, kind))
-                    if kind == DOCTEST || CrateKind::parse(kind).is_some_and(|kind| kind != CrateKind::Build) =>
-                {
-                    terms.kinds.push(kind.to_owned());
-                }
-                Some((_, kind)) => {
+                Some((_, pattern)) => {
                     let kinds: Vec<&str> = (CrateKind::ALL.into_iter().filter(|&kind| kind != CrateKind::Build))
                         .map(CrateKind::as_str)
                         .chain([DOCTEST])
                         .collect();
-                    return Err(format!(
-                        "`{kind}` is no kind of a test: write one of {}",
-                        kinds.join(", ")
-                    ));
+                    if !kinds.iter().any(|kind| glob(pattern, kind)) {
+                        return Err(format!(
+                            "`{pattern}` is no kind of a test: write one of {}",
+                            kinds.join(", ")
+                        ));
+                    }
+                    terms.kinds.push(pattern.to_owned());
                 }
             }
             if excluded {

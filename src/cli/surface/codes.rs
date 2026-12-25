@@ -1348,7 +1348,7 @@ pub(super) const CODES: &[Code] = &[
         code: "SR5047",
         summary: "the words of sr test select no test",
         explanation: "The words of `sr test` before `--` select its tests: `package:<pattern>`, `crate:<pattern>`, \
-                      `test:<pattern>`, `kind:<kind>`, or a part of a test name, each also after `!`. In a pattern, \
+                      `test:<pattern>`, `kind:<pattern>`, or a part of a test name, each also after `!`. In a pattern, \
                       `*` stands for any text. No test of the run meets the words, so the run fails, because a typo \
                       must not pass. With `--since`, a run of no test passes when `--since` leaves out a crate that \
                       the words can select. A term that can select no crate, such as `package:nope`, still fails. A \

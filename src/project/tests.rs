@@ -2054,7 +2054,7 @@ fn declared_crates_take_over_discovered_files() {
 #[test]
 fn a_selector_takes_the_tests_that_its_terms_take() {
     let krate = ("app", "main", "test");
-    let rows: [(&str, Option<&str>, bool); 19] = [
+    let rows: [(&str, Option<&str>, bool); 20] = [
         ("test:parse", Some("parse"), true),
         ("test:parse", Some("parse_one"), false),
         ("test:parse test:read* !test:read_old", Some("parse"), true),
@@ -2070,6 +2070,7 @@ fn a_selector_takes_the_tests_that_its_terms_take() {
         ("test::parse", Some("test::parse"), true),
         ("pars", Some("tests::parse_one"), true),
         ("crate:ma* kind:test kind:bench", None, true),
+        ("kind:t*", None, true),
         ("crate:main package:other", None, false),
         ("!test:render", None, true),
         ("!test:render", Some("render"), false),

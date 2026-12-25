@@ -8,8 +8,8 @@ The tests of an undeclared file do not run. It gives `SR5015`, also when `tests/
 
 ## Select
 
-- Bare words match name fragments. `package:`, `crate:` and `test:` match whole values with `*` as a wildcard.
-  `kind:doctest` selects documentation tests. Match any term per key and all keys. Exclusions (`!` prefix) win. Quote shell metacharacters.
+- Bare words match name fragments. `package:`, `crate:`, `kind:` and `test:` match whole values with `*` as a wildcard.
+  `kind:doctest` selects documentation tests, and `kind:*` also replays the fuzz corpora. Match any term per key and all keys. Exclusions (`!` prefix) win. Quote shell metacharacters.
 - `--failed` selects failures and tests without recorded outcomes (`SR5028`). `--since REV` selects affected units. `REV...` uses the merge base.
 - `--no-run` builds test binaries without executing tests or compiling doctests.
   Combining it with `--no-capture`, `--junit`, `--failed`, `--seed`, `--fixture`, `--bless` or `--coverage` gives `SR0005`.

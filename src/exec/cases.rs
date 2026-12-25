@@ -30,10 +30,14 @@ pub(crate) const CASE_CRATE: &str = "trybuild000";
 /// `CARGO_MANIFEST_DIR` of a case names it, as trybuild gives it, and a macro can name a file from there.
 pub(crate) const PROJECT: &str = "target/tests/trybuild";
 
-/// Creates the project of trybuild `project` of [`Exec::project`]: its directory and its `Cargo.toml`.
-pub(super) fn create(project: &(PathBuf, String)) -> io::Result<()> {
-    std::fs::create_dir_all(&project.0)?;
-    crate::sys::fs::write_whole(&project.0, "Cargo.toml", project.1.as_bytes())
+/// Creates the project of trybuild of [`Exec::project`]: its directory and its `Cargo.toml`. Each case of a package has
+/// the same project, and a macro of another case can read the manifest now, so an equal manifest stays.
+pub(super) fn create((dir, manifest): &(PathBuf, String)) -> io::Result<()> {
+    if std::fs::read(dir.join("Cargo.toml")).is_ok_and(|held| held == manifest.as_bytes()) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir)?;
+    crate::sys::fs::write_whole(dir, "Cargo.toml", manifest.as_bytes())
 }
 
 /// The name of the root in the compile of a compile-fail case: rustc compiles the absolute path of the case, as Cargo

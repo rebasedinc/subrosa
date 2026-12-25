@@ -566,7 +566,7 @@ fn a_second_reader_keeps_the_answer_without_encoding_a_stale_state() {
         "x".repeat(65536)
     );
     let scratch = Scratch::new(&[("subrosa.toml", "[package]\nname = \"app\"\n"), ("src/lib.rs", &lint)]);
-    let file = scratch.root.join("src/lib.rs");
+    let file = (scratch.root.join("src/lib.rs"), project::Edition::E2024);
     let trace = scratch.root.join("close.json");
     rt::Runtime::new().unwrap().run(async |runtime| {
         let held = Held::default();

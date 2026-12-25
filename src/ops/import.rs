@@ -1048,7 +1048,7 @@ async fn compare(
         for krate in &package.crates {
             let path = native.names().read().text(krate.path).to_owned();
             let shown = project::display(Path::new(&dir), &path);
-            let key = dest.join(&package.dir).join(path);
+            let key = (dest.join(&package.dir).join(path), krate.edition);
             let prelude = match native.get::<project::CratePrelude>(runtime, &key).await {
                 Ok(prelude) => prelude,
                 Err(errors) => {

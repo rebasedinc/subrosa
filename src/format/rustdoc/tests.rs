@@ -10,7 +10,7 @@ use super::canonicalize;
 /// with the version.
 #[test]
 fn the_order_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (1, "5312908694963c1dc6a7c315f6884be4547ed7aff3ed8905cbbbe757c957020a");
+    const PINNED: (u32, &str) = (1, "b8acb87fcd6d15ae9a51a69039704c5b8d0fe02a0f755b264b342f4fefc38d54");
     let sources = [
         include_str!("mod.rs"),
         include_str!("bitmap.rs"),

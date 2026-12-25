@@ -65,21 +65,21 @@ pub(super) async fn trybuild(
         if aliases.is_empty() {
             return Ok((Vec::new(), Vec::new(), Trybuild::Found(None)));
         }
-        // Each crate that can hold a test of libtest: its name, the path of its root file, its features, and whether
-        // the import reads its root. That is a test crate with a harness that `cargo test` tests.
-        let crates: Vec<(String, String, Vec<String>, bool)> = (package.crates.iter())
+        // Each crate that can hold a test of libtest: its name, the path and the edition of its root file, its features,
+        // and whether the import reads its root. That is a test crate with a harness that `cargo test` tests.
+        let crates = (package.crates.iter())
             .filter(|krate| krate.libtest() && super::missing_requirement(krate, package, &names).is_none())
             .map(|krate| {
                 let requires = krate.requires.iter().map(|&feature| names.text(feature));
                 let requires = requires.filter(|feature| !feature.contains('/')).map(str::to_owned);
                 (
                     names.text(krate.name).to_owned(),
-                    names.text(krate.path).to_owned(),
-                    requires.collect(),
+                    (names.text(krate.path).to_owned(), krate.edition),
+                    requires.collect::<Vec<_>>(),
                     krate.kind == CrateKind::Test && krate.test,
                 )
             })
-            .collect();
+            .collect::<Vec<_>>();
         let taken: Vec<String> = (package.crates.iter().chain(native))
             .map(|krate| names.text(krate.name).to_owned())
             .collect();
@@ -102,11 +102,11 @@ pub(super) async fn trybuild(
             diagnostic: line.help(help),
         }
     };
-    for (krate, path, requires, _) in crates.iter().filter(|(.., read)| *read) {
+    for (krate, (path, edition), requires, _) in crates.iter().filter(|(.., read)| *read) {
         let file = display(Path::new(dir), path);
         let bytes = r.read(&root.join(dir).join(path)).await?;
         let source = String::from_utf8_lossy(bytes.as_deref().map_or(&[][..], |bytes| &bytes[..]));
-        let Some(read) = crate::format::rustc::test_source(&source) else {
+        let Some(read) = crate::format::rustc::test_source(&source, *edition) else {
             continue;
         };
         let mut sets = Vec::<UiCrate>::new();
@@ -217,10 +217,11 @@ pub(super) async fn trybuild(
             // The import asks it, so it writes no `replaces` that `sr test` refuses (SR1034, SR1035).
             if refused.is_empty() {
                 let mut holders = Vec::new();
-                for (_, other, features, _) in crates.iter().filter(|(name, ..)| name == krate) {
+                for (_, (other, edition), features, _) in crates.iter().filter(|(name, ..)| name == krate) {
                     let shown = display(Path::new(dir), other);
                     let tests = vec![(test.name.clone(), set.set.clone())];
-                    let key = (root.join(dir).join(other), shown.clone(), (features.clone(), tests));
+                    let read = (root.join(dir).join(other), *edition);
+                    let key = (read, shown.clone(), (features.clone(), tests));
                     if let Some((held, _)) = &*r.get::<crate::project::ReplacedTests>(&key).await?
                         && let [(true, cause)] = &held[..]
                     {
@@ -278,7 +279,7 @@ pub(super) async fn trybuild(
     }
     // The first place where a source of the member names trybuild outside each converted test. A root file of a
     // converted test gives the line of its first item that is no test and names trybuild.
-    let key = (root.join(dir), aliases, outside);
+    let key = ((root.join(dir), package.edition), aliases, outside);
     let places = r.get::<crate::project::Named>(&key).await?;
     let uses = match places.iter().flatten().next() {
         None if !converted.is_empty() => Trybuild::Converted,

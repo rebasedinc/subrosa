@@ -8,9 +8,12 @@
 
 #![no_main]
 
-use subrosa::format::{
-    rustc::{Message, crate_lines, crate_prelude, decode, encode, message, test_source},
-    state::{Decoder, Writer},
+use subrosa::{
+    format::{
+        rustc::{Message, crate_lines, crate_prelude, decode, encode, message, test_source},
+        state::{Decoder, Writer},
+    },
+    project::Edition,
 };
 
 fn run(data: &[u8]) {
@@ -18,7 +21,12 @@ fn run(data: &[u8]) {
         documentation(data);
     }
     if let Ok(source) = std::str::from_utf8(data) {
-        let (lints, feature) = crate_prelude(source);
+        let edition = if data.len().is_multiple_of(2) {
+            Edition::E2015
+        } else {
+            Edition::E2024
+        };
+        let (lints, feature) = crate_prelude(source, edition);
         for attribute in lints {
             let whole = attribute.starts_with('#') && attribute.ends_with(']');
             assert!(whole && attribute.contains("unused_crate_dependencies"), "{attribute}");
@@ -28,10 +36,10 @@ fn run(data: &[u8]) {
         }
         let lines = source.matches('\n').count() + 1;
         let names = ["anyhow", "r", "crate", "use"].map(str::to_owned);
-        for line in crate_lines(source, &names).into_iter().flatten() {
+        for line in crate_lines(source, edition, &names).into_iter().flatten() {
             assert!((1..=lines).contains(&line), "{line} of {lines}");
         }
-        if let Some(read) = test_source(source) {
+        if let Some(read) = test_source(source, edition) {
             let calls = || read.tests.iter().flat_map(|test| test.calls.iter().flatten());
             let tests = (read.tests.iter()).flat_map(|test| test.modules.iter().chain(&test.attributes));
             for attribute in (read.inner.iter())

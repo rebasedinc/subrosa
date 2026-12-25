@@ -16,8 +16,7 @@ use crate::{
     evidence::{Coverage, Data, Fact, Kind},
 };
 
-pub(crate) use prelude::excludes_externs;
-pub use prelude::{TestFn, TestSource, Token, TrybuildCall, crate_lines, crate_prelude, test_source, tokens};
+pub use prelude::{TestFn, TestSource, TrybuildCall, crate_lines, crate_prelude, test_source, tokens};
 
 mod prelude;
 

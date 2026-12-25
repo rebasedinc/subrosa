@@ -355,7 +355,7 @@ async fn decide(
     let roots: FastSet<PathBuf> = {
         let names = engine.names().read();
         (units.units.iter())
-            .filter_map(|unit| unit.member_root(&root.dir, &names))
+            .filter_map(|unit| Some(unit.member_root(&root.dir, &names)?.0))
             .collect()
     };
     planned

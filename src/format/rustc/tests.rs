@@ -1,8 +1,11 @@
 use super::{
-    Edit, Message, Span, TestFn, TestSource, TrybuildCall, crate_lines, crate_prelude, decode, encode,
-    excludes_externs, message, test_source,
+    Edit, Message, Span, TestFn, TestSource, TrybuildCall, crate_lines, crate_prelude, decode, encode, message,
+    test_source,
 };
-use crate::format::state::{Decoder, Writer};
+use crate::{
+    format::state::{Decoder, Writer},
+    project::Edition::{E2018, E2021},
+};
 
 /// A span of `src/lib.rs`: bytes, then the line and column of the start and of the end.
 fn span(start: u64, end: u64, (line, column): (u64, u64), (end_line, end_column): (u64, u64)) -> Span {
@@ -238,13 +241,13 @@ fn a_record_of_unused_externs_is_a_fact_and_each_expectation_reads() {
 /// Contract (module `prelude`, the Rust Reference, "Crates and source files", "Comments", "Tokens", and "Attributes"):
 /// the reader gives each inner attribute of the crate prelude that names `unused_crate_dependencies`, and the first
 /// `#![feature(..)]`. Catches a name in a comment, a literal, or the path of a tool, an attribute that a `]` in a
-/// literal cuts short, a missed `cfg_attr`, raw name, shebang, or byte order mark, an attribute after the prelude or in
-/// a module, a delimiter that closes in another kind, and a feature taken from `cfg_attr`, after an item, or from a
-/// comment. Oracle: each case by hand from those chapters of the Reference.
+/// literal cuts short, a missed `cfg_attr`, raw name, shebang, frontmatter, or byte order mark, an attribute after the
+/// prelude or in a module, a delimiter that closes in another kind, and a feature taken from `cfg_attr`, after an item,
+/// or from a comment. Oracle: each case by hand from those chapters of the Reference and from RFC 3503 (frontmatter).
 #[test]
 fn the_crate_prelude_gives_each_attribute_of_the_owned_lint() {
     let deny = "#![deny(unused_crate_dependencies)]";
-    let cases: [(&str, &[&str]); 24] = [
+    let cases: [(&str, &[&str]); 25] = [
         ("#![deny(unused_crate_dependencies)]\nfn f() {}\n", &[deny]),
         ("// c\n#![deny(unused_crate_dependencies)]\n", &[deny]),
         ("// #![deny(unused_crate_dependencies)]\n", &[]),
@@ -285,6 +288,10 @@ fn the_crate_prelude_gives_each_attribute_of_the_owned_lint() {
         ("#![allow(clippy::unused_crate_dependencies)]", &[]),
         ("#!/usr/bin/env run\n#![deny(unused_crate_dependencies)]", &[deny]),
         (
+            "#!/usr/bin/env cargo\n---\nedition = \"2024\"\n---\n#![deny(unused_crate_dependencies)]",
+            &[deny],
+        ),
+        (
             "#! /* a shebang has no `[` */ [deny(unused_crate_dependencies)]",
             &["#! /* a shebang has no `[` */ [deny(unused_crate_dependencies)]"],
         ),
@@ -298,7 +305,7 @@ fn the_crate_prelude_gives_each_attribute_of_the_owned_lint() {
         ("#![doc = {[()]}] #![deny(unused_crate_dependencies)]", &[deny]),
     ];
     for (source, expected) in cases {
-        assert_eq!(crate_prelude(source).0, expected, "{source:?}");
+        assert_eq!(crate_prelude(source, E2021).0, expected, "{source:?}");
     }
     let unstable: [(&str, Option<&str>); 5] = [
         ("#![feature(test)]\nextern crate test;\n", Some("#![feature(test)]")),
@@ -311,7 +318,7 @@ fn the_crate_prelude_gives_each_attribute_of_the_owned_lint() {
         ("// #![feature(test)]\n", None),
     ];
     for (source, expected) in unstable {
-        assert_eq!(crate_prelude(source).1.as_deref(), expected, "{source:?}");
+        assert_eq!(crate_prelude(source, E2021).1.as_deref(), expected, "{source:?}");
     }
 }
 
@@ -319,8 +326,9 @@ fn the_crate_prelude_gives_each_attribute_of_the_owned_lint() {
 /// in a group, as a raw name, and with a comment before `::`. The first such line of each name counts. A name in a
 /// comment, a literal, a lifetime, a field, or a variable does not count, and neither does a name after `use<` or after
 /// a string with no end. Catches a missed module path, group import, or `extern crate`, a name found in a comment or a
-/// literal, a variable that keeps a dependency, and a line count off by one. Oracle: each case by hand from the
-/// chapters "Paths", "Use declarations", "Extern crate declarations", and "Tokens" of the Reference.
+/// literal, a variable that keeps a dependency, a line count off by one, and the tokens of another edition, which end
+/// the scan before a used crate. Oracle: each case by hand from the chapters "Paths", "Use declarations", "Extern crate
+/// declarations", and "Tokens" of the Reference. Its rule "Reserved prefixes" starts with edition 2021.
 #[test]
 fn a_source_names_a_crate_where_a_path_or_an_import_can_hold_it() {
     let names = ["anyhow", "md5", "serde"].map(str::to_owned);
@@ -360,28 +368,11 @@ fn a_source_names_a_crate_where_a_path_or_an_import_can_hold_it() {
         ("/* open\nanyhow::x();", [None, None, None]),
     ];
     for (source, expected) in cases {
-        assert_eq!(crate_lines(source, &names), expected, "{source:?}");
+        assert_eq!(crate_lines(source, E2021, &names), expected, "{source:?}");
     }
-}
-
-/// Reuse requires proof that no token can name a changed extern.
-/// Catch a raw name hidden after a literal, a lost macro or attribute, and a partial scan accepted as complete.
-#[test]
-fn an_uncertain_source_cannot_exclude_a_changed_extern() {
-    let aliases = ["other", "producer"].map(str::to_owned);
-    for source in [
-        r#"let url = "https://host"; r#producer::read();"#,
-        "use producer as source;",
-        "let producer = 3;",
-        "extern crate other_crate;",
-        "#[derive(Clone)] struct Item;",
-        "include!(\"module.rs\");",
-        "fn café() {}",
-        "/* unfinished",
-        "let text = \"unfinished",
-    ] {
-        assert!(!excludes_externs(source, &aliases), "{source:?}");
-    }
+    let prefixed = "m!(z\"text\");\nanyhow::x();";
+    assert_eq!(crate_lines(prefixed, E2018, &names), [Some(2), None, None]);
+    assert_eq!(crate_lines(prefixed, E2021, &names), [None, None, None]);
 }
 
 /// Contract: `test_source` gives each inner attribute of the crate, and each `#[test]` function at the top level or in
@@ -601,6 +592,6 @@ fn a_test_source_gives_each_test_and_each_call_of_trybuild() {
         Some(read(&[], Vec::new(), Some(15))),
     );
     for (source, expected) in cases.into_iter().chain(making).chain([inert]) {
-        assert_eq!(test_source(&source), expected, "{source}");
+        assert_eq!(test_source(&source, E2021), expected, "{source}");
     }
 }

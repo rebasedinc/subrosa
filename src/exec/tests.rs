@@ -105,6 +105,26 @@ fn diagnostic_sources_keep_relative_content_digests() {
     );
 }
 
+/// Reuse requires proof that no token can name a changed extern.
+/// Catch a raw name hidden after a literal, a lost macro or attribute, and a partial scan accepted as complete.
+#[test]
+fn an_uncertain_source_cannot_exclude_a_changed_extern() {
+    let aliases = ["other", "producer"].map(str::to_owned);
+    for source in [
+        r#"let url = "https://host"; r#producer::read();"#,
+        "use producer as source;",
+        "let producer = 3;",
+        "extern crate other_crate;",
+        "#[derive(Clone)] struct Item;",
+        "include!(\"module.rs\");",
+        "fn café() {}",
+        "/* unfinished",
+        "let text = \"unfinished",
+    ] {
+        assert!(!super::action::excludes_externs(source, &aliases), "{source:?}");
+    }
+}
+
 /// Check new sources and saved stamps in batches. Keep the recorded order in each checkout.
 /// Catch a serial read per source, a stale digest and a missing path that appeared.
 #[test]

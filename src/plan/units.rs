@@ -643,11 +643,15 @@ impl Unit {
         })
     }
 
-    /// The path of the crate root of this member in the project at `root`. Lowering checks `project::CanRecordUnused` there.
-    /// `None` for a unit that is no member.
-    pub(crate) fn member_root(&self, root: &Path, names: &Interner) -> Option<PathBuf> {
-        self.member()
-            .then(|| root.join(names.text(self.dir)).join(names.text(self.path)))
+    /// The path and the edition of the crate root of this member in the project at `root`. Lowering checks
+    /// `project::CanRecordUnused` there. `None` for a unit that is no member.
+    pub(crate) fn member_root(&self, root: &Path, names: &Interner) -> Option<(PathBuf, Edition)> {
+        self.member().then(|| {
+            (
+                root.join(names.text(self.dir)).join(names.text(self.path)),
+                self.edition,
+            )
+        })
     }
 }
 
@@ -1926,7 +1930,7 @@ impl Walk {
                 .map(|&at| (replaced[at].test.clone(), replaced[at].set.clone()))
                 .collect();
             let key = (
-                self.root.dir.join(&package.dir).join(&path),
+                (self.root.dir.join(&package.dir).join(&path), krate.edition),
                 file.clone(),
                 (requires, tests),
             );

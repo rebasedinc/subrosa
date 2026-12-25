@@ -516,7 +516,8 @@ impl Contexts {
                 continue;
             }
             let crates = aliases.iter().map(|alias| alias.replace('-', "_")).collect();
-            let key = (self.root.dir.join(shown(package)), crates, Vec::new());
+            let dir = (self.root.dir.join(shown(package)), package.edition);
+            let key = (dir, crates, Vec::new());
             let places = self.session.engine.get::<project::Named>(runtime, &key).await?;
             let named = aliases
                 .into_iter()
@@ -524,11 +525,11 @@ impl Contexts {
                 .filter(|(_, place)| place.is_some());
             sourced.push(named.map(|(alias, _)| alias).collect());
         }
-        // Each answer, with the directory of its package below the root.
+        // Each answer, with the directory of its package below the root and the edition of the package.
         let mut answers = Vec::new();
         for (package, sourced) in packages.into_iter().zip(sourced) {
             let names = interned.read();
-            let dir = shown(&package);
+            let dir = (shown(&package), package.edition);
             let name = names.text(package.name).to_owned();
             let read: Vec<&Evidence> = read.iter().filter(|read| read.package == name).collect();
             // The policy contexts of a package share the build toolchain.
@@ -670,14 +671,14 @@ impl Contexts {
                 level,
                 answer,
             };
-            answers.push((checked, Vec::new(), String::new()));
+            answers.push((checked, Vec::new(), (String::new(), project::Edition::E2024)));
         }
         let mut checked = Vec::with_capacity(answers.len());
-        for (mut answer, rows, dir) in answers {
+        for (mut answer, rows, (dir, edition)) in answers {
             let unused = &answer.answer.unused;
             if !unused.is_empty() {
                 let key = (
-                    self.root.dir.join(&dir),
+                    (self.root.dir.join(&dir), edition),
                     unused.iter().map(|unused| unused.name.clone()).collect(),
                     Vec::new(),
                 );
@@ -688,7 +689,7 @@ impl Contexts {
                 .filter_map(|stale| stale.linked.as_ref().map(|(_, name, _)| name.clone()))
                 .collect();
             if !linked.is_empty() {
-                let key = (self.root.dir.join(&dir), linked, Vec::new());
+                let key = ((self.root.dir.join(&dir), edition), linked, Vec::new());
                 let places = self.session.engine.get::<project::Named>(runtime, &key).await?;
                 answer.answer.kept(&places);
             }

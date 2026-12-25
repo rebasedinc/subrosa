@@ -1786,7 +1786,7 @@ fn the_first_difference_of_a_set_from_its_test_is_the_cause() {
     use crate::format::cfg::{Condition, Predicate};
     let source = "#[test]\n#[ignore]\nfn ui() {\n    let t = trybuild::TestCases::new();\n    #[cfg(unix)]\n    \
                   t.pass(\"tests/a.rs\");\n}\n";
-    let read = crate::format::rustc::test_source(source).unwrap();
+    let read = crate::format::rustc::test_source(source, crate::project::Edition::E2024).unwrap();
     let cfg = |text: &str| match Condition::parse(&format!("cfg({text})")) {
         Ok(Condition::Cfg(predicate)) => predicate,
         other => panic!("{other:?}"),

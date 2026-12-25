@@ -5,10 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use subrosa::{
-    format::rustc::{Token, tokens},
-    model::hash::FastMap,
-};
+use subrosa::{format::rustc::tokens, model::hash::FastMap, project::Edition};
 
 use crate::run::{named, read, root};
 
@@ -35,21 +32,20 @@ pub(crate) fn check() -> Result<(), String> {
     }
     let (mut named, mut items) = (FastMap::<&str, usize>::default(), Vec::new());
     for (path, library, text) in &sources {
-        let tokens = tokens(text).ok_or_else(|| format!("{}: a lexical error", path.display()))?;
+        let tokens = tokens(text, Edition::E2024).ok_or_else(|| format!("{}: a lexical error", path.display()))?;
         let mut at = 0;
         while at < tokens.len() {
             if let Some(item) = gated(&tokens, at) {
                 at = item;
                 continue;
             }
-            if let (Token::Name(name), start) = tokens[at] {
-                *named.entry(name).or_default() += 1;
-                if *library
-                    && name == "pub"
-                    && let Some(item) = item(&tokens[at + 1..])
-                {
-                    items.push((item, path, text, start));
-                }
+            let (name, start) = tokens[at];
+            *named.entry(name).or_default() += 1;
+            if *library
+                && name == "pub"
+                && let Some(item) = item(&tokens[at + 1..])
+            {
+                items.push((item, path, text, start));
             }
             at += 1;
         }
@@ -96,32 +92,23 @@ fn files(dir: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
 
 /// The index after the item that the attribute at `at` gates, when the attribute is a `cfg` that names `test`. The
 /// item ends at its `;`, or at the `}` that closes its body.
-fn gated(tokens: &[(Token<'_>, usize)], at: usize) -> Option<usize> {
-    let [
-        (Token::Mark('#'), _),
-        (Token::Mark('['), _),
-        (Token::Name("cfg"), _),
-        condition @ ..,
-    ] = &tokens[at..]
-    else {
+fn gated(tokens: &[(&str, usize)], at: usize) -> Option<usize> {
+    let [("#", _), ("[", _), ("cfg", _), condition @ ..] = &tokens[at..] else {
         return None;
     };
-    let close = condition.iter().position(|&(token, _)| token == Token::Mark(']'))?;
-    if !condition[..close]
-        .iter()
-        .any(|&(token, _)| token == Token::Name("test"))
-    {
+    let close = condition.iter().position(|&(token, _)| token == "]")?;
+    if !condition[..close].iter().any(|&(token, _)| token == "test") {
         return None;
     }
     let item = at + 3 + close + 1;
     let mut depth = 0_usize;
     for (offset, &(token, _)) in tokens[item..].iter().enumerate() {
         match token {
-            Token::Mark('{' | '(' | '[') => depth += 1,
-            Token::Mark(';') if depth == 0 => return Some(item + offset + 1),
-            Token::Mark('}' | ')' | ']') => {
+            "{" | "(" | "[" => depth += 1,
+            ";" if depth == 0 => return Some(item + offset + 1),
+            "}" | ")" | "]" => {
                 depth = depth.saturating_sub(1);
-                if depth == 0 && token == Token::Mark('}') {
+                if depth == 0 && token == "}" {
                     return Some(item + offset + 1);
                 }
             }
@@ -133,15 +120,12 @@ fn gated(tokens: &[(Token<'_>, usize)], at: usize) -> Option<usize> {
 
 /// The name of the item that `after`, the tokens after a `pub`, start: a function, a constant, a static, or a type.
 /// `None` for a field, a module, a `use`, and a `pub` with a path.
-fn item<'a>(after: &[(Token<'a>, usize)]) -> Option<&'a str> {
-    let names: Vec<&str> = (after.iter())
-        .take_while(|(token, _)| !matches!(token, Token::Mark(_)))
-        .filter_map(|&(token, _)| match token {
-            Token::Name(name) => Some(name),
-            _ => None,
-        })
+fn item<'a>(after: &[(&'a str, usize)]) -> Option<&'a str> {
+    let words: Vec<&str> = (after.iter())
+        .map(|&(token, _)| token)
+        .take_while(|token| token.starts_with(['_', '"']) || token.starts_with(char::is_alphanumeric))
         .collect();
-    match names[..] {
+    match words[..] {
         [.., kind, name] if KINDS.contains(&kind) => Some(name),
         _ => None,
     }

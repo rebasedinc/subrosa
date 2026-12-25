@@ -2119,11 +2119,11 @@ pub(crate) struct CratePrelude;
 
 impl Query for CratePrelude {
     const NAME: &'static str = "CratePrelude";
-    type Key = PathBuf;
+    type Key = (PathBuf, Edition);
     type Value = (Vec<String>, Option<String>);
 
-    async fn compute(cx: &mut Cx<'_>, path: &PathBuf) -> Result<Self::Value, Failure> {
-        rust_source(cx, path, crate::format::rustc::crate_prelude).await
+    async fn compute(cx: &mut Cx<'_>, (path, edition): &Self::Key) -> Result<Self::Value, Failure> {
+        rust_source(cx, path, |source| crate::format::rustc::crate_prelude(source, *edition)).await
     }
 }
 
@@ -2134,11 +2134,11 @@ pub(crate) struct CanRecordUnused;
 
 impl Query for CanRecordUnused {
     const NAME: &'static str = "CanRecordUnused";
-    type Key = PathBuf;
+    type Key = (PathBuf, Edition);
     type Value = bool;
 
-    async fn compute(cx: &mut Cx<'_>, path: &PathBuf) -> Result<bool, Failure> {
-        Ok(cx.get::<CratePrelude>(path).await?.0.is_empty())
+    async fn compute(cx: &mut Cx<'_>, root: &Self::Key) -> Result<bool, Failure> {
+        Ok(cx.get::<CratePrelude>(root).await?.0.is_empty())
     }
 }
 
@@ -2150,7 +2150,7 @@ async fn rust_source<T>(cx: &mut Cx<'_>, path: &Path, scan: impl FnOnce(&str) ->
     Ok(scan(&String::from_utf8_lossy(bytes)))
 }
 
-/// The tests of a root file that `ui` crates replace. The key is the file, its path from
+/// The tests of a root file that `ui` crates replace. The key is the file with its edition, its path from
 /// the root, and the `requires` of its crate. It also holds the name and the set of each replaced test of a crate of
 /// that name. For each one, the value says whether the file holds a test of that name, at its top level or in an inline
 /// module. It also gives the first difference of the set of such a test from the set of its `ui` crate. Then the value
@@ -2162,11 +2162,13 @@ pub(crate) struct ReplacedTests;
 
 impl Query for ReplacedTests {
     const NAME: &'static str = "ReplacedTests";
-    type Key = (PathBuf, String, (Vec<String>, Vec<(String, CaseSet)>));
+    type Key = ((PathBuf, Edition), String, (Vec<String>, Vec<(String, CaseSet)>));
     type Value = Option<(Vec<(bool, Option<String>)>, bool)>;
 
-    async fn compute(cx: &mut Cx<'_>, (path, file, (requires, replaced)): &Self::Key) -> Result<Self::Value, Failure> {
-        let Some(read) = rust_source(cx, path, crate::format::rustc::test_source).await? else {
+    async fn compute(cx: &mut Cx<'_>, (root, file, (requires, replaced)): &Self::Key) -> Result<Self::Value, Failure> {
+        let (path, edition) = root;
+        let read = rust_source(cx, path, |source| crate::format::rustc::test_source(source, *edition)).await?;
+        let Some(read) = read else {
             return Ok(None);
         };
         // Two tests of one name can exist under two conditions, so each one must convert to the set.
@@ -2251,19 +2253,20 @@ impl Query for RustSources {
 
 /// The first place in a Rust source of the package at the key directory ([`RustSources`]) where each key name can name a
 /// crate ([`crate::format::rustc::crate_lines`]), as `<path>:<line>`, with `/` between the names of the path below that
-/// directory. The least path gives the place. `None` for a name that no source holds. The walk reads sources in path
-/// order until each name has a place, so an edit of a later file leaves the value equal. The third key part holds the
-/// files that the caller reads itself. Each one is its path below the directory, with the line that it gives each
-/// name. The walk reads no such file.
+/// directory. The least path gives the place. `None` for a name that no source holds. The edition is that of the package.
+/// The walk reads sources in path order until each name has a place, so an edit of a later file leaves the value equal.
+/// The third key part holds the files that the caller reads itself. Each one is its path below the directory, with the
+/// line that it gives each name. The walk reads no such file.
 #[derive(Debug)]
 pub(crate) struct Named;
 
 impl Query for Named {
     const NAME: &'static str = "Named";
-    type Key = (PathBuf, Vec<String>, Vec<(String, Option<usize>)>);
+    type Key = ((PathBuf, Edition), Vec<String>, Vec<(String, Option<usize>)>);
     type Value = Vec<Option<String>>;
 
-    async fn compute(cx: &mut Cx<'_>, (dir, names, given): &Self::Key) -> Result<Vec<Option<String>>, Failure> {
+    async fn compute(cx: &mut Cx<'_>, (package, names, given): &Self::Key) -> Result<Vec<Option<String>>, Failure> {
+        let (dir, edition) = package;
         let files = cx.get::<RustSources>(dir).await?;
         let mut places = vec![None; names.len()];
         for (shown, path) in files.iter() {
@@ -2272,7 +2275,10 @@ impl Query for Named {
             }
             let lines = match given.iter().find(|(file, _)| file == shown) {
                 Some(&(_, line)) => vec![line; names.len()],
-                None => rust_source(cx, path, |source| crate::format::rustc::crate_lines(source, names)).await?,
+                None => {
+                    let lines = |source: &str| crate::format::rustc::crate_lines(source, *edition, names);
+                    rust_source(cx, path, lines).await?
+                }
             };
             for (place, line) in places.iter_mut().zip(lines) {
                 if let (None, Some(line)) = (&place, line) {

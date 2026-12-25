@@ -26,7 +26,7 @@ use crate::{
         depinfo,
         events::Why,
         native,
-        rustc::{Message, Reported, excludes_externs, message},
+        rustc::{Message, Reported, message},
         state::{Decoder, Persist, Writer},
     },
     model::{
@@ -651,6 +651,20 @@ fn source_errors(diagnostics: &[Reported], observed: &Observed) -> bool {
         found = true;
     }
     found
+}
+
+/// Whether plain ASCII source excludes every changed extern name, even during tentative resolution. A comment or a
+/// literal cannot name an extern. Decline attributes, macros, explicit externs and lexical errors. Without a macro, the
+/// source has the same tokens in the newest edition, which reserves the most of them.
+pub(super) fn excludes_externs(source: &str, names: &[String]) -> bool {
+    source.is_ascii()
+        && rsc_syntax::lex(source.as_bytes(), rsc_syntax::Edition::E2024).all(|token| {
+            token.error.is_none()
+                && source.get(token.range).is_some_and(|text| {
+                    let name = text.strip_prefix("r#").unwrap_or(text);
+                    !matches!(name, "!" | "#" | "extern") && !names.iter().any(|alias| alias == name)
+                })
+        })
 }
 
 /// Whether a discovered value or a warning of the run of a build script holds the name of its output directory `dir`.

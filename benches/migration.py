@@ -14,6 +14,11 @@ from benchmark import graph
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 
 
+def records(text):
+    """The JSON record of each line. A record can hold a character such as U+2028, which `splitlines` takes for the end of a line."""
+    return [json.loads(line) for line in text.split("\n") if line]
+
+
 def declared(package):
     """What the manifest of a member means for Cargo. Two forms with one meaning are equal here, and so is each change that the
     import names in a warning (SR3002, SR3004): a member that gets the `rust-version` of its workspace, a required feature of a

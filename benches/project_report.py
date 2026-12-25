@@ -1,5 +1,4 @@
 """Validate worker evidence and retain only actionable differences or diagnostics."""
-import csv
 import gzip
 import json
 import re
@@ -8,6 +7,7 @@ from collections import Counter
 from pathlib import Path
 
 SHARD = 1000
+TOOLS = ("cargo", "sr")
 MIGRATION = ("imported", "deterministic", "exported", "equivalent", "policy_preserved", "built")
 INDEX = {"index reader", "candidate"}
 GRAPH = {"other versions", "other features or bindings", "fewer duplicates"}
@@ -153,14 +153,17 @@ def validate(row, operation):
     if operation == "build":
         if not re.fullmatch("sha256:[0-9a-f]{64}", row.get("lock", "")):
             raise ValueError(f"Missing or invalid lock digest for {project}")
-        for tool in ("cargo", "sr"):
-            if row.get(tool) not in ("pass", "failed"):
+        for tool in TOOLS:
+            if row.get(tool) not in ("works", "fails"):
                 raise ValueError(f"Incomplete tool result for {project}")
             error = any(
                 issue["stage"] == tool and issue.get("diagnostic", {}).get("severity") == "error" for issue in issues
             )
-            if error != (row[tool] == "failed"):
+            if error != (row[tool] == "fails"):
                 raise ValueError(f"Inconsistent {tool} error for {project}")
+        compared = row["cargo"] == row["sr"] == "works"
+        if compared and "tests" not in row and not any(issue["stage"] == "tests" for issue in issues):
+            raise ValueError(f"Missing test results for {project}")
     elif operation == "supply-chain":
         if (type(row.get("consistent")) is not bool or (not row["consistent"] and not issues)
                 or not row.get("workspaces") or sorted(row["audits"]) != sorted(row["workspaces"])
@@ -227,15 +230,19 @@ def collect(plan, jobs, parts, out, examples=None):
         if overrides:
             summary["toolchain_overrides"] = overrides
         outcomes = Counter()
-        with (out / "results.csv").open("w", newline="", encoding="utf-8") as stream:
-            table = csv.writer(stream)
-            table.writerow(["project", "cargo", "sr", "lock"])
+        with (out / "builds.jsonl").open("w", encoding="utf-8") as stream:
             for project, row in sorted(rows.items()):
-                cargo, sr = (row.get(key, "unavailable") for key in ("cargo", "sr"))
-                table.writerow([project, cargo, sr, row.get("lock", "")])
-                outcomes[f"cargo {cargo}, sr {sr}"] += 1
+                results = {tool: row.get(tool, "unavailable") for tool in TOOLS}
+                errors = {i["stage"]: cause([i]) for i in reversed(row["issues"]) if i.get("diagnostic", {}).get("severity") != "warning"}
+                for tool, result in results.items():
+                    print(json.dumps({"project": project, "platform": jobs[0]["platform"], "tool": tool, "result": result,
+                                      "tests": row.get("tests", {}).get(tool), "reason": errors.get(tool) or errors.get("tests"),
+                                      "lock": row.get("lock")}, separators=(",", ":")), file=stream)
+                outcomes[", ".join(f"{tool} {result}" for tool, result in results.items())] += 1
+                if set(results.values()) == {"works"}:
+                    outcomes["tests not compared" if "tests" not in row else "tests differ" if "tests" in errors else "tests equal"] += 1
         summary["counts"] = dict(outcomes)
-        summary["cargo_only"] = outcomes["cargo pass, sr failed"]
+        summary["cargo_only"] = outcomes["cargo works, sr fails"]
     elif operation == "supply-chain":
         differences = sum(bool(row.get("failed")) for row in rows.values() if not row.get("unavailable"))
         summary["supply_chain_differences"] = differences
@@ -268,7 +275,7 @@ def collect(plan, jobs, parts, out, examples=None):
     summary["affected"] = len(affected)
     if affected:
         affected.sort(key=lambda row: not (row.get("unavailable") or any(row.get(k) is False for k in (*MIGRATION, "consistent"))
-                                          or "failed" in (row.get("sr"), row.get("cargo"))))
+                                          or "fails" in (row.get("sr"), row.get("cargo"))))
         warnings = Counter()
         with (out / "issues.jsonl").open("w", encoding="utf-8") as stream:
             for row in affected:
@@ -342,7 +349,7 @@ def report(plan, parts, out):
     if "rustsec" in plan:
         lines.append(f"RustSec `{plan['rustsec']}`. Compare decisions in audits.jsonl. Review policy changes in issues.jsonl.")
     if any("cargo_only" in s for s in summaries.values()):
-        lines.append("Build results compare locked compilation. They do not cover tests or runtime behavior.")
+        lines.append("Both tools build the same lock and run its tests. builds.jsonl holds one row for each project and tool.")
     if "index" in plan:
         lines.append(f"Registry commit `{plan['index']}`. Equal graphs have no detail record.")
     (out / "summary.md").write_text("\n".join(lines + details) + "\n", encoding="utf-8")

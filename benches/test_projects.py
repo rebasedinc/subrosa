@@ -1,6 +1,7 @@
 """Exercise the batches and the report of a comparison."""
 import gzip
 import json
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -9,6 +10,7 @@ from pathlib import Path
 
 from migration import changed_files, policy_changes, same_errors
 from project_report import assigned, collect, label, report, verdict
+from project_worker import CHANNEL, cargo_tests, channels, compare_tests, execute, sr_tests
 from projects import batches
 from supply_chain import audit, cargo_audit, cargo_deny
 
@@ -156,13 +158,16 @@ class Projects(unittest.TestCase):
             part = root / "part-build-linux-x64-0"
             part.mkdir()
             problem = {"stage": "cargo", "diagnostic": {"severity": "error", "message": "unused dependency"}}
-            first = json.dumps({"project": "a 1.0.0", "cargo": "failed", "sr": "pass", "lock": LOCK, "issues": [problem]}) + "\n"
+            first = json.dumps({"project": "a 1.0.0", "cargo": "fails", "sr": "works", "lock": LOCK, "issues": [problem]}) + "\n"
             path = part / "rows.jsonl"
             path.write_text(first)
             result = collect(plan, jobs, root, root / "out")
             self.assertFalse(result["complete"])
             self.assertEqual(result["missing"], ["b 2.0.0"])
-            self.assertEqual((root / "out/results.csv").read_text(), f"project,cargo,sr,lock\na 1.0.0,failed,pass,{LOCK}\n")
+            row = {"project": "a 1.0.0", "platform": "linux-x64", "tests": None, "lock": LOCK}
+            self.assertEqual([json.loads(line) for line in (root / "out/builds.jsonl").read_text().splitlines()], [
+                {**row, "tool": "cargo", "result": "fails", "reason": "cargo · unused dependency"},
+                {**row, "tool": "sr", "result": "works", "reason": None}])
             path.write_text(first + first)
             with self.assertRaisesRegex(ValueError, "Duplicate"):
                 collect(plan, jobs, root, root / "out")
@@ -175,8 +180,8 @@ class Projects(unittest.TestCase):
             part = root / "part-build-linux-x64-0"
             part.mkdir()
             problem = {"stage": "sr", "diagnostic": {"severity": "error", "message": "compiler error"}}
-            first = {"project": "a 1.0.0", "cargo": "pass", "sr": "failed", "lock": LOCK, "issues": [problem]}
-            second = {"project": "b 2.0.0", "cargo": "timeout", "sr": "pass", "unavailable": True,
+            first = {"project": "a 1.0.0", "cargo": "works", "sr": "fails", "lock": LOCK, "issues": [problem]}
+            second = {"project": "b 2.0.0", "cargo": "timeout", "sr": "works", "unavailable": True,
                       "issues": [{"stage": "cargo", "error": "deadline"}]}
             (part / "rows.jsonl").write_text(json.dumps(first) + "\n" + json.dumps(second))
             with redirect_stdout(None), self.assertRaisesRegex(ValueError, "Incomplete comparison"):
@@ -184,6 +189,102 @@ class Projects(unittest.TestCase):
             summary = json.loads((root / "out/summary.json").read_text())
             self.assertEqual((summary["complete"], summary["findings"], summary["cargo_only"]), (False, 2, 1))
             self.assertEqual(summary["results"]["build-linux-x64"]["unavailable"], ["b 2.0.0"])
+
+    def test_channels(self):
+        """Each toolchain file counts. A CI action can have the same name, and its directory is no toolchain file (iri-string 0.7.16)."""
+        with tempfile.TemporaryDirectory() as temp:
+            (Path(temp) / ".github/actions/rust-toolchain").mkdir(parents=True)
+            (Path(temp) / "rust-toolchain").write_text("1.80.0\n")
+            self.assertEqual(channels(Path(temp)), sorted(["1.80.0", CHANNEL, "stable"]))
+
+    def test_server_left_behind(self):
+        """The end of `cargo test` ends the wait. A test of rustls leaves a server that holds the output open."""
+        server = "import time; time.sleep(60)"
+        command = f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {server!r}], stdout=sys.stdout); print('done')"
+        self.assertEqual(execute([sys.executable, "-c", command], seconds=20, merged=True), "done")
+
+    def test_outcomes(self):
+        """Each test counts by its name, also in a program without libtest, after a print of a child, for a file of trybuild on
+        Windows, and for the example of a generated file with another line. A target with its own harness is one test, also when
+        it prints as libtest does. A lost test and another outcome are differences. A test that fails one time is not."""
+        log = """Finished `test` profile [unoptimized + debuginfo] target(s) in 1.00s
+     Running unittests src/lib.rs (target/debug/deps/demo-0123456789abcdef)
+
+running 3 tests
+test tests::add ... ok
+printed by a childtest tests::panics - should panic ... ok
+test tests::slow ... ignored, needs a network
+
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/plain.rs (target/debug/deps/no_libtest-0123456789abcdef)
+no harness
+     Running tests/demo.rs (target/debug/deps/demo-fedcba9876543210)
+test line 1 ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+
+     Running tests/ui.rs (target/debug/deps/ui-0123456789abcdef)
+
+running 1 test
+test \x1b[0m\x1b[1mtests\\ui\\one.rs\x1b[0m [should fail to compile] ... \x1b[0m\x1b[1m\x1b[31mmismatch\x1b[0m
+test ui ... FAILED
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test ui`
+   Doc-tests demo
+
+running 1 test
+test /work/target/debug/build/demo/9ff0ed5995df4b83/out/lib.rs - (line 1) ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+error: 1 target failed:
+    `--test ui`
+"""
+        cases = [("tests::add", "passed"), ("tests::panics", "passed"), ("tests::slow", "ignored"), ("no_libtest", "passed"),
+                 ("demo", "passed"), ("tests/ui/one.rs", "failed"), ("OUT_DIR/lib.rs -", "passed")]
+
+        def stream(cases):
+            # `sr` runs a trybuild test that it does not replace as Cargo does. Its files are then no tests.
+            replaced = {"type": "diagnostic", "code": "SR1018" if ("ui", "failed") in cases else "SR3004", "severity": "warning",
+                        "message": "tests/ui.rs: the trybuild test `ui` is not imported as written"}
+            failure = {"type": "diagnostic", "code": "SR5077", "severity": "error", "message": "a text with \u2028"}
+            filtered = {"type": "case", "name": "ui", "outcome": "filtered"}
+            events = [replaced, {"type": "build", "failed": []}, failure, filtered]
+            names = {"no_libtest": "no-libtest", "OUT_DIR/lib.rs -": "sr-generated/60ae/build/demo-87f7/out/lib.rs - (line 7)"}
+            events += [{"type": "case", "name": names.get(name, name), "outcome": end} for name, end in cases]
+            return "\n".join(json.dumps(event, ensure_ascii=False) for event in events)
+
+        red = [("tests::add", "failed"), *cases[1:]]
+        flaky = {"stage": "flaky tests", "error": "Only sr: tests::add failed (1)", "cargo": [], "sr": ["tests::add failed"]}
+        lost = {"stage": "tests", "error": "Only cargo: tests::add passed (1)", "cargo": ["tests::add passed"], "sr": []}
+        whole = [("ui", "failed") if name.endswith("one.rs") else (name, end) for name, end in cases]
+        def run(*_, merged=False, **__):
+            return 0, log if merged else stream(next(answers)), ""
+
+        with tempfile.TemporaryDirectory() as tree:
+            (Path(tree) / "fixture").mkdir()
+            (Path(tree) / "fixture/Cargo.toml").write_text("test = [")
+            (Path(tree) / "Cargo.toml").write_text('[[test]]\nname = "ui"\n[[test]]\nname = "demo"\nharness = false\n')
+            tools = ["cargo", Path(tree)], ["sr", tree]
+            for runs, issues in (([whole], []), ([cases], []), ([red, cases], [flaky]), ([red, cases[1:], red], [lost, flaky])):
+                answers, row = iter(runs), {"issues": []}
+                compare_tests(row, *tools, run)
+                self.assertEqual(row["issues"], issues)
+            theirs = {"passed": 5, "failed": 1, "ignored": 1}
+            self.assertEqual(row["tests"], {"cargo": theirs, "sr": {"passed": 4, "failed": 2, "ignored": 1}})
+            with self.assertRaises(StopIteration):  # `sr` gives no result, as after its time limit.
+                compare_tests(row, *tools, run)
+            self.assertEqual(row["tests"], {"cargo": theirs})
+        with self.assertRaisesRegex(RuntimeError, r"cargo does not compile the tests\. error: no `x`$"):
+            cargo_tests("error: no `x`\n", set())
+        # An error of the compiler has another form than one of `sr`. A failed build script is no failed crate.
+        failure = [{"type": "diagnostic", "reason": "compiler-message", "message": {"level": "error"}},
+                   {"type": "diagnostic", "code": "SR5009", "severity": "error", "message": "exit 1"}]
+        for build in ([], [{"type": "build", "failed": []}]):
+            with self.assertRaisesRegex(RuntimeError, r"sr does not build the tests\. SR5009 exit 1$"):
+                sr_tests("\n".join(map(json.dumps, build + failure)))
 
     def test_resolution_evidence(self):
         """A complete summary cannot stand in for a lost graph difference."""
@@ -221,23 +322,29 @@ class Projects(unittest.TestCase):
                 collect(plan, plan["jobs"], root, root / "out")
 
     def test_build_evidence(self):
-        """Two successful tools still need a lock digest."""
+        """Two successful builds still need a lock digest, and the tests of both tools or the reason that there are none."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             plan = selection("build")
             self.assertEqual(label(plan), "build_top-2_linux-x64_1234567")
             part = root / "part-build-linux-x64-0"
             part.mkdir()
-            rows = [{"project": p, "cargo": "pass", "sr": "pass", "issues": []} for p in plan["projects"]]
+            rows = [{"project": p, "cargo": "works", "sr": "works", "issues": []} for p in plan["projects"]]
             (part / "rows.jsonl").write_text("\n".join(map(json.dumps, rows)))
             with self.assertRaisesRegex(ValueError, "lock digest"):
                 collect(plan, plan["jobs"], root, root / "out")
+            rows[0]["issues"] = [{"stage": "tests", "error": "cargo exceeded 600 seconds"}]
+            (part / "rows.jsonl").write_text("\n".join(json.dumps(r | {"lock": LOCK}) for r in rows))
+            with self.assertRaisesRegex(ValueError, "Missing test results for b"):
+                collect(plan, plan["jobs"], root, root / "out")
+            rows[1]["tests"] = dict.fromkeys(("cargo", "sr"), {"passed": 1, "failed": 0, "ignored": 0})
             (part / "rows.jsonl").write_text("\n".join(json.dumps(r | {"lock": LOCK}) for r in rows))
             with redirect_stdout(None):
                 report(plan, root, root / "out")
             summary = json.loads((root / "out/summary.json").read_text())
             self.assertNotIn("migration_failures", summary)
-            self.assertEqual(summary["results"]["build-linux-x64"]["files"], ["results.csv"])
+            self.assertEqual(summary["results"]["build-linux-x64"]["counts"],
+                             {"cargo works, sr works": 2, "tests not compared": 1, "tests equal": 1})
 
     def test_warning_and_blocked_export(self):
         """A warning on an equivalent export must not hide a second project's failed export."""

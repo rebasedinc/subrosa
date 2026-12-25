@@ -50,9 +50,6 @@ pub(crate) enum Oracle {
 }
 
 /// The corpus (overview §16.2) pins third-party releases and the revision of the hd-lang regression.
-/// The oracle corpus is 24 projects and sqlx, which reads files
-/// that rustc does not report. uv, bevy, wasmtime, and zed join the projects of
-/// [`LARGE`] in the plan-only oracle.
 pub(crate) const CORPUS: &[Project] = &[
     Project {
         name: "rscrypto",
@@ -450,9 +447,50 @@ pub(crate) const CORPUS: &[Project] = &[
         oracle: Oracle::Build(&[]),
     },
     Project {
+        // Its macros read files that rustc does not report.
         name: "sqlx",
         url: "https://github.com/launchbadge/sqlx.git",
         rev: "75bc0487eb661da811bb7a3c5d158f1bd463fef4",
+        scope: None,
+        oracle: Oracle::Build(&[]),
+    },
+    Project {
+        // OpenSSL, `pkg-config` and a Git submodule that the build script fetches.
+        name: "git2-rs",
+        url: "https://github.com/rust-lang/git2-rs.git",
+        rev: "01e6cc65017dbef34141004194b5a1b277d9a8c7",
+        scope: None,
+        oracle: Oracle::Build(&[]),
+    },
+    Project {
+        // 0.25.0: a large C++ library, and bindgen with `libclang`.
+        name: "rust-rocksdb",
+        url: "https://github.com/rust-rocksdb/rust-rocksdb.git",
+        rev: "46d7e4f10dd9f8dbb219893592a1cab9bdc109c6",
+        scope: None,
+        oracle: Oracle::Plan(&[]),
+    },
+    Project {
+        // 0.14.5: code that `protoc` generates. A build of the workspace needs protoc 33 on the machine.
+        name: "tonic",
+        url: "https://github.com/hyperium/tonic.git",
+        rev: "3f7caf3171393734ef19e12d010bd9c945c9e242",
+        scope: None,
+        oracle: Oracle::Plan(&[]),
+    },
+    Project {
+        // 0.51.4: modules for Node, Python and WebAssembly beside a program.
+        name: "ast-grep",
+        url: "https://github.com/ast-grep/ast-grep.git",
+        rev: "b4e26d34ab208745f5af446b287c6939d6c59b9c",
+        scope: None,
+        oracle: Oracle::Build(&[]),
+    },
+    Project {
+        // 0.7.9: `no_std` with a linker script that a build script writes.
+        name: "cortex-m",
+        url: "https://github.com/rust-embedded/cortex-m.git",
+        rev: "9bbff92076e866014565628148144167deecfa24",
         scope: None,
         oracle: Oracle::Build(&[]),
     },

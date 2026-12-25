@@ -79,14 +79,10 @@ At the same average cost, 5,000 packages need about 117 worker-hours, or 9.8 hou
 The next 4,000 packages can have different build costs. Registry traffic, available memory, disk space, and long-running packages affect elapsed time.
 The estimate covers the full compatibility comparison, including test targets.
 
-1. Use a separate checkout on Linux x64.
-2. Run `cargo xtask compat list --count 5000` there. Keep the resulting list and publication cutoff with the measurements.
-3. Run `cargo xtask compat run --count 5000 --jobs 12 --work "$work"` on a benchmark volume.
-4. Count distinct package versions and report all 5,000 outcomes. Reuse a result only when the candidate, selection cutoff, and inputs match.
-
 ## Reproduce the comparison
 
-Run the comparison on Linux x64 with the pinned toolchain and the checked-in popularity list.
+Later revisions compare the crates with [another command](../../CONTRIBUTING.md#compare-public-projects).
+Check out `3f3f2b1cc8ea` on Linux x64 for the command of this study and its popularity list.
 Set `work` to a directory on the benchmark volume. The runner writes each completed result to `results.jsonl`.
 
 ```sh

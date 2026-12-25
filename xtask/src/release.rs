@@ -44,8 +44,9 @@ struct Check {
     jobs: &'static [(&'static str, &'static str, u32)],
     inputs: Inputs,
     /// `pre-release.yml` runs it with bash in a checkout of `$COMMIT`. `archives` holds the signed archives, and
-    /// `archives/subrosa-$TARGET` the content of the one that the job takes. `$SEED` is a number that each job has alone, and
-    /// that changes with the inputs. The workflow keeps each file of `results`.
+    /// `archives/subrosa-$TARGET` the content of the one that the job takes. `$PART` counts the jobs of one archive and machine
+    /// from 1. `$SEED` is a number that each job has alone, and that changes with the inputs. The workflow keeps each file of
+    /// `results`.
     command: &'static str,
 }
 
@@ -56,6 +57,9 @@ enum Inputs {
     /// The [`product`], and these files, which define the check. The pass counts for each commit with the same ones.
     Product(&'static [&'static str]),
 }
+
+/// The Linux machine of the `builds` check. 16 projects build at one time on it.
+const BUILDS: &str = "family=c8a/cpu=32/ram=64/volume=200gb/spot=false/env=rebased-ci";
 
 const CHECKS: &[Check] = &[
     // An installation, an update, a rollback and a first project, as a user of each platform meets them.
@@ -118,6 +122,23 @@ const CHECKS: &[Check] = &[
         ]),
         command: r#"cargo xtask tools supply-chain
 cargo xtask supply-chain pinned --sr "archives/subrosa-$TARGET/sr""#,
+    },
+    // The builds and each test of Cargo and `sr` on the 1,000 crates with the most downloads and on real repositories. The
+    // musl `sr` takes the last of the four parts. Another result than that of Cargo stops no release, but a lost one does.
+    Check {
+        name: "builds",
+        jobs: &[
+            ("x86_64-unknown-linux-gnu", BUILDS, 3),
+            ("x86_64-unknown-linux-musl", BUILDS, 1),
+            (
+                "x86_64-pc-windows-msvc",
+                "family=c8a/cpu=32/ram=64/image=windows25-full-x64/volume=200gb/spot=false/env=rebased-ci",
+                1,
+            ),
+        ],
+        inputs: Inputs::Product(&["benches", "xtask/src/bench.rs", "xtask/src/compat.rs"]),
+        command: r#"case "$TARGET" in *musl) PART=4 ;; esac
+cargo xtask compat build "list:$PART/4" --sr "archives/subrosa-$TARGET/sr""#,
     },
 ];
 
@@ -391,6 +412,7 @@ fn missing(commit: &str, sums: &str) -> Result<String, String> {
                     ("name", &*name),
                     ("target", target),
                     ("runner", runner),
+                    ("part", &part.to_string()),
                     ("seed", &seed.to_string()),
                     ("command", check.command),
                 ] {

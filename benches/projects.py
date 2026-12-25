@@ -57,7 +57,7 @@ def plan(operation, selection):
         if operation != "resolution":
             raise ValueError("Use top:N or a crate list for a bounded project check")
         projects = []
-    elif git and workspace:
+    elif git and (workspace or operation == "build"):
         owner, repo = git[1].removesuffix(".git").split("/")
         if not all(re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]*", part) for part in (owner, repo)):
             raise ValueError("Invalid GitHub repository")
@@ -67,7 +67,7 @@ def plan(operation, selection):
         data["local"] = str(Path(selection).expanduser().resolve(strict=True))
         projects = [data["local"]]
     elif selection == "pinned" and not workspace:
-        raise ValueError("Only migration and supply-chain read the pinned repositories")
+        raise ValueError("Only migration and supply-chain read `pinned`. A build takes the same repositories from `list:1/1`")
     else:
         cutoff, *projects = execute([XTASK, "compat", "select", selection], seconds=2100).splitlines()
         data["published"] = cutoff

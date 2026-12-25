@@ -2,6 +2,7 @@
 import gzip
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -9,14 +10,18 @@ import tempfile
 import threading
 import time
 import tomllib
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import suppress
 from datetime import date
+from functools import reduce
+from operator import and_, or_
 from pathlib import Path
 
 from benchmark import diagnostics, stop
 from benchmark_checks import EXE, ROOT
-from migration import migrate, twin, workspaces
-from project_report import MIGRATION, verdict
+from migration import migrate, records, twin, workspaces
+from project_report import MIGRATION, TOOLS, verdict
 from supply_chain import DATABASE, supply_chain
 
 INDEX = "https://github.com/rust-lang/crates.io-index.git"
@@ -43,13 +48,26 @@ def budget(seconds):
     return seconds
 
 
-def execute(command, cwd=ROOT, seconds=900, env=ENV, *, with_status=False):
+def stop_rest(proc):
+    """Stop what a command leaves behind. A server that a test starts can hold the pipe open."""
+    proc.wait()
+    stop(proc)
+
+
+def execute(command, cwd=ROOT, seconds=900, env=ENV, *, with_status=False, merged=False):
+    """Run a command to its end. `merged` gives both streams one pipe, as a CI job does. Some tests of Unix do not accept a file."""
     seconds = budget(seconds)
+    pipe = merged and os.name != "nt"
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err, subprocess.Popen(
-        command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err, start_new_session=os.name != "nt"
+        command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE if pipe else out,
+        stderr=subprocess.STDOUT if merged else err, start_new_session=os.name != "nt"
     ) as proc:
         try:
-            proc.wait(timeout=seconds)
+            if pipe:
+                threading.Thread(target=stop_rest, args=(proc,), daemon=True).start()
+                out.write(proc.communicate(timeout=seconds)[0])
+            else:
+                proc.wait(timeout=seconds)
         except subprocess.TimeoutExpired as exc:
             stop(proc)
             raise TimeoutError(f"{Path(command[0]).name} exceeded {seconds} seconds") from exc
@@ -66,7 +84,8 @@ def execute(command, cwd=ROOT, seconds=900, env=ENV, *, with_status=False):
             stream.seek(max(0, stream.tell() - 8192))
             raise RuntimeError(f"{Path(command[0]).name} exited {proc.returncode}\n{stream.read().decode(errors='replace')}")
         out.seek(0)
-        text = out.read().decode().strip()
+        # A test can print any byte.
+        text = out.read().decode(errors="replace" if merged else "strict").strip()
         if not with_status:
             return text
         err.seek(0)
@@ -91,7 +110,7 @@ def run_tool(command, cwd, env, stage, issues):
     if metadata:
         answer = json.loads(text) if not status else None
     else:
-        answer = [json.loads(line) for line in text.splitlines() if line]
+        answer = records(text)
         for event in answer:
             if event.get("type") == "diagnostic" and event.get("severity") in ("warning", "error"):
                 record(**{key: value for key, value in event.items() if key != "type"})
@@ -137,7 +156,90 @@ def source(plan, project, work):
     return tree
 
 
-def build(row, tree, cargo, sr, env, cutoff, run):
+def generate_lock(plan, cargo, root, env):
+    cutoff = ["--publish-time", plan["published"]] if "published" in plan else []
+    execute([cargo, "-Zunstable-options", "generate-lockfile", *cutoff], root, env=env)
+
+
+def shared_name(test):
+    """One name for a test of both tools. They write the example of a generated file with its build directory. The line of an
+    example that a macro of a dependency holds differs, because `sr` remaps the path of the dependency. trybuild can print
+    what it expects of a file. Cargo gives a program without libtest the name of its crate, and `sr` that of its target."""
+    test = re.sub(r"^.*/out/(.*\.rs - )", r"OUT_DIR/\1", test.replace("\\", "/"))
+    test = re.sub(r" \(line \d+\)| \[should (pass|fail to compile)\]$", "", test)
+    return test if re.search(r"[^\w-]", test) else test.replace("-", "_")
+
+
+def own_harnesses(tree):
+    """The crate names of the test targets that have a harness of their own. A fixture can hold an invalid manifest."""
+    names = set()
+    for path in tree.rglob("Cargo.toml"):
+        with suppress(OSError, ValueError, TypeError, AttributeError):
+            targets = tomllib.loads(path.read_text(encoding="utf-8")).get("test", [])
+            names |= {str(target.get("name")).replace("-", "_") for target in targets if target.get("harness") is False}
+    return names
+
+
+def cargo_tests(log, own):
+    """Count each test of `cargo test` with its outcome. Cargo runs none when one program does not compile. A program that has
+    no libtest, or that is in `own`, is one test with the name of its crate, whatever it prints."""
+    if not re.search("^ *Finished ", log, re.M):
+        raise RuntimeError("cargo does not compile the tests. " + " · ".join(re.findall("^error.*", log, re.M)[:3]))
+    found = Counter()
+    log = re.sub(r"\x1b\[[0-9;]*m", "", log)  # trybuild prints colors on Windows.
+    for program in re.split("^ +(?:Running|Doc-tests) ", log, flags=re.M)[1:]:
+        head = program.splitlines()[0]
+        crate = re.sub(r"^.*[/\\]|-[0-9a-f]+(\.exe)?\)$", "", head)
+        # The unit tests and the documentation tests of a crate can have the name of such a target.
+        alone = crate in own and head.endswith(")") and not head.startswith("unittests ")
+        if "test result: " in program and not alone:
+            for name, word in re.findall(r"test (\S.*?)(?: - should panic)? \.\.\. (\w+)", program):
+                found[shared_name(name), {"ok": "passed", "ignored": "ignored"}.get(word, "failed")] += 1
+        else:
+            found[crate, "failed" if "test failed, to rerun" in program else "passed"] += 1
+    return found
+
+
+def sr_tests(text):
+    """Count each test of `sr test` with its outcome. Name the trybuild tests that it replaces with one test for each file. The
+    failure of a build script is an error, and no failed crate of the build."""
+    events = records(text)
+    cases = [(shared_name(event["name"]), event["outcome"]) for event in events if event["type"] == "case"]
+    errors = [f"{e['code']} {e['message']}" for e in events if e["type"] == "diagnostic" and e.get("severity") == "error"]
+    if errors and not cases or not any(event["type"] == "build" and event["failed"] == [] for event in events):
+        raise RuntimeError("sr does not build the tests. " + " · ".join(errors[:3]))
+    replaced = {name for e in events if e.get("code") == "SR3004" for name in re.findall("the trybuild test `(.*?)`", e["message"])}
+    return Counter(case for case in cases if case[1] != "filtered"), replaced
+
+
+def compare_tests(row, cargo, sr, run):
+    """Compare each test by name. When the tools differ, repeat both runs, because a flaky test is no difference. The row holds
+    the tests of Cargo first, so a run of `sr` that gives none is a difference."""
+    def kept(tests, replaced=()):
+        # trybuild prints a line for each file. The files are tests of `sr` only when it replaces a trybuild test.
+        outside = "|".join(map(re.escape, replaced)) or r".*\.rs"
+        return Counter({test: count for test, count in tests.items() if not re.fullmatch(outside, test[0])})
+
+    def counts(tests):
+        return {outcome: sum(count for (_, end), count in tests.items() if end == outcome) for outcome in ("passed", "failed", "ignored")}
+
+    runs, own = [], own_harnesses(cargo[1])
+    while len(runs) < 3 and (not runs or runs[-1][0] != runs[-1][1]):
+        theirs = cargo_tests(run(*cargo, seconds=600, merged=True)[1], own)
+        row["tests"] = {"cargo": counts(kept(theirs))}
+        ours, replaced = sr_tests(run(*sr, seconds=600)[1])
+        runs.append((kept(theirs, replaced), ours))
+    row["tests"] = dict(zip(TOOLS, map(counts, runs[-1])))
+    only = reduce(and_, (a - b for a, b in runs)), reduce(and_, (b - a for a, b in runs))
+    flaky = [Counter(test for test in reduce(or_, tests) - reduce(and_, tests) if test[1] == "failed") for tests in zip(*runs)]
+    for stage, sides in (("tests", only), ("flaky tests", flaky)):
+        names = {tool: [" ".join(test) for test in sorted(tests.elements())] for tool, tests in zip(TOOLS, sides)}
+        if any(sides):
+            text = ". ".join(f"Only {tool}: {', '.join(tests[:3])} ({len(tests)})" for tool, tests in names.items() if tests)
+            row["issues"].append({"stage": stage, "error": text, **names})
+
+
+def build(row, plan, tree, cargo, sr, env, run):
     # Direct Cargo uses our compiler. The Subrosa trial also reads the root toolchain file.
     # Set the same channel in both disposable copies. Migration needs the original file.
     for name in ("rust-toolchain", "rust-toolchain.toml"):
@@ -147,20 +249,31 @@ def build(row, tree, cargo, sr, env, cutoff, run):
             text = CHANNEL if name == "rust-toolchain" else f'[toolchain]\nchannel = "{CHANNEL}"'
             path.write_text(text + "\n", encoding="utf-8")
             row.setdefault("toolchain_files", []).append(name)
+    if not row["project"].startswith("github:"):
+        # Users build a crate as a dependency. There no lint of Cargo or of a later compiler stops the build.
+        manifest, config = tree / "Cargo.toml", tree / ".cargo"
+        text = manifest.read_text(encoding="utf-8")
+        manifest.write_text(re.sub(r"^\[lints\.cargo[].].*\n(?:[^\[\n].*\n|\n)*", "", text, flags=re.M), encoding="utf-8")
+        if not config.exists():
+            config.mkdir()
+            (config / "config.toml").write_text('[build]\nrustflags = ["--cap-lints=warn"]\n', encoding="utf-8")
     lock = tree / "Cargo.lock"
     if not lock.exists():
-        execute([cargo, "-Zunstable-options", "generate-lockfile", "--publish-time", cutoff], tree, env=env)
+        generate_lock(plan, cargo, tree, env)
     row["lock"] = execute([XTASK, "sha256", lock]).split()[0]
     native = tree.with_name("native")
     shutil.copytree(tree, native, symlinks=True)
+    options = ["--workspace", "--locked"]
+    if row["project"].startswith("github:"):
+        options += [word for feature in row["project"].split()[2:] if feature != "build" for word in ("--features", feature)]
     for tool, command, directory in (
-        ("cargo", [cargo, "build", "--locked", "--message-format=json"], tree),
-        ("sr", [*sr, "--format", "json", "build", "--locked"], native),
+        ("cargo", [cargo, "build", "--message-format=json", *options], tree),
+        ("sr", [*sr, "--format", "json", "build", *options], native),
     ):
         try:
             events = run(command, directory, tool, row["issues"])
             if events is None:
-                row[tool] = "failed"
+                row[tool] = "fails"
                 continue
             if tool == "cargo":
                 finished = any(e.get("reason") == "build-finished" and e.get("success") is True for e in events)
@@ -168,11 +281,19 @@ def build(row, tree, cargo, sr, env, cutoff, run):
                 finished = any(e.get("type") == "build" and e.get("failed") == [] for e in events)
             if not finished:
                 raise OSError(f"{tool} returned no successful build record")
-            row[tool] = "pass"
+            row[tool] = "works"
         except (OSError, ValueError, KeyError) as error:
             row["unavailable"] = True
             row[tool] = "timeout" if isinstance(error, TimeoutError) else "unavailable"
             row["issues"].append({"stage": tool, "error": str(error)})
+    if row["cargo"] == row["sr"] == "works":
+        try:
+            if row["project"].endswith(" build"):
+                raise RuntimeError("The tests of this project take longer than the limit of a test command")
+            compare_tests(row, ([cargo, "test", "--no-fail-fast", *options], tree),
+                          ([*sr, "--format", "json", "test", *options], native), run)
+        except (RuntimeError, TimeoutError) as error:
+            row["issues"].append({"stage": "tests", "error": str(error)})
 
 
 def prepare_reference(plan, directory):
@@ -219,8 +340,7 @@ def compare_workspaces(row, plan, tree, cargo, sr, run, env):
                         # A new lock reads other versions each day, so its verdict says nothing about this release.
                         item["refused"] = True
                         continue
-                    cutoff = ["--publish-time", plan["published"]] if "published" in plan else []
-                    execute([cargo, "-Zunstable-options", "generate-lockfile", *cutoff], root, env=env)
+                    generate_lock(plan, cargo, root, env)
                 if auditing:
                     item["lock"] = digest(lock)
                     item["audits"] = {}
@@ -247,7 +367,7 @@ def compare_workspaces(row, plan, tree, cargo, sr, run, env):
 def channels(tree):
     """Each toolchain that the project names. The check gives its own compiler for each one, as `RUSTUP_TOOLCHAIN` does for Cargo."""
     names = {"stable", CHANNEL}
-    for file in (*tree.rglob("rust-toolchain"), *tree.rglob("rust-toolchain.toml")):
+    for file in filter(Path.is_file, (*tree.rglob("rust-toolchain"), *tree.rglob("rust-toolchain.toml"))):
         text = file.read_text(encoding="utf-8")
         names.add(tomllib.loads(text)["toolchain"].get("channel", "stable") if "[toolchain]" in text else text.strip())
     return sorted(names)
@@ -271,14 +391,14 @@ def compare(plan, operation, project, sysroot, jobs):
             # Both trial builds and imports report Cargo and rustup overrides as project settings.
             native = {k: v for k, v in env.items() if not k.startswith(("CARGO_", "RUSTUP_"))}
 
-            def run(command, cwd, stage=None, issues=None):
+            def run(command, cwd, stage=None, issues=None, **options):
                 settings = native if command[0] == sr[0] else env
                 if stage is None:
-                    return execute(command, cwd, env=settings, with_status=True)
+                    return execute(command, cwd, env=settings, with_status=True, **options)
                 return run_tool(command, cwd, settings, stage, issues)
 
             if operation == "build":
-                build(row, tree, cargo, sr, env, plan["published"], run)
+                build(row, plan, tree, cargo, sr, env, run)
             else:
                 if operation == "supply-chain":
                     shutil.copytree(Path(plan["reference"]) / "store", work / "store")
@@ -298,23 +418,26 @@ def packages(plan, operation, projects, out):
         execute(["cargo", "build", "--locked", "--quiet", "--bin", "sr"], seconds=1800)
     sysroot = Path(execute(["rustc", "--print", "sysroot"]))
     cores = os.cpu_count() or 1
-    workers = min(len(projects), max(1, cores // 2), 8)
+    workers = min(len(projects), max(1, cores // 2))
 
     def check(project):
         LIMIT.end = deadline
         if time.monotonic() >= deadline:
             return None
+        # A repository sets the time of the builds, so it takes the CPUs of four crates.
+        share = 4 if operation == "build" and project.startswith("github:") else 1
         try:
-            return compare(plan, operation, project, sysroot, cores // workers)
-        except (OSError, RuntimeError, ValueError, KeyError) as error:
-            return {"project": project, "unavailable": True, "issues": [{"stage": "worker", "error": str(error)}]}
+            return compare(plan, operation, project, sysroot, min(cores, cores // workers * share))
+        except Exception as error:  # Each other project keeps its result.
+            return {"project": project, "unavailable": True, "issues": [{"stage": "worker", "error": repr(error)}]}
 
     unavailable = 0
     with (tempfile.TemporaryDirectory() as temp, (out / "rows.jsonl").open("w", encoding="utf-8") as log,
           ThreadPoolExecutor(workers) as pool):
         if operation == "supply-chain":
             plan = prepare_reference(plan, Path(temp).resolve())
-        pending = [pool.submit(check, project) for project in projects]
+        # A repository takes the longest time, so it starts first.
+        pending = [pool.submit(check, p) for p in sorted(projects, key=lambda p: not p.startswith("github:"))]
         for count, future in enumerate(as_completed(pending), 1):
             row = future.result()
             if row is None:

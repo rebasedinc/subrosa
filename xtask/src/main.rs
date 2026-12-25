@@ -64,11 +64,11 @@ Commands
   supply-chain PROJECTS [--sr PATH]
                             Compare `sr audit` with cargo-deny and cargo-audit, before import, after import and after export
   resolve-compare [PROJECTS] Compare dependency graphs. Default to every non-yanked version on crates.io
-  compat build PROJECTS     Compare plain Cargo and Subrosa builds. Use top:N or a list such as tokio,serde@1.0.228
+  compat build PROJECTS [--sr PATH]
+                            Compare the builds and each test of Cargo and Subrosa. Use top:N, a list such as
+                            tokio,serde@1.0.228, or the part K of N of the crates of `compat list` and the pinned
+                            repositories (list:K/N)
   projects PROJECTS         Run migration, resolution and build checks against one selection
-  compat run [--count N] [--jobs J] [--seconds S] [--work DIR] [NAME...]
-                            The compatibility gate: compare the build and the tests of each crate of the list under subrosa
-                            with those under Cargo, and give the share that builds as under Cargo
   lab run PROJECTS COMPARISONS HOSTS [--plan] [--local] [--against TOOLS]
                       Compare Cargo and Subrosa. Use comma-separated names, groups or all.
   lab report --release VERSION --sha COMMIT HOST_DIR...   Collect the verified comparisons

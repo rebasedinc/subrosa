@@ -96,9 +96,7 @@ pub(super) fn run(count: usize, summary: &mut Summary) -> Result<(), String> {
             let work = dir.join("unpack");
             fs::create_dir_all(&work).map_err(named(&work))?;
             compat::unpack(&name, &version, &work, &project)?;
-            if compat::lock(&name, &project, published)?.is_some() {
-                return Err(format!("{name} {version}: Cargo resolves no lock at {published}"));
-            }
+            compat::lock(&project, published)?;
             fs::remove_dir_all(&work).map_err(named(&work))?;
         }
         let order: Vec<usize> = (0..TOOLS.len()).map(|at| (number + at) % TOOLS.len()).collect();

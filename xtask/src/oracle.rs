@@ -492,9 +492,6 @@ impl Request {
     }
 }
 
-/// Binary held by the parent compatibility run for all its crate comparisons.
-pub(crate) const BINARY: &str = "SUBROSA_ORACLE_BINARY";
-
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     const USAGE: &str = "usage: cargo xtask oracle [--plan-only | --worktree-paths] [--profile NAME] (--corpus | --large | --project NAME|DIR [--features \
                          LIST])... [--work DIR]";
@@ -576,10 +573,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     // names, and a tool can give either. So the oracle gives each tool the real path.
     fs::create_dir_all(&work).map_err(named(&work))?;
     let work = fs::canonicalize(&work).map_err(named(&work))?;
-    let sr = match env::var_os(BINARY) {
-        Some(binary) => PathBuf::from(binary),
-        None => run::build_sr("build subrosa")?,
-    };
+    let sr = run::build_sr("build subrosa")?;
     if paths {
         for (project, features, corpus) in projects {
             paths::check(&sr, &project, &work, features.as_deref(), profile, corpus)?;

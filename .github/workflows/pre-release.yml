@@ -68,6 +68,7 @@ jobs:
         env:
           COMMIT: ${{ inputs.commit }}
           TARGET: ${{ matrix.target }}
+          PART: ${{ matrix.part }}
           SEED: ${{ matrix.seed }}
           COMMAND: ${{ matrix.command }}
         run: eval "$COMMAND"

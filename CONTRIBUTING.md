@@ -134,6 +134,7 @@ A check that passed does not run again. The command does these steps:
 | `soak` | Ten runs of parallel agent work give the results of clean runs while the store evicts | the product or `xtask/src/soak.rs` |
 | `migrate` | The pinned repositories keep their graph and their policy through an import and an export, and `sr` builds them. Each command of the migration skill works | the product, `benches/`, `xtask/src/bench.rs` or `xtask/src/compat.rs` |
 | `audit` | `sr audit` misses no finding of Cargo Audit or Cargo Deny in the same repositories | the same files or `xtask/src/toolchain.rs` |
+| `builds` | Cargo and `sr` have a result for the build and the tests of 1,000 crates and the pinned repositories. A difference between them stops no release | the same files as `migrate` |
 
 The product is each file that an archive is built from. `OTHER` in the same file names the directories that are not in it.
 Each job has its own seed, which changes with its inputs. The workflow keeps the records of a job for 90 days.
@@ -266,14 +267,15 @@ These commands compare Subrosa with Cargo on public projects. Each one runs from
 | Supply chain | `cargo xtask supply-chain itoa@1.0.15` |
 | Migration | `cargo xtask migrate github:tokio-rs/tokio` |
 | Resolution | `cargo xtask resolve-compare` |
-| Build compatibility | `cargo xtask compat build top:5000` |
+| Builds and tests | `cargo xtask compat build top:100` |
 | Migration, resolution and builds on one selection | `cargo xtask projects top:100` |
 
 1. Give a crate name, an exact version such as `itoa@1.0.15`, a comma-separated list, or `top:N`.
    The ranking uses lifetime downloads. An unversioned name selects the newest stable non-yanked release.
-   Supply chain and Migration also accept a directory, a public GitHub URL or `github:OWNER/REPO@REF`.
-   Use a full commit to pin a repository. `pinned` selects the repositories of the [pre-release](#release-subrosa).
-   These two checks run the `sr` of this checkout. Give `--sr PATH` last to select that of a release archive.
+   Supply chain, Migration and Builds also accept a public GitHub URL or `github:OWNER/REPO@REF`. The first two accept a directory.
+   Use a full commit to pin a repository. `pinned` selects the repositories of the [pre-release](#release-subrosa) for these two.
+   For Builds, `list:K/N` selects the part K of N of the 1,000 crates in `benches/compat/crates.txt` and of these repositories.
+   These three checks run the `sr` of this checkout. Give `--sr PATH` last to select that of a release archive.
    Use the repository to test policy and workspace files that a published crate omits.
 2. Start with one project. Check the time and the disk use before you increase the selection.
    Resolution needs a Unix host and reads all target tables. The commands require Python 3.11 or later.
@@ -288,7 +290,7 @@ The report omits empty diagnostic files.
 | Supply chain | `audits.jsonl` records each lock digest, exit status and finding. `issues.jsonl` keeps diagnostics and differences. |
 | Migration | `issues.jsonl` identifies the project, workspace, stage, diagnostics and changed Cargo metadata. |
 | Resolution | `differences.jsonl` records unique packages, features, bindings and resolver errors. The full index uses `differences.jsonl.gz`. |
-| Build | `results.csv` records both outcomes and each lock digest. The file `issues.jsonl` keeps diagnostics from either tool, including warnings on success. |
+| Builds and tests | `builds.jsonl` holds one row for each project and tool: the result, the counts of its tests, the reason and the lock digest. `issues.jsonl` names each test that differs, and keeps the diagnostics of the builds. |
 
 ### Supply chain and migration
 
@@ -329,11 +331,16 @@ For collections, `before` and `after` show the removed and added entries. Unchan
 ### Resolution and builds
 
 Resolution checks every non-yanked version by default. An equal graph contributes only to the count.
-Build compatibility compares plain builds. Both tools start with the same archive and lock.
-Both builds use the repository compiler. The worker sets that channel in each root toolchain file in the two build copies.
+Builds runs `cargo build` and `sr build` in two copies of the project, before an import. Both start with the same source and lock.
+When both builds work, it runs `cargo test` and `sr test` and compares the outcome of each test by name.
+A difference counts when two more runs of both tools repeat it. The report names a test that fails only sometimes under one tool as flaky.
+Cargo runs no test when one test program does not compile. The report then says that it compared no tests.
+A test run stops after 10 minutes. When only `sr` gives no test result, the tests differ. `sr` replaces a trybuild test with one test for each of its files, and Cargo prints the same names.
+Both tools use the repository compiler. The worker sets that channel in each root toolchain file in the two copies.
 The `toolchain_overrides` field of `summary.json` lists each affected project and file. Migration retains the original toolchain files.
-If the archive has no lock, Cargo generates one at the selection cutoff.
-The existing `cargo xtask compat run` command also compares test targets and behavior.
+No lint stops a crate in either copy, as in a build of a dependency: rustc gets `--cap-lints=warn`, and the manifest loses `[lints.cargo]`.
+If the project has no lock, Cargo generates one at the selection cutoff.
+`cargo xtask compat list` renews the list of the 1,000 crates from crates.io.
 
 These two checks can end with differences. The report gives them for review.
 A missing, duplicate or interrupted comparison fails each of the four commands.

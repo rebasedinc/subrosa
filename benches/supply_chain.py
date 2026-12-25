@@ -6,7 +6,7 @@ import shutil
 from pathlib import Path
 
 from benchmark_checks import EXE
-from migration import AUDIT, DENY, baseline, policies, policy_changes, review, translate
+from migration import AUDIT, DENY, baseline, policies, policy_changes, records, review, translate
 
 # cargo-deny 0.22.3 names its default database by the hash of its URL.
 DATABASE = "advisory-db-3157b0e258782691"
@@ -46,7 +46,7 @@ def cargo_deny(result):
     status, _, stderr = result
     if status == 101:
         raise ValueError(f"Cargo Deny crashed. {stderr[-1024:]}")
-    events = [json.loads(line) for line in stderr.splitlines() if line]
+    events = records(stderr)
     summaries = [e["fields"] for e in events if e["type"] == "summary"]
     if len(summaries) != 1:
         raise ValueError(f"Missing Cargo Deny summary. {stderr[-1024:]}")
@@ -76,7 +76,7 @@ def cargo_deny(result):
 
 def audit(result, snapshot, stage, issues):
     status, text, stderr = result
-    events = [json.loads(line) for line in text.splitlines() if line]
+    events = records(text)
     reports = [e for e in events if e["type"] == "supply-chain"]
     findings = []
     for event in events:
@@ -136,7 +136,7 @@ def supply_chain(root, cargo, sr, run, item, env, plan, digest):
     def decide(stage):
         """The decision of the workspace policy. An exception that waits for a person stops the audit of Cargo files."""
         result = run([*command, "--deny-exit-code"], root)
-        errors = {event["code"] for event in map(json.loads, result[1].splitlines()) if event.get("severity") == "error"}
+        errors = {event["code"] for event in records(result[1]) if event.get("severity") == "error"}
         if stage != "native" and errors == {"SR3003"}:
             return
         keep(stage, audit(result, snapshot, stage, issues), "cargo" if stage == "native" else "native")

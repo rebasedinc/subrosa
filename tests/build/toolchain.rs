@@ -1094,6 +1094,39 @@ fn a_link_preview_reports_the_missing_sdk() {
     assert!(!scratch.0.join("subrosa.lock").exists());
 }
 
+/// Contract: a check links nothing for its target, so it needs no SDK, also when the crate embeds a program for another
+/// target. Catches the link of that program taken for a link of the request: SR4031 asked for the Android NDK, and a
+/// portable Linux target made its libraries with a compiler that lacks the target. Oracle: only `tool` links, for the
+/// host.
+#[test]
+fn a_check_with_an_embedded_program_needs_no_sdk() {
+    let scratch = Scratch::new("check-sdk");
+    let linked = scratch.0.parent().unwrap().join("linked");
+    let host = super::support::linked(&linked, pinned::sysroot(), &["aarch64-linux-android"]);
+    scratch.root(&["page", "tool"], "");
+    let entry = format!("tool = {{ artifact = \"bin\", target = \"{host}\" }}");
+    scratch.write(
+        "page/subrosa.toml",
+        &format!("[package]\nname = \"page\"\n\n[deps]\n{entry}\n"),
+    );
+    scratch.write("page/src/lib.rs", BARE);
+    scratch.write("tool/subrosa.toml", "[package]\nname = \"tool\"\n");
+    scratch.write("tool/src/main.rs", "fn main() {}\n");
+    let key = format!("toolchains.{}={}", pinned::channel(), linked.display());
+    let check = [
+        "--set",
+        &key,
+        "check",
+        "-p",
+        "page",
+        "--target",
+        "aarch64-linux-android",
+    ];
+    let checked = scratch.command(&check).env_remove("ANDROID_NDK_HOME").output().unwrap();
+    let stderr = String::from_utf8_lossy(&checked.stderr);
+    assert_eq!(checked.status.code(), Some(0), "{stderr}");
+}
+
 /// Each Linux lane links both deployment floors with its own Rust distribution. A restored executable must
 /// still start on the host, run its constructors and read file metadata through the selected libc ABI.
 #[cfg(all(

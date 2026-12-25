@@ -661,9 +661,14 @@ async fn view(
     let outline = cx.get::<project::Load>(root).await?;
     let settings = outline.settings.toolchain.as_ref().filter(|_| at == 0);
     let mut mingw = None;
-    let link = if let Some(name) = request.target.as_deref()
+    let requested = match request.target.as_deref() {
+        Some(name) => Some((name, cx.intern(crate::toolchain::portable::split(name)?.0)?)),
+        None => None,
+    };
+    // An embedded program for another target links nothing for the target of the request.
+    let link = if let Some((name, triple)) = requested
         && let Some((_, u)) = units.units.iter().enumerate().find(|(i, u)| {
-            u.role == crate::plan::Role::Target
+            (u.role, u.triple) == (crate::plan::Role::Target, triple)
                 && u.compiler == compiler.name
                 && !lowering.checks(*i)
                 && (u.harness

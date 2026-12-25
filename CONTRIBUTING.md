@@ -194,7 +194,8 @@ The gate reports every failure, disables retries, and treats flaky results as fa
   requirement.
 - **Environment.** Each Cargo command that xtask runs follows these rules:
   - It removes the variables selected by `run::overrides`, including ambient profile variables and target compiler flags.
-    It cannot bless snapshots. Empty `RUSTFLAGS` and `RUSTDOCFLAGS` override flags in Cargo configuration.
+    It cannot bless snapshots. An empty `RUSTDOCFLAGS` overrides the flags in Cargo configuration, and so does
+    `RUSTFLAGS`, which holds only `-Zthreads=4`.
   - It selects Cargo through `rustup run` with the repository pin. Version probes use the same selection.
   - It sets `RUSTUP_TOOLCHAIN` to the pin, so `rustc` runs from dependency directories cannot fall back to
     another toolchain. It also sets `RUSTUP_AUTO_INSTALL=0`.
@@ -217,8 +218,8 @@ The gate reports every failure, disables retries, and treats flaky results as fa
   (`SUBROSA_BLESS=1`). Generated workspaces and benchmark checkouts use a git with no global configuration, a fixed
   identity and fixed dates, and no line-ending conversion.
 - **Nightly capabilities in use.** `-Zsanitizer=address`, owned by `xtask fuzz` and validated by each Unix
-  `cargo xtask gate`. The `Allocator` API, which needs no gate from 1.101, owned by `sys::rt::Charge`. No
-  `#![feature]` gates.
+  `cargo xtask gate`. `-Zthreads=4`, owned by the alias in `.cargo/config.toml` and by `run::cargo_in`. The
+  `Allocator` API, which needs no gate from 1.101, owned by `sys::rt::Charge`. No `#![feature]` gates.
 
 ## Lanes
 

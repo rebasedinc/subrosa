@@ -1,6 +1,7 @@
 [alias]
 # Build xtask with the committed Cargo.lock.
-xtask = "run --quiet --locked --package xtask --"
+# Cargo compiles each crate again for other flags, so `cargo_in` of xtask/src/run.rs gives the same ones.
+xtask = "run --quiet --locked --config build.rustflags=['-Zthreads=4'] --package xtask --"
 
 [build]
 # `cargo xtask` starts Cargo with an empty wrapper. Cargo compiles each crate of the workspace again for another value.

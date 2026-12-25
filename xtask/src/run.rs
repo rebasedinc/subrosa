@@ -143,11 +143,13 @@ pub(crate) fn cargo(args: &[&str]) -> Command {
 }
 
 /// A Cargo command from the pinned toolchain, run from `dir` in the qualification environment.
+/// Its flags are those of the alias in `.cargo/config.toml`. Four threads read and check each crate, and rustc takes two
+/// by default. With eight, the compile of the library needs more memory than a host with 8 GB has.
 /// A benchmark that selects another toolchain uses `bench::plain_cargo`.
 pub(crate) fn cargo_in(dir: &Path, args: &[&str]) -> Command {
     let mut command = pinned_command("cargo");
     command.args(args).current_dir(dir);
-    qualified(&mut command);
+    qualified(&mut command).env("RUSTFLAGS", "-Zthreads=4");
     command
 }
 

@@ -158,12 +158,12 @@ impl Tracer {
     }
 
     /// Whether a trace excludes `path`: a `SUBROSA_TRACE_SKIP` prefix matches it or names it, or the path embeds a name of
-    /// `embedded`.
+    /// `embedded` or of `private`, the prefixes of the private temporary directory of a test.
     /// ld64 looks below its SDK for the order file of each output, and for each absolute `-L` directory. rustc gives the
     /// linker the `lib/rustlib/<target>/lib` of the sysroot when a native library, such as `libLLVM.dylib` of
     /// `llvm-tools`, is there. Such a name changes with the output directory or with the place of the toolchain, which
     /// the identity of the toolchain keys, so it is no input.
-    fn skips(&self, path: &Path) -> bool {
+    fn skips(&self, path: &Path, private: &[String]) -> bool {
         let path = fs::slashed_bytes(path);
         // The directory of a prefix is out too: a listing of `/proc` gives the processes of the host, and one of the
         // store or the private directory of the machine admission gives their entries of the moment. A prefix of files
@@ -171,7 +171,8 @@ impl Tracer {
         (self.prefixes.lines()).any(|prefix| {
             let dir = prefix.rsplit_once('/').map_or(prefix, |(dir, _)| dir);
             after(&path, prefix.as_bytes()).is_some() || matches!(after(&path, dir.as_bytes()), Some(b"" | b"/"))
-        }) || (self.embedded.iter()).any(|name| (0..path.len()).any(|at| after(&path[at..], name.as_bytes()).is_some()))
+        }) || (self.embedded.iter().chain(private))
+            .any(|name| (0..path.len()).any(|at| after(&path[at..], name.as_bytes()).is_some()))
     }
 
     /// Whether `path` is a directory on the way to a prefix that the trace leaves out, or that prefix. The prefixes are
@@ -1769,6 +1770,8 @@ impl Seen {
         (skipped, served): (&[String], Option<&Path>),
         mut scope: Scope<'_>,
     ) -> (Trace, Option<Vec<u8>>) {
+        let private = if matches!(scope, Scope::Test) { skipped } else { &[] };
+        let skips = |path: &Path| tracer.skips(path, private);
         for (dir, _, args) in &self.untraced {
             for arg in args {
                 for file in named(dir, arg) {
@@ -1794,7 +1797,7 @@ impl Seen {
             .map(|(path, _)| normal(path))
             .collect();
         if let Some(missed) = needed.iter().find(|path| {
-            if tracer.skips(path) || read.contains(&normal(path)) {
+            if skips(path) || read.contains(&normal(path)) {
                 return false;
             }
             // Clippy declares both Cargo manifests even when it disables the lint that opens them.
@@ -1840,7 +1843,7 @@ impl Seen {
             (compatibility.iter().flatten())
                 .any(|file| file.to_str().and_then(|file| case::strip_prefix(path, file.as_bytes())) == Some(b""))
         };
-        for file in compatibility.iter().flatten().filter(|file| !tracer.skips(file)) {
+        for file in compatibility.iter().flatten().filter(|file| !skips(file)) {
             paths.insert((name(place, file), Look::Content));
             if let Some(events) = &mut self.delegated {
                 put(events, b'R', &native::bytes(file.as_os_str()));
@@ -1862,7 +1865,7 @@ impl Seen {
                 continue;
             }
             // The root, and each directory above it, is a directory while a command runs in the root.
-            if tracer.skips(&path)
+            if skips(&path)
                 || checked(&path)
                 || self.written.contains(&path)
                 || (kind
@@ -1970,7 +1973,7 @@ impl Seen {
                 let changed = listed.unwrap_or(&path);
                 // A path that the run wrote is no input, as for its bytes: a write of its own moved each field. A path
                 // that the trace leaves out is none either.
-                if self.written.contains(changed) || tracer.skips(&path) {
+                if self.written.contains(changed) || skips(&path) {
                     if listing || !reply.entry {
                         self.found[Found::Absent as usize].insert(changed.to_path_buf());
                     }
@@ -2057,10 +2060,10 @@ impl Seen {
             for program in &self.searched {
                 put(events, b'Q', &native::bytes(program));
             }
-            for path in self.written.iter().filter(|path| !tracer.skips(path)) {
+            for path in self.written.iter().filter(|path| !skips(path)) {
                 put(events, b'W', &native::bytes(path.as_os_str()));
             }
-            for path in self.linked.iter().filter(|path| !tracer.skips(path)) {
+            for path in self.linked.iter().filter(|path| !skips(path)) {
                 put(events, b'K', &native::bytes(path.as_os_str()));
             }
             for variable in &self.variables {
@@ -2105,7 +2108,7 @@ impl Seen {
         let mut written = Vec::with_capacity(self.written.len());
         let mut left: Vec<PathBuf> = self.written.iter().cloned().collect();
         while let Some(path) = left.pop() {
-            if tracer.skips(&path) {
+            if skips(&path) {
                 continue;
             }
             let name = name(place, &path);
@@ -2143,7 +2146,7 @@ impl Seen {
         }
         // A linked path that a process also wrote is no input.
         let linked = (self.linked.iter())
-            .filter(|path| !tracer.skips(path) && !self.written.contains(*path))
+            .filter(|path| !skips(path) && !self.written.contains(*path))
             .map(|path| name(place, path))
             .collect();
         let trace = Trace {

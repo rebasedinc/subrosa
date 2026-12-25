@@ -775,13 +775,16 @@ impl Session {
         let manifest = self.engine.get::<inputs::RealPath>(runtime, &root.anchor()).await?;
         let target = root.out_of(&project::real_of(root, (*manifest).as_deref()));
         if !self.targets.iter().any(|(held, _)| *held == target) {
+            let made = target.clone();
             let held = runtime
                 .blocking(0, move || {
-                    crate::store::target_activity(&target, create).map(|lock| lock.map(|lock| (target, lock)))
+                    crate::store::target_activity(&made, create).map(|lock| lock.map(|lock| (made, lock)))
                 })
                 .await
                 .map_err(|error| vec![crate::ops::store::failed(&error)])?;
             self.targets.extend(held);
+            // Another build of this project can make the directory first.
+            self.engine.wrote(&target)?;
         }
         Ok(())
     }

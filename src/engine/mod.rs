@@ -1274,9 +1274,11 @@ impl Engine {
 
     /// When this revision started, for another process of the command that goes on with it ([`Engine::resume`]). `None`
     /// for a run that wrote an input itself, such as a lock: the other process would take that write for a change of
-    /// another writer.
+    /// another writer. A directory of outputs is no input, and each build records its own write of it.
     pub(crate) fn started(&self) -> Option<i64> {
-        self.written.is_empty().then_some(self.started)
+        (self.written.iter())
+            .all(|(path, own)| !own || self.outputs.contains(path))
+            .then_some(self.started)
     }
 
     /// Goes on from the loaded state of another process of this command. No file holds that state, so a save is due.

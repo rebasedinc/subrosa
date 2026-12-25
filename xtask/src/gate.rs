@@ -50,13 +50,12 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let locks = lockfiles()?;
 
     if runs("lint") {
-        source(fix)?;
+        source(fix, part.is_none())?;
     }
     // A fix can change the source of `sr`.
     let sr = fuzz::sr()?;
     if runs("lint") {
         export(&sr, fix)?;
-        documents()?;
         dependencies("all")?;
     }
     // Only a word that takes the kind `fuzz` replays the corpora. The words of the parts take each test one time.
@@ -103,21 +102,39 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Formatting and Clippy for each workspace, with the feature sets that ship.
-fn source(fix: bool) -> Result<(), String> {
-    lint(fix, &["--workspace", "--features", "subrosa/toolchain"])?;
-    // Each release archive builds the editor preview with no other native tool.
-    clippy(
-        fix,
-        "clippy (release features)",
-        &["-p", "subrosa", "--features", "subrosa/editor"],
-    )?;
-    // The fuzz targets require the Unix sanitizer toolchain.
-    if cfg!(unix) {
-        let fuzz = "--manifest-path fuzz/Cargo.toml --features semver-oracle -- -D warnings";
-        clippy(fix, "clippy (fuzz)", &fuzz.split(' ').collect::<Vec<_>>())?;
+/// Formatting, the documentation, and Clippy for each workspace with the feature sets that ship.
+/// Most of a step is one thread of rustc. So the full gate runs two halves `together`, each in a target directory of its
+/// own. A part of CI runs on a small host, so its steps run in turn.
+fn source(fix: bool, together: bool) -> Result<(), String> {
+    format(fix, &["--workspace"])?;
+    let main = |fix| {
+        documents()?;
+        clippy(fix, "clippy", &["--workspace", "--features", "subrosa/toolchain"])
+    };
+    let rest = |fix| {
+        // Each release archive builds the editor preview with no other native tool.
+        let release = "-p subrosa --features subrosa/editor --target-dir fuzz/target";
+        let release: Vec<&str> = release.split(' ').collect();
+        clippy(fix, "clippy (release features)", &release)?;
+        // The fuzz targets require the Unix sanitizer toolchain.
+        if cfg!(unix) {
+            let fuzz = "--manifest-path fuzz/Cargo.toml --features semver-oracle -- -D warnings";
+            clippy(fix, "clippy (fuzz)", &fuzz.split(' ').collect::<Vec<_>>())?;
+        }
+        Ok(())
+    };
+    if together {
+        let checked = std::thread::scope(|scope| {
+            let rest = scope.spawn(|| rest(false));
+            main(false).and_then(|()| rest.join().expect("a step returns its failure"))
+        });
+        if checked.is_ok() || !fix {
+            return checked;
+        }
+        // A fix changes the files that the other half reads, so each step runs again in turn.
     }
-    Ok(())
+    main(fix)?;
+    rest(fix)
 }
 
 /// The public and the private documentation, with each warning as an error.
@@ -147,9 +164,15 @@ pub(crate) fn dependencies(check: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// `cargo xtask fix`: the formatter and Clippy for the selected scope.
+pub(crate) fn fix(scope: &[impl AsRef<std::ffi::OsStr>]) -> Result<(), String> {
+    format(true, scope)?;
+    clippy(true, "clippy", scope)
+}
+
 /// Only package pairs have the same meaning for the formatter and Clippy.
 /// The gate and all other scopes format every workspace. Each run checks the public items of the library.
-pub(crate) fn lint(fix: bool, scope: &[impl AsRef<std::ffi::OsStr>]) -> Result<(), String> {
+fn format(fix: bool, scope: &[impl AsRef<std::ffi::OsStr>]) -> Result<(), String> {
     if fix
         && !scope.is_empty()
         && scope
@@ -170,8 +193,7 @@ pub(crate) fn lint(fix: bool, scope: &[impl AsRef<std::ffi::OsStr>]) -> Result<(
             step(&format!("fmt {manifest}"), &mut command)?;
         }
     }
-    test_only::check()?;
-    clippy(fix, "clippy", scope)
+    test_only::check()
 }
 
 /// Runs Clippy on `scope`. The fix pass uses a separate build fingerprint, so a clean check skips it.

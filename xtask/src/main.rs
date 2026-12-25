@@ -140,7 +140,7 @@ fn execute(args: Vec<OsString>) -> Result<(), String> {
         "sha256" => return sha256(args.as_slice()),
         "dist" => return dist::run(args.as_slice()),
         "unicode" => return unicode::run(args.as_slice()),
-        "fix" => return gate::lint(true, args.as_slice()),
+        "fix" => return gate::fix(args.as_slice()),
         "test" => return gate::test(args.as_slice()),
         _ => {}
     }

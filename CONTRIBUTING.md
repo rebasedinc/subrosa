@@ -165,6 +165,8 @@ It reports each version and each environment override it ignores. It also makes 
    Pass `--check` to report differences without editing source files.
    It checks public and private documentation with rustdoc and treats warnings as errors.
    cargo-deny checks advisories, licenses, bans, and sources for each workspace in `WORKSPACES`.
+   The full gate runs rustdoc and Clippy in two halves at the same time. One half has the documentation and Clippy on
+   the main workspace. The other half has Clippy with the release features and on `fuzz/`.
 2. **`replay`** runs the committed fuzz inputs with `sr test --locked --profile replay kind:fuzz`.
    A panic or a failed assertion fails the replay.
    On Unix, a positive `SUBROSA_FUZZ_RUNS` adds live fuzzing under AddressSanitizer. The default is zero.

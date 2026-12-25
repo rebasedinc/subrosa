@@ -199,12 +199,13 @@ impl RustcVersion {
     }
 }
 
-/// Runs `command` as the step named `name`, failing with its exit status.
+/// Runs `command` as the step named `name`, failing with its exit status. Its last line names the step, because another
+/// step can run at the same time.
 pub(crate) fn step(name: &str, command: &mut Command) -> Result<(), String> {
     eprintln!("── {name}");
     let started = Instant::now();
     child(name, command)?;
-    eprintln!("   ok in {:.2}s", started.elapsed().as_secs_f64());
+    eprintln!("   {name}: ok in {:.2}s", started.elapsed().as_secs_f64());
     Ok(())
 }
 

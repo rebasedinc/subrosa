@@ -12,8 +12,6 @@ CLAUDE.md
 /working/
 .claude/
 .zed/
-README_newideas.md
-README_og.md
 ARCHITECTURE.md
 .agents/
 justfile

@@ -14,6 +14,7 @@ use crate::{
     digest::{self, B3},
     engine::{Cx, Failure},
     format::{
+        cfg::setting,
         directives::Scope,
         json::Writer as Json,
         semver::Version,
@@ -859,8 +860,11 @@ impl Lowering {
                 out.option("--check-cfg", &[names.text(check)]);
             }
             // A legacy `--cfg` of `[target]` reaches each crate, so each crate expects it.
-            for name in crate::project::cfgs(codegen.flags(names)) {
-                out.option("--check-cfg", &["cfg(", name, ")"]);
+            for (name, value) in crate::project::cfgs(codegen.flags(names)).filter_map(setting) {
+                match value {
+                    Some(value) => out.option("--check-cfg", &["cfg(", name, ", values(\"", value, "\"))"]),
+                    None => out.option("--check-cfg", &["cfg(", name, ")"]),
+                }
             }
         }
         out.option("-C", &["metadata=", hex]);
@@ -1555,8 +1559,8 @@ impl Lowering {
         // legacy `--cfg` of `[target]`, as `rustc --print cfg` gives them with `--cfg`.
         let cfg: Vec<(&str, Option<&str>)> = (facts.cfg.iter())
             .map(|(name, value)| (name.as_str(), value.as_deref()))
-            .chain(b.cfg.iter().map(|&name| (names.text(name), None)))
-            .chain(crate::project::cfgs(codegen.flags(names)).map(|name| (name, None)))
+            .chain(b.cfg.iter().filter_map(|&cfg| setting(names.text(cfg))))
+            .chain(crate::project::cfgs(codegen.flags(names)).filter_map(setting))
             .collect();
         let mut cfg_names: Vec<&str> = Vec::new();
         for &(name, _) in &cfg {

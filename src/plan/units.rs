@@ -14,7 +14,7 @@ use crate::{
     digest::{self, B3, Hashing},
     engine::{Cx, Failure, Query, Value, inputs::FileDigest, resource},
     format::{
-        cfg::{Class as CfgClass, Condition, class},
+        cfg::{Class as CfgClass, Condition, class, setting},
         semver::Version,
         state::{Persist, Writer},
     },
@@ -575,7 +575,7 @@ pub struct Unit {
     pub(crate) lto: Lto,
     /// Its enabled features with their causes, by name.
     pub features: Vec<(Sym, Cause)>,
-    /// The custom cfg that its dependents pass, by name.
+    /// Each custom cfg that its dependents pass, as `--cfg` takes it, in order.
     pub cfg: Vec<Sym>,
     /// What it needs first.
     pub inputs: Vec<Input>,
@@ -2496,7 +2496,7 @@ impl Walk {
     }
 
     /// Whether `dep` applies to a `target` crate in `node`. An optional dependency needs `dep:`. Its condition must
-    /// hold on target facts with the node's cfg and each cfg of the build ([`Walk::built`]), as `rustc --print cfg`
+    /// hold on target facts with each cfg that the node compiles with ([`Walk::passed`]), as `rustc --print cfg`
     /// gives them to Cargo. A first walk, with no facts, follows no condition.
     fn applies(&self, node: usize, dep: &Dep, target: Target) -> bool {
         let state = &self.nodes[node];
@@ -2508,20 +2508,27 @@ impl Walk {
             let names = self.names.read();
             (self.facts.get(target.facts)).is_some_and(|facts| {
                 facts.holds(when, &|name, value| {
-                    value.is_none()
-                        && (state.cfg.iter().any(|&cfg| names.text(cfg) == name) || self.built(target, facts, name))
+                    self.passed(node, (target, facts), &names, (name, value))
                 })
             })
         })
     }
 
-    /// Whether the build gives the custom cfg `name` to each crate of `target`, whose facts are `facts`: a legacy
-    /// `--cfg` of an entry of `[target]` whose condition holds, or `fuzzing` on the target role of a
-    /// profile based on `fuzz`.
-    fn built(&self, target: Target, facts: &Facts, name: &str) -> bool {
-        (self.fuzzing && target.role == Role::Target && name == "fuzzing")
-            || (self.global.iter())
-                .any(|(condition, cfgs)| cfgs.iter().any(|cfg| cfg == name) && facts.holds(condition, &|_, _| false))
+    /// Whether each crate of `node` for `target`, whose facts are `facts`, compiles with the custom cfg `cfg`: a
+    /// dependent passes it, it is a legacy `--cfg` of an entry of `[target]` whose condition holds, or it is `fuzzing`
+    /// on the target role of a profile based on `fuzz`.
+    fn passed(
+        &self,
+        node: usize,
+        (target, facts): (Target, &Facts),
+        names: &Interner,
+        cfg: (&str, Option<&str>),
+    ) -> bool {
+        (self.fuzzing && target.role == Role::Target && cfg == ("fuzzing", None))
+            || (self.nodes[node].cfg.iter()).any(|&passed| setting(names.text(passed)) == Some(cfg))
+            || (self.global.iter()).any(|(condition, cfgs)| {
+                cfgs.iter().any(|passed| setting(passed) == Some(cfg)) && facts.holds(condition, &|_, _| false)
+            })
     }
 
     /// Follows the dependency `index` of `node` for a crate of `target`: enables the target with what the entry
@@ -3486,10 +3493,7 @@ impl Walk {
             ("test", None) => Some(true),
             ("rustversion", Some(atom)) => toolchain::rustversion(atom, &self.release, self.date.as_deref()),
             _ => Some(match class(name) {
-                CfgClass::Custom => {
-                    value.is_none()
-                        && (state.cfg.iter().any(|&cfg| names.text(cfg) == name) || self.built(target, facts, name))
-                }
+                CfgClass::Custom => self.passed(node, (target, facts), &names, (name, value)),
                 CfgClass::Platform | CfgClass::Build => facts.has(name, value),
             }),
         };

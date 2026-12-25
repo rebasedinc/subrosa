@@ -566,6 +566,23 @@ pub fn class(name: &str) -> Class {
     }
 }
 
+/// The name and the value of a `--cfg` of rustc, such as `simd` and `backend="serial"`. `None` for another form, also
+/// with a space or an escape.
+pub(crate) fn setting(text: &str) -> Option<(&str, Option<&str>)> {
+    let (name, value) = match text.split_once('=') {
+        Some((name, value)) => (name, Some(value.strip_prefix('"')?.strip_suffix('"')?)),
+        None => (text, None),
+    };
+    let identifier = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    (identifier && value.is_none_or(|value| !value.contains(['"', '\\']))).then_some((name, value))
+}
+
+/// The entry of `[cfg]` that declares the cfg `name` with `value`.
+pub(crate) fn declaration((name, value): (&str, Option<&str>)) -> String {
+    format!("{name} = {}", crate::format::toml::string_array(value))
+}
+
 /// Whether a package can declare this name in `[cfg]`. Values extend the checks of rustc.
 /// The package features supply the values of `feature`.
 pub(crate) fn declarable(name: &str, valued: bool) -> bool {

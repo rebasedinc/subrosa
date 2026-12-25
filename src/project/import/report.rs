@@ -129,7 +129,7 @@ pub(super) fn line(code: &'static str, file: &str, what: String, why: &str) -> L
 /// The SR3010 line of `what` of `file`, which the import writes in the legacy form `form` for `name`:
 /// the way of subrosa and its gain, and the release that removes the form.
 pub(super) fn legacy(form: &Legacy, file: &str, what: String, name: &str) -> Line {
-    let mut line = line("SR3010", file, what, &form.way.replace("<name>", name));
+    let mut line = line("SR3010", file, what, &form.way(name));
     line.diagnostic = line.diagnostic.note(form.removal());
     line
 }

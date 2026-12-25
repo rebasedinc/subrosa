@@ -79,14 +79,16 @@ impl Exec<'_> {
         let crates = &self.abi(index).crates;
         let has = |kind: CrateKind| crates.iter().any(|&(known, _)| known == kind);
         let (mut said, mut errors) = (Said::default(), Vec::new());
-        // Each custom cfg that the run declares bare.
+        // Each custom cfg that the run declares, as `--cfg` takes it.
         let mut declared: Vec<String> = Vec::new();
         for directive in directives {
             match directive {
                 Directive::Cfg(value) => said.found.cfgs.push(part(value)),
                 Directive::CheckCfg(value) => {
-                    if let Some((names, true, _)) = check_cfg(&value) {
-                        declared.extend(names.into_iter().map(str::to_owned));
+                    let (names, bare, values) = check_cfg(&value).unwrap_or_default();
+                    for name in names {
+                        declared.extend(bare.then(|| name.to_owned()));
+                        declared.extend(values.iter().map(|value| format!("{name}=\"{value}\"")));
                     }
                     said.found.checks.push(part(value));
                 }
@@ -148,7 +150,7 @@ impl Exec<'_> {
         }
     }
 
-    /// Reports SR1014 for undeclared bare cfgs passed by dependents to the external package of run `index`. Checks
+    /// Reports SR1014 for undeclared cfgs passed by dependents to the external package of run `index`. Checks
     /// both its manifest and run declarations in `declared`.
     fn undeclared_cfgs(&self, index: usize, declared: &[String]) -> Vec<Diagnostic> {
         let unit = &self.units.units[self.lowering.unit(index).0];

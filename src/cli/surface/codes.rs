@@ -222,9 +222,10 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR1014",
         summary: "undeclared or reserved cfg name",
-        explanation: "The `cfg` list of a dependency passes bare cfg names, which the package of the target must \
-                      declare in its `[cfg]` (`name = []`). `[cfg]` cannot hold `feature`, because subrosa declares \
-                      `cfg(feature)` from `[features]`. For another cfg of rustc, it can add values. A `when` \
+        explanation: "The `cfg` list of a dependency passes cfgs, which the package of the target must declare in its \
+                      `[cfg]`: `name = []` for `name`, and `name = [\"value\"]` for `name=\"value\"`. `[cfg]` \
+                      cannot hold `feature`, because subrosa declares `cfg(feature)` from `[features]`. For another \
+                      cfg of rustc, it can add values. A `when` \
                       condition names platform facts of rustc (`target_*`, `unix`, `windows`), `miri`, and the declared cfgs \
                       of its package. A build name such as `debug_assertions` or `test` is not a platform fact: use a \
                       feature instead. The condition of a `[target]` entry names platform facts alone, because the \
@@ -296,10 +297,11 @@ pub(super) const CODES: &[Code] = &[
         summary: "a legacy `--cfg` of each crate",
         explanation: "A `[target]` entry of the root holds `--cfg <name>` in its `rustflags`, a legacy form: each \
                       crate of each matching target compiles with the cfg, as Cargo gives it from `RUSTFLAGS`. \
-                      subrosa also passes `--check-cfg cfg(<name>)`, so rustc reports no unexpected cfg. The cfg \
+                      subrosa also declares it with `--check-cfg`, so rustc reports no unexpected cfg. The cfg \
                       changes the key of each crate, so no crate shares its result with another project. Write `x = { \
                       cfg = [\"<name>\"] }` on the entry of each package `x` that reads the cfg, and declare `<name> \
-                      = []` in the `[cfg]` of that package. subrosa removes the form one year after v1.",
+                      = []` in the `[cfg]` of that package. For `<name>=\"<value>\"`, declare `<name> = [\"<value>\"]`. \
+                      subrosa removes the form one year after v1.",
     },
     Code {
         code: "SR1024",

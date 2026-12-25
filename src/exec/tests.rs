@@ -9692,7 +9692,7 @@ const SCRIPT_FAILURES: &[(&str, &str)] = &[
     (
         "cfgs/subrosa.toml",
         "[package]\nname = \"cfgs\"\n\n[deps]\nquiet = { path = \"../vendor/quiet\", cfg = [\"fast\"] }\n\
-         loud = { path = \"../vendor/loud\", cfg = [\"fast\"] }\n",
+         loud = { path = \"../vendor/loud\", cfg = [\"fast\", 'mode=\"a\"'] }\n",
     ),
     ("cfgs/src/lib.rs", ""),
     (
@@ -9707,14 +9707,18 @@ const SCRIPT_FAILURES: &[(&str, &str)] = &[
     ),
     (
         "vendor/loud/build.rs",
-        "fn main() {\n    println!(\"cargo::rustc-check-cfg=cfg(fast)\");\n}\n",
+        "fn main() {\n    println!(\"cargo::rustc-check-cfg=cfg(fast)\");\n    \
+         println!(\"cargo::rustc-check-cfg=cfg(mode, values(\\\"a\\\"))\");\n}\n",
     ),
-    ("vendor/loud/src/lib.rs", "#[cfg(fast)]\npub fn fast() {}\n"),
+    (
+        "vendor/loud/src/lib.rs",
+        "#[cfg(not(all(fast, mode = \"a\")))]\ncompile_error!(\"a cfg is lost\");\n",
+    ),
 ];
 
 /// Contract: nonzero exits report SR5009 with stdout and stderr heads. `cargo::error` reports
 /// SR5009 with each message. Cargo-rejected directives and non-directive lines also fail. A member's cfg for an
-/// external package requires a bare manifest or run declaration. Otherwise, it reports SR1014 after the run.
+/// external package requires a manifest or run declaration. Otherwise, it reports SR1014 after the run.
 /// `rustc-check-cfg` declarations satisfy this check. A failure stops only the crates after it: an independent
 /// library still publishes. Catches failures without script output, lost `error` messages, and link arguments for
 /// absent crates. A binary with another name or a same-name crate of another kind does not satisfy the target. Also

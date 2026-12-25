@@ -240,11 +240,11 @@ fn taken(
             "SR3002",
             "a profile key holds for each target, so a flag of one target has no native home",
         ),
-        (_, "cfg", _) => match placed.value.filter(|value| crate::project::rustflags::legacy(value)) {
+        (_, "cfg", _) => match placed.value.filter(|value| crate::project::rustflags::custom(value)) {
             Some(name) => (true, Some(legacy(&GLOBAL_CFG, file, what, name))),
             None => gone(
                 "SR3002",
-                "a `--cfg` with a value, or with a name that rustc defines, has no native home",
+                "only `<name>` and `<name>=\"<value>\"` have a native home, with a name that rustc does not define",
             ),
         },
         (_, "check-cfg", _) => {

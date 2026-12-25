@@ -30,6 +30,7 @@ use crate::{
     engine::{At, Engine, Reads, Value},
     exec::{self, Given},
     format::{
+        cfg::setting,
         events::{End, Kind},
         rustc::Span,
         state::persist,
@@ -334,7 +335,10 @@ pub(crate) async fn reports(runtime: &rt::Context, engine: &mut Engine, root: &R
             let names = cx.names().read();
             let text = |name| names.text(name).to_owned();
             cfg.extend((unit.features.iter()).map(|&(name, _)| ("feature".to_owned(), Some(text(name)))));
-            cfg.extend(unit.cfg.iter().map(|&name| alone(names.text(name))));
+            cfg.extend(
+                (unit.cfg.iter().filter_map(|&cfg| setting(names.text(cfg))))
+                    .map(|(name, value)| (name.to_owned(), value.map(str::to_owned))),
+            );
             let link = |input: &plan::Input| {
                 let plan::Input::Link { name, unit } = *input else {
                     return None;

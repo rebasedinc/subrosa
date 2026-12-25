@@ -248,7 +248,7 @@ pub(super) struct Use {
     pub(super) sourced: bool,
     /// The features it requests, each with its span.
     pub(super) features: Vec<(String, Span)>,
-    /// The `--cfg` names passed to it, each with its span.
+    /// Each `--cfg` passed to it, with its span.
     pub(super) cfg: Vec<(String, Span)>,
     /// `default-features` as it writes it, which wins over that of a shared requirement.
     pub(super) default_features: Option<bool>,
@@ -569,7 +569,8 @@ const DEP: &[ManifestKey] = &[
     ),
     key(
         "cfg",
-        "The bare cfg names that the dependency compiles with. Its package declares each one in its `[cfg]`.",
+        "The cfgs that the dependency compiles with: `<name>`, or `<name>=\"<value>\"`. Its package declares each one in \
+         its `[cfg]`.",
     ),
     key(
         "artifact",
@@ -1880,7 +1881,10 @@ impl<'d, 'a> Cx<'d, 'a> {
                         self.whens.push((predicate.clone(), node.span));
                     }
                 }
-                "cfg" => dep.cfg = self.read.feature_names(node, "cfg"),
+                "cfg" => {
+                    let valid = |text: &str| super::read::feature_name(text) || rustflags::custom(text);
+                    dep.cfg = self.read.names_matching(node, "cfg", valid);
+                }
                 _ => {}
             }
         }
@@ -2672,8 +2676,8 @@ impl<'d, 'a> Cx<'d, 'a> {
     }
 
     /// `rustflags`: rustc options, read as rustc reads its command line. SR1015 names the home of each
-    /// option that has one, and SR1008 names a machine-local flag. With `legacy`, a `--cfg` of a bare custom name is the
-    /// legacy form of the Cargo table, which each build names (SR1023).
+    /// option that has one, and SR1008 names a machine-local flag. With `legacy`, a custom `--cfg` is the legacy form of the
+    /// Cargo table, which each build names (SR1023).
     fn rustflags(&mut self, node: &'d Node<'a>, legacy: bool) -> Vec<String> {
         let flags = self.read.strings(node, "rustflags").unwrap_or_default();
         for Misplaced {
@@ -2683,7 +2687,7 @@ impl<'d, 'a> Cx<'d, 'a> {
             value,
         } in rustflags::misplaced(flags.iter().map(|(flag, _)| flag.as_str()))
         {
-            if legacy && option == "--cfg" && value.as_deref().is_some_and(rustflags::legacy) {
+            if legacy && option == "--cfg" && value.as_deref().is_some_and(rustflags::custom) {
                 continue;
             }
             let span = flags.get(index).map_or(node.span, |&(_, span)| span);

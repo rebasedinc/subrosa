@@ -63,7 +63,7 @@ use crate::{
         resource,
     },
     format::{
-        cfg::{Condition, Predicate},
+        cfg::{Condition, Predicate, declaration, setting},
         semver::{Bucket, Version, VersionReq},
         toml::Span,
     },
@@ -725,7 +725,7 @@ pub struct DepSpec {
     pub public: bool,
     /// The target table that declares the dependency.
     pub when: Option<Box<DependencyTarget>>,
-    /// `--cfg` names passed to the dependency.
+    /// Each `--cfg` passed to the dependency.
     pub cfg: Vec<Sym>,
     /// Built files that this dependency supplies.
     pub artifact: Option<Box<Artifacts>>,
@@ -3424,7 +3424,7 @@ impl Resolver<'_, '_> {
     /// Checks what `dep` requests of its target. The first entry of a name also checks each `x/f` of the features:
     /// - A crate of the same package has no features of its own. A test dependency on it names features of the package.
     /// - A member has each feature requested of it.
-    /// - Each `cfg` name is a bare cfg that the package of the target declares.
+    /// - The package of the target declares each `cfg`.
     ///
     /// Registry targets are checked when they are resolved.
     async fn requests(
@@ -3470,15 +3470,19 @@ impl Resolver<'_, '_> {
             false => missing_feature(draft, &names, owner, feature, span),
         }));
         let owner_name = names.text(owner.name);
-        for (name, span) in &dep.cfg {
-            let Some(message) = undeclared(owner_name, &owner.cfgs, name, &names) else {
+        for (cfg, span) in &dep.cfg {
+            let Some(message) = undeclared(owner_name, &owner.cfgs, cfg, &names) else {
                 continue;
             };
-            errors.push(
-                draft
-                    .error("SR1014", *span, message, "undeclared")
-                    .help(format!("declare `{name} = []` in the `[cfg]` of `{owner_name}`")),
-            );
+            let error = draft.error("SR1014", *span, message, "undeclared");
+            let (name, value) = setting(cfg).unwrap_or((cfg, None));
+            errors.push(match owner.cfgs.iter().any(|cfg| names.text(cfg.name) == name) {
+                true => error,
+                false => error.help(format!(
+                    "declare `{}` in the `[cfg]` of `{owner_name}`",
+                    declaration((name, value))
+                )),
+            });
         }
         Ok(())
     }
@@ -3594,15 +3598,20 @@ fn publishable(draft: &Draft, package: &PackageDraft, crates: &[Crate], errors: 
     }
 }
 
-/// Why package `owner`, with declarations `cfgs`, cannot take `name` from a dependency's `cfg` list. The cfg is
-/// undeclared, or its declaration requires a value. `None` when it declares it bare (SR1014).
-pub(crate) fn undeclared(owner: &str, cfgs: &[Cfg], name: &str, names: &Interner) -> Option<String> {
-    match cfgs.iter().find(|cfg| names.text(cfg.name) == name) {
-        None => Some(format!("`{owner}` declares no cfg `{name}`")),
-        Some(cfg) if !cfg.values.is_empty() => Some(format!(
-            "cfg `{name}` of `{owner}` takes a value, but the `cfg` of a dependency passes bare names"
-        )),
-        Some(_) => None,
+/// Why package `owner`, with declarations `cfgs`, cannot take `cfg` from a dependency's `cfg` list (SR1014): it declares
+/// no such name, or not with this value. `None` when it declares it.
+pub(crate) fn undeclared(owner: &str, cfgs: &[Cfg], cfg: &str, names: &Interner) -> Option<String> {
+    let (name, value) = setting(cfg).unwrap_or((cfg, None));
+    let Some(declared) = cfgs.iter().find(|cfg| names.text(cfg.name) == name) else {
+        return Some(format!("`{owner}` declares no cfg `{name}`"));
+    };
+    let mut values = declared.values.iter().map(|&value| names.text(value));
+    match value {
+        None => (values.next())
+            .map(|known| format!("cfg `{name}` of `{owner}` takes a value, such as `{name}=\"{known}\"`")),
+        Some(_) if declared.values.is_empty() => Some(format!("cfg `{name}` of `{owner}` takes no value")),
+        Some(value) => (!values.any(|known| known == value))
+            .then(|| format!("cfg `{name}` of `{owner}` declares no value `{value}`")),
     }
 }
 

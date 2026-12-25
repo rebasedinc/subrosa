@@ -165,7 +165,12 @@ impl Legacy {
         Diagnostic::warning(self.code, message)
             .note(note)
             .note(self.removal())
-            .help(self.way.replace("<name>", name))
+            .help(self.way(name))
+    }
+
+    /// The way of subrosa for the use `name`, which it writes in a string of TOML.
+    pub(crate) fn way(&self, name: &str) -> String {
+        self.way.replace("<name>", &name.replace('"', "\\\""))
     }
 
     /// The end of the form.

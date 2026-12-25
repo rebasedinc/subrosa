@@ -744,26 +744,28 @@ fn a_target_table_scopes_its_flags() {
 
 /// Contract: a `--cfg` of a root `[target]` entry is a legacy form. It reaches each crate of the target, as `RUSTFLAGS`
 /// of Cargo gives it: a compile, the platform condition of a dependency, and the `CARGO_CFG_<NAME>` of a build script.
-/// Each compile also expects it, so rustc reports no unexpected cfg. Each build warns once with SR1023. Catches a
-/// compile with no `--check-cfg`, SR1015 in place of the legacy form, a walk that does not take the cfg (`leaf` does
-/// not apply, so `util` fails), and a build script with no `CARGO_CFG_FIXTURE_UNSTABLE`. Oracle: the Cargo table, by
-/// hand: `app` prints the value of `leaf`.
+/// Each compile also expects it, so rustc reports no unexpected cfg. Each build warns once with SR1023 for each cfg.
+/// Catches a compile with no `--check-cfg`, SR1015 in place of the legacy form, a walk that does not take the cfg or its
+/// value (`leaf` does not apply, so `util` fails), and a build script with no `CARGO_CFG_FIXTURE_UNSTABLE` or with a
+/// `CARGO_CFG_FIXTURE_BACKEND` without its value. Oracle: the Cargo table, by hand: `app` prints the value of `leaf`.
 #[test]
 fn a_legacy_cfg_reaches_each_crate_and_warns() {
     let scratch = Scratch::new("legacy-cfg");
     let root = manifest(
         &["util", "app"],
-        "\n[target.\"cfg(all())\"]\nrustflags = [\"--cfg\", \"fixture_unstable\"]\n",
+        "\n[target.\"cfg(all())\"]\nrustflags = [\"--cfg\", \"fixture_unstable\", '--cfg=fixture_backend=\"serial\"']\n",
     );
     scratch.write("subrosa.toml", &root);
-    let util = "[package]\nname = \"util\"\n\n[cfg]\nfixture_unstable = []\n\n\
-                [deps]\nleaf = { path = \"../leaf\", when = \"cfg(fixture_unstable)\" }\n";
+    let util = "[package]\nname = \"util\"\n\n[cfg]\nfixture_unstable = []\nfixture_backend = [\"serial\"]\n\n\
+                [deps.leaf]\npath = \"../leaf\"\n\
+                when = 'cfg(all(fixture_unstable, fixture_backend = \"serial\"))'\n";
     scratch.write("util/subrosa.toml", util);
     scratch.write(
         "util/src/lib.rs",
-        "#[cfg(fixture_unstable)]\npub fn extra() -> u8 {\n    leaf::one()\n}\n",
+        "#[cfg(all(fixture_unstable, fixture_backend = \"serial\"))]\npub fn extra() -> u8 {\n    leaf::one()\n}\n",
     );
-    let script = "fn main() {\n    assert!(std::env::var_os(\"CARGO_CFG_FIXTURE_UNSTABLE\").is_some());\n}\n";
+    let script = "fn main() {\n    assert!(std::env::var_os(\"CARGO_CFG_FIXTURE_UNSTABLE\").is_some());\n    \
+                  assert_eq!(std::env::var(\"CARGO_CFG_FIXTURE_BACKEND\").unwrap(), \"serial\");\n}\n";
     scratch.write("util/build.rs", script);
     scratch.write(
         "leaf/Cargo.toml",
@@ -772,7 +774,7 @@ fn a_legacy_cfg_reaches_each_crate_and_warns() {
     scratch.write("leaf/src/lib.rs", "pub fn one() -> u8 {\n    1\n}\n");
     scratch.write(
         "app/src/main.rs",
-        "fn main() {\n    #[cfg(fixture_unstable)]\n    println!(\"{}\", util::extra());\n}\n",
+        "fn main() {\n    #[cfg(fixture_backend = \"serial\")]\n    println!(\"{}\", util::extra());\n}\n",
     );
     let run = scratch.sr(&["run"]);
     assert_eq!(
@@ -789,8 +791,12 @@ fn a_legacy_cfg_reaches_each_crate_and_warns() {
                    = help: write `x = { cfg = [\"fixture_unstable\"] }` on the entry of each package `x` that reads \
                    the cfg: only those crates and their dependents compile with it, so each other crate shares its \
                    result with each project of the machine\n";
-    assert_eq!(stderr.matches("[SR1023]").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("[SR1023]").count(), 2, "{stderr}");
     assert!(stderr.contains(warning), "{stderr}");
+    assert!(
+        stderr.contains(r#"write `x = { cfg = ["fixture_backend=\"serial\""] }`"#),
+        "{stderr}"
+    );
 }
 
 /// Contract (overview §12.5, Configuration): `--set store=<relative path>` names a directory below the working

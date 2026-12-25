@@ -15,7 +15,10 @@ use super::TargetFlags;
 use crate::{
     cli::surface::Legacy,
     diagnostic::Diagnostic,
-    format::cfg::{Class, class},
+    format::{
+        cfg::{Class, class, declaration, setting},
+        toml,
+    },
 };
 
 /// Short options that take a value. Each other short option is a flag.
@@ -232,23 +235,17 @@ pub(crate) const GLOBAL_CFG: Legacy = Legacy {
           their dependents compile with it, so each other crate shares its result with each project of the machine",
 };
 
-/// The name of each legacy `--cfg` of `args`, in order.
+/// Each legacy `--cfg` of `args`, in order.
 pub(crate) fn cfgs<'a>(args: impl Iterator<Item = &'a str>) -> impl Iterator<Item = &'a str> {
     options(args)
         .filter(|flag| (flag.dashes, flag.name) == ("--", "cfg"))
         .filter_map(|flag| flag.value.map(|(value, _)| value))
-        .filter(|value| legacy(value))
+        .filter(|value| custom(value))
 }
 
-/// Whether the value of a `--cfg` is the legacy form: a bare name that rustc does not define.
-pub(super) fn legacy(value: &str) -> bool {
-    bare(value) && class(value) == Class::Custom
-}
-
-/// Whether `value` is a bare cfg name, such as `tokio_unstable`.
-fn bare(value: &str) -> bool {
-    value.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-        && value.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+/// Whether `cfg` is a cfg that a project can set: a name that rustc does not define, alone or with a value.
+pub(super) fn custom(cfg: &str) -> bool {
+    setting(cfg).is_some_and(|(name, _)| class(name) == Class::Custom)
 }
 
 /// SR1023 for each legacy `--cfg` of each `[target]` entry of `targets`: it reaches each crate of each
@@ -410,10 +407,12 @@ pub(super) fn rewrite(option: &str, value: Option<&str>) -> Option<String> {
     let value = value?;
     let level = match option {
         "--cfg" => {
-            return bare(value).then(|| {
+            return setting(value).map(|cfg| {
                 format!(
-                    "pass it to the crate that reads it, `<dependency> = {{ cfg = [\"{value}\"] }}`, and declare \
-                     `{value} = []` in that package's `[cfg]`"
+                    "pass it to the crate that reads it, `<dependency> = {{ cfg = [{}] }}`, and declare `{}` in that \
+                     package's `[cfg]`",
+                    toml::quote(value),
+                    declaration(cfg)
                 )
             });
         }

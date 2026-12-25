@@ -1512,7 +1512,8 @@ fn committed_rustflags_take_their_typed_homes() {
     let flags = "[build]\nrustflags = [\"-C\", \"force-frame-pointers=yes\", \"-C\", \"debuginfo=0\", \"-D\", \"warnings\", \
                  \"--cfg\", \
                  \"x_unstable\", \"-C\", \"target-cpu=native\", \"-Z\", \"share-generics\", \"--crate-type\", \"lib\", \
-                 \"--check-cfg\", \"cfg(x_unstable)\", \"--cap-lints=allow\", \"--force-warn\", \"clippy::cargo\"]\n";
+                 \"--check-cfg\", \"cfg(x_unstable)\", \"--cap-lints=allow\", \"--force-warn\", \"clippy::cargo\", \
+                 '--cfg=x_backend=\"serial\"', '--cfg=target_os=\"none\"', '--check-cfg=cfg(x_backend, values(\"serial\"))']\n";
     let (lines, written) = import(
         "workspace",
         &[
@@ -1524,9 +1525,16 @@ fn committed_rustflags_take_their_typed_homes() {
         &["subrosa.toml", "a/subrosa.toml"],
     );
     let [x_unstable, removal] = legacy("x_unstable");
+    let [x_backend, _] = legacy(r#"x_backend=\"serial\""#);
     assert_eq!(
         lines,
         [
+            line(
+                "SR3002",
+                "--cfg=target_os=\"none\"` of `build.rustflags",
+                &["only `<name>` and `<name>=\"<value>\"` have a native home, with a name that rustc does not define"],
+                &[]
+            ),
             line(
                 "SR3003",
                 "-C target-cpu=native` of `build.rustflags",
@@ -1537,6 +1545,12 @@ fn committed_rustflags_take_their_typed_homes() {
                 "SR3010",
                 "--cfg x_unstable` of `build.rustflags",
                 &[&x_unstable, &removal],
+                &[]
+            ),
+            line(
+                "SR3010",
+                "--cfg=x_backend=\"serial\"` of `build.rustflags",
+                &[&x_backend, &removal],
                 &[]
             ),
             line(
@@ -1580,10 +1594,10 @@ fn committed_rustflags_take_their_typed_homes() {
         .collect();
     let root = format!(
         "[workspace]\nmembers = [\"a\"]\n\n[lints]\nwarnings = \"deny\"\ncap-lints = {{ level = \"allow\", priority = 1 }}\n\n[lints.clippy]\ncargo = {{ level = \"force-warn\", priority = 2 }}\n{profiles}\n[target.\"cfg(all())\"]\n\
-         rustflags = [\"--cfg\", \"x_unstable\", \"-Z\", \"share-generics\"]\n{POLICY}"
+         rustflags = [\"--cfg\", \"x_unstable\", \"-Z\", \"share-generics\", \"--cfg=x_backend=\\\"serial\\\"\"]\n{POLICY}"
     );
-    let member =
-        "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = []\n\n[cfg]\nx_unstable = []\n";
+    let member = "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = []\n\n\
+                  [cfg]\nx_unstable = []\nx_backend = [\"serial\"]\n";
     assert_eq!(written, [root, member.to_owned()]);
     // Two tied manifest levels leave no larger integer. Keep the tie and apply both flags in order.
     let (lines, written) = import(

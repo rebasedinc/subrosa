@@ -799,7 +799,7 @@ fn rule_violations_are_coded() {
             "[target.\"cfg(unix)\"]\nrustflags = [\"--cfg\", \"tokio_unstable\", \"--cfg\", \"backend=\\\"wasm\\\"\", \
              \"--cfg=unix\"]\n",
             "SR1015",
-            "`--cfg` has a typed home: a dependency's `cfg` list\n`--cfg` has a typed home: a dependency's `cfg` list",
+            "`--cfg` has a typed home: a dependency's `cfg` list",
         ),
     ];
     for (root, code, messages) in roots {
@@ -1298,9 +1298,9 @@ fn a_feature_name_is_valid_in_each_project_form_or_in_none() {
 /// they declare. A member has each feature that a dependency requests of it,
 /// through its features or through `x/f`. A crate of the same package has no
 /// features, but a test dependency on it takes the features of the package. The
-/// `cfg` names of a dependency are bare cfgs that the package of
-/// the target declares. Registry targets wait for resolution. Catches a request
-/// checked against the wrong package, a valued cfg passed as bare, and a
+/// package of the target declares each `cfg` of a dependency, with its value.
+/// Registry targets wait for resolution. Catches a request
+/// checked against the wrong package, a valued cfg passed as bare or with another value, and a
 /// registry dependency rejected because facts are missing.
 #[test]
 fn requests_match_what_targets_declare() {
@@ -1310,7 +1310,8 @@ fn requests_match_what_targets_declare() {
                [cfg]\ntrace = []\n\n";
     let cases: &[(&str, &[(&str, &str)])] = &[
         (
-            "[deps]\ncore = { features = [\"std\"], cfg = [\"fast\"] }\napp-macros = { cfg = [\"trace\"] }\n\
+            "[deps]\ncore = { features = [\"std\"], cfg = [\"fast\", 'backend=\"gl\"'] }\n\
+             app-macros = { cfg = [\"trace\"] }\n\
              serde = { features = [\"derive\"], cfg = [\"serde_unstable\"] }\n\n[features]\nx = [\"core/std\"]\n",
             &[],
         ),
@@ -1339,13 +1340,16 @@ fn requests_match_what_targets_declare() {
             &[("SR1013", "member `app` has no feature `z`")],
         ),
         (
-            "[deps]\ncore = { cfg = [\"slow\", \"backend\"] }\napp-macros = { cfg = [\"untraced\"] }\n",
+            "[deps]\ncore = { cfg = [\"slow\", \"backend\", 'backend=\"vk\"', 'fast=\"x\"'] }\n\
+             app-macros = { cfg = [\"untraced\"] }\n",
             &[
                 ("SR1014", "`core` declares no cfg `slow`"),
                 (
                     "SR1014",
-                    "cfg `backend` of `core` takes a value, but the `cfg` of a dependency passes bare names",
+                    "cfg `backend` of `core` takes a value, such as `backend=\"gl\"`",
                 ),
+                ("SR1014", "cfg `backend` of `core` declares no value `vk`"),
+                ("SR1014", "cfg `fast` of `core` takes no value"),
                 ("SR1014", "`app` declares no cfg `untraced`"),
             ],
         ),
@@ -1915,7 +1919,7 @@ fn help_names_the_fix() {
     ]);
     let lone = Scratch::new(&[(
         "subrosa.toml",
-        "[package]\nname = \"p\"\n\n[profile.dev]\nrustflags = [\"--cfg\", \"tokio_unstable\", \"-Dclippy::all\", \"--allow=dead-code\"]\n\n\
+        "[package]\nname = \"p\"\n\n[profile.dev]\nrustflags = [\"--cfg\", \"tokio_unstable\", '--cfg=simd=\"avx2\"', \"-Dclippy::all\", \"--allow=dead-code\"]\n\n\
          [profile.dev.host]\npanic = \"abort\"\ndebg = \"full\"\n",
     )]);
     let help = |scratch: &Scratch| -> Vec<String> {
@@ -1950,6 +1954,8 @@ fn help_names_the_fix() {
         [
             "pass it to the crate that reads it, `<dependency> = { cfg = [\"tokio_unstable\"] }`, and declare \
              `tokio_unstable = []` in that package's `[cfg]`",
+            "pass it to the crate that reads it, `<dependency> = { cfg = [\"simd=\\\"avx2\\\"\"] }`, and declare \
+             `simd = [\"avx2\"]` in that package's `[cfg]`",
             "write `all = \"deny\"` in `[lints.clippy]`",
             "write `dead_code = \"allow\"` in `[lints]`",
             "set `panic` in the profile table, because it applies to each unit of a target",

@@ -21,6 +21,7 @@
 //! | `R` | path | It opened the path to read |
 //! | `o` | index, size, change time, open time, path | It opened the path to read, and the open gave the identity of its file. Each number has 8 bytes and no NUL byte |
 //! | `L` | path | It listed the directory |
+//! | `l` | as `o` | It listed the directory, and the open gave the identity of the directory |
 //! | `S` | path | It examined the path, which exists |
 //! | `m` | operation, length, result, path | It received native file metadata or an error |
 //! | `g` | API, class, status, capacity, flags, path | The image could not validate this Windows metadata reply |

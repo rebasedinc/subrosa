@@ -249,11 +249,9 @@ fn a_nested_build_needs_no_index_of_a_registry() {
         "[package]\nname = \"util\"\n\n[deps]\nleaf = \"1\"\n",
     );
     scratch.write("util/src/lib.rs", "");
-    // This Cargo finds no manifest, so it opens no registry. On macOS, a Cargo that opens the registry of its home changes
-    // that directory, and SR5032 then stops the build.
     scratch.write(
         "util/build.rs",
-        "fn main() {\n    let _ = std::process::Command::new(\"cargo\").args([\"check\", \"--manifest-path\", \"none/Cargo.toml\"]).status();\n}\n",
+        "fn main() {\n    let _ = std::process::Command::new(\"cargo\").args([\"check\", \"--offline\"]).status();\n}\n",
     );
     scratch.write(
         "subrosa.lock",

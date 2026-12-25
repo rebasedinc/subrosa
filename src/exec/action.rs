@@ -3583,7 +3583,7 @@ impl Exec<'_> {
 
     /// The first input of `observed` that changed while the run of `miss` ran, or that cannot show that it did not,
     /// and whether it moved ([`Cx::changed`]). A path that keying read before the run must read
-    /// the same. Another path must show no change since the start of the run, or, for a file of `opens`, since the
+    /// the same. Another path must show no change since the start of the run, or, for a path of `opens`, since the
     /// run opened it. An input that moved comes first.
     pub(super) async fn drifted(
         &self,
@@ -3597,10 +3597,11 @@ impl Exec<'_> {
         for (name, look, _) in &observed.paths {
             let known = || miss.captured.contains(name);
             let path = || trace::path(&self.root, name);
+            let opened = || opens.get(name).copied();
             match look {
-                Look::Content | Look::Loader => files.push((path(), known(), opens.get(name).copied())),
+                Look::Content | Look::Loader => files.push((path(), known(), opened())),
                 Look::Tree => dirs.push(((path(), true), known())),
-                Look::Entries => listed.push((path(), known())),
+                Look::Entries => listed.push((path(), known(), opened())),
                 Look::Kind => kinds.push((path(), known())),
                 Look::Rights => rights.push((path(), known())),
                 // The trace checked the native result after execution. The engine checks its value again at publication.
@@ -3614,7 +3615,7 @@ impl Exec<'_> {
         let found = [
             cx.changed::<Digest>(files.iter().map(|(path, known, held)| (path, *known, *held)), start)
                 .await?,
-            cx.changed::<DirEntries>(listed.iter().map(|(path, known)| (path, *known, None)), start)
+            cx.changed::<DirEntries>(listed.iter().map(|(path, known, held)| (path, *known, *held)), start)
                 .await?,
             cx.changed::<PathKind>(kinds.iter().map(|(path, known)| (path, *known, None)), start)
                 .await?,

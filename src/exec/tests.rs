@@ -5167,22 +5167,28 @@ fn a_change_beside_the_link_of_the_root_is_no_write_of_the_run() {
     );
 }
 
-/// Contract: a file that another writer changes after the start of a run, and before the run opens it, is a correct
-/// input: the run read what the file holds after the change. The build script tells the test that it runs, then waits
-/// for a lock that the test holds. The test writes the file and releases the lock, and the script then reads the file.
-/// The build passes with no SR5012 and no SR5032, the script read the new bytes, and the next build runs nothing.
+/// Contract: a file or a directory that another writer changes after the start of a run, and before the run reads or
+/// lists it, is a correct input: the run saw it after the change. A directory that the run only opened gave it no entry.
+/// The build script opens the directory `opened`, tells the test that it runs, then waits for a lock that the test holds.
+/// The test writes the file, adds an entry to both directories, and releases the lock. The script then reads the file
+/// and lists the directory `listed`. The build passes with no SR5012 and no SR5032, the script saw the new bytes and the
+/// new entry, and the next build runs nothing.
 /// Catches a check that compares the change time of each read file with the start of the run. It fails a build for a
-/// file that changed before its read, as MSBuild loads a native image that NGen just wrote. Oracle: the order that the
-/// lock gives: the write comes before the open.
+/// file that changed before its read, as MSBuild loads a native image that NGen just wrote. It fails one of two nested
+/// Cargos that unpack one package, and each nested Cargo on macOS, which opens its registry to mark it. Oracle: the
+/// order that the lock gives: the write comes before the read and the listing.
 #[test]
 fn a_file_that_changes_before_its_run_opens_it_is_a_correct_input() {
     let scratch = Scratch::new();
     let [lock, started, copy] = ["lock", "started", "copy"].map(|name| scratch.dir.join(name));
+    // Windows opens a directory only with a flag that std does not set.
     let script = format!(
-        "fn main() {{\n    std::fs::write({started:?}, \"\").unwrap();\n    \
+        "fn main() {{\n    let _opened = cfg!(unix).then(|| std::fs::File::open(\"opened\").unwrap());\n    \
+         std::fs::write({started:?}, \"\").unwrap();\n    \
          std::fs::File::open({lock:?}).unwrap().lock_shared().unwrap();\n    \
-         let input = std::fs::read(\"input.txt\").unwrap();\n    \
-         std::fs::write({copy:?}, input).unwrap();\n}}\n"
+         let input = std::fs::read_to_string(\"input.txt\").unwrap();\n    \
+         let listed = std::fs::read_dir(\"listed\").unwrap().count();\n    \
+         std::fs::write({copy:?}, format!(\"{{input}} {{listed}}\")).unwrap();\n}}\n"
     );
     let root = scratch.write(
         "held",
@@ -5191,19 +5197,23 @@ fn a_file_that_changes_before_its_run_opens_it_is_a_correct_input() {
             ("build.rs", &script),
             ("src/lib.rs", ""),
             ("input.txt", "before"),
+            ("listed/one", ""),
+            ("opened/one", ""),
         ],
     );
     let held = fs::File::create(&lock).unwrap();
     held.lock().unwrap();
     scratch.plan(&root);
     let writer = std::thread::spawn({
-        let input = root.join("input.txt");
+        let root = root.clone();
         move || {
             let start = std::time::Instant::now();
             while !started.exists() && start.elapsed().as_secs() < 60 {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            fs::write(&input, "after").unwrap();
+            for (name, text) in [("input.txt", "after"), ("listed/two", ""), ("opened/two", "")] {
+                fs::write(root.join(name), text).unwrap();
+            }
             // The open of the script comes in a later tick of the clock of file changes than the write.
             std::thread::sleep(std::time::Duration::from_millis(50));
             drop(held);
@@ -5219,7 +5229,7 @@ fn a_file_that_changes_before_its_run_opens_it_is_a_correct_input() {
         (drift, cold.stale.as_ref().map(|stale| stale.message.as_str())),
         (vec![], None)
     );
-    assert_eq!(fs::read(&copy).unwrap(), b"after");
+    assert_eq!(fs::read_to_string(&copy).unwrap(), "after 2");
     let (_, warm) = scratch.build(&root);
     assert_eq!(warm, Vec::<String>::new());
 }

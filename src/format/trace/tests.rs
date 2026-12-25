@@ -24,19 +24,20 @@ fn record(flags: u32, events: &[&[u8]]) -> Vec<u8> {
 }
 
 /// Contract (module doc and `tracer/src/lib.rs` table): records retain their program, their process, and their ordered
-/// events, and no event of `-`. Start events retain token, directory, program, and arguments. A read with the identity
-/// of its file (`o`) holds four little-endian numbers of 8 bytes before its path. An image ended when its
-/// record holds `Z`, or a start that replaced it and did not fail. Catches misplaced fields, missing start arguments,
+/// events, and no event of `-`. Start events retain token, directory, program, and arguments. A read and a listing with
+/// the identity of their file (`o`, `l`) hold four little-endian numbers of 8 bytes before the path. An image ended when
+/// its record holds `Z`, or a start that replaced it and did not fail. Catches misplaced fields, missing start arguments,
 /// incorrect counts, a frame read at a wrong offset, an identity read in another order or with no path, and images
 /// treated as ended after failed starts. Oracle: the bytes by hand, in the form that the tracer writes.
 #[test]
 fn a_record_reads_each_event_of_the_table() {
-    let events: [&[u8]; 27] = [
+    let events: [&[u8]; 28] = [
         b"H0.1\0/bin/cc\0",
         b"R/a\0",
         // The file 0x0102 of 0x0304 bytes, which changed at 0x0506 and opened at 0x0708.
         b"o\x02\x01\0\0\0\0\0\0\x04\x03\0\0\0\0\0\0\x06\x05\0\0\0\0\0\0\x08\x07\0\0\0\0\0\0/o\0",
         b"L/b\0",
+        b"l\x02\x01\0\0\0\0\0\0\x04\x03\0\0\0\0\0\0\x06\x05\0\0\0\0\0\0\x08\x07\0\0\0\0\0\0/l\0",
         b"S/c\0",
         b"m\x09\x04\x02\0\0\0/link\0",
         b"v\x8c\x04\x05\0\0\0C:/file\0",
@@ -73,22 +74,21 @@ fn a_record_reads_each_event_of_the_table() {
     };
     let bytes = record(0, &events);
     let record_of = |events: &[&[u8]]| record(0, events);
+    let held = Some(Held {
+        index: 0x0102,
+        size: 0x0304,
+        changed: 0x0506,
+        at: 0x0708,
+    });
     assert_eq!(
         parse(&bytes),
         Some(Record {
             program: b"/bin/cc",
             events: vec![
-                Event::Read(b"/a"),
-                Event::Held(
-                    Held {
-                        index: 0x0102,
-                        size: 0x0304,
-                        changed: 0x0506,
-                        at: 0x0708,
-                    },
-                    b"/o"
-                ),
-                Event::Listed(b"/b"),
+                Event::Read(None, b"/a"),
+                Event::Read(held, b"/o"),
+                Event::Listed(None, b"/b"),
+                Event::Listed(held, b"/l"),
                 Event::Examined(b"/c"),
                 Event::Metadata(Call::Lstat, Validation::Repeat, false, &[2, 0, 0, 0], b"/link"),
                 Event::Metadata(Call::File, Validation::Compare, true, &[5, 0, 0, 0], b"C:/file"),
@@ -474,7 +474,7 @@ fn windows_directory_queries_keep_the_whole_digest_of_their_entries() {
     assert!(matches!(
         parse(&bytes).as_ref().map(|record| record.events.as_slice()),
         Some([
-            Event::Listed(b"C:/sdk"),
+            Event::Listed(None, b"C:/sdk"),
             Event::Metadata(Call::Listing, Validation::Repeat, false, value, b"C:/sdk/<.dll"),
             Event::End,
         ]) if *value == &digest[..32]

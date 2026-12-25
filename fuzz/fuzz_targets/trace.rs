@@ -69,9 +69,14 @@ fn write(record: &Record<'_>) -> Vec<u8> {
     }
     for each in read {
         events.push(match each {
-            Event::Read(path) => text(b'R', &[path]),
-            Event::Held(held, path) => [
-                &b"o"[..],
+            Event::Read(None, path) => text(b'R', &[path]),
+            Event::Listed(None, path) => text(b'L', &[path]),
+            Event::Read(Some(held), path) | Event::Listed(Some(held), path) => [
+                if matches!(each, Event::Read(..)) {
+                    &b"o"[..]
+                } else {
+                    b"l"
+                },
                 &held.index.to_le_bytes(),
                 &held.size.to_le_bytes(),
                 &held.changed.to_le_bytes(),
@@ -80,7 +85,6 @@ fn write(record: &Record<'_>) -> Vec<u8> {
                 b"\0",
             ]
             .concat(),
-            Event::Listed(path) => text(b'L', &[path]),
             Event::Examined(path) => text(b'S', &[path]),
             Event::Metadata(call, validation, later, value, path) => {
                 let operation = *call as u8 | if *later { trace::LATER } else { 0 };

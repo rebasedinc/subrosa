@@ -611,7 +611,7 @@ pub(super) struct Trace {
     unsampled: bool,
     /// The state that each lookup keys for a later build.
     metadata: BTreeMap<trace::Call, FastMap<OsString, B3>>,
-    /// What the open of each read gave of its file, by the name of its path ([`Opens`]).
+    /// What the open of each read and of each listing gave, by the name of its path ([`Opens`]).
     pub(super) opens: Opens,
     /// Whether a process of the run of a build script asked the `xcrun` of the host for the path or the version of the
     /// SDK of macOS ([`Look::Sdk`]).
@@ -620,14 +620,14 @@ pub(super) struct Trace {
     pub(super) cargo: Vec<Vec<String>>,
 }
 
-/// The identity of each file that a run opened to read, by the name of its path: the file, its size, and its change
-/// time at the open, and the time of the earliest open. A path is here only when each read of it by the run gave the
-/// same file, size, and change time. So a new stat with these three, whose change time comes before the open, shows
-/// that the file did not change after the run opened it ([`crate::engine::Cx::changed`]).
+/// The identity of each file that a run opened to read, and of each directory that it listed, by the name of its path:
+/// the file, its size, and its change time at the open, and the time of the earliest open. A path is here only when each
+/// open of it by the run gave the same file, size, and change time. So a new stat with these three, whose change time
+/// comes before the open, shows no change after the run opened it ([`crate::engine::Cx::changed`]).
 pub(super) type Opens = FastMap<OsString, trace::Held>;
 
-/// What two reads of one path show of its file together: the identity of both with the earlier open time when they
-/// agree, and none when a read has none or the two differ.
+/// What two opens of one path show of its file together: the identity of both with the earlier open time when they
+/// agree, and none when an open has none or the two differ.
 fn agreed(one: Option<trace::Held>, other: Option<trace::Held>) -> Option<trace::Held> {
     let (one, other) = (one?, other?);
     ((one.index, one.size, one.changed) == (other.index, other.size, other.changed)).then_some(trace::Held {
@@ -963,10 +963,20 @@ pub(super) fn read(
         let mut listings = FastMap::<&[u8], isize>::default();
         for event in record.events {
             match event {
-                Event::Read(path) => seen.read(path, None),
-                Event::Held(held, path) => seen.read(path, Some(held)),
-                Event::Listed(path) if !compile => *listings.entry(path).or_default() += 1,
-                Event::Listed(path) if seen.first(b'L', path) => seen.path(path, Look::Entries),
+                Event::Read(held, path) => {
+                    seen.opened(path, held);
+                    if seen.first(b'R', path) {
+                        seen.path(path, Look::Content);
+                    }
+                }
+                Event::Listed(held, path) => {
+                    seen.opened(path, held);
+                    if !compile {
+                        *listings.entry(path).or_default() += 1;
+                    } else if seen.first(b'L', path) {
+                        seen.path(path, Look::Entries);
+                    }
+                }
                 Event::Metadata(call, validation, later, value, path) => {
                     #[cfg(windows)]
                     if token != b"0" && draft.is_some_and(|source| source.names(path)) {
@@ -1053,7 +1063,7 @@ pub(super) fn read(
                 Event::Absent(path) if seen.first(b'A', path) => seen.kind(path, Found::Absent),
                 Event::Denied(path) if seen.first(b'D', path) => seen.kind(path, Found::Denied),
                 Event::Refused(path) if seen.first(b'U', path) => seen.path(path, Look::Rights),
-                Event::Listed(_) | Event::Examined(_) | Event::Absent(_) | Event::Denied(_) | Event::Refused(_) => {}
+                Event::Examined(_) | Event::Absent(_) | Event::Denied(_) | Event::Refused(_) => {}
                 // A hard link reads the file, and it moves the change time of the file. So the file is an input, and
                 // the late-read check takes its modification time in place of its change time.
                 Event::Linked(path) => {
@@ -1226,9 +1236,7 @@ fn linker(record: &trace::Record<'_>, parent: Option<&str>, developer: Option<&P
     };
     let inside = |path: &[u8]| after(path, &developer).is_some_and(|rest| rest.first() == Some(&b'/'));
     let name = record.program.rsplit(|&byte| byte == b'/').next().unwrap_or_default();
-    let read_outside = || {
-        (record.events.iter()).any(|event| matches!(event, Event::Read(path) | Event::Held(_, path) if !inside(path)))
-    };
+    let read_outside = || (record.events.iter()).any(|event| matches!(event, Event::Read(_, path) if !inside(path)));
     inside(record.program)
         && match name {
             b"ld" => true,
@@ -1379,7 +1387,7 @@ struct Seen {
     /// The key of the event that [`Seen::first`] looks up, which keeps its capacity.
     key: Vec<u8>,
     paths: Vec<(PathBuf, Look)>,
-    /// What the reads of each path show of its file together ([`agreed`]), by the bytes of the path in the record.
+    /// What the opens of each path show of its file together ([`agreed`]), by the bytes of the path in the record.
     held: FastMap<Vec<u8>, Option<trace::Held>>,
     found: [FastSet<PathBuf>; 3],
     metadata: BTreeMap<trace::Call, FastMap<Vec<u8>, fs::Reply>>,
@@ -1588,17 +1596,14 @@ impl Seen {
         self.paths.push((path, Look::Kind));
     }
 
-    /// A process opened the path that the bytes `path` of a record name to read, and the open gave `held` of its file,
-    /// or no identity.
-    fn read(&mut self, path: &[u8], held: Option<trace::Held>) {
+    /// A process opened the path that the bytes `path` of a record name, to read or to list it, and the open gave
+    /// `held` of it, or no identity.
+    fn opened(&mut self, path: &[u8], held: Option<trace::Held>) {
         match self.held.get_mut(path) {
             Some(known) => *known = agreed(*known, held),
             None => {
                 self.held.insert(path.to_vec(), held);
             }
-        }
-        if self.first(b'R', path) {
-            self.path(path, Look::Content);
         }
     }
 
@@ -1754,7 +1759,7 @@ impl Seen {
                 }
             }
         }
-        // Two spellings of one name agree as two reads of one path do.
+        // Two spellings of one name agree as two opens of one path do.
         let mut opens = FastMap::<OsString, Option<trace::Held>>::default();
         for (bytes, held) in std::mem::take(&mut self.held) {
             if let Some(path) = self.exact(&bytes) {

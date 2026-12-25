@@ -44,7 +44,8 @@
 //! Tag `o` is a read that opened its file, with what the descriptor or the handle of the open gave of the file: its
 //! index on its volume, its size, its change time, and the time before that query, by the clock that stamps a change
 //! of a file. Each field has 8 bytes and is little-endian. Both times count nanoseconds since the Unix epoch. The
-//! NUL-terminated path follows. So a change of the file after the open has no stamp before that time ([`Held`]). On
+//! NUL-terminated path follows. So a change of the file after the open has no stamp before that time ([`Held`]).
+//! Tag `l` is a listing with the same fields of its directory (Unix). Its time comes before the read of an entry. On
 //! Windows the loader opens and maps an image with no handle for the tracer, so the read of an image takes these fields
 //! from the path of the file after the map.
 
@@ -170,12 +171,10 @@ pub struct Record<'a> {
 /// One event of a record, with each path absolute.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Event<'a> {
-    /// `R`: the image opened the path to read.
-    Read(&'a [u8]),
-    /// `o`: the image opened the path to read, and the open gave the identity of its file.
-    Held(Held, &'a [u8]),
-    /// `L`: it listed the directory.
-    Listed(&'a [u8]),
+    /// `R`: the image opened the path to read. With `o`, the open gave the identity of its file.
+    Read(Option<Held>, &'a [u8]),
+    /// `L`: it listed the directory. With `l`, the open gave the identity of the directory.
+    Listed(Option<Held>, &'a [u8]),
     /// `S`: it examined the path, which exists.
     Examined(&'a [u8]),
     /// Native operation, validation, whether code that the image loaded after its start received the reply ([`LATER`]),
@@ -239,7 +238,8 @@ pub enum Event<'a> {
     End,
 }
 
-/// What the open of a read gave of its file, by its descriptor or its handle (`o`).
+/// What the open of a read gave of its file, by its descriptor or its handle (`o`), or that of a listing of its
+/// directory (`l`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Held {
     /// The index of the file on its volume: the inode on Unix, and the file ID on Windows.
@@ -486,17 +486,21 @@ impl<'a> Fields<'a> {
     /// The event with the tag `tag`, from its fields.
     fn event(&mut self, tag: u8) -> Option<Event<'a>> {
         Some(match tag {
-            b'R' => Event::Read(self.next()?),
-            b'o' => {
-                let held = Held {
+            b'R' => Event::Read(None, self.next()?),
+            b'L' => Event::Listed(None, self.next()?),
+            b'o' | b'l' => {
+                let held = Some(Held {
                     index: self.number()?,
                     size: self.number()?,
                     changed: i64::from_le_bytes(self.take()?),
                     at: i64::from_le_bytes(self.take()?),
-                };
-                Event::Held(held, self.next()?)
+                });
+                let path = self.next()?;
+                match tag {
+                    b'o' => Event::Read(held, path),
+                    _ => Event::Listed(held, path),
+                }
             }
-            b'L' => Event::Listed(self.next()?),
             b'S' => Event::Examined(self.next()?),
             b'm' | b'v' | b'b' | b'a' => {
                 let (call, later, value, rest) = Call::split(self.0)?;

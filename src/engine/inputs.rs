@@ -173,9 +173,9 @@ pub(super) fn now() -> i64 {
     fs::changes_from()
 }
 
-/// Whether the new stat `metadata` shows the file that a process opened as `opened`, with no change since that open:
-/// the file index, the size, and the change time are those of the open, and that change time comes before the open.
-/// Each change after the open has a stamp at or after the time of the open, so the stat would show it.
+/// Whether the new stat `metadata` shows the file or the directory that a process opened as `opened`, with no change
+/// since that open: the file index, the size, and the change time are those of the open, and that change time comes
+/// before the open. Each change after the open has a stamp at or after the time of the open, so the stat would show it.
 fn held(opened: &Held, metadata: &io::Result<Metadata>) -> bool {
     metadata.as_ref().is_ok_and(|stat| {
         let (_, index, size, _, changed, _) = stat.tuple;
@@ -395,9 +395,9 @@ impl Cx<'_> {
     /// is the same when a new stat gives that kind. The new stats run in batches, and the values of this run stay.
     /// With the path comes whether the input moved: its value or its stat is another one now, or its time
     /// comes at or after the start. An input that only a time in whole seconds cannot show the same comes after each
-    /// one that moved. A key can come with what the open of its file by the process gave ([`Held`]). A file that
-    /// keying did not read then shows no change when its new stat is that of the open, with a change time before the
-    /// open ([`held`]): the process read what the file holds now, also when the file changed after `start`.
+    /// one that moved. A key can come with what the open of its file or its directory by the process gave ([`Held`]). One
+    /// that keying did not read then shows no change when its new stat is that of the open, with a change time before the
+    /// open ([`held`]): the process read what it holds now, also when it changed after `start`.
     pub(crate) async fn changed<'k, Q: Query>(
         &mut self,
         keys: impl IntoIterator<Item = (&'k Q::Key, bool, Option<Held>)>,
@@ -456,7 +456,6 @@ impl Cx<'_> {
                     return Ok(Some((path, true)));
                 }
                 // A path that keying did not read must show no change since the start, or since its open.
-                let opened = opened.filter(|_| kind.name == Digest::NAME);
                 if !known && kind.name != PathKind::NAME && !opened.is_some_and(|opened| held(&opened, &metadata)) {
                     match self.unsettled(&path, &metadata, start).await? {
                         Some(true) => return Ok(Some((path, true))),

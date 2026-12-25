@@ -21,6 +21,7 @@ const LIBC: [(&str, &[&str]); 6] = [
             "__errno_location",
             "abort",
             "bcmp",
+            "dirfd",
             "dl_iterate_phdr",
             "environ",
             "fcntl",

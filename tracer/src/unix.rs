@@ -263,6 +263,7 @@ unsafe extern "C" {
     fn _dyld_get_image_name(index: u32) -> *const c_char;
     fn fcntl(fd: c_int, command: c_int, ...) -> c_int;
     fn fileno(stream: *mut c_void) -> c_int;
+    fn dirfd(dir: *mut c_void) -> c_int;
     fn getsockname(fd: c_int, address: *mut c_void, len: *mut u32) -> c_int;
     fn getpeername(fd: c_int, address: *mut c_void, len: *mut u32) -> c_int;
     fn getsockopt(fd: c_int, level: c_int, option: c_int, value: *mut c_void, len: *mut u32) -> c_int;
@@ -1047,11 +1048,13 @@ fn pid() -> u64 {
 /// records nothing. A path whose absolute form the image cannot know, or that does not fit, is a gap. A read of a
 /// random device of the kernel is a request for entropy ([`random_device`]).
 fn path_event(tag: u8, dirfd: c_int, path: *const c_char) {
-    path_observation(tag, dirfd, path, None::<c_int>);
+    path_observation(tag, dirfd, path, None::<(c_int, _)>);
 }
 
-/// Checks the open file for the editor guard even when the trace excludes its path.
-fn path_observation(tag: u8, dirfd: c_int, path: *const c_char, file: Option<impl OpenResult>) {
+/// Checks the open file of `opened` for the editor guard even when the trace excludes its path. The time of `opened`
+/// comes before a call that can read the file itself. A read of a directory gives none of its entries, so the event
+/// holds its kind, and its listing has an event of its own.
+fn path_observation(tag: u8, dirfd: c_int, path: *const c_char, opened: Option<(impl OpenResult, Option<i64>)>) {
     let Some(state) = tracing() else {
         return;
     };
@@ -1070,7 +1073,7 @@ fn path_observation(tag: u8, dirfd: c_int, path: *const c_char, file: Option<imp
             false
         }
     };
-    let fields = file.and_then(|file| held(file, recorded, state));
+    let fields = opened.and_then(|(file, at)| held(file, recorded.then(|| at.or_else(stamp)).flatten(), state));
     if recorded {
         let tag = match tag {
             FAILED => failure(saved, &full),
@@ -1082,17 +1085,17 @@ fn path_observation(tag: u8, dirfd: c_int, path: *const c_char, file: Option<imp
             tag => tag,
         };
         match fields {
-            Some(fields) => push([b"o".as_slice(), &fields, full.event()]),
+            Some((_, true)) if tag == b'R' => push([b"S".as_slice(), full.event()]),
+            Some((fields, _)) => push([if tag == b'L' { b"l" } else { b"o" }, &fields, full.event()]),
             None => push([&[tag], full.event()]),
         }
     }
     set_errno(saved);
 }
 
-/// One descriptor lookup checks the saved document and supplies the recorded read identity.
-/// The clock reads before the lookup. A clock failure still permits the document check.
-fn held(file: impl OpenResult, recorded: bool, state: &State) -> Option<[u8; 32]> {
-    let at = recorded.then(stamp).flatten();
+/// One descriptor lookup checks the saved document and supplies the recorded identity, and whether it is a directory.
+/// The clock read `at` before the lookup. With no time, only the document check stays.
+fn held(file: impl OpenResult, at: Option<i64>, state: &State) -> Option<([u8; 32], bool)> {
     if at.is_none() && state.document.is_none() {
         return None;
     }
@@ -1102,11 +1105,11 @@ fn held(file: impl OpenResult, recorded: bool, state: &State) -> Option<[u8; 32]
     }
     let at = at?;
     // The native stat of each supported ABI has the inode in word 1. Linux has the size in word 6 and the change time
-    // in words 13 and 14. macOS has the change time in words 8 and 9 and the size in word 12.
+    // in words 13 and 14. macOS has the change time in words 8 and 9, the size in word 12, and the mode at byte four.
     #[cfg(target_os = "linux")]
-    let (size, seconds, nanos) = (stat[6], stat[13], stat[14]);
+    let (mode, size, seconds, nanos) = (stat[elf::MODE], stat[6], stat[13], stat[14]);
     #[cfg(target_os = "macos")]
-    let (size, seconds, nanos) = (stat[12], stat[8], stat[9]);
+    let (mode, size, seconds, nanos) = (stat[0] >> 32, stat[12], stat[8], stat[9]);
     let changed = (seconds.cast_signed())
         .saturating_mul(1_000_000_000)
         .saturating_add(nanos.cast_signed());
@@ -1115,7 +1118,7 @@ fn held(file: impl OpenResult, recorded: bool, state: &State) -> Option<[u8; 32]
     held[8..16].copy_from_slice(&size.to_le_bytes());
     held[16..24].copy_from_slice(&changed.to_le_bytes());
     held[24..].copy_from_slice(&at.to_le_bytes());
-    Some(held)
+    Some((held, mode & 0o170000 == 0o040000))
 }
 
 /// The time now in ns since the Unix epoch, by the clock that stamps a change of a file ([`host::STAMP`]), as
@@ -1417,8 +1420,8 @@ fn served_open<R: OpenResult>(
                 true => b'R',
                 false => FAILED,
             };
-            if tag == b'R' && file.is_none() {
-                path_observation(tag, dirfd, path, Some(result));
+            if result.opened() && file.is_none() {
+                path_observation(tag, dirfd, path, Some((result, None)));
             } else {
                 if result.opened() {
                     result.check_document();
@@ -2216,9 +2219,9 @@ mod elf {
 
     /// The offset of `st_mode` in the `struct stat` of the host, in words of 8 bytes.
     #[cfg(target_arch = "x86_64")]
-    const MODE: usize = 3;
+    pub(super) const MODE: usize = 3;
     #[cfg(target_arch = "aarch64")]
-    const MODE: usize = 2;
+    pub(super) const MODE: usize = 2;
 
     /// The `_STAT_VER` of glibc on the host: the version of `struct stat` that `__fxstat` fills, which is that of
     /// the kernel.
@@ -3349,24 +3352,31 @@ unsafe extern "C" fn canonical_at(path: *const c_char, at: usize) -> *mut c_char
 #[cfg_attr(target_os = "linux", unsafe(no_mangle))]
 unsafe extern "C" fn opendir(path: *const c_char) -> *mut c_void {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // The call reads the entries of a union mount itself.
+    let at = stamp();
     // SAFETY: the type is that of `opendir`, and the caller keeps its contract.
     let dir = unsafe { call(&NEXT, c"opendir", ptr::null_mut(), |next: Opendir| next(path)) };
-    let tag = if dir.is_null() { FAILED } else { b'L' };
-    path_event(tag, AT_FDCWD, path);
+    match dir.is_null() {
+        true => path_event(FAILED, AT_FDCWD, path),
+        // SAFETY: the call opened the stream.
+        false => path_observation(b'L', AT_FDCWD, path, Some((unsafe { dirfd(dir) }, at))),
+    }
     dir
 }
 
-/// `fdopendir` lists the directory of `fd`. An open that took `fd` with no `O_DIRECTORY` recorded a read. An open with
+/// `fdopendir` lists the directory of `fd`. An open that took `fd` with no `O_DIRECTORY` recorded its kind. An open with
 /// `O_DIRECTORY` recorded the listing already. Linux keeps that flag for `fd` and for each copy of it, and macOS does
 /// not, so only Linux skips the second record.
 #[cfg_attr(target_os = "linux", unsafe(no_mangle))]
 unsafe extern "C" fn fdopendir(fd: c_int) -> *mut c_void {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // The call of macOS reads the first entries itself.
+    let at = stamp();
     // SAFETY: the type is that of `fdopendir`, and the caller keeps its contract.
     let dir = unsafe { call(&NEXT, c"fdopendir", ptr::null_mut(), |next: Fdopendir| next(fd)) };
     // SAFETY: `F_GETFL` reads the flags of an open descriptor, and changes nothing.
     if !dir.is_null() && !(cfg!(target_os = "linux") && unsafe { fcntl(fd, F_GETFL) } & O_DIRECTORY != 0) {
-        path_event(b'L', fd, c"".as_ptr());
+        path_observation(b'L', fd, c"".as_ptr(), Some((fd, at)));
     }
     dir
 }

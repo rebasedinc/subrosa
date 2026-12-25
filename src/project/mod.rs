@@ -1403,8 +1403,8 @@ pub struct TargetFlags {
     pub linker: Option<String>,
     /// rustc options, which come after the `rustflags` of the profile.
     pub rustflags: Vec<String>,
-    /// The program that starts each test of the target, by its path from the root or its absolute path, then its
-    /// arguments. Empty for none.
+    /// The program that starts each test of the target, by its path from the root, its absolute path or its name in
+    /// `PATH`, then its arguments. Empty for none.
     pub runner: Vec<String>,
 }
 

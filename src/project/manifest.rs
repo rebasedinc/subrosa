@@ -921,7 +921,8 @@ const TARGET: &[ManifestKey] = &[
     ),
     key(
         "runner",
-        "The program that starts each test of the target, by its path, and then its arguments.",
+        "The program that starts each test of the target, and then its arguments. A relative path starts at the \
+         workspace root. A program name uses PATH.",
     ),
 ];
 /// The keys of `[format]`.
@@ -2760,24 +2761,13 @@ impl<'d, 'a> Cx<'d, 'a> {
         targets
     }
 
-    /// `runner`: the program that starts each test of the target, then its arguments. The
-    /// program is a path, from the root unless it is absolute. SR1003 for an empty array, and for a program with no
-    /// separator, which only a search of `PATH` finds.
+    /// `runner`: the program that starts each test of the target, then its arguments. SR1003 for no program.
     fn runner(&mut self, node: &'d Node<'a>) -> Vec<String> {
         let words = self.read.strings(node, "runner").unwrap_or_default();
-        let Some((program, span)) = words.first() else {
+        if words.first().is_none_or(|(program, _)| program.is_empty()) {
             let message = "`runner` must name a program".to_owned();
             self.read
                 .push(self.read.error("SR1003", node.span, message, "no program"));
-            return Vec::new();
-        };
-        if !program.contains(['/', '\\']) {
-            let message = format!("`runner` names the program `{program}` with no path");
-            let help =
-                "name the program by its path from the root, or by its absolute path, so its content keys each test";
-            self.read
-                .push(self.read.error("SR1003", *span, message, "no path").help(help));
-            return Vec::new();
         }
         texts(words)
     }

@@ -1272,11 +1272,13 @@ fn a_test_binary_lists_its_cases_once_for_each_digest() {
 
 /// Contract: the `runner` of a `[target]` entry starts each process of each test of
 /// its target: the list of a libtest binary, each of its cases, a custom harness, and, through rustdoc, each doctest. It
-/// gets its arguments, then the binary, then the arguments of the run. The identity of the runner, by the content of its
+/// gets its arguments, then the binary, then the arguments of the run. Its program is a path from the root, or a name
+/// alone, which each start finds in `PATH`, as Cargo does. The identity of the runner, by the content of its
 /// program and its arguments, keys the list of each binary: a warm run starts no list, and another runner lists again.
 /// It also starts the program of `sr run`: its arguments, then the path of the program, then the arguments after `--`,
 /// and subrosa exits with its code. Catches a test or a program of `sr run` that starts with no runner, a lost argument
-/// of the runner, a list that another runner reuses, and a doctest that rustdoc starts with no runner. Oracle: the
+/// of the runner, a list that another runner reuses, a doctest that rustdoc starts with no runner, a name that `PATH`
+/// does not find, and a runner that fails because the user has no right to read it. Oracle: the
 /// runner `wrap` writes its mark, the stem of each program that it starts, and the arguments of that program, by hand
 /// from the rules: the binaries of `util` and `app` list, `greets` runs with `--exact`, and the custom harness runs
 /// with no argument. rustdoc merges the doctests of edition 2024 into `rust_out`, which it runs through the runner
@@ -1324,12 +1326,26 @@ fn the_runner_of_a_target_starts_each_test() {
     let built = scratch.sr(&["build", "-p", "wrap"]);
     assert_eq!(built.status.code(), Some(0));
     let runs = scratch.0.join("target").join("runs");
+    let program = format!("target/debug/wrap{}", std::env::consts::EXE_SUFFIX);
+    // A directory of `PATH` that holds the runner `named`, which the user can start and not read, as `sudo` on macOS.
+    let bin = scratch.0.join("bin");
+    let named = bin.join(format!("named{}", std::env::consts::EXE_SUFFIX));
+    fs::create_dir(&bin).unwrap();
+    fs::copy(scratch.0.join(&program), &named).unwrap();
+    #[cfg(unix)]
+    fs::set_permissions(&named, std::os::unix::fs::PermissionsExt::from_mode(0o111)).unwrap();
+    let host = std::env::var_os("PATH").unwrap();
+    let search = std::env::join_paths([bin].into_iter().chain(std::env::split_paths(&host))).unwrap();
+    let command = |args: &[&str]| {
+        let mut command = scratch.command(args);
+        command.env("RUNS", &runs).env("PATH", &search);
+        command
+    };
     // The exit code of `sr test` with the runner that writes `mark`, then each line that the runner wrote, in order.
-    let test = |mark: &str| {
-        let program = format!("target/debug/wrap{}", std::env::consts::EXE_SUFFIX);
+    let test = |program: &str, mark: &str| {
         let entry = format!("\n[target.\"cfg(all())\"]\nrunner = [\"{program}\", \"{mark}\"]\n");
         scratch.write("subrosa.toml", &format!("{root}{entry}"));
-        let output = scratch.command(&["test"]).env("RUNS", &runs).output().unwrap();
+        let output = command(&["test"]).output().unwrap();
         let mut lines: Vec<String> = (fs::read_to_string(&runs).unwrap_or_default().lines())
             .map(|line| line.trim_end().to_owned())
             .collect();
@@ -1341,14 +1357,11 @@ fn the_runner_of_a_target_starts_each_test() {
     let listed = ["a app --list --format terse", "a util --list --format terse"].map(str::to_owned);
     let mut cold = [&ran[..], &listed[..]].concat();
     cold.sort();
-    assert_eq!(test("a"), (Some(0), cold.clone()));
-    assert_eq!(test("a"), (Some(0), ran.to_vec()));
+    assert_eq!(test(&program, "a"), (Some(0), cold.clone()));
+    assert_eq!(test(&program, "a"), (Some(0), ran.to_vec()));
     let other: Vec<String> = cold.iter().map(|line| line.replacen('a', "b", 1)).collect();
-    assert_eq!(test("b"), (Some(0), other));
-    let run = (scratch.command(&["run", "--bin", "hello", "--", "x", "y"]))
-        .env("RUNS", &runs)
-        .output()
-        .unwrap();
+    assert_eq!(test("named", "b"), (Some(0), other));
+    let run = command(&["run", "--bin", "hello", "--", "x", "y"]).output().unwrap();
     let path = Path::new("target")
         .join("debug")
         .join(format!("hello{}", std::env::consts::EXE_SUFFIX));

@@ -779,7 +779,7 @@ async fn executor<'p>(
         }
     }
     let doctests = (toolchain.capabilities.each()).any(|(name, has)| has && name == "test-runtool");
-    exec.runners = runner::runners(lowering, &outline.settings.targets, (&exec.root, doctests));
+    exec.runners = runner::runners(lowering, &outline.settings.targets, doctests);
     exec.corpora = runner::corpora(cx, root, (units, &exec.tests)).await?;
     // One input runs in one fuzz crate. A name that the crates of two root packages hold is
     // SR0004, before any build.

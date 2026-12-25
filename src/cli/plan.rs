@@ -562,7 +562,7 @@ pub(super) async fn run(
     // arguments after `--`, as in Cargo (`Compilation::target_process`).
     let mut command = match &program.runner {
         Some((runner, args)) => {
-            let mut command = Command::new(runner);
+            let mut command = Command::new(crate::sys::process::found(runner).as_ref().unwrap_or(runner));
             command.args(args).arg(path);
             command
         }

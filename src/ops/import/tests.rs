@@ -1447,13 +1447,13 @@ fn the_import_report_gives_each_line_its_class() {
 /// `target-cpu=native` is SR3003, and an option that subrosa sets is SR3008. Each `target.<platform>.rustflags` becomes its
 /// `[target]` entry, in the order of Cargo: each target name, then each `cfg(…)` by its text. `build.rustflags` comes
 /// first in `cfg(all())`, with a SR3004 line, because Cargo takes it only where no flag of a target holds.
-/// A GNU linker option stays with its target. A `target.<platform>.runner`
-/// whose program has a path becomes the `runner` of its entry, and one that `PATH` must find is SR3003.
+/// A GNU linker option stays with its target. A `target.<platform>.runner` becomes the `runner` of its entry, by its path
+/// or by its name in `PATH`.
 /// Preserve a cap and a forced warning after ordinary workspace levels. They affect later source directives.
 /// The load of each import passes. Catches the `crt-static` entries lost, `-D warnings` kept in `rustflags` (SR1015 at
-/// the load), a missing linker flag, the flags of `build.rustflags` after those of `cfg(all())`, a runner lost, and a
-/// runner with no path written. Oracle: by hand from the Cargo table, with the `[target]` tables of ripgrep
-/// at e89fff89 and of zed at 76659a55, the corpus revisions.
+/// the load), a missing linker flag, the flags of `build.rustflags` after those of `cfg(all())`, and a runner lost.
+/// Oracle: by hand from the Cargo table, with the `[target]` tables of ripgrep at e89fff89 and of zed at 76659a55, the
+/// corpus revisions.
 #[test]
 fn committed_rustflags_take_their_typed_homes() {
     let base = crate::scratch::Scratch::new("import-rustflags").unwrap();
@@ -1634,15 +1634,11 @@ fn committed_rustflags_take_their_typed_homes() {
     );
     let [tokio_unstable, removal] = legacy("tokio_unstable");
     let [windows_slim_errors, _] = legacy("windows_slim_errors");
+    let runner = "it becomes `runner` in the `[target]` entry of its platform: `sr test` and `sr bench` start each test \
+                  through it, and its content keys the list of each test binary";
     assert_eq!(
         lines,
         [
-            line(
-                "SR3003",
-                "target.x86_64-unknown-linux-musl.runner",
-                &["a native runner names its program by its path, until `[tools]` pins a program by its name"],
-                &["name the program by its path from the root, or by its absolute path"],
-            ),
             line(
                 "SR3010",
                 "--cfg tokio_unstable` of `target.cfg(all()).rustflags",
@@ -1663,15 +1659,8 @@ fn committed_rustflags_take_their_typed_homes() {
                 ],
                 &[],
             ),
-            line(
-                "SR3004",
-                "target.cfg(target_os = \"windows\").runner",
-                &[
-                    "it becomes `runner` in the `[target]` entry of its platform: `sr test` and `sr bench` start each test \
-                     through it, and its content keys the list of each test binary"
-                ],
-                &[],
-            ),
+            line("SR3004", "target.cfg(target_os = \"windows\").runner", &[runner], &[]),
+            line("SR3004", "target.x86_64-unknown-linux-musl.runner", &[runner], &[]),
         ]
     );
     let crt = "rustflags = [\"-C\", \"target-feature=+crt-static\"]\n";
@@ -1679,7 +1668,8 @@ fn committed_rustflags_take_their_typed_homes() {
     let lone = format!(
         "{DEPS}\n[target.x86_64-pc-windows-msvc]\n{crt}\n[target.i686-pc-windows-msvc]\n{crt}\n\
          [target.x86_64-unknown-linux-musl]\nrustflags = [\"-C\", \"target-feature=+crt-static\", \"-C\", \
-         \"link-self-contained=yes\"]\n\n[target.aarch64-unknown-linux-gnu]\nrustflags = [\"-C\", \"link-arg=-fuse-ld=tools/ld\"]\n\n\
+         \"link-self-contained=yes\"]\nrunner = [\"qemu-x86_64\"]\n\n\
+         [target.aarch64-unknown-linux-gnu]\nrustflags = [\"-C\", \"link-arg=-fuse-ld=tools/ld\"]\n\n\
          [target.\"cfg(all())\"]\nrustflags = [\"-C\", \"relocation-model=pic\", \"-C\", \
          \"symbol-mangling-version=v0\", \"--cfg\", \"tokio_unstable\"]\n\n[target.\"cfg(target_os = \\\"windows\\\")\"]\n\
          rustflags = [\"--cfg\", \"windows_slim_errors\", \"-C\", \"target-feature=+crt-static\"]\n\

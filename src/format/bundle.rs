@@ -101,8 +101,7 @@ pub struct RunUnit {
     pub dir: String,
     /// Its binary, from the target directory.
     pub binary: String,
-    /// The runner of its target: its program as the manifest gives it, from the root unless
-    /// it is absolute, and its arguments.
+    /// The runner of its target: its program as the manifest names it, and its arguments.
     pub runner: Option<(String, Vec<String>)>,
     /// Each file that goes to its place before the run unit starts.
     pub files: Vec<File>,

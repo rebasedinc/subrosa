@@ -453,7 +453,8 @@ impl Exec<'_> {
                 Err(error) => return Err(vec![store_error(&unread(&source, &error))]),
             }
         }
-        let runner = (described.run.runner.as_ref()).map(|(program, args)| (from(program, &self.root), args.clone()));
+        let runner = (self.runners.iter().find(|runner| runner.triple == u.triple))
+            .map(|runner| (runner.program.clone(), runner.args.clone()));
         let results =
             (covered.iter().find(|covered| covered.unit == u.id)).map_or_else(Vec::new, |covered| covered.keys.clone());
         let record = bundle::RunUnit {
@@ -946,18 +947,8 @@ impl Exec<'_> {
         ((harness, kind), unit): &((runner::Harness, CrateKind), bundle::RunUnit),
     ) -> runner::Described {
         let binary = below(&self.target, &unit.binary);
-        let program_of = |program: &str| match Path::new(program).is_absolute() {
-            true => PathBuf::from(program),
-            false => below(&self.root, program),
-        };
-        let runner = (unit.runner.as_ref()).map(|(program, args)| (program_of(program), args.clone()));
-        let (program, args) = match &runner {
-            Some((program, args)) => {
-                let args = args.iter().map(OsString::from).chain([binary.clone().into_os_string()]);
-                (program.clone(), args.collect())
-            }
-            None => (binary.clone(), Vec::new()),
-        };
+        let runner = (unit.runner.as_ref()).map(|(program, args)| (self.starter(program), args.clone()));
+        let (program, args) = runner::through(runner.as_ref(), &binary);
         let value = |value: &Value| {
             let mut text = OsString::from(&value.before);
             if let Some((base, path)) = &value.at {

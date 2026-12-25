@@ -148,9 +148,8 @@ pub(super) fn committed(file: &str, document: &Document<'_>, report: &mut Vec<Li
 }
 
 /// The words of `target.<platform>.runner` of the configuration file `file` of the root, with the value `node`, as the
-/// `runner` of the native entry: its program, then its arguments. Cargo searches `PATH` for a
-/// program with no separator, which a native runner cannot name, so its line is SR3003. `None` with the line of a value
-/// that the import does not take.
+/// `runner` of the native entry: its program, then its arguments. `None` with the line of a value that Cargo does not
+/// read.
 fn runner(
     document: &Document<'_>,
     node: &Node<'_>,
@@ -158,30 +157,12 @@ fn runner(
     report: &mut Vec<Line>,
 ) -> Option<Vec<String>> {
     let what = format!("`target.{platform}.runner`");
-    let words = words(document, &node.value).filter(|words| !words.is_empty());
-    match (words, table::config(&["target", platform, "runner"])) {
-        (Some(words), Some(row)) if words[0].contains(['/', '\\']) => {
-            report.push(row_line(row, file, what));
-            Some(words)
-        }
-        (Some(_), _) => {
-            let mut line = line(
-                "SR3003",
-                file,
-                what,
-                "a native runner names its program by its path, until `[tools]` pins a program by its name",
-            );
-            line.diagnostic = line
-                .diagnostic
-                .help("name the program by its path from the root, or by its absolute path");
-            report.push(line);
-            None
-        }
-        (None, _) => {
-            report.push(line("SR3002", file, what, "Cargo reads no such value"));
-            None
-        }
-    }
+    let words = words(document, &node.value).filter(|words| words.first().is_some_and(|program| !program.is_empty()));
+    report.push(match (&words, table::config(&["target", platform, "runner"])) {
+        (Some(_), Some(row)) => row_line(row, file, what),
+        _ => line("SR3002", file, what, "Cargo reads no such value"),
+    });
+    words
 }
 
 /// The native platform of a `[target]` entry of the configuration of Cargo: the key as written, or with each build name

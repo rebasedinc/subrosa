@@ -1024,24 +1024,34 @@ impl RunUnit {
 #[derive(Debug)]
 pub(super) struct Runner {
     pub(super) triple: Sym,
-    /// Its program, absolute.
-    pub(super) program: PathBuf,
+    /// Its program, as the manifest names it ([`program`]).
+    pub(super) program: String,
     pub(super) args: Vec<String>,
     /// Whether rustdoc starts each doctest through it (`--test-runtool`).
     pub(super) doctests: bool,
 }
 
-impl Runner {
-    /// Its arguments, then `binary`.
-    fn args(&self, binary: OsString) -> Vec<OsString> {
-        (self.args.iter().map(OsString::from)).chain([binary]).collect()
+/// The program `word` of a runner: a path from `root`, or a name alone, which each start finds in `PATH`, as Cargo does.
+pub(super) fn program(root: &Path, word: &str) -> PathBuf {
+    match word.contains(['/', '\\']) {
+        true => root.join(word),
+        false => word.into(),
     }
 }
 
+/// The program that starts `binary`, and its arguments: `binary` itself, or `runner` with its own arguments before it.
+pub(super) fn through(runner: Option<&(PathBuf, Vec<String>)>, binary: &Path) -> (PathBuf, Vec<OsString>) {
+    let Some((program, args)) = runner else {
+        return (binary.to_owned(), Vec::new());
+    };
+    let args = args.iter().map(OsString::from).chain([binary.into()]);
+    (program.clone(), args.collect())
+}
+
 /// The runner of each target of `lowering`: that of the first entry of `targets`, in the
-/// order of the manifest, whose condition holds on the target and that names one. Its program is a path from `root`,
-/// unless it is absolute. `doctests` says whether rustdoc takes a runner.
-pub(super) fn runners(lowering: &Lowering, targets: &[TargetFlags], (root, doctests): (&Path, bool)) -> Vec<Runner> {
+/// order of the manifest, whose condition holds on the target and that names one. `doctests` says whether rustdoc takes
+/// a runner.
+pub(super) fn runners(lowering: &Lowering, targets: &[TargetFlags], doctests: bool) -> Vec<Runner> {
     (lowering.facts.iter())
         .filter_map(|(triple, facts)| {
             let entry = (targets.iter())
@@ -1049,7 +1059,7 @@ pub(super) fn runners(lowering: &Lowering, targets: &[TargetFlags], (root, docte
             let (program, args) = entry.runner.split_first()?;
             Some(Runner {
                 triple: *triple,
-                program: root.join(program),
+                program: program.clone(),
                 args: args.to_vec(),
                 doctests,
             })
@@ -2153,7 +2163,7 @@ impl Exec<'_> {
             return tested;
         };
         let runner = match self.bundled.get(test) {
-            Some((_, unit)) => unit.runner.as_ref().map(|(program, _)| program.clone()),
+            Some((_, unit)) => unit.runner.as_ref().map(|(program, _)| program),
             None => {
                 let triple = self.units.units[self.tests[test].unit()].triple;
                 // The tests of a proc macro are of the host, so they take no runner of the target.
@@ -2161,7 +2171,7 @@ impl Exec<'_> {
                     return tested;
                 }
                 let runner = self.runners.iter().find(|runner| runner.triple == triple);
-                runner.map(|runner| runner.program.display().to_string())
+                runner.map(|runner| &runner.program)
             }
         };
         let (message, help) = match runner {

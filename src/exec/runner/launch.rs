@@ -4,8 +4,8 @@ use super::{
     Case, Class, Described, Draft, Entropy, FinalFile, Fixture, Fuzzing, Grant, Harness, History, Lone, Notes, Owned,
     Places, Ready, Recorded, Replay, Room, RunUnit, Slots, TestAdmission, Tested, Tests, Tree, Verifying, alone_args,
     attempts, cancelled, compare, corpus, doctest_words, each, ended, exactly, executed, fuzzed, identity_of, kept,
-    lines, list_note, listed_cases, noted, noted_cases, of_case, recorded, remember, replayed, runner_identity,
-    unmarked, unnamed, unstarted, without_threads,
+    lines, list_note, listed_cases, noted, noted_cases, of_case, program, recorded, remember, replayed,
+    runner_identity, through, unmarked, unnamed, unstarted, without_threads,
 };
 use crate::{
     diagnostic::Diagnostic,
@@ -145,12 +145,20 @@ impl Exec<'_> {
         Launch::new(self, io, (test, described), (tests, feed), admission).run(token)
     }
 
+    /// The file that starts the tests of the runner whose program the manifest names `word`. A name that `PATH` lacks
+    /// stays as it is, so the start gives the error.
+    pub(in crate::exec) fn starter(&self, word: &str) -> PathBuf {
+        let program = program(&self.root, word);
+        crate::sys::process::found(&program).unwrap_or(program)
+    }
+
     /// What the run unit `test` runs, once its binary and each binary that its tests run have linked.
     pub(in crate::exec) fn describe(&self, test: usize) -> Described {
         let run_unit = self.tests[test];
         let u = &self.units.units[run_unit.unit()];
         let harness = run_unit.harness(self.units);
-        let runner = self.runners.iter().find(|runner| runner.triple == u.triple);
+        let declared = self.runners.iter().find(|runner| runner.triple == u.triple);
+        let runner = declared.map(|runner| (self.starter(&runner.program), runner.args.clone()));
         let (spec, places, binary) = match run_unit {
             RunUnit::Binary(unit) => {
                 let names = self.names.read();
@@ -172,11 +180,7 @@ impl Exec<'_> {
                     .flat_map(|(done, name, path, holder)| FinalFile::of(done, name, path, holder))
                     .chain(self.artifacts(unit))
                     .collect();
-                // The runner of its target starts the binary, after the arguments of the runner.
-                let (program, args) = match runner {
-                    Some(runner) => (runner.program.clone(), runner.args(binary.clone().into_os_string())),
-                    None => (binary.clone(), Vec::new()),
-                };
+                let (program, args) = through(runner.as_ref(), &binary);
                 // A test runs in the session of subrosa, as `cargo test` runs it. A session leader takes a terminal
                 // that it opens as its own, and gets SIGHUP when that terminal closes. A pass case runs in the project
                 // of trybuild, as `cargo run` of trybuild runs it.
@@ -195,10 +199,12 @@ impl Exec<'_> {
             RunUnit::Doctests { at, .. } => {
                 let mut spec = self.doctest(at);
                 // rustdoc starts each doctest through the runner of its target, when it takes one.
-                if let Some(runner) = runner.filter(|runner| runner.doctests) {
-                    spec.args
-                        .extend(["--test-runtool".into(), runner.program.clone().into_os_string()]);
-                    for arg in &runner.args {
+                if let Some((program, args)) = runner
+                    .as_ref()
+                    .filter(|_| declared.is_some_and(|runner| runner.doctests))
+                {
+                    spec.args.extend(["--test-runtool".into(), program.into()]);
+                    for arg in args {
                         spec.args.extend(["--test-runtool-arg".into(), arg.into()]);
                     }
                 }
@@ -212,7 +218,6 @@ impl Exec<'_> {
             })
             .map(|(.., test)| test.clone())
             .collect();
-        let runner = runner.map(|runner| (runner.program.clone(), runner.args.clone()));
         let doctest = match run_unit {
             RunUnit::Binary(_) => None,
             RunUnit::Doctests { at, .. } => Some(self.units.doctests[at].1.as_slice()),
@@ -896,15 +901,20 @@ impl<'r> Launch<'r> {
     /// Reads the program that supplies the identity. The file worker can reuse a digest from an unchanged file.
     async fn program_digest(&mut self, program: PathBuf, started: Instant) -> Result<B3, Done> {
         let (program, stat) = self.runtime.metadata(program).await;
+        let stat = stat.ok().map(|metadata| metadata.tuple);
         let notes = self.store.root().join(crate::sys::fs::DIGEST_NOTES);
-        self.runtime
-            .digest(program.clone(), stat.ok().map(|metadata| metadata.tuple), Some(notes))
-            .await
-            .map_err(|error| {
+        match self.runtime.digest(program.clone(), stat, Some(notes)).await {
+            Ok(digest) => Ok(digest),
+            // The user can start a runner with no right to read it, such as the `sudo` of macOS. Its metadata names it.
+            Err(error) if stat.is_some() && error.kind() == std::io::ErrorKind::PermissionDenied => {
+                Ok(B3::of(format!("{stat:?}").as_bytes()))
+            }
+            Err(error) => {
                 self.tested.status = Err(unstarted(&program, &error));
                 self.tested.duration = rt::elapsed(started);
-                Done
-            })
+                Err(Done)
+            }
+        }
     }
 
     /// Takes a machine grant before a list or a body can start its first process.

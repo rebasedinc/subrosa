@@ -786,9 +786,9 @@ fn rule_violations_are_coded() {
             "`linker` must name a program",
         ),
         (
-            "[target.\"cfg(unix)\"]\nrunner = [\"wasmtime\"]\n\n[target.\"cfg(windows)\"]\nrunner = []\n",
+            "[target.\"cfg(unix)\"]\nrunner = [\"\"]\n\n[target.\"cfg(windows)\"]\nrunner = []\n",
             "SR1003",
-            "`runner` names the program `wasmtime` with no path\n`runner` must name a program",
+            "`runner` must name a program\n`runner` must name a program",
         ),
         (
             "[target.\"cfg(windows)\"]\nrustflags = [\"-C\", \"target-feature=+crt-static\", \"-Copt-level=3\"]\n",

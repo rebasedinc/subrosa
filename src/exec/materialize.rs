@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{Built, executor, target_dir};
+use super::{Built, executor, runner, target_dir};
 use crate::{
     diagnostic::Diagnostic,
     digest::B3,
@@ -426,8 +426,8 @@ pub struct Run {
     pub libraries: Vec<PathBuf>,
     /// The tools of the toolchain, which `search` puts into `PATH`, on a host that holds the toolchain.
     pub tools: Option<PathBuf>,
-    /// The runner of its target: its program, absolute, and its arguments, which come before
-    /// the program to run.
+    /// The runner of its target: its program, absolute or a name that a start finds in `PATH`, and its arguments, which
+    /// come before the program to run.
     pub runner: Option<(PathBuf, Vec<String>)>,
 }
 
@@ -454,7 +454,7 @@ impl Query for Program {
         let triple = units.units[unit].triple;
         let runner = (exec.runners.iter())
             .find(|runner| request.tool.is_none() && runner.triple == triple)
-            .map(|runner| (runner.program.clone(), runner.args.clone()));
+            .map(|runner| (runner::program(&root.dir, &runner.program), runner.args.clone()));
         Ok(Some(Run {
             path: file.path.clone(),
             env,

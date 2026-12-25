@@ -1646,7 +1646,7 @@ pub(super) const CODES: &[Code] = &[
                       host itself when the project names no runner. This host did not start them. It cannot run a \
                       program of that target, or it lacks the runner. The note gives the error of the host. None of \
                       these tests ran, so none passed. `sr test` also bundles them into a file of the output \
-                      directory. Name a runner by its path, or run the bundle with `sr test --run-bundle` on a host of \
+                      directory. Name or install a runner, or run the bundle with `sr test --run-bundle` on a host of \
                       the target or a host with the runner. The checkout must be the same. A bundle holds no doctest \
                       and no case of a `ui` crate, so run those on a host that builds and runs them.",
     },

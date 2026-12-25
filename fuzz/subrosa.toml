@@ -21,7 +21,13 @@ semver = "=1.0.28"
 subrosa = { path = ".." }
 
 [features]
+# The generator of `tests/fixtures/semver`. No test run builds it.
+semver-oracle = []
 toolchain = ["subrosa/toolchain"]
+
+[crates.semver_oracle]
+kind = "example"
+requires = ["semver-oracle"]
 
 [crates.cfg]
 kind = "fuzz"

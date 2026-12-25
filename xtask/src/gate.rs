@@ -117,16 +117,10 @@ fn source(fix: bool) -> Result<(), String> {
         "clippy (release features)",
         &["-p", "subrosa", "--features", "subrosa/editor"],
     )?;
-    for manifest in &WORKSPACES[1..] {
-        // The fuzz targets require the Unix sanitizer toolchain.
-        if manifest.starts_with("fuzz/") && !cfg!(unix) {
-            continue;
-        }
-        clippy(
-            fix,
-            &format!("clippy {manifest}"),
-            &["--manifest-path", manifest, "--", "-D", "warnings"],
-        )?;
+    // The fuzz targets require the Unix sanitizer toolchain.
+    if cfg!(unix) {
+        let fuzz = "--manifest-path fuzz/Cargo.toml --features semver-oracle -- -D warnings";
+        clippy(fix, "clippy (fuzz)", &fuzz.split(' ').collect::<Vec<_>>())?;
     }
     Ok(())
 }

@@ -7,8 +7,7 @@
         },
         "linkedProjects": [
           "Cargo.toml",
-          "fuzz/Cargo.toml",
-          "tools/semver-oracle/Cargo.toml"
+          "fuzz/Cargo.toml"
         ]
       }
     }

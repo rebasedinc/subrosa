@@ -1,4 +1,4 @@
-//! `tools/semver-oracle` uses the pinned `semver` crate to record Cargo's results for versions and requirements in the crates.io index.
+//! `fuzz/examples/semver_oracle` uses the pinned `semver` crate to record Cargo's results for versions and requirements in the crates.io index.
 //! `tests/fixtures/semver/SOURCE.md` identifies the index revision and fixture counts.
 
 use std::{borrow::Cow, collections::BTreeMap, fs, path::Path};
@@ -8,7 +8,7 @@ use subrosa::format::{
     semver::{Version, VersionReq},
 };
 
-#[path = "../tools/semver-oracle/src/probes.rs"]
+#[path = "../fuzz/examples/semver_oracle/probes.rs"]
 mod probes;
 use probes::{checksum, probes};
 

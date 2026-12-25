@@ -23,6 +23,6 @@ jobs:
           set -euo pipefail
           cargo build --locked --bin sr
           target/debug/sr audit --refresh --format json
-          for lock in Cargo.lock fuzz/Cargo.lock tools/semver-oracle/Cargo.lock; do
+          for lock in Cargo.lock fuzz/Cargo.lock; do
             target/debug/sr audit --offline --file "$lock" --format json
           done

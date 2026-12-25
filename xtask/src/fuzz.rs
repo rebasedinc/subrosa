@@ -34,8 +34,7 @@ pub(crate) fn targets() -> Result<Vec<String>, String> {
 }
 
 /// The fuzz workspace agrees with itself. Each target has a committed corpus, which `sr test kind:fuzz` replays on each
-/// lane. Each corpus has a target. The oracle of the differential target is the exact `semver` that generated
-/// `tests/fixtures/semver`, so the fuzz workspace and `tools/semver-oracle` pin the same version.
+/// lane. Each corpus has a target.
 pub(crate) fn check() -> Result<(), String> {
     eprintln!("── fuzz workspace");
     let declared: BTreeSet<_> = targets()?.into_iter().collect();
@@ -52,28 +51,7 @@ pub(crate) fn check() -> Result<(), String> {
             "fuzz/Cargo.toml declares targets {declared:?}, fuzz/corpus/ has corpora for {corpora:?}"
         ));
     }
-    let pin = |path: &str, table: &str, name: &str| {
-        manifest::read(&root().join(path), |document| {
-            let dependencies = manifest::keyed(document.table(document.root(), table), table)?;
-            let pin = match dependencies {
-                Some(dependencies) => manifest::keyed(document.string(dependencies, name), name)?,
-                None => None,
-            };
-            pin.map(str::to_owned)
-                .ok_or_else(|| format!("no `{name}` in [{table}]"))
-        })
-    };
-    let fuzzed = pin("fuzz/Cargo.toml", "dependencies", "semver")?;
-    let generated = pin("tools/semver-oracle/Cargo.toml", "dependencies", "semver")?;
-    if fuzzed != generated || !fuzzed.starts_with('=') {
-        return Err(format!(
-            "the fuzz workspace pins semver `{fuzzed}` and tools/semver-oracle `{generated}`; both must pin the same exact version"
-        ));
-    }
-    eprintln!(
-        "   {} targets, each with a corpus; oracle semver {fuzzed}",
-        declared.len()
-    );
+    eprintln!("   {} targets, each with a corpus", declared.len());
     Ok(())
 }
 

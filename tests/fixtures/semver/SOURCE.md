@@ -1,7 +1,12 @@
 # SemVer differential fixtures
 
-`tools/semver-oracle` generates these files. Run `cargo run --release --locked -- <index> tests/fixtures/semver`
-from that directory. Expected values come only from the `semver` crate, the implementation of Cargo.
+`fuzz/examples/semver_oracle` generates these files. Expected values come only from the `semver` crate, the
+implementation of Cargo. Run it from the root of the repository:
+
+```sh
+cargo run --release --locked --manifest-path fuzz/Cargo.toml --features semver-oracle --example semver_oracle -- \
+  <index> tests/fixtures/semver
+```
 
 - Index: github.com/rust-lang/crates.io-index at `07449fa4ac1a60d7b0a29fae52889949dd297c68` (2026-09-30)
 - Oracle: `semver` 1.0.28
@@ -11,7 +16,6 @@ from that directory. Expected values come only from the `semver` crate, the impl
 `versions.jsonl` lists the accepted versions in the order of Cargo, then the rejected ones. `reqs.jsonl` records
 the display form of each requirement and a checksum of which probe versions it matches. The probes come from
 the comparators of the requirement, so each boundary is tested. They are in
-`tools/semver-oracle/src/probes.rs`, which `tests/semver_fixtures.rs` includes.
+`fuzz/examples/semver_oracle/probes.rs`, which `tests/semver_fixtures.rs` includes.
 
-Generate the files again after you change the oracle version. `cargo xtask gate` fails unless the differential
-fuzzer pins the same `semver`.
+Generate the files again after you change the oracle version, which `fuzz/Cargo.toml` pins.

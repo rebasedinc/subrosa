@@ -21,7 +21,13 @@ semver = "=1.0.28"
 subrosa = { path = ".." }
 
 [features]
+# The generator of `tests/fixtures/semver`. No test run builds it.
+semver-oracle = []
 toolchain = ["subrosa/toolchain"]
+
+[[example]]
+name = "semver_oracle"
+required-features = ["semver-oracle"]
 
 [lints.rust]
 unexpected_cfgs = { level = "deny", check-cfg = ["cfg(fuzzing)"] }

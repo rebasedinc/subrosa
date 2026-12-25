@@ -157,7 +157,6 @@ Each part first checks the toolchain and components in `rust-toolchain.toml` and
 It reports each version and each environment override it ignores. It also makes these checks:
 
 - Each fuzz target has a committed corpus and each corpus has a target.
-- The fuzz workspace and `tools/semver-oracle` pin the same `semver` version.
 - Each main workspace member inherits the workspace lints.
 - The native and Cargo lockfiles do not change during the run.
 
@@ -200,14 +199,14 @@ The gate reports every failure, disables retries, and treats flaky results as fa
     variable.
   - xtask sets the few flags that it needs explicitly.
 - **Lockfiles.** Each workspace commits its `Cargo.lock`. The workspaces are in `WORKSPACES` in
-  `xtask/src/run.rs`: the main one, `fuzz/`, and `tools/semver-oracle/`. Routine commands use `--locked`. Only
-  `cargo xtask update` changes resolution.
+  `xtask/src/run.rs`: the main one and `fuzz/`. Routine commands use `--locked`. Only `cargo xtask update` changes
+  resolution.
 - **Observation version.** `observation/build.rs` derives `OBSERVATION` from the sources that observe a run.
   When you add such a source, add its path to the list in that file.
 - **Bytes.** `.gitattributes` makes each text file LF and keeps conformance fixtures and fuzz corpora
   byte-exact. rustfmt writes LF.
 - **Generated files** say how to generate them again: `src/cli/width_table.rs`
-  (`cargo xtask unicode <ucd-dir>`), `tests/fixtures/semver/` (`tools/semver-oracle`), and CLI snapshots
+  (`cargo xtask unicode <ucd-dir>`), `tests/fixtures/semver/` (`fuzz/examples/semver_oracle/`), and CLI snapshots
   (`SUBROSA_BLESS=1`). Generated workspaces and benchmark checkouts use a git with no global configuration, a fixed
   identity and fixed dates, and no line-ending conversion.
 - **Nightly capabilities in use.** `-Zsanitizer=address`, owned by `xtask fuzz` and validated by each Unix

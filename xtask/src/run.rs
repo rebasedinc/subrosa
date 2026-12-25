@@ -39,7 +39,7 @@ pub(crate) fn write(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> Result<(
 
 /// The workspace manifests that each routine gate builds. The root manifest comes first.
 /// Each workspace commits its lockfile. Only `cargo xtask update` changes them.
-pub(crate) const WORKSPACES: &[&str] = &["Cargo.toml", "fuzz/Cargo.toml", "tools/semver-oracle/Cargo.toml"];
+pub(crate) const WORKSPACES: &[&str] = &["Cargo.toml", "fuzz/Cargo.toml"];
 
 /// Every Cargo workspace with a committed lockfile, including the standalone comparison tool.
 pub(crate) fn manifests() -> impl Iterator<Item = &'static str> {

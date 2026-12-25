@@ -1,5 +1,5 @@
 # cargo-deny: advisories, licenses, bans, and sources over the locked graph of
-# each member of every workspace (main with xtask, fuzz/, tools/semver-oracle/).
+# each member of every workspace (main with xtask, and fuzz/).
 # The version is pinned in xtask/src/toolchain.rs. `cargo xtask gate` runs
 # `cargo deny --workspace --locked check all`.
 
@@ -63,7 +63,7 @@ allow = ["Unicode-3.0"]
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
-# The fuzz and oracle workspaces depend on subrosa by path, with no version.
+# The fuzz workspace depends on subrosa by path, with no version.
 # Allowed only because every crate here is private (`publish = false`).
 allow-wildcard-paths = true
 highlight = "all"

@@ -1,6 +1,6 @@
 //! Generates the SemVer differential fixtures.
 //!
-//! Usage: `cargo run --release --locked -- <crates.io-index checkout> <output dir>`
+//! `tests/fixtures/semver/SOURCE.md` gives the command. It takes a checkout of the index and the output directory.
 //!
 //! Reads each version (`vers`) and dependency requirement (`deps[].req`) string
 //! in a crates.io index checkout, and adds hand-written edge cases. Records
@@ -122,7 +122,7 @@ const EXTRA_REQS: &[&str] = &[
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let [index, out] = args.as_slice() else {
-        eprintln!("usage: semver-oracle <crates.io-index checkout> <output dir>");
+        eprintln!("usage: semver_oracle <crates.io-index checkout> <output dir>");
         return ExitCode::from(2);
     };
     match run(Path::new(index), Path::new(out)) {

@@ -7024,7 +7024,7 @@ fn a_test_run_takes_its_entropy_from_the_stream_of_its_seed() {
     const SEED: u64 = 0x3f9a_0c1d_2e4b_5a67;
     let scratch = Scratch::new();
     let (_, binary) = marks(&scratch);
-    let toolchain = (scratch.sysroot.clone(), scratch.toolchain().host);
+    let toolchain = (vec![scratch.sysroot.clone()], scratch.toolchain().host);
     let shared = Arc::new(super::Shared::new(scratch.store()));
     let tracer = rt::Runtime::new()
         .unwrap()
@@ -7134,7 +7134,7 @@ fn a_copy_of_a_process_waits_for_no_lock_of_the_loader() {
     };
 
     let scratch = Scratch::new();
-    let toolchain = (scratch.sysroot.clone(), scratch.toolchain().host);
+    let toolchain = (vec![scratch.sysroot.clone()], scratch.toolchain().host);
     let shared = Arc::new(super::Shared::new(scratch.store()));
     let tracer = rt::Runtime::new()
         .unwrap()

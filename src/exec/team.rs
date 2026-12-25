@@ -96,10 +96,7 @@ pub(super) async fn policy(
                 | "aarch64-unknown-linux-gnu"
                 | "x86_64-pc-windows-msvc"
         )
-        && let Some(pin) = &selection.pin
-        && compiler.identity.field("commit-hash") == Some(pin.commit.as_str())
-        && compiler.release == pin.release
-        && !matches!(compiler.identity.basis, Basis::Local { manifest: None, .. })
+        && let Some(manifest) = compiler.manifest
         && let Some(os) = runtime(
             cx,
             &compiler.host,
@@ -111,9 +108,7 @@ pub(super) async fn policy(
         let mut identity = Encoder::new(Domain::Fingerprint);
         identity.digest(&os);
         identity.digest(&compiler.identity.digest());
-        let installed =
-            matches!(compiler.identity.basis, Basis::Installed(_)) && compiler.manifest == Some(pin.manifest);
-        if installed {
+        if matches!(compiler.identity.basis, Basis::Installed(_)) {
             for component in &compiler.installed {
                 identity.str(&component.id());
             }
@@ -121,11 +116,11 @@ pub(super) async fn policy(
             let target = (selection.clone(), compiler.host.clone(), None);
             let library = &cx.get::<crate::toolchain::Target>(&target).await?.library;
             identity.option(library.as_ref(), |e, library| e.digest(&library.digest));
-            let libraries = crate::toolchain::compiler_libraries(cx, sysroot).await?;
+            let libraries = crate::toolchain::compiler_libraries(cx, &compiler.sysroot).await?;
             identity.option(libraries.as_ref(), |e, libraries| e.digest(libraries));
         }
         identity.str(&remote.verifier().to_string());
-        identity.bytes(pin.manifest.as_bytes());
+        identity.bytes(manifest.as_bytes());
         let mut complete = true;
         for subdir in [
             PathBuf::from(if cfg!(windows) { "bin" } else { "lib" }),
@@ -1027,12 +1022,14 @@ impl Build {
                     "the team compiler input policy exceeds its size limit",
                 ));
             }
+            // The sysroot of a view holds links to its base, and a link has its own metadata.
             spec.read_policy = Some(format!(
                 r#"(version 1)(deny default)(import "dyld-support.sb")
 (allow process-exec (literal {compiler})){child}(allow sysctl-read)(allow signal (target self))
 (allow file-map-executable (literal {compiler}){files})
 (allow file-read* (literal {compiler}) (subpath {src}) (subpath {dst}) (subpath {tmp}) (literal "/dev/null"){files})
 (allow file-read-metadata file-test-existence (path-ancestors {src} {dst} {tmp} {tools} {compiler}{parents}))
+(allow file-read-metadata (require-all (subpath {tools}) (vnode-type SYMLINK)))
 (allow file-write* (subpath {dst}) (subpath {tmp}) (literal "/dev/null"))"#
             ));
         }

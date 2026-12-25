@@ -76,8 +76,9 @@ pub(super) const KEYS: &[ConfigKey] = &[
         summary: "The dist of Rust: its URL, by default `https://static.rust-lang.org/dist`, a mirror of it, or a \
                   directory in its layout. `subrosa.lock` records the build toolchain from its channel \
                   manifest. subrosa installs that toolchain from the dist when no machine key names it and rustup \
-                  holds no `rustc` of it with the standard library of each target and each component of the root \
-                  `[toolchain] components`. An empty value names none",
+                  holds no `rustc` of it with the standard library of the host and each component of the root \
+                  `[toolchain] components`. A toolchain of rustup takes only the standard library of another target \
+                  from the dist. An empty value names none",
         env: Some("SUBROSA_DIST"),
     },
     ConfigKey {

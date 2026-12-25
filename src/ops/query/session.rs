@@ -704,7 +704,7 @@ impl Session {
         };
         // `Install` gives components only for a selection with a pin.
         let manifest = selection.pin.as_ref()?.manifest;
-        if crate::toolchain::held(store, manifest, &components).is_dir() {
+        if crate::toolchain::held(store, (None, manifest, &components)).is_dir() {
             return None;
         }
         let (ended, waits) = rt::channel();

@@ -486,9 +486,9 @@ async fn roots(runtime: &rt::Context, store: &Store, env: &Variables) -> Roots {
         }
     }
     // A view of a toolchain holds the components that its lock names, and their files.
-    let sysroots = format!("{}/sysroots/", crate::store::TOOLCHAINS);
+    let areas = ["sysroots", "borrowed"].map(|area| format!("{}/{area}/", crate::store::TOOLCHAINS));
     let views: Vec<(PathBuf, i64, bool)> = (roots.items.iter())
-        .filter(|(name, _)| name.starts_with(&sysroots))
+        .filter(|(name, _)| areas.iter().any(|area| name.starts_with(area)))
         .map(|(name, &used)| (store.root().join(name), used, roots.live.contains(name)))
         .collect();
     let held = store.clone();

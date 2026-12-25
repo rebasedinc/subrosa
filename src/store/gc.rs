@@ -1867,7 +1867,7 @@ impl Scanning<'_> {
         let parts = (self.scan.entries(&files).into_iter())
             .filter(|dir| !temporary(dir))
             .map(|dir| format!("files/{dir}"));
-        for part in parts.chain(["sysroots", "components", "manifests", "drivers"].map(str::to_owned)) {
+        for part in parts.chain(["sysroots", "borrowed", "components", "manifests", "drivers"].map(str::to_owned)) {
             let dir = toolchains.join(&part);
             for entry in self
                 .scan

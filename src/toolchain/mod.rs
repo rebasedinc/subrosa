@@ -83,7 +83,8 @@ pub struct Toolchain {
     pub capabilities: Capabilities,
     /// The components of its sysroot that subrosa installed, sorted by ID. Empty for another toolchain.
     pub installed: Vec<Component>,
-    /// The SHA-256 of the channel manifest of `installed`, which keys each view of them. `None` for another toolchain.
+    /// The SHA-256 of the channel manifest of the lock when it names this toolchain. It gives each part of a view: each of
+    /// `installed`, and each library that a sysroot of rustup lacks.
     pub manifest: Option<Sha256>,
 }
 
@@ -105,11 +106,11 @@ impl Toolchain {
             .map(|name| Path::new(name).display())
     }
 
-    /// SR2003 for the standard library of `target`, which it lacks.
-    pub(crate) fn lacks(&self, target: &str) -> Diagnostic {
+    /// SR2003 for the standard library of `target`, which it lacks. `dist` tells whether a dist was there to give it.
+    pub(crate) fn lacks(&self, target: &str, dist: bool) -> Diagnostic {
         let name = match &self.origin {
-            Origin::Installed(name) => return install::lacks(name, "rust-std", target),
-            Origin::Local(name) => name,
+            Origin::Local(name) if !dist || self.manifest.is_none() => name,
+            Origin::Installed(name) | Origin::Local(name) => return install::lacks(name, "rust-std", target),
         };
         let help = match self.rustup() {
             Some(toolchain) => format!("run `rustup target add {target} --toolchain {toolchain}`"),
@@ -208,9 +209,8 @@ pub struct Selection {
     /// The record of the build toolchain in `subrosa.lock`. subrosa installs the toolchain that it names,
     /// unless a machine key names a local toolchain for it, or rustup holds it.
     pub pin: Option<lock::Toolchain>,
-    /// The targets of the root `[toolchain]` `targets` and `std`, and the target of a request
-    /// (`plan::Request::selection`), sorted. A sysroot of rustup serves the selection only with the standard library of
-    /// each.
+    /// The targets of the root `[toolchain]` `targets` and `std`, sorted. A trial, which has no lock record, takes a
+    /// sysroot of rustup only with the standard library of each.
     pub std: Vec<String>,
     /// The root `[toolchain]` `components`, sorted, which a sysroot of rustup must hold too.
     pub components: Vec<String>,
@@ -249,7 +249,8 @@ pub(crate) async fn platform(
 
 /// The `rustc` and the sysroot of a build of `toolchain` for targets of the facts `targets`, with the installed `tools`.
 /// The view of an installed toolchain holds the standard library of each target, `tools`, and each component of
-/// [`Install`] other than the standard library of the host. For another toolchain, its own.
+/// [`Install`] other than the standard library of the host. A toolchain of rustup gives its own sysroot, and a view of it
+/// when a library of `targets` or `tools` is not there.
 ///
 /// # Errors
 ///
@@ -260,24 +261,39 @@ pub(crate) async fn paths<'f>(
     targets: impl Iterator<Item = &'f Facts>,
     tools: &[Component],
 ) -> Result<(PathBuf, PathBuf), Failure> {
-    let Some(manifest) = toolchain.manifest else {
-        return Ok((toolchain.rustc.clone(), toolchain.sysroot.clone()));
-    };
     let installed = toolchain
         .installed
         .iter()
         .filter(|component| component.name != "rust-std");
     let libraries = targets.filter_map(|facts| facts.library.as_ref()?.component.clone());
-    let mut set: Vec<Component> = (installed.cloned().chain(libraries))
-        .chain(tools.iter().cloned())
-        .collect();
-    set.sort_by_cached_key(Component::id);
-    set.dedup();
-    let view = (*cx.get::<Sysroot>(&(manifest, set)).await?).clone();
+    let set = (installed.cloned().chain(libraries)).chain(tools.iter().cloned());
+    let view = view(cx, toolchain, set.collect()).await?;
     Ok((
         view.join("bin").join(toolchain.rustc.file_name().unwrap_or_default()),
         view,
     ))
+}
+
+/// The sysroot of `toolchain` with the components `set` of the channel manifest of the lock: its own with none of them.
+async fn view(cx: &mut Cx<'_>, toolchain: &Toolchain, mut set: Vec<Component>) -> Result<PathBuf, Failure> {
+    let Some(manifest) = toolchain.manifest.filter(|_| !set.is_empty()) else {
+        return Ok(toolchain.sysroot.clone());
+    };
+    set.sort_by_cached_key(Component::id);
+    set.dedup();
+    let base = match toolchain.origin {
+        Origin::Installed(_) => None,
+        Origin::Local(_) => {
+            let listed = toolchain.sysroot.join("lib/rustlib/components");
+            let mut e = Encoder::new(Domain::Toolchain);
+            e.digest(&toolchain.identity.digest());
+            e.option(cx.get::<Digest>(&listed).await?.as_ref().as_ref(), |e, listed| {
+                e.digest(listed)
+            });
+            Some((toolchain.sysroot.clone(), e.finish()))
+        }
+    };
+    Ok((*cx.get::<Sysroot>(&(base, manifest, set)).await?).clone())
 }
 
 /// A part of a toolchain beside `rustc`.
@@ -354,8 +370,8 @@ pub(crate) async fn rustfmt(cx: &mut Cx<'_>, selection: &Selection, toolchain: &
     }
 }
 
-/// Resolve declared components and the runtime libraries of additional targets for a managed view.
-/// Leave mapped and borrowed installations unchanged.
+/// Resolve declared components and the runtime libraries of additional targets for a view. A toolchain of rustup takes
+/// only each library that it lacks, because it holds each declared component ([`discover::rustup`]).
 ///
 /// # Errors
 ///
@@ -367,12 +383,21 @@ pub(crate) async fn declared<'a>(
     settings: Option<&'a crate::project::Toolchain>,
     targets: impl IntoIterator<Item = &'a str>,
 ) -> Result<Vec<Component>, Failure> {
-    let (Some(pin), Origin::Installed(name)) = (&selection.pin, &toolchain.origin) else {
+    let Some(pin) = selection.pin.as_ref().filter(|_| toolchain.manifest.is_some()) else {
         return Ok(Vec::new());
     };
     let std = settings.into_iter().flat_map(|s| s.std.iter().map(String::as_str));
-    let components = settings.map_or(&[][..], |s| &s.components);
-    extras(cx, pin, name, &toolchain.host, std.chain(targets), components).await
+    let (name, components) = match &toolchain.origin {
+        Origin::Installed(name) => (name, settings.map_or(&[][..], |s| &s.components)),
+        Origin::Local(name) => (name, &[][..]),
+    };
+    let mut supplied = Vec::new();
+    for target in std.chain(targets) {
+        if facts::supplied(cx, toolchain, portable::split(target)?.0).await? {
+            supplied.push(target);
+        }
+    }
+    extras(cx, pin, name, &toolchain.host, supplied.into_iter(), components).await
 }
 
 /// Resolve each target library and requested tool before installing any of them.
@@ -463,10 +488,10 @@ pub(crate) fn lacked_std(
     Some((note, help))
 }
 
-/// Stored components of installed `toolchain` for `selection`, needed by host builds, by builds for the `targets` of
+/// Stored components of `toolchain` for `selection`, needed by host builds, by builds for the `targets` of
 /// the root `[toolchain]` of `settings`, and by its declared components ([`declared`]). Includes each component of
 /// [`Install`] and each standard library from the lock-pinned manifest. Runs no `rustc` (`sr fetch`). Gives their
-/// count: none for a toolchain that subrosa did not install.
+/// count: none for a toolchain of rustup that lacks no library.
 ///
 /// # Errors
 ///
@@ -477,9 +502,6 @@ pub(crate) async fn acquire(
     selection: &Selection,
     settings: &crate::project::Settings,
 ) -> Result<usize, Failure> {
-    let (Some(pin), Origin::Installed(_)) = (&selection.pin, &toolchain.origin) else {
-        return Ok(0);
-    };
     let mut set = toolchain.installed.clone();
     let targets = settings
         .toolchain
@@ -498,7 +520,7 @@ pub(crate) async fn acquire(
     set.sort_by_cached_key(Component::id);
     set.dedup();
     let count = set.len();
-    cx.get::<Sysroot>(&(pin.manifest, set)).await?;
+    view(cx, toolchain, set).await?;
     Ok(count)
 }
 
@@ -517,10 +539,10 @@ pub(crate) struct Installing(pub(crate) Option<rt::Receiver<()>>);
 pub(crate) async fn prepare(
     runtime: &rt::Context,
     (net, store, dist): (&Net, &Store, &Location),
-    components: (Sha256, &[Component]),
+    (manifest, components): (Sha256, &[Component]),
     counts: &crate::engine::Counts,
 ) -> Result<(), Failure> {
-    let (view, _) = install::view(runtime, (net, store, dist), components, counts).await?;
+    let (view, _) = install::view(runtime, (net, store, dist), (None, manifest, components), counts).await?;
     let rustc = view.join("bin").join(discover::RUSTC);
     let noted = crate::sys::fs::metadata(&rustc)
         .ok()
@@ -973,6 +995,14 @@ impl Query for Find {
         });
         let found = (components.as_str(), wrappers.as_slice());
         let capabilities = Capabilities::of(&release, date, &host, found);
+        // The channel manifest of the lock names an installed toolchain, and one of rustup with the same compiler.
+        let named = |pin: &&lock::Toolchain| match &identity.basis {
+            Basis::Installed(_) => true,
+            Basis::Local { manifest, .. } => {
+                manifest.is_some() && pin.release == release && identity.field("commit-hash") == Some(&*pin.commit)
+            }
+        };
+        let manifest = selection.pin.as_ref().filter(named).map(|pin| pin.manifest);
         Ok(Toolchain {
             origin: located.origin,
             rustc: located.rustc,
@@ -981,11 +1011,7 @@ impl Query for Find {
             release,
             host,
             capabilities,
-            manifest: selection
-                .pin
-                .as_ref()
-                .map(|pin| pin.manifest)
-                .filter(|_| !installed.is_empty()),
+            manifest,
             installed,
         })
     }

@@ -225,7 +225,10 @@ impl Exec<'_> {
     /// The tracer of the runs of the build (see [`tracer`]).
     pub(super) async fn take_tracer(&self, runtime: &rt::Context) -> Result<Tracer, Failed> {
         let entered = self.xcode.as_ref().map(|xcode| xcode.developer.clone());
-        let toolchain = (self.sysroot.clone(), self.toolchain_host.clone());
+        let toolchain = (
+            vec![self.sysroot.clone(), self.base.clone()],
+            self.toolchain_host.clone(),
+        );
         let mut tracer = tracer(runtime, Arc::clone(&self.shared), toolchain, (entered, &self.host)).await?;
         tracer.sdk = self.xcode.is_some() && self.given(DEVELOPER_DIR).is_none();
         // A nested Cargo opens the locks of its home and its record of the last uses to read and to write. They decide
@@ -251,7 +254,7 @@ impl Exec<'_> {
 pub(super) fn tracer<'r>(
     runtime: &'r rt::Context,
     shared: Arc<Shared>,
-    (sysroot, toolchain_host): (PathBuf, String),
+    (sysroots, toolchain_host): (Vec<PathBuf>, String),
     (entered, host): (Option<PathBuf>, &[(OsString, OsString)]),
 ) -> impl Future<Output = Result<Tracer, Failed>> + use<'r> {
     let path = (host.iter().find(|(name, _)| name.to_str().is_some_and(is_path)))
@@ -260,7 +263,7 @@ pub(super) fn tracer<'r>(
     async move {
         let library = library(runtime, &shared, &toolchain_host).await?;
         let store = shared.store.path("");
-        let (prefixes, embedded) = runtime.blocking(0, move || prefixes(&store, &sysroot)).await;
+        let (prefixes, embedded) = runtime.blocking(0, move || prefixes(&store, &sysroots)).await;
         Ok(Tracer {
             library,
             prefixes,
@@ -372,7 +375,7 @@ pub(crate) fn probing(budget: &rt::Budget) -> Option<Probing> {
         drop(std::fs::remove_dir_all(&dir));
         return None;
     }
-    let (prefixes, embedded) = prefixes(&dir, &dir);
+    let (prefixes, embedded) = prefixes(&dir, &[]);
     let tracer = Tracer {
         library,
         prefixes,
@@ -487,15 +490,17 @@ async fn write(
 }
 
 /// The prefixes that each trace leaves out: the store, the private directory, the temporary directory of each run, the
-/// keyed sysroot, the kernel filesystems of Unix, and the private directory of the machine admission, each also by its
+/// keyed sysroots, the kernel filesystems of Unix, and the private directory of the machine admission, each also by its
 /// real path. Gives the lines, and the names that a path can embed and stay out ([`Tracer::skips`]): those of the
 /// store, and the `lib/rustlib/` of the sysroot. A sysroot such as `/usr` is too short a name to embed, so only its
 /// `lib/rustlib/` is one.
-fn prefixes(store: &Path, sysroot: &Path) -> (String, Vec<String>) {
+fn prefixes(store: &Path, sysroots: &[PathBuf]) -> (String, Vec<String>) {
     let mut lines = Vec::new();
     spelled(store, &mut lines);
     let stores = lines.len();
-    spelled(sysroot, &mut lines);
+    for sysroot in sysroots {
+        spelled(sysroot, &mut lines);
+    }
     let embedded = (lines[..stores].iter().cloned())
         .chain(lines[stores..].iter().map(|line| format!("{line}lib/rustlib/")))
         .collect();
@@ -513,7 +518,7 @@ fn prefixes(store: &Path, sysroot: &Path) -> (String, Vec<String>) {
         spelled(root, &mut lines);
     }
     #[cfg(windows)]
-    for path in [store, sysroot].into_iter().chain(admission.as_deref()) {
+    for path in (std::iter::once(store).chain(sysroots.iter().map(PathBuf::as_path))).chain(admission.as_deref()) {
         native(path, &mut lines);
     }
     (lines.join("\n"), embedded)

@@ -1331,19 +1331,18 @@ fn sr_installs_the_toolchain_that_its_lock_records() {
 
 /// Contract (first-use spec, "The toolchain on the machine"): when rustup installed the release that `subrosa.lock`
 /// records, subrosa uses that sysroot, installs no toolchain, and sends no request. The sysroot serves only when its
-/// `rustc -vV` names the release, the commit, and the host of the record, when it holds the distribution manifest of
-/// rustup, and when it lists each root `[toolchain] std` target and the standard library of a requested target. A
+/// `rustc -vV` names the release, the commit, and the host of the record, and when it holds the distribution manifest of
+/// rustup. It also serves a root `[toolchain] std` target and a requested target whose standard library it lacks. A
 /// sysroot of the minimal profile of rustup, with no `rustfmt` and no `clippy`, serves with no download, also where the
 /// manifest of rustup offers both. `sr fmt` then stops with SR2005, and its help gives the command of rustup that adds
 /// `rustfmt`. Otherwise subrosa installs the toolchain. subrosa writes nothing below `RUSTUP_HOME`. `sr lock` keeps the
 /// record of the dist, and `sr update` moves it to a newer release. Catches a match by the directory name, a discovery
-/// cached by the path of the sysroot, a sysroot that lacks a declared standard library or the standard library of a
-/// requested target, a download for a tool that the build does not run, a missing tool with no code or no command, an
-/// unreadable list of components that fails the command, and a write into rustup. Also catches a discovery that joins
-/// `has_local`, so `sr update` keeps the release that rustup holds. Oracle: the paths of the fixture home, the fields of
-/// the fixture `rustc -vV`, the fixture manifests of rustup and their tables of `rustfmt` and `clippy`, the command of
-/// rustup, the SHA-256 of the fixture manifest of the dist, the newer release that the test writes into the dist, and
-/// the log of the dist.
+/// cached by the path of the sysroot, a second toolchain for one standard library, a download for a tool that the build
+/// does not run, a missing tool with no code or no command, an unreadable list of components that fails the command, and
+/// a write into rustup. Also catches a discovery that joins `has_local`, so `sr update` keeps the release that rustup
+/// holds. Oracle: the paths of the fixture home, the fields of the fixture `rustc -vV`, the fixture manifests of rustup
+/// and their tables of `rustfmt` and `clippy`, the command of rustup, the SHA-256 of the fixture manifest of the dist,
+/// the newer release that the test writes into the dist, and the log of the dist.
 #[cfg(unix)]
 #[test]
 fn sr_uses_the_sysroot_that_rustup_installed_for_the_locked_release() {
@@ -1538,18 +1537,17 @@ fn sr_uses_the_sysroot_that_rustup_installed_for_the_locked_release() {
     )
     .unwrap();
     fs::write(rustlib.join("components"), &components).unwrap();
-    // A declared standard library that the sysroot lacks selects the install.
+    // A declared standard library that the sysroot lacks changes no toolchain, and neither does that of a requested
+    // target: a build takes the library alone from the dist.
     write("1.99.1", "std = [\"x86_64-unknown-test\"]\n");
     let found = sr(&["--format", "json", "query", "toolchain"]);
-    assert!(found.starts_with(&head("installed", "1.99.1", None)), "{found}");
+    assert!(found.starts_with(&head("local", "1.99.1", Some(&sysroot))), "{found}");
     write("1.99.1", "");
-    // So does a requested target whose standard library the sysroot lacks, as the install gives that library to the
-    // build: the `rustc` of rustup probes no fact of the target.
     fs::create_dir_all(project.join("src")).unwrap();
     fs::write(project.join("src/lib.rs"), "").unwrap();
     sr(&["build", "--plan", "--target", "x86_64-unknown-test"]);
     let probed = fs::read_to_string(&ran).unwrap();
-    assert!(!probed.contains("--target x86_64-unknown-test"), "{probed}");
+    assert!(probed.contains("--target x86_64-unknown-test"), "{probed}");
     fs::remove_dir_all(project.join("src")).unwrap();
     // A list of components that does not read is no candidate, and no error: the install serves.
     let unreadable = |mode: u32| {

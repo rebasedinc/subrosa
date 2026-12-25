@@ -1,6 +1,7 @@
 # Build for another target
 
 Choose a deployment target. Subrosa prepares the required Rust libraries.
+It downloads only the missing library when rustup holds the toolchain, and leaves rustup unchanged.
 
 1. In a trusted project, build for ARM64 Linux with glibc 2.17 as the minimum version.
    For the demo, use `tests/fixtures/portable` in the Subrosa repository.

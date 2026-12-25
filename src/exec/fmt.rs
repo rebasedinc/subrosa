@@ -199,7 +199,7 @@ async fn check(
             trace::tracer(
                 runtime,
                 Arc::clone(&shared),
-                (toolchain.sysroot.clone(), toolchain.host.clone()),
+                (vec![toolchain.sysroot.clone()], toolchain.host.clone()),
                 (entered, &host),
             )
             .await?,

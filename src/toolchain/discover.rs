@@ -98,7 +98,16 @@ pub(crate) async fn trial(cx: &mut Cx<'_>, selected: &Path, selection: &Selectio
         rustup: None,
         ..selection.clone()
     };
-    Ok(rustup(cx, &selection).await?.map(|located| located.sysroot))
+    let Some(located) = rustup(cx, &selection).await? else {
+        return Ok(None);
+    };
+    // With no lock record, no channel manifest gives a library that the sysroot lacks.
+    for target in &selection.std {
+        if super::facts::borrowed(cx, &located.sysroot, target).await?.is_none() {
+            return Ok(None);
+        }
+    }
+    Ok(Some(located.sysroot))
 }
 
 /// The toolchain of [`local`], else that of [`rustup`].
@@ -114,8 +123,8 @@ pub(super) async fn local_or_rustup(cx: &mut Cx<'_>, selection: &Selection) -> R
 }
 
 /// The sysroot that rustup installed for the lock record of `selection`, when it holds `rustc`, the standard library of
-/// the host, and each part of `selection`: the root `[toolchain]` `components`, and the standard library of each root
-/// target and of the target of the request. The candidates are the toolchain of the release, then
+/// the host, and each of the root `[toolchain]` `components`. A view gives a build the standard library of another target
+/// that it lacks ([`super::paths`]). The candidates are the toolchain of the release, then
 /// that of the channel of the record, then a stable `<major>.<minor>`, each for the host. So one release has one sysroot.
 /// A candidate serves when its `rustc -vV` names the release, the commit, and the host of the record, and when rustup
 /// installed it from a dist: a linked toolchain holds no distribution manifest. rustup rewrites that manifest, so its
@@ -173,9 +182,10 @@ pub(super) async fn rustup(cx: &mut Cx<'_>, selection: &Selection) -> Result<Opt
             .map(|bytes| String::from_utf8_lossy(bytes))
             .unwrap_or_default();
         let [rustc, library, ..] = install::COMPONENTS;
-        let mut parts = std::iter::once(rustc).chain(selection.components.iter().map(String::as_str));
-        let mut libraries = std::iter::once(host.as_str()).chain(selection.std.iter().map(String::as_str));
-        if !(parts.all(|part| holds(&listed, part, &host)) && libraries.all(|target| holds(&listed, library, target))) {
+        let mut parts = [rustc, library]
+            .into_iter()
+            .chain(selection.components.iter().map(String::as_str));
+        if !parts.all(|part| holds(&listed, part, &host)) {
             continue;
         }
         return Ok(Some(located));

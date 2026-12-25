@@ -224,7 +224,8 @@ pub(crate) async fn configure(
         }
         return Ok(());
     }
-    let bundled = musl || toolchain.manifest.is_some() && mingw(triple);
+    // A supplied library brings `rust-mingw` ([`super::declared`]). A sysroot of rustup with the library has none.
+    let bundled = musl || mingw(triple) && super::facts::supplied(cx, toolchain, triple).await?;
     if floor.is_none() && !bundled {
         if let Some((path, flags)) = sdk(cx, toolchain, triple).await? {
             let program = cx.intern(path.to_str().ok_or_else(|| fail("the linker path is not UTF-8"))?)?;

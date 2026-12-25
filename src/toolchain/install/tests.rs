@@ -8,7 +8,7 @@ use super::{Item, Record, Sysroot, no_dist, read};
 use crate::{
     diagnostic::Diagnostic,
     digest::Sha256,
-    engine::{Engine, inputs::Variables},
+    engine::{Engine, Query, inputs::Variables},
     project::config::{Origin, Setting, Settings},
     source::{Credentials, Origins},
     store::Store,
@@ -28,10 +28,10 @@ const DATE: &str = "2026-10-15";
 const MANIFEST: &[u8] = b"manifest-version = \"2\"\ndate = \"2026-10-15\"\n";
 
 /// The key of the view of `components` in `store`: the SHA-256 of [`MANIFEST`], which it keeps in `store`, and them.
-fn keyed(store: &Path, components: Vec<Component>) -> (Sha256, Vec<Component>) {
+fn keyed(store: &Path, components: Vec<Component>) -> <Sysroot as Query>::Key {
     let digest = Sha256::of(MANIFEST);
     Store::new(store.to_path_buf()).keep_manifest(digest, MANIFEST);
-    (digest, components)
+    (None, digest, components)
 }
 
 /// The files that rustup writes in `lib/rustlib` for `components`, each as `(<name>, <archive>)` in the order of their

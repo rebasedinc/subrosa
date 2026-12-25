@@ -238,26 +238,27 @@ impl Request {
 
     /// The toolchain selection of the request in the project at `root`. An MSRV context selects the
     /// toolchain of its `rust-version` that `subrosa.lock` records, or a local toolchain of that name. A
-    /// request with a sanitizer selects the toolchain of the `nightly` role. A sysroot of rustup serves the request
-    /// only with the standard library of its target ([`selected`]).
+    /// request with a sanitizer selects the toolchain of the `nightly` role.
     ///
     /// # Errors
     ///
     /// The errors of the selection. For an MSRV context, SR2001 with no such toolchain, and SR2006 for a toolchain of
     /// another release: a newer compiler proves no minimum. The errors of [`nightly`].
     pub(crate) async fn selection(&self, cx: &mut Cx<'_>, root: &Root) -> Result<Selection, Failure> {
-        let target = self.triple()?;
+        // A bad glibc floor stops the request before a download.
+        self.triple()?;
         if self.sanitizer.is_some() {
-            return nightly(cx, root, target).await;
+            return nightly(cx, root).await;
         }
+        let selected = (*cx.get::<Selected>(root).await?).clone();
         let Some(bound) = &self.msrv else {
-            return selected(cx, root, target).await;
+            return Ok(selected);
         };
         let selection = Selection {
             channel: Some(bound.to_string()),
             pin: (*cx.get::<resolve::Minimum>(&(root.clone(), bound.clone())).await?).clone(),
             rustup: None,
-            ..selected(cx, root, target).await?
+            ..selected
         };
         let missing = || {
             Diagnostic::error("SR2001", format!("no toolchain for `rust-version` {bound}"))
@@ -293,36 +294,23 @@ impl Request {
     }
 }
 
-/// The selection of the project at `root` for a build of `target`. A sysroot of rustup serves it only with the
-/// standard library of `target`, as the install gives that library to the build.
-async fn selected(cx: &mut Cx<'_>, root: &Root, target: Option<&str>) -> Result<Selection, Failure> {
-    let mut selection = (*cx.get::<Selected>(root).await?).clone();
-    let host = toolchain::host();
-    if let Some(target) =
-        target.filter(|&target| Some(target) != host.as_deref() && !selection.std.iter().any(|held| held == target))
-    {
-        selection.std.push(target.to_owned());
-        selection.std.sort_unstable();
-    }
-    Ok(selection)
-}
-
-/// The selection of the `nightly` role of the project at `root` for a build of `target`: the build toolchain when its
-/// channel is a nightly. Else the `[toolchain.nightly]` record of `subrosa.lock` for the input `[toolchain] nightly`, or
-/// a local toolchain that a machine key names for it.
+/// The selection of the `nightly` role of the project at `root`: the build toolchain when its channel is a nightly. Else
+/// the `[toolchain.nightly]` record of `subrosa.lock` for the input `[toolchain] nightly`, or a local toolchain that a
+/// machine key names for it.
 ///
 /// # Errors
 ///
 /// SR2001 with no toolchain for the role, SR2007 for a toolchain that is no nightly, and the errors of the record.
-async fn nightly(cx: &mut Cx<'_>, root: &Root, target: Option<&str>) -> Result<Selection, Failure> {
+async fn nightly(cx: &mut Cx<'_>, root: &Root) -> Result<Selection, Failure> {
     let outline = cx.get::<Load>(root).await?;
+    let selected = (*cx.get::<Selected>(root).await?).clone();
     let selection = match crate::project::nightly(outline.settings.toolchain.as_ref()) {
-        None => selected(cx, root, target).await?,
+        None => selected,
         Some(input) => Selection {
             channel: Some(input.to_owned()),
             pin: (*cx.get::<resolve::Nightly>(root).await?).clone(),
             rustup: None,
-            ..selected(cx, root, target).await?
+            ..selected
         },
     };
     let channel = selection.channel.clone().unwrap_or_default();
@@ -1211,7 +1199,7 @@ impl Query for DomainFeatures {
     ) -> Result<DomainSets, Failure> {
         // No edge leaves the scope of its node, so the sets of a scope come from its roots alone. A build reads no
         // tree of a test, an example, or a bench. The walk downloads each tree that the store lacks.
-        let selection = selected(cx, root, Some(triple)).await?;
+        let selection = cx.get::<Selected>(root).await?;
         let mut walk = Walk::new(cx, root, (&selection, (Some(triple), None), None), true).await?;
         let mut trees = Trees::new(cx, root).await;
         if *defaults {

@@ -7,6 +7,7 @@
 //!   files/<2 hex>/<62 hex>[-x]    each file once, by the BLAKE3 of its bytes; -x marks an executable
 //!   components/<id>               the record of one component, and <id>.lock, its crash-released lock
 //!   sysroots/<32 hex>/            a view: the sysroot of one set of components of one channel manifest
+//!   borrowed/<32 hex>/            a view: a sysroot of rustup with the libraries that it lacks ([`Base`])
 //!   rates/                        the notes of the rate of the link to each dist, and of the decode of xz
 //! ```
 //!
@@ -79,9 +80,13 @@ pub(crate) enum Item {
 /// The record of one component: each path of its sysroot with its item, sorted by path.
 pub(crate) type Record = Vec<(String, Item)>;
 
-/// An installed component set's sysroot, keyed by the SHA-256 of its channel manifest and by sorted component IDs. The
-/// store holds that manifest, because the set comes from it. The first requester creates its
-/// view in `sysroots/`. Missing components install concurrently. The engine computes one query at a time, so each
+/// A sysroot that rustup installed and that a view completes: its path, and a digest that changes with its compiler and
+/// with its list of parts. The view links each entry of it and writes nothing there.
+pub(crate) type Base = (PathBuf, B3);
+
+/// An installed component set's sysroot, keyed by the base that it completes, by the SHA-256 of its channel manifest, and
+/// by sorted component IDs. The store holds that manifest, because the set comes from it. The first requester creates its
+/// view. Missing components install concurrently. The engine computes one query at a time, so each
 /// install uses an [`install`] job instead of a query. One process makes each view, under its crash-released lock,
 /// and each other one waits for it. A new set makes a new view. A warm run checks its recorded file stamps.
 #[derive(Debug)]
@@ -89,21 +94,21 @@ pub(crate) struct Sysroot;
 
 impl Query for Sysroot {
     const NAME: &'static str = "Sysroot";
-    type Key = (Sha256, Vec<Component>);
+    type Key = (Option<Base>, Sha256, Vec<Component>);
     type Value = PathBuf;
 
-    async fn compute(cx: &mut Cx<'_>, (manifest, components): &Self::Key) -> Result<PathBuf, Failure> {
+    async fn compute(cx: &mut Cx<'_>, (base, manifest, components): &Self::Key) -> Result<PathBuf, Failure> {
         let (store, place) = installer(cx).await?;
         let Some((net, dist)) = place else {
             // The check that made the view verified it.
-            let view = held(&store, *manifest, components);
+            let view = held(&store, (base.as_ref(), *manifest, components));
             let found = cx.get::<PathKind>(&view).await?.is_some();
             return found.then_some(view).ok_or_else(|| vec![no_dist()]);
         };
         let (view, paths) = view(
             cx.runtime(),
             (&net, &store, &dist),
-            (*manifest, components),
+            (base.as_ref(), *manifest, components),
             cx.counts(),
         )
         .await?;
@@ -114,7 +119,7 @@ impl Query for Sysroot {
     }
 }
 
-/// The view of `components`, sorted by ID, of the channel manifest whose SHA-256 is `manifest`, in `store` (see
+/// The view of `components`, sorted by ID, of the channel manifest whose SHA-256 is `manifest`, on `base`, in `store` (see
 /// [`Sysroot`]). Each component that the store lacks installs at once from `dist`, and one process makes the view under
 /// its crash-released lock.
 ///
@@ -124,23 +129,27 @@ impl Query for Sysroot {
 pub(crate) async fn view(
     runtime: &rt::Context,
     (net, store, dist): (&Net, &Store, &Location),
-    (manifest, components): (Sha256, &[Component]),
+    (base, manifest, components): (Option<&Base>, Sha256, &[Component]),
     counts: &Counts,
 ) -> Result<(PathBuf, Vec<PathBuf>), Failure> {
-    let view = held(store, manifest, components);
-    let sysroots = store.toolchains("sysroots");
+    let view = held(store, (base, manifest, components));
     let failed = |error: io::Error| vec![stored(&error)];
-    fs::create_dir_all(&sysroots).at(&sysroots).map_err(failed)?;
+    let views = view.parent().unwrap_or(&view);
+    fs::create_dir_all(views).at(views).map_err(failed)?;
     let lock = archive::exclusive(runtime, &view, |_| false)
         .await
         .at(&view)
         .map_err(failed)?;
-    let bytes = store.manifest(&manifest).ok_or_else(|| {
+    let missing = || {
         failed(io::Error::new(
             io::ErrorKind::NotFound,
             format!("the channel manifest {manifest} is missing"),
         ))
-    })?;
+    };
+    let bytes = match base {
+        Some(_) => Vec::new(),
+        None => store.manifest(&manifest).ok_or_else(missing)?,
+    };
     let ids: Vec<_> = components.iter().map(Component::id).collect();
     if let Some(lock) = &lock {
         crate::store::name_components(lock, &ids).at(&view).map_err(failed)?;
@@ -154,7 +163,7 @@ pub(crate) async fn view(
     for (component, record) in components.iter().zip(rt::all(installs.collect()).await) {
         records.push((component.clone(), record.map_err(|error| vec![error])?));
     }
-    let (store, dir) = (store.clone(), view.clone());
+    let (store, dir, base) = (store.clone(), view.clone(), base.map(|(base, _)| base.clone()));
     let paths = runtime
         .blocking(0, move || {
             let mut paths: Vec<_> = ids.iter().map(|id| parent.join(id)).collect();
@@ -173,25 +182,38 @@ pub(crate) async fn view(
                 paths.push(path);
                 Ok(())
             })?;
-            rustup_files(&dir.join("lib/rustlib"), (&bytes, &records), |path, expected| {
-                if complete {
-                    complete = match fs::File::open(path) {
-                        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
-                        result => {
-                            let file = result.at(path)?;
-                            let mut bytes = Vec::with_capacity(expected.len());
-                            file.take((expected.len() as u64).saturating_add(1))
-                                .read_to_end(&mut bytes)
-                                .at(path)?;
-                            bytes == expected
-                        }
-                    };
-                }
-                paths.push(path.to_owned());
-                Ok(())
-            })?;
+            match &base {
+                None => rustup_files(&dir.join("lib/rustlib"), (&bytes, &records), |path, expected| {
+                    if complete {
+                        complete = match fs::File::open(path) {
+                            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                            result => {
+                                let file = result.at(path)?;
+                                let mut bytes = Vec::with_capacity(expected.len());
+                                file.take((expected.len() as u64).saturating_add(1))
+                                    .read_to_end(&mut bytes)
+                                    .at(path)?;
+                                bytes == expected
+                            }
+                        };
+                    }
+                    paths.push(path.to_owned());
+                    Ok(())
+                }),
+                Some(base) => parts(base, |path, own| {
+                    let (held, source) = (dir.join(path), base.join(path));
+                    if !own {
+                        complete = complete && fs::symlink_metadata(held).is_ok();
+                        return Ok(());
+                    }
+                    let length = |path: &Path| fs::metadata(path).ok().map(|metadata| metadata.len());
+                    complete = complete && length(&held) == length(&source);
+                    paths.push(held);
+                    Ok(())
+                }),
+            }?;
             if !complete {
-                build(&store, &dir, (&bytes, &records))?;
+                build(&store, &dir, (base.as_deref(), &bytes, &records))?;
             }
             paths.sort_unstable();
             paths.dedup();
@@ -202,14 +224,19 @@ pub(crate) async fn view(
     Ok((view, paths))
 }
 
-/// The view directory for ID-sorted `components` of the channel manifest whose SHA-256 is `manifest` in `store`, held
-/// against each sweep. Uses `sysroots/` and the first 32 hex digits of the BLAKE3 of the IDs and that SHA-256, one on
-/// each line.
-pub(crate) fn held(store: &Store, manifest: Sha256, components: &[Component]) -> PathBuf {
+/// The view directory for ID-sorted `components` of the channel manifest whose SHA-256 is `manifest`, on `base`, in
+/// `store`, held against each sweep. Uses `sysroots/`, or `borrowed/` with a base, and the first 32 hex digits of the
+/// BLAKE3 of the IDs, that SHA-256, and the base, one on each line.
+pub(crate) fn held(store: &Store, (base, manifest, components): (Option<&Base>, Sha256, &[Component])) -> PathBuf {
     let ids: Vec<String> = (components.iter().map(Component::id))
         .chain([manifest.to_string()])
+        .chain(
+            base.into_iter()
+                .flat_map(|(base, digest)| [base.display().to_string(), digest.to_string()]),
+        )
         .collect();
-    let view = (store.toolchains("sysroots")).join(B3::of(ids.join("\n").as_bytes()).hex().digits(32));
+    let views = store.toolchains(if base.is_some() { "borrowed" } else { "sysroots" });
+    let view = views.join(B3::of(ids.join("\n").as_bytes()).hex().digits(32));
     store.hold(&view);
     view
 }
@@ -309,7 +336,7 @@ pub(super) async fn toolchain(
     let (Some(pin), Some((_, set))) = (&selection.pin, (*cx.get::<Install>(selection).await?).clone()) else {
         return Ok(None);
     };
-    let view = (*cx.get::<Sysroot>(&(pin.manifest, set.clone())).await?).clone();
+    let view = (*cx.get::<Sysroot>(&(None, pin.manifest, set.clone())).await?).clone();
     let located = Located {
         origin: Origin::Installed(discover::named(pin)),
         rustc: view.join("bin").join(discover::RUSTC),
@@ -863,8 +890,13 @@ fn read(body: &[u8]) -> Option<Record> {
 /// Makes the view `view` of the components of `records`: each directory, and a link of each file, in a temporary
 /// directory that one rename publishes. Without `llvm-tools`, also links rustc's `lib/libLLVM*` at
 /// `lib/rustlib/<host>/lib`, matching llvm-tools bytes. `rust-objcopy` and macOS `rust-lld` search there. A path that
-/// two components hold keeps the file of the first.
-fn build(store: &Store, view: &Path, (manifest, records): (&[u8], &[(Component, Record)])) -> io::Result<()> {
+/// two components hold keeps the file of the first. Then the lists of rustup, or each entry of `base` that no component
+/// gave.
+fn build(
+    store: &Store,
+    view: &Path,
+    (base, manifest, records): (Option<&Path>, &[u8], &[(Component, Record)]),
+) -> io::Result<()> {
     let name = view.file_name().unwrap_or_default().display();
     let staging = view.with_file_name(format!(".{name}.installing"));
     let files = store.toolchains("files");
@@ -891,14 +923,51 @@ fn build(store: &Store, view: &Path, (manifest, records): (&[u8], &[(Component, 
         })?;
         let rustlib = temporary.join("lib/rustlib");
         fs::create_dir_all(&rustlib).at(&rustlib)?;
-        rustup_files(&rustlib, (manifest, records), |path, bytes| {
-            fs::write(path, bytes).at(path)?;
-            data.push(path.to_owned());
-            Ok(())
-        })?;
+        match base {
+            None => rustup_files(&rustlib, (manifest, records), |path, bytes| {
+                fs::write(path, bytes).at(path)?;
+                data.push(path.to_owned());
+                Ok(())
+            }),
+            Some(base) => {
+                let bin = temporary.join("bin");
+                fs::create_dir_all(&bin).at(&bin)?;
+                parts(base, |path, own| {
+                    let (source, target) = (base.join(path), temporary.join(path));
+                    if fs::symlink_metadata(&target).is_ok() {
+                        return Ok(());
+                    }
+                    if !own {
+                        return crate::sys::fs::relink(&source, &target, true).at(&target);
+                    }
+                    crate::sys::fs::copy(&source, &target).at(&target)?;
+                    data.push(target);
+                    Ok(())
+                })
+            }
+        }?;
         data.sort_unstable();
         crate::sys::fs::flush(store.root(), &data)
     })
+}
+
+/// Visits each entry of the sysroot `base` in each directory that a view of it makes itself, and whether the view holds
+/// its own file. rustc, rustdoc, and Clippy take the sysroot of the compiler library that they load, so a link to one of
+/// them, or to that library, gives `base`. Windows has no link to a file for each user.
+fn parts(base: &Path, mut visit: impl FnMut(&Path, bool) -> io::Result<()>) -> io::Result<()> {
+    for dir in ["", "bin", "lib", "lib/rustlib"] {
+        let listed = base.join(dir);
+        for entry in fs::read_dir(&listed).at(&listed)? {
+            let name = entry.at(&listed)?.file_name();
+            let text = name.to_string_lossy();
+            let program = text.strip_suffix(std::env::consts::EXE_SUFFIX).unwrap_or(&text);
+            let own = ["rustc", "rustdoc", "clippy-driver"].contains(&program)
+                || text.contains("rustc_driver")
+                || cfg!(windows) && listed.join(&name).is_file();
+            visit(&Path::new(dir).join(&name), own)?;
+        }
+    }
+    Ok(())
 }
 
 /// Visits the first component that supplies each sysroot path, including the LLVM library beside the target tools.

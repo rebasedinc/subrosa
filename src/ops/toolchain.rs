@@ -262,11 +262,11 @@ pub(crate) async fn change(
             )]);
         }
         let path = if plan {
-            toolchain::held(&store, pin.manifest, &components)
+            toolchain::held(&store, (None, pin.manifest, &components))
         } else {
             let view = session
                 .engine
-                .get::<toolchain::Sysroot>(runtime, &(pin.manifest, components))
+                .get::<toolchain::Sysroot>(runtime, &(None, pin.manifest, components))
                 .await?;
             if matches!(action, Action::User(_)) {
                 let (view, pin) = ((*view).clone(), pin.clone());
@@ -416,7 +416,7 @@ pub(crate) async fn run(
             }
             let path = session
                 .engine
-                .get::<toolchain::Sysroot>(runtime, &(pin.manifest, components))
+                .get::<toolchain::Sysroot>(runtime, &(None, pin.manifest, components))
                 .await?;
             let store = Store::new(session.store("run a Rust tool")?);
             guard = Some(inventory::running(&store, &path).map_err(store_error)?);
@@ -573,13 +573,14 @@ async fn clean(
                     let digest = entry.manifest.ok_or_else(|| invalid("the installation is borrowed"))?;
                     let (components, files) = inventory::subset(&store, entry, remove).map_err(store_error)?;
                     extra = files;
-                    let path = toolchain::held(&store, digest, &components);
+                    let path = toolchain::held(&store, (None, digest, &components));
                     if !plan {
                         let mut engine = Engine::new(runtime, request.env.without_tokens());
                         engine.share(dir);
                         machine.net.offline = true;
                         machine.lend(&mut engine, request.env);
-                        engine.get::<toolchain::Sysroot>(runtime, &(digest, components)).await?;
+                        let set = (None, digest, components);
+                        engine.get::<toolchain::Sysroot>(runtime, &set).await?;
                     }
                     result.replacement = Some(path);
                 }
@@ -627,6 +628,11 @@ impl Removal {
         plan: bool,
     ) -> std::io::Result<()> {
         let mut take = Vec::new();
+        // A view of a toolchain of rustup is no installation, and it keeps its components.
+        let borrowed = std::fs::read_dir(store.toolchains("borrowed"));
+        let borrowed = borrowed.into_iter().flatten().flatten().map(|entry| entry.path());
+        let borrowed: Vec<PathBuf> = borrowed.filter(|path| path.is_dir()).collect();
+        keep.extend(toolchain::held_by(store, &borrowed));
         for (set, remove) in inventory::paths(store, &views)?.into_iter().zip(removing) {
             if remove {
                 take.extend(set);

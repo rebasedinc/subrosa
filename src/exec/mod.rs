@@ -747,6 +747,7 @@ async fn executor<'p>(
         (rustc, sysroot, toolchain.nightly(), toolchain.host.clone()),
     )
     .await?;
+    exec.base.clone_from(&toolchain.sysroot);
     if lowering.collector.is_some() {
         exec.collector = toolchain.collector(cx).await?.map(|(_, library)| library);
     }
@@ -946,6 +947,7 @@ async fn scope<'p>(
         facts: false,
         served: None,
         rustc,
+        base: sysroot.clone(),
         sysroot,
         nightly,
         doc_parts: false,

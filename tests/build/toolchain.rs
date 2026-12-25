@@ -665,11 +665,47 @@ fn a_plan_acquires_only_its_targets_and_a_check_embeds_a_complete_module(scratch
     assert_eq!([run("build", "native"), run("check", "app")], [0, 1]);
 }
 
-/// Contract (first-use spec, "The toolchain on the machine"): with no machine key and no dist, a build takes the sysroot
-/// that rustup installed for the release of `subrosa.lock`, on each host. Catches a form that only one host has and the
-/// fixture of the query test does not show, such as the `rustc.exe` and the home of rustup of Windows. Also catches a
-/// sysroot that the discovery accepts and the build cannot use. Oracle: the layout `<home>/toolchains/<name>-<host>` of
-/// rustup, and `rustc -vV` of the pinned toolchain, which rustup installed on each host of the tests.
+/// The attributes of a crate of a guest, because the `core` of a guest is an empty file in the tests.
+const BARE: &str = "#![feature(no_core)]\n#![no_core]\n";
+
+/// Writes the member `page`, which needs `one` of the crate `word` in the library of its target. Its build script prints
+/// whether `RUSTC` finds that.
+fn page(scratch: &Scratch) {
+    let probe = r##"fn main() {
+    let var = |name| std::env::var(name).unwrap();
+    let source = format!("{}/src/lib.rs", var("CARGO_MANIFEST_DIR"));
+    let mut rustc = std::process::Command::new(var("RUSTC"));
+    rustc.args(["--crate-type=lib", "--emit=metadata", "--target", &var("TARGET"), &source]);
+    let status = rustc.current_dir(var("OUT_DIR")).output().unwrap().status;
+    println!("cargo::warning=found={}", status.success());
+}
+"##;
+    scratch.write("page/subrosa.toml", "[package]\nname = \"page\"\n");
+    scratch.write(
+        "page/src/lib.rs",
+        &format!("{BARE}extern crate word;\npub use word::one;\n"),
+    );
+    scratch.write("page/build.rs", probe);
+}
+
+/// Compiles into `library` the crate `word` of `target`, which holds only the module `module`.
+fn word(rustc: &Path, (module, target): (&str, &str), library: &Path) {
+    let source = library.with_extension("rs");
+    fs::write(&source, format!("{BARE}pub mod {module} {{}}\n")).unwrap();
+    let mut rustc = Command::new(rustc);
+    rustc.args(["--crate-name=word", "--crate-type=rlib", "--target", target]);
+    assert!(rustc.arg(source).arg("-o").arg(library).status().unwrap().success());
+}
+
+/// Contract (first-use spec, "The toolchain on the machine"): with no machine key, a build takes the sysroot that rustup
+/// installed for the release of `subrosa.lock`, on each host. It keeps that sysroot for a guest whose library rustup
+/// lacks: the dist gives only that library, and a private view joins the two. So a build script that starts `RUSTC` finds
+/// the library too, the next build needs no dist, and rustup keeps its files. With no dist, the build stops with SR2003.
+/// Catches a form that only one host has and the fixture of the query test does not show, such as the `rustc.exe` and
+/// the home of rustup of Windows. Catches a sysroot that the discovery accepts and the build cannot use, a second
+/// complete toolchain, and a view whose `rustc` takes the sysroot of rustup. Oracle: the layout
+/// `<home>/toolchains/<name>-<host>` of rustup, `rustc -vV` of the pinned toolchain, which rustup installed on each host
+/// of the tests, a dist that offers one component, and rustc, which refuses a crate whose library is absent.
 #[test]
 fn a_build_takes_the_rustup_sysroot_of_the_locked_release() {
     let scratch = Scratch::new("rustup-sysroot");
@@ -688,37 +724,68 @@ fn a_build_takes_the_rustup_sysroot_of_the_locked_release() {
     let rustc = sysroot
         .join("bin")
         .join(format!("rustc{}", std::env::consts::EXE_SUFFIX));
-    let verbose = String::from_utf8(Command::new(rustc).arg("-vV").output().unwrap().stdout).unwrap();
+    let verbose = String::from_utf8(Command::new(&rustc).arg("-vV").output().unwrap().stdout).unwrap();
     let field = |name: &str| {
         (verbose.lines())
             .find_map(|line| line.strip_prefix(name)?.strip_prefix(": "))
             .unwrap()
     };
-    // The lock with the record of the pinned release. A build reads no channel manifest for a sysroot of rustup.
-    assert_eq!(scratch.sr(&["lock"]).status.code(), Some(0));
-    let lock = fs::read_to_string(scratch.0.join("subrosa.lock")).unwrap();
-    let record = format!(
-        "[toolchain.build]\nchannel = \"{pin}\"\nrelease = \"{}\"\ndate = \"{}\"\ncommit = \"{}\"\nmanifest = \
-         \"sha256:{}\"\n\n[member.",
+    // The dist offers one component: the library of a guest that no host of the tests holds.
+    let (guest, date) = ("wasm32v1-none", pin.strip_prefix("nightly-").unwrap());
+    let offered = scratch.0.parent().unwrap().join("dist");
+    let dist = offered.join(date);
+    let library = dist.join("top/rust-std/lib/rustlib").join(guest).join("lib");
+    fs::create_dir_all(&library).unwrap();
+    fs::write(library.join("libcore-none.rlib"), "").unwrap();
+    word(&rustc, ("one", guest), &library.join("libword.rlib"));
+    let mut tar = Command::new("tar");
+    tar.args(["-czf", "std.tar.gz", "top"]).env("COPYFILE_DISABLE", "1");
+    assert!(tar.current_dir(&dist).status().unwrap().success());
+    let sha = |bytes: &[u8]| subrosa::digest::Sha256::of(bytes).hex().digits(64).to_owned();
+    let manifest = format!(
+        "date = \"{date}\"\n[pkg.rustc]\nversion = \"{}\"\ngit_commit_hash = \"{}\"\n[pkg.rust-std.target.{guest}]\n\
+         available = true\nurl = \"https://static.rust-lang.org/dist/{date}/std.tar.gz\"\nhash = \"{}\"\n",
         field("release"),
-        pin.strip_prefix("nightly-").unwrap(),
         field("commit-hash"),
-        "0".repeat(64)
+        sha(&fs::read(dist.join("std.tar.gz")).unwrap())
     );
-    scratch.write("subrosa.lock", &lock.replacen("[member.", &record, 1));
+    fs::write(dist.join("channel-rust-nightly.toml"), &manifest).unwrap();
+    let named = format!("{}  channel-rust-nightly.toml\n", sha(manifest.as_bytes()));
+    fs::write(dist.join("channel-rust-nightly.toml.sha256"), named).unwrap();
+    scratch.root(&["util", "app", "page"], "");
+    page(&scratch);
     // An empty machine key `toolchains.<pin>` names no sysroot, and the keys of the scratch name no dist.
     let unset = format!("toolchains.{pin}=");
+    let dist = format!("dist={}", offered.display());
     let sr = |args: &[&str]| {
         let mut command = scratch.command(&[&["--set", &unset][..], args].concat());
         command.env("RUSTUP_HOME", home).output().unwrap()
     };
-    let built = sr(&["--offline", "build", "--locked"]);
-    assert_eq!(
-        (built.status.code(), summary(&built)),
-        (Some(0), "profile=dev · 2 compiled, 0 reused\n".to_owned()),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
+    assert_eq!(sr(&["--set", &dist, "lock"]).status.code(), Some(0));
+    let build = |options: &[&str], package: &[&str], (code, said, counts): (i32, &str, &str)| {
+        let built = sr(&[options, &["build", "--locked", "-p"], package].concat());
+        let stderr = String::from_utf8_lossy(&built.stderr);
+        assert_eq!(built.status.code(), Some(code), "{options:?} {package:?}: {stderr}");
+        assert!(
+            stderr.contains(said) && summary(&built).contains(counts),
+            "{options:?} {package:?}: {stderr}"
+        );
+    };
+    let of_guest = ["page", "--target", guest];
+    build(&["--offline"], &["app"], (0, "", "2 compiled, 0 reused"));
+    build(&["--offline"], &of_guest, (1, "error[SR2003]", ""));
+    build(&["--set", &dist], &of_guest, (0, "found=true", "3 compiled, 0 reused"));
+    fs::remove_dir_all(&offered).unwrap();
+    build(
+        &["--offline", "--set", &dist],
+        &of_guest,
+        (0, "found=true", "0 compiled, 3 reused"),
     );
+    let parts = fs::read_dir(scratch.0.join("store/toolchains-v1/components")).unwrap();
+    let parts = parts.map(|part| part.unwrap().file_name().into_string().unwrap());
+    let parts: Vec<_> = parts.filter(|part| !part.ends_with(".lock")).collect();
+    assert!(matches!(&parts[..], [part] if part.contains(guest)), "{parts:?}");
+    assert!(!sysroot.join("lib/rustlib").join(guest).exists());
     let found =
         Json::parse(&String::from_utf8(sr(&["--format", "json", "--offline", "query", "toolchain"]).stdout).unwrap());
     let found = ["origin", "name", "sysroot"].map(|key| found.get(key).text().to_owned());
@@ -738,29 +805,11 @@ fn a_build_sees_a_changed_library_of_a_sysroot_that_it_did_not_install() {
     let dir = scratch.0.parent().unwrap();
     let (linked, guest) = (dir.join("linked"), "wasm32-unknown-unknown");
     let host = super::support::linked(&linked, pinned::sysroot(), &[guest]);
-    let bare = "#![feature(no_core)]\n#![no_core]\n";
-    for word in ["one", "two"] {
-        fs::write(dir.join("word.rs"), format!("{bare}pub mod {word} {{}}\n")).unwrap();
-        let mut rustc = Command::new(linked.join("bin").join("rustc"));
-        rustc.args(["--crate-type=rlib", "--target", guest, "word.rs", "-o", word]);
-        assert!(rustc.current_dir(dir).status().unwrap().success());
+    for module in ["one", "two"] {
+        word(&linked.join("bin").join("rustc"), (module, guest), &dir.join(module));
     }
     scratch.root(&["page"], "");
-    scratch.write("page/subrosa.toml", "[package]\nname = \"page\"\n");
-    scratch.write(
-        "page/src/lib.rs",
-        &format!("{bare}extern crate word;\npub use word::one;\n"),
-    );
-    let probe = r##"fn main() {
-    let var = |name| std::env::var(name).unwrap();
-    let source = format!("{}/src/lib.rs", var("CARGO_MANIFEST_DIR"));
-    let mut rustc = std::process::Command::new(var("RUSTC"));
-    rustc.args(["--crate-type=lib", "--emit=metadata", "--target", &var("TARGET"), &source]);
-    let status = rustc.current_dir(var("OUT_DIR")).output().unwrap().status;
-    println!("cargo::warning=found={}", status.success());
-}
-"##;
-    scratch.write("page/build.rs", probe);
+    page(&scratch);
     let library = |target: &str| linked.join(format!("lib/rustlib/{target}/lib/libword.rlib"));
     let key = format!("toolchains.{}={}", pinned::channel(), linked.display());
     let build = || scratch.sr(&["--set", &key, "build", "--target", guest]);

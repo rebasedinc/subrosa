@@ -404,13 +404,12 @@ pub(super) const CODES: &[Code] = &[
         summary: "no toolchain found",
         explanation: "subrosa has no toolchain for the project. It uses the sysroot that the machine key \
                       `toolchains.<name>` names. Else it uses the sysroot that rustup installed for the release that \
-                      `subrosa.lock` records, when that sysroot holds `rustc`, the standard library of each target \
-                      of the build, and each component of the root `[toolchain] components`, with no need of \
-                      `rustfmt` or `clippy`. Else it installs \
-                      that toolchain from the dist. It runs no rustup proxy and reads no `rustc` on `PATH`. Only `sr \
-                      import` reads `rust-toolchain.toml`. The lock records no toolchain \
-                      when the key `dist` names no dist, or when the channel has no channel manifest. The channel \
-                      manifest can also lack a `rustc` for this host, or no dist serves this host. With no channel, a \
+                      `subrosa.lock` records, when that sysroot holds `rustc`, the standard library of the host, and \
+                      each component of the root `[toolchain] components`, with no need of `rustfmt` or `clippy`. \
+                      Else it installs that toolchain from the dist. It runs no rustup proxy and reads no `rustc` on \
+                      `PATH`. Only `sr import` reads `rust-toolchain.toml`. The lock records no toolchain when the key \
+                      `dist` names no dist, or when the channel has no channel manifest. The channel manifest can also \
+                      lack a `rustc` for this host, or no dist serves this host. With no channel, a \
                       `rust-version` above the stable release gives this error. So does a key `toolchains.<name>` \
                       that names a directory with no `lib/rustlib`, and an MSRV context with no toolchain of its \
                       `rust-version`. Set the key `dist`, or name a sysroot with `toolchains.<channel>`.",
@@ -428,9 +427,10 @@ pub(super) const CODES: &[Code] = &[
         explanation: "The toolchain has no standard library for a target of the build, or the target of an artifact \
                       dependency does not support the requested crate type. subrosa stops before the first compile, \
                       and never substitutes the host for a requested target. For a missing library, the error names \
-                      the toolchain and the target. Run the `rustup target add` command that it gives, or install the \
-                      library in the sysroot that it names. A toolchain that subrosa installs gets each library that \
-                      its channel manifest holds. For a crate type, select a target that supports it.",
+                      the toolchain and the target. The dist gives each library that the channel manifest of \
+                      `subrosa.lock` holds, also for a toolchain of rustup, whose files stay as they are. When the key \
+                      `dist` names no dist, run the `rustup target add` command that the error gives, or install the \
+                      library in the sysroot that it names. For a crate type, select a target that supports it.",
     },
     Code {
         code: "SR2004",

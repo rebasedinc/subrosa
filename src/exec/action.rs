@@ -79,6 +79,9 @@ pub(super) struct Exec<'p> {
     pub(super) rustc: PathBuf,
     /// The sysroot of the toolchain, whose identity keys each file in it.
     pub(super) sysroot: PathBuf,
+    /// The sysroot that rustup installed, when `sysroot` is a view of it: a compiler opens each linked file by its real
+    /// path. Else `sysroot`.
+    pub(super) base: PathBuf,
     /// Whether the toolchain is a nightly: a build script that sets `RUSTC_BOOTSTRAP` then gets a warning, not an error,
     /// as in Cargo.
     pub(super) nightly: bool,
@@ -3311,7 +3314,7 @@ impl Exec<'_> {
         // A tool can name a path of the store by its real path, as Clippy names its configuration.
         let store = self.store.path("");
         let real = (cx.runtime().real_path(store.clone()).await).unwrap_or_else(|_| store.clone());
-        let skipped = [store, real, self.sysroot.clone()];
+        let skipped = [store, real, self.sysroot.clone(), self.base.clone()];
         // A variable that the invocation keys stays out of the set.
         let (mut env, mut unkeyed) = (Vec::with_capacity(info.env.len()), None);
         for (name, _) in info.env {

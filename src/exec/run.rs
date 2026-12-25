@@ -482,7 +482,7 @@ impl Exec<'_> {
         if let Ok(stderr) = result.stderr.reader() {
             let outline = cx.get::<crate::project::Load>(&self.project).await?;
             let std = (outline.settings.toolchain.as_ref()).map_or(&[][..], |toolchain| &toolchain.std);
-            let installed = self.sysroot.starts_with(self.store.toolchains("sysroots"));
+            let installed = self.sysroot.starts_with(self.store.toolchains(""));
             if let Some((note, help)) = crate::toolchain::lacked_std(stderr, &self.sysroot, installed.then_some(std)) {
                 failed = failed.note(note).help(help);
             }

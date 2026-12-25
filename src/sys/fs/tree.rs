@@ -958,7 +958,7 @@ pub(crate) fn separate(dir: &Path, aside: &Path) -> io::Result<bool> {
 /// ([`copy_data`]). Else `fallocate` reserves the length, so ext4 allocates the blocks together and not for each page.
 /// A volume that reserves nothing copies all the same.
 #[cfg(target_os = "linux")]
-pub(super) fn copy(source: &Path, target: &Path) -> io::Result<()> {
+pub(crate) fn copy(source: &Path, target: &Path) -> io::Result<()> {
     use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
     let mut from = fs::File::open(source)?;
     let metadata = from.metadata()?;
@@ -1026,7 +1026,7 @@ pub(crate) fn clone_into(from: &fs::File, to: &fs::File) -> bool {
 
 /// Copies the file `source` to `target` with its permissions: a clone where the volume clones.
 #[cfg(not(target_os = "linux"))]
-pub(super) fn copy(source: &Path, target: &Path) -> io::Result<()> {
+pub(crate) fn copy(source: &Path, target: &Path) -> io::Result<()> {
     fs::copy(source, target).map(drop)
 }
 

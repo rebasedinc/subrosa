@@ -208,7 +208,8 @@ impl Query for Lowered {
         lowering.artifacts(cx, &units, selection, &checks).await?;
         let mut facts = units.units.iter().filter_map(|unit| lowering.target_facts(unit));
         if let Some(facts) = facts.find(|facts| facts.library.is_none()) {
-            return Err(vec![platform.toolchain.lacks(&facts.target)]);
+            let dist = crate::resolve::dist(cx).await?.is_some();
+            return Err(vec![platform.toolchain.lacks(&facts.target, dist)]);
         }
         lowering.twins(&units);
         lowering.runs(&units);

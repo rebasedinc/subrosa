@@ -1,8 +1,11 @@
 //! Target facts: the cfg of one target, as `rustc --print cfg` gives it.
 
-use std::ffi::{OsStr, OsString};
+use std::{
+    ffi::{OsStr, OsString},
+    path::Path,
+};
 
-use super::{Component, Find, Origin, Selection, files, install::published, portable};
+use super::{Component, Find, Origin, Selection, Toolchain, files, install::published, portable};
 use crate::{
     diagnostic::Diagnostic,
     digest::{B3, Domain, Encoder, Sink},
@@ -35,7 +38,7 @@ pub struct Facts {
 pub struct Library {
     /// The digest of its files. rustc reads them, and no record of an action names them, so each key holds it.
     pub digest: B3,
-    /// Its `rust-std`, for a toolchain that subrosa installs.
+    /// Its `rust-std`, for a toolchain that subrosa installs, and for one of rustup that lacks it.
     pub component: Option<Component>,
 }
 
@@ -195,30 +198,54 @@ pub(crate) async fn probed(
     Ok(Facts { sanitizer, ..facts })
 }
 
-/// The standard library of `target` in the toolchain of `selection`. `None` when that toolchain has none.
+/// The standard library of `target` for a build with the toolchain of `selection`: that of the channel manifest of the
+/// lock when it supplies one ([`supplied`]), else that of the sysroot. `None` with neither.
 async fn library(cx: &mut Cx<'_>, selection: &Selection, target: &str) -> Result<Option<Library>, Failure> {
     let toolchain = cx.get::<Find>(selection).await?;
-    if let (Some(pin), Origin::Installed(_)) = (&selection.pin, &toolchain.origin) {
-        let held =
-            (toolchain.installed.iter()).find(|component| component.name == "rust-std" && component.target == target);
-        let component = match held {
-            Some(library) => Some(library.clone()),
-            None => published(cx, pin, &[("rust-std", target)]).await?.pop().flatten(),
-        };
-        return Ok(component.map(|component| {
-            let mut e = Encoder::new(Domain::Toolchain);
-            e.bytes(component.archives.gzip.hash.as_bytes());
-            // The pinned manifest also identifies the companion rust-mingw archive.
-            if portable::mingw(target) {
-                e.bytes(pin.manifest.as_bytes());
-            }
-            Library {
-                digest: e.finish(),
-                component: Some(component),
-            }
+    let supplied = supplied(cx, &toolchain, target).await?;
+    let Some(pin) = selection.pin.as_ref().filter(|_| supplied) else {
+        let digest = borrowed(cx, &toolchain.sysroot, target).await?;
+        return Ok(digest.map(|digest| Library {
+            digest,
+            component: None,
         }));
-    }
-    let rustlib = toolchain.sysroot.join("lib").join("rustlib");
+    };
+    let held =
+        (toolchain.installed.iter()).find(|component| component.name == "rust-std" && component.target == target);
+    let component = match held {
+        Some(library) => Some(library.clone()),
+        None => published(cx, pin, &[("rust-std", target)]).await?.pop().flatten(),
+    };
+    Ok(component.map(|component| {
+        let mut e = Encoder::new(Domain::Toolchain);
+        e.bytes(component.archives.gzip.hash.as_bytes());
+        // The pinned manifest also identifies the companion rust-mingw archive.
+        if portable::mingw(target) {
+            e.bytes(pin.manifest.as_bytes());
+        }
+        Library {
+            digest: e.finish(),
+            component: Some(component),
+        }
+    }))
+}
+
+/// Whether the channel manifest of the lock supplies the standard library of `target` to a build with `toolchain`: a
+/// view then holds it. A toolchain of rustup needs that only for a library that it lacks, and takes it from a dist.
+pub(super) async fn supplied(cx: &mut Cx<'_>, toolchain: &Toolchain, target: &str) -> Result<bool, Failure> {
+    Ok(match toolchain.origin {
+        Origin::Installed(_) => true,
+        Origin::Local(_) => {
+            toolchain.manifest.is_some()
+                && crate::resolve::dist(cx).await?.is_some()
+                && borrowed(cx, &toolchain.sysroot, target).await?.is_none()
+        }
+    })
+}
+
+/// The digest of the standard library of `target` in `sysroot`, which subrosa did not install. `None` when it has none.
+pub(super) async fn borrowed(cx: &mut Cx<'_>, sysroot: &Path, target: &str) -> Result<Option<B3>, Failure> {
+    let rustlib = sysroot.join("lib").join("rustlib");
     let dir = rustlib.join(target).join("lib");
     // A bare-metal target has `core` and no `std`.
     let core = |name: &str| name.starts_with("libcore-") && name.ends_with(".rlib");
@@ -229,11 +256,7 @@ async fn library(cx: &mut Cx<'_>, selection: &Selection, target: &str) -> Result
     let listed = cx.take(&rustlib.join(format!("manifest-rustc-dev-{target}"))).await?;
     let listed = String::from_utf8_lossy(listed.as_deref().map_or(&[], |bytes| bytes));
     let dev: FastSet<&str> = (listed.lines().filter_map(|line| line.rsplit(['/', '\\']).next())).collect();
-    let digest = files(cx, dir, |name| !dev.contains(name)).await?;
-    Ok(digest.map(|digest| Library {
-        digest,
-        component: None,
-    }))
+    files(cx, dir, |name| !dev.contains(name)).await
 }
 
 /// SR2008 for each error of the failed probe of `sanitizer` on `target`: each note gives the line of rustc.

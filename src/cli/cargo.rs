@@ -1,7 +1,6 @@
 //! The Cargo command line for external tools. Build scripts use their immutable action facts.
 
 use std::{
-    borrow::Cow,
     ffi::OsString,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -24,33 +23,29 @@ use crate::{
     view::cargo::{self, Ask},
 };
 
-/// The explicit interface, or an external process whose CARGO names this executable.
-pub(super) fn selected(args: &[OsString]) -> Option<Cow<'_, [OsString]>> {
+/// The options of `sr` and the Cargo command line after them: the explicit interface, or an external process whose CARGO
+/// names this executable.
+pub(super) fn selected(args: &[OsString]) -> Option<(&[OsString], &[OsString])> {
+    let options = |index: usize| {
+        let options = &args[..index];
+        let parsed = args::parse(&SURFACE, options).ok()?;
+        // The native surface owns the help and the version of `sr`.
+        let own = !parsed.commands.is_empty() || parsed.flag("help") || parsed.flag("version");
+        (!own).then_some(options)
+    };
     if let Some(index) = args.iter().position(|word| word == "cargo")
-        && args[..index]
-            .iter()
-            .all(|word| matches!(word.to_str(), Some("--offline" | "--locked" | "--frozen")))
+        && let Some(options) = options(index)
     {
         let rest = &args[index + 1..];
         // The native surface owns help for each Cargo command.
-        if rest.iter().any(|word| word == "--help" || word == "-h") {
-            return None;
-        }
-        return Some(if index == 0 {
-            Cow::Borrowed(rest)
-        } else {
-            Cow::Owned([&args[..index], rest].concat())
-        });
+        let help = rest.iter().any(|word| word == "--help" || word == "-h");
+        return (!help).then_some((options, rest));
     }
     if json_messages(args)
-        && args
-            .iter()
-            .position(|arg| arg == "build" || arg == "rustc")
-            .is_some_and(|index| {
-                index == 0 || args::parse(&SURFACE, &args[..index]).is_ok_and(|parsed| parsed.commands.is_empty())
-            })
+        && let Some(index) = args.iter().position(|arg| arg == "build" || arg == "rustc")
+        && let Some(options) = options(index)
     {
-        return Some(Cow::Borrowed(args));
+        return Some((options, &args[index..]));
     }
     let first = args.first()?.to_str()?;
     if !matches!(
@@ -74,7 +69,7 @@ pub(super) fn selected(args: &[OsString]) -> Option<Cow<'_, [OsString]>> {
     } else {
         path
     };
-    (path.canonicalize().ok()? == std::env::current_exe().ok()?.canonicalize().ok()?).then_some(Cow::Borrowed(args))
+    (path.canonicalize().ok()? == std::env::current_exe().ok()?.canonicalize().ok()?).then_some((&[], args))
 }
 
 /// Whether Cargo requested JSON output before the arguments for rustc.
@@ -100,7 +95,7 @@ fn usage(message: impl Into<String>) -> Vec<Diagnostic> {
     vec![Diagnostic::error("SR0004", message.into())]
 }
 
-pub(super) async fn run(runtime: &rt::Context, args: &[OsString]) -> ExitCode {
+pub(super) async fn run(runtime: &rt::Context, (options, args): (&[OsString], &[OsString])) -> ExitCode {
     let mut stdout = io::BufWriter::new(io::stdout());
     let verb = args.iter().filter_map(|arg| arg.to_str()).find(|arg| {
         matches!(
@@ -123,27 +118,20 @@ pub(super) async fn run(runtime: &rt::Context, args: &[OsString]) -> ExitCode {
             .collect::<Result<_, _>>()?;
         let cwd = std::env::current_dir().map_err(|error| usage(error.to_string()))?;
         if build {
-            return build_messages(runtime, &words, &cwd, json, &mut stdout).await;
+            return build_messages(runtime, (options, &words), &cwd, json, &mut stdout).await;
         }
         let (ask, manifest) = Ask::arguments(&words).map_err(usage)?;
         let start = start(&cwd, manifest)?;
-        let env = crate::engine::inputs::Variables::of_process();
-        let offline = words.iter().any(|arg| matches!(*arg, "--offline" | "--frozen"));
-        let keys = if offline {
-            vec![("offline".to_owned(), "true".to_owned())]
-        } else {
-            Vec::new()
-        };
+        super::native(runtime, &start).await.map_err(|(errors, _)| errors)?;
+        let parsed = args::parse(&SURFACE, options).map_err(|error| vec![error])?;
+        let mut inputs = super::query::inputs(&parsed).map_err(|(errors, _)| errors)?;
+        if words.iter().any(|arg| matches!(*arg, "--offline" | "--frozen")) {
+            inputs.set.push(("offline".to_owned(), "true".to_owned()));
+        }
         let request = query::Request {
             start: &start,
-            env: &env,
-            set: &keys,
-            counts: &Default::default(),
-            explain: false,
             locked: words.iter().any(|arg| matches!(*arg, "--locked" | "--frozen")),
-            held: None,
-            worker: query::Worker::Never,
-            verify_reuse: false,
+            ..inputs.request()
         };
         let facts = query::cargo_facts(runtime, &request, &ask).await;
         diagnostics(&facts.warnings);
@@ -205,12 +193,13 @@ fn start(cwd: &Path, manifest: Option<&str>) -> Result<PathBuf, Vec<Diagnostic>>
 /// Maps Cargo's target selectors to the native plan. It keeps the workspace directory of --manifest-path.
 async fn build_messages(
     runtime: &rt::Context,
-    words: &[&str],
+    (options, words): (&[OsString], &[&str]),
     cwd: &Path,
     json: bool,
     stdout: &mut impl Write,
 ) -> Result<(), Vec<Diagnostic>> {
-    let mut native = vec![OsString::from("build")];
+    let mut native = options.to_vec();
+    native.push("build".into());
     let mut manifest = None;
     let mut crates = Vec::new();
     let mut words = words.iter().copied();

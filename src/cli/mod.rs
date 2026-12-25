@@ -223,8 +223,8 @@ pub async fn main(runtime: &rt::Context, args: &[OsString]) -> Exit {
             }
         }
     }
-    if let Some(args) = cargo::selected(args) {
-        return match runtime.interruptible(rt::boxed(|| cargo::run(runtime, &args))).await {
+    if let Some(selected) = cargo::selected(args) {
+        return match runtime.interruptible(rt::boxed(|| cargo::run(runtime, selected))).await {
             Some(exit) => Exit::Code(exit),
             None => Exit::Interrupted,
         };

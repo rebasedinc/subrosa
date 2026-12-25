@@ -6,7 +6,8 @@ A child whose `CARGO` resolves to `sr` can invoke these commands directly. Keep 
 - [metadata](cargo-metadata.md), [locate-project](cargo-locate-project.md) and [version](cargo-version.md) answer project queries.
 - [build](cargo-build.md) and [rustc](cargo-rustc.md) can run project code.
 
-Put options after the command. A leading `--format json` can return a help record with exit 0. Check the output shape.
+Put the options of `sr` before `cargo`, such as `sr --set KEY=VALUE cargo metadata`. Put the options of Cargo after it.
+The output has the format of Cargo, so `--format`, `--color` and `--trace` have no effect.
 
 For queries and builds that accept `--manifest-path PATH`, supply the path to `Cargo.toml`.
 These commands accept `--quiet` (`-q`) and `--verbose` (`-v`) with no effect.

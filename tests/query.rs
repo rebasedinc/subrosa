@@ -992,11 +992,13 @@ fn sr_installs_the_toolchain_that_its_lock_records() {
         (true, &["core".to_owned(), "std".to_owned(), "c".to_owned()][..]),
         "{project}"
     );
-    // A leading offline flag must reach the Cargo interface. A help page here conceals the toolchain version.
+    // An option of `sr` before `cargo` must reach the Cargo interface, in its queries and in its builds. A help page
+    // here conceals the toolchain version, and another store holds no toolchain.
+    let store = format!("store={}", scratch.0.join("built").display());
     for args in [["--offline", "cargo", "version"], ["cargo", "version", "--offline"]] {
         let version = crate::support::sr(scratch.0.join("built"))
+            .args(["--set", &store])
             .args(args)
-            .env("SUBROSA_STORE", scratch.0.join("built"))
             .env("SUBROSA_DIST", format!("{url}/dist"))
             .output()
             .unwrap();

@@ -5331,11 +5331,14 @@ enum Class {
     Replaces,
     /// It needs native manifests. The words run it.
     Refused(&'static [&'static str]),
+    /// It needs native manifests, and it answers as Cargo does. The words run it.
+    Cargo(&'static [&'static str]),
 }
 
 /// Contract (first-use spec, "A clear boundary"): in a Cargo checkout with no `subrosa.toml`, each command that needs
 /// native manifests exits with code 1 and gives SR1010 before any effect. The checkout keeps each entry and each byte,
-/// the command makes no store, and the help of the error names `sr import`. With `--offline` and an empty source cache, `sr
+/// the command makes no store, and the help of the error names `sr import`. A query of `sr cargo` writes the error as
+/// Cargo does: text on stderr and exit code 101, also after `--format json`. With `--offline` and an empty source cache, `sr
 /// fix` gives SR1010, not an error of the fetch of its dependency. `sr new` refuses because its package joins the
 /// project above it, and `sr fmt --stdin` and `sr editor` refuse at the project of their path. Each command that needs
 /// no project gives the exit code and the output that it gives outside a project. The help of an offline trial names no
@@ -5368,7 +5371,8 @@ fn each_project_command_of_a_cargo_checkout_stops_before_any_effect() {
             .args(words)
             .output()
             .unwrap();
-        (output.status.code(), String::from_utf8(output.stdout).unwrap())
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        (output.status.code(), text(output.stdout), text(output.stderr))
     };
     let table = [
         ("init", Class::Own),
@@ -5479,14 +5483,14 @@ fn each_project_command_of_a_cargo_checkout_stops_before_any_effect() {
         ("cargo", Class::Free(&["cargo"])),
         (
             "cargo metadata",
-            Class::Refused(&["cargo", "metadata", "--format-version", "1"]),
+            Class::Cargo(&["cargo", "metadata", "--format-version", "1"]),
         ),
-        ("cargo locate-project", Class::Refused(&["cargo", "locate-project"])),
-        ("cargo version", Class::Refused(&["cargo", "version"])),
+        ("cargo locate-project", Class::Cargo(&["cargo", "locate-project"])),
+        ("cargo version", Class::Cargo(&["cargo", "version"])),
         ("cargo build", Class::Trial),
         ("cargo rustc", Class::Trial),
     ];
-    let (_, surface) = sr(&outside, &free, &["debug", "surface"]);
+    let (_, surface, _) = sr(&outside, &free, &["debug", "surface"]);
     let mut listed = Vec::new();
     paths(json::Json::parse(&surface).get("commands").items(), "", &mut listed);
     let mut classified: Vec<String> = table.iter().map(|(path, _)| (*path).to_owned()).collect();
@@ -5500,7 +5504,7 @@ fn each_project_command_of_a_cargo_checkout_stops_before_any_effect() {
         match class {
             Class::Refused(words) => {
                 let before = tree(&ws);
-                let (code, stdout) = sr(&ws, &store, words);
+                let (code, stdout, _) = sr(&ws, &store, words);
                 let record = json::Json::parse(stdout.lines().next().unwrap_or("null"));
                 let dir = (record.get("message").text().strip_prefix('`')).and_then(|text| text.strip_suffix(refused));
                 assert_eq!(
@@ -5516,6 +5520,16 @@ fn each_project_command_of_a_cargo_checkout_stops_before_any_effect() {
                 );
                 assert_eq!((tree(&ws), store.exists()), (before, false), "{words:?}");
             }
+            Class::Cargo(words) => {
+                let before = tree(&ws);
+                let (code, stdout, stderr) = sr(&ws, &store, words);
+                assert_eq!((code, stdout.as_str()), (Some(101), ""), "{words:?}: {stderr}");
+                assert!(
+                    stderr.starts_with("error[SR1010]: ") && stderr.contains(help),
+                    "{words:?}: {stderr}"
+                );
+                assert_eq!((tree(&ws), store.exists()), (before, false), "{words:?}");
+            }
             Class::Free(words) => {
                 // Each run starts with no store, so a command of the store sees the same store in both directories.
                 // Other processes change the free bytes of the file system, which `sr store stats` gives.
@@ -5523,7 +5537,7 @@ fn each_project_command_of_a_cargo_checkout_stops_before_any_effect() {
                     if free.exists() {
                         subrosa::sys::fs::remove_protected(&free).unwrap();
                     }
-                    let (code, stdout) = sr(dir, &free, words);
+                    let (code, stdout, _) = sr(dir, &free, words);
                     let steady = match stdout.split_once(r#","free":"#) {
                         Some((head, tail)) => {
                             format!("{head}{}", tail.trim_start_matches(|c: char| c.is_ascii_digit()))
@@ -5537,7 +5551,7 @@ fn each_project_command_of_a_cargo_checkout_stops_before_any_effect() {
             Class::Trial | Class::Own | Class::Replaces => {}
         }
     }
-    let (code, stdout) = sr(&ws, &free, &["build"]);
+    let (code, stdout, _) = sr(&ws, &free, &["build"]);
     let record = json::Json::parse(stdout.lines().next().unwrap_or("null"));
     let help = "run the command once with the network, then run it offline";
     assert_eq!(

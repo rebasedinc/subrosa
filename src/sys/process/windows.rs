@@ -45,7 +45,8 @@ use windows_sys::Win32::{
         Threading::{
             CREATE_SUSPENDED, DETACHED_PROCESS, GetCurrentProcess, INFINITE, OpenProcess, PROCESS_DUP_HANDLE,
             PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, RegisterWaitForSingleObject, ResumeThread,
-            THREAD_SUSPEND_RESUME, UnregisterWaitEx, WT_EXECUTEINWAITTHREAD, WT_EXECUTEONLYONCE, WaitForSingleObject,
+            THREAD_SET_CONTEXT, THREAD_SUSPEND_RESUME, UnregisterWaitEx, WT_EXECUTEINWAITTHREAD, WT_EXECUTEONLYONCE,
+            WaitForSingleObject,
         },
     },
 };
@@ -780,7 +781,7 @@ async fn unheld<T>(mut open: impl FnMut() -> io::Result<T>) -> io::Result<T> {
 }
 
 /// Gives the child the write rule of `writes` ([`super::ProcessSpec::writes`], [`contain`]) and loads the tracer, before
-/// the first thread runs. The process supervisor polls this future with its stop and deadline.
+/// the program starts. The process supervisor polls this future with its stop and deadline.
 pub(super) async fn start(
     child: &mut tokio::process::Child,
     env: &[(OsString, OsString)],
@@ -834,6 +835,7 @@ pub(super) async fn start(
         let mut injection = unheld(|| {
             inject::Injection::new(
                 process,
+                thread.as_raw_handle(),
                 &library,
                 &[&settings],
                 document.as_ref(),
@@ -1222,9 +1224,10 @@ fn main_thread(process: HANDLE) -> io::Result<OwnedHandle> {
         ) -> i32;
         fn RtlNtStatusToDosError(status: i32) -> u32;
     }
+    let access = THREAD_SUSPEND_RESUME | THREAD_SET_CONTEXT;
     let mut thread = ptr::null_mut();
     // SAFETY: this fresh suspended process has only its first thread. The call returns an owned handle.
-    let status = unsafe { NtGetNextThread(process, ptr::null_mut(), THREAD_SUSPEND_RESUME, 0, 0, &raw mut thread) };
+    let status = unsafe { NtGetNextThread(process, ptr::null_mut(), access, 0, 0, &raw mut thread) };
     if status < 0 {
         // SAFETY: the function maps this NT status to a Win32 error code.
         let code = unsafe { RtlNtStatusToDosError(status) };

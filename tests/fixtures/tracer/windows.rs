@@ -10,9 +10,25 @@ use std::{
         io::{AsRawHandle, FromRawHandle},
     },
     ptr,
+    sync::atomic::{AtomicU32, Ordering::Relaxed},
 };
 
 type Handle = *mut c_void;
+
+/// The thread that initialized this process. The runtime of MSYS keeps that thread as the main thread.
+static FIRST: AtomicU32 = AtomicU32::new(0);
+
+/// Windows calls each entry of this section in the initialization of the process, with the reason 1.
+#[used]
+#[unsafe(link_section = ".CRT$XLB")]
+static INITIALIZE: unsafe extern "system" fn(Handle, u32, Handle) = initialize;
+
+unsafe extern "system" fn initialize(_: Handle, reason: u32, _: Handle) {
+    if reason == 1 {
+        // The Windows ABI defines this function.
+        FIRST.store(unsafe { GetCurrentThreadId() }, Relaxed);
+    }
+}
 
 #[repr(C)]
 struct Unicode {
@@ -33,6 +49,7 @@ struct Object {
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
+    fn GetCurrentThreadId() -> u32;
     fn GetModuleHandleW(name: *const u16) -> Handle;
     fn GetProcAddress(module: Handle, name: *const u8) -> Handle;
     fn FindFirstFileW(name: *const u16, data: *mut u8) -> Handle;
@@ -158,6 +175,8 @@ fn native_read() -> String {
 }
 
 fn main() {
+    // The Windows ABI defines this function.
+    assert_eq!(FIRST.load(Relaxed), unsafe { GetCurrentThreadId() });
     if env::args().nth(1).as_deref() != Some("child") {
         // A variable of the host that the run reads keys the run, through the hook of GetEnvironmentVariableW, also
         // beside a variable that the run declares.

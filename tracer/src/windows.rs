@@ -3022,6 +3022,7 @@ unsafe fn created(process: *const Process, flags: u32, command: Option<&[u8]>, d
         ];
         let injected = Injection::new(
             process.process,
+            process.thread,
             &state().library[..=len],
             &settings,
             state().document.as_ref(),

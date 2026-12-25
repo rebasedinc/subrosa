@@ -6127,7 +6127,8 @@ fn a_compile_that_reads_a_path_of_its_worktree_compiles_again_in_another() {
 }
 
 /// Windows observes native functions found through GetProcAddress, also in a child with an empty environment. A thread
-/// with a stack of 256 KiB starts that child, so the hook of a process start fits a small stack. A file read, a kind
+/// with a stack of 256 KiB starts that child, so the hook of a process start fits a small stack. The first thread of
+/// each process initializes it, as in a start without subrosa. A file read, a kind
 /// check, and a directory listing each change the build script's literal output. The read opens its file by the NT name
 /// of its volume, as Git for Windows opens a path, before any other open. The listing follows another listing whose
 /// closed handle Windows can give to it. A lookup of one exact name in a directory keys that path, not the entries of
@@ -6147,7 +6148,8 @@ fn a_compile_that_reads_a_path_of_its_worktree_compiles_again_in_another() {
 /// warm reuse. Catches a device query taken as a gap, which kept each `link.exe` 14.51 result from reuse, and a file
 /// under a device taken as a device or as a gap. Catches the wait for a pipe taken as a gap, which kept each MSBuild
 /// with worker nodes from reuse (`libz-ng-sys` 1.1.31). Catches a prefix of that root or a volume name compared by its
-/// bytes, which gave a gap, and a relative `UNC\x` taken for a share.
+/// bytes, which gave a gap, and a relative `UNC\x` taken for a share. Catches a process that another thread initializes,
+/// in which `fork` of the MSYS runtime hangs (`git submodule` in the build script of git2-rs).
 #[cfg(windows)]
 #[test]
 fn windows_children_keep_the_trace_and_each_effect() {

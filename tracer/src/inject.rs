@@ -26,6 +26,10 @@ unsafe extern "system" {
     fn GetProcessId(process: Handle) -> u32;
     fn GetProcessTimes(process: Handle, creation: *mut u64, exit: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
     fn GetTickCount64() -> u64;
+    fn CreateEventW(attributes: *const c_void, manual: i32, set: i32, name: *const u16) -> Handle;
+    fn SetEvent(event: Handle) -> i32;
+    fn SuspendThread(thread: Handle) -> u32;
+    fn ResumeThread(thread: Handle) -> u32;
     fn WaitForSingleObject(handle: Handle, timeout: u32) -> u32;
     fn VirtualAllocEx(process: Handle, address: Handle, size: usize, kind: u32, protect: u32) -> Handle;
     fn VirtualFreeEx(process: Handle, address: Handle, size: usize, kind: u32) -> i32;
@@ -64,6 +68,10 @@ unsafe extern "system" {
 #[link(name = "ntdll", kind = "raw-dylib")]
 unsafe extern "system" {
     fn NtYieldExecution() -> i32;
+    fn NtResumeThread(thread: Handle, count: *mut u32) -> i32;
+    fn NtWaitForSingleObject(object: Handle, alertable: u8, timeout: *const i64) -> i32;
+    fn NtQueueApcThread(thread: Handle, routine: usize, first: Handle, second: Handle, third: Handle) -> i32;
+    fn RtlNtStatusToDosError(status: i32) -> u32;
 }
 
 /// MEMORY_BASIC_INFORMATION on the native 64-bit host.
@@ -228,6 +236,9 @@ impl Token {
 /// A remote thread and the allocation that it reads. The caller bounds each poll's wait.
 pub(crate) struct Injection {
     process: Owned,
+    /// The first thread of the process. It waits for `ready` before the entry point of the program.
+    first: Owned,
+    ready: Owned,
     thread: Owned,
     library: Library,
     allocation: Handle,
@@ -243,9 +254,12 @@ unsafe impl Send for Injection {}
 
 impl Injection {
     /// Copies the DLL path and the parts of the settings, then starts the loader. The parts hold the nine terminated
-    /// fields that `sr_trace` reads. `process` stays suspended until the caller resumes it.
+    /// fields that `sr_trace` reads. `first` is the suspended first thread of `process`. It initializes the process,
+    /// because a runtime can keep the thread that does so as the main thread: `fork` of MSYS hangs without that thread.
+    /// The program does not start before the caller resumes `first` after the drop of this value.
     pub(crate) fn new(
         process: Handle,
+        first: Handle,
         path: &[u16],
         settings: &[&[u8]],
         document: Option<&Identity>,
@@ -261,24 +275,15 @@ impl Injection {
         {
             return Err(87);
         }
-        let mut copy = ptr::null_mut();
-        // SAFETY: duplicate the caller's live handle, with its access rights, into this process.
-        let copied = unsafe {
-            DuplicateHandle(
-                GetCurrentProcess(),
-                process,
-                GetCurrentProcess(),
-                &raw mut copy,
-                0,
-                0,
-                2,
-            )
-        };
-        if copied == 0 {
+        // SAFETY: the pseudo handle of this process is always live.
+        let own = unsafe { GetCurrentProcess() };
+        let (process, first) = (Owned(copy(process, own)?), Owned(copy(first, own)?));
+        // SAFETY: an unnamed event that stays set needs no pointer.
+        let ready = Owned(unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) });
+        if ready.0.is_null() {
             // SAFETY: this thread made the failed call.
             return Err(unsafe { GetLastError() });
         }
-        let process = Owned(copy);
         // SAFETY: the path ends in NUL. DONT_RESOLVE_DLL_REFERENCES maps without running the DLL in subrosa.
         let local = unsafe { LoadLibraryExW(path.as_ptr(), ptr::null_mut(), 1) };
         if local.is_null() {
@@ -338,18 +343,44 @@ impl Injection {
                 write(process.0, target, part.as_ptr().cast(), part.len())?;
                 at += part.len();
             }
-            thread(process.0, address, allocation)
+            let bootstrap = thread(process.0, address, allocation, 4)?;
+            // The first thread runs these calls between the initialization of the process and its entry point. No call
+            // closes the two handles: a traced subrosa has the address of a hook in place of `NtClose`.
+            for (call, object) in [
+                (NtResumeThread as *const (), bootstrap.0),
+                (NtWaitForSingleObject as *const (), ready.0),
+            ] {
+                let handle = copy(object, process.0)?;
+                let call = function(process.0, call)?;
+                // SAFETY: each call takes a handle that the process owns. Null is no output, no alert and no deadline.
+                let status = unsafe { NtQueueApcThread(first.0, call, handle, ptr::null_mut(), ptr::null_mut()) };
+                if status < 0 {
+                    // SAFETY: the function maps this NT status to a Win32 error code.
+                    return Err(unsafe { RtlNtStatusToDosError(status) });
+                }
+            }
+            // SAFETY: the caller suspended this thread, and it stops again before the entry point.
+            match unsafe { ResumeThread(first.0) } {
+                // SAFETY: this thread made the failed call.
+                u32::MAX => Err(unsafe { GetLastError() }),
+                _ => Ok(bootstrap),
+            }
         })();
         let thread = match started {
             Ok(thread) => thread,
             Err(error) => {
-                // SAFETY: no remote thread started, so nothing can read the allocation.
-                unsafe { VirtualFreeEx(process.0, allocation, 0, 0x8000) };
+                // SAFETY: no remote thread reads the allocation. A first thread that has the wait must not stop in it.
+                unsafe {
+                    SetEvent(ready.0);
+                    VirtualFreeEx(process.0, allocation, 0, 0x8000);
+                }
                 return Err(error);
             }
         };
         Ok(Self {
             process,
+            first,
+            ready,
             thread,
             library,
             allocation,
@@ -383,7 +414,7 @@ impl Injection {
         }
         if self.bootstrap {
             let address = function(self.process.0, LoadLibraryW as *const ())?;
-            self.thread = thread(self.process.0, address, self.allocation)?;
+            self.thread = thread(self.process.0, address, self.allocation, 0)?;
             self.bootstrap = false;
             return Ok(Some(self.thread.0));
         }
@@ -393,7 +424,7 @@ impl Injection {
             let address = (base as usize).checked_add(self.start).ok_or(127u32)?;
             // SAFETY: the allocation holds the settings at this offset.
             let data = unsafe { self.allocation.cast::<u8>().add(self.data).cast() };
-            self.thread = thread(self.process.0, address, data)?;
+            self.thread = thread(self.process.0, address, data, 0)?;
             self.loading = false;
             Ok(Some(self.thread.0))
         } else {
@@ -409,12 +440,26 @@ impl Injection {
 
 impl Drop for Injection {
     fn drop(&mut self) {
-        // SAFETY: free only after the last remote thread stops reading. Otherwise process exit frees the allocation.
+        // SAFETY: the first thread is suspended again before its wait ends, as the caller gave it. Free only after the
+        // last remote thread stops reading. Otherwise process exit frees the allocation.
         unsafe {
+            SuspendThread(self.first.0);
+            SetEvent(self.ready.0);
             if WaitForSingleObject(self.thread.0, 0) == 0 {
                 VirtualFreeEx(self.process.0, self.allocation, 0, 0x8000);
             }
         }
+    }
+}
+
+/// A copy of the live handle `handle` of this process, with its access rights, in the process `target`.
+fn copy(handle: Handle, target: Handle) -> Result<Handle, u32> {
+    let mut copy = ptr::null_mut();
+    // SAFETY: Windows checks both handles and writes one handle.
+    match unsafe { DuplicateHandle(GetCurrentProcess(), handle, target, &raw mut copy, 0, 0, 2) } {
+        // SAFETY: this thread made the failed call.
+        0 => Err(unsafe { GetLastError() }),
+        _ => Ok(copy),
     }
 }
 
@@ -429,11 +474,12 @@ fn write(process: Handle, address: Handle, bytes: *const c_void, size: usize) ->
     }
 }
 
-fn thread(process: Handle, address: usize, data: Handle) -> Result<Owned, u32> {
+/// Starts a remote thread with the creation flags `flags`. The flag 4 leaves it suspended.
+fn thread(process: Handle, address: usize, data: Handle, flags: u32) -> Result<Owned, u32> {
     // SAFETY: the address is a remote NtYieldExecution, LoadLibraryW, or sr_trace export. Each returns a 32-bit value on x64. NtYieldExecution ignores the extra argument.
     let start = unsafe { mem::transmute::<usize, unsafe extern "system" fn(Handle) -> u32>(address) };
     // SAFETY: the remote allocation stays live until the thread ends. The caller owns the process handle.
-    let handle = unsafe { CreateRemoteThread(process, ptr::null(), 0, Some(start), data, 0, ptr::null_mut()) };
+    let handle = unsafe { CreateRemoteThread(process, ptr::null(), 0, Some(start), data, flags, ptr::null_mut()) };
     if handle.is_null() {
         // SAFETY: this thread made the failed call.
         Err(unsafe { GetLastError() })

@@ -1786,6 +1786,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                     let first = std::time::Duration::from_micros(self.schedule.nodes[index].duration);
                     self.schedule.nodes[index].phase = Phase::running(Instant::now().checked_sub(first));
                     let shared = self.shared;
+                    miss.started = self.cx.moment();
                     let work = self.exec.start(
                         (self.runtime, &shared.heard, &shared.stops[index]),
                         index,
@@ -2165,6 +2166,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             return;
         };
         let (runtime, shared) = (self.runtime, self.shared);
+        miss.started = self.cx.moment();
         let work: Beside<'r> = match self.schedule.nodes[index].runs {
             Runs::Doc(_) => {
                 let work = self

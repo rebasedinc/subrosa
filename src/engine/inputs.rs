@@ -19,7 +19,7 @@ use std::{
     vec::IntoIter,
 };
 
-use super::{Counts, Cx, Engine, Failure, Kind, NodeId, Query, Reads, Value, resource};
+use super::{Counts, Cx, Engine, Failure, Kind, Moment, NodeId, Query, Reads, Value, resource};
 use crate::{
     diagnostic::Diagnostic,
     digest::{B3, Domain, Encoder, Sink},
@@ -95,6 +95,12 @@ impl Stamp {
             (Observation::Denied, Err(error)) => denied(error),
             _ => false,
         }
+    }
+
+    /// Whether the open that gave `opened` found the entry as this stamp shows it.
+    fn shows(&self, opened: &Held) -> bool {
+        matches!(self.observed, Observation::Stat { inode, size, changed, .. }
+            if (inode, size, changed) == (opened.index, opened.size, opened.changed))
     }
 
     /// Ignores the change time of a file that this run linked.
@@ -177,10 +183,7 @@ pub(super) fn now() -> i64 {
 /// since that open: the file index, the size, and the change time are those of the open, and that change time comes
 /// before the open. Each change after the open has a stamp at or after the time of the open, so the stat would show it.
 fn held(opened: &Held, metadata: &io::Result<Metadata>) -> bool {
-    metadata.as_ref().is_ok_and(|stat| {
-        let (_, index, size, _, changed, _) = stat.tuple;
-        (index, size, changed) == (opened.index, opened.size, opened.changed) && before(changed, opened.at)
-    })
+    metadata.as_ref().is_ok_and(|stat| Stamp::of(stat).shows(opened)) && before(opened.changed, opened.at)
 }
 
 /// Whether a change at `changed` came before `start` (ns since the Unix epoch), which the clock of file changes gave.
@@ -371,6 +374,29 @@ pub(super) struct FileBytes {
 /// name, or `None` when it is not a directory.
 pub(super) type DirRead = (Option<Stamp>, io::Result<Option<Entries>>);
 
+/// What a process of the run wrote: each file and directory that it left, by its names and by its identity, which a link
+/// and a `..` to it share.
+#[derive(Debug, Default)]
+pub(crate) struct Writes {
+    names: FastSet<PathBuf>,
+    files: FastSet<(u64, u64)>,
+}
+
+impl Writes {
+    /// Adds the entry with `names`, whose stat is `stat`. The index is 0 when the host gives no identity.
+    pub(crate) fn insert(&mut self, names: [PathBuf; 3], stat: &Metadata) {
+        self.names.extend(names);
+        self.files
+            .extend((stat.tuple.1 != 0).then_some((stat.tuple.0, stat.tuple.1)));
+    }
+
+    /// Whether the process wrote the entry at `path`, whose new stat is `stat`.
+    fn holds(&self, path: &Path, stat: &io::Result<Metadata>) -> bool {
+        let same = |stat: &Metadata| self.files.contains(&(stat.tuple.0, stat.tuple.1));
+        self.names.contains(path) || stat.as_ref().is_ok_and(same)
+    }
+}
+
 impl Cx<'_> {
     /// Keeps the walk's `listing` for the next read of `dir` entries in this run. Keeps existing entries if the
     /// engine already holds them. A seal reads each output directory, so the outcome of a build lists it no more. A
@@ -387,29 +413,59 @@ impl Cx<'_> {
         self.engine.ahead_dirs.insert(key, listed);
     }
 
-    /// The first input of `Q` values at `keys` that changes while a process runs since `start`. Also returns inputs
-    /// whose stability is unknown. `start` uses nanoseconds since the Unix epoch. With each key,
-    /// `known` holds when keying read the value before the process started. Then an input is the same when a new stat
-    /// confirms its stamp, or when it reads the same value again. Else a new stat must match its stamp and
-    /// show no change since the start, or the entry must hold what an edit of the run left there. The kind of a path
-    /// is the same when a new stat gives that kind. The new stats run in batches, and the values of this run stay.
-    /// With the path comes whether the input moved: its value or its stat is another one now, or its time
-    /// comes at or after the start. An input that only a time in whole seconds cannot show the same comes after each
-    /// one that moved. A key can come with what the open of its file or its directory by the process gave ([`Held`]). One
-    /// that keying did not read then shows no change when its new stat is that of the open, with a change time before the
-    /// open ([`held`]): the process read what it holds now, also when it changed after `start`.
+    /// Reads each held file of `left` again, at each of its names. A process of the run wrote it, and a compile beside
+    /// that process can have read the earlier text ([`Cx::changed`]).
+    ///
+    /// # Errors
+    ///
+    /// The failure of a file that does not read now.
+    pub(crate) async fn renew_written(&mut self, left: &Writes) -> Result<(), Failure> {
+        let mut held = match left.names.is_empty() {
+            true => Vec::new(),
+            false => self.keys::<Digest>(),
+        }
+        .into_iter();
+        loop {
+            let stats = self.runtime.metadata_many(&mut held).await;
+            if stats.is_empty() {
+                return Ok(());
+            }
+            for (path, stat) in stats {
+                // The source of a hard link shares the identity of the link, and the process did not write it.
+                if left.holds(&path, &stat) && !self.engine.linked.contains(&path) {
+                    self.renew::<Digest>(&path).await?;
+                }
+            }
+        }
+    }
+
+    /// The first input of `Q` values at `keys` that changes while a process runs since `start`, or that cannot show that
+    /// it did not. With its path comes whether it moved: its value or its stat is another one now, or its time comes at
+    /// or after the start. An input that cannot show it comes after each one that moved. Its time is in whole seconds, or
+    /// its change time moved alone. The new stats run in batches, and the values of this run stay.
+    ///
+    /// The run holds an input when it read the value before the start and found no write of it since. The run also holds
+    /// each entry of `left`, which the process itself wrote. An input that the run holds must read the same value again,
+    /// and a file must also show that the process read that value: no write moved it, or the process opened it as the
+    /// run holds it. Another program can write a second text and then restore the first one, as `git stash` and
+    /// `git stash pop` do.
+    ///
+    /// Each other input must match its stamp, and show no change since the start. An entry that holds what an edit of
+    /// the run left there shows none. The kind of a path is the same when a new stat gives that kind.
+    ///
+    /// A key can come with what its open by the process gave ([`Held`]). When the new stat is that of the open, with a
+    /// change time before the open ([`held`]), the process read what the entry holds now.
     pub(crate) async fn changed<'k, Q: Query>(
         &mut self,
-        keys: impl IntoIterator<Item = (&'k Q::Key, bool, Option<Held>)>,
-        start: i64,
+        keys: impl IntoIterator<Item = (&'k Q::Key, Option<Held>)>,
+        (start, left): (Moment, &Writes),
     ) -> Result<Option<(PathBuf, bool)>, Failure> {
-        // Each stamped input under the keys: its path, then its stamp, kind, and whether keying read it. Keys can share
-        // inputs, so each node comes once for each value of `known`.
+        // Each stamped input under the keys, once: its path, then its stamp, kind, and whether the run read it before.
         let (mut paths, mut inputs, mut pending, mut seen) = (Vec::new(), Vec::new(), Vec::new(), FastSet::default());
-        for (key, known, opened) in keys {
+        for (key, opened) in keys {
             pending.push(self.engine.node::<Q>(self.runtime, key)?);
             while let Some(id) = pending.pop() {
-                if !seen.insert((id, known)) {
+                if !seen.insert(id) {
                     continue;
                 }
                 let record = &self.engine.records[id];
@@ -423,7 +479,7 @@ impl Cx<'_> {
                     return Ok(Some((path, false)));
                 };
                 paths.push(path);
-                inputs.push((self.engine.stamps[row], kind, known, opened));
+                inputs.push((self.engine.stamps[row], kind, record.order <= start.order, opened));
             }
         }
         let (mut paths, mut inputs) = (paths.into_iter(), inputs.into_iter());
@@ -434,8 +490,13 @@ impl Cx<'_> {
                 return Ok(unsure.map(|path| (path, false)));
             }
             Counts::add(&self.engine.work.counts.statted, stats.len() as u64);
-            for ((path, metadata), (stamp, kind, known, opened)) in stats.into_iter().zip(inputs.by_ref()) {
-                let (stamp, metadata) = match self.engine.linked.contains(&path) {
+            for ((path, metadata), (stamp, kind, before, opened)) in stats.into_iter().zip(inputs.by_ref()) {
+                let linked = self.engine.linked.contains(&path);
+                let known = before || !linked && left.holds(&path, &metadata);
+                // Another text can have come and gone in a file since the run read it, so the process must show which one
+                // it opened. A tree needs no such proof, because each file that the process read has a key of its own.
+                let file = known && Q::NAME == Digest::NAME;
+                let (stamp, metadata) = match linked {
                     true => (
                         stamp.unlinked(),
                         metadata.map(|stat| Metadata {
@@ -455,13 +516,18 @@ impl Cx<'_> {
                 if moved {
                     return Ok(Some((path, true)));
                 }
-                // A path that keying did not read must show no change since the start, or since its open.
-                if !known && kind.name != PathKind::NAME && !opened.is_some_and(|opened| held(&opened, &metadata)) {
-                    match self.unsettled(&path, &metadata, start).await? {
-                        Some(true) => return Ok(Some((path, true))),
-                        Some(false) if unsure.is_none() => unsure = Some(path),
-                        _ => {}
-                    }
+                let shown = known && (!file || stamp.matches(&metadata))
+                    || opened.is_some_and(|opened| held(&opened, &metadata) || known && stamp.shows(&opened));
+                if shown || kind.name == PathKind::NAME {
+                    continue;
+                }
+                // A link and an attribute move the change time alone. So does a swap that restores the other times.
+                let same = |stat: &Metadata| Stamp::of(stat).unlinked() == stamp.unlinked();
+                let alone = file && opened.is_none() && metadata.as_ref().is_ok_and(same);
+                match self.unsettled(&path, &metadata, start.time).await? {
+                    Some(true) if !alone => return Ok(Some((path, true))),
+                    Some(_) if unsure.is_none() => unsure = Some(path),
+                    _ => {}
                 }
             }
         }

@@ -1668,10 +1668,6 @@ impl Exec<'_> {
         let dir = (cx.runtime().blocking(0, move || store.create_out(&prediction)).await)
             .map_err(|error| vec![store_error(&error)])?;
         let mut miss = self.run_in(cx, dir, keyed.invocation).await?;
-        miss.captured = (keyed.checked.into_iter())
-            .flat_map(|now| now.paths)
-            .map(|(name, look, _)| (super::trace::path(&self.root, &name), look))
-            .collect();
         (miss.consumed, miss.lines, miss.sets) = (consumed, lines, keyed.sets);
         Ok(miss)
     }
@@ -1684,8 +1680,8 @@ impl Exec<'_> {
             team: None,
             invocation,
             claim: None,
-            captured: Default::default(),
-            started: 0,
+            left: Default::default(),
+            started: Default::default(),
             dir,
             consumed: Vec::new(),
             runs: Vec::new(),

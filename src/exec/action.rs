@@ -17,8 +17,8 @@ use crate::{
     diagnostic::Diagnostic,
     digest::{self, B3, Domain, Encoder},
     engine::{
-        Cx, Failure, Mark, Query,
-        inputs::{Digest, DirEntries, EnvOs, NativeBatch, NativeMetadata, PathKind, Queried, Rights, Tree},
+        Cx, Failure, Mark, Moment, Query,
+        inputs::{Digest, DirEntries, EnvOs, NativeBatch, NativeMetadata, PathKind, Queried, Rights, Tree, Writes},
     },
     evidence::collected::Collected,
     format::{
@@ -276,12 +276,6 @@ pub(super) async fn observed_digest(
     })
 }
 
-/// Whether `path` has a `..`, which can follow a link, and `files` holds its real path, which this build wrote.
-async fn climbs_to(cx: &Cx<'_>, (path, look): &(PathBuf, Look), files: &FastSet<(PathBuf, Look)>) -> bool {
-    path.components().any(|part| part.as_os_str() == "..")
-        && (cx.runtime().real_path(path.clone()).await).is_ok_and(|at| !cx.foreign(&at) && files.contains(&(at, *look)))
-}
-
 /// Reads the current value of each observed path in record order. The caller adds its environment.
 pub(super) async fn observed_paths(
     cx: &mut Cx<'_>,
@@ -372,11 +366,10 @@ pub(super) struct Miss {
     pub(super) invocation: B3,
     /// The claim, held through publication: of the invocation, or of the prediction of an incremental compile.
     pub(super) claim: Option<InvocationClaim>,
-    /// The path of each input that keying read before the run, and of each one that the run left ([`Exec::trace`]). Two
-    /// names can give one file, as a trace and a directive of a build script do.
-    pub(super) captured: FastSet<(PathBuf, Look)>,
-    /// When its process started, in ns since the Unix epoch.
-    pub(super) started: i64,
+    /// What the run of a build script left ([`Exec::trace`]).
+    pub(super) left: Writes,
+    /// When its process started.
+    pub(super) started: Moment,
     pub(super) dir: String,
     pub(super) consumed: Vec<B3>,
     /// Each output directory of a producer that its record names ([`Recorded::runs`]).
@@ -1112,6 +1105,8 @@ impl Exec<'_> {
             let placed = cx.runtime().blocking(usize::MAX, move || file.place(&store)).await;
             placed.map_err(|error| vec![error])?;
             cx.renew::<Digest>(&path).await?;
+            // Each worktree links the stored file, which moves its change time.
+            cx.linked(&path)?;
         }
         Ok(true)
     }
@@ -1344,15 +1339,6 @@ impl Exec<'_> {
             let values = newest.env.drain(..).filter(|(name, _)| self.given(name).is_none());
             declared.extend(values.filter_map(|(name, value)| Some((name, value?))));
         }
-        // Its placement read each artifact file, so a new link to the stored file during the run is no change.
-        let top = self.checkout(cx).await;
-        let artifacts = self.artifact_names(index, top.as_deref()).into_iter();
-        let captured = checked
-            .into_iter()
-            .flat_map(|now| now.paths.into_iter().map(|(name, look, _)| (name, look)))
-            .chain(artifacts.map(|name| (name, Look::Content)))
-            .map(|(name, look)| (trace::path(&self.root, &name), look))
-            .collect();
         let store = self.store.clone();
         let dir = cx
             .runtime()
@@ -1373,8 +1359,8 @@ impl Exec<'_> {
                 team,
                 invocation,
                 claim,
-                captured,
-                started: 0,
+                left: Writes::default(),
+                started: Moment::default(),
                 dir,
                 consumed: consumed.iter().map(|&(_, digest)| digest).collect(),
                 runs,
@@ -2765,7 +2751,7 @@ impl Exec<'_> {
 
     /// The process of action `index` in the directory of `miss`, and its argument file, when its arguments fit one.
     /// It holds `token`, and takes more from the jobserver that `makeflags` names. Each message of rustc
-    /// goes to `heard`. The process stops once `stop` wakes it. `miss` records when it starts.
+    /// goes to `heard`. The process stops once `stop` wakes it.
     pub(super) fn start<'r>(
         &self,
         (runtime, heard, stop): (&'r rt::Context, &'r Heard, &'r Stop),
@@ -2774,7 +2760,6 @@ impl Exec<'_> {
         token: Token,
         makeflags: &str,
     ) -> impl Future<Output = Ran> + use<'r> {
-        miss.started = crate::sys::fs::changes_from();
         if let Some(trace) = runtime.trace() {
             trace.span("execution", "attempt", trace.now(), |args| {
                 args.key("action");
@@ -3221,7 +3206,6 @@ impl Exec<'_> {
         index: usize,
         (miss, token): (&mut Miss, Token),
     ) -> impl Future<Output = (Ran, Vec<Message>)> + use<'r> {
-        miss.started = crate::sys::fs::changes_from();
         let skip = self.skipped(index);
         let out = self.store.path(&miss.dir);
         let names = self.names.read();
@@ -3647,9 +3631,9 @@ impl Exec<'_> {
             cx.drop_ahead();
         }
         // A tree that the run declares must hold the same before and after it.
-        let declared: Vec<PathBuf> = (miss.captured.iter())
+        let declared: Vec<PathBuf> = (miss.sets.iter().flat_map(|set| &set.paths))
             .filter(|(_, look)| *look == Look::Tree)
-            .map(|(path, _)| path.clone())
+            .map(|(name, _)| trace::path(&self.root, name))
             .collect();
         // The real root names observed paths, and the root of the request names those of the plan. A process names a
         // path from its working directory, and on Unix `..` after a link names the parent of the target of the link.
@@ -3657,7 +3641,6 @@ impl Exec<'_> {
         // The plan names a file of a linked member through the link.
         let package = self.package_dir(unit, &self.names.read());
         let home = (cx.runtime().real_path(package.clone()).await).unwrap_or_else(|_| package.clone());
-        let mut left = FastSet::default();
         for name in &trace.written {
             let path = trace::path(&self.root, name);
             let real = match cx.runtime().real_path(path.clone()).await {
@@ -3672,35 +3655,27 @@ impl Exec<'_> {
             cx.wrote(&real)?;
             cx.wrote(&member)?;
             cx.wrote(&self.project.dir.join(name))?;
+            if !run {
+                continue;
+            }
             // Keying read an input before the run left it, so the key of the run reads it again.
-            for look in [Look::Content, Look::Entries, Look::Kind] {
-                let kept = look == Look::Entries && declared.iter().any(|dir| path.starts_with(dir));
-                if !run || kept || trace.paths.binary_search(&(name.clone(), look)).is_err() {
-                    continue;
-                }
-                match look {
-                    Look::Content => {} // The pass below reads each held digest again.
-                    Look::Entries => drop(cx.renew::<DirEntries>(&path).await?),
-                    _ => drop(cx.renew::<PathKind>(&path).await?),
-                }
-                miss.captured.insert((path.clone(), look));
+            if trace.paths.binary_search(&(name.clone(), Look::Kind)).is_ok() {
+                cx.renew::<PathKind>(&path).await?;
             }
-            let exists = run && cx.runtime().metadata(real.clone()).await.1.is_ok();
-            left.extend(([path, real, member].into_iter().filter(|_| exists)).map(|path| (path, Look::Content)));
-        }
-        // The pass reads only names of the package and of its run. A compile of another package must see the change.
-        let held = if left.is_empty() { vec![] } else { cx.keys::<Digest>() };
-        for input in held.into_iter().map(|path| (path, Look::Content)) {
-            let named = input.0.starts_with(&package) || miss.captured.contains(&input);
-            if named && (left.contains(&input) || climbs_to(cx, &input, &left).await) {
-                cx.renew::<Digest>(&input.0).await?;
+            if trace.paths.binary_search(&(name.clone(), Look::Entries)).is_ok()
+                && !declared.iter().any(|dir| path.starts_with(dir))
+            {
+                cx.renew::<DirEntries>(&path).await?;
+            }
+            if let (_, Ok(stat)) = cx.runtime().metadata(real.clone()).await {
+                miss.left.insert([path, real, member], &stat);
             }
         }
-        miss.captured.extend(left);
         // An input that a process linked, at the path that the check of its run takes.
         for name in &trace.linked {
             cx.linked(&trace::path(&self.root, name))?;
         }
+        cx.renew_written(&miss.left).await?;
         Ok(Some(trace))
     }
 
@@ -3745,9 +3720,8 @@ impl Exec<'_> {
     }
 
     /// The first input of `observed` that changed while the run of `miss` ran, or that cannot show that it did not,
-    /// and whether it moved ([`Cx::changed`]). A path that keying read before the run must read
-    /// the same. Another path must show no change since the start of the run, or, for a path of `opens`, since the
-    /// run opened it. An input that moved comes first.
+    /// and whether it moved ([`Cx::changed`]). A path of `opens` must show no change since the run opened it. An input
+    /// that moved comes first.
     pub(super) async fn drifted(
         &self,
         cx: &mut Cx<'_>,
@@ -3758,16 +3732,14 @@ impl Exec<'_> {
         let (mut files, mut dirs, mut listed, mut kinds, mut rights) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (name, look, _) in &observed.paths {
-            let input = (trace::path(&self.root, name), *look);
-            let known = miss.captured.contains(&input) || climbs_to(cx, &input, &miss.captured).await;
-            let path = input.0;
+            let path = trace::path(&self.root, name);
             let opened = opens.get(&path).copied();
             match look {
-                Look::Content | Look::Loader => files.push((path, known, opened)),
-                Look::Tree => dirs.push(((path, true), known)),
-                Look::Entries => listed.push((path, known, opened)),
-                Look::Kind => kinds.push((path, known)),
-                Look::Rights => rights.push((path, known)),
+                Look::Content | Look::Loader => files.push((path, opened)),
+                Look::Tree => dirs.push((path, true)),
+                Look::Entries => listed.push((path, opened)),
+                Look::Kind => kinds.push(path),
+                Look::Rights => rights.push(path),
                 // The trace checked the native result after execution. The engine checks its value again at publication.
                 Look::Metadata(_) => {}
                 // `PATH` is a variable of the host, which a run reads at its start. An answer and a served file come
@@ -3775,18 +3747,17 @@ impl Exec<'_> {
                 Look::Search | Look::Answer | Look::Served | Look::Sdk => {}
             }
         }
-        let start = miss.started;
+        let run = (miss.started, &miss.left);
         let found = [
-            cx.changed::<Digest>(files.iter().map(|(path, known, held)| (path, *known, *held)), start)
+            cx.changed::<Digest>(files.iter().map(|(path, held)| (path, *held)), run)
                 .await?,
-            cx.changed::<DirEntries>(listed.iter().map(|(path, known, held)| (path, *known, *held)), start)
+            cx.changed::<DirEntries>(listed.iter().map(|(path, held)| (path, *held)), run)
                 .await?,
-            cx.changed::<PathKind>(kinds.iter().map(|(path, known)| (path, *known, None)), start)
+            cx.changed::<PathKind>(kinds.iter().map(|path| (path, None)), run)
                 .await?,
-            cx.changed::<Rights>(rights.iter().map(|(path, known)| (path, *known, None)), start)
+            cx.changed::<Rights>(rights.iter().map(|path| (path, None)), run)
                 .await?,
-            cx.changed::<Tree>(dirs.iter().map(|(key, known)| (key, *known, None)), start)
-                .await?,
+            cx.changed::<Tree>(dirs.iter().map(|key| (key, None)), run).await?,
         ];
         Ok(found.into_iter().flatten().min_by_key(|(_, moved)| !moved))
     }

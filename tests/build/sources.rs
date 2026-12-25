@@ -662,8 +662,9 @@ fn main() {
 
 /// Contract: a build compiles the text that a build script wrote. This also holds when the script writes at the real
 /// path of the file, and the crate names the file in another way. In the first row, the crate and the script name it
-/// through `..`. In the second row, the directory of the member is a link that leads out of the workspace. Catches a
-/// build that passes with the old program, because the compile takes the digest from before the script wrote the file.
+/// through `..`. In the second row, the directory of the member is a link that leads out of the workspace. In the third
+/// row, the file is behind a link in the package, and nothing holds it before the first build. Catches a build that
+/// passes with the old program, because the compile takes the digest from before the script wrote the file.
 /// Catches SR5032, which stops the build because of the write of its own script. Catches also SR5012 for that write:
 /// the next build then runs the script again.
 /// Oracle: the word of the edit, by hand. The four actions are the build script, its run, `util`, and `app`.
@@ -680,15 +681,16 @@ fn main() {
     fs::write(real.with_extension("rs"), fs::read(text).unwrap()).unwrap();
 }
 "#;
-    for (name, linked, file) in [
-        ("real-parent", false, "../shared/word"),
-        ("real-member", true, "src/word"),
+    for (name, link, file) in [
+        ("real-parent", "", "../shared/word"),
+        ("real-member", "util", "src/word"),
+        ("real-directory", "util/src/shared", "src/shared/word"),
     ] {
         let scratch = Scratch::new(name);
-        if linked {
-            let (member, real) = (scratch.0.join("util"), scratch.0.parent().unwrap().join("util"));
-            fs::rename(&member, &real).unwrap();
-            std::os::unix::fs::symlink(real, member).unwrap();
+        if !link.is_empty() {
+            let (link, real) = (scratch.0.join(link), scratch.0.parent().unwrap().join("real"));
+            fs::rename(&link, &real).or_else(|_| fs::create_dir(&real)).unwrap();
+            std::os::unix::fs::symlink(real, link).unwrap();
         }
         scratch.write("util/build.rs", &script.replace("NAME", file));
         let include = format!("include!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/{file}.rs\"))");
@@ -707,6 +709,89 @@ fn main() {
             "{name}"
         );
     }
+}
+
+/// Contract: a build that ends with success keeps no old text. A build script can write a source of another package while
+/// rustc compiles that package. The build then names the source (SR5012), and the next build compiles its new text.
+/// Catches a compile that keys the text after the script but holds the text from before it: each later build then keeps
+/// the old program. The script names the source as rustc does, with no `..`. Oracle: the word of the edit, by hand. The
+/// marks give the order: rustc of `app` reads the source, the script writes it, and rustc of `maker`, which waits for
+/// that script, lets rustc of `app` end. The first build has no such marks, because they can outlive it for a moment.
+/// The compile of `app` and the script need two CPU slots at one time. Its own machine keeps both slots available.
+#[test]
+fn own_machine_a_source_that_a_script_writes_during_its_compile_compiles_again() {
+    let app = "mod word;\n\nfn main() {\n    print!(\"{}\", word::WORD);\n}\n";
+    let maker = "pub const WORD: &str = env!(\"WORD\");\nm::mark!(\"written\");\n";
+    let members = [("app", "m = true\n", app), ("maker", "m = true\n", maker)];
+    let scratch = super::doc::gated("written-source", &members);
+    let script = r#"use std::{env, fs, path::Path, thread, time::Duration};
+
+fn main() {
+    println!("cargo::rerun-if-changed=word.txt");
+    let word = fs::read_to_string("word.txt").unwrap();
+    println!("cargo::rustc-env=WORD={word}");
+    let root = Path::new(&env::var_os("CARGO_MANIFEST_DIR").unwrap()).with_file_name("");
+    let read = || {
+        let mut operations = fs::read_dir(root.join("store/tmp")).unwrap().flatten();
+        operations.any(|operation| operation.path().join("tmp/read").exists())
+    };
+    let end = std::time::Instant::now() + Duration::from_secs(60);
+    while word == "two" && !read() {
+        assert!(std::time::Instant::now() < end, "the compile of `app` does not run at once");
+        thread::sleep(Duration::from_millis(10));
+    }
+    fs::write(root.join("app/src/word.rs"), format!("pub const WORD: &str = {word:?};\n")).unwrap();
+}
+"#;
+    scratch.write("maker/build.rs", script);
+    scratch.write("app/src/word.rs", "pub const WORD: &str = \"one\";\n");
+    let build = |word: &str, marks: &str| {
+        scratch.write("maker/word.txt", word);
+        scratch.write("app/src/main.rs", &format!("{app}{marks}"));
+        let built = scratch.sr(&["build", "--set", "jobs=2"]);
+        assert_eq!(built.status.code(), Some(0));
+        String::from_utf8(built.stderr).unwrap()
+    };
+    build("one", "");
+    let changed = "warning[SR5012]: `app/src/word.rs` changed while the compile of `app` ran";
+    let stderr = build("two", "m::mark!(\"read\");\nm::wait!(\"written\");\n");
+    assert!(stderr.contains(changed), "{stderr}");
+    // The next build does not compile `maker`, which opens the gate of `app`.
+    scratch.write("store/gate/written", "");
+    assert_eq!(word_build(&scratch, &scratch.0).1, "two");
+}
+
+/// Contract: a saved result holds the text that its key names. Another program can write a source while rustc compiles
+/// it, and then restore the first text, as `git stash` and `git stash pop` do in a second terminal. The build then
+/// stops (SR5032), and the next build compiles the first text. Catches a compile whose key holds the first text, which
+/// the file holds before and after it, and whose program holds the second one: each later build then keeps it.
+/// Oracle: the word in the file, by hand. rustc reads the source between the two marks. The first build has no marks,
+/// because they can outlive it for a moment.
+#[test]
+fn a_source_that_another_program_swaps_during_its_compile_compiles_again() {
+    let app = "include!(\"word.rs\");\n\nfn main() {\n    print!(\"{WORD}\");\n}\n";
+    let scratch = super::doc::gated("swapped-source", &[("app", "m = true\n", app)]);
+    let source = |word: &str| scratch.write("app/src/word.rs", &format!("const WORD: &str = \"{word}\";\n"));
+    let gate = |mark: &str, open: &str| format!("m::mark!({mark:?});\nm::wait!({open:?});\n");
+    source("one");
+    assert_eq!(word_build(&scratch, &scratch.0).1, "one");
+    let gated = [&gate("started", "swapped"), app, &gate("read", "restored")].concat();
+    scratch.write("app/src/main.rs", &gated);
+    let log = scratch.0.with_extension("log");
+    let mut child = super::doc::doc_child(&scratch, &["build"], &log);
+    for (mark, word, open) in [("started", "two", "swapped"), ("read", "one", "restored")] {
+        super::doc::await_mark(&scratch, mark, &mut child, &log);
+        source(word);
+        scratch.write(&format!("store/gate/{open}"), "");
+    }
+    let status = child.wait().unwrap();
+    let stderr = fs::read_to_string(&log).unwrap();
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("error[SR5032]: `app/src/word.rs` changed while subrosa used it"),
+        "{stderr}"
+    );
+    assert_eq!(word_build(&scratch, &scratch.0).1, "one");
 }
 
 /// Contract: two worktrees that share a store each get their own observable package paths. A proc macro is code of

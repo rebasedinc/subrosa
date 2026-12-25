@@ -769,7 +769,7 @@ fn gate_fixture(name: &str) -> Scratch {
 }
 
 /// Starts `sr <args>` in `scratch` with its standard error in `log`.
-fn doc_child(scratch: &Scratch, args: &[&str], log: &Path) -> std::process::Child {
+pub(super) fn doc_child(scratch: &Scratch, args: &[&str], log: &Path) -> std::process::Child {
     let mut command = scratch.command(args);
     command.stderr(fs::File::create(log).unwrap());
     command.spawn().unwrap()
@@ -911,13 +911,13 @@ fn marked(scratch: &Scratch, name: &str) -> bool {
 }
 
 /// Waits for the mark `name` while `child` runs ([`await_until`]).
-fn await_mark(scratch: &Scratch, name: &str, child: &mut std::process::Child, log: &Path) {
+pub(super) fn await_mark(scratch: &Scratch, name: &str, child: &mut std::process::Child, log: &Path) {
     await_until(|| marked(scratch, name), child, log);
 }
 
-/// A workspace for `sr doc` of the members `members`, each with its dependencies and its crate root, beside the member
-/// `m`, the proc macro of the gates ([`GATES`]).
-fn gated(name: &str, members: &[(&str, &str, &str)]) -> Scratch {
+/// A workspace of the members `members`, each with its dependencies and its crate root, beside the member `m`, the proc
+/// macro of the gates ([`GATES`]).
+pub(super) fn gated(name: &str, members: &[(&str, &str, &str)]) -> Scratch {
     let scratch = Scratch::new(name);
     let names: Vec<String> = (members.iter().map(|(member, ..)| format!("\"{member}\""))).collect();
     scratch.write(
@@ -933,7 +933,8 @@ fn gated(name: &str, members: &[(&str, &str, &str)]) -> Scratch {
             &format!("{member}/subrosa.toml"),
             &format!("[package]\nname = \"{member}\"\n\n[deps]\n{deps}"),
         );
-        scratch.write(&format!("{member}/src/lib.rs"), root);
+        let kind = if root.contains("fn main()") { "main" } else { "lib" };
+        scratch.write(&format!("{member}/src/{kind}.rs"), root);
     }
     scratch.write(
         "m/subrosa.toml",

@@ -685,47 +685,88 @@ fn a_path_above_the_root_with_no_real_path_is_no_write_of_the_run() {
     });
 }
 
-/// `Moved((path, (start, turn)))`: whether the drift check of a run that started at `start` shows a move of the file
-/// `path`, which keying did not read. Each `turn` is a check of its own, also at an equal start.
-struct Moved;
+/// `Checked((path, (start, order, turn), opened))`: what the drift check of a run gives for the file `path`: `None` for
+/// no change, and else whether the file moved. The run started at `start`, after the engine computed `order` values. Its
+/// open of the file gave the index, the size, the change time, and its own time ([`crate::format::trace::Held`]). Each
+/// `turn` is a check of its own.
+struct Checked;
 
-impl Query for Moved {
-    const NAME: &'static str = "test-Moved";
-    type Key = (PathBuf, (i64, u64));
-    type Value = bool;
+impl Query for Checked {
+    const NAME: &'static str = "test-Checked";
+    type Key = (PathBuf, (i64, u32, u32), Option<((u64, u64), (i64, i64))>);
+    type Value = Option<bool>;
 
-    async fn compute(cx: &mut Cx<'_>, (path, (start, _)): &(PathBuf, (i64, u64))) -> Result<bool, Failure> {
-        let found = cx.changed::<inputs::Digest>([(path, false, None)], *start).await?;
-        Ok(found.is_some_and(|(_, moved)| moved))
-    }
-}
-
-/// `Opened((path, start, ((index, size), (changed, at))))`: whether the drift check of a run that started at `start`
-/// shows a change of the file `path`, which keying did not read, and whose open by the run gave that index, size, and
-/// change time at the time `at` ([`crate::format::trace::Held`]).
-struct Opened;
-
-impl Query for Opened {
-    const NAME: &'static str = "test-Opened";
-    type Key = (PathBuf, i64, ((u64, u64), (i64, i64)));
-    type Value = bool;
-
-    async fn compute(
-        cx: &mut Cx<'_>,
-        (path, start, held): &(PathBuf, i64, ((u64, u64), (i64, i64))),
-    ) -> Result<bool, Failure> {
-        let ((index, size), (changed, at)) = *held;
-        let held = crate::format::trace::Held {
+    async fn compute(cx: &mut Cx<'_>, (path, (time, order, _), opened): &Self::Key) -> Result<Option<bool>, Failure> {
+        let opened = opened.map(|((index, size), (changed, at))| crate::format::trace::Held {
             index,
             size,
             changed,
             at,
+        });
+        let start = Moment {
+            time: *time,
+            order: *order,
         };
         let found = cx
-            .changed::<inputs::Digest>([(path, false, Some(held))], *start)
+            .changed::<inputs::Digest>([(path, opened)], (start, &inputs::Writes::default()))
             .await?;
-        Ok(found.is_some())
+        Ok(found.map(|(_, moved)| moved))
     }
+}
+
+/// Contract (`Cx::changed`): a compile keys the text that the engine read before the compile started. Another program
+/// can write a second text and restore the first one while rustc runs, so equal text at the end proves nothing. A write
+/// of the file after the start is a change, also of the same text. A change time that moves alone comes from a link too,
+/// so it keeps no result and stops no build. An open of the file as the engine held it proves the text, and an open of
+/// another file proves another one. Catches a result with the second text that each later build takes for the first one.
+/// Oracle: the rule by hand, with the stat of the file.
+#[test]
+fn a_file_that_another_program_writes_during_a_run_proves_no_text() {
+    rt::Runtime::new().unwrap().run(async |runtime| {
+        let scratch = crate::scratch::Scratch::new("swapped").unwrap();
+        let file = scratch.join("file");
+        let hour = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        // Writes the text of the file again, with its old modification time when `restored` holds.
+        let write = |restored: bool| {
+            std::fs::write(&file, "one").unwrap();
+            let opened = std::fs::File::options().write(true).open(&file).unwrap();
+            restored.then(|| opened.set_modified(hour).unwrap());
+        };
+        let stat = async || runtime.metadata(file.clone()).await.1.unwrap().tuple;
+        write(true);
+        let mut engine = Engine::new(runtime, Default::default());
+        engine.get::<inputs::Digest>(runtime, &file).await.unwrap();
+        let (_, index, size, _, start, _) = stat().await;
+        let as_held = ((index, size), (start, start));
+        let turn = std::cell::Cell::new(0);
+        let check = async |engine: &mut Engine, opened| {
+            turn.set(turn.get() + 1);
+            let key = (file.clone(), (start, u32::MAX, turn.get()), opened);
+            *engine.get::<Checked>(runtime, &key).await.unwrap()
+        };
+        assert_eq!(check(&mut engine, None).await, None, "nothing wrote the file");
+        while stat().await.4 == start {
+            write(true);
+        }
+        assert_eq!(
+            check(&mut engine, None).await,
+            Some(false),
+            "the change time moved alone"
+        );
+        write(false);
+        assert_eq!(check(&mut engine, None).await, Some(true), "a write of the same text");
+        assert_eq!(
+            check(&mut engine, Some(as_held)).await,
+            None,
+            "an open of the held file"
+        );
+        let other = ((index + 1, size), (start, start));
+        assert_eq!(
+            check(&mut engine, Some(other)).await,
+            Some(true),
+            "an open of another file"
+        );
+    });
 }
 
 /// Contract (`Cx::changed`): a file that keying did not read, and that changed after the start of its run, shows no
@@ -749,10 +790,8 @@ fn a_file_that_the_run_opened_after_its_last_change_shows_no_change() {
         // An open 3 s after the change comes after it on each file system (`RACY_NS`).
         let after = changed + 3_000_000_000;
         let shows = async |engine: &mut Engine, held: ((u64, u64), (i64, i64))| {
-            *engine
-                .get::<Opened>(runtime, &(file.clone(), start, held))
-                .await
-                .unwrap()
+            let key = (file.clone(), (start, 0, 0), Some(held));
+            engine.get::<Checked>(runtime, &key).await.unwrap().is_some()
         };
         assert!(
             !shows(&mut engine, ((index, size), (changed, after))).await,
@@ -780,7 +819,16 @@ impl Query for Drifts {
     async fn compute(cx: &mut Cx<'_>, (dirs, start): &(Vec<PathBuf>, i64)) -> Result<bool, Failure> {
         let trees: Vec<(PathBuf, bool)> = dirs.iter().map(|dir| (dir.clone(), true)).collect();
         Ok(cx
-            .changed::<inputs::Tree>(trees.iter().map(|tree| (tree, true, None)), *start)
+            .changed::<inputs::Tree>(
+                trees.iter().map(|tree| (tree, None)),
+                (
+                    Moment {
+                        time: *start,
+                        order: u32::MAX,
+                    },
+                    &inputs::Writes::default(),
+                ),
+            )
             .await?
             .is_some())
     }
@@ -956,10 +1004,8 @@ fn an_edit_of_the_command_in_the_tick_of_a_start_shows_no_move() {
             engine.get::<inputs::Digest>(runtime, path).await.unwrap();
             let start = runtime.metadata(at.to_path_buf()).await.1.unwrap().changed();
             turn.set(turn.get() + 1);
-            *engine
-                .get::<Moved>(runtime, &(path.clone(), (start, turn.get())))
-                .await
-                .unwrap()
+            let key = (path.clone(), (start, 0, turn.get()), None);
+            *engine.get::<Checked>(runtime, &key).await.unwrap() == Some(true)
         };
         // Writes `text` to the edited file with the modification time `at`, and takes the next revision.
         let write = async |engine: &mut Engine, text: &str, at: std::time::SystemTime| {

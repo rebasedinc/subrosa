@@ -331,6 +331,9 @@ struct Record {
     kind: u16,
     changed_at: u32,
     verified_at: u32,
+    /// How many values the engine had computed when it found this value, or found that its file was written
+    /// ([`Moment`]). 0 for a value of the saved state.
+    order: u32,
     /// Computed with the value when an earlier value needs the comparison.
     /// Otherwise hashed when first needed.
     fingerprint: Option<B3>,
@@ -448,6 +451,20 @@ pub struct Work {
     pub changed: bool,
     /// The running counts. A progress reader on another thread can share them.
     pub counts: Arc<Counts>,
+}
+
+impl Work {
+    fn order(&self) -> u32 {
+        u32::try_from(self.computed.len()).unwrap_or(u32::MAX)
+    }
+}
+
+/// When a process of the run starts: the time by the clock that stamps a change of a file (ns since the Unix epoch),
+/// and the number of values that the engine computed before it. The number orders two events in one tick of the clock.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Moment {
+    time: i64,
+    order: u32,
 }
 
 /// Counts of work so far. Readers want a recent value, not a synchronized one.
@@ -654,6 +671,14 @@ impl<'e> Cx<'e> {
 
     pub(crate) const fn runtime(&self) -> &'e rt::Context {
         self.runtime
+    }
+
+    /// The moment for [`Cx::changed`] of a process that starts now.
+    pub(crate) fn moment(&self) -> Moment {
+        Moment {
+            time: inputs::now(),
+            order: self.engine.work.order(),
+        }
     }
 
     /// An engine with no facts for a build of its own inside this computation, with the environment, the store, and the
@@ -2168,6 +2193,7 @@ impl Engine {
                 kind: u16::try_from(kind).ok()?,
                 changed_at,
                 verified_at,
+                order: 0,
                 fingerprint: None,
                 stamp,
                 deps,
@@ -2206,6 +2232,7 @@ impl Engine {
             kind,
             changed_at: 0,
             verified_at: 0,
+            order: 0,
             fingerprint: None,
             stamp: None,
             deps: Deps::default(),
@@ -2661,8 +2688,11 @@ async fn publish<T: Persist + Send + Sync + 'static>(
     engine.work.changed |= old.is_none() || old != fingerprint || trusted;
     // A stamp takes its input's row, or a new row before publication. The last value beside a failure keeps its row: the
     // stamp of the failure does not vouch for that value.
+    let mut written = false;
     let stamp = match (stamp, engine.records[id].stamp) {
         (Some(stamp), Some(row)) if value.is_ok() => {
+            let kind = engine.kinds[usize::from(engine.records[id].kind)].name;
+            written = kind == inputs::Digest::NAME && engine.stamps[row].unlinked() != stamp.unlinked();
             engine.stamps[row] = stamp;
             Some(row)
         }
@@ -2679,7 +2709,7 @@ async fn publish<T: Persist + Send + Sync + 'static>(
     };
     // No await or failure follows publication. Cancellation keeps the previous complete record.
     engine.work.computed.push(id);
-    let revision = engine.revision;
+    let (revision, order) = (engine.revision, engine.work.order());
     engine.deps.extend_from_slice(deps);
     if value.is_ok() {
         // This value can come from the failure of a read. An equal value of that read later must count as a change.
@@ -2698,7 +2728,10 @@ async fn publish<T: Persist + Send + Sync + 'static>(
     record.verified_at = revision;
     record.stamp = stamp;
     if fingerprint.is_none() || old != fingerprint {
-        record.changed_at = revision;
+        (record.changed_at, written) = (revision, true);
+    }
+    if written {
+        record.order = order;
     }
     record.fingerprint = fingerprint;
     for lowered in lowered {

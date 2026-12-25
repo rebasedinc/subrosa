@@ -21,7 +21,7 @@ use crate::sys::{process::Observation, rt};
 use crate::{
     diagnostic::Diagnostic,
     digest::{B3, Domain, Encoder},
-    engine::inputs::DENIED,
+    engine::inputs::{DENIED, USER_HOME, home},
     format::{
         native,
         trace::{self, Event},
@@ -166,12 +166,12 @@ impl Tracer {
     fn skips(&self, path: &Path) -> bool {
         let path = fs::slashed_bytes(path);
         // The directory of a prefix is out too: a listing of `/proc` gives the processes of the host, and one of the
-        // store or the private directory of the machine admission gives their entries of the moment.
-        let dir = [path.as_ref(), b"/"].concat();
-        (self.prefixes.lines())
-            .any(|prefix| after(&path, prefix.as_bytes()).is_some() || after(&dir, prefix.as_bytes()) == Some(b""))
-            || (self.embedded.iter())
-                .any(|name| (0..path.len()).any(|at| after(&path[at..], name.as_bytes()).is_some()))
+        // store or the private directory of the machine admission gives their entries of the moment. A prefix of files
+        // has no `/` at its end, and each file that comes or goes changes its directory.
+        (self.prefixes.lines()).any(|prefix| {
+            let dir = prefix.rsplit_once('/').map_or(prefix, |(dir, _)| dir);
+            after(&path, prefix.as_bytes()).is_some() || matches!(after(&path, dir.as_bytes()), Some(b"" | b"/"))
+        }) || (self.embedded.iter()).any(|name| (0..path.len()).any(|at| after(&path[at..], name.as_bytes()).is_some()))
     }
 
     /// Whether `path` is a directory on the way to a prefix that the trace leaves out, or that prefix. The prefixes are
@@ -182,7 +182,9 @@ impl Tracer {
     fn leads_to_skipped(&self, path: &Path, skipped: &[String]) -> bool {
         let path = fs::slashed_bytes(path);
         let path = path.strip_suffix(b"/").unwrap_or(&path);
+        // The directory of a prefix of files can come and go.
         (self.prefixes.lines().chain(skipped.iter().map(String::as_str)))
+            .filter(|prefix| prefix.ends_with('/'))
             .any(|prefix| after(prefix.as_bytes(), path).is_some_and(|rest| rest.starts_with(b"/")))
     }
 
@@ -225,6 +227,13 @@ impl Exec<'_> {
         let toolchain = (self.sysroot.clone(), self.toolchain_host.clone());
         let mut tracer = tracer(runtime, Arc::clone(&self.shared), toolchain, (entered, &self.host)).await?;
         tracer.sdk = self.xcode.is_some() && self.given(DEVELOPER_DIR).is_none();
+        // A nested Cargo opens the locks of its home and its record of the last uses to read and to write. They decide
+        // when it runs and what `cargo clean` removes, never what it builds.
+        let given = |name| self.given(name).flatten();
+        if let Some(home) = home((given("CARGO_HOME"), given(USER_HOME)), ".cargo") {
+            let files = |dir: String| format!("\n{dir}.package-cache\n{dir}.global-cache");
+            tracer.prefixes.extend(sources(&home).into_iter().map(files));
+        }
         let (names, programs) = (self.names.read(), self.units.units.iter().flat_map(Unit::exes));
         tracer.programs = programs.map(|bin| self.exe(&names, bin)).collect();
         Ok(tracer)

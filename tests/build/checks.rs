@@ -59,7 +59,8 @@ fn a_check_keeps_its_own_evidence_after_an_untracked_script() {
 /// Changed package facts change the help. A second workspace takes the artifact and each compile from the store, and
 /// runs the build script of its own member once. Catches flattened arguments, the consumer used as the producer, a
 /// wrong table or variable, unstructured cached warnings, help that does not key the facts it reads, a nested build
-/// that no text names, a declaration without the features of the command, and a read that Cargo refuses.
+/// that no text names, a declaration without the features of the command, a read that Cargo refuses, and a nested build
+/// that writes a `Cargo.lock` into a checkout with no Cargo files.
 /// Oracle: the rules above, the pinned compiler's host, and the fixture library's export, by hand. Cargo gives the
 /// variable of `[build-dependencies]` only to the run of a script (`-Z bindeps`), so `env!` fails there.
 #[test]
@@ -148,6 +149,7 @@ fn a_nested_build_names_its_artifact_need() {
         "plugin = {{ artifact = \"cdylib\", target = {host:?}, default-features = false, features = [\"fast\"] }}"
     );
     warning(&entry, false);
+    assert!(!scratch.0.join("Cargo.lock").exists());
     let declaration = format!(
         "[package]\nname = \"util\"\nedition = \"2021\"\n\n[build-deps]\nplugin = {{ artifact = \"cdylib\", target = {host:?} }}\n"
     );

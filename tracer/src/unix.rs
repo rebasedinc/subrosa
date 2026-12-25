@@ -1823,7 +1823,7 @@ fn sourced(state: &State, path: &[u8]) -> bool {
     under(state.source.as_bytes(), path)
 }
 
-/// Each line names a directory prefix.
+/// Each line is a prefix. One with a `/` at its end names its directory too.
 fn under(prefixes: &[u8], path: &[u8]) -> bool {
     (prefixes.split(|&byte| byte == b'\n'))
         .any(|prefix| !prefix.is_empty() && (path.starts_with(prefix) || prefix.strip_suffix(b"/") == Some(path)))

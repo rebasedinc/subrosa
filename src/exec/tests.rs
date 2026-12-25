@@ -1601,6 +1601,29 @@ fn printed(store: &Store, outcome: &Outcome) -> Vec<u8> {
     Command::new(store.path(&app.dir).join(name)).output().unwrap().stdout
 }
 
+/// Contract: an action starts at the result of its producer, while `sr` still saves the compiler state of the producer.
+/// The build ends after it saved each state. Catches a save that keeps the next action or its CPU token waiting, and a
+/// build that ends without the state. Oracle: each save takes the lock of the growth record. The test holds that lock
+/// until `app` starts, and `app` links both libraries. With one job, a save that holds the token stops `app` too.
+#[test]
+fn a_consumer_starts_before_the_compiler_state_of_its_producer_is_saved() {
+    let mut scratch = Scratch::new();
+    scratch.feed = Some(Arc::default());
+    let root = scratch.write("saves", FILES);
+    scratch.plan(&root);
+    let store = scratch.store();
+    let path = store.gc("written.lock");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let growth = fs::File::create(path).unwrap();
+    growth.lock().unwrap();
+    let scratch = Arc::new(scratch);
+    let (build, _) = gated(&scratch, root, move || drop(growth), 1, false, &[("app", Kind::Start)]);
+    let saved = (build.outcome.as_ref().unwrap().done())
+        .map(|done| slot(&store, done, "build").is_dir())
+        .collect::<Vec<_>>();
+    assert_eq!(saved, [true; 3]);
+}
+
 /// Contract: first-party `dev` compiles retain rustc state per unit
 /// and mode. Slots use `incr-v1/<workspace-id>/<unit>-build` or `-check`. rustc writes through `<slot>.out`, a link
 /// to the compile's new output directory. Outputs do not name the slot, except MSVC binary PDBs. The linker records

@@ -237,7 +237,7 @@ enum Finished {
     Published(usize, B3, B3, std::io::Result<Stage>),
     /// The output directory of a second run, and its comparison with the saved result.
     Compared(usize, (String, std::io::Result<(Verdict, u64)>)),
-    /// Cleanup or a script watch ended.
+    /// Cleanup, a script watch or the save of a compiler state ended.
     Removed,
     Tested(usize, Tested),
     /// The process of a step of a doc request ended, with each message of rustdoc.
@@ -2082,10 +2082,11 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 index,
                 invocation,
                 observed,
-                Ok(Stage::Recorded(winner, tree, written, listing, claim)),
+                Ok(Stage::Recorded(winner, tree, written, listing, claim, state)),
             ) => {
                 self.recorded(index, (invocation, observed), (winner, tree, written), listing);
                 drop(claim);
+                self.beside.extend(state.map(|state| save(self.runtime, state)));
             }
             Finished::Published(index, _, _, Err(error)) => {
                 self.unpublished.dirs[index] = None;
@@ -3112,6 +3113,17 @@ fn publish<'r>(
 ) -> Beside<'r> {
     let work = exec.publish(runtime, publication, None, true);
     Box::pin(async move { Finished::Published(index, invocation, observed, work.await) })
+}
+
+/// Saves the compiler state of a published action beside its consumers. The build ends after it.
+fn save(runtime: &rt::Context, (operation, slot): (Arc<store::Operation>, Arc<store::Slot>)) -> Beside<'_> {
+    let tokens = runtime.tokens().clone();
+    Box::pin(async move {
+        // A slot that cannot retain its record is optional. The completed output still holds.
+        let work = move || drop(operation.complete_slot(&slot, Some(&tokens)));
+        runtime.blocking(usize::MAX, work).await;
+        Finished::Removed
+    })
 }
 
 impl<'p> Exec<'p> {

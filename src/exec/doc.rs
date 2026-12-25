@@ -1777,7 +1777,7 @@ impl Exec<'_> {
     ) -> Result<(Done, Option<B3>), Failed> {
         let stage = stage.map_err(|error| vec![store_error(&error)])?;
         let (winner, tree, written, listing) = match stage {
-            Stage::Recorded(winner, tree, written, listing, _) => (winner, tree, written, listing),
+            Stage::Recorded(winner, tree, written, listing, ..) => (winner, tree, written, listing),
             // A publication that records never stops at its seal.
             Stage::Sealed(_) => {
                 let error = std::io::Error::other("the publication of a step stopped at its seal");

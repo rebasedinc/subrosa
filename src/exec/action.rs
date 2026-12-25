@@ -455,7 +455,15 @@ pub(super) enum Stage {
     /// The result stored for the key, the run's tree, and its written files. Also holds the sealed output listing
     /// when the result is its own. Keep the claim until the scheduler removes the directory from
     /// unpublished output. Otherwise cancellation can delete a result that a reader just acquired.
-    Recorded(Recorded, B3, Vec<PathBuf>, Option<Listing>, Option<InvocationClaim>),
+    /// The last field is the compiler state to save, which no consumer waits for.
+    Recorded(
+        Recorded,
+        B3,
+        Vec<PathBuf>,
+        Option<Listing>,
+        Option<InvocationClaim>,
+        Option<(Arc<Operation>, Arc<Slot>)>,
+    ),
 }
 
 impl Publication {
@@ -512,7 +520,7 @@ impl Publication {
     /// Creates the result and invocation records of the run, whose directory is `sealed` (step 6). The record that
     /// the key has wins. A local result takes the key of its workspace. An impure run or a run with changed inputs
     /// creates no result record. Its own result supplies the key's result.
-    fn record(self: Box<Self>, store: &Store, sealed: Sealed, tokens: &Tokens) -> std::io::Result<Stage> {
+    fn record(self: Box<Self>, store: &Store, sealed: Sealed) -> std::io::Result<Stage> {
         let Self {
             miss,
             observed,
@@ -590,16 +598,17 @@ impl Publication {
             None => recorded,
         };
         // rustc validates its own state. A result that the store keeps, also for one workspace, keeps the slot.
-        if verified
-            && winner.dir == dir
-            && !matches!(winner.purity, Purity::Impure(_))
-            && let Some(slot) = &miss.slot
-        {
-            // A slot that cannot retain its record is optional. The completed output still holds.
-            drop(operation.complete_slot(slot, Some(tokens)));
-        }
+        let kept = verified && winner.dir == dir && !matches!(winner.purity, Purity::Impure(_));
+        let state = miss.slot.filter(|_| kept).map(|slot| (miss.operation, slot));
         let listing = sealed.listing.filter(|_| winner.dir == dir);
-        Ok(Stage::Recorded(winner, sealed.tree, written, listing, miss.claim))
+        Ok(Stage::Recorded(
+            winner,
+            sealed.tree,
+            written,
+            listing,
+            miss.claim,
+            state,
+        ))
     }
 }
 
@@ -3657,7 +3666,7 @@ impl Exec<'_> {
                     None => publication.seal(&store, (&tokens, &budget))?,
                 };
                 if record {
-                    publication.record(&store, sealed, &tokens)
+                    publication.record(&store, sealed)
                 } else {
                     if let Some(claim) = &mut publication.miss.claim {
                         claim.park();

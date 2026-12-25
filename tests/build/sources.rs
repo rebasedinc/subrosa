@@ -607,8 +607,10 @@ fn the_target_of_a_link_is_an_input_of_its_own() {
 /// file, also when two tools name it by two paths. Here rustc and the script name a source by its absolute path, and a
 /// trace names it from the root. So one build prints the text of the last edit, and a build after no edit runs nothing.
 /// Catches SR5012 for a source that nobody changed: its compile then runs again. Catches also a build that passes with
-/// the old program, because the compile takes the digest from before the script wrote the source. For the last edit, no
-/// checkout holds the package, as for a path dependency into another repository.
+/// the old program, because the compile takes the digest from before the script wrote the source. From the first `three`
+/// on, no checkout holds the package, as for a path dependency into another repository, and the script declares only the
+/// text that it reads. Catches then a build that returns to `three` and keeps the source of `four`, because the saved
+/// run does not name the source that it left.
 /// Oracle: the word of the edit, by hand. The five actions are `mac`, the build script, its run, `outer`, and `app`.
 #[test]
 fn a_package_outside_the_root_builds_as_a_member_does() {
@@ -646,10 +648,11 @@ fn main() {
         "mod word;\n\npub const WORD: &str = mac::word!();\n",
     );
     let unchanged = "profile=dev · 0 compiled, 5 reused\n";
-    for word in ["one", "two", "three"] {
-        if word == "three" {
-            // A trace now names each file outside the root by its absolute path.
-            fs::remove_dir(scratch.0.join("../.git")).unwrap();
+    for word in ["one", "two", "three", "four", "three"] {
+        // A trace names each file outside a checkout by its absolute path.
+        if word == "three" && fs::remove_dir(scratch.0.join("../.git")).is_ok() {
+            let declared = "    println!(\"cargo::rerun-if-changed={}\", word.display());\n";
+            scratch.write("../outer/build.rs", &script.replace(declared, ""));
         }
         scratch.write("../outer/word.txt", &format!("pub const WORD: &str = \"{word}\";\n"));
         assert_eq!(word_build(&scratch, &scratch.0).1, word);

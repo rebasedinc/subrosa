@@ -407,7 +407,7 @@ impl Probing {
             (&self.dir, None),
             &[],
             (None, None, None),
-            Scope::Action(&[]),
+            Scope::Action((&[], &self.dir)),
         );
         // A directory that stays is below the temporary directory, which its owner removes.
         drop(std::fs::remove_dir_all(&self.dir));
@@ -763,9 +763,10 @@ impl Trace {
 
 /// A test delegates its clock and entropy. A draft also checks captured replies against its unchanged inputs.
 pub(super) enum Scope<'a> {
-    /// A build script, with the prefix of the records of each other build script of the workspace. An entry that such a
-    /// script writes moves the times of its directory at each moment, so they show no second writer of the project.
-    Action(&'a [PathBuf]),
+    /// A build script, with the prefix of the records of each other build script of the workspace, and the real directory
+    /// of its package. An entry that such a script writes moves the times of its directory at each moment, so they show
+    /// no second writer of the project.
+    Action((&'a [PathBuf], &'a Path)),
     /// A compile, or a check of rustfmt. Its compiler states each input in dep-info, and the trace adds the bytes, the
     /// kinds, and the listings that the tools of the toolchain read. So a native metadata reply that the tools received
     /// keys only the kind of its path, as for a compile with no trace. A proc macro gets each field of a reply, so a
@@ -2001,7 +2002,7 @@ impl Seen {
                 // or a removal that Windows makes at the close of a handle. Its run agrees with clean Cargo there.
                 let made = |state| self.unsampled || self.made.contains(&(call, state));
                 let beside = std::cell::LazyCell::new(|| match &scope {
-                    Scope::Action(scripts) => wrote(scripts, changed, &tracer.budget),
+                    Scope::Action((scripts, _)) => wrote(scripts, changed, &tracer.budget),
                     _ => false,
                 });
                 let change = match reply.settle(&path, call, further, made, || *beside) {
@@ -2115,9 +2116,10 @@ impl Seen {
                 continue;
             }
             let name = name(place, &path);
-            // A build script can leave a source in the checkout, and no output directory holds it. So what it left is an
-            // input: a build takes the saved run only while the checkout holds the same.
-            if matches!(scope, Scope::Action(_)) && !Path::new(&name).is_absolute() {
+            // A build script can leave a source in the checkout or in its package, and no output directory holds it. So
+            // what it left there is an input: a build takes the saved run only while the place holds the same.
+            let at = Path::new(&name);
+            if matches!(scope, Scope::Action((_, package)) if !at.is_absolute() || at.starts_with(package)) {
                 if path.is_file() {
                     paths.insert((name.clone(), Look::Content));
                 } else if !path.is_symlink() && !place.0.starts_with(&path) {

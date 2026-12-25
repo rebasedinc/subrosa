@@ -3599,11 +3599,14 @@ impl Exec<'_> {
             .filter(|other| run && **other != prefix)
             .cloned()
             .collect();
+        let package = self.package_dir(unit, &self.names.read());
+        let home = (cx.runtime().real_path(package.clone()).await).unwrap_or_else(|_| package.clone());
+        let real = home.clone();
         let trace = (cx.runtime())
             .read_trace(move || {
                 let place = (root.as_path(), top.as_deref());
                 let scope = match run {
-                    true => trace::Scope::Action(&scripts),
+                    true => trace::Scope::Action((&scripts, &real)),
                     false => trace::Scope::Compile {
                         backend: component.as_deref(),
                         clippy: clippy.as_ref().map(|(member, trial)| (member.as_path(), *trial)),
@@ -3639,8 +3642,6 @@ impl Exec<'_> {
         // path from its working directory, and on Unix `..` after a link names the parent of the target of the link.
         // So the real path of the entry, or of its directory when the entry is gone, names the file that it wrote.
         // The plan names a file of a linked member through the link.
-        let package = self.package_dir(unit, &self.names.read());
-        let home = (cx.runtime().real_path(package.clone()).await).unwrap_or_else(|_| package.clone());
         for name in &trace.written {
             let path = trace::path(&self.root, name);
             let real = match cx.runtime().real_path(path.clone()).await {

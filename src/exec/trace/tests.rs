@@ -165,7 +165,7 @@ fn a_saved_manifest_and_its_generated_file_are_distinct_inputs() {
                 (&root, None),
                 std::slice::from_ref(&saved),
                 (None, None, Some(&served)),
-                super::Scope::Action(&[]),
+                super::Scope::Action((&[], Path::new("/none"))),
             )
         });
         let mut expected = vec![(logical.into(), crate::store::Look::Served)];
@@ -389,7 +389,7 @@ fn a_socket_stays_inside_its_tree_only_with_its_peer_in_the_trace() {
     ];
     for (case, records, expected) in cases {
         assert_eq!(
-            traced(&records, false, super::Scope::Action(&[])).purity,
+            traced(&records, false, super::Scope::Action((&[], Path::new("/none")))).purity,
             expected,
             "{case}"
         );
@@ -471,7 +471,11 @@ fn only_an_sdk_query_of_the_host_xcrun_leaves_no_gap_in_a_build_script() {
         ["--sdk", "macosx", "--show-sdk-version"],
         ["--sdk", "macosx", "--show-sdk-path"],
     ] {
-        assert_eq!(asked(host, &query, true, Scope::Action(&[])), kept, "{query:?}");
+        assert_eq!(
+            asked(host, &query, true, Scope::Action((&[], Path::new("/none")))),
+            kept,
+            "{query:?}"
+        );
     }
     let gap = (Purity::Impure("`xcrun` wrote no record".to_owned()), false);
     let version = ["--show-sdk-version", "--sdk", "macosx"];
@@ -494,7 +498,7 @@ fn only_an_sdk_query_of_the_host_xcrun_leaves_no_gap_in_a_build_script() {
             "missing process records. `build-script-build` started `{program}`. macOS System Integrity Protection (SIP) can remove DYLD_INSERT_LIBRARIES and hide child processes"
         );
         assert_eq!(
-            asked(program, args, sdk, Scope::Action(&[])),
+            asked(program, args, sdk, Scope::Action((&[], Path::new("/none")))),
             (Purity::Impure(reason), false),
             "{program} {args:?}"
         );

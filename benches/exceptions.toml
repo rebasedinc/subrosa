@@ -3,20 +3,8 @@
 
 [[migration]]
 project = "anza-xyz/agave"
-workspace = "."
-cause = "SR1013. A feature of `solana-rpc` names the dependency of the package on itself, which the import leaves out."
-until = 2027-03-31
-
-[[migration]]
-project = "anza-xyz/agave"
 workspace = "dev-bins"
 cause = "SR1011. The workspace has members outside its directory."
-until = 2027-03-31
-
-[[migration]]
-project = "anza-xyz/agave"
-workspace = "programs/sbf"
-cause = "SR6013. The `[patch]` entry `librocksdb-sys` replaces nothing. Cargo only warns."
 until = 2027-03-31
 
 [[migration]]
@@ -31,12 +19,6 @@ workspace = "."
 cause = "SR5011. The build script of `proc-macro-test` starts a nested build of Cargo."
 until = 2027-03-31
 
-[[migration]]
-project = "zed-industries/zed"
-workspace = "."
-cause = "SR6013. The `[patch]` entry `notify-types` replaces nothing. Cargo only warns."
-until = 2027-03-31
-
 [[supply-chain]]
 project = "anza-xyz/agave"
 workspace = "."
@@ -47,12 +29,6 @@ until = 2027-03-31
 project = "anza-xyz/agave"
 workspace = "dev-bins"
 cause = "SR1011. The workspace has members outside its directory."
-until = 2027-03-31
-
-[[supply-chain]]
-project = "anza-xyz/agave"
-workspace = "programs/sbf"
-cause = "SR6013. The `[patch]` entry `librocksdb-sys` replaces nothing. Cargo only warns."
 until = 2027-03-31
 
 [[supply-chain]]
@@ -94,5 +70,5 @@ until = 2027-03-31
 [[supply-chain]]
 project = "zed-industries/zed"
 workspace = "."
-cause = "SR1003. The audit of the Cargo files cannot read the source of the unused `[patch]` entry `notify-types`."
+cause = "SR1003. The audit of the Cargo files reads the root of the Git source of `[patch]`, and that file has no `[package]`."
 until = 2027-03-31

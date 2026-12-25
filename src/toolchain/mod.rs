@@ -37,7 +37,7 @@ use crate::{
     digest::{self, B3, Domain, Encoder, Sha256},
     engine::{
         Cx, Failure, Query, Value,
-        inputs::{self, Digest, DirEntries, EnvOs, PathKind, Probe, RealPath, Tree, kind_value, probe},
+        inputs::{self, Digest, DirEntries, EnvOs, PathKind, Probe, RealPath, Tree, followed, kind_value, probe},
     },
     evidence::collected,
     format::{
@@ -805,7 +805,7 @@ async fn files(cx: &mut Cx<'_>, dir: PathBuf, takes: impl Fn(&str) -> bool) -> R
             continue;
         }
         let path = dir.join(entry.name);
-        let digest = match entry.kind {
+        let digest = match followed(cx, &dir, entry).await? {
             EntryKind::Dir => *cx.get::<Tree>(&(path, true)).await?,
             _ => *cx.get::<Digest>(&path).await?,
         };

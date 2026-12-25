@@ -14,7 +14,7 @@ use crate::{
     digest::{self, B3, B3Stream, Sha256, Sha256Stream},
     engine::{
         Cx, Failure, Query,
-        inputs::{DirEntries, Executable, PathKind, RealPath},
+        inputs::{DirEntries, Executable, PathKind, RealPath, followed},
     },
     exec::{Built, Report, Shared},
     format::{
@@ -651,7 +651,7 @@ async fn walk(
         let entries = cx.get::<DirEntries>(&path).await?;
         if !root
             && entries.iter().flatten().any(|entry| {
-                entry.kind == EntryKind::File
+                entry.kind != EntryKind::Dir
                     && ["CACHEDIR.TAG", "Cargo.toml", crate::MANIFEST]
                         .iter()
                         .any(|name| entry.name == *name)
@@ -692,7 +692,7 @@ async fn walk(
                             .then_some(Reason::Include)
                     })
             });
-            match (entry.kind, reason) {
+            match (followed(cx, &path, entry).await?, reason) {
                 (EntryKind::File, Some(reason)) => {
                     if child.to_str().is_none() {
                         let error =

@@ -46,11 +46,10 @@ pub(crate) use lock::{
 #[cfg(windows)]
 use lock::{TRY_EXCLUSIVE, lock_byte};
 pub(crate) use materialize::{Holder, materialize, materialize_directory, publish_directory, recover_directory, share};
-use metadata::kind;
 use metadata::tuple;
 pub use metadata::{EntryKind, Metadata, Stat, Tuple};
 pub(crate) use metadata::{
-    Partial, RACY_NS, Started, change_now, changes_from, digest, metadata, nanos, read, start_read,
+    Partial, RACY_NS, Started, change_now, changes_from, digest, kind, metadata, nanos, read, start_read,
 };
 pub(crate) use notes::{
     DIGEST_NOTES, MATERIALIZED_NOTES, PROBE_NOTES, checked, fetched, keep_fetched, note_fetched, note_of, note_probe,

@@ -9,10 +9,10 @@ use crate::digest::B3;
 #[cfg(unix)]
 use crate::sys::rt::Runtime;
 
-/// Contract (input `DirEntries`): sealed listings match directory entries and kinds.
-/// Symlinks use target kinds, or `Other` without targets. Catches a listing from walked entries that loses an entry,
-/// or that gives a symlink its own type. Oracle: the fixture, by hand: a file, a directory, a link to the file, and a
-/// link to nothing.
+/// Contract (input `DirEntries`): sealed listings match directory entries and kinds. A link is `Other`, because a
+/// change of its target leaves the stamp of the directory. Catches a listing from walked entries that loses an entry,
+/// or that gives a link the kind of its target. Oracle: the fixture, by hand: a file, a directory, a link to the file,
+/// and a link to nothing.
 #[cfg(unix)]
 #[test]
 fn a_listing_of_walked_entries_is_the_listing_of_its_directory() {
@@ -36,7 +36,7 @@ fn a_listing_of_walked_entries_is_the_listing_of_its_directory() {
     let expected = [
         ("a", EntryKind::File),
         ("b", EntryKind::Dir),
-        ("c", EntryKind::File),
+        ("c", EntryKind::Other),
         ("d", EntryKind::Other),
     ];
     assert_eq!(listed, expected.map(|(name, kind)| (name.to_owned(), kind)));

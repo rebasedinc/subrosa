@@ -5,7 +5,7 @@ use crate::{
     diagnostic::Diagnostic,
     engine::{
         Cx, Failure, Query,
-        inputs::{DirEntries, PathKind},
+        inputs::{DirEntries, PathKind, followed},
     },
     format::{state::persist, toml::edit::Comments},
     project::{
@@ -260,7 +260,10 @@ async fn expand(cx: &mut Cx<'_>, root: &Path, pattern: &str) -> Result<Vec<Strin
                 }
                 let path = root.join(&dir);
                 let entries = cx.get::<DirEntries>(&path).await?;
-                for entry in entries.iter().flatten().filter(|entry| entry.kind == EntryKind::Dir) {
+                for entry in entries.iter().flatten() {
+                    if followed(cx, &path, entry).await? != EntryKind::Dir {
+                        continue;
+                    }
                     let name = entry
                         .name
                         .to_str()
@@ -284,7 +287,8 @@ async fn expand(cx: &mut Cx<'_>, root: &Path, pattern: &str) -> Result<Vec<Strin
                 }
                 continue;
             }
-            let entries = cx.get::<DirEntries>(&root.join(&dir)).await?;
+            let at = root.join(&dir);
+            let entries = cx.get::<DirEntries>(&at).await?;
             // A literal leading dot in a Cargo glob can also select the current and parent directories.
             if entries.is_some() && segment.starts_with('.') {
                 for name in [".", ".."].into_iter().filter(|name| glob(segment, name)) {
@@ -299,8 +303,11 @@ async fn expand(cx: &mut Cx<'_>, root: &Path, pattern: &str) -> Result<Vec<Strin
                 }
             }
             for entry in entries.iter().flatten() {
-                let Some(name) = entry.name.to_str() else { continue };
-                if (entry.kind == EntryKind::Dir || (last && entry.kind != EntryKind::File)) && glob(segment, name) {
+                let Some(name) = entry.name.to_str().filter(|name| glob(segment, name)) else {
+                    continue;
+                };
+                let kind = followed(cx, &at, entry).await?;
+                if kind == EntryKind::Dir || (last && kind != EntryKind::File) {
                     next.push(rooted(Path::new(&dir), name));
                 }
             }

@@ -161,7 +161,8 @@ pub(super) fn set_times(file: &fs::File, [created, accessed, written, changed]: 
     Ok(())
 }
 
-pub(super) fn kind(file_type: fs::FileType) -> EntryKind {
+/// The kind of an entry of the type `file_type`. A link is `Other`.
+pub(crate) fn kind(file_type: fs::FileType) -> EntryKind {
     if file_type.is_file() {
         EntryKind::File
     } else if file_type.is_dir() {

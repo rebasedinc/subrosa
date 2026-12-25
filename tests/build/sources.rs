@@ -560,6 +560,48 @@ fn a_saved_run_of_a_build_script_leaves_no_file_of_another_run() {
     }
 }
 
+/// Contract: the target of a link is an input of its own, and no part of the listing that holds the link. So the first
+/// build of a clean checkout passes when a build script makes the target. A target that comes later reaches the next
+/// build, as after `git submodule update`. Catches a listing that gives a link the kind of its target: a fresh listing
+/// then changes while the build runs (SR5032), and the stamp of an old one hides the target from each later build.
+/// Oracle: the count of tests, by hand: one in the library, then one more behind the link `tests`.
+#[cfg(unix)]
+#[test]
+fn the_target_of_a_link_is_an_input_of_its_own() {
+    use std::os::unix::fs::symlink;
+
+    let scratch = Scratch::new("links");
+    let manifest = format!(
+        "[package]\nname = \"app\"\n[toolchain]\nchannel = \"{}\"\n",
+        pinned::channel()
+    );
+    scratch.write("subrosa.toml", &manifest);
+    scratch.write(
+        "build.rs",
+        "use std::fs;\n\nfn main() {\n    fs::create_dir_all(\"made\").unwrap();\n    \
+         fs::write(\"made/word\", \"one\").unwrap();\n}\n",
+    );
+    scratch.write(
+        "src/lib.rs",
+        "#[test]\nfn it_reads() {\n    assert_eq!(include_str!(\"linked/word\"), \"one\");\n}\n",
+    );
+    scratch.write("data/notes", "");
+    symlink("../made", scratch.0.join("src/linked")).unwrap();
+    symlink("data/tests", scratch.0.join("tests")).unwrap();
+    let passed = |tests: &str| {
+        let output = scratch.sr(&["test"]);
+        assert_eq!(output.status.code(), Some(0));
+        assert!(summary(&output).contains(tests), "{tests}");
+    };
+    passed("1 test passed");
+    // The root is an hour old, so its stamp counts. The target changes no entry of the root.
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    fs::File::open(&*scratch.0).unwrap().set_modified(old).unwrap();
+    passed("1 test passed");
+    scratch.write("data/tests/main.rs", "#[test]\nfn it_runs() {}\n");
+    passed("2 tests passed");
+}
+
 /// Contract: two worktrees that share a store each get their own observable package paths. A proc macro is code of
 /// the project in the compiler. It takes the path of its worktree with no file lookup: from a variable by its name,
 /// from its whole environment, or from its working directory. Its product holds whether a directory of that path has

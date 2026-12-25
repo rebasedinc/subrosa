@@ -42,8 +42,8 @@ use crate::{
     diagnostic::Diagnostic,
     digest::B3,
     engine::{
-        Cx, Failure, Query,
-        inputs::{DirEntries, Drift},
+        Cx, Failure, Query, Reads,
+        inputs::{DirEntries, Drift, followed},
     },
     model::{Id, Interner, Sym, hash::FastMap},
     plan::{Artifact, Input, Lowered, Need, Plan, Request, Units},
@@ -1082,12 +1082,7 @@ pub(super) async fn corpora(
             let names = cx.names().read();
             corpus(&root.dir, names.text(u.dir), names.text(u.krate))
         };
-        let listed = cx.get::<DirEntries>(&dir).await?;
-        let listed = listed.as_ref().as_ref();
-        corpora.insert(
-            run_unit.unit(),
-            (listed.is_some_and(|entries| !entries.is_empty()), inputs(listed)),
-        );
+        corpora.insert(run_unit.unit(), inputs(cx, &dir).await?);
     }
     Ok(corpora)
 }
@@ -1098,13 +1093,22 @@ pub(crate) fn corpus(root: &Path, dir: &str, krate: &str) -> PathBuf {
     root.join(dir).join("corpus").join(krate)
 }
 
-/// The inputs of the corpus `listed`: the name of each file, in name order. A corpus that does not exist holds none.
-/// A name that is no UTF-8 is the error: a case has a UTF-8 name, and the lines of libFuzzer name each input.
-pub(crate) fn inputs(listed: Option<&crate::sys::fs::Entries>) -> Result<Vec<String>, String> {
-    let files = (listed.into_iter().flatten()).filter(|entry| entry.kind == EntryKind::File);
-    files
-        .map(|entry| (entry.name.to_str().map(str::to_owned)).ok_or_else(|| entry.name.to_string_lossy().into_owned()))
-        .collect()
+/// Whether the corpus at `dir` holds an entry, then its inputs: the name of each file, in name order. A corpus that does
+/// not exist holds none. A name that is no UTF-8 is the error: a case has a UTF-8 name, and the lines of libFuzzer name
+/// each input.
+pub(crate) async fn inputs(r: &mut impl Reads, dir: &PathBuf) -> Result<(bool, Result<Vec<String>, String>), Failure> {
+    let (listed, mut files) = (r.get::<DirEntries>(dir).await?, Vec::new());
+    for entry in listed.iter().flatten() {
+        if followed(r, dir, entry).await? == EntryKind::File {
+            files.push(
+                (entry.name.to_str().map(str::to_owned)).ok_or_else(|| entry.name.to_string_lossy().into_owned()),
+            );
+        }
+    }
+    Ok((
+        (*listed).as_ref().is_some_and(|entries| !entries.is_empty()),
+        files.into_iter().collect(),
+    ))
 }
 
 /// SR5064: the corpus of the fuzz crate `named` holds a file whose name is no UTF-8, `name`.

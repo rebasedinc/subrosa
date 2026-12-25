@@ -40,10 +40,7 @@ use std::{
 use crate::{
     diagnostic::Diagnostic,
     digest::B3,
-    engine::{
-        Counts, Engine, Value,
-        inputs::{self, Variables},
-    },
+    engine::{At, Counts, Engine, Value, inputs::Variables},
     format::{
         events::{self},
         state,
@@ -877,9 +874,10 @@ async fn corpora(session: &mut Session, runtime: &rt::Context, root: &Root) -> R
             .collect();
         for krate in fuzz {
             let corpus = crate::exec::corpus(&root.dir, &dir, &krate);
-            let listed = session.engine.get::<inputs::DirEntries>(runtime, &corpus).await?;
+            let engine = &mut session.engine;
+            let (_, inputs) = crate::exec::inputs(&mut At { runtime, engine }, &corpus).await?;
             crates += 1;
-            held += usize::from(!crate::exec::inputs(listed.as_ref().as_ref()).is_ok_and(|inputs| inputs.is_empty()));
+            held += usize::from(!inputs.is_ok_and(|inputs| inputs.is_empty()));
         }
     }
     Ok((crates, held))

@@ -902,13 +902,13 @@ async fn each_read<I: Send + 'static, T: Send + 'static>(
     values
 }
 
-/// The digest of the entries of the directory `dir`: each name with the kind of its entry after following symlinks,
-/// sorted by name, as the query of the entries of a directory gives them (`action::observed_digest`).
+/// The digest of the entries of the directory `dir`: each name with the kind of its entry, sorted by name, as the query
+/// of the entries of a directory gives them (`action::observed_digest`).
 fn entries(dir: &Path) -> io::Result<B3> {
     let mut entries: Vec<(Vec<u8>, EntryKind)> = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
-        let kind = crate::sys::fs::metadata(&entry.path()).map_or(EntryKind::Other, |metadata| metadata.kind);
+        let kind = crate::sys::fs::kind(entry.file_type()?);
         entries.push((native::bytes(&entry.file_name()).into_owned(), kind));
     }
     entries.sort_by(|left, right| left.0.cmp(&right.0));

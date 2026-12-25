@@ -12,7 +12,7 @@ use crate::{
     diagnostic::Diagnostic,
     engine::{
         Cx, Failure,
-        inputs::{DirEntries, EnvOs, Home, PathKind, Probe, RealPath, kind_value},
+        inputs::{DirEntries, EnvOs, Home, PathKind, Probe, RealPath, has_entry, kind_value},
     },
     format::lock,
     project::config::Machine,
@@ -237,16 +237,17 @@ async fn toolchain(
     rustc: PathBuf,
     origin: Origin,
 ) -> Result<Option<Located>, Failure> {
-    let rustlib = cx.get::<DirEntries>(&sysroot.join("lib").join("rustlib")).await?;
-    let Some(rustlib) = rustlib.as_ref() else {
+    let dir = sysroot.join("lib").join("rustlib");
+    let rustlib = cx.get::<DirEntries>(&dir).await?;
+    if rustlib.is_none() {
         return Ok(None);
-    };
-    let has = |name: &str| (rustlib.into_iter()).any(|entry| entry.kind == EntryKind::File && entry.name == name);
+    }
+    let rustlib = (dir.as_path(), &*rustlib);
     Ok(Some(Located {
         origin,
         rustc,
         sysroot: sysroot.to_path_buf(),
-        manifest: has(MANIFEST),
-        components: has("components"),
+        manifest: has_entry(cx, rustlib, MANIFEST, EntryKind::File).await?,
+        components: has_entry(cx, rustlib, "components", EntryKind::File).await?,
     }))
 }

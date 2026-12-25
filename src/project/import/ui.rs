@@ -3,7 +3,7 @@
 use super::{Line, TRYBUILD, line};
 use crate::{
     diagnostic::Diagnostic,
-    engine::{Failure, inputs::DirEntries},
+    engine::Failure,
     project::{Crate, CrateKind, DepClass, Package, discover::display},
 };
 use std::path::Path;
@@ -132,10 +132,7 @@ pub(super) async fn trybuild(
                 let mut files = Vec::new();
                 if entry.is_ok() {
                     let mut walk = crate::project::CaseWalk::new(&call.path);
-                    while let Some(listed) = walk.next() {
-                        let listed = r.get::<DirEntries>(&root.join(dir).join(listed)).await?;
-                        walk.listed((*listed).as_ref());
-                    }
+                    while walk.step(r, &root.join(dir)).await? {}
                     // trybuild skips a file whose name is not UTF-8, and so does a `ui` crate (SR5067). The test stays,
                     // so its import changes no case that runs.
                     let odd;

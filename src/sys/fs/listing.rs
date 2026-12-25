@@ -5,11 +5,7 @@ use crate::{
     format::native,
     sys::rt::{Budget, Charge},
 };
-use std::{
-    ffi::OsStr,
-    fs, io,
-    path::{Path, PathBuf},
-};
+use std::{ffi::OsStr, fs, io, path::Path};
 
 /// The metadata of `dir`, then its entries in directory order when it is a directory.
 pub(crate) fn list(dir: &Path, budget: &Budget) -> io::Result<(Metadata, Option<Unsorted>)> {
@@ -20,8 +16,7 @@ pub(crate) fn list(dir: &Path, budget: &Budget) -> io::Result<(Metadata, Option<
     let mut found = Unsorted::with_capacity(budget, 0)?;
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
-        let kind = entry_kind(entry.file_type()?, || entry.path());
-        found.append(entry.file_name().as_encoded_bytes(), kind)?;
+        found.append(entry.file_name().as_encoded_bytes(), kind(entry.file_type()?))?;
     }
     Ok((metadata, Some(found)))
 }
@@ -37,17 +32,9 @@ pub(crate) fn listing(
     let metadata = metadata(dir)?;
     let mut found = Unsorted::with_capacity(budget, entries.len())?;
     for (name, file_type) in entries {
-        found.append(name.as_encoded_bytes(), entry_kind(*file_type, || dir.join(name)))?;
+        found.append(name.as_encoded_bytes(), kind(*file_type))?;
     }
     Ok((metadata, Some(found)))
-}
-
-/// A symlink takes the kind of its target, or `Other` with no target.
-fn entry_kind(file_type: fs::FileType, path: impl FnOnce() -> PathBuf) -> EntryKind {
-    match file_type.is_symlink() {
-        true => fs::metadata(path()).map_or(EntryKind::Other, |target| kind(target.file_type())),
-        false => kind(file_type),
-    }
 }
 
 /// A directory's entries in listing order, before [`Unsorted::sort`] packs them.
@@ -259,6 +246,6 @@ impl<'a> Iterator for Iter<'a> {
 pub struct Entry<'a> {
     /// Its file name.
     pub name: &'a OsStr,
-    /// What it is, after following symlinks.
+    /// What it is. A link is `Other`, because the listing does not change with the target of the link.
     pub kind: EntryKind,
 }

@@ -15,13 +15,13 @@ use crate::{
     diagnostic::Diagnostic,
     engine::{
         Cx, Engine, Failure, Query, Reads,
-        inputs::{Candidate, DirEntries, EnvOs, FileDigest, Home, PathKind, RealPath},
+        inputs::{Candidate, DirEntries, EnvOs, FileDigest, Home, PathKind, RealPath, followed, has_entry},
         resource,
     },
     format::toml,
     model::Names,
     sys::{
-        fs::{Entries, EntryKind, Paths, slashed},
+        fs::{EntryKind, Paths, slashed},
         rt::{self, INPUT_BATCH},
     },
 };
@@ -335,9 +335,12 @@ impl Query for Members {
                         next.push(dir.join(segment));
                         continue;
                     }
-                    for entry in cx.get::<DirEntries>(&root.join(&dir)).await?.iter().flatten() {
+                    let at = root.join(&dir);
+                    for entry in cx.get::<DirEntries>(&at).await?.iter().flatten() {
                         cx.cooperate().await;
-                        if entry.kind == EntryKind::Dir && !entry.name.to_string_lossy().starts_with('.') {
+                        if !entry.name.to_string_lossy().starts_with('.')
+                            && followed(cx, &at, entry).await? == EntryKind::Dir
+                        {
                             next.push(dir.join(entry.name));
                         }
                     }
@@ -357,11 +360,10 @@ impl Query for Members {
                     .start_ahead(std::iter::empty(), next.map(|dir| root.join(dir)))
                     .await?;
                 for dir in &mut dirs[start..(start + INPUT_BATCH).min(len)] {
-                    if has(
-                        &*cx.get::<DirEntries>(&root.join(&*dir)).await?,
-                        crate::MANIFEST,
-                        EntryKind::File,
-                    ) || cx.proposed(&root.join(&*dir).join(crate::MANIFEST)).is_some()
+                    let at = root.join(&*dir);
+                    let entries = cx.get::<DirEntries>(&at).await?;
+                    if has_entry(cx, (&at, &entries), crate::MANIFEST, EntryKind::File).await?
+                        || cx.proposed(&at.join(crate::MANIFEST)).is_some()
                     {
                         if let Some(odd) = super::not_utf8_dir(dir) {
                             let member = slashed(dir);
@@ -560,9 +562,9 @@ impl Query for Globbed {
         for segment in pattern.split('/') {
             let mut next = Vec::new();
             for dir in dirs {
-                let listed = cx.get::<DirEntries>(&root.join(&dir)).await?;
-                for entry in listed.iter().flatten().filter(|entry| entry.kind == EntryKind::Dir) {
-                    if segment == "*" || entry.name == segment {
+                let at = root.join(&dir);
+                for entry in cx.get::<DirEntries>(&at).await?.iter().flatten() {
+                    if (segment == "*" || entry.name == segment) && followed(cx, &at, entry).await? == EntryKind::Dir {
                         next.push(dir.join(entry.name));
                     }
                 }
@@ -717,31 +719,31 @@ pub(super) async fn layout(
         Ok(())
     };
     let top = cx.get::<DirEntries>(&dir.to_path_buf()).await?;
+    let (top, sources) = ((dir, &*top), dir.join("src"));
     let source_targets = conventions.finds(CrateKind::Lib) || conventions.finds(CrateKind::Bin);
-    let src = if source_targets && has(&top, "src", EntryKind::Dir) {
-        Some(cx.get::<DirEntries>(&dir.join("src")).await?)
+    let src = if source_targets && has_entry(cx, top, "src", EntryKind::Dir).await? {
+        Some(cx.get::<DirEntries>(&sources).await?)
     } else {
         None
     };
-    let src = src.as_deref().unwrap_or(&None);
+    let src = (sources.as_path(), src.as_deref().unwrap_or(&None));
     for (file, kind) in [("lib.rs", CrateKind::Lib), ("main.rs", CrateKind::Bin)] {
-        if conventions.finds(kind) && has(src, file, EntryKind::File) {
+        if conventions.finds(kind) && has_entry(cx, src, file, EntryKind::File).await? {
             add(kind, package, format!("src/{file}"))?;
         }
     }
-    if conventions.finds(CrateKind::Build) && has(&top, "build.rs", EntryKind::File) {
+    if conventions.finds(CrateKind::Build) && has_entry(cx, top, "build.rs", EntryKind::File).await? {
         add(CrateKind::Build, BUILD_SCRIPT, "build.rs".to_owned())?;
     }
-    let tests = conventions.finds(CrateKind::Test) && has(&top, "tests", EntryKind::Dir);
-    if tests
+    if conventions.finds(CrateKind::Test)
         && !conventions.cargo_tests
-        && has(
-            &*cx.get::<DirEntries>(&dir.join("tests")).await?,
-            "main.rs",
-            EntryKind::File,
-        )
+        && has_entry(cx, top, "tests", EntryKind::Dir).await?
     {
-        add(CrateKind::Test, package, "tests/main.rs".to_owned())?;
+        let tests = dir.join("tests");
+        let entries = cx.get::<DirEntries>(&tests).await?;
+        if has_entry(cx, (&tests, &entries), "main.rs", EntryKind::File).await? {
+            add(CrateKind::Test, package, "tests/main.rs".to_owned())?;
+        }
     }
     let nested = |kind| match kind {
         CrateKind::Test => conventions.cargo_tests,
@@ -749,27 +751,26 @@ pub(super) async fn layout(
         _ => conventions.nested,
     };
     let groups = std::iter::once((src, "bin", "src/bin", CrateKind::Bin, true))
-        .chain(GROUPS.map(|(name, kind)| (top.as_ref(), name, name, kind, nested(kind))));
+        .chain(GROUPS.map(|(name, kind)| (top, name, name, kind, nested(kind))));
     for (parent, name, sub, kind, nested) in groups {
         let native_tests = kind == CrateKind::Test && !conventions.cargo_tests;
-        if native_tests || !conventions.finds(kind) || !has(parent, name, EntryKind::Dir) {
+        if native_tests || !conventions.finds(kind) || !has_entry(cx, parent, name, EntryKind::Dir).await? {
             continue;
         }
-        let mut found = Vec::new();
-        for entry in cx.get::<DirEntries>(&dir.join(sub)).await?.iter().flatten() {
+        let (mut found, at) = (Vec::new(), dir.join(sub));
+        for entry in cx.get::<DirEntries>(&at).await?.iter().flatten() {
             cx.cooperate().await;
             let file = entry.name.to_string_lossy();
             if file.starts_with('.') {
                 continue;
             }
-            let (name, path) = if entry.kind == EntryKind::Dir {
-                if !nested
-                    || !has(
-                        &*cx.get::<DirEntries>(&dir.join(sub).join(entry.name)).await?,
-                        "main.rs",
-                        EntryKind::File,
-                    )
-                {
+            let (name, path) = if followed(cx, &at, entry).await? == EntryKind::Dir {
+                if !nested {
+                    continue;
+                }
+                let below = at.join(entry.name);
+                let entries = cx.get::<DirEntries>(&below).await?;
+                if !has_entry(cx, (&below, &entries), "main.rs", EntryKind::File).await? {
                     continue;
                 }
                 (file.to_string(), format!("{sub}/{file}/main.rs"))
@@ -860,14 +861,6 @@ fn found(names: &Names, kind: CrateKind, name: &str, path: &str) -> Result<Crate
         when: None,
         ignore: None,
     })
-}
-
-/// Whether a listing holds `name` of `kind`.
-fn has(entries: &Option<Entries>, name: &str, kind: EntryKind) -> bool {
-    entries
-        .iter()
-        .flatten()
-        .any(|entry| entry.kind == kind && entry.name == name)
 }
 
 /// Whether the entries `entries` of `[workspace] members` take the directory `dir`, relative to the root.

@@ -169,8 +169,7 @@ pub(crate) async fn inventory(
         if let Some(entries) = entries.as_ref() {
             for entry in entries {
                 let path = dir.join(entry.name);
-                if entry.kind != crate::sys::fs::EntryKind::Dir || (managed && (!view_name(&path) || path.is_symlink()))
-                {
+                if !path.is_dir() || (managed && (!view_name(&path) || path.is_symlink())) {
                     continue;
                 }
                 dirs.push((path, managed, None));

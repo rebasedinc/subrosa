@@ -55,10 +55,10 @@ use crate::{
     diagnostic::{Diagnostic, closest},
     digest::{self, B3, Encoder},
     engine::{
-        Cx, Encoded, Engine, Failure, Kind, Query, Value,
+        Cx, Encoded, Engine, Failure, Kind, Query, Reads, Value,
         inputs::{
             self, Digest, DirEntries, Drift, Env, EnvOs, Executable, FileDigest, PathKind, Probe, RealPath, Rewritten,
-            Rights, Tree, Variables, Written,
+            Rights, Tree, Variables, Written, followed,
         },
         resource,
     },
@@ -72,7 +72,7 @@ use crate::{
         hash::{FastMap, FastSet},
     },
     sys::{
-        fs::{Entries, EntryKind, Paths},
+        fs::{EntryKind, Paths},
         rt,
     },
     toolchain,
@@ -1206,10 +1206,9 @@ pub(crate) fn case_pattern(pattern: &str) -> bool {
             .all(|name| name == "**" || crate::source::pattern(name))
 }
 
-/// The walk of a case pattern through the directories of its package. The caller lists each directory
-/// that [`CaseWalk::next`] gives and passes its entries to [`CaseWalk::listed`]. Then [`CaseWalk::files`] gives each
-/// file that the pattern names, from the package, in order. As in trybuild, `*` also matches a hidden name. The walk
-/// goes at most [`CaseWalk::DEPTH`] directories down, so a cycle of symlinks ends.
+/// The walk of a case pattern through the directories of its package. The caller takes each [`CaseWalk::step`]. Then
+/// [`CaseWalk::files`] gives each file that the pattern names, from the package, in order. As in trybuild, `*` also
+/// matches a hidden name. The walk goes at most [`CaseWalk::DEPTH`] directories down, so a cycle of symlinks ends.
 pub(crate) struct CaseWalk<'p> {
     names: Vec<&'p str>,
     /// Each directory to list, from the package, and the place of the name of the pattern that its entries match.
@@ -1232,31 +1231,31 @@ impl<'p> CaseWalk<'p> {
         }
     }
 
-    /// The next directory to list, from the package: empty for the package.
-    pub(crate) fn next(&self) -> Option<&str> {
-        self.queue.last().map(|(dir, _)| dir.as_str())
-    }
-
-    /// Takes `listed`, the entries of the directory of [`CaseWalk::next`], or `None` where it is no directory.
-    pub(crate) fn listed(&mut self, listed: Option<&Entries>) {
+    /// Lists the next directory below the package at `package`. `false` when the walk has none.
+    pub(crate) async fn step(&mut self, r: &mut impl Reads, package: &Path) -> Result<bool, Failure> {
         let Some((dir, at)) = self.queue.pop() else {
-            return;
+            return Ok(false);
         };
+        let path = package.join(&dir);
+        let listed = r.get::<DirEntries>(&path).await?;
         let (name, last) = (self.names[at], at + 1 == self.names.len());
         let join = |file: &str| match dir.is_empty() {
             true => file.to_owned(),
             false => format!("{dir}/{file}"),
         };
         let deep = dir.split('/').count() >= Self::DEPTH;
-        for entry in listed.into_iter().flatten() {
+        for entry in listed.iter().flatten() {
             // A name that is not UTF-8 matches as its lossy text, so a `*` takes it. trybuild skips it in silence.
-            let lossy = entry.name.to_string_lossy();
-            let walk = match (name, entry.kind) {
+            if !glob(name, &entry.name.to_string_lossy()) {
+                continue;
+            }
+            let kind = followed(r, &path, entry).await?;
+            let walk = match (name, kind) {
                 ("**", EntryKind::Dir) => (!deep).then_some(at),
-                (_, EntryKind::Dir) if !last && !deep && glob(name, &lossy) => Some(at + 1),
+                (_, EntryKind::Dir) if !last && !deep => Some(at + 1),
                 _ => None,
             };
-            if walk.is_none() && !(entry.kind == EntryKind::File && last && glob(name, &lossy)) {
+            if walk.is_none() && !(kind == EntryKind::File && last) {
                 continue;
             }
             let Some(file) = entry.name.to_str() else {
@@ -1271,6 +1270,7 @@ impl<'p> CaseWalk<'p> {
         if name == "**" {
             self.queue.push((dir, at + 1));
         }
+        Ok(true)
     }
 
     /// Each file that the pattern names, from the package, once and in order. Then each file or directory that the
@@ -2237,7 +2237,7 @@ impl Query for RustSources {
                 } else {
                     format!("{shown}/{name}")
                 };
-                match entry.kind {
+                match followed(cx, &path, entry).await? {
                     EntryKind::Dir => dirs.push((path.join(entry.name), shown)),
                     EntryKind::File if shown.ends_with(".rs") => files.push((shown, path.join(entry.name))),
                     EntryKind::File | EntryKind::Other => {}
@@ -2946,13 +2946,7 @@ impl Resolver<'_, '_> {
                     (set, own) => own.as_ref().or(set.as_ref()).cloned(),
                 };
                 let mut walk = CaseWalk::new(pattern);
-                while let Some(dir) = walk.next() {
-                    let listed = self
-                        .cx
-                        .get::<DirEntries>(&self.root.dir.join(self.dir).join(dir))
-                        .await?;
-                    walk.listed((*listed).as_ref());
-                }
+                while walk.step(self.cx, &self.root.dir.join(self.dir)).await? {}
                 let (files, odd) = walk.files();
                 skipped.extend(odd.into_iter().map(|odd| (odd, Some(set.name().to_owned()))));
                 for path in &files {

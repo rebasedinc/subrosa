@@ -512,19 +512,15 @@ impl Query for CargoPaths {
     async fn compute(cx: &mut Cx<'_>, (root, path): &(PathBuf, String)) -> Result<Vec<(String, String)>, Failure> {
         let path = path.as_str();
         let top = root.join(path);
-        let Some(real) = (*cx.get::<RealPath>(&top).await?).clone() else {
-            return Ok(Vec::new());
-        };
         let beside = match top.parent().filter(|_| top.ends_with("target")) {
             Some(parent) => (cx.get::<PathKind>(&parent.join("Cargo.toml")).await?).is_some(),
             None => false,
         };
-        // Each directory to read: its path as a `[patch]` entry writes it, its real path, and whether its parent holds a
-        // `Cargo.toml`.
-        let mut pending = vec![(path.to_owned(), real, beside)];
+        // Each directory to read: its path as a `[patch]` entry writes it, and whether its parent holds a `Cargo.toml`.
+        let mut pending = vec![(path.to_owned(), beside)];
         let mut found = Vec::new();
         let mut seen = FastSet::default();
-        while let Some((dir, real, beside)) = pending.pop() {
+        while let Some((dir, beside)) = pending.pop() {
             if beside && Path::new(&dir).ends_with("target") {
                 continue;
             }
@@ -537,6 +533,7 @@ impl Query for CargoPaths {
             if manifest {
                 nested(cx, root, dir.clone(), &mut seen, &mut found).await?;
             }
+            // The walk of Cargo enters no link, and a link is no directory in the listing.
             let below = (listing.iter().flatten())
                 .filter(|entry| entry.kind == EntryKind::Dir)
                 .filter_map(|entry| entry.name.to_str())
@@ -546,11 +543,7 @@ impl Query for CargoPaths {
                     true => name.to_owned(),
                     false => format!("{}/{name}", dir.trim_end_matches('/')),
                 };
-                // A directory whose real path is another is a link, which the walk of Cargo does not enter.
-                let at = real.join(name);
-                if (*cx.get::<RealPath>(&root.join(&child)).await?).as_ref() == Some(&at) {
-                    pending.push((child, at, manifest));
-                }
+                pending.push((child, manifest));
             }
         }
         Ok(found)

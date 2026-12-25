@@ -19,7 +19,7 @@ use std::{
     vec::IntoIter,
 };
 
-use super::{Counts, Cx, Engine, Failure, Kind, NodeId, Query, Value, resource};
+use super::{Counts, Cx, Engine, Failure, Kind, NodeId, Query, Reads, Value, resource};
 use crate::{
     diagnostic::Diagnostic,
     digest::{B3, Domain, Encoder, Sink},
@@ -824,6 +824,31 @@ impl Query for PathKind {
     }
 }
 
+/// The kind of `entry` of the directory at `dir`, after following links. The target of a link is an input of its own.
+pub(crate) async fn followed(r: &mut impl Reads, dir: &Path, entry: Entry<'_>) -> Result<EntryKind, Failure> {
+    if entry.kind != EntryKind::Other {
+        return Ok(entry.kind);
+    }
+    let target = *r.get::<PathKind>(&dir.join(entry.name)).await?;
+    let mut known = [EntryKind::File, EntryKind::Dir].into_iter();
+    Ok(known
+        .find(|&kind| target == Some(kind_value(kind)))
+        .unwrap_or(EntryKind::Other))
+}
+
+/// Whether the directory at `dir`, with the listing `entries`, holds `name` of `kind`, after following links.
+pub(crate) async fn has_entry(
+    r: &mut impl Reads,
+    (dir, entries): (&Path, &Option<Entries>),
+    name: &str,
+    kind: EntryKind,
+) -> Result<bool, Failure> {
+    match entries.iter().flatten().find(|entry| entry.name == name) {
+        Some(entry) => Ok(followed(r, dir, entry).await? == kind),
+        None => Ok(false),
+    }
+}
+
 /// The exact native result of a file metadata call. The ordinary file stamp omits several returned fields.
 /// Verification repeats the call of each such input ahead, in batches on the file workers. `compute` takes a reply that
 /// differs.
@@ -978,9 +1003,11 @@ impl Candidate {
                             .iter()
                             .any(|dir| dir.parent() == Some(&saved) && dir.file_name() == Some(entry.name))
                 };
+                // The copy of a link to a file is a file on Windows.
+                let shown = |entry: Entry<'_>| (entry.name.to_owned(), entry.kind == EntryKind::Dir);
                 let same = match (&*copy, &*current, added) {
                     (Some(before), Some(now), _) => {
-                        before.into_iter().filter(visible).eq(now.into_iter().filter(visible))
+                        (before.into_iter().filter(visible).map(shown)).eq(now.into_iter().filter(visible).map(shown))
                     }
                     (Some(before), None, Some(name)) => before.into_iter().map(|entry| entry.name).eq([name]),
                     _ => false,
@@ -1431,7 +1458,7 @@ impl Query for Drift {
 /// package.
 pub(crate) fn sources(entries: &Entries, top: bool) -> Option<impl Iterator<Item = Entry<'_>>> {
     let manifest = |entry: Entry<'_>| {
-        entry.kind == EntryKind::File && [crate::MANIFEST, "Cargo.toml"].map(OsStr::new).contains(&entry.name)
+        entry.kind != EntryKind::Dir && [crate::MANIFEST, "Cargo.toml"].map(OsStr::new).contains(&entry.name)
     };
     if !top && entries.into_iter().any(manifest) {
         return None;
@@ -1460,7 +1487,7 @@ impl Query for Tree {
         let mut e = Encoder::new(Domain::Sources);
         for entry in sources {
             let path = dir.join(entry.name);
-            let (tag, digest) = match entry.kind {
+            let (tag, digest) = match followed(cx, dir, entry).await? {
                 EntryKind::Dir => (1, *cx.get::<Self>(&(path, false)).await?),
                 _ => (0, *cx.get::<Digest>(&path).await?),
             };

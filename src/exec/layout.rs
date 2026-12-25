@@ -8,7 +8,10 @@ use crate::{
     cli::surface::Legacy,
     diagnostic::Diagnostic,
     digest::{self, B3},
-    engine::{Cx, Failure, Query, inputs::DirEntries},
+    engine::{
+        Cx, Failure, Query,
+        inputs::{DirEntries, followed, has_entry},
+    },
     format::state::{Decoder, Persist, Writer, persist},
     model::{Sym, hash::FastMap},
     plan::{Lowered, Plan, Request, Unit},
@@ -114,13 +117,24 @@ impl Query for TestLayout {
             let name = name
                 .map(|name| cx.names().read().text(name).to_owned())
                 .unwrap_or_default();
-            let top = cx.get::<DirEntries>(&root.dir.join(dir)).await?;
-            let tests = (top.iter().flatten()).any(|entry| entry.kind == EntryKind::Dir && entry.name == "tests");
-            if !tests || !(selected.is_empty() || selected.contains(&name)) {
+            let top = root.dir.join(dir);
+            let entries = cx.get::<DirEntries>(&top).await?;
+            if !(selected.is_empty() || selected.contains(&name))
+                || !has_entry(cx, (&top, &entries), "tests", EntryKind::Dir).await?
+            {
                 continue;
             }
             let package = cx.get::<project::Resolve>(&key).await?;
-            let listing = cx.get::<DirEntries>(&root.dir.join(dir).join("tests")).await?;
+            let (tests, mut files) = (top.join("tests"), Vec::new());
+            for entry in cx.get::<DirEntries>(&tests).await?.iter().flatten() {
+                if let Some(name) = entry.name.to_str()
+                    && name.ends_with(".rs")
+                    && !name.starts_with('.')
+                    && followed(cx, &tests, entry).await? == EntryKind::File
+                {
+                    files.push(format!("tests/{name}"));
+                }
+            }
             let (compiles, cargo, mut modules) = {
                 let names = cx.names().read();
                 let dir = names.get(slashed(dir).as_bytes());
@@ -139,14 +153,8 @@ impl Query for TestLayout {
                 let whole = (package.crates.iter())
                     .filter(|krate| krate.test || krate.kind == CrateKind::Test)
                     .all(|krate| built.iter().any(|u| u.path == krate.path));
-                let modules: Vec<String> = (listing.iter().flatten())
-                    .filter(|entry| whole && entry.kind == EntryKind::File)
-                    .filter_map(|entry| entry.name.to_str())
-                    .filter(|name| name.ends_with(".rs") && !name.starts_with('.'))
-                    .map(|name| format!("tests/{name}"))
-                    .filter(|path| !package.crates.iter().any(|krate| names.text(krate.path) == path))
-                    .collect();
-                (compiles, cargo, modules)
+                files.retain(|path| whole && !package.crates.iter().any(|krate| names.text(krate.path) == path));
+                (compiles, cargo, files)
             };
             if let Some(crates) = cargo {
                 if crates > 0 {

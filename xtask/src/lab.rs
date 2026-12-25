@@ -1,4 +1,4 @@
-//! One release plan. The observer, previous release, hd-lang sequence and registry study are separate controls.
+//! One plan of comparisons. The observer, hd-lang sequence and registry study are separate controls.
 
 use crate::{
     bench,
@@ -20,7 +20,6 @@ use subrosa::{
     sys::process::{self, ProcessSpec, Status},
 };
 
-mod fresh;
 mod hd;
 mod plan;
 mod sample;
@@ -38,7 +37,6 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let words: Vec<_> = args.iter().map(String::as_str).collect();
     match (verb.as_str(), words.as_slice()) {
         ("run", _) => return plan::run(args),
-        ("report", _) => return plan::report(args),
         ("footprint", [_, ..]) => {
             println!("{}", sample::footprint(args)?);
             return Ok(());
@@ -63,15 +61,6 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         ("observer", [name]) => observer(name, &sr(&mut summary)?, &mut summary)?,
         ("deep", ["hd-lang"]) => hd::run(&sr(&mut summary)?, &mut summary, None)?,
         ("deep", ["hd-lang", "--from", name]) => hd::run(&sr(&mut summary)?, &mut summary, Some(name))?,
-        ("fresh-tests", ["--against", base, name]) => {
-            let base = fs::canonicalize(base).map_err(named(base))?;
-            summary.version("against", &base)?;
-            let candidate = sr(&mut summary)?;
-            if summary.binaries["sr"] == summary.binaries["against"] {
-                return Err("the previous release and the candidate are identical".into());
-            }
-            fresh::project(name, [&base, &candidate], &mut summary)?;
-        }
         _ => return Err(format!("unknown lab command or arguments for {verb}")),
     }
     summary.write(&format!("lab {verb} {}", words.join(" ")))
@@ -378,7 +367,7 @@ impl Turns {
 struct Summary {
     /// The first line of the `--version` of each tool, by its role.
     versions: BTreeMap<&'static str, String>,
-    /// Binary identities distinguish an A/A control from an older release with the same version.
+    /// The digest of `sr`, because two builds can have the same version.
     binaries: BTreeMap<&'static str, B3>,
     measures: Vec<Measure>,
     disks: Vec<Disk>,
@@ -409,7 +398,7 @@ impl Summary {
         let text = run::output(command.arg("--version"))?;
         let line = text.lines().next().unwrap_or_default().to_owned();
         println!("{role}: {line}");
-        if matches!(role, "sr" | "against") {
+        if role == "sr" {
             let mut file = fs::File::open(program).map_err(named(program))?;
             self.binaries.insert(role, B3::read(&mut file).map_err(named(program))?);
         }

@@ -761,24 +761,6 @@ pub(crate) fn project_toolchain(dir: &Path) -> Result<String, String> {
     }
 }
 
-/// Prepare the tools and targets of the project before a timed command. Native checks also use Clippy.
-pub(crate) fn prepare_components(name: &str, dir: &Path, channel: &str, clippy: bool) -> Result<(), String> {
-    let (mut components, targets) = run::toolchain_in(dir)?
-        .map(|pin| (pin.components, pin.targets))
-        .unwrap_or_default();
-    if clippy && !components.iter().any(|name| name == "clippy") {
-        components.push("clippy".to_owned());
-    }
-    for (kind, names) in [("component", components), ("target", targets)] {
-        if !names.is_empty() {
-            let mut command = Command::new("rustup");
-            command.args([kind, "add", "--toolchain", channel]).args(names);
-            step(&format!("{name}: prepare {kind} for {channel}"), &mut command)?;
-        }
-    }
-    Ok(())
-}
-
 /// Installs `toolchain` for the measures of `name` through rustup, with its minimal profile. A toolchain that rustup
 /// holds stays as it is.
 pub(crate) fn install(name: &str, toolchain: &str) -> Result<(), String> {

@@ -76,9 +76,7 @@ Commands
   projects PROJECTS         Run migration, resolution and build checks against one selection
   lab run PROJECTS COMPARISONS HOSTS [--plan] [--local] [--against TOOLS]
                       Compare Cargo and Subrosa. Use comma-separated names, groups or all.
-  lab report --release VERSION --sha COMMIT HOST_DIR...   Collect the verified comparisons
   lab deep hd-lang [--from CRATE]   Check four successive edits
-  lab fresh-tests --against SR PROJECT   Compare test scheduling with a previous release
   lab observer PROJECT              Measure the cost of collecting counters
   lab study [--count N]             Compare concurrent builds of registry crates
   soak --seed N --hours H [--until STEP] [--least N] [--sr PATH] [--project NAME]

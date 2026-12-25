@@ -102,7 +102,7 @@ A fresh resolution can select a different graph. Exclude that pair from comparis
 
 ## Compare local development workflows
 
-Choose one host and add `--local`. The following groups extend the same plan. They add no release pairs.
+Choose one host and add `--local`. The following groups extend the same plan. The name `all` does not select them.
 
 | Group | Timed work |
 | --- | --- |
@@ -208,10 +208,9 @@ Linux uses cgroup I/O. Windows job transfers can include other I/O. macOS sample
 The disk sampler scans private homes, stores and outputs at one-second intervals. A short run can lack a peak sample.
 An unavailable counter leaves a timing usable and coverage incomplete. A different valid resolution graph gets a separate result.
 
-Changes use the selected baseline as the denominator. The release baseline is plain Cargo.
+Changes use the selected baseline as the denominator. The default baseline is plain Cargo.
 Differences up to 10% in either direction count as ties.
 A slower edit can still miss parity. One pair gives no estimate of variation.
-The report requires 760 verified pairs with complete counters for full coverage.
 
 The documentation check compares all public HTML. It omits the private `.subrosa/base` cache.
 In a multi-crate build, the last rustdoc writer can change `data-current-crate` in `help.html` and `settings.html`.
@@ -233,30 +232,12 @@ The existing time targets still apply. A resource miss does not block a release.
 5. Use a separate trace to locate work in resolution, policy, planning, scheduling, execution, storage or publication.
 6. Report costs that the trace cannot explain. Overlapping durations cannot establish CPU time.
 
-## Prepare release evidence
-
-The [original four-project study](../benchmarks/studies/2026-12-16/README.md#benchmark-drivers) combines four driver revisions.
-Keep that study separate from the release report. The publisher refuses to overwrite either `v0.3` or `v0.3.0` under `benchmarks/raw/`.
-
-1. Collect saved release host directories for one candidate and one driver. Include native macOS results in the release evidence.
-   The `--local` flag selects the current host. It does not affect eligibility for the release report.
-   The publisher rejects duplicate hosts, additional [development workflows](#compare-local-development-workflows) and comparisons with extra tools.
-2. Generate the report from those records. Use the full candidate commit and the intended release version.
-
-   ```sh
-   cargo xtask lab report --release v0.3.0 --sha "$COMMIT" "$SUBROSA_BENCH_BASELINES"/*
-   ```
-
-3. Review `benchmarks/raw/v0.3/report.md` and `commands.csv`. Check `report.json` with the `subrosa-web` release importer.
-4. Check failure messages and host records for private paths and command arguments before publication.
-
 ## Separate controls and compatibility checks
 
-These commands contribute no pairs to the release plan.
+These commands are not part of the plan.
 
 ```sh
 cargo xtask lab observer ripgrep
-cargo xtask lab fresh-tests --against /path/to/previous/sr uv
 cargo xtask lab deep hd-lang
 cargo xtask lab study --count 10
 cargo xtask oracle --corpus

@@ -460,7 +460,6 @@ def main(args):
                     [
                         sys.executable,
                         ROOT / "benches/benchmark-report.py",
-                        "--summary",
                         out,
                     ],
                     check=True,

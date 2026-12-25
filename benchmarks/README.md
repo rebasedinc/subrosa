@@ -27,7 +27,6 @@ We excluded 12 fresh locks because the tools selected different dependency graph
 
 The [original study](studies/2026-12-16/README.md) verified 250 of 304 planned pairs across four hosts.
 It combines four driver revisions for one Subrosa commit. The [measurements](studies/2026-12-16/metrics.csv) identify the driver for each pair.
-The [release publisher](../benches/README.md#prepare-release-evidence) requires one driver.
 
 ## Subrosa v0.2 candidate
 

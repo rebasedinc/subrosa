@@ -12,7 +12,7 @@ const GROUPS: &[(&str, &[&str])] = &[
     ("warm", &["warm-build", "warm-check", "warm-test", "warm-doc"]),
 ];
 
-// Local workflows share their starting state with the release plan. They never expand "all".
+// Local workflows share their starting state with the full plan. They never expand "all".
 const SESSION: &[&str] = &[
     "build",
     "leaf",
@@ -334,10 +334,6 @@ fn python(script: &str) -> Command {
     let mut command = Command::new(if cfg!(windows) { "python" } else { "python3" });
     command.current_dir(root()).arg(script);
     command
-}
-
-pub(super) fn report(args: &[String]) -> Result<(), String> {
-    run::step("comparison report", python("benches/benchmark-report.py").args(args))
 }
 
 #[cfg(test)]

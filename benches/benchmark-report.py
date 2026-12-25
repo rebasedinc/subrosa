@@ -1,19 +1,14 @@
-"""Collect the Rust lab inventory and retain the website's release contract."""
+"""Write the tables and the page of the comparisons of one host."""
 
-import argparse
 import csv
-import json
 import re
-import subprocess
 import sys
-import tempfile
 from collections import Counter
-from datetime import UTC, datetime
 from html import escape
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-from benchmark import COUNTERS, ROOT, comparison, coverage, read, require, save
+from benchmark import COUNTERS, comparison, coverage, read, require
 
 LABELS = {
     "linux-x64": "Linux x64",
@@ -145,7 +140,6 @@ def collect(folder):
                     step=step,
                     baseline=tool,
                     setup=setup,
-                    local=plan.get("local", False),
                 )
                 if row["status"] in VALID:
                     a, b = row[tool], row["sr"]
@@ -186,7 +180,7 @@ def collect(folder):
                         or "within target"
                     )
                 rows.append(row)
-    return run, rows
+    return rows
 
 
 def metrics(row):
@@ -491,42 +485,11 @@ def loss(row):
 
 
 def tables(dest, rows):
-    identities = {
-        (r["host"], r["project"], r["step"]["comparison"], r["baseline"]) for r in rows
-    }
-    require(len(identities) == len(rows), "Duplicate benchmark pairs")
-    local = any(r["local"] for r in rows)
-    if not local:
-        require(len(identities) <= 760, "Excess release pairs")
-    if not local and len(identities) == 760:
-        keys = {(host, project, name) for host, project, name, _ in identities}
-        plan = json.loads(
-            subprocess.check_output(
-                ["cargo", "xtask", "lab", "run", "all", "all", "all", "--plan"],
-                cwd=ROOT,
-                timeout=180,
-            )
-        )
-        expected = {
-            (h["host"], p["project"], s["comparison"])
-            for h in plan["hosts"]
-            for p in h["projects"]
-            for s in p["steps"]
-            if s["score"]
-        }
-        require(keys == expected, "The release inventory differs from the full plan")
     valid = [r for r in rows if r["status"] in VALID]
     complete = sum(r["status"] == "pass" for r in rows)
     summary = (
         f"{len(valid)}/{len(rows)} requested pairs passed verification. "
-        f"{complete}/{len(rows)} have all counters. "
-    )
-    summary += (
-        "Local study."
-        if local
-        else "Full release coverage."
-        if complete == len(rows) == 760
-        else f"Partial release coverage ({complete}/760)."
+        f"{complete}/{len(rows)} have all counters."
     )
     exports(dest, rows)
     page(dest, rows, summary)
@@ -625,152 +588,6 @@ def delta(row, metric):
     )
 
 
-def website(report, run, rows):
-    name = LABELS[run["host"]]
-    machine = run["machine"]
-    memory = (
-        int(machine["memory_bytes"])
-        if "memory_bytes" in machine
-        else int(re.search(r"\d+", machine["memory"])[0]) * 1024
-    )
-    report["machines"].append(
-        [
-            name,
-            machine["cpu"],
-            machine["cores"],
-            f"{memory / 2**30:.1f} GiB",
-            f"{run['jobs']} jobs",
-        ]
-    )
-    platform = {"name": name, "samples": [], "disk": []}
-    results = Counter()
-    for row in rows:
-        if row["status"] not in VALID:
-            continue
-        results[row["verdict"]] += 1
-        s = row["step"]
-        label = (
-            row["project"]
-            + (" Rust libraries only" if row["project"] == "bun" else "")
-            + " "
-            + s["comparison"]
-        )
-
-        def pair(key, scale):
-            values = [row[side].get(key) for side in ("cargo", "sr")]
-            return " / ".join("—" if n is None else f"{n / scale:.9f}" for n in values)
-
-        platform["samples"].append(
-            [
-                s["group"],
-                label,
-                "cargo",
-                "1",
-                pair("wall_ns", 1e9),
-                pair("cpu_ns", 1e9),
-                pair("peak_bytes", 2**20),
-                row["verdict"],
-            ]
-        )
-        platform["disk"].append([label, "cargo", "—", pair("retained_bytes", 2**20)])
-    report["coverage"].append(
-        [
-            name,
-            f"{sum(results.values())}/{len(rows)}",
-            *(str(results[k]) for k in ("faster", "tie", "slower")),
-        ]
-    )
-    report["platforms"].append(platform)
-
-
-def publish(args):
-    require(
-        re.fullmatch(r"v\d+\.\d+\.\d+", args.release)
-        and re.fullmatch("[a-f0-9]{40}", args.sha),
-        "Use a version and a full candidate commit",
-    )
-    subprocess.run(
-        ["git", "merge-base", "--is-ancestor", args.sha, "HEAD"], check=True, timeout=20
-    )
-    version = args.release.removesuffix(".0")
-    base = Path("benchmarks/raw")
-    target = base / version
-    for path in (target, base / args.release):
-        require(not path.exists(), f"A report directory already exists at {path}")
-    # These separate studies keep their original revisions. They contribute no pairs to this release.
-    old = read(ROOT / "benchmarks/raw/v0.2/report.json")
-    report = dict(
-        version=version,
-        tag="subrosa-" + args.release,
-        revision=args.sha,
-        machines=[],
-        platforms=[],
-        date=datetime.now(UTC).strftime("%B %d, %Y").replace(" 0", " "),
-        coverage=[],
-        hero=[],
-        retainedWorktrees=[],
-    )
-    for study in ("resolution", "compatibility", "distribution"):
-        report[study] = old[study]
-    report["summary"] = {
-        "en": [
-            "Each verified pair measures both tools once. The tie band is 10% of Cargo’s elapsed time.",
-            "See the coverage table for incomplete comparisons and unavailable counters.",
-        ],
-        "zh": [
-            "每组已验证的比较对两种工具各测量一次。耗时与 Cargo 相差不超过 10% 时计为持平。",
-            "覆盖表列出了未完成的比较与缺失的计数器。",
-        ],
-    }
-    with tempfile.TemporaryDirectory(dir=base) as tmp:
-        dest = Path(tmp) / version
-        dest.mkdir()
-        rows = []
-        hosts = set()
-        driver = None
-        for folder in args.runs:
-            run, data = collect(folder)
-            require(
-                run
-                and run["source"] == args.sha
-                and run["host"] not in hosts
-                and (not driver or run["driver"] == driver),
-                f"Mixed revisions or duplicate host in {folder}",
-            )
-            driver = run["driver"]
-            hosts.add(run["host"])
-            require(
-                not any(r["local"] for r in data),
-                "Keep local comparisons separate from release evidence",
-            )
-            website(report, run, data)
-            rows.extend(data)
-            output = dest / run["host"]
-            for file in folder.rglob("*.json"):
-                if not any("-incomplete-" in part for part in file.parts):
-                    save(output / file.relative_to(folder), read(file))
-        require(
-            any(p["samples"] for p in report["platforms"]),
-            "No verified measurement to publish",
-        )
-        summary = tables(dest, rows)
-        save(dest / "report.json", report)
-        dest.rename(target)
-    return target, summary
-
-
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--release")
-    parser.add_argument("--sha")
-    parser.add_argument("--summary", type=Path)
-    parser.add_argument("runs", nargs="*", type=Path)
-    args = parser.parse_args()
-    if args.summary:
-        output = args.summary
-        summary = tables(output, collect(output)[1])
-    elif args.release and args.sha and args.runs:
-        output, summary = publish(args)
-    else:
-        parser.error("Supply --summary DIR or --release VERSION --sha SHA HOST_DIR...")
-    print(f"{summary} {output / 'report.html'}")
+    output = Path(sys.argv[1])
+    print(tables(output, collect(output)), output / "report.html")

@@ -1,3 +1,7 @@
 [alias]
 # Build xtask with the committed Cargo.lock.
 xtask = "run --quiet --locked --package xtask --"
+
+[build]
+# `cargo xtask` starts Cargo with an empty wrapper. Cargo compiles each crate of the workspace again for another value.
+rustc-workspace-wrapper = ""

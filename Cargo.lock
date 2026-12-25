@@ -104,12 +104,12 @@ source = "git+https://github.com/rebasedinc/rsc?branch=main#e28d0f225b6c478e26b0
 [[package]]
 name = "rscrypto"
 version = "0.15.0"
-source = "git+https://github.com/loadingalias/rscrypto?branch=main#c6fda5cac6e4d90c07344e46325493dfeffe3555"
+source = "git+https://github.com/loadingalias/rscrypto?branch=main#82fc0893d1c07b0a964fb7ab40ed7b90a14194b7"
 
 [[package]]
 name = "rscrypto-rustls"
 version = "0.3.0"
-source = "git+https://github.com/loadingalias/rscrypto?branch=main#c6fda5cac6e4d90c07344e46325493dfeffe3555"
+source = "git+https://github.com/loadingalias/rscrypto?branch=main#82fc0893d1c07b0a964fb7ab40ed7b90a14194b7"
 dependencies = [
  "rscrypto",
  "rustls",

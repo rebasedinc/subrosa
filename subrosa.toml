@@ -166,7 +166,12 @@ opt-level = 3
 inherits = "test"
 debug = "line-tables"
 
+# The fuzz crates link these two members by their path. With the settings of a member, the two workspaces share them.
 [profile.replay.packages.subrosa]
+opt-level = 0
+debug = "line-tables"
+
+[profile.replay.packages.observation]
 opt-level = 0
 debug = "line-tables"
 

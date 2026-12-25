@@ -285,6 +285,59 @@ fn a_compile_fail_case_compiles_with_no_incremental_state() {
     );
 }
 
+/// Contract: a crate of an independent workspace links a member of another workspace by its path. When all else is
+/// equal, the two workspaces have one library, with the lints and the manifest of the member. The crate has a library
+/// of its own when a feature or a setting differs, when the request reaches no member, and for a compile-fail case.
+/// Catches a second compile of a library for its fuzz crates. Catches a library that loses the lints of the member
+/// because the request reached the other crate first. Catches a compile-fail case whose messages lose the name of a
+/// path package. Oracle: the manifests, by hand. A path package has its `Cargo.toml`, and `dev` optimizes it.
+#[test]
+fn a_member_that_another_workspace_links_by_its_path_is_one_unit() {
+    let scratch = Scratch::new("by-path");
+    let root = scratch.read("subrosa.toml").replace("\"util\"]", "\"util\", \"fuzz\"]");
+    scratch.write(
+        "subrosa.toml",
+        &format!("{root}\n[domains.fuzz]\nroot = \"fuzz\"\nmembers = [\"fuzz\"]\n"),
+    );
+    let util = "[package]\nname = \"util\"\nversion = \"1.0.0\"\nedition = \"2024\"\n\n[features]\nfast = []\n";
+    scratch.write("util/subrosa.toml", util);
+    // `sr export` names the type of each library.
+    scratch.write("util/Cargo.toml", &format!("{util}\n[lib]\ncrate-type = [\"lib\"]\n"));
+    scratch.write(
+        "fuzz/subrosa.toml",
+        "[package]\nname = \"fuzz\"\n\n[deps]\nutil = { path = \"../util\", features = [\"fast\"] }\n\n\
+         [crates.ui]\nkind = \"ui\"\nfail = [\"tests/ui/*.rs\"]\n",
+    );
+    scratch.write("fuzz/src/main.rs", "fn main() {}\n");
+    scratch.write("fuzz/tests/ui/case.rs", "fn main() {}\n");
+    // The manifest of each library `util` of a plan, sorted.
+    let manifests = |args: &str| -> Vec<&str> {
+        let args: Vec<&str> = "build --plan --format json".split(' ').chain(args.split(' ')).collect();
+        let output = scratch.sr(&args);
+        let plan = String::from_utf8(output.stdout).unwrap();
+        let mut found: Vec<_> = (plan.lines())
+            .filter(|line| line.contains("\"--crate-name\",\"util\""))
+            .map(|line| match line.contains("\"{root}/util/subrosa.toml\"") {
+                true => "subrosa.toml",
+                false => "Cargo.toml",
+            })
+            .collect();
+        found.sort_unstable();
+        found
+    };
+    for (args, libraries) in [
+        ("--release", &["subrosa.toml"][..]),
+        ("--release -p app -p fuzz", &["subrosa.toml"]),
+        ("--release -p fuzz -p app", &["subrosa.toml"]),
+        ("--release -p fuzz", &["Cargo.toml"]),
+        ("--release --no-default-features", &["Cargo.toml", "subrosa.toml"]),
+        ("--profile dev", &["Cargo.toml", "subrosa.toml"]),
+        ("--release --kind test -p app -p fuzz", &["Cargo.toml", "subrosa.toml"]),
+    ] {
+        assert_eq!(manifests(args), libraries, "{args}");
+    }
+}
+
 /// Contract: a target specification file is SR0004. `sr check --plan` prints each unit
 /// and each action for people, and its summary line ends stderr. `--kind` selects the root
 /// crates: `app` is no root, so `util` lacks `fast`. `--explain` adds the cause of each feature, and the needs, key,

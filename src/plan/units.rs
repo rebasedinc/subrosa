@@ -3280,7 +3280,7 @@ impl Walk {
         if !conflicts.is_empty() {
             return Err(conflicts);
         }
-        let order = super::dependency_order(&inputs, |&(_, input)| input).map_err(|cycle| {
+        let mut order = super::dependency_order(&inputs, |&(_, input)| input).map_err(|cycle| {
             // Only a build with several targets names them. There, an entry that holds for each target is the reason.
             let mixed = triples.iter().any(|&triple| triple != triples[0]);
             let units: Vec<String> = (cycle.iter())
@@ -3300,6 +3300,30 @@ impl Walk {
                 format!("the inputs of units form a cycle: {}", units.join(" → ")),
             )]
         })?;
+        // A crate of an independent workspace, such as a fuzz crate, links a member of another workspace by its path. The
+        // member and such a library are one unit when all else is equal, and that unit has the lints and the manifest
+        // of the member. trybuild names the files of a path package by a rule of their own, so a library that a
+        // compile-fail case links keeps its unit.
+        let mut by_path: Vec<bool> = (variants.iter())
+            .map(|&(slot, _)| {
+                let pkg = &self.pkgs[self.nodes[slots[slot].0].package];
+                let member = self.members.get(&pkg.package.name).map(|&member| self.pkgs[member].dir);
+                pkg.place == Place::Path && member == Some(pkg.dir)
+            })
+            .collect();
+        for (&(slot, _), inputs) in variants.iter().zip(&inputs) {
+            let (node, krate, _) = slots[slot];
+            if self.pkgs[self.nodes[node].package].package.crates[krate].kind == CrateKind::Ui {
+                inputs.iter().for_each(|&(_, input)| by_path[input] = false);
+            }
+        }
+        // The unit of a member comes before each library that can take it, also when the roots reach the library first.
+        let mut depth = vec![0; variants.len()];
+        for &index in &order {
+            let below = inputs[index].iter().map(|&(_, input)| depth[input]).max();
+            depth[index] = below.unwrap_or(0) + usize::from(by_path[index]);
+        }
+        order.sort_by_key(|&index| depth[index]);
         // Equal IDs are one unit: each slot takes the position of the first unit with its ID.
         let mut position = vec![0; variants.len()];
         let mut units = initial.map(|plan| plan.units.clone()).unwrap_or_default();
@@ -3324,7 +3348,11 @@ impl Walk {
                 place: pkg.place,
                 krate: krate.name,
                 kind: krate.kind,
-                crate_types: krate.crate_types.clone(),
+                // Only a build of a member places a library of a declared type. `lib` is the type of each other library.
+                crate_types: match krate.crate_types.0[..] {
+                    ["lib"] if pkg.domain.is_none() => crate::project::CrateTypes::default(),
+                    _ => krate.crate_types.clone(),
+                },
                 set: krate.set,
                 path: krate.path,
                 edition: krate.edition,
@@ -3337,6 +3365,18 @@ impl Walk {
                 cfg,
                 inputs,
             };
+            if by_path[index] {
+                unit.place = Place::Member;
+                let id = self.identify(&names, &pkg.package, &unit, &codegen[unit.codegen.index()], &units);
+                // The two manifests of the package, `Cargo.toml` and `subrosa.toml`, can name two root files.
+                if let Some(&member) = seen.get(id.as_bytes())
+                    && (units[member].path, units[member].edition) == (unit.path, unit.edition)
+                {
+                    position[index] = member;
+                    continue;
+                }
+                unit.place = pkg.place;
+            }
             unit.id = self.identify(&names, &pkg.package, &unit, &codegen[unit.codegen.index()], &units);
             position[index] = *seen.entry(*unit.id.as_bytes()).or_insert(units.len());
             if position[index] == units.len() {

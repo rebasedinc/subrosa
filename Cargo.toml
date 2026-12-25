@@ -315,3 +315,7 @@ opt-level = 3
 [profile.replay.package.subrosa]
 opt-level = 0
 debug = "line-tables-only"
+
+[profile.replay.package.observation]
+opt-level = 0
+debug = "line-tables-only"

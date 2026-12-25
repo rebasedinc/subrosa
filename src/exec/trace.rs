@@ -405,7 +405,7 @@ impl Probing {
             (&self.dir, None),
             &[],
             (None, None, None),
-            Scope::Action,
+            Scope::Action(&[]),
         );
         // A directory that stays is below the temporary directory, which its owner removes.
         drop(std::fs::remove_dir_all(&self.dir));
@@ -759,7 +759,9 @@ impl Trace {
 
 /// A test delegates its clock and entropy. A draft also checks captured replies against its unchanged inputs.
 pub(super) enum Scope<'a> {
-    Action,
+    /// A build script, with the prefix of the records of each other build script of the workspace. An entry that such a
+    /// script writes moves the times of its directory at each moment, so they show no second writer of the project.
+    Action(&'a [PathBuf]),
     /// A compile, or a check of rustfmt. Its compiler states each input in dep-info, and the trace adds the bytes, the
     /// kinds, and the listings that the tools of the toolchain read. So a native metadata reply that the tools received
     /// keys only the kind of its path, as for a compile with no trace. A proc macro gets each field of a reply, so a
@@ -901,7 +903,7 @@ pub(super) fn read(
                 };
                 let known = match &scope {
                     Scope::Compile { backend, .. } | Scope::Candidate(_, _, _, (_, backend), ..) => *backend,
-                    Scope::Action | Scope::Test => None,
+                    Scope::Action(_) | Scope::Test => None,
                 };
                 !(token == b"0" && known.is_some() && native::name(path).as_deref().map(Path::new) == known)
             });
@@ -1010,19 +1012,19 @@ pub(super) fn read(
                         continue;
                     }
                     let project = after(path, &checkout).is_some_and(|rest| matches!(rest, [] | [b'/', ..]));
-                    let state = (fs::seen(call, value, project), fs::entry(value));
+                    let state = fs::seen(call, value, project);
                     let further = |seen: &mut Seen| {
                         let states = seen.varied.entry(call).or_default().entry(path.to_vec()).or_default();
-                        !states.contains(&state) && {
-                            states.push(state);
+                        !states.iter().any(|reply| reply.state == state) && {
+                            states.push(fs::Reply::of(call, validation, value, project));
                             true
                         }
                     };
                     let forward = match (validation, seen.metadata.entry(call).or_default().get_mut(path)) {
-                        (trace::Validation::After, _) => seen.made.insert((call, state.0)),
+                        (trace::Validation::After, _) => seen.made.insert((call, state)),
                         (trace::Validation::Before, _) => further(&mut seen),
                         (_, Some(first)) => {
-                            let (policy, varies) = (first.observe(validation), first.state != state.0);
+                            let (policy, varies) = (first.observe(validation), first.state != state);
                             policy | (varies && further(&mut seen))
                         }
                         (_, None) => {
@@ -1156,7 +1158,8 @@ pub(super) fn read(
                     }
                     let started = native::name(start.program);
                     let stem = started.as_deref().and_then(|name| Path::new(name).file_stem());
-                    if matches!(scope, Scope::Action) && stem.is_some_and(|stem| stem.eq_ignore_ascii_case("cargo")) {
+                    if matches!(scope, Scope::Action(_)) && stem.is_some_and(|stem| stem.eq_ignore_ascii_case("cargo"))
+                    {
                         seen.cargo.push(arguments(&start.args));
                     }
                     let parent = program.clone();
@@ -1290,22 +1293,9 @@ fn killed(prefix: &Path) -> FastSet<(u32, u64)> {
 /// Each path that a process of the run with records at `prefix` wrote, and that the host refused (`V`), as the process
 /// named it, at most [`REFUSED`]. Calls `variable` for each variable read by name, with whether code that the image
 /// loaded after its start read it. Only a readable record explains a failure.
-pub(super) fn refused(prefix: &Path, budget: &rt::Budget, mut variable: impl FnMut(&str, bool)) -> Vec<PathBuf> {
-    let (Some(dir), Some(name)) = (prefix.parent(), prefix.file_name()) else {
-        return Vec::new();
-    };
+pub(super) fn refused(prefix: &PathBuf, budget: &rt::Budget, mut variable: impl FnMut(&str, bool)) -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        if !entry
-            .file_name()
-            .as_encoded_bytes()
-            .starts_with(name.as_encoded_bytes())
-        {
-            continue;
-        }
-        let Ok(bytes) = record(&entry.path(), budget) else {
-            continue;
-        };
+    for bytes in records(std::slice::from_ref(prefix), budget) {
         let events = trace::parse(&bytes).map(|record| record.events).unwrap_or_default();
         for event in events {
             if let Event::Variable(name, late) = event
@@ -1323,6 +1313,37 @@ pub(super) fn refused(prefix: &Path, budget: &rt::Budget, mut variable: impl FnM
         }
     }
     paths
+}
+
+/// Whether a run with records at one of `prefixes` wrote an entry of the directory `dir`. A process that still runs has
+/// each write in its record before the call, and a record that misses an event can miss that write.
+fn wrote(prefixes: &[PathBuf], dir: &Path, budget: &rt::Budget) -> bool {
+    let mut parents = FastSet::default();
+    for bytes in records(prefixes, budget) {
+        let Some(record) = trace::parse(&bytes).filter(|record| !record.missed) else {
+            return true;
+        };
+        for event in record.events {
+            if let Event::Written(path) = event
+                && let Some(path) = native::name(path)
+            {
+                parents.extend(Path::new(&*path).parent().map(Path::to_owned));
+            }
+        }
+    }
+    fs::real(dir).is_ok_and(|dir| (parents.iter()).any(|parent| fs::real(parent).is_ok_and(|parent| parent == dir)))
+}
+
+/// Each readable record of the runs with records at `prefixes`, which one directory holds.
+fn records(prefixes: &[PathBuf], budget: &rt::Budget) -> impl Iterator<Item = rt::Bytes> {
+    let dir = prefixes.first().and_then(|prefix| prefix.parent());
+    let entries = dir.map(std::fs::read_dir).into_iter().flatten().flatten().flatten();
+    (entries.map(|entry| entry.path()))
+        .filter(|path| {
+            let path = path.as_os_str().as_encoded_bytes();
+            (prefixes.iter()).any(|prefix| path.starts_with(prefix.as_os_str().as_encoded_bytes()))
+        })
+        .filter_map(|path| record(&path, budget).ok())
 }
 
 /// The most paths that [`refused`] gives.
@@ -1371,9 +1392,6 @@ struct Started {
     interpreter: Option<Vec<u8>>,
 }
 
-/// A state of a path that a run saw ([`fs::seen`]), and whether it holds an entry ([`fs::entry`]).
-type Viewed = (B3, bool);
-
 /// The events of each record of a run, merged.
 #[derive(Debug, Default)]
 struct Seen {
@@ -1393,7 +1411,7 @@ struct Seen {
     found: [FastSet<PathBuf>; 3],
     metadata: BTreeMap<trace::Call, FastMap<Vec<u8>, fs::Reply>>,
     /// Each other state of a lookup that the run saw, by a later reply or by a sample before a write.
-    varied: BTreeMap<trace::Call, FastMap<Vec<u8>, Vec<Viewed>>>,
+    varied: BTreeMap<trace::Call, FastMap<Vec<u8>, Vec<fs::Reply>>>,
     /// Each state of a directory that a process of the run made: the sample after it changed an entry.
     made: FastSet<(trace::Call, B3)>,
     unsampled: bool,
@@ -1682,15 +1700,15 @@ impl Seen {
                 .entered
                 .as_deref()
                 .is_some_and(|entered| program.starts_with(entered));
-        if !developer && !own && asked && matches!(scope, Scope::Action) {
+        if !developer && !own && asked && matches!(scope, Scope::Action(_)) {
             self.sdk = true;
             self.untraced.push((dir, program, args));
-        } else if cfg!(target_os = "macos") && matches!(scope, Scope::Action) {
+        } else if cfg!(target_os = "macos") && matches!(scope, Scope::Action(_)) {
             self.gap(&parent, &program, interpreter.as_deref(), developer);
         } else if developer {
             self.missed(format!("`{name}` of the developer directory wrote no record"));
         } else if own
-            || matches!(scope, Scope::Action | Scope::Test)
+            || matches!(scope, Scope::Action(_) | Scope::Test)
             || program.file_stem().is_some_and(|stem| stem.eq_ignore_ascii_case("git"))
         {
             self.missed(format!("`{name}` wrote no record"));
@@ -1913,7 +1931,7 @@ impl Seen {
                     Cow::Borrowed(Path::new(&*native))
                 };
                 let further = (self.varied.get(&call).and_then(|paths| paths.get(&raw))).map_or(&[][..], Vec::as_slice);
-                let steady = further.iter().all(|(state, _)| *state == reply.state);
+                let steady = further.iter().all(|other| other.state == reply.state);
                 #[cfg(windows)]
                 let from_reader = call == trace::Call::File
                     && self.projected.as_deref() == Some(raw.as_slice())
@@ -1973,7 +1991,11 @@ impl Seen {
                 // A writer with no sample can have made each state: a program with no record, a supervised program,
                 // or a removal that Windows makes at the close of a handle. Its run agrees with clean Cargo there.
                 let made = |state| self.unsampled || self.made.contains(&(call, state));
-                let change = match reply.settle(&path, call, further, made) {
+                let beside = std::cell::LazyCell::new(|| match &scope {
+                    Scope::Action(scripts) => wrote(scripts, changed, &tracer.budget),
+                    _ => false,
+                });
+                let change = match reply.settle(&path, call, further, made, || *beside) {
                     Ok(_) if self.impure.is_some() => continue,
                     // Only such a writer moves a field with no event of a write, so the path is a write of the run.
                     Ok(None) => {
@@ -1990,6 +2012,10 @@ impl Seen {
                     }
                     Err(change) => change,
                 };
+                // The reply of an open file names its real path, and the run can write it through a link.
+                if (self.written.iter()).any(|path| fs::real(path).is_ok_and(|path| path == changed)) {
+                    continue;
+                }
                 self.impure
                     .get_or_insert_with(|| format!("native metadata changed at `{}`", changed.display()));
                 if moved.as_ref().is_none_or(|(_, previous)| change > *previous) && change >= fs::Change::Other {
@@ -2002,7 +2028,7 @@ impl Seen {
             // with the same bytes and a new identity (owner, 2026-12-05). Keep each reply for paths the script
             // only examined. A proc macro and a test also depend on file times.
             let read: FastSet<OsString> = match scope {
-                Scope::Action => (paths.iter())
+                Scope::Action(_) => (paths.iter())
                     .filter(|(_, look)| *look == Look::Content)
                     .map(|(name, _)| name.clone())
                     .collect(),
@@ -2082,7 +2108,7 @@ impl Seen {
             let name = name(place, &path);
             // A build script can leave a source in the checkout, and no output directory holds it. So its bytes are an
             // input: a build takes the saved run only while the source holds what that run left.
-            if matches!(scope, Scope::Action) && !Path::new(&name).is_absolute() {
+            if matches!(scope, Scope::Action(_)) && !Path::new(&name).is_absolute() {
                 if path.is_file() {
                     paths.insert((name.clone(), Look::Content));
                 } else if !path.is_symlink() && !place.0.starts_with(&path) {

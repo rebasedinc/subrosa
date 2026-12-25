@@ -992,6 +992,7 @@ async fn scope<'p>(
         tracer: trace::Tracing::Unneeded,
         impure: FastMap::default(),
         again: FastMap::default(),
+        scripts: Default::default(),
         own: Default::default(),
         identities: std::cell::RefCell::default(),
         bases: FastMap::default(),

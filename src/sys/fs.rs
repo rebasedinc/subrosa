@@ -15,7 +15,7 @@ mod observed;
 pub(crate) mod reclaim;
 #[cfg(target_os = "linux")]
 pub(crate) use observed::sample;
-pub(crate) use observed::{Change, Reply, entry, observed, seen};
+pub(crate) use observed::{Change, Reply, observed, seen};
 mod notes;
 mod sharing;
 mod tree;

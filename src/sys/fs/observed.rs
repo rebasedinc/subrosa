@@ -79,7 +79,7 @@ fn keyed(call: Call, bytes: &[u8]) -> B3 {
 }
 
 /// Whether the packed reply `bytes` holds the fields of an entry. The four bytes of a native error show none.
-pub(crate) fn entry(bytes: &[u8]) -> bool {
+fn entry(bytes: &[u8]) -> bool {
     bytes.len() != 4
 }
 
@@ -180,30 +180,32 @@ impl Reply {
     }
 
     /// The state that the lookup keys after the run, or `None` for a path that the run wrote, which is no input.
-    /// `further` holds each other state that the run saw, by a reply or by a sample before a write, and whether it
-    /// holds an entry ([`entry`]). `made` tells whether a write of the run made a state. The lookup at `path` gives the
-    /// state now, which a reply with no repeatable lookup does not have. A write of the run can move each field of an
-    /// entry that stays. An entry that came or went after the reply gives the next run another answer, so the run
-    /// keeps no result.
+    /// `further` holds each other state that the run saw, by a reply or by a sample before a write. `made` tells whether
+    /// a write of the run made a state, and `beside` whether another run of the build wrote an entry of the directory at
+    /// `path`. The lookup at `path` gives the state now, which a reply with no repeatable lookup does not have. A write
+    /// of the run can move each field of an entry that stays. An entry that came or went after the reply gives the next
+    /// run another answer, so the run keeps no result.
     ///
-    /// Two entries that differ, and that no write of the run made, are two revisions of one input: a conflict. An
+    /// Two entries that differ, and that no write of the run made, are two revisions of one input: a conflict. Two
+    /// states of a directory that key the same differ by its entries alone, so with `beside` they are no conflict. An
     /// entry that came or went while the run looked is a change that its process saw. That run keeps no result, and
     /// its build goes on.
     pub(crate) fn settle(
         self,
         path: &Path,
         call: Call,
-        further: &[(B3, bool)],
+        further: &[Self],
         made: impl Fn(B3) -> bool,
+        beside: impl Fn() -> bool,
     ) -> Result<Option<B3>, Change> {
-        let outside = (std::iter::once((self.state, self.entry)).chain(further.iter().copied()))
-            .filter(|(state, _)| !made(*state));
+        let outside = (std::iter::once(&self).chain(further)).filter(|reply| !made(reply.state));
+        let same = |a: &Self, b: &Self| a.state == b.state || a.keyed == b.keyed && beside();
         let (mut first, mut held, mut changed) = (None, None, false);
-        for (state, entry) in outside {
-            if entry && *held.get_or_insert(state) != state {
+        for reply in outside {
+            if reply.entry && !same(held.get_or_insert(reply), reply) {
                 return Err(Change::Conflicting);
             }
-            changed |= *first.get_or_insert(state) != state;
+            changed |= !same(first.get_or_insert(reply), reply);
         }
         if changed {
             return Err(Change::Other);

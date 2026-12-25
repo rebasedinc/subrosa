@@ -234,6 +234,50 @@ fn machine_lease_a_file_of_another_script_that_comes_while_a_script_waits_stops_
     assert!(!stderr.contains("SR5032"), "{stderr}");
 }
 
+/// Contract: build scripts can fill one directory of the workspace at one time. The entries of the other script are no
+/// second revision of an input. Catches a build that stops with SR5032 for the times of that directory, and a script
+/// that runs again in the next build. Oracle: the fixture, by hand. Each script finds `made`, and fills it after the
+/// other one found it too. So the second one meets two states. Each writes `both`, so that file is no input. On Unix
+/// the scripts name it through a link, and the reply of the open file names its real path. The first build passes, and
+/// the second build starts nothing.
+/// The two build scripts need two CPU slots at one time. The machine lease keeps both slots available.
+#[test]
+fn machine_lease_build_scripts_fill_one_directory_at_one_time() {
+    let scratch = Scratch::new("shared-directory");
+    let beside = scratch.0.parent().unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(beside, beside.join("link")).unwrap();
+    let both = beside.join(if cfg!(unix) { "link/both" } else { "both" });
+    fs::create_dir(scratch.0.join("made")).unwrap();
+    for package in ["app", "util"] {
+        let script = r#"use std::io::Write as _;
+
+fn main() {
+    std::fs::create_dir_all("../made").unwrap();
+    let mut both = std::fs::File::options().create(true).append(true).open(BOTH).unwrap();
+    both.write_all(b"1").unwrap();
+    for _ in 0..6000 {
+        if both.metadata().unwrap().len() == 2 {
+            return std::fs::create_dir("../made/PACKAGE").unwrap();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the other build script does not run at once");
+}
+"#;
+        let script = script.replace("BOTH", &format!("{both:?}")).replace("PACKAGE", package);
+        scratch.write(&format!("{package}/build.rs"), &script);
+    }
+    let first = scratch.sr(&["build"]);
+    assert_eq!(
+        first.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    assert_eq!(summary(&scratch.sr(&["build"])), "profile=dev · 0 compiled, 6 reused\n");
+}
+
 /// A generator can write inside a directory while an editor replaces that directory. The build must reject both revisions together.
 /// The fixture renames the original directory between reads. The new native identity must cause SR5032.
 #[test]

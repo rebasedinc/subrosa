@@ -178,6 +178,8 @@ pub(super) struct Exec<'p> {
     pub(super) impure: FastMap<(B3, bool), String>,
     /// Each action that runs a second time beside its saved result, which `done` holds.
     pub(super) again: FastMap<usize, super::verify::Again>,
+    /// The prefix of the records of each build script of the workspace that the build started ([`trace::Scope::Action`]).
+    pub(super) scripts: RefCell<Vec<PathBuf>>,
     /// Each compile and each doc step whose proc macro writes into `OUT_DIR`. It runs on its own copy of that
     /// directory, because each other action reads the one that the build script left.
     pub(super) own: FastSet<usize>,
@@ -2884,6 +2886,9 @@ impl Exec<'_> {
             if !keeps.is_empty() {
                 settings.push(("SUBROSA_TRACE_KEEP".into(), trace::rule(&keeps, &writes)));
             }
+            if run && !self.others(index) {
+                self.scripts.borrow_mut().push(prefix.clone());
+            }
             miss.trace = Some(prefix);
             Some(observation)
         } else {
@@ -3534,11 +3539,15 @@ impl Exec<'_> {
             (member, self.project.trial.is_some())
         });
         let component = self.known_backend(&self.names.read(), index);
+        let scripts: Vec<PathBuf> = (self.scripts.borrow().iter())
+            .filter(|other| run && **other != prefix)
+            .cloned()
+            .collect();
         let trace = (cx.runtime())
             .read_trace(move || {
                 let place = (root.as_path(), top.as_deref());
                 let scope = match run {
-                    true => trace::Scope::Action,
+                    true => trace::Scope::Action(&scripts),
                     false => trace::Scope::Compile {
                         backend: component.as_deref(),
                         clippy: clippy.as_ref().map(|(member, trial)| (member.as_path(), *trial)),

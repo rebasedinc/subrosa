@@ -25,23 +25,11 @@ const BUILD: &str = "fuzz";
 static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| Runtime::new().expect("fuzz runtime"));
 
 fn run(data: &[u8]) {
-    if let Some(index) = data.strip_prefix(b"rustsec-v") {
-        use subrosa::source::advisory::{Database, IndexKind};
-        let Some((&version, index)) = index.split_first() else {
-            return;
-        };
-        let kind = match version {
-            b'5' => IndexKind::Functions,
-            b'4' => IndexKind::Dates,
-            _ => IndexKind::Packages,
-        };
+    if let Some(index) = data.strip_prefix(b"rustsec-v6") {
+        use subrosa::source::advisory::Database;
         // A package check can discard function data. It must still reject a damaged table.
-        let valid = Database::decode(index, kind, kind).is_some();
-        if kind == IndexKind::Functions {
-            assert_eq!(Database::decode(index, kind, IndexKind::Packages).is_some(), valid);
-        } else {
-            assert!(Database::decode(index, kind, IndexKind::Functions).is_none());
-        }
+        let valid = Database::decode(index, true).is_some();
+        assert_eq!(Database::decode(index, false).is_some(), valid);
         return;
     }
     RUNTIME.run(async |runtime| {

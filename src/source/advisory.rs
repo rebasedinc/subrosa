@@ -256,7 +256,7 @@ fn dated(bytes: &[u8]) -> Result<Option<(Advisory, i64, Paths)>, &'static str> {
     )))
 }
 
-// Version 5 keeps the affected functions out of the ordinary in-memory package index.
+// Only a release job keeps the affected functions in memory.
 // The sparse rows use fixed-width little-endian counts, offsets and UTF-8 lengths.
 pub(crate) type Paths = BTreeMap<String, Vec<String>>;
 type Functions = BTreeMap<usize, Paths>;
@@ -323,17 +323,6 @@ fn write_functions(w: &mut Writer<'_, impl crate::digest::Sink>, functions: &Fun
     }
 }
 
-/// Minimum data for a check. An older record can answer only the questions it covers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum IndexKind {
-    /// Package advisories.
-    Packages,
-    /// Relative exceptions need publication days.
-    Dates,
-    /// Release jobs can match resolved calls.
-    Functions,
-}
-
 /// The validated package index for a single immutable archive.
 #[derive(Debug)]
 pub struct Database {
@@ -343,11 +332,11 @@ pub struct Database {
 }
 
 impl Database {
-    /// Read a sorted index. Version 4 adds the date table. Version 5 adds the sparse function table.
-    /// Select a dated body for a relative exception. A wrong count, date or trailing byte rejects the index.
+    /// Read a sorted index: the records, the date table and the sparse function table, which only `calls` keeps.
+    /// A wrong count, date or trailing byte rejects the index.
     #[must_use]
-    pub fn decode(bytes: &[u8], stored: IndexKind, need: IndexKind) -> Option<Self> {
-        if stored < need || bytes.len() as u64 > UNPACK {
+    pub fn decode(bytes: &[u8], calls: bool) -> Option<Self> {
+        if bytes.len() as u64 > UNPACK {
             return None;
         }
         let mut d = Decoder::new(bytes);
@@ -355,28 +344,19 @@ impl Database {
         if records.is_empty()
             || records.len() > ENTRIES
             || !records.is_sorted_by(|a, b| (&a.package, &a.id) < (&b.package, &b.id))
+            || d.take(8)? != (records.len() as u64).to_le_bytes()
         {
             return None;
         }
-        let mut days = Vec::new();
-        if stored >= IndexKind::Dates {
-            if d.take(8)? != (records.len() as u64).to_le_bytes() {
+        let mut days = Vec::with_capacity(records.len());
+        for _ in 0..records.len() {
+            let day = i64::from_le_bytes(d.take(8)?.try_into().ok()?);
+            if day != UNDATED && !(-719_528..=2_932_896).contains(&day) {
                 return None;
             }
-            days.reserve_exact(records.len());
-            for _ in 0..records.len() {
-                let day = i64::from_le_bytes(d.take(8)?.try_into().ok()?);
-                if day != UNDATED && !(-719_528..=2_932_896).contains(&day) {
-                    return None;
-                }
-                days.push(day);
-            }
+            days.push(day);
         }
-        let functions = if stored == IndexKind::Functions {
-            read_functions(&mut d, records.len(), need == IndexKind::Functions)?
-        } else {
-            Functions::new()
-        };
+        let functions = read_functions(&mut d, records.len(), calls)?;
         d.rest().is_empty().then_some(Self {
             records,
             days,
@@ -464,7 +444,10 @@ impl Index {
                 path: self.path.clone(),
                 rule,
             };
-            if let Some((mut entry, day, functions)) = dated(&self.body).map_err(invalid)? {
+            // RustSec merges an advisory before it assigns the ID. Until then the advisory is not published.
+            if let Some((mut entry, day, functions)) = dated(&self.body).map_err(invalid)?
+                && entry.id != "RUSTSEC-0000-0000"
+            {
                 entry.toolchain = self
                     .path
                     .split_once('/')
@@ -592,13 +575,6 @@ pub(crate) async fn snapshot(
     calls: bool,
 ) -> Result<Snapshot, Diagnostic> {
     let now = crate::resolve::instant();
-    let need = if calls {
-        IndexKind::Functions
-    } else if policy.is_some_and(|p| p.exceptions.iter().any(|e| e.relative)) {
-        IndexKind::Dates
-    } else {
-        IndexKind::Packages
-    };
     if let Some((source, hash)) = policy.and_then(|p| p.snapshot.as_ref()) {
         if policy
             .and_then(|p| p.snapshot_expires)
@@ -609,7 +585,7 @@ pub(crate) async fn snapshot(
                     .help("review the archive, checksum and expiry in `[policy.supply-chain.snapshot]`"),
             );
         }
-        return pinned(runtime, net, store, source, *hash, root, need).await;
+        return pinned(runtime, net, store, source, *hash, root, calls).await;
     }
     let url = |rev: &str| format!("https://codeload.github.com/RustSec/advisory-db/tar.gz/{rev}");
     let limit = policy.and_then(|p| p.max_snapshot_age);
@@ -630,7 +606,7 @@ pub(crate) async fn snapshot(
         let lookup = start.elapsed();
         let source = url(&revision);
         let mut result = if revision == REVISION {
-            pinned(runtime, net, store, &source, SHA256, root, need).await?
+            pinned(runtime, net, store, &source, SHA256, root, calls).await?
         } else {
             load(runtime, net, store, &source, Expected::Revision(&revision), root)
                 .await
@@ -656,10 +632,10 @@ pub(crate) async fn snapshot(
     match Current::read(store)? {
         Some(current) => {
             current.check(now, limit)?;
-            pinned(runtime, net, store, &url(&current.revision), current.hash, root, need).await
+            pinned(runtime, net, store, &url(&current.revision), current.hash, root, calls).await
         }
         None if limit.is_some() => Err(stale("the store has no RustSec refresh")),
-        None => pinned(runtime, net, store, &url(REVISION), SHA256, root, need).await,
+        None => pinned(runtime, net, store, &url(REVISION), SHA256, root, calls).await,
     }
 }
 
@@ -670,9 +646,9 @@ async fn pinned(
     url: &str,
     hash: Sha256,
     root: &Path,
-    need: IndexKind,
+    calls: bool,
 ) -> Result<Snapshot, Diagnostic> {
-    load(runtime, net, store, url, Expected::Digest(hash, need), root)
+    load(runtime, net, store, url, Expected::Digest(hash, calls), root)
         .await
         .map_err(|why| {
             Diagnostic::error(
@@ -688,18 +664,16 @@ async fn pinned(
 
 #[derive(Clone, Copy)]
 enum Expected<'a> {
-    Digest(Sha256, IndexKind),
+    /// Whether the caller matches resolved calls too.
+    Digest(Sha256, bool),
     Staged(Sha256),
     Revision(&'a str),
 }
 
-fn index_key(hash: Sha256, stored: IndexKind) -> B3 {
+/// Each earlier form can hold an advisory with no ID.
+fn index_key(hash: Sha256) -> B3 {
     let mut key = Encoder::new(Domain::Index);
-    key.str(match stored {
-        IndexKind::Packages => "rustsec-v3",
-        IndexKind::Dates => "rustsec-v4",
-        IndexKind::Functions => "rustsec-v5",
-    });
+    key.str("rustsec-v6");
     key.bytes(hash.as_bytes());
     key.finish()
 }
@@ -714,17 +688,11 @@ async fn load(
     root: &Path,
 ) -> Result<Snapshot, Diagnostic> {
     let owned = store.clone();
-    if let Expected::Digest(hash, required) = expected
+    if let Expected::Digest(hash, calls) = expected
         && let Some((database, stored)) = runtime
             .blocking(0, move || {
-                [IndexKind::Functions, IndexKind::Dates, IndexKind::Packages]
-                    .into_iter()
-                    .take_while(|&kind| kind >= required)
-                    .find_map(|kind| {
-                        let bytes = owned.index(&index_key(hash, kind))?;
-                        let database = Database::decode(&bytes, kind, required)?;
-                        Some((database, record::Body::stored_len(bytes.len())))
-                    })
+                let bytes = owned.index(&index_key(hash))?;
+                Some((Database::decode(&bytes, calls)?, record::Body::stored_len(bytes.len())))
             })
             .await
     {
@@ -812,9 +780,7 @@ async fn load(
                 return Err(std::io::Error::other("advisory index exceeds 64 MiB"));
             }
             let stored = record::Body::stored_len(bytes.len() - record::header(store::INDEX).len());
-            owned
-                .write_index(&index_key(hash, IndexKind::Functions), bytes)
-                .map(|()| (database, stored))
+            owned.write_index(&index_key(hash), bytes).map(|()| (database, stored))
         })
         .await
         .map_err(|error| Diagnostic::error("SR5002", format!("cannot store the RustSec index: {error}")))?;
@@ -831,36 +797,28 @@ async fn load(
 
 #[cfg(test)]
 mod tests {
-    use super::{Version, parse};
+    use super::{Database, Index, Refused, Version, parse, tar};
 
     /// A shifted date array could renew a waiver for another advisory. The literal body encodes one entry.
     #[test]
     fn rustsec_waiver_dates_are_bound_to_the_sorted_index() {
-        use super::{
-            Database,
-            IndexKind::{Dates, Packages},
-        };
         let rows = b"\x01\0\0\0\x01a\x11RUSTSEC-2026-9999\0\0\0\0\0";
-        assert_eq!(
-            Database::decode(rows, Packages, Packages).unwrap().records[0].id,
-            "RUSTSEC-2026-9999"
-        );
-        assert!(Database::decode(rows, Dates, Dates).is_none());
-        let dated = |n: u64, d: i64| [rows.as_slice(), &n.to_le_bytes(), &d.to_le_bytes()].concat();
+        assert!(Database::decode(rows, false).is_none());
+        // The last count is that of the function table.
+        let dated = |n: u64, d: i64| [rows.as_slice(), &n.to_le_bytes(), &d.to_le_bytes(), &[0; 8]].concat();
         // January 1, 2026 is 56 years and 14 leap days after the Unix epoch.
-        assert_eq!(Database::decode(&dated(1, 20454), Dates, Dates).unwrap().days, [20454]);
-        assert!(Database::decode(&dated(2, 20454), Dates, Dates).is_none());
-        assert!(Database::decode(&dated(1, i64::MAX), Dates, Dates).is_none());
-        assert!(Database::decode(&dated(1, 0), Packages, Packages).is_none());
+        let index = Database::decode(&dated(1, 20454), false).unwrap();
+        assert_eq!(
+            (index.records[0].id.as_str(), &index.days[..]),
+            ("RUSTSEC-2026-9999", &[20454][..])
+        );
+        assert!(Database::decode(&dated(2, 20454), false).is_none());
+        assert!(Database::decode(&dated(1, i64::MAX), false).is_none());
     }
 
     /// The release reader must associate the affected path with its own advisory row and version range.
     #[test]
     fn sparse_functions_need_a_real_row_and_a_complete_range() {
-        use super::{
-            Database,
-            IndexKind::{Functions, Packages},
-        };
         let mut body = b"\x01\0\0\0\x01a\x11RUSTSEC-2026-9999\0\0\0\0\0".to_vec();
         for n in [1_u64, 20454, 1, 0, 1, 4] {
             body.extend(n.to_le_bytes());
@@ -869,19 +827,76 @@ mod tests {
         body.extend(1_u64.to_le_bytes());
         body.extend(2_u64.to_le_bytes());
         body.extend(b"<2");
-        let read = |bytes: &[u8]| Database::decode(bytes, Functions, Functions);
+        let read = |bytes: &[u8]| Database::decode(bytes, true);
         assert_eq!(read(&body).unwrap().functions[&0]["a::f"], ["<2"]);
-        assert!(
-            Database::decode(&body, Functions, Packages)
-                .unwrap()
-                .functions
-                .is_empty()
-        );
+        assert!(Database::decode(&body, false).unwrap().functions.is_empty());
         let row = body.len() - 46;
         body[row] = 1;
         assert!(read(&body).is_none());
         body[row] = 0;
         assert!(read(&body[..body.len() - 1]).is_none());
+    }
+
+    /// Contract: an advisory that RustSec merged with no ID is not published, and stops no refresh. RustSec can hold more
+    /// than one in a package, and then numbers their files. Each malformed entry still stops the refresh: a header that
+    /// gives no answer, a second entry with one real ID, and an entry in the directory of another package. Catches
+    /// SR6019 for the three such entries of revision `bc59f0e1`. Oracle: cargo-deny 0.22.3 also reads and skips them.
+    #[test]
+    fn an_advisory_with_no_id_is_not_published() {
+        let entry = |id: &str, package: &str| {
+            format!("```toml\n[advisory]\nid='{id}'\npackage='{package}'\n[versions]\npatched=[]\n```\n")
+        };
+        let read = |files: &[(&str, String)]| {
+            let mut index = Index::default();
+            for (path, text) in files {
+                index.take(tar::Event::Entry(tar::Entry {
+                    path: path.as_bytes(),
+                    kind: tar::Kind::File,
+                    mode: 0o644,
+                    size: text.len() as u64,
+                    target: b"",
+                }))?;
+                index.take(tar::Event::Data(text.as_bytes()))?;
+            }
+            index.take(tar::Event::End)?;
+            Ok(index
+                .records
+                .into_iter()
+                .map(|advisory| advisory.id)
+                .collect::<Vec<_>>())
+        };
+        let (none, real) = ("RUSTSEC-0000-0000", "RUSTSEC-2026-0001");
+        let mut files = vec![
+            ("db/crates/a/RUSTSEC-0000-0000.0.md", entry(none, "a")),
+            ("db/crates/a/RUSTSEC-0000-0000.1.md", entry(none, "a")),
+            ("db/crates/a/RUSTSEC-2026-0001.md", entry(real, "a")),
+            ("db/crates/b/RUSTSEC-0000-0000.md", entry(none, "b")),
+        ];
+        assert!(matches!(read(&files), Ok(ids) if ids == [real]));
+        for (path, text, expected) in [
+            (
+                files[0].0,
+                "```toml\n[advisory]\n```".to_owned(),
+                "has an invalid advisory ID",
+            ),
+            (
+                "db/crates/b/RUSTSEC-2026-0001.md",
+                entry(real, "b"),
+                "has a conflicting package or advisory ID",
+            ),
+            (
+                "db/crates/b/RUSTSEC-2026-0002.md",
+                entry("RUSTSEC-2026-0002", "a"),
+                "has a conflicting package or advisory ID",
+            ),
+        ] {
+            files.push((path, text));
+            assert!(
+                matches!(read(&files), Err(Refused::Entry { rule, .. }) if rule == expected),
+                "{path}"
+            );
+            files.pop();
+        }
     }
 
     /// RustSec patched and unaffected ranges, target filters, and withdrawal all change the linked package verdict.

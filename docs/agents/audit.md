@@ -37,6 +37,7 @@ A summary can precede a refusal. Check warnings and report the actual scope.
   Preserve diagnostics. Exit 2 in this mode can mean a ban.
 
 A pass covers only the checked policy and evidence. It cannot certify arbitrary code as safe.
+An advisory that RustSec merged with no ID yet (`RUSTSEC-0000-0000`) gives no finding.
 
 ## Protected jobs
 

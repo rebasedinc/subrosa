@@ -142,6 +142,23 @@ cargo xtask supply-chain pinned --sr "archives/subrosa-$TARGET/sr""#,
         command: r#"case "$TARGET" in *musl) PART=4 ;; esac
 cargo xtask compat build "list:$PART/4" --sr "archives/subrosa-$TARGET/sr""#,
     },
+    // The dependency graphs of `sr`, Cargo and Buck2 for each crate of crates.io, and the tests of 100 crates with two graphs.
+    // It reports as `builds` does.
+    Check {
+        name: "resolve",
+        jobs: &[(
+            "aarch64-unknown-linux-gnu",
+            "family=r8g/cpu=16/ram=128/image=ubuntu24-full-arm64/volume=128gb/spot=false/env=rebased-ci",
+            1,
+        )],
+        inputs: Inputs::Product(&[
+            "benches",
+            "tools/resolve-compare",
+            "xtask/src/bench.rs",
+            "xtask/src/compat.rs",
+        ]),
+        command: r#"cargo xtask resolve-compare --sr "archives/subrosa-$TARGET/sr""#,
+    },
 ];
 
 /// The entries of the root that no archive is built from. Each other one is the product, so a new directory counts until

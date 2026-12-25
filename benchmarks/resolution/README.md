@@ -41,7 +41,8 @@ Cargo resolved 38 roots that subrosa rejected. [Those root outcomes](solver-fail
 
 ## Reproduce this snapshot
 
-Use a clean candidate checkout and a Linux host with 128 GiB of memory. Set `index` to the local crates.io index checkout.
+Check out `3f3f2b1cc8eae02a820a50dc455d22d921710794` on a Linux host with 128 GiB of memory. Later commits hold another comparison tool.
+Set `index` to the local crates.io index checkout.
 Set `out` to an empty output directory. The recorded CSV supplies the exact crate names and versions.
 
 ```sh

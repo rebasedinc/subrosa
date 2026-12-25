@@ -77,7 +77,7 @@ def plan(operation, selection):
         if not projects or len(set(projects)) != len(projects):
             raise ValueError("The selector returned an empty or duplicate project list")
     if operation in ("resolution", "all"):
-        data["index"] = revision(INDEX, "HEAD")
+        data["index"] = revision(INDEX, os.environ.get("INDEX", "HEAD"))
     return data | {"projects": projects, "jobs": batches(operation, host, len(projects))}
 
 
@@ -93,9 +93,13 @@ def main(operation, selection):
             part.mkdir()
             try:
                 if job["operation"] == "resolution":
-                    resolution(data, part)
+                    published, crates = resolution(data, part)
+                    if crates:
+                        # Each tool then builds and tests these crates with its own graph.
+                        data["jobs"].append({"id": f"graphs-{job['platform']}-0", "operation": "graphs", "platform": job["platform"],
+                                             "projects": crates, "published": published})
                 else:
-                    packages(data, job["operation"], assigned(data, job), part)
+                    packages(data | job, job["operation"], assigned(data, job), part)
             except (OSError, RuntimeError, ValueError) as error:
                 print(f"{job['id']} failed. {error}", file=sys.stderr)
         report(data, Path(temp), out)

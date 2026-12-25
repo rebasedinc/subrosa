@@ -1,28 +1,30 @@
-//! Campaign 6.5. Resolves every published snapshot version as root using subrosa and pinned Cargo
-//! in-process, as `pubgrub-crates-benchmark` does.
+//! Compares the resolver of subrosa with the pinned Cargo on a checkout of the crates.io index, in process.
 //!
-//! A root is the version as a member: each dependency, of each table, with each feature on (`ResolveOpts::everything`
-//! for Cargo). subrosa resolves it under `deny-public`, with no MSRV bound and no publish age, as Cargo does here. Also
-//! resolves under `deny` and the root's `rust-version` bound. Counts selections changed by each subrosa rule. The
-//! validator of subrosa checks each answer. Each line of the snapshot must also read as Cargo reads it. The
-//! answer of Cargo is each package that a build uses, and a rule counts the roots whose lock of Cargo holds more.
+//! A root is one version as a member: each dependency, of each table, with each feature on (`ResolveOpts::everything`
+//! for Cargo). subrosa resolves it under `deny-public`, with no MSRV bound and no publish age, as Cargo does here.
+//! Without a list of roots, each crate gives the version that it published last and did not yank. Each line of the
+//! index must also read as Cargo reads it.
 //!
-//! The parent process reads the snapshot, then forks worker processes that share it. A resolve has no deadline of its
+//! Each root gets these answers:
+//!
+//! 1. The graph of subrosa.
+//! 2. The graph of Cargo: each package that a build uses. Its lock can hold more packages.
+//! 3. The graph of Buck2: Cargo resolves, and Reindeer first changes the requirements of the packages (`reindeer.rs`).
+//! 4. The proof, when the first two graphs differ. Cargo gets only the packages that subrosa chose, and it must give the
+//!    graph of subrosa. Else subrosa has no answer.
+//!
+//! The parent process reads the index, then forks worker processes that share it. A resolve has no deadline of its
 //! own, so the parent ends each worker whose resolve runs past the bound. The next worker of the slot finishes that
-//! root, and the root reports the mode that went over the bound.
+//! root without that answer.
 //!
-//! Times cover resolution through answer validation. Graph exports and signatures run after the timer stops.
-//! Each graph names versions, sources, active features, dependency bindings, and root bindings.
-//!
-//! The report writes one JSON line for each root to `<output>/roots.jsonl`, and a summary to `<output>/summary.txt`.
+//! The report writes one JSON line for each root to `<output>/roots.jsonl`, and `<output>/summary.json`.
 
 use std::{
     alloc::Layout,
-    cell::RefCell,
-    cmp::Reverse,
+    cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
-    io::{self, BufRead, BufReader, Write},
+    io::{self, Write},
     panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
     ptr,
@@ -33,16 +35,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::graph;
+use crate::{graph, reindeer};
 use cargo::{
     GlobalContext,
     resolver::{self, ResolveOpts, ResolveVersion, VersionPreferences},
     sources::{IndexSummary, source::QueryKind},
-    util::{CargoResult, VersionReqMatchMode, interning::InternedString},
+    util::{CargoResult, OptVersionReq, VersionReqMatchMode, interning::InternedString},
     workspace::{Dependency, PackageId, Registry, SourceId, Summary, dependency::DepKind},
 };
 use cargo_util_schemas::index::IndexPackage;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use subrosa::{
     diagnostic::Diagnostic,
     model::{Joining, Names, Sym, hash::FastMap},
@@ -52,23 +54,15 @@ use subrosa::{
 
 /// What a run of the campaign takes.
 pub struct Options {
-    /// Compare only the two plain answers and keep only failures and differences.
-    pub differences: bool,
     pub index: PathBuf,
     pub output: PathBuf,
     pub threads: usize,
-    /// Only roots whose name holds this text.
-    pub filter: Option<String>,
-    /// An exact list of `name version` roots for a qualification rerun.
+    /// A file with the roots, one `name version` in each line.
     pub roots: Option<PathBuf>,
-    /// Roots whose name holds this text resolve by subrosa alone, as in `pubgrub-crates-benchmark`, where Cargo takes
-    /// hours on them.
-    pub skip_cargo: Vec<String>,
-    /// The longest time of one resolve. A root over 1 s is already a defect, so the bound only keeps the campaign
-    /// moving.
+    /// Whether each row also holds the complete graphs.
+    pub graphs: bool,
+    /// The longest time of one resolve.
     pub bound: Duration,
-    /// When set, the campaign ends each worker after this time, and writes the summary of the roots that it resolved.
-    pub minutes: Option<u64>,
 }
 
 /// The roots that one worker resolves before a new fork takes its slot. Each reference count that a worker changes
@@ -81,7 +75,8 @@ const OVER: &str = "over the bound";
 /// The answer of a resolve whose worker ended with no answer: a panic, or a kill by the kernel.
 const STOPPED: &str = "stopped";
 
-/// The mode of a worker that writes the line of its root. The parent never ends a worker in it.
+/// The mode of a worker that writes the line of its root. The parent never ends a worker in it. The answers of a root
+/// have the modes below it.
 const WRITE: u64 = 4;
 
 /// The state of a slot whose worker the parent ends.
@@ -93,9 +88,11 @@ struct Snapshot {
     names: Names,
     sr: FastMap<Sym, Arc<Versions>>,
     cargo: FastMap<InternedString, Vec<Summary>>,
+    /// The summaries as Reindeer gives them to Cargo. Both maps share a summary that its rule keeps.
+    buck2: FastMap<InternedString, Vec<Summary>>,
     roots: Vec<(Sym, usize)>,
-    /// Independent count from the index lines before either resolver selects its candidates.
-    eligible: usize,
+    /// Each line that Cargo and subrosa read otherwise.
+    index: Vec<String>,
 }
 
 /// The versions of the snapshot for subrosa, as an index.
@@ -111,17 +108,32 @@ impl Index for Files<'_> {
 }
 
 /// The versions of the snapshot for Cargo, as a registry.
-struct Summaries<'s>(&'s FastMap<InternedString, Vec<Summary>>);
+struct Summaries<'s> {
+    all: &'s FastMap<InternedString, Vec<Summary>>,
+    /// The packages of a graph, as its records. Cargo can use no other package.
+    only: Option<&'s Map<String, Value>>,
+}
 
 impl Registry for Summaries<'_> {
     async fn query(&self, dep: &Dependency, kind: QueryKind, f: &mut dyn FnMut(IndexSummary)) -> CargoResult<()> {
-        for summary in self.0.get(&dep.package_name()).into_iter().flatten() {
-            let matched = match kind {
-                QueryKind::Exact | QueryKind::RejectedVersions => dep.matches(summary, VersionReqMatchMode::Default),
-                QueryKind::AlternativeNames | QueryKind::Normalized => true,
-            };
-            if matched {
+        let matched = |summary: &&Summary| match kind {
+            QueryKind::Exact | QueryKind::RejectedVersions => dep.matches(summary, VersionReqMatchMode::Default),
+            QueryKind::AlternativeNames | QueryKind::Normalized => true,
+        };
+        let found: Vec<_> = (self.all.get(&dep.package_name()).into_iter().flatten())
+            .filter(matched)
+            .collect();
+        let held = |summary: &Summary| {
+            (self.only).is_none_or(|only| only.contains_key(&graph::identity(summary.package_id())))
+        };
+        let any = found.iter().any(|summary| held(summary));
+        for summary in found {
+            if held(summary) {
                 f(IndexSummary::Candidate(summary.clone()));
+            } else if !any {
+                // The lock of Cargo needs a package here, also when only a weak feature names it and no build uses it.
+                // A build that uses it gives another graph.
+                f(IndexSummary::Candidate(alone(summary)));
             }
         }
         Ok(())
@@ -226,34 +238,54 @@ fn summary(package: IndexPackage<'_>, source: SourceId) -> Option<Summary> {
     Summary::new(id, deps, &features, links, package.rust_version).ok()
 }
 
-/// Reads the snapshot and compares each parsed line with Cargo. Checks that versions are candidates of both resolvers
-/// or neither (`candidacy`).
-fn load(options: &Options, mismatches: &mut Vec<String>, candidacy: &mut Vec<String>) -> Snapshot {
-    let selected: Option<BTreeSet<String>> = options.roots.as_ref().map(|path| {
-        fs::read_to_string(path)
-            .expect("the root list reads")
-            .lines()
-            .map(str::to_owned)
-            .collect()
-    });
+/// `summary` with the names of its features, and without its dependencies.
+fn alone(summary: &Summary) -> Summary {
+    let features = summary.features().keys().map(|&name| (name, Vec::new())).collect();
+    let links = None::<InternedString>;
+    Summary::new(summary.package_id(), Vec::new(), &features, links, None).expect("a package without dependencies")
+}
+
+/// `summary` as Reindeer gives it to Cargo.
+fn narrowed(summary: &Summary) -> Summary {
+    let narrow = |dep: &Dependency| match dep.kind() {
+        DepKind::Development => None,
+        _ => reindeer::narrow(&dep.version_req().to_string()),
+    };
+    if summary.dependencies().iter().all(|dep| narrow(dep).is_none()) {
+        return summary.clone();
+    }
+    summary.clone().map_dependencies(|mut dep| {
+        if let Some(req) = narrow(&dep) {
+            let req = req.parse().expect("Cargo reads each requirement that the rule writes");
+            dep.set_version_req(OptVersionReq::Req(req));
+        }
+        dep
+    })
+}
+
+/// Reads the snapshot, compares each line with the reading of Cargo, and selects the roots.
+fn load(options: &Options) -> io::Result<Snapshot> {
+    let listed: Option<BTreeSet<String>> = match &options.roots {
+        Some(path) => Some(fs::read_to_string(path)?.lines().map(str::to_owned).collect()),
+        None => None,
+    };
     let graph = subrosa::sys::rt::Runtime::new()
         .expect("a runtime")
         .run(async |runtime| runtime.graph().clone());
     let names = Names::new(&graph);
     let source = crates_io();
-    let (mut sr, mut cargo, mut roots) = (FastMap::default(), FastMap::default(), Vec::new());
-    let mut eligible = 0;
-    // A small comparison needs every possible version of a dependency, including optional and renamed ones.
+    let (mut sr, mut cargo, mut buck2) = (FastMap::default(), FastMap::default(), FastMap::default());
+    let (mut roots, mut eligible, mut index) = (Vec::new(), 0, Vec::new());
+    // A list needs every possible version of a dependency, including optional and renamed ones.
     // Only a root activates its development dependencies. Never use an index entry as a filesystem path.
-    let limited = selected.as_ref().filter(|_| options.differences);
     let mut available = BTreeMap::new();
     let mut pending = files(&options.index);
-    if let Some(roots) = limited {
+    if let Some(listed) = &listed {
         for path in pending.drain(..) {
             let name = path.file_name().expect("an index file").to_string_lossy();
             available.insert(name.to_ascii_lowercase(), path);
         }
-        for root in roots {
+        for root in listed {
             if let Some((name, _)) = root.split_once(' ')
                 && let Some(path) = available.remove(&name.to_ascii_lowercase())
             {
@@ -263,106 +295,87 @@ fn load(options: &Options, mismatches: &mut Vec<String>, candidacy: &mut Vec<Str
     }
     pending.reverse();
     while let Some(path) = pending.pop() {
-        let text = fs::read_to_string(&path).expect("a readable index file");
+        let text = fs::read_to_string(&path)?;
         let (mut candidates, joining) = (Vec::new(), Joining::new(&names));
-        let mut name = None;
+        // The roots of this file: each listed version, or the last version that is not yanked.
+        let mut selected = Vec::new();
         for (number, line) in text.lines().enumerate() {
-            let location = || {
+            let mut differs = |reason: &str| {
                 let relative = path.strip_prefix(&options.index).unwrap_or(&path);
-                format!("{}:{}", relative.display(), number + 1)
+                index.push(format!("{}:{}: {reason}", relative.display(), number + 1));
             };
             let read = subrosa::format::index::read(line.as_bytes());
             let expected = crate::view(line).to_string();
             if read.as_ref().map(crate::record).as_deref() != Some(expected.as_str())
                 && !(read.is_none() && expected == "{\"error\":true}")
             {
-                mismatches.push(if options.differences {
-                    format!("{}: Cargo and Subrosa read different metadata", location())
-                } else {
-                    format!("{}: {line}", path.display())
-                });
+                differs("Cargo and subrosa read different metadata");
             }
             let candidate = Candidate::read(&joining, "crates-io", line.as_bytes()).expect("the names take each name");
             let package = serde_json::from_str::<IndexPackage<'_>>(line).ok();
             let yanked = package.as_ref().is_some_and(|package| package.yanked.unwrap_or(false));
-            if options.differences && !yanked {
-                match &package {
-                    Some(p) => {
-                        let root = limited.is_none_or(|s| s.contains(&format!("{} {}", p.name, p.vers)));
-                        eligible += usize::from(root);
-                        if limited.is_some() {
-                            for dep in &p.deps {
-                                let name = dep.package.as_deref().unwrap_or(&dep.name);
-                                if (root || dep.kind.as_deref() != Some("dev"))
-                                    && let Some(path) = available.remove(&name.to_ascii_lowercase())
-                                {
-                                    pending.push(path);
-                                }
-                            }
-                        }
+            if let Some(package) = package.as_ref().filter(|_| !yanked) {
+                let root = format!("{} {}", package.name, package.vers);
+                let is_root = listed.as_ref().is_none_or(|listed| listed.contains(&root));
+                if listed.is_none() {
+                    selected.clear();
+                }
+                if is_root {
+                    selected.push(package.vers.to_string());
+                }
+                for dep in &package.deps {
+                    let name = dep.package.as_deref().unwrap_or(&dep.name);
+                    if (is_root || dep.kind.as_deref() != Some("dev"))
+                        && let Some(path) = available.remove(&name.to_ascii_lowercase())
+                    {
+                        pending.push(path);
                     }
-                    None => mismatches.push(format!("{}: unreadable index entry", location())),
                 }
             }
             let key: Option<InternedString> = package.as_ref().map(|package| package.name.as_ref().into());
             let summary = package.and_then(|package| summary(package, source));
             if let Some(candidate) = candidate {
                 if candidate.unsupported.is_none() != summary.is_some() {
-                    let reason = candidate.unsupported.as_deref().unwrap_or("Cargo makes no summary");
-                    candidacy.push(if options.differences {
-                        format!("{}: {reason}", location())
-                    } else {
-                        format!("{}: {reason}: {line}", path.display())
-                    });
+                    differs(candidate.unsupported.as_deref().unwrap_or("Cargo makes no summary"));
                 }
-                name = Some(candidate.name);
                 candidates.push(candidate);
             }
             if let (Some(key), Some(summary), false) = (key, summary, yanked) {
+                buck2.entry(key).or_insert_with(Vec::new).push(narrowed(&summary));
                 cargo.entry(key).or_insert_with(Vec::new).push(summary);
             }
         }
-        let Some(name) = name else {
+        eligible += selected.len();
+        let Some(name) = candidates.first().map(|candidate| candidate.name) else {
             continue;
         };
-        let text = names.read().text(name).to_owned();
         // The record of the file, made once, as the index of subrosa makes it for each resolve that reads the file.
         let versions = Versions::new(candidates);
-        if options
-            .filter
-            .as_ref()
-            .is_none_or(|filter| text.contains(filter.as_str()))
-        {
-            let candidates = versions.candidates();
-            roots.extend(
-                (0..candidates.len())
-                    .filter(|&at| !candidates[at].yanked)
-                    .filter(|&at| {
-                        selected
-                            .as_ref()
-                            .is_none_or(|selected| selected.contains(&format!("{text} {}", candidates[at].version)))
-                    })
-                    .map(|at| (name, at)),
-            );
-        }
+        let selected = selected.iter().filter_map(|version| {
+            (versions.candidates().iter()).position(|candidate| candidate.version.to_string() == *version)
+        });
+        roots.extend(selected.map(|at| (name, at)));
         sr.insert(name, Arc::new(versions));
     }
-    if let Some(selected) = selected
-        && !options.differences
-    {
-        assert_eq!(roots.len(), selected.len(), "each requested root is present");
+    let requested = listed.map_or(eligible, |listed| listed.len());
+    if requested == 0 || requested != eligible || requested != roots.len() {
+        return Err(io::Error::other(format!(
+            "expected {requested} roots, index has {eligible} eligible, subrosa read {}",
+            roots.len()
+        )));
     }
-    Snapshot {
-        eligible,
+    Ok(Snapshot {
         names,
         sr,
         cargo,
+        buck2,
         roots,
-    }
+        index,
+    })
 }
 
 /// The request of `root` as a member: each of its dependencies, of each table, with each feature on.
-fn request(root: &Candidate, names: &Names, deny: bool, msrv: bool) -> ResolveRequest {
+fn request(root: &Candidate, names: &Names) -> ResolveRequest {
     // A named feature can hide an optional dependency's implicit feature. Only `dep:x` activates that edge.
     let optional: BTreeSet<_> = root
         .features
@@ -375,9 +388,7 @@ fn request(root: &Candidate, names: &Names, deny: bool, msrv: bool) -> ResolveRe
             },
         )
         .collect();
-    // The `msrv` solution leaves out the test tables.
     let mut requirements: Vec<Requirement> = (root.deps.iter())
-        .filter(|dep| !(msrv && dep.class == DepClass::Test))
         .filter(|dep| !dep.spec().optional || optional.contains(&dep.name))
         .filter(|dep| matches!(dep.target, project::Target::External(_)))
         .map(|dep| {
@@ -416,11 +427,6 @@ fn request(root: &Candidate, names: &Names, deny: bool, msrv: bool) -> ResolveRe
             }
         }
     }
-    let mut policy = Policy::new(if deny { "deny" } else { "deny-public" }, 0);
-    policy.msrv = msrv
-        .then_some(root.rust_version.clone())
-        .flatten()
-        .map(|version| (version, 0));
     ResolveRequest {
         roots: vec![Member {
             name: root.name,
@@ -432,138 +438,97 @@ fn request(root: &Candidate, names: &Names, deny: bool, msrv: bool) -> ResolveRe
         requirements,
         removed: Vec::new(),
         patches: Vec::new(),
-        policy,
+        policy: Policy::new("deny-public", 0),
         targets: Vec::new(),
         registries: Vec::new(),
         indexes: Vec::new(),
     }
 }
 
-/// What one resolve gives: each version, as `name version`, or the error, and its time and decisions.
-#[derive(Debug)]
+/// What one resolve gives.
 struct Answer {
-    held: Result<BTreeSet<String>, String>,
+    /// The build graph, or why there is none.
+    graph: Result<Value, String>,
+    /// How many packages the lock holds that no build uses.
+    unused: usize,
     time: Duration,
-    decisions: u32,
-    graph: Option<Value>,
-    stats: Option<resolve::Stats>,
 }
 
 impl Answer {
-    fn failed(error: String, time: Duration) -> Self {
+    /// Keeps at most 2,048 bytes of `reason`, in one line. It can hold the dependency chain of a conflict.
+    fn failed(reason: &str, time: Duration) -> Self {
+        let mut reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+        if reason.len() > 2048 {
+            reason.truncate(reason.floor_char_boundary(2045));
+            reason.push('…');
+        }
         Self {
-            held: Err(error),
+            graph: Err(reason),
+            unused: 0,
             time,
-            decisions: 0,
-            graph: None,
-            stats: None,
         }
     }
 
-    fn solved(graph: Value, time: Duration) -> Self {
-        let held = graph["records"]
-            .as_object()
-            .expect("graph records")
-            .keys()
-            .cloned()
-            .collect();
-        Self {
-            held: Ok(held),
-            time,
-            decisions: 0,
-            graph: Some(graph),
-            stats: None,
+    /// The part of the row that holds this answer. A copy is each version of a package after its first one.
+    fn row(&self) -> Value {
+        let us = subrosa::sys::rt::micros(self.time);
+        match &self.graph {
+            Ok(graph) => {
+                let packages = graph::records(graph).len();
+                json!({"packages": packages, "copies": copies(graph), "unused": self.unused, "us": us})
+            }
+            Err(reason) => json!({"error": reason, "us": us}),
         }
     }
-
-    fn signature(&self) -> Option<String> {
-        self.graph.as_ref().map(|graph| {
-            let bytes = serde_json::to_vec(graph).expect("graph JSON");
-            subrosa::digest::B3::of(&bytes).hex().digits(64).to_owned()
-        })
-    }
-
-    fn statistics(&self) -> Value {
-        self.stats.map_or(Value::Null, |stats| {
-            json!({
-                "decisions": stats.decisions, "backtracks": stats.backtracks,
-                "learned": stats.learned, "peak_set_bytes": stats.peak, "requests": stats.requests,
-            })
-        })
-    }
 }
 
-/// Keep the dependency chain for a failed comparison. Limit each explanation to 2,048 bytes of UTF-8.
-fn brief(mut message: String) -> String {
-    if message.len() > 2048 {
-        message.truncate(message.floor_char_boundary(2045));
-        message.push('…');
-    }
-    message
+fn copies(graph: &Value) -> usize {
+    let packages = graph::records(graph);
+    let names: BTreeSet<_> = packages.keys().filter_map(|id| id.split(' ').next()).collect();
+    packages.len() - names.len()
 }
 
-fn sr(snapshot: &Snapshot, root: &Candidate, deny: bool, msrv: bool, details: bool) -> Answer {
+fn sr(snapshot: &Snapshot, root: &Candidate) -> Answer {
     if let Some(reason) = &root.unsupported {
-        return Answer::failed(format!("unsupported: {reason}"), Duration::ZERO);
+        return Answer::failed(&format!("unsupported: {reason}"), Duration::ZERO);
     }
-    let request = request(root, &snapshot.names, deny, msrv);
+    let (names, request) = (&snapshot.names, request(root, &snapshot.names));
     let start = Instant::now();
-    let resolution = resolve::resolve(
-        &request,
-        &snapshot.names,
-        Files(&snapshot.sr),
-        0,
-        &resolve::Prefer::default(),
-    );
+    let prefer = resolve::Prefer::default();
+    let resolution = resolve::resolve(&request, names, Files(&snapshot.sr), 0, &prefer);
     let time = start.elapsed();
-    match resolution {
-        Ok(resolution) => {
-            let mut answer = match resolution.outcome {
-                Ok(solution) => Answer::solved(graph::sr(&solution, &request, &snapshot.names), time),
-                Err(conflict) if details => {
-                    let reason = match resolve::explain(
-                        &request,
-                        &snapshot.names,
-                        Files(&snapshot.sr),
-                        0,
-                        &resolve::Prefer::default(),
-                        &conflict,
-                    ) {
-                        Ok(report) => report.lines.join("\n"),
-                        Err(Stop::Failed(error)) => format!("conflict: {} {}", error.code, error.message),
-                        Err(Stop::Interrupted) => "conflict: explanation interrupted".to_owned(),
-                    };
-                    Answer::failed(brief(reason), time)
-                }
-                Err(_) => Answer::failed("conflict".to_owned(), time),
-            };
-            answer.decisions = resolution.stats.decisions;
-            answer.stats = Some(resolution.stats);
-            answer
-        }
-        Err(Stop::Failed(diagnostic)) => Answer::failed(format!("{} {}", diagnostic.code, diagnostic.message), time),
-        Err(Stop::Interrupted) => Answer::failed("interrupted".to_owned(), time),
+    let failed = |stop| match stop {
+        Stop::Failed(error) => Answer::failed(&format!("{} {}", error.code, error.message), time),
+        Stop::Interrupted => Answer::failed("interrupted", time),
+    };
+    match resolution.map(|resolution| resolution.outcome) {
+        // The proof shows that a build uses each package.
+        Ok(Ok(solution)) => Answer {
+            graph: Ok(graph::sr(&solution, &request, names)),
+            unused: 0,
+            time,
+        },
+        Ok(Err(conflict)) => resolve::explain(&request, names, Files(&snapshot.sr), 0, &prefer, &conflict)
+            .map_or_else(failed, |report| Answer::failed(&report.lines.join("\n"), time)),
+        Err(stop) => failed(stop),
     }
 }
 
-/// The answer of Cargo for `root`: each package that a build uses, and each package that its lock holds.
-fn cargo(snapshot: &Snapshot, gctx: &GlobalContext, root: &Candidate, details: bool) -> (Answer, BTreeSet<String>) {
+/// The answer of Cargo for `root` from the packages of `summaries`. The root itself is always as Cargo reads it.
+fn cargo(snapshot: &Snapshot, gctx: &GlobalContext, root: &Candidate, summaries: &Summaries<'_>) -> Answer {
     let name: InternedString = snapshot.names.read().text(root.name).into();
     let summary = (snapshot.cargo.get(&name).into_iter().flatten())
         .find(|summary| summary.version().to_string() == root.version.to_string())
         .cloned();
     let Some(summary) = summary else {
-        return (
-            Answer::failed("invalid in Cargo".to_owned(), Duration::ZERO),
-            BTreeSet::new(),
-        );
+        return Answer::failed("invalid in Cargo", Duration::ZERO);
     };
     let id = summary.package_id().with_source_id(other());
     let start = Instant::now();
     let resolve = resolver::resolve(
         &[(summary.override_id(id), ResolveOpts::everything())],
         &[],
-        &Summaries(&snapshot.cargo),
+        summaries,
         &VersionPreferences::default(),
         ResolveVersion::with_rust_version(None),
         gctx,
@@ -571,81 +536,16 @@ fn cargo(snapshot: &Snapshot, gctx: &GlobalContext, root: &Candidate, details: b
     let time = start.elapsed();
     match resolve {
         Ok(resolve) => {
-            let lock = (resolve.iter())
-                .filter(|&package| package != id)
-                .map(|package| format!("{} {}", package.name(), package.version()))
-                .collect();
-            (Answer::solved(graph::cargo(&resolve, id), time), lock)
+            let graph = graph::cargo(&resolve, id);
+            let locked = resolve.iter().filter(|&package| package != id);
+            let unused = locked.filter(|&package| !graph::records(&graph).contains_key(&graph::identity(package)));
+            Answer {
+                unused: unused.count(),
+                graph: Ok(graph),
+                time,
+            }
         }
-        Err(error) => {
-            let error = if details {
-                brief(format!("{error:#}"))
-            } else {
-                error.to_string().lines().next().unwrap_or_default().to_owned()
-            };
-            (Answer::failed(error, time), BTreeSet::new())
-        }
-    }
-}
-
-/// Whole-answer comparison. Counts extra versions beyond one per name and compares newer versions within shared
-/// buckets. A bucket holds one version in an answer, so this compares like with like. The scoreboard of a difference,
-/// which no answer of Cargo decides.
-fn quality(sr: &BTreeSet<String>, cargo: &BTreeSet<String>) -> [(usize, usize); 2] {
-    use subrosa::format::semver::{Bucket, Version};
-    let buckets = |held: &BTreeSet<String>| -> BTreeMap<(String, Bucket), Version> {
-        (held.iter())
-            .map(|item| {
-                let (name, version) = item.split_once(' ').expect("`name version`");
-                let version = Version::parse(version).expect("a version");
-                ((name.to_owned(), version.compat_bucket()), version)
-            })
-            .collect()
-    };
-    let duplicates = |held: &BTreeSet<String>| {
-        let names: BTreeSet<&str> = held.iter().filter_map(|item| item.split(' ').next()).collect();
-        held.len() - names.len()
-    };
-    let (mine, theirs) = (buckets(sr), buckets(cargo));
-    let (mut newer, mut older) = (0, 0);
-    for (bucket, version) in &mine {
-        match theirs.get(bucket).map(|other| version.cmp(other)) {
-            Some(std::cmp::Ordering::Greater) => newer += 1,
-            Some(std::cmp::Ordering::Less) => older += 1,
-            _ => {}
-        }
-    }
-    [(duplicates(sr), duplicates(cargo)), (newer, older)]
-}
-
-/// Why a resolve has no answer of its own: it went over the bound, or its worker stopped.
-fn cut(answer: &Answer) -> Option<&str> {
-    (answer.held.as_ref().err())
-        .filter(|error| *error == OVER || *error == STOPPED)
-        .map(String::as_str)
-}
-
-/// The class of a root: how the answers of subrosa and Cargo compare.
-fn class(sr: &Answer, cargo: &Answer) -> &'static str {
-    let names = |held: &BTreeSet<String>| -> BTreeSet<String> {
-        held.iter()
-            .map(|version| version.split(' ').next().unwrap_or_default().to_owned())
-            .collect()
-    };
-    if cut(sr).is_some() || cut(cargo).is_some() {
-        return "not compared";
-    }
-    match (&sr.held, &cargo.held) {
-        (Ok(a), Ok(b)) if a == b && sr.graph == cargo.graph => "equal",
-        (Ok(a), Ok(b)) if a == b => "other features or bindings",
-        (Ok(a), Ok(b)) if a.is_subset(b) && names(a) == names(b) => "fewer duplicates",
-        (Ok(_), Ok(_)) => "other versions",
-        (Err(a), Err(b)) if a.starts_with("unsupported") && b == "invalid in Cargo" => "both reject the root",
-        (Err(_), Err(_)) => "both fail",
-        (Ok(_), Err(error)) if error.starts_with("cyclic package dependency") => "a cycle",
-        (Ok(_), Err(error)) if error == "invalid in Cargo" => "invalid in Cargo",
-        (Ok(_), Err(_)) => "cargo fails",
-        (Err(_), Ok(_)) => "subrosa fails",
+        Err(error) => Answer::failed(&format!("{error:#}"), time),
     }
 }
 
@@ -678,9 +578,9 @@ impl Slot {
     fn earlier(&self, mode: usize, bound: Duration) -> Option<Answer> {
         let bit = 1 << mode;
         if self.over.load(SeqCst) & bit != 0 {
-            Some(Answer::failed(OVER.to_owned(), bound))
+            Some(Answer::failed(OVER, bound))
         } else if self.stopped.load(SeqCst) & bit != 0 {
-            Some(Answer::failed(STOPPED.to_owned(), Duration::ZERO))
+            Some(Answer::failed(STOPPED, Duration::ZERO))
         } else {
             None
         }
@@ -698,138 +598,58 @@ fn line(
 ) -> Option<String> {
     let (name, index) = snapshot.roots[at];
     let root = &snapshot.sr[&name].candidates()[index];
-    let text = format!("{} {}", snapshot.names.read().text(name), root.version);
-    let skip = options.skip_cargo.iter().any(|skip| text.contains(skip.as_str()));
-    // The versions that the lock of Cargo holds and no build uses, so the report shows each one.
-    let unused = RefCell::new(Vec::new());
-    let modes: [(&str, &dyn Fn() -> Answer); 4] = [
-        ("sr", &|| sr(snapshot, root, false, false, options.differences)),
-        ("cargo", &|| match skip {
-            true => Answer::failed("skipped".to_owned(), Duration::ZERO),
-            false => {
-                let (answer, lock) = cargo(snapshot, gctx, root, options.differences);
-                if let Ok(used) = &answer.held {
-                    *unused.borrow_mut() = lock.difference(used).cloned().collect();
-                }
-                answer
-            }
-        }),
-        ("msrv", &|| sr(snapshot, root, false, true, false)),
-        ("deny", &|| sr(snapshot, root, true, false, false)),
-    ];
-    let mut answers = Vec::new();
-    let mut rules = Vec::new();
-    let count = if options.differences { 2 } else { modes.len() };
-    for (mode, (name, resolve)) in modes.iter().take(count).enumerate() {
-        let answer = match slot.earlier(mode, options.bound) {
-            Some(answer) => answer,
-            None if slot.mark(mode as u64, start) => resolve(),
-            None => return None,
-        };
-        if let Some(reason) = cut(&answer) {
-            rules.push(format!("{name} {reason}"));
-        }
-        answers.push(answer);
-    }
-    if options.differences {
-        let [sr, cargo] = answers.as_slice() else {
-            return None;
-        };
-        let class = class(sr, cargo);
-        let mut result = json!({"at": at, "class": class});
-        if class != "equal" {
-            result["root"] = json!(text);
-            match (&sr.graph, &cargo.graph) {
-                (Some(a), Some(b)) => {
-                    result["sr_only"] = graph::only(a, b);
-                    result["cargo_only"] = graph::only(b, a);
-                }
-                _ => {
-                    result["sr_error"] = json!(sr.held.as_ref().err());
-                    result["cargo_error"] = json!(cargo.held.as_ref().err());
-                }
-            }
-        }
-        return slot.mark(WRITE, start).then(|| format!("{result}\n"));
-    }
-    let [plain, cargo, msrv, deny] = <[Answer; 4]>::try_from(answers).expect("an answer of each mode");
-    let class = if skip { "subrosa only" } else { class(&plain, &cargo) };
-    for (rule, holds) in [
-        ("subrosa over 1 s", plain.time > Duration::from_secs(1)),
-        ("deny over 1 s", deny.time > Duration::from_secs(1)),
-        ("msrv over 1 s", msrv.time > Duration::from_secs(1)),
-        ("cargo locks packages that no build uses", !unused.borrow().is_empty()),
-        (
-            "deny conflicts",
-            plain.held.is_ok() && deny.held.is_err() && cut(&deny).is_none(),
-        ),
-        (
-            "deny changes a selection",
-            plain.held.is_ok() && deny.held.is_ok() && deny.held != plain.held,
-        ),
-        (
-            "msrv changes a selection",
-            plain.held.is_ok() && cut(&msrv).is_none() && msrv.held != plain.held,
-        ),
-        (
-            "subrosa internal error",
-            [&plain, &deny, &msrv]
-                .iter()
-                .any(|answer| matches!(&answer.held, Err(error) if error.starts_with("SR9001"))),
-        ),
-    ] {
-        if holds {
-            rules.push(rule.to_owned());
-        }
-    }
-    let scored = match (&plain.held, &cargo.held) {
-        (Ok(a), Ok(b)) if a != b => Some(quality(a, b)),
-        _ => None,
+    let answer = |mode: usize, resolve: &dyn Fn() -> Answer| match slot.earlier(mode, options.bound) {
+        Some(answer) => Some(answer),
+        None => slot.mark(mode as u64, start).then(resolve),
     };
-    if let Some([(mine, theirs), (newer, older)]) = scored {
-        for (rule, holds) in [
-            ("subrosa holds fewer duplicates", mine < theirs),
-            ("cargo holds fewer duplicates", theirs < mine),
-            ("subrosa holds a newer version of a bucket", newer > 0),
-            ("cargo holds a newer version of a bucket", older > 0),
-        ] {
-            if holds {
-                rules.push(rule.to_owned());
-            }
+    let from = |all, only| cargo(snapshot, gctx, root, &Summaries { all, only });
+    let mut mine = answer(0, &|| sr(snapshot, root))?;
+    let theirs = [
+        ("cargo", answer(1, &|| from(&snapshot.cargo, None))?),
+        ("buck2", answer(2, &|| from(&snapshot.buck2, None))?),
+    ];
+    if let Ok(graph) = &mine.graph
+        && theirs[0].1.graph.as_ref() != Ok(graph)
+    {
+        let proof = answer(3, &|| from(&snapshot.cargo, Some(graph::records(graph))))?;
+        if proof.graph.as_ref() != Ok(graph) {
+            let reason = proof.graph.err().unwrap_or_else(|| "It gives another graph".to_owned());
+            mine = Answer::failed(&format!("Cargo refuses the graph. {reason}"), mine.time);
         }
     }
-    let count = |answer: &Answer| answer.held.as_ref().map(BTreeSet::len).map_err(Clone::clone);
-    let line = json!({
-        "root": text,
-        "class": class,
-        "rules": rules,
-        "sr": count(&plain),
-        "sr_us": subrosa::sys::rt::micros(plain.time),
-        "sr_decisions": plain.decisions,
-        "sr_stats": plain.statistics(),
-        "msrv": count(&msrv),
-        "msrv_bound": root.rust_version.as_ref().map(ToString::to_string),
-        "msrv_us": subrosa::sys::rt::micros(msrv.time),
-        "msrv_stats": msrv.statistics(),
-        "graphs": { "schema": 1, "sr": plain.signature(), "cargo": cargo.signature(),
-                    "msrv": msrv.signature(), "deny": deny.signature() },
-        "deny": count(&deny),
-        "deny_stats": deny.statistics(),
-        "deny_us": subrosa::sys::rt::micros(deny.time),
-        "deny_decisions": deny.decisions,
-        "cargo": count(&cargo),
-        "cargo_us": subrosa::sys::rt::micros(cargo.time),
-        "cargo_unused": unused.take(),
-        "quality": scored.map(|[duplicates, newer]| json!({ "duplicates": duplicates, "newer": newer })),
-        "differ": match (&plain.held, &cargo.held) {
-            (Ok(a), Ok(b)) if a != b => json!({
-                "sr": a.difference(b).collect::<Vec<_>>(),
-                "cargo": b.difference(a).collect::<Vec<_>>(),
-            }),
-            _ => json!(null),
-        },
+    let mut row = json!({
+        "root": format!("{} {}", snapshot.names.read().text(name), root.version),
+        "sr": mine.row(),
     });
-    slot.mark(WRITE, start).then(|| format!("{line}\n"))
+    for (tool, theirs) in &theirs {
+        let mut against = theirs.row();
+        against["group"] = json!(match (&mine.graph, &theirs.graph) {
+            (Ok(a), Ok(b)) if a == b => "same",
+            (Ok(a), Ok(b)) => {
+                against["older"] = json!(graph::older(a, b));
+                against["only"] = json!({"sr": graph::only(a, b), *tool: graph::only(b, a)});
+                match copies(a).cmp(&copies(b)) {
+                    Ordering::Less => "fewerCopies",
+                    Ordering::Equal => "otherVersions",
+                    Ordering::Greater => "moreCopies",
+                }
+            }
+            (Ok(_), Err(_)) => "onlySr",
+            (Err(_), Ok(_)) => "onlyOther",
+            (Err(_), Err(_)) => "neither",
+        });
+        row[*tool] = against;
+    }
+    if options.graphs {
+        for (tool, answer) in theirs
+            .iter()
+            .map(|(tool, answer)| (*tool, answer))
+            .chain([("sr", &mine)])
+        {
+            row[tool]["graph"] = json!(answer.graph.as_ref().ok());
+        }
+    }
+    slot.mark(WRITE, start).then(|| format!("{row}\n"))
 }
 
 /// One worker process: the root that its slot holds from an earlier worker, then new roots, up to `ROOTS_PER_WORKER`.
@@ -910,11 +730,11 @@ fn fork(work: impl FnOnce()) -> libc::pid_t {
     pid
 }
 
-/// Waits for the worker `pid`. Returns `None` if `block` is false and the worker runs, else whether it exited with 0.
-fn wait(pid: libc::pid_t, block: bool) -> Option<bool> {
+/// `None` while the worker `pid` runs, else whether it exited with 0.
+fn ended(pid: libc::pid_t) -> Option<bool> {
     let mut status = 0;
     // SAFETY: `pid` is a child of this process that no other wait reaps.
-    let waited = unsafe { libc::waitpid(pid, &raw mut status, if block { 0 } else { libc::WNOHANG }) };
+    let waited = unsafe { libc::waitpid(pid, &raw mut status, libc::WNOHANG) };
     assert!(waited >= 0, "waitpid: {}", io::Error::last_os_error());
     (waited != 0).then(|| libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0)
 }
@@ -924,14 +744,14 @@ fn kill(pid: libc::pid_t) {
     unsafe { libc::kill(pid, libc::SIGKILL) };
 }
 
-/// Resolves each root in `options.threads` worker processes. Returns whether each root ran before the deadline.
-fn supervise(snapshot: &Snapshot, options: &Options, report: &File, slots: &[Slot], next: &AtomicU64) -> bool {
+/// Resolves each root in `options.threads` worker processes.
+fn supervise(snapshot: &Snapshot, options: &Options, report: &File, slots: &[Slot], next: &AtomicU64) {
     let start = Instant::now();
     // The worker of each slot, and the mode in which the parent ended it at the bound. The parent never waits for
     // workers it terminates. Snapshot-mapping processes can take seconds to exit, leaving other slots unchecked
     // during waits.
     let mut workers: Vec<Option<(libc::pid_t, Option<u64>)>> = vec![None; slots.len()];
-    let (mut ended, mut shown) = (0, Instant::now());
+    let (mut stopped, mut shown) = (0, Instant::now());
     loop {
         let left = next.load(SeqCst) < snapshot.roots.len() as u64;
         for (slot, worker) in slots.iter().zip(&mut workers) {
@@ -940,16 +760,8 @@ fn supervise(snapshot: &Snapshot, options: &Options, report: &File, slots: &[Slo
                 *worker = Some((fork(|| work(snapshot, options, start, next, slot, report)), None));
             }
         }
-        let late =
-            (options.minutes).is_some_and(|minutes| start.elapsed() > Duration::from_secs(minutes.saturating_mul(60)));
-        if late {
-            for &(pid, _) in workers.iter().flatten() {
-                kill(pid);
-                wait(pid, true);
-            }
-        }
-        if late || workers.iter().all(Option::is_none) {
-            return !late;
+        if workers.iter().all(Option::is_none) {
+            return;
         }
         std::thread::sleep(Duration::from_millis(100));
         for (slot, worker) in slots.iter().zip(&mut workers) {
@@ -970,7 +782,7 @@ fn supervise(snapshot: &Snapshot, options: &Options, report: &File, slots: &[Slo
                 claimed = Some(state & 7);
                 *worker = Some((pid, claimed));
             }
-            let Some(clean) = wait(pid, false) else {
+            let Some(clean) = ended(pid) else {
                 continue;
             };
             *worker = None;
@@ -983,13 +795,13 @@ fn supervise(snapshot: &Snapshot, options: &Options, report: &File, slots: &[Slo
                 Some(mode) => slot.over.fetch_or(1 << mode, SeqCst),
                 None => slot.stopped.fetch_or(1 << (slot.state.load(SeqCst) & 7), SeqCst),
             };
-            ended += 1;
+            stopped += 1;
         }
         if shown.elapsed() > Duration::from_secs(60) {
             let started = next.load(SeqCst).min(snapshot.roots.len() as u64);
             let minutes = start.elapsed().as_secs() / 60;
             println!(
-                "{started} of {} roots started, {ended} resolves ended, {minutes} min",
+                "{started} of {} roots started, {stopped} resolves stopped, {minutes} min",
                 snapshot.roots.len()
             );
             shown = Instant::now();
@@ -997,66 +809,8 @@ fn supervise(snapshot: &Snapshot, options: &Options, report: &File, slots: &[Slo
     }
 }
 
-/// Check every slot before discarding successful answers. A deadline can leave a prefix with no process error.
-fn differences(
-    options: &Options,
-    snapshot: &Snapshot,
-    finished: bool,
-    mismatches: Vec<String>,
-    candidacy: Vec<String>,
-) -> io::Result<()> {
-    let path = options.output.join("roots.jsonl");
-    let mut out = io::BufWriter::new(File::create(options.output.join("differences.jsonl"))?);
-    let mut counts = BTreeMap::<String, usize>::new();
-    let mut seen = vec![false; snapshot.roots.len()];
-    for line in BufReader::new(File::open(&path)?).lines() {
-        let mut row: Value = serde_json::from_str(&line?)?;
-        let at = row["at"].as_u64().and_then(|n| usize::try_from(n).ok());
-        let slot = at
-            .and_then(|i| seen.get_mut(i))
-            .ok_or_else(|| io::Error::other("unknown root"))?;
-        if std::mem::replace(slot, true) {
-            return Err(io::Error::other("duplicate root"));
-        }
-        let class = row["class"]
-            .as_str()
-            .ok_or_else(|| io::Error::other("missing resolution outcome"))?;
-        *counts.entry(class.to_owned()).or_default() += 1;
-        if class != "equal" {
-            if let Some(fields) = row.as_object_mut() {
-                fields.remove("at");
-            }
-            writeln!(out, "{row}")?;
-        }
-    }
-    for (class, records) in [("index reader", mismatches), ("candidate", candidacy)] {
-        if !records.is_empty() {
-            counts.insert(class.to_owned(), records.len());
-        }
-        for record in records {
-            writeln!(out, "{}", json!({"class": class, "record": record}))?;
-        }
-    }
-    out.flush()?;
-    let completed = seen.iter().filter(|&&hit| hit).count();
-    let complete = finished && completed == snapshot.eligible && !counts.contains_key("not compared");
-    let summary = json!({
-        "selected": snapshot.eligible, "completed": completed, "counts": counts,
-        "complete": complete,
-    });
-    fs::write(options.output.join("summary.json"), summary.to_string())?;
-    fs::remove_file(path)?;
-    println!("{summary}");
-    if !complete {
-        return Err(io::Error::other("incomplete resolution campaign"));
-    }
-    Ok(())
-}
-
+/// Writes the report. The run is complete when each root has a row, so the reader of the report counts them.
 pub fn run(options: &Options) -> io::Result<()> {
-    if options.differences && (!options.skip_cargo.is_empty() || options.filter.is_some()) {
-        return Err(io::Error::other("--differences takes exact --roots or the whole index"));
-    }
     if options.threads == 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -1064,224 +818,23 @@ pub fn run(options: &Options) -> io::Result<()> {
         ));
     }
     layout::<Slot>(options.threads)?;
-    let (mut mismatches, mut candidacy) = (Vec::new(), Vec::new());
     let start = Instant::now();
-    let snapshot = load(options, &mut mismatches, &mut candidacy);
-    if options.differences {
-        let requested = match &options.roots {
-            Some(path) => fs::read_to_string(path)?.lines().count(),
-            None => snapshot.eligible,
-        };
-        if requested == 0 || requested != snapshot.eligible || requested != snapshot.roots.len() {
-            return Err(io::Error::other(format!(
-                "expected {requested} roots, index has {} eligible, Subrosa read {}",
-                snapshot.eligible,
-                snapshot.roots.len()
-            )));
-        }
-    }
-    let workers = options.threads.min(snapshot.roots.len());
+    let snapshot = load(options)?;
+    let (roots, loaded) = (snapshot.roots.len(), start.elapsed().as_secs());
+    println!(
+        "loaded {roots} roots in {loaded} s. {} lines read otherwise",
+        snapshot.index.len()
+    );
+    let workers = options.threads.min(roots);
     // SAFETY: `Slot` and `AtomicU64` accept zero bytes. Allocate before replacing a report.
     let (slots, next) = unsafe { (shared::<Slot>(workers)?, &shared::<AtomicU64>(1)?[0]) };
-    let loaded = start.elapsed();
-    println!(
-        "loaded {} roots in {:.1} s; {} lines read otherwise, {} versions are a candidate of one side only",
-        snapshot.roots.len(),
-        loaded.as_secs_f64(),
-        mismatches.len(),
-        candidacy.len()
-    );
-    fs::create_dir_all(&options.output).expect("the output directory");
+    fs::create_dir_all(&options.output)?;
     let path = options.output.join("roots.jsonl");
-    fs::write(&path, "").expect("the report");
-    let report = File::options().append(true).open(&path).expect("the report");
-    let finished = supervise(&snapshot, options, &report, slots, next);
-    if options.differences {
-        drop(report);
-        return differences(options, &snapshot, finished, mismatches, candidacy);
-    }
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    let mut slowest = Vec::new();
-    let report = BufReader::new(File::open(&path).expect("the report reads"));
-    let mut resolved = 0;
-    for line in report.lines() {
-        let line = line.expect("a report line reads");
-        let line: Value = serde_json::from_str(&line).expect("a line of the report");
-        resolved += 1;
-        let names = (line["rules"].as_array().expect("the rules").iter()).chain([&line["class"]]);
-        for name in names {
-            *counts.entry(name.as_str().expect("a name").to_owned()).or_default() += 1;
-        }
-        let time = ["sr_us", "deny_us", "msrv_us"]
-            .iter()
-            .filter_map(|key| line[key].as_u64())
-            .max()
-            .expect("a time");
-        slowest.push((time, line["root"].as_str().expect("a root").to_owned()));
-    }
-    slowest.sort_by_key(|&(time, _)| Reverse(time));
-    // The PubGrub comparison (`pubgrub`) proves by this commit that both sides read one snapshot.
-    let commit = std::process::Command::new("git")
-        .arg("-C")
-        .arg(&options.index)
-        .args(["rev-parse", "HEAD"])
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map_or_else(
-            || "unknown".to_owned(),
-            |output| String::from_utf8_lossy(&output.stdout).trim().to_owned(),
-        );
-    let mut summary = format!(
-        "index: {}\nindex commit: {commit}\nroots: {}, resolved: {}{}\nloaded in {:.1} s, resolved in {:.1} s\n\
-         bound of a resolve: {} s\nlines that read otherwise than in Cargo: {}\nversions that are a candidate of one \
-         side only: {}\n",
-        options.index.display(),
-        snapshot.roots.len(),
-        resolved,
-        if finished { "" } else { " (the deadline ended the run)" },
-        loaded.as_secs_f64(),
-        (start.elapsed() - loaded).as_secs_f64(),
-        options.bound.as_secs(),
-        mismatches.len(),
-        candidacy.len()
-    );
-    for (name, count) in counts {
-        summary.push_str(&format!("{name}: {count}\n"));
-    }
-    summary.push_str("slowest roots of subrosa, plain, deny, or msrv:\n");
-    for (time, root) in slowest.iter().take(20) {
-        summary.push_str(&format!("  {:.3} s {root}\n", *time as f64 / 1e6));
-    }
-    for mismatch in mismatches.iter().take(50) {
-        summary.push_str(&format!("mismatch: {mismatch}\n"));
-    }
-    for line in candidacy.iter().take(50) {
-        summary.push_str(&format!("candidate of one side: {line}\n"));
-    }
-    fs::write(options.output.join("summary.txt"), &summary).expect("the summary writes");
-    print!("{summary}");
-    Ok(())
-}
-
-/// JSON-line answers in `output` for `roots` entries (`name version`). Gives subrosa versions, Cargo lock versions, and
-/// Cargo build versions. Triage checks Cargo lock and build sets against pinned `cargo metadata` and `cargo tree`.
-/// The campaign therefore validates its Cargo model independently.
-pub fn sets(options: &Options, roots: &Path) {
-    let snapshot = load(options, &mut Vec::new(), &mut Vec::new());
-    let gctx = GlobalContext::default().expect("a global context");
-    let mut out = Vec::new();
-    for line in fs::read_to_string(roots).expect("the roots read").lines() {
-        let (name, version) = line.split_once(' ').expect("`name version`");
-        let found = (snapshot.names.read().get(name.as_bytes()))
-            .and_then(|name| snapshot.sr.get(&name))
-            .and_then(|versions| {
-                versions
-                    .candidates()
-                    .iter()
-                    .find(|candidate| candidate.version.to_string() == version)
-            });
-        let answer = match found {
-            Some(root) => {
-                let plain = sr(&snapshot, root, false, false, false);
-                let (cargo, lock) = cargo(&snapshot, &gctx, root, false);
-                json!({ "root": line, "sr": plain.held, "lock": lock, "used": cargo.held,
-                        "sr_graph": plain.graph, "cargo_graph": cargo.graph })
-            }
-            None => json!({ "root": line, "missing": true }),
-        };
-        serde_json::to_writer(&mut out, &answer).expect("a JSON value writes into a vector");
-        out.push(b'\n');
-    }
-    fs::write(&options.output, out).expect("the sets write");
-}
-
-/// The PubGrub comparison. Joins the roots of the campaign in `output` with the CSV that
-/// `pubgrub-crates-benchmark --mode pub --with-solana` writes for the same index commit, by `name version`. Writes
-/// `<output>/pubgrub.txt`: the roots of each side, each root that one side resolves and the other does not, and the
-/// solve times of subrosa (plain), PubGrub, and Cargo over the roots of both. Each side times one solve on one thread,
-/// so run both on one host with one thread count.
-pub fn pubgrub(output: &Path, csv: &Path) {
-    let summary = fs::read_to_string(output.join("summary.txt")).expect("the summary of the campaign reads");
-    let commit = (summary.lines())
-        .find_map(|line| line.strip_prefix("index commit: "))
-        .expect("the summary names its index commit");
-    // The benchmark names its output `out_..._index_hash_<the first 4 hex digits of the commit>.csv`.
-    let file = csv.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-    let hash = file
-        .rsplit_once("_index_hash_")
-        .map(|(_, hash)| hash.trim_end_matches(".csv"));
-    assert!(
-        hash.is_some_and(|hash| hash.len() == 4 && commit.starts_with(hash)),
-        "{file} comes from another index commit than {commit}"
-    );
-    let text = fs::read_to_string(csv).expect("the CSV reads");
-    let mut lines = text.lines();
-    let header: Vec<&str> = lines.next().expect("a header line").split(',').collect();
-    let column = |name: &str| {
-        header
-            .iter()
-            .position(|field| *field == name)
-            .expect("the columns of the benchmark")
-    };
-    let (name, version, time, succeeded) = (column("name"), column("ver"), column("time"), column("succeeded"));
-    // No crate name and no version holds a comma, so a row splits at each comma.
-    let mut row = Vec::with_capacity(header.len());
-    let theirs: FastMap<String, (u64, bool)> = lines
-        .map(|line| {
-            row.clear();
-            row.extend(line.split(','));
-            let seconds: f64 = row[time].parse().expect("a time in seconds");
-            let micros = (seconds * 1e6) as u64;
-            (
-                format!("{} {}", row[name], row[version]),
-                (micros, row[succeeded] == "true"),
-            )
-        })
-        .collect();
-    let report = BufReader::new(File::open(output.join("roots.jsonl")).expect("the roots of the campaign read"));
-    let (mut ours, mut times, mut only) = (0, Vec::new(), [Vec::new(), Vec::new()]);
-    for line in report.lines() {
-        let line: Value = serde_json::from_str(&line.expect("a line reads")).expect("a line of the report");
-        ours += 1;
-        let root = line["root"].as_str().expect("a root");
-        let Some(&(pubgrub_us, pubgrub_ok)) = theirs.get(root) else {
-            continue;
-        };
-        let sr_ok = line["sr"].get("Ok").is_some();
-        if sr_ok != pubgrub_ok {
-            only[usize::from(pubgrub_ok)].push(root.to_owned());
-        }
-        let micros = |key: &str| line[key].as_u64().expect("a time");
-        times.push((micros("sr_us"), pubgrub_us, micros("cargo_us")));
-    }
-    assert!(!times.is_empty(), "no root of {file} is a root of the campaign");
-    let total = |pick: fn(&(u64, u64, u64)) -> u64| times.iter().map(pick).sum::<u64>() as f64 / 1e6;
-    let mut ratios: Vec<f64> = (times.iter())
-        .filter(|&&(sr, pubgrub, _)| sr > 0 && pubgrub > 0)
-        .map(|&(sr, pubgrub, _)| pubgrub as f64 / sr as f64)
-        .collect();
-    ratios.sort_by(f64::total_cmp);
-    let geometric = (ratios.iter().map(|ratio| ratio.ln()).sum::<f64>() / ratios.len() as f64).exp();
-    let mut out = format!(
-        "index commit: {commit}\nroots: campaign {ours}, pubgrub {}, both {}\nresolves on one side only: subrosa {}, \
-         pubgrub {}\nsolve time over the roots of both: subrosa {:.1} s, pubgrub {:.1} s, cargo {:.1} s\nratio pubgrub / \
-         subrosa of each root: median {:.3}, geometric mean {geometric:.3}, of {} roots\n",
-        theirs.len(),
-        times.len(),
-        only[0].len(),
-        only[1].len(),
-        total(|&(sr, _, _)| sr),
-        total(|&(_, pubgrub, _)| pubgrub),
-        total(|&(_, _, cargo)| cargo),
-        ratios.get(ratios.len() / 2).copied().unwrap_or(f64::NAN),
-        ratios.len(),
-    );
-    for (side, roots) in ["subrosa", "pubgrub"].iter().zip(&only) {
-        for root in roots.iter().take(50) {
-            out.push_str(&format!("only {side} resolves: {root}\n"));
-        }
-    }
-    fs::write(output.join("pubgrub.txt"), &out).expect("the comparison writes");
-    print!("{out}");
+    fs::write(&path, "")?;
+    let report = File::options().append(true).open(&path)?;
+    supervise(&snapshot, options, &report, slots, next);
+    println!("resolved in {} s", start.elapsed().as_secs() - loaded);
+    let versions = json!({"sr": subrosa::VERSION, "cargo": cargo::version().to_string(), "buck2": reindeer::VERSION});
+    let summary = json!({"selected": roots, "index": snapshot.index, "versions": versions});
+    fs::write(options.output.join("summary.json"), summary.to_string())
 }

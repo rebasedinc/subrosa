@@ -137,6 +137,7 @@ A check that passed does not run again. The command does these steps:
 | `migrate` | The pinned repositories keep their graph and their policy through an import and an export, and `sr` builds them. Each command of the migration skill works | the product, `benches/`, `xtask/src/bench.rs` or `xtask/src/compat.rs` |
 | `audit` | `sr audit` misses no finding of Cargo Audit or Cargo Deny in the same repositories | the same files or `xtask/src/toolchain.rs` |
 | `builds` | Cargo and `sr` have a result for the build and the tests of 1,000 crates and the pinned repositories. A difference between them stops no release | the same files as `migrate` |
+| `resolve` | `sr`, Cargo and Buck2 have a result for the dependency graph of each crate on crates.io. Cargo and `sr` also test 100 crates whose graphs differ, each with its own graph. A difference stops no release | the product, `benches/`, `tools/resolve-compare/` or `xtask/src/compat.rs` |
 
 The product is each file that an archive is built from. `OTHER` in the same file names the directories that are not in it.
 Each job has its own seed, which changes with its inputs. The workflow keeps the records of a job for 90 days. A pass counts for the same time.
@@ -279,7 +280,7 @@ These commands compare Subrosa with Cargo on public projects. Each one runs from
    The migration by an agent takes one repository.
    Use a full commit to pin a repository. `pinned` selects the repositories of the [pre-release](#release-subrosa) for these two.
    For Builds, `list:K/N` selects the part K of N of the 1,000 crates in `benches/compat/crates.txt` and of these repositories.
-   All but Resolution run the `sr` of this checkout. Give `--sr PATH` last to select that of a release archive.
+   Each command runs the `sr` of this checkout. Give `--sr PATH` last to select that of a release archive.
    Use the repository to test policy and workspace files that a published crate omits.
 2. Start with one project. Check the time and the disk use before you increase the selection.
    Resolution needs a Unix host and reads all target tables. The commands require Python 3.11 or later.
@@ -287,13 +288,13 @@ These commands compare Subrosa with Cargo on public projects. Each one runs from
 3. Read the report in the directory under `benchmark_results/projects/` that the command prints.
 
 Open `summary.md` first. It shows coverage, outcomes and examples. The file `summary.json` records the exact inputs and evidence paths.
-The report omits empty diagnostic files.
+The report omits empty diagnostic files. When a command makes more than one comparison, each one has a directory of its own.
 
 | Check | Evidence |
 | --- | --- |
 | Supply chain | `audits.jsonl` records each lock digest, exit status and finding. `issues.jsonl` keeps diagnostics and differences. |
 | Migration | `issues.jsonl` identifies the project, workspace, stage, diagnostics and changed Cargo metadata. |
-| Resolution | `differences.jsonl` records unique packages, features, bindings and resolver errors. The full index uses `differences.jsonl.gz`. |
+| Resolution | `resolution.csv.gz` holds a line for each crate: the packages, the copies and the error of each tool, and the packages that differ. `builds.jsonl` compares the tests of 100 crates whose graphs differ. |
 | Builds and tests | `builds.jsonl` holds one row for each project and tool: the result, the counts of its tests, the reason and the lock digest. `issues.jsonl` names each test that differs, and keeps the diagnostics of the builds. |
 | Migration by an agent | `agent.json` holds the two reports of the agent, and `migration.patch` its changes. `builds.jsonl` compares the tests. |
 
@@ -341,7 +342,16 @@ A run that passes becomes the record of the release. The command needs the login
 
 ### Resolution and builds
 
-Resolution checks every non-yanked version by default. An equal graph contributes only to the count.
+Resolution takes the version of each crate that crates.io published last. Without a selection it takes every crate that is not yanked.
+It compares the dependency graph of `sr` with the graphs of Cargo and of Buck2. A copy is each version of a crate after the first one.
+Reindeer writes the build files of Buck2 and takes its versions from Cargo. The tool applies the rule of Reindeer before Cargo resolves.
+Reindeer takes the newest line of a range such as `>=2, <8`. It stops at an open range such as `>=2` until a person writes a rule.
+When the graphs of `sr` and Cargo differ, Cargo gets only the packages that `sr` chose. `sr` fails when Cargo does not give that graph.
+A resolve that takes more than 10 seconds also fails. Give `--index COMMIT` last to repeat a run with the same commit of the index.
+
+Then it builds and tests 100 crates whose graphs differ, the popular ones first. A crate often carries the lock of its author, which
+decides the graph of both tools. So the worker deletes that lock, and each tool makes its own graph from the same versions.
+
 Builds runs `cargo build` and `sr build` in two copies of the project, before an import. Both start with the same source and lock.
 When both builds work, it runs `cargo test` and `sr test` and compares the outcome of each test by name.
 A difference counts when two more runs of both tools repeat it. The report names a test that fails only sometimes under one tool as flaky.
@@ -354,7 +364,7 @@ If the project has no lock, Cargo generates one at the selection cutoff.
 `cargo xtask compat list` renews the list of the 1,000 crates from crates.io.
 
 These two checks can end with differences. The report gives them for review.
-A missing, duplicate or interrupted comparison fails each of the four commands.
+A missing, duplicate or interrupted comparison fails each command.
 
 ## Tools
 

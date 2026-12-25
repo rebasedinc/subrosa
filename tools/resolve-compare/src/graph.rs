@@ -2,8 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use subrosa::{
+    format::semver::Version,
     model::{
         Names, Sym,
         hash::{FastMap, FastSet},
@@ -17,6 +18,11 @@ use cargo::{
     util::interning::InternedString,
     workspace::{Dependency, FeatureValue, PackageId, dependency::DepKind},
 };
+
+/// The name and the version of a package, which name its record.
+pub(super) fn identity(package: PackageId) -> String {
+    format!("{} {}", package.name(), package.version())
+}
 
 /// A step of the Cargo feature walk.
 enum Step {
@@ -105,7 +111,6 @@ pub(super) fn cargo(resolve: &Resolve, root: PackageId) -> Value {
             _ => {}
         }
     }
-    let identity = |package: PackageId| format!("{} {}", package.name(), package.version());
     let bindings = |package: PackageId| -> BTreeSet<_> {
         resolve
             .deps(package)
@@ -253,33 +258,53 @@ pub(super) fn sr(solution: &resolve::Solution, request: &ResolveRequest, names: 
     json!({"records": records, "roots": roots})
 }
 
-/// The packages, active features and bindings present only on one side. Root bindings have no package record.
-pub(super) fn only(side: &Value, other: &Value) -> Value {
-    fn extra(left: &Value, right: &Value) -> Vec<Value> {
-        left.as_array()
-            .into_iter()
-            .flatten()
-            .filter(|item| !right.as_array().is_some_and(|values| values.contains(item)))
-            .cloned()
-            .collect()
-    }
-    let mut result = json!({});
-    let roots = extra(&side["roots"], &other["roots"]);
-    if !roots.is_empty() {
-        result["roots"] = json!(roots);
-    }
-    for (id, record) in side["records"].as_object().into_iter().flatten() {
-        let reference = &other["records"][id];
-        if reference.is_null() {
-            result["packages"][id] = record.clone();
-        } else if reference != record {
-            for key in ["edges", "features"] {
-                let values = extra(&record[key], &reference[key]);
-                if !values.is_empty() {
-                    result["changed"][id][key] = json!(values);
-                }
-            }
+/// The packages that only `side` holds. When both hold the same packages, each feature and binding that only `side` has.
+pub(super) fn only(side: &Value, other: &Value) -> Vec<String> {
+    let (mine, theirs) = (records(side), records(other));
+    let mut found: Vec<_> = (mine.keys().filter(|&id| !theirs.contains_key(id)).cloned()).collect();
+    if mine.keys().eq(theirs.keys()) {
+        for (id, a, b) in pairs(side, other) {
+            let extra = items(a).filter(|item| !items(b).any(|other| other == *item));
+            found.extend(extra.map(|item| format!("{id}: {item}")));
         }
     }
-    result
+    found
+}
+
+/// How many dependencies get an older version line in `side` than in `other`. Versions of two lines are not compatible.
+/// Only the root and the packages of both graphs have dependencies to compare.
+pub(super) fn older(side: &Value, other: &Value) -> usize {
+    let version = |edge: &Value| {
+        let text = edge[3].as_str().and_then(|target| target.split(' ').nth(1));
+        Version::parse(text.expect("a target with a version")).expect("the version of a package")
+    };
+    pairs(side, other)
+        .flat_map(|(_, a, b)| items(a).map(move |edge| (edge, b)))
+        .filter(|(edge, b)| {
+            // A binding is its name, its table, its platform and its target. A feature is a text.
+            let same = |other: &&Value| edge.is_array() && (0..3).all(|at| other[at] == edge[at]);
+            items(b).find(same).is_some_and(|other| {
+                let (mine, theirs) = (version(edge), version(other));
+                mine < theirs && mine.compat_bucket() != theirs.compat_bucket()
+            })
+        })
+        .count()
+}
+
+pub(super) fn records(graph: &Value) -> &Map<String, Value> {
+    graph["records"].as_object().expect("a graph has records")
+}
+
+fn items(list: &Value) -> impl Iterator<Item = &Value> {
+    list.as_array().into_iter().flatten()
+}
+
+/// The features and the bindings of each package of both graphs, and the bindings of the root, where they differ.
+fn pairs<'v>(side: &'v Value, other: &'v Value) -> impl Iterator<Item = (&'v str, &'v Value, &'v Value)> {
+    records(side)
+        .iter()
+        .filter_map(|(id, record)| Some((id, record, records(other).get(id)?)))
+        .flat_map(|(id, a, b)| ["features", "edges"].map(|key| (id.as_str(), &a[key], &b[key])))
+        .chain([("the root", &side["roots"], &other["roots"])])
+        .filter(|(_, a, b)| a != b)
 }

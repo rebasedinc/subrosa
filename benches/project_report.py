@@ -1,21 +1,23 @@
 """Validate worker evidence and retain only actionable differences or diagnostics."""
+import csv
 import gzip
 import json
 import re
-import shutil
 from collections import Counter
 from pathlib import Path
 
+from benchmark_checks import ROOT
+
 SHARD = 1000
 TOOLS = ("cargo", "sr")
+# The checks that build a project with both tools and compare each test.
+BUILDS = ("build", "skill", "graphs")
 MIGRATION = ("imported", "deterministic", "exported", "equivalent", "policy_preserved", "built")
-INDEX = {"index reader", "candidate"}
-GRAPH = {"other versions", "other features or bindings", "fewer duplicates"}
-FAILURES = {
-    "both fail": (True, True), "both reject the root": (True, True),
-    "subrosa fails": (False, True), "cargo fails": (True, False),
-    "invalid in Cargo": (True, False), "a cycle": (True, False),
-}
+# How the graph of `sr` compares with the graph of another tool. A copy is each version of a package after its first one.
+GROUPS = ("same", "fewerCopies", "otherVersions", "moreCopies", "onlySr", "onlyOther", "neither")
+# What a line of `resolution.csv.gz` holds for each tool.
+ANSWER = {"sr": ("packages", "copies", "error")} | dict.fromkeys(
+    ("cargo", "buck2"), ("packages", "copies", "unused", "group", "older", "reason"))
 
 
 def verdict(row, items, stages, exceptions, today):
@@ -43,7 +45,7 @@ def cause(issues):
 
 def label(plan):
     """Use resolved inputs and a safe, bounded filename on every platform."""
-    operations = {job["operation"] for job in plan["jobs"]}
+    operations = {job["operation"] for job in plan["jobs"]} - {"graphs"}
     check = next(iter(operations)) if len(operations) == 1 else "comparisons"
     hosts = "+".join(dict.fromkeys(job["platform"] for job in plan["jobs"]))
     items = plan["projects"]
@@ -71,77 +73,74 @@ def batch_size(operation):
 
 
 def assigned(plan, job):
-    return plan["projects"][job["start"]:job["start"] + batch_size(job["operation"])]
+    return job["projects"] if "projects" in job else plan["projects"][job["start"]:job["start"] + batch_size(job["operation"])]
 
 
-def graph_example(row):
-    """Show one changed dependency per resolver. Keep the full difference in the data file."""
-    sides = []
-    for tool in ("cargo", "sr"):
-        delta = row[tool + "_only"]
-        for package, changes in delta.get("changed", {}).items():
-            if changes.get("edges"):
-                sides.append(f"{tool} {package} → {changes['edges'][0][-1]}")
-                break
-        else:
-            if delta.get("packages"):
-                sides.append(f"{tool} adds {next(iter(delta['packages']))}")
-    return ", ".join(sides)
+def ranks():
+    """The place of each of the 1,000 crates with the most downloads."""
+    listed = (ROOT / "benches/compat/crates.txt").read_text(encoding="utf-8").splitlines()
+    return {line.split()[0]: at for at, line in enumerate(listed) if not line.startswith(("#", "published"))}
+
+
+def reason(row, tool):
+    """The packages that only `sr` or only `tool` holds, or the error of the one without an answer."""
+    if "only" in row[tool]:
+        return ". ".join(f"Only {side}: {', '.join(items)}" for side, items in row[tool]["only"].items() if items)
+    return next((row[side]["error"] for side in (tool, "sr") if "error" in row[side]), "")
 
 
 def resolution(plan, part, out, examples):
-    summary = json.loads((part / "summary.json").read_text())
-    selected = set(plan["projects"])
-    if not summary["selected"] or (selected and summary["selected"] != len(selected)):
-        raise ValueError("The resolver used another selection")
-    counts = summary["counts"]
-    total = sum(value for key, value in counts.items() if key not in INDEX)
-    if (total != summary["completed"] or total > summary["selected"]
-            or (summary["complete"] and (total != summary["selected"] or counts.get("not compared")))):
-        raise ValueError("The resolution counts disagree with the selection")
-    findings = {key: value for key, value in counts.items() if key != "equal"}
-    path = part / "differences.jsonl.gz"
-    actual, seen = Counter(), set()
-    with gzip.open(path, "rt", encoding="utf-8") as stream:
-        for line in stream:
-            row = json.loads(line)
-            kind = row["class"]
-            actual[kind] += 1
-            if kind in INDEX:
-                if not row.get("record"):
-                    raise ValueError("Missing index diagnostic")
-                continue
+    """Count each root one time for each tool and group. The table holds each root, and the summary the first 50 of a group."""
+    run = json.loads((part / "summary.json").read_text(encoding="utf-8"))
+    rank = ranks()
+    tools = {tool: Counter(works=0, needsRule=0, fails=0, unusedInLock=0) for tool in ANSWER}
+    groups, popular = ({tool: Counter(dict.fromkeys(GROUPS, 0)) for tool in ("cargo", "buck2")} for _ in range(2))
+    older, seen, differences, trivial, complete = Counter(cargo=0, buck2=0), set(), [], 0, True
+    with ((part / "roots.jsonl").open(encoding="utf-8") as rows,
+          gzip.open(out / "resolution.csv.gz", "wt", encoding="utf-8", newline="") as table):
+        table = csv.writer(table)
+        table.writerow(["crate", "version", *(f"{tool}_{key}" for tool, keys in ANSWER.items() for key in keys)])
+        for row in map(json.loads, rows):
             root = row["root"]
-            if not root or root in seen or (selected and root not in selected):
+            if root in seen or (plan["projects"] and root not in plan["projects"]):
                 raise ValueError(f"Duplicate or unexpected resolution root {root}")
             seen.add(root)
-            if kind in GRAPH:
-                if not (row["cargo_only"] or row["sr_only"]):
-                    raise ValueError(f"Empty graph difference for {root}")
-            else:
-                errors = bool(row["cargo_error"]), bool(row["sr_error"])
-                if not any(errors) or (kind != "not compared" and errors != FAILURES.get(kind)):
-                    raise ValueError(f"Missing or inconsistent resolution error for {root}")
-            if len(examples) < 5:
-                detail = graph_example(row) if kind in GRAPH else row["sr_error"] or row["cargo_error"]
-                examples.append(f"{root} ({kind}) {detail}".strip())
-    if actual != findings:
-        raise ValueError("The resolution findings disagree with the summary")
-    summary["affected"] = sum(findings.values())
-    summary["resolution_differences"] = sum(
-        value for key, value in findings.items()
-        if key not in INDEX and key not in ("both fail", "both reject the root", "not compared")
-    )
-    if findings:
-        if selected:
-            with gzip.open(path, "rb") as src, (out / "differences.jsonl").open("wb") as dest:
-                if len(selected) <= SHARD:
-                    dest.writelines(sorted(src))
-                else:
-                    shutil.copyfileobj(src, dest)
-        else:
-            shutil.copyfile(path, out / path.name)
-    return summary
+            name, version = root.split()
+            trivial += row["sr"].get("packages") == 0
+            for tool, count in tools.items():
+                error = row[tool].get("error")
+                complete &= error != "stopped"
+                # Cargo alone gives a graph, so the rule of Reindeer is the only cause.
+                count["works" if error is None else "needsRule" if tool == "buck2" and "error" not in row["cargo"] else "fails"] += 1
+                count["unusedInLock"] += bool(row[tool].get("unused"))
+            for tool in groups:
+                group = row[tool]["group"]
+                row[tool]["reason"] = reason(row, tool)
+                groups[tool][group] += 1
+                popular[tool][group] += name in rank
+                older[tool] += bool(row[tool].get("older"))
+                if group not in ("same", "neither"):
+                    differences.append((rank.get(name, len(rank)), root, tool, group, row[tool]["reason"]))
+            table.writerow([name, version, *(row[tool].get(key) for tool, keys in ANSWER.items() for key in keys)])
+    differences.sort()
+    shown, first = Counter(), []
+    for _, root, tool, group, text in differences:
+        shown[tool, group] += 1
+        if shown[tool, group] <= 50:
+            crate, version = root.split()
+            first.append({"crate": crate, "version": version, "against": tool, "group": group, "reason": text[:200]})
+    examples.extend(f"{item['crate']} {item['version']} ({item['group']}) {item['reason']}" for item in first[:5])
+    changed = sum(count for group, count in groups["cargo"].items() if group not in ("same", "neither"))
+    return {
+        "selected": run["selected"], "completed": len(seen), "complete": complete and len(seen) == run["selected"],
+        "counts": {group: count for group, count in groups["cargo"].items() if count},
+        "affected": changed + len(run["index"]), "resolution_differences": changed,
+        "index": {"commit": plan["index"], "date": run["date"], "differences": run["index"][:50]},
+        "versions": run["versions"],
+        "crates": len(seen), "noDependencies": trivial, "tools": tools,
+        "against": {tool: {"groups": groups[tool], "olderLine": older[tool]} for tool in groups},
+        "popular": popular, "differences": first,
+    }
 
 
 def validate(row, operation):
@@ -150,7 +149,7 @@ def validate(row, operation):
         if not issues:
             raise ValueError(f"Missing interruption details for {project}")
         return
-    if operation in ("build", "skill"):
+    if operation in BUILDS:
         if not re.fullmatch("sha256:[0-9a-f]{64}", row.get("lock", "")):
             raise ValueError(f"Missing or invalid lock digest for {project}")
         for tool in TOOLS:
@@ -203,10 +202,11 @@ def collect(plan, jobs, parts, out, examples=None):
     if operation == "resolution":
         return resolution(plan, parts / ("part-" + jobs[0]["id"]), out, examples)
 
-    rows = {}
+    rows, selected = {}, set()
     for job in jobs:
         path = parts / ("part-" + job["id"]) / "rows.jsonl"
         expected = set(assigned(plan, job))
+        selected |= expected
         if not path.is_file():
             continue
         with path.open(encoding="utf-8") as stream:
@@ -217,15 +217,15 @@ def collect(plan, jobs, parts, out, examples=None):
                     raise ValueError(f"Duplicate or unexpected result for {project}")
                 validate(row, operation)
                 rows[project] = row
-    missing = sorted(set(plan["projects"]) - rows.keys())
+    missing = sorted(selected - rows.keys())
     unavailable = sorted(key for key, row in rows.items() if row.get("unavailable"))
-    summary = {"selected": len(plan["projects"]), "completed": len(rows) - len(unavailable),
+    summary = {"selected": len(selected), "completed": len(rows) - len(unavailable),
                    "complete": not (missing or unavailable)}
     if missing:
         summary["missing"] = missing
     if unavailable:
         summary["unavailable"] = unavailable
-    if operation in ("build", "skill"):
+    if operation in BUILDS:
         overrides = {p: row["toolchain_files"] for p, row in sorted(rows.items()) if row.get("toolchain_files")}
         if overrides:
             summary["toolchain_overrides"] = overrides
@@ -289,7 +289,7 @@ def collect(plan, jobs, parts, out, examples=None):
         with (out / "issues.jsonl").open("w", encoding="utf-8") as stream:
             for row in affected:
                 entries = row["issues"]
-                if operation not in ("build", "skill"):
+                if operation not in BUILDS:
                     entries = [i for w in entries for i in w.get("issues", [w])]
                 for entry in entries:
                     diagnostic = entry.get("diagnostic", {})
@@ -333,7 +333,7 @@ def report(plan, parts, out):
         if not files and item["complete"]:
             continue
         details.extend(["", "## " + group, ""])
-        for example in sorted(examples) if jobs[0]["operation"] == "resolution" else examples:
+        for example in examples:
             text = " ".join(example.split()).replace("`", "'")
             details.append(f"- `{text if len(text) <= 180 else text[:179] + '…'}`")
         if examples:
@@ -358,9 +358,10 @@ def report(plan, parts, out):
     if "rustsec" in plan:
         lines.append(f"RustSec `{plan['rustsec']}`. Compare decisions in audits.jsonl. Review policy changes in issues.jsonl.")
     if any("cargo_only" in s for s in summaries.values()):
-        lines.append("Both tools build the same lock and run its tests. builds.jsonl holds one row for each project and tool.")
+        lines.append("builds.jsonl holds one row for each project and tool. Both build the same lock and run its tests, but a crate of "
+                     "`graphs` has no lock, so each tool uses its own graph.")
     if "index" in plan:
-        lines.append(f"Registry commit `{plan['index']}`. Equal graphs have no detail record.")
+        lines.append(f"Registry commit `{plan['index']}`. resolution.csv.gz holds a line for each crate.")
     (out / "summary.md").write_text("\n".join(lines + details) + "\n", encoding="utf-8")
     print("\n".join(lines), out, sep="\n")
     failed = [f"{name} · {text}" for item in summaries.values() for name, text in item.get("failed", {}).items()]

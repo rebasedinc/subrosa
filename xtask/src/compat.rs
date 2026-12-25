@@ -62,15 +62,22 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     }
 }
 
-/// Compares a selection of public projects on this host, with the `sr` of `--sr` or that of this checkout.
+/// Compares a selection of public projects on this host, with the `sr` of `--sr` or that of this checkout. A resolution
+/// reads the newest index of crates.io, or that of the commit of `--index`.
 pub(crate) fn projects(operation: &str, args: &[String]) -> Result<(), String> {
-    let (args, sr) = match args {
-        [args @ .., flag, sr] if flag == "--sr" => {
-            let sr = Path::new(sr).with_extension(env::consts::EXE_EXTENSION);
-            (args, Some(fs::canonicalize(&sr).map_err(named(&sr))?))
-        }
-        _ => (args, None),
-    };
+    let mut args = args;
+    let mut options = Vec::new();
+    while let [rest @ .., flag, value] = args {
+        options.push(match flag.as_str() {
+            "--sr" => {
+                let sr = Path::new(value).with_extension(env::consts::EXE_EXTENSION);
+                ("SR", fs::canonicalize(&sr).map_err(named(&sr))?)
+            }
+            "--index" => ("INDEX", value.into()),
+            _ => break,
+        });
+        args = rest;
+    }
     let selector = match args {
         [] if operation == "resolution" => "all",
         [selector] => selector,
@@ -79,10 +86,10 @@ pub(crate) fn projects(operation: &str, args: &[String]) -> Result<(), String> {
     let exe = env::current_exe().map_err(|error| error.to_string())?;
     let run = |title: &str, script: &str, args: &[&str]| {
         let mut command = python(script);
-        command.args(args).env("XTASK", &exe);
-        if let Some(sr) = &sr {
-            command.env("SR", sr);
-        }
+        command
+            .args(args)
+            .env("XTASK", &exe)
+            .envs(options.iter().map(|(name, value)| (name, value)));
         run::step(title, run::qualified(&mut command))
     };
     if (operation, selector) == ("migration", "pinned") {

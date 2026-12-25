@@ -65,7 +65,10 @@ Commands
                             Cargo. `release` needs such a run after a change of the skill, or of what an import or export writes
   supply-chain PROJECTS [--sr PATH]
                             Compare `sr audit` with cargo-deny and cargo-audit, before import, after import and after export
-  resolve-compare [PROJECTS] Compare dependency graphs. Default to every non-yanked version on crates.io
+  resolve-compare [PROJECTS] [--index COMMIT] [--sr PATH]
+                            Compare the dependency graphs of Subrosa, Cargo and Buck2 for the newest version of each crate
+                            on crates.io, or for a list such as tokio,serde@1.0.228. Then build and test 100 crates whose
+                            graphs differ, each tool with its own graph. An index commit repeats an earlier run
   compat build PROJECTS [--sr PATH]
                             Compare the builds and each test of Cargo and Subrosa. Use top:N, a list such as
                             tokio,serde@1.0.228, or the part K of N of the crates of `compat list` and the pinned

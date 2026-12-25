@@ -14,7 +14,7 @@ import tomllib
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import suppress
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from functools import reduce
 from operator import and_, or_
 from pathlib import Path
@@ -22,7 +22,7 @@ from pathlib import Path
 from benchmark import diagnostics, stop
 from benchmark_checks import EXE, ROOT
 from migration import migrate, records, twin, workspaces
-from project_report import MIGRATION, TOOLS, verdict
+from project_report import BUILDS, GROUPS, MIGRATION, TOOLS, ranks, verdict
 from supply_chain import DATABASE, supply_chain
 
 INDEX = "https://github.com/rust-lang/crates.io-index.git"
@@ -290,6 +290,9 @@ def build(row, plan, operation, tree, cargo, sr, env, run):
             config.mkdir()
             (config / "config.toml").write_text('[build]\nrustflags = ["--cap-lints=warn"]\n', encoding="utf-8")
     lock = tree / "Cargo.lock"
+    if operation == "graphs":
+        # Most crates carry the lock of their author, which decides the graph of both tools.
+        lock.unlink(missing_ok=True)
     if not lock.exists():
         generate_lock(plan, cargo, tree, env)
     row["lock"] = execute([XTASK, "sha256", lock]).split()[0]
@@ -300,9 +303,18 @@ def build(row, plan, operation, tree, cargo, sr, env, run):
     options = ["--workspace", "--locked"]
     if row["project"].startswith("github:"):
         options += [word for feature in row["project"].split()[2:] if feature != "build" for word in ("--features", feature)]
+    ours = options
+    if operation == "graphs":
+        # `sr` makes its graph itself, from the versions that `--publish-time` lets Cargo use.
+        ours = options[:1]
+        (native / "Cargo.lock").unlink()
+        (native / ".cargo").mkdir(exist_ok=True)
+        age = datetime.now(timezone.utc) - datetime.fromisoformat(plan["published"])
+        with (native / ".cargo/config.toml").open("a", encoding="utf-8") as config:
+            config.write(f'\n[registry]\nglobal-min-publish-age = "{age // timedelta(minutes=1) + 1} minutes"\n')
     for tool, command, directory in (
         ("cargo", [cargo, "build", "--message-format=json", *options], tree),
-        ("sr", [*sr, "--format", "json", "build", *options], native),
+        ("sr", [*sr, "--format", "json", "build", *ours], native),
     ):
         try:
             events = run(command, directory, tool, row["issues"])
@@ -325,7 +337,7 @@ def build(row, plan, operation, tree, cargo, sr, env, run):
             if row["project"].endswith(" build"):
                 raise RuntimeError("The tests of this project take longer than the limit of a test command")
             compare_tests(row, ([cargo, "test", "--no-fail-fast", *options], tree),
-                          ([*sr, "--format", "json", "test", *options], native), run)
+                          ([*sr, "--format", "json", "test", *ours], native), run)
         except (RuntimeError, TimeoutError) as error:
             row["issues"].append({"stage": "tests", "error": str(error)})
 
@@ -432,7 +444,7 @@ def compare(plan, operation, project, sysroot, jobs):
                     return execute(command, cwd, env=settings, with_status=True, **options)
                 return run_tool(command, cwd, settings, stage, issues)
 
-            if operation in ("build", "skill"):
+            if operation in BUILDS:
                 build(row, plan, operation, tree, cargo, sr, env, run)
             else:
                 if operation == "supply-chain":
@@ -487,22 +499,22 @@ def packages(plan, operation, projects, out):
 
 
 def resolution(plan, out):
+    """Compare the graphs of each crate. Return the date of the index, and 100 crates whose graphs differ, the popular ones first."""
     tool = ROOT / "tools/resolve-compare"
-    execute(["cargo", "build", "--quiet", "--locked", "--release"], tool, 3600)
+    # The tests prove the meaning of each group and the rule of Buck2. They also build the program.
+    execute(["cargo", "test", "--quiet", "--locked", "--release"], tool, 3600)
     with tempfile.TemporaryDirectory() as temp:
-        work = Path(temp)
-        index = work / "index"
+        index, roots = Path(temp) / "index", Path(temp) / "roots"
         checkout(INDEX, plan["index"], index)
-        args = [tool / "target/release/resolve-compare", "campaign", index, work, "--differences",
-                "--threads", str(min(16, os.cpu_count() or 1)), "--bound", "10", "--minutes", "600"]
+        args = [tool / "target/release/resolve-compare", "campaign", index, out, "--threads", str(min(16, os.cpu_count() or 1))]
         if plan["projects"]:
-            roots = work / "selected.txt"
             roots.write_text("".join(project + "\n" for project in plan["projects"]), encoding="utf-8")
             args += ["--roots", roots]
-        try:
-            execute(args, seconds=11 * 3600)
-        finally:
-            if (work / "summary.json").is_file():
-                shutil.copyfile(work / "summary.json", out / "summary.json")
-                with (work / "differences.jsonl").open("rb") as src, gzip.open(out / "differences.jsonl.gz", "wb") as dst:
-                    shutil.copyfileobj(src, dst)
+        execute(args, seconds=3 * 3600)
+        published = execute(["git", "show", "--no-patch", "--format=%cd", "--date=format-local:%Y-%m-%dT%H:%M:%SZ"], index, env=ENV | {"TZ": "UTC"})
+        summary = json.loads((out / "summary.json").read_text(encoding="utf-8")) | {"date": published}
+        (out / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
+    rank = ranks()
+    with (out / "roots.jsonl").open(encoding="utf-8") as rows:
+        other = [row["root"] for row in map(json.loads, rows) if row["cargo"]["group"] in GROUPS[1:4]]
+    return published, sorted(other, key=lambda root: rank.get(root.split()[0], len(rank)))[:100]

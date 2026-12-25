@@ -171,6 +171,11 @@ class Projects(unittest.TestCase):
             path.write_text(first + first)
             with self.assertRaisesRegex(ValueError, "Duplicate"):
                 collect(plan, jobs, root, root / "out")
+            # The comparison of the graphs chooses the crates of a `graphs` job, so the selection does not name them.
+            path.write_text(first)
+            part.rename(root / "part-graphs-linux-x64-0")
+            job = {"id": "graphs-linux-x64-0", "operation": "graphs", "platform": "linux-x64", "projects": plan["projects"]}
+            self.assertEqual(collect({"projects": []}, [job], root, root / "out")["missing"], ["b 2.0.0"])
 
     def test_build_signal(self):
         """The summary must separate a Subrosa failure from an unavailable baseline."""
@@ -286,40 +291,50 @@ error: 1 target failed:
             with self.assertRaisesRegex(RuntimeError, r"sr does not build the tests\. SR5009 exit 1$"):
                 sr_tests("\n".join(map(json.dumps, build + failure)))
 
-    def test_resolution_evidence(self):
-        """A complete summary cannot stand in for a lost graph difference."""
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            part = root / "part-resolution-linux-x64-0"
-            part.mkdir()
-            (part / "summary.json").write_text(json.dumps({
-                "selected": 1, "completed": 1, "complete": True, "counts": {"other versions": 1}}))
-            with gzip.open(part / "differences.jsonl.gz", "wt") as stream:
-                stream.write("")
-            with self.assertRaisesRegex(ValueError, "findings disagree"):
-                collect({"projects": []}, batches("resolution", "linux-x64", 0), root, root / "out")
+    def test_resolution(self):
+        """Each crate counts one time for each tool and group, and a lost, repeated or stopped crate is no result."""
+        def tool(**fields):
+            return {"packages": 2, "copies": 0, "unused": 0, "us": 5} | fields
 
-    def test_resolution_identity(self):
-        """A repeated or foreign root must not replace another difference of the same class."""
+        def failed(error, **fields):
+            return {"error": error, "us": 5} | fields
+        extra = {"group": "fewerCopies", "older": 1, "copies": 1, "packages": 3}
+        rows = [
+            {"root": "syn 3.0.0", "sr": tool(), "cargo": tool(unused=4, only={"sr": [], "cargo": ["dep 2.0.0"]}, **extra),
+             "buck2": failed("no `=0.0.0-needs-a-rule`", group="onlySr")},
+            {"root": "a 1.0.0", "sr": tool(packages=0), "cargo": tool(packages=0, group="same"), "buck2": tool(packages=0, group="same")},
+            {"root": "b 2.0.0", "sr": failed("conflict"), "cargo": tool(group="onlyOther"), "buck2": tool(group="onlyOther")},
+            {"root": "c 1.0.0", "sr": failed("lost"), "cargo": failed("no c", group="neither"), "buck2": failed("no c", group="neither")},
+        ]
+        plan = {"projects": [], "index": "1" * 40, "jobs": batches("resolution", "linux-x64", 0)}
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            plan = selection("resolution")
             part = root / "part-resolution-linux-x64-0"
             part.mkdir()
-            (part / "summary.json").write_text(json.dumps({
-                "selected": 2, "completed": 2, "complete": True, "counts": {"cargo fails": 2}}))
-            for other in ("a 1.0.0", "c 1.0.0"):
-                with gzip.open(part / "differences.jsonl.gz", "wt") as stream:
-                    for project in ("a 1.0.0", other):
-                        print(json.dumps({"root": project, "class": "cargo fails", "cargo_error": "bad lock",
-                                          "sr_error": None}), file=stream)
-                with self.assertRaisesRegex(ValueError, "unexpected resolution root"):
-                    collect(plan, plan["jobs"], root, root / "out")
-            with gzip.open(part / "differences.jsonl.gz", "wt") as stream:
-                print(json.dumps({"root": "a 1.0.0", "class": "cargo fails", "cargo_error": None,
-                                  "sr_error": "wrong tool"}), file=stream)
-            with self.assertRaisesRegex(ValueError, "inconsistent resolution error"):
-                collect(plan, plan["jobs"], root, root / "out")
+            (part / "summary.json").write_text(json.dumps({"selected": 4, "index": [], "date": "2026-12-25", "versions": {}}))
+
+            def result(rows):
+                (part / "roots.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+                return collect(plan, plan["jobs"], root, root / "out")
+            summary = result(rows)
+            self.assertTrue(summary["complete"])
+            self.assertEqual(summary["tools"], {
+                "sr": {"works": 2, "needsRule": 0, "fails": 2, "unusedInLock": 0},
+                "cargo": {"works": 3, "needsRule": 0, "fails": 1, "unusedInLock": 1},
+                "buck2": {"works": 2, "needsRule": 1, "fails": 1, "unusedInLock": 0}})
+            self.assertEqual(summary["counts"], {"same": 1, "fewerCopies": 1, "onlyOther": 1, "neither": 1})
+            self.assertEqual((summary["noDependencies"], summary["against"]["cargo"]["olderLine"]), (1, 1))
+            self.assertEqual({group: count for group, count in summary["popular"]["buck2"].items() if count}, {"onlySr": 1})
+            self.assertEqual([(d["crate"], d["against"], d["group"], d["reason"]) for d in summary["differences"]], [
+                ("syn", "buck2", "onlySr", "no `=0.0.0-needs-a-rule`"), ("syn", "cargo", "fewerCopies", "Only cargo: dep 2.0.0"),
+                ("b", "buck2", "onlyOther", "conflict"), ("b", "cargo", "onlyOther", "conflict")])
+            with gzip.open(root / "out/resolution.csv.gz", "rt") as table:
+                self.assertEqual(table.read().splitlines()[1], "syn,3.0.0,2,0,,3,1,4,fewerCopies,1,Only cargo: dep 2.0.0,,,,onlySr,,"
+                                 "no `=0.0.0-needs-a-rule`")
+            self.assertFalse(result(rows[:3])["complete"])
+            self.assertFalse(result(rows[:3] + [rows[3] | {"cargo": failed("stopped", group="neither")}])["complete"])
+            with self.assertRaisesRegex(ValueError, "unexpected resolution root"):
+                result(rows[:3] + rows[:1])
 
     def test_build_evidence(self):
         """Two successful builds still need a lock digest, and the tests of both tools or the reason that there are none."""

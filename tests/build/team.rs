@@ -350,15 +350,12 @@ fn oci_conflicts_verify_the_referenced_layer() {
 /// Two empty stores must produce the same action and tree. A source outside the package must stay local.
 #[test]
 fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
+    use super::sources::util_lock;
     use std::fs;
     fn project(name: &str) -> Scratch {
         let s = Scratch::new(name);
         s.root(&["util"], "");
-        let pin = include_str!("../../subrosa.lock")
-            .split_once("[member.subrosa]")
-            .unwrap()
-            .0;
-        s.write("subrosa.lock", &format!("{pin}[member.util]\ndir=\"util\"\n"));
+        s.write("subrosa.lock", &util_lock(""));
         s.write("util/src/data", "answer");
         s.write("util/src/lib.rs", "pub const DATA: &[u8] = include_bytes!(\"data\");\n");
         s
@@ -534,21 +531,17 @@ fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
 /// A registry library retains its published file!() spelling when a fresh checkout restores it and its dependent.
 #[test]
 fn registry_paths_survive_a_fresh_team_restore() {
-    use super::sources::{registry_line, registry_tree};
+    use super::sources::{registry_line, registry_tree, util_lock};
     let (url, _, _) = bucket();
     let checkout = |name| {
         let s = Scratch::new(name);
         s.root(&["util"], "");
-        let pin = include_str!("../../subrosa.lock")
-            .split_once("[member.subrosa]")
-            .unwrap()
-            .0;
         let checksum = "1".repeat(64);
         s.write(
             "subrosa.lock",
-            &format!(
-                "{pin}[member.util]\ndir=\"util\"\nrequires.deps=[{{key=\"deps.leaf\", version=\"^1\"}}]\n\n[package.\"leaf 1\"]\nversion=\"1.0.0\"\nsha256=\"{checksum}\"\n"
-            ),
+            &util_lock(&format!(
+                "requires.deps=[{{key=\"deps.leaf\", version=\"^1\"}}]\n\n[package.\"leaf 1\"]\nversion=\"1.0.0\"\nsha256=\"{checksum}\"\n"
+            )),
         );
         s.write("util/subrosa.toml", "[package]\nname=\"util\"\n[deps]\nleaf=\"1\"\n");
         s.write("registry/config.json", r#"{"dl":"https://static.crates.io/crates"}"#);
@@ -609,18 +602,14 @@ fn registry_paths_survive_a_fresh_team_restore() {
 #[test]
 #[cfg(target_os = "macos")]
 fn a_large_tool_checks_the_signed_artifact_before_launch() {
-    use super::sources::{registry_line, registry_tree};
+    use super::sources::{registry_line, registry_tree, util_lock};
     let (url, objects, _) = bucket();
     let checkout = |name| {
         let s = Scratch::new(name);
         s.root(&["util"], "\n[tools]\nprobe = '1'\n");
         s.write("util/subrosa.toml", "[package]\nname='util'\n");
         s.write("util/src/lib.rs", "");
-        let pin = include_str!("../../subrosa.lock")
-            .split_once("[member.subrosa]")
-            .unwrap()
-            .0;
-        s.write("subrosa.lock", &format!("{pin}[member.util]\ndir=\"util\"\n"));
+        s.write("subrosa.lock", &util_lock(""));
         s.write("registry/config.json", r#"{"dl":"https://static.crates.io/crates"}"#);
         s.write("registry/pr/ob/probe", &registry_line("probe", "", '1'));
         let tree = registry_tree("probe", '1');

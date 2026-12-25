@@ -46,6 +46,12 @@ pub(super) fn registry_line(name: &str, deps: &str, digit: char) -> String {
     )
 }
 
+/// The lock of a project with the one member `util` and the toolchain pin of this repository, then `rest`.
+pub(super) fn util_lock(rest: &str) -> String {
+    let (pin, _) = include_str!("../../subrosa.lock").split_once("[member.").unwrap();
+    format!("{pin}[member.util]\ndir = \"util\"\n{rest}")
+}
+
 pub(super) fn registry_tree(name: &str, digit: char) -> String {
     format!("store/src-v1/{name}-1.0.0-{}", digit.to_string().repeat(32))
 }

@@ -9,7 +9,7 @@ use super::old_rustc;
 use super::owned;
 use super::pinned;
 use super::records;
-use super::sources::registry_tree;
+use super::sources::{registry_tree, util_lock};
 use super::unused_externs;
 use super::unused_findings;
 use std::fmt::Write as _;
@@ -253,17 +253,13 @@ fn a_nested_build_needs_no_index_of_a_registry() {
         "util/build.rs",
         "fn main() {\n    let _ = std::process::Command::new(\"cargo\").args([\"check\", \"--manifest-path\", \"none/Cargo.toml\"]).status();\n}\n",
     );
-    let pin = include_str!("../../subrosa.lock")
-        .split_once("[member.subrosa]")
-        .unwrap()
-        .0;
     scratch.write(
         "subrosa.lock",
-        &format!(
-            "{pin}[member.util]\ndir = \"util\"\nrequires.deps = [{{ key = \"deps.leaf\", version = \"^1\" }}]\n\n\
+        &util_lock(&format!(
+            "requires.deps = [{{ key = \"deps.leaf\", version = \"^1\" }}]\n\n\
              [package.\"leaf 1\"]\nversion = \"1.0.0\"\nsha256 = \"{}\"\n",
             "1".repeat(64)
-        ),
+        )),
     );
     let leaf = registry_tree("leaf", '1');
     scratch.write(

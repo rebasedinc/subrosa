@@ -9,6 +9,7 @@
 //! Before the last call, GitHub has no tag and no public file. After it, the release is complete.
 
 use std::{
+    collections::BTreeMap,
     fs::{self, File},
     path::{Path, PathBuf},
     process::Command,
@@ -233,8 +234,10 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         sums,
         signatures,
     } = archives(&dir, &commit, &key)?;
-    let checks = missing(&commit, &sums)?;
-    let started = if checks == "[]" {
+    let jobs = jobs(&commit, &sums)?;
+    let passed = passes()?;
+    let missing: Vec<_> = jobs.iter().filter(|job| !passed.contains_key(&job.name)).collect();
+    let started = if missing.is_empty() {
         None
     } else {
         let mut start = gh();
@@ -244,7 +247,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             ("commit", &commit),
             ("run", &ci),
             ("signatures", &signatures),
-            ("checks", &checks),
+            ("checks", &matrix(&missing)),
         ] {
             start.args(["--raw-field", &format!("{name}={value}")]);
         }
@@ -365,28 +368,18 @@ fn sign(path: &Path, text: &str, key: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// The JSON list of the jobs of [`CHECKS`] that have no pass. A pass is a job of `pre-release.yml` that this login started on
-/// `main`. The name of a job ends with its key: a hash of all that can change its result.
-fn missing(commit: &str, sums: &str) -> Result<String, String> {
-    let login = output(gh().args(["api", "user", "--jq", ".login"]))?;
-    let runs = api(
-        &format!(
-            "/actions/workflows/pre-release.yml/runs?branch=main&event=workflow_dispatch&actor={login}&per_page=10"
-        ),
-        ".workflow_runs[].id",
-    )?;
-    let mut passed = Vec::new();
-    for id in runs.lines() {
-        // The run of an earlier start can still go on.
-        ended(id, None)?;
-        passed.push(api(
-            &format!("/actions/runs/{id}/jobs?per_page=100"),
-            r#".jobs[] | select(.conclusion == "success").name"#,
-        )?);
-    }
+/// One job of [`CHECKS`].
+struct Job {
+    /// The name ends with a key: a hash of all that can change the result.
+    name: String,
+    /// The other values that `pre-release.yml` takes.
+    fields: [(&'static str, String); 5],
+}
+
+/// Each job that a candidate must pass.
+fn jobs(commit: &str, sums: &str) -> Result<Vec<Job>, String> {
     let product = product(commit)?;
-    let mut list = Writer::new();
-    list.array_start();
+    let mut jobs = Vec::new();
     for check in CHECKS {
         let inputs = match check.inputs {
             Inputs::Archives => sums.to_owned(),
@@ -402,29 +395,62 @@ fn missing(commit: &str, sums: &str) -> Result<String, String> {
                 } else {
                     format!("{part} of {parts} ")
                 };
-                let name = format!("{} {target} {place}{}", check.name, key.digits(12));
-                if passed.iter().any(|jobs| jobs.lines().any(|job| job == name)) {
-                    continue;
-                }
                 let seed = u32::from_str_radix(key.digits(8), 16).map_err(|error| error.to_string())?;
-                list.object_start();
-                for (key, value) in [
-                    ("name", &*name),
-                    ("target", target),
-                    ("runner", runner),
-                    ("part", &part.to_string()),
-                    ("seed", &seed.to_string()),
-                    ("command", check.command),
-                ] {
-                    list.key(key);
-                    list.string(value);
-                }
-                list.object_end();
+                jobs.push(Job {
+                    name: format!("{} {target} {place}{}", check.name, key.digits(12)),
+                    fields: [
+                        ("target", target.to_owned()),
+                        ("runner", runner.to_owned()),
+                        ("part", part.to_string()),
+                        ("seed", seed.to_string()),
+                        ("command", check.command.to_owned()),
+                    ],
+                });
             }
         }
     }
+    Ok(jobs)
+}
+
+/// The JSON list that `pre-release.yml` takes.
+fn matrix(jobs: &[&Job]) -> String {
+    let mut list = Writer::new();
+    list.array_start();
+    for job in jobs {
+        list.object_start();
+        for (key, value) in [("name", &job.name)]
+            .into_iter()
+            .chain(job.fields.iter().map(|(key, value)| (*key, value)))
+        {
+            list.key(key);
+            list.string(value);
+        }
+        list.object_end();
+    }
     list.array_end();
-    Ok(list.finish())
+    list.finish()
+}
+
+/// The run of each job of `pre-release.yml` that passed. This login started it on `main`.
+fn passes() -> Result<BTreeMap<String, String>, String> {
+    let login = output(gh().args(["api", "user", "--jq", ".login"]))?;
+    let runs = api(
+        &format!(
+            "/actions/workflows/pre-release.yml/runs?branch=main&event=workflow_dispatch&actor={login}&per_page=10"
+        ),
+        ".workflow_runs[].id",
+    )?;
+    let mut passes = BTreeMap::new();
+    for id in runs.lines() {
+        // The run of an earlier start can still go on.
+        ended(id, None)?;
+        let passed = api(
+            &format!("/actions/runs/{id}/jobs?per_page=100"),
+            r#".jobs[] | select(.conclusion == "success").name"#,
+        )?;
+        passes.extend(passed.lines().map(|job| (job.to_owned(), id.to_owned())));
+    }
+    Ok(passes)
 }
 
 /// The Git objects of all that an archive of `commit` is built from.

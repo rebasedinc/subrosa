@@ -231,6 +231,13 @@ pub(super) fn program() -> PathBuf {
         .unwrap_or_else(|| panic!("no CLI binary beside {}, and none in `target/debug`", test.display()))
 }
 
+/// Gives `sysroot` a `core` of `host`. The compiler of [`Scratch::gate`] reads the library of the pinned one.
+fn library(sysroot: &Path, host: &str) {
+    let dir = sysroot.join("lib/rustlib").join(host).join("lib");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("libcore-gate.rlib"), "").unwrap();
+}
+
 /// A scratch directory with the workspace, its copies, and one store.
 struct Scratch {
     dir: crate::scratch::Scratch,
@@ -564,7 +571,7 @@ impl Scratch {
         fs::write(bin.join("gate"), settings.join("\n")).unwrap();
         // Reopening the compiler for writes can invalidate its signature on macOS. Set its time only once.
         if self.sysroot != sysroot {
-            fs::create_dir_all(sysroot.join("lib/rustlib")).unwrap();
+            library(&sysroot, &crate::toolchain::host().unwrap());
             let rustc = bin.join(crate::toolchain::RUSTC);
             fs::write(&rustc, &fixture.0).unwrap();
             fs::set_permissions(&rustc, fixture.1.clone()).unwrap();
@@ -589,6 +596,7 @@ impl Scratch {
         let settings = self.sysroot.join("bin/gate");
         let text = fs::read_to_string(&settings).unwrap();
         fs::write(&settings, format!("{text}\n{host}")).unwrap();
+        library(&self.sysroot, host);
         age(&self.sysroot);
     }
 

@@ -206,6 +206,10 @@ impl Query for Lowered {
             .map(|unit| unit.kind == CrateKind::Ui && !passes.contains(&(unit.package, unit.set)))
             .collect();
         lowering.artifacts(cx, &units, selection, &checks).await?;
+        let mut facts = units.units.iter().filter_map(|unit| lowering.target_facts(unit));
+        if let Some(facts) = facts.find(|facts| facts.library.is_none()) {
+            return Err(vec![platform.toolchain.lacks(&facts.target)]);
+        }
         lowering.twins(&units);
         lowering.runs(&units);
         if (request.docs.is_none() && units.doctests.is_empty())
@@ -333,6 +337,7 @@ const BACKEND: u8 = 7;
 const BACKEND_HOST: u8 = 8;
 const SCRIPT_VARIABLE: u8 = 9;
 const GENERATED_DIRECTORY: u8 = 10;
+const LIBRARY: u8 = 11;
 
 impl Lowering {
     /// Each domain resolves separately. Only a final link can bring two owners together.
@@ -928,6 +933,11 @@ impl Sink for Key<'_> {
         self.e.tag(BACKEND);
         self.e.digest(identity);
         self.e.digest(file);
+    }
+
+    fn library(&mut self, digest: &B3) {
+        self.e.tag(LIBRARY);
+        self.e.digest(digest);
     }
 
     fn program(&mut self, program: Arg<'_>) {

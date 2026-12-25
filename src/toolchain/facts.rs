@@ -1,25 +1,17 @@
 //! Target facts: the cfg of one target, as `rustc --print cfg` gives it.
 
-use std::{
-    ffi::{OsStr, OsString},
-    path::{Path, PathBuf},
-};
+use std::ffi::{OsStr, OsString};
 
-use super::{
-    Component, Find, Origin, Selection,
-    install::{lacks, published},
-};
+use super::{Component, Find, Origin, Selection, files, install::published, portable};
 use crate::{
     diagnostic::Diagnostic,
-    digest::Sink,
-    engine::{
-        Cx, Failure, Query,
-        inputs::{DirEntries, Probe},
-    },
+    digest::{B3, Domain, Encoder, Sink},
+    engine::{Cx, Failure, Query, inputs::Probe},
     format::{
         cfg::{Class, Condition, class},
         state::{Decoder, Persist, Writer, persist},
     },
+    model::hash::FastSet,
     project::CrateKind,
 };
 
@@ -32,10 +24,19 @@ pub struct Facts {
     pub cfg: Vec<(String, Option<String>)>,
     /// The split debug layouts that rustc supports for this target.
     layouts: Vec<String>,
-    /// The `rust-std` of the target, for a toolchain that subrosa installs, which each unit of the target keys.
-    pub library: Option<Component>,
+    /// Its standard library. `None` when the toolchain has none, and for facts that only conditions read (`probed`).
+    pub library: Option<Library>,
     /// The sanitizer of the probe, which each unit of the target role takes. `None` for the host role.
     pub sanitizer: Option<Sanitizer>,
+}
+
+/// The standard library of one target in one toolchain.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Library {
+    /// The digest of its files. rustc reads them, and no record of an action names them, so each key holds it.
+    pub digest: B3,
+    /// Its `rust-std`, for a toolchain that subrosa installs.
+    pub component: Option<Component>,
 }
 
 impl Facts {
@@ -162,34 +163,77 @@ impl Query for Target {
     type Value = Facts;
 
     async fn compute(cx: &mut Cx<'_>, (selection, target, sanitizer): &Self::Key) -> Result<Facts, Failure> {
-        let toolchain = cx.get::<Find>(selection).await?;
-        let rustc = toolchain.rustc.clone();
-        let mut args = arguments(target);
-        args.extend(sanitizer.map(|sanitizer| format!("-Zsanitizer={}", sanitizer.as_str()).into()));
-        let output = match (cx.get::<Probe>(&(rustc.clone(), args.clone())).await, sanitizer) {
-            (Err(errors), Some(sanitizer)) => return Err(refused(*sanitizer, target, &errors)),
-            (output, _) => output?,
-        };
-        let mut facts = Facts::parse(target, &output).ok_or_else(|| {
-            let message = format!(
-                "cannot probe `{} {}`: invalid target facts or missing crate name",
-                rustc.display(),
-                args.join(OsStr::new(" ")).display()
-            );
-            vec![Diagnostic::error("SR2002", message)]
-        })?;
-        if let (Some(pin), Origin::Installed(name)) = (&selection.pin, &toolchain.origin) {
-            let held = (toolchain.installed.iter())
-                .find(|component| component.name == "rust-std" && component.target == *target);
-            let library = match held {
-                Some(library) => Some(library.clone()),
-                None => published(cx, pin, &[("rust-std", target)]).await?.pop().flatten(),
-            };
-            facts.library = Some(library.ok_or_else(|| vec![lacks(name, "rust-std", target)])?);
-        }
-        facts.sanitizer = *sanitizer;
-        Ok(facts)
+        let library = library(cx, selection, target).await?;
+        let facts = probed(cx, selection, target, *sanitizer).await?;
+        Ok(Facts { library, ..facts })
     }
+}
+
+/// The facts of `target` that rustc prints, with no standard library. A lock reads them for a target that this machine
+/// cannot build.
+pub(crate) async fn probed(
+    cx: &mut Cx<'_>,
+    selection: &Selection,
+    target: &str,
+    sanitizer: Option<Sanitizer>,
+) -> Result<Facts, Failure> {
+    let rustc = cx.get::<Find>(selection).await?.rustc.clone();
+    let mut args = arguments(target);
+    args.extend(sanitizer.map(|sanitizer| format!("-Zsanitizer={}", sanitizer.as_str()).into()));
+    let output = match (cx.get::<Probe>(&(rustc.clone(), args.clone())).await, sanitizer) {
+        (Err(errors), Some(sanitizer)) => return Err(refused(sanitizer, target, &errors)),
+        (output, _) => output?,
+    };
+    let facts = Facts::parse(target, &output).ok_or_else(|| {
+        let message = format!(
+            "cannot probe `{} {}`: invalid target facts or missing crate name",
+            rustc.display(),
+            args.join(OsStr::new(" ")).display()
+        );
+        vec![Diagnostic::error("SR2002", message)]
+    })?;
+    Ok(Facts { sanitizer, ..facts })
+}
+
+/// The standard library of `target` in the toolchain of `selection`. `None` when that toolchain has none.
+async fn library(cx: &mut Cx<'_>, selection: &Selection, target: &str) -> Result<Option<Library>, Failure> {
+    let toolchain = cx.get::<Find>(selection).await?;
+    if let (Some(pin), Origin::Installed(_)) = (&selection.pin, &toolchain.origin) {
+        let held =
+            (toolchain.installed.iter()).find(|component| component.name == "rust-std" && component.target == target);
+        let component = match held {
+            Some(library) => Some(library.clone()),
+            None => published(cx, pin, &[("rust-std", target)]).await?.pop().flatten(),
+        };
+        return Ok(component.map(|component| {
+            let mut e = Encoder::new(Domain::Toolchain);
+            e.bytes(component.archives.gzip.hash.as_bytes());
+            // The pinned manifest also identifies the companion rust-mingw archive.
+            if portable::mingw(target) {
+                e.bytes(pin.manifest.as_bytes());
+            }
+            Library {
+                digest: e.finish(),
+                component: Some(component),
+            }
+        }));
+    }
+    let rustlib = toolchain.sysroot.join("lib").join("rustlib");
+    let dir = rustlib.join(target).join("lib");
+    // A bare-metal target has `core` and no `std`.
+    let core = |name: &str| name.starts_with("libcore-") && name.ends_with(".rlib");
+    if files(cx, dir.clone(), core).await?.is_none() {
+        return Ok(None);
+    }
+    // rustup puts the crates of `rustc-dev` beside the library of the host. The manifest in the identity names them.
+    let listed = cx.take(&rustlib.join(format!("manifest-rustc-dev-{target}"))).await?;
+    let listed = String::from_utf8_lossy(listed.as_deref().map_or(&[], |bytes| bytes));
+    let dev: FastSet<&str> = (listed.lines().filter_map(|line| line.rsplit(['/', '\\']).next())).collect();
+    let digest = files(cx, dir, |name| !dev.contains(name)).await?;
+    Ok(digest.map(|digest| Library {
+        digest,
+        component: None,
+    }))
 }
 
 /// SR2008 for each error of the failed probe of `sanitizer` on `target`: each note gives the line of rustc.
@@ -217,8 +261,7 @@ impl Query for ArtifactName {
     type Value = (String, String);
 
     async fn compute(cx: &mut Cx<'_>, (selection, target, kind): &Self::Key) -> Result<Self::Value, Failure> {
-        let toolchain = cx.get::<Find>(selection).await?;
-        let (rustc, installed) = (toolchain.rustc.clone(), !toolchain.installed.is_empty());
+        let rustc = cx.get::<Find>(selection).await?.rustc.clone();
         let args = [
             "-",
             "--crate-name",
@@ -227,55 +270,26 @@ impl Query for ArtifactName {
             kind.as_str(),
             "--print",
             "file-names",
-            "--print",
-            "target-libdir",
             "--target",
             target,
         ];
         let output = cx.get::<Probe>(&(rustc, args.map(OsString::from).to_vec())).await?;
-        let invalid = || {
-            vec![Diagnostic::error(
-                "SR2002",
-                "rustc prints an invalid artifact file name",
-            )]
-        };
-        let mut lines = output.lines();
-        let (file, dir) = match (lines.next(), lines.next()) {
-            (Some(file), Some(dir)) => (file, PathBuf::from(dir)),
-            (Some(dir), None) if Path::new(dir).is_absolute() => {
-                let message = format!("target `{target}` does not support `{}` artifacts", kind.as_str());
-                return Err(vec![Diagnostic::error("SR2003", message)]);
-            }
-            _ => return Err(invalid()),
-        };
-        let (prefix, extension) = file.split_once("___").ok_or_else(invalid)?;
-        if lines.next().is_some() || !dir.is_absolute() || file.contains(['/', '\\']) {
-            return Err(invalid());
+        // rustc drops a crate type that the target does not support, and names no file.
+        if output.is_empty() {
+            let message = format!("target `{target}` does not support `{}` artifacts", kind.as_str());
+            return Err(vec![Diagnostic::error("SR2003", message)]);
         }
-        // Installed-toolchain target facts retain their standard library. No single component-set view holds
-        // libraries for every target.
-        if installed {
-            cx.check::<Target>(&(selection.clone(), target.clone(), None)).await?;
-            return Ok((prefix.to_owned(), extension.to_owned()));
-        }
-        let listed = cx.get::<DirEntries>(&dir).await?;
-        // A bare-metal target has `core` and no `std`.
-        let has_core = listed.as_ref().as_ref().is_some_and(|entries| {
-            entries.into_iter().any(|entry| {
-                let name = entry.name.as_encoded_bytes();
-                name.starts_with(b"libcore-") && name.ends_with(b".rlib")
-            })
-        });
-        if !has_core {
-            let message = format!("the selected toolchain lacks `target:{target}`");
-            return Err(vec![Diagnostic::error("SR2003", message).help(format!(
-                "install the standard library for `{target}` in this toolchain"
-            ))]);
-        }
+        let file = output.trim_end();
+        let name = (file.split_once("___")).filter(|_| !file.contains(['/', '\\', '\n']));
+        let (prefix, extension) = name.ok_or_else(|| {
+            let message = "rustc prints an invalid artifact file name";
+            vec![Diagnostic::error("SR2002", message)]
+        })?;
         Ok((prefix.to_owned(), extension.to_owned()))
     }
 }
 
+persist!(Library { digest, component });
 persist!(Facts {
     target,
     cfg,

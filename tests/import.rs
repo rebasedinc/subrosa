@@ -2514,6 +2514,10 @@ fn plain_build_uses_the_configured_target() {
     )
     .unwrap();
     let target = "wasm32-unknown-unknown";
+    let linked = scratch.join("linked");
+    support::linked(&linked, pinned::sysroot(), &[target]);
+    let key = format!("toolchains.{}={}", pinned::channel(), linked.display());
+    let native = |args: &[&str]| native(&scratch, &[&["--set", &key][..], args].concat());
     fs::write(
         root.join(".cargo/config.toml"),
         format!("[build]\ntarget = {target:?}\n"),
@@ -2533,7 +2537,7 @@ fn plain_build_uses_the_configured_target() {
             )
             .unwrap();
         }
-        let (code, out, err) = native(&scratch, args);
+        let (code, out, err) = native(args);
         assert_eq!(code, Some(0), "{args:?}: {out}{err}");
     }
     let manifest = root.join("subrosa.toml");
@@ -2545,7 +2549,7 @@ fn plain_build_uses_the_configured_target() {
         native_text.replace(&setting, "default-target = \"aarch64-unknown-none\""),
     )
     .unwrap();
-    let (code, out, err) = native(&scratch, &["build", "--target", target]);
+    let (code, out, err) = native(&["build", "--target", target]);
     assert_eq!(code, Some(0), "{out}{err}");
 }
 
@@ -5071,8 +5075,10 @@ fn an_import_builds_offline_with_the_sysroot_of_rustup() {
     let rustup = dir.join("rustup");
     let sysroot = rustup.join(format!("toolchains/stable-{triple}"));
     let rustlib = sysroot.join("lib/rustlib");
+    let library = rustlib.join(triple).join("lib");
     fs::create_dir_all(sysroot.join("bin")).unwrap();
-    fs::create_dir_all(&rustlib).unwrap();
+    fs::create_dir_all(&library).unwrap();
+    fs::write(library.join("libcore-none.rlib"), "").unwrap();
     fs::write(
         rustlib.join("multirust-channel-manifest.toml"),
         "manifest-version = \"2\"\n",

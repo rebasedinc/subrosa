@@ -678,8 +678,12 @@ fn a_target_with_no_runner_fails_and_bundles_its_tests() {
     scratch.write("app/src/main.rs", main);
     scratch.write(".gitignore", "/store/\n/target/\n/tools/\n");
     let runner = format!("tools/run{}", std::env::consts::EXE_SUFFIX);
+    let linked = scratch.0.parent().unwrap().join("linked");
+    super::support::linked(&linked, pinned::sysroot(), &["wasm32-unknown-unknown"]);
+    let key = format!("toolchains.{}={}", pinned::channel(), linked.display());
     let told = |scratch: &Scratch, args: &[&str]| {
-        let (code, stdout) = scratch.sr_in("store", &[&["test", "--format", "json"][..], args].concat());
+        let command = ["--set", &key, "test", "--format", "json"];
+        let (code, stdout) = scratch.sr_in("store", &[&command[..], args].concat());
         let units = records(&stdout, "test").into_iter().map(Json::parse);
         let statuses: Vec<String> = units.map(|unit| unit.get("status").text().to_owned()).collect();
         let refused = (diagnostics_of(&stdout).into_iter()).filter(|error| error.get("code").text() == "SR5085");

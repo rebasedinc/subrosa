@@ -695,6 +695,72 @@ fn a_build_takes_the_rustup_sysroot_of_the_locked_release() {
     assert_eq!(found, ["local", pin, pinned::sysroot()]);
 }
 
+/// Contract: a compile depends on each file of the library of its target in a sysroot that `sr` did not install. With no
+/// channel manifest, it depends on the libraries of the compiler too. So the next build compiles with a changed file, and
+/// takes its earlier result when the earlier bytes come back. The run of a build script depends on the library of its
+/// target, which a probe can read. `x.py build` writes a sysroot again in place and often keeps `rustc`. A repair of a
+/// sysroot of rustup keeps `rustc` and the manifest. Catches a key with no library: the build then passes with a crate of
+/// the old library, and a script keeps its old answer. Oracle: rustc, which refuses the crate and the probe when the
+/// library has no item `one`, and the three units of the package: its script, the run of the script, and its library.
+#[test]
+fn a_build_sees_a_changed_library_of_a_sysroot_that_it_did_not_install() {
+    let scratch = Scratch::new("borrowed-library");
+    let dir = scratch.0.parent().unwrap();
+    let (linked, guest) = (dir.join("linked"), "wasm32-unknown-unknown");
+    let host = super::support::linked(&linked, pinned::sysroot(), &[guest]);
+    let bare = "#![feature(no_core)]\n#![no_core]\n";
+    for word in ["one", "two"] {
+        fs::write(dir.join("word.rs"), format!("{bare}pub mod {word} {{}}\n")).unwrap();
+        let mut rustc = Command::new(linked.join("bin").join("rustc"));
+        rustc.args(["--crate-type=rlib", "--target", guest, "word.rs", "-o", word]);
+        assert!(rustc.current_dir(dir).status().unwrap().success());
+    }
+    scratch.root(&["page"], "");
+    scratch.write("page/subrosa.toml", "[package]\nname = \"page\"\n");
+    scratch.write(
+        "page/src/lib.rs",
+        &format!("{bare}extern crate word;\npub use word::one;\n"),
+    );
+    let probe = r##"fn main() {
+    let var = |name| std::env::var(name).unwrap();
+    let source = format!("{}/src/lib.rs", var("CARGO_MANIFEST_DIR"));
+    let mut rustc = std::process::Command::new(var("RUSTC"));
+    rustc.args(["--crate-type=lib", "--emit=metadata", "--target", &var("TARGET"), &source]);
+    let status = rustc.current_dir(var("OUT_DIR")).output().unwrap().status;
+    println!("cargo::warning=found={}", status.success());
+}
+"##;
+    scratch.write("page/build.rs", probe);
+    let library = |target: &str| linked.join(format!("lib/rustlib/{target}/lib/libword.rlib"));
+    let key = format!("toolchains.{}={}", pinned::channel(), linked.display());
+    let build = || scratch.sr(&["--set", &key, "build", "--target", guest]);
+    for manifest in [false, true] {
+        if manifest {
+            let file = "lib/rustlib/multirust-channel-manifest.toml";
+            fs::copy(Path::new(pinned::sysroot()).join(file), linked.join(file)).unwrap();
+        }
+        for (word, code, reused) in [("one", 0, false), ("two", 1, false), ("one", 0, true)] {
+            fs::copy(dir.join(word), library(guest)).unwrap();
+            let built = build();
+            let found = String::from_utf8_lossy(&built.stderr).contains(&format!("found={}", word == "one"));
+            let kept = summary(&built) == "profile=dev · 0 compiled, 3 reused\n";
+            assert_eq!(
+                (built.status.code(), found, kept),
+                (Some(code), true, reused),
+                "{manifest} {word}"
+            );
+        }
+        // The library of the host is in the build script. The channel manifest vouches for the compiler.
+        let driver = linked
+            .join(if cfg!(windows) { "bin" } else { "lib" })
+            .join("librustc_driver-word.so");
+        for file in [library(&host), driver].into_iter().take(if manifest { 1 } else { 2 }) {
+            fs::write(file, manifest.to_string()).unwrap();
+            assert_eq!(summary(&build()), "profile=dev · 3 compiled, 0 reused\n", "{manifest}");
+        }
+    }
+}
+
 /// A glibc floor must exist for the requested architecture. A bad floor used to reach compiler discovery
 /// as part of the triple and could start a download before the failure.
 #[test]
@@ -772,9 +838,14 @@ fn a_link_preview_reports_the_missing_sdk() {
             pinned::channel()
         ),
     );
+    let linked = scratch.0.parent().unwrap().join("linked");
+    super::support::linked(&linked, pinned::sysroot(), &["aarch64-linux-android"]);
+    let key = format!("toolchains.{}={}", pinned::channel(), linked.display());
     let preview = |verb| {
         scratch
             .command(&[
+                "--set",
+                &key,
                 verb,
                 "--offline",
                 "--plan",

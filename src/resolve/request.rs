@@ -39,10 +39,7 @@ impl Query for Request {
         for target in targets {
             let triple = toolchain::portable::split(target)?.0.to_owned();
             if !triples.contains(&triple) {
-                facts.push(
-                    cx.get::<toolchain::Target>(&((*selection).clone(), triple.clone(), None))
-                        .await?,
-                );
+                facts.push(toolchain::probed(cx, &selection, &triple, None).await?);
                 triples.push(triple);
             }
         }

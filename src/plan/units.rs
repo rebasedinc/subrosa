@@ -3637,17 +3637,9 @@ impl Walk {
         e.seq(&unit.features, |e, (feature, _)| e.str(names.text(*feature)));
         e.seq(&unit.cfg, |e, cfg| e.str(names.text(*cfg)));
         e.digest(&self.toolchain);
-        // A toolchain that subrosa installed keys the standard library of the target of the unit.
         let facts = (self.facts.iter()).find(|facts| facts.target == names.text(unit.triple));
-        e.option(facts.and_then(|facts| facts.library.as_ref()), |e, library| {
-            library.archives.gzip.hash.encode(e);
-            // The pinned manifest also identifies the companion rust-mingw archive.
-            if toolchain::portable::mingw(&library.target)
-                && let Some(pin) = &self.selection.pin
-            {
-                pin.manifest.encode(e);
-            }
-        });
+        let library = facts.and_then(|facts| facts.library.as_ref());
+        e.option(library, |e, library| e.digest(&library.digest));
         e.seq(&unit.inputs, |e, input| match *input {
             Input::Link { name, unit } => {
                 e.u8(0);

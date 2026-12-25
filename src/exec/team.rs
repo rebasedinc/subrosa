@@ -117,6 +117,12 @@ pub(super) async fn policy(
             for component in &compiler.installed {
                 identity.str(&component.id());
             }
+        } else {
+            let target = (selection.clone(), compiler.host.clone(), None);
+            let library = &cx.get::<crate::toolchain::Target>(&target).await?.library;
+            identity.option(library.as_ref(), |e, library| e.digest(&library.digest));
+            let libraries = crate::toolchain::compiler_libraries(cx, sysroot).await?;
+            identity.option(libraries.as_ref(), |e, libraries| e.digest(libraries));
         }
         identity.str(&remote.verifier().to_string());
         identity.bytes(pin.manifest.as_bytes());
@@ -146,13 +152,6 @@ pub(super) async fn policy(
                 ) && !entry.name.to_str().is_some_and(|name| name.contains(".so."))
                 {
                     continue;
-                }
-                if !installed {
-                    let Some(value) = *cx.get::<Digest>(&file).await? else {
-                        complete = false;
-                        break;
-                    };
-                    identity.digest(&value);
                 }
                 tools.push(file);
             }

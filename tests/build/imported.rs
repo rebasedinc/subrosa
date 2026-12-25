@@ -397,9 +397,13 @@ fn a_restated_split_layout_keeps_one_compile_of_a_build_and_normal_dependency() 
 /// as its only layout. The build script uses the host layout when the library targets Windows.
 #[test]
 fn an_imported_split_layout_uses_the_compiler_of_each_target() {
-    let (_, sysroot) = old_rustc();
     let scratch = Scratch::new("import-split-target");
-    let ws = scratch.0.join("ws");
+    let (ws, linked) = (scratch.0.join("ws"), scratch.0.join("linked"));
+    let targets = [
+        ("x86_64-pc-windows-msvc", None),
+        ("x86_64-unknown-linux-gnu", Some("unpacked")),
+    ];
+    super::support::linked(&linked, &old_rustc().1, &targets.map(|(target, _)| target));
     scratch.write(
         "ws/Cargo.toml",
         "[workspace]\n[package]\nname='app'\nversion='0.1.0'\nedition='2021'\n\
@@ -409,7 +413,7 @@ fn an_imported_split_layout_uses_the_compiler_of_each_target() {
     scratch.write("ws/build.rs", "fn main() {}\n");
     let sr = |args: &[&str]| {
         let output = scratch
-            .command(&["--set", &format!("toolchains.stable={sysroot}")])
+            .command(&["--set", &format!("toolchains.stable={}", linked.display())])
             .args(args)
             .current_dir(&ws)
             .output()
@@ -418,10 +422,7 @@ fn an_imported_split_layout_uses_the_compiler_of_each_target() {
         String::from_utf8(output.stdout).unwrap()
     };
     sr(&["import"]);
-    for (target, expected) in [
-        ("x86_64-pc-windows-msvc", None),
-        ("x86_64-unknown-linux-gnu", Some("unpacked")),
-    ] {
+    for (target, expected) in targets {
         let plan = sr(&["build", "--plan", "--format", "json", "--target", target]);
         let actions: Vec<_> = records(&plan, "action").into_iter().map(Json::parse).collect();
         for (krate, layout) in [("app", expected), ("build_script_build", Some("packed"))] {

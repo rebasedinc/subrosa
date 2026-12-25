@@ -423,10 +423,12 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR2003",
         summary: "target capability missing",
-        explanation: "An artifact dependency selects a target that lacks its standard library, or the target \
-                      does not support the requested crate type. Install the target's standard library in the \
-                      selected toolchain, or select a target that supports the artifact. subrosa never substitutes \
-                      the host for a requested target.",
+        explanation: "The toolchain has no standard library for a target of the build, or the target of an artifact \
+                      dependency does not support the requested crate type. subrosa stops before the first compile, \
+                      and never substitutes the host for a requested target. For a missing library, the error names \
+                      the toolchain and the target. Run the `rustup target add` command that it gives, or install the \
+                      library in the sysroot that it names. A toolchain that subrosa installs gets each library that \
+                      its channel manifest holds. For a crate type, select a target that supports it.",
     },
     Code {
         code: "SR2004",

@@ -254,21 +254,12 @@ fn a_second_test_run_reuses_each_clean_pass_and_runs_each_changed_case() {
     assert_eq!(repeated, but(&["sleeps"]), "{timed}");
     assert_eq!(explain(&scratch, "sleeps").get("previous").text(), "timeout");
     manifest("two", "slow = 1\n");
-    // A local toolchain whose `rustc` runs the pinned one has another identity. Its shell makes each compile impure on
-    // macOS, so each run links the binary again, and the test checks no later reuse of it.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let bare = scratch.0.join("bare");
-        scratch.write(
-            "bare/bin/rustc",
-            &format!("#!/bin/sh\nexec '{}/bin/rustc' \"$@\"\n", pinned::sysroot()),
-        );
-        fs::create_dir_all(bare.join("lib/rustlib")).unwrap();
-        fs::set_permissions(bare.join("bin/rustc"), fs::Permissions::from_mode(0o755)).unwrap();
-        let key = format!("toolchains.{}={}", pinned::channel(), bare.display());
-        assert_eq!(reused(&["--set", &key], Some("set")), but(&clean));
-    }
+    // A local toolchain whose `rustc` runs the pinned one has another identity.
+    let linked = scratch.0.join("linked");
+    super::support::linked(&linked, pinned::sysroot(), &[]);
+    let key = format!("toolchains.{}={}", pinned::channel(), linked.display());
+    assert_eq!(reused(&["--set", &key], Some("set")), but(&clean));
+    assert_eq!(reused(&["--set", &key], Some("set")), but(&[]));
     // A case that a runner starts keys the identity and the arguments of the runner.
     assert_eq!(scratch.sr(&["build", "-p", "wrap"]).status.code(), Some(0));
     let runner = |mark: &str| {

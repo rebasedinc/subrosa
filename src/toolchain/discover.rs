@@ -80,7 +80,7 @@ pub(crate) async fn trial(cx: &mut Cx<'_>, selected: &Path, selection: &Selectio
     else {
         return Ok(None);
     };
-    let field = |name: &str| (verbose.lines()).find_map(|line| line.strip_prefix(name)?.strip_prefix(": "));
+    let field = |name| super::field(&verbose, name);
     let release = field("release").and_then(|release| crate::format::semver::Version::parse(release).ok());
     let (Some(release), Some(commit), Some(date)) = (release, field("commit-hash"), field("commit-date")) else {
         return Ok(None);
@@ -158,7 +158,7 @@ pub(super) async fn rustup(cx: &mut Cx<'_>, selection: &Selection) -> Result<Opt
         let Ok(verbose) = cx.get::<Probe>(&(located.rustc.clone(), vec!["-vV".into()])).await else {
             continue;
         };
-        let field = |name: &str| (verbose.lines()).find_map(|line| line.strip_prefix(name)?.strip_prefix(": "));
+        let field = |name| super::field(&verbose, name);
         if (field("release"), field("commit-hash"), field("host"))
             != (Some(&*release), Some(&*pin.commit), Some(&*host))
         {

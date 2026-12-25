@@ -25,8 +25,8 @@ pub use channel::{Archive, Archives, Component, component, manifest};
 pub(crate) use channel::{current, published};
 pub use discover::named as locked_rustup_name;
 pub(crate) use discover::{RUSTC, has_local, on_path, trial as rustup_trial};
-pub(crate) use facts::ArtifactName;
-pub use facts::{Facts, Sanitizer, Target};
+pub(crate) use facts::{ArtifactName, probed};
+pub use facts::{Facts, Library, Sanitizer, Target};
 #[cfg(feature = "editor")]
 pub(crate) use install::no_dist;
 pub(crate) use install::{Install, Release, Requested, Sysroot, held, held_by, host};
@@ -37,11 +37,11 @@ use crate::{
     digest::{self, B3, Domain, Encoder, Sha256},
     engine::{
         Cx, Failure, Query, Value,
-        inputs::{self, Digest, DirEntries, EnvOs, PathKind, Probe, RealPath, kind_value, probe},
+        inputs::{self, Digest, DirEntries, EnvOs, PathKind, Probe, RealPath, Tree, kind_value, probe},
     },
     evidence::collected,
     format::{
-        lock,
+        lock, native,
         semver::Version,
         state::{Decoder, Persist, Writer},
     },
@@ -94,6 +94,29 @@ impl Toolchain {
         ["nightly", "dev"]
             .iter()
             .any(|channel| self.release.pre.as_str().starts_with(channel))
+    }
+
+    /// Its name in rustup, which installed it from a dist. `None` for another toolchain.
+    fn rustup(&self) -> Option<std::path::Display<'_>> {
+        let dist = matches!(self.identity.basis, Basis::Local { manifest: Some(_), .. });
+        self.sysroot
+            .file_name()
+            .filter(|_| dist)
+            .map(|name| Path::new(name).display())
+    }
+
+    /// SR2003 for the standard library of `target`, which it lacks.
+    pub(crate) fn lacks(&self, target: &str) -> Diagnostic {
+        let name = match &self.origin {
+            Origin::Installed(name) => return install::lacks(name, "rust-std", target),
+            Origin::Local(name) => name,
+        };
+        let help = match self.rustup() {
+            Some(toolchain) => format!("run `rustup target add {target} --toolchain {toolchain}`"),
+            None => format!("install it in the sysroot `{}`", self.sysroot.display()),
+        };
+        let message = format!("the toolchain `{name}` has no standard library for `{target}`");
+        Diagnostic::error("SR2003", message).help(help)
     }
 
     /// The key of its fact collector and the real path of the library, which the loader reports. `None` while the store
@@ -244,7 +267,7 @@ pub(crate) async fn paths<'f>(
         .installed
         .iter()
         .filter(|component| component.name != "rust-std");
-    let libraries = targets.filter_map(|facts| facts.library.clone());
+    let libraries = targets.filter_map(|facts| facts.library.as_ref()?.component.clone());
     let mut set: Vec<Component> = (installed.cloned().chain(libraries))
         .chain(tools.iter().cloned())
         .collect();
@@ -292,23 +315,18 @@ pub(crate) async fn tool(
             return Ok(Tool::Local(path));
         }
         let name = toolchain.sysroot.display().to_string();
-        let rustup = toolchain.sysroot.join("lib").join("rustlib").join(MANIFEST);
-        let help = match (
-            cx.get::<inputs::PathKind>(&rustup).await?.is_some(),
-            toolchain.sysroot.file_name(),
-        ) {
-            (true, Some(dir)) => {
+        let help = match toolchain.rustup() {
+            Some(dir) => {
                 let tool = if component == "clippy" {
                     "cargo-clippy"
                 } else {
                     component
                 };
                 format!(
-                    "run `rustup component add {component} --toolchain {}` or use `sr toolchain run {tool} -- <args>` for a managed copy",
-                    dir.display()
+                    "run `rustup component add {component} --toolchain {dir}` or use `sr toolchain run {tool} -- <args>` for a managed copy"
                 )
             }
-            _ => format!("install its `{component}` component"),
+            None => format!("install its `{component}` component"),
         };
         return Err(no(&name, help));
     };
@@ -723,9 +741,10 @@ pub enum Basis {
     /// subrosa installed it: the SHA-256 of the gzip archive of its `rustc`, which its channel manifest names.
     Installed(Sha256),
     /// A local toolchain: the digest of its `rustc` binary, and of its distribution manifest. With no
-    /// manifest, the identity says nothing about the compiler libraries, so only this machine can trust it.
+    /// manifest, no other machine can name it, so only this machine can trust it.
     Local {
-        /// The digest of the `rustc` binary.
+        /// The digest of the `rustc` binary. With no manifest, it also covers the libraries of the compiler and
+        /// `lib/rustlib/<host>`, which holds its linker.
         binary: B3,
         /// The digest of the distribution manifest.
         manifest: Option<B3>,
@@ -736,7 +755,7 @@ impl Identity {
     /// The value of the line `name: value` of `rustc -vV`.
     #[must_use]
     pub fn field(&self, name: &str) -> Option<&str> {
-        (self.verbose.lines()).find_map(|line| line.strip_prefix(name)?.strip_prefix(": "))
+        field(&self.verbose, name)
     }
 
     /// The digest of the identity, for a key: equal digests mean equal compilers. Installed toolchain keys use host,
@@ -759,6 +778,44 @@ impl Identity {
             }
         }
     }
+}
+
+/// The value of the line `name: value` of the output `verbose` of `rustc -vV`.
+fn field<'v>(verbose: &'v str, name: &str) -> Option<&'v str> {
+    (verbose.lines()).find_map(|line| line.strip_prefix(name)?.strip_prefix(": "))
+}
+
+/// The digest of the libraries of the compiler in `sysroot`. A sysroot can be `/usr`, so other libraries there stay out.
+pub(crate) async fn compiler_libraries(cx: &mut Cx<'_>, sysroot: &Path) -> Result<Option<B3>, Failure> {
+    let dir = sysroot.join(if cfg!(windows) { "bin" } else { "lib" });
+    let of_compiler = |name: &str| {
+        ["rustc_driver", "LLVM", "std-"]
+            .iter()
+            .any(|library| name.contains(library))
+    };
+    files(cx, dir, of_compiler).await
+}
+
+/// The digest of each file and directory of `dir` whose name `takes` accepts, by name and content. `None` with none.
+async fn files(cx: &mut Cx<'_>, dir: PathBuf, takes: impl Fn(&str) -> bool) -> Result<Option<B3>, Failure> {
+    let entries = cx.get::<DirEntries>(&dir).await?;
+    let (mut e, mut found) = (Encoder::new(Domain::Fingerprint), false);
+    for entry in entries.iter().flatten() {
+        if !takes(&entry.name.to_string_lossy()) {
+            continue;
+        }
+        let path = dir.join(entry.name);
+        let digest = match entry.kind {
+            EntryKind::Dir => *cx.get::<Tree>(&(path, true)).await?,
+            _ => *cx.get::<Digest>(&path).await?,
+        };
+        if let Some(digest) = digest {
+            e.bytes(&native::bytes(entry.name));
+            e.digest(&digest);
+            found = true;
+        }
+    }
+    Ok(found.then(|| e.finish()))
 }
 
 /// Whether Cargo uses development line tables and accepts nightly configuration for this import.
@@ -879,27 +936,33 @@ impl Query for Find {
                 format!("cannot probe `{} -vV`: {reason}", located.rustc.display()),
             )]
         };
+        let release = field(&verbose, "release").and_then(|release| Version::parse(release).ok());
+        let release = release.ok_or_else(|| unreadable("it names no release"))?;
+        let host = field(&verbose, "host").ok_or_else(|| unreadable("it names no host"))?;
+        let host = host.to_owned();
         let basis = match installed.iter().find(|component| component.name == "rustc") {
             Some(rustc) => Basis::Installed(rustc.archives.gzip.hash),
             None => {
                 let binary = *cx.get::<Digest>(&located.rustc).await?;
+                let mut binary = binary.ok_or_else(|| unreadable("the binary does not exist"))?;
                 let manifest = match located.manifest {
                     true => *cx.get::<Digest>(&rustlib.join(MANIFEST)).await?,
                     false => None,
                 };
-                let binary = binary.ok_or_else(|| unreadable("the binary does not exist"))?;
+                // `x.py build` writes the files of a sysroot again in place, and can keep `rustc`.
+                if manifest.is_none() {
+                    let libraries = compiler_libraries(cx, &located.sysroot).await?;
+                    let tools = *cx.get::<Tree>(&(rustlib.join(&host), true)).await?;
+                    let mut e = Encoder::new(Domain::Fingerprint);
+                    e.seq(&[Some(binary), libraries, tools], |e, digest| {
+                        e.option(digest.as_ref(), |e, digest| e.digest(digest))
+                    });
+                    binary = e.finish();
+                }
                 Basis::Local { binary, manifest }
             }
         };
         let identity = Identity { verbose, basis };
-        let release = identity
-            .field("release")
-            .and_then(|release| Version::parse(release).ok());
-        let release = release.ok_or_else(|| unreadable("it names no release"))?;
-        let host = identity
-            .field("host")
-            .ok_or_else(|| unreadable("it names no host"))?
-            .to_owned();
         // rustc writes `unknown` when it was built without a commit.
         let date = identity.field("commit-date").filter(|&date| date != "unknown");
         let components = components.map_or_else(String::new, |bytes| String::from_utf8_lossy(&bytes).into_owned());

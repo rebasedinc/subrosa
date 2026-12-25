@@ -3845,20 +3845,16 @@ fn a_run_of_doctests_asks_for_the_tokens_that_its_last_run_used() {
     scratch.root(&["util"], "");
     let doctest = |name: &str| format!("/// ```\n/// util::{name}();\n/// ```\npub fn {name}() {{}}\n\n");
     scratch.write("util/src/lib.rs", &["a", "b", "c", "d", "e"].map(doctest).concat());
-    let (bare, log) = (scratch.0.join("bare"), scratch.0.join("rustdoc.log"));
-    let rustc = format!("#!/bin/sh\nexec '{}/bin/rustc' \"$@\"\n", pinned::sysroot());
+    let (linked, log) = (scratch.0.join("linked"), scratch.0.join("rustdoc.log"));
+    super::support::linked(&linked, pinned::sysroot(), &[]);
     let rustdoc = format!(
         "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{}/bin/rustdoc' \"$@\"\n",
         log.display(),
         pinned::sysroot()
     );
-    scratch.write("bare/bin/rustc", &rustc);
-    scratch.write("bare/bin/rustdoc", &rustdoc);
-    for tool in ["rustc", "rustdoc"] {
-        fs::set_permissions(bare.join("bin").join(tool), fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    fs::create_dir_all(bare.join("lib/rustlib")).unwrap();
-    let key = format!("toolchains.{}={}", pinned::channel(), bare.display());
+    scratch.write("linked/bin/rustdoc", &rustdoc);
+    fs::set_permissions(linked.join("bin/rustdoc"), fs::Permissions::from_mode(0o755)).unwrap();
+    let key = format!("toolchains.{}={}", pinned::channel(), linked.display());
     let test = || {
         fs::remove_file(&log).unwrap_or_default();
         let output = scratch.sr(&["--set", &key, "--set", "jobs=5", "test"]);

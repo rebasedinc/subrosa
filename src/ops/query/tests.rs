@@ -794,10 +794,12 @@ impl Scratch {
     }
 
     /// A fake toolchain in `dir`. Its rustc logs calls to `bin/rustc.runs` and reports `release` through `-vV`.
-    /// `lib/rustlib` contains a distribution manifest and `components`. `--print cfg --target <t>` prints the file
-    /// `bin/rustc.<t>`.
+    /// `lib/rustlib` contains a distribution manifest, `components`, and the library of the host. `--print cfg --target <t>`
+    /// prints the file `bin/rustc.<t>`.
     fn toolchain(&self, dir: &str, release: &str, components: &str) -> PathBuf {
         self.write(&format!("{dir}/lib/rustlib/multirust-channel-manifest.toml"), dir);
+        let library = "lib/rustlib/x86_64-unknown-test/lib/libcore-fixture.rlib";
+        self.write(&format!("{dir}/{library}"), "");
         self.write(&format!("{dir}/lib/rustlib/components"), components);
         let printed = verbose(release).replace('\n', "\\n");
         let facts = "while IFS= read -r line; do printf '%s\\n' \"$line\"; done < \"$0.$4\"; printf '___\\noff\\npacked\\nunpacked\\n'";
@@ -1144,33 +1146,30 @@ fn artifact_files_require_the_selected_targets_libraries() {
     scratch.write("opt/rust/bin/rustc.wasm32-unknown-unknown", "target_family=\"wasm\"\n");
     let library = "opt/rust/lib/rustlib/wasm32-unknown-unknown/lib";
     let dir = scratch.root.join(library);
-    let script = fs::read_to_string(&rustc).unwrap();
-    let file_name = format!(
-        "if [ \"$1\" = - ]; then printf '___.wasm\\n%s\\n' '{}'; exit; fi\n",
-        dir.display()
-    );
-    scratch.script("opt/rust/bin/rustc", &format!("{file_name}{script}"));
     let sysroot = rustc.parent().unwrap().parent().unwrap().display().to_string();
     scratch.set.push(("toolchains.stable".to_owned(), sysroot));
+    let script = fs::read_to_string(&rustc).unwrap();
+    let named = |file: &str| {
+        let named = format!("if [ \"$1\" = - ]; then printf '%s' '{file}'; exit; fi\n{script}");
+        scratch.script("opt/rust/bin/rustc", &named);
+    };
+    named("___.wasm\n");
     let request = crate::plan::Request {
         kinds: vec![crate::project::CrateKind::Bin],
         ..crate::plan::Request::default()
     };
     let failure = || {
-        let errors = rt::Runtime::new()
+        rt::Runtime::new()
             .unwrap()
             .run(async |runtime| super::plan(runtime, &scratch.request(), &request, Mode::Check).await)
             .result
-            .unwrap_err();
-        errors
-            .into_iter()
-            .map(|error| (error.code, error.message.clone()))
-            .collect::<Vec<_>>()
+            .unwrap_err()
     };
-    let missing = [(
+    let missing = [Diagnostic::error(
         "SR2003",
-        "the selected toolchain lacks `target:wasm32-unknown-unknown`".to_owned(),
-    )];
+        "the toolchain `stable` has no standard library for `wasm32-unknown-unknown`",
+    )
+    .help("run `rustup target add wasm32-unknown-unknown --toolchain rust`")];
     assert_eq!(failure(), missing);
     for name in ["libcore-fixture.so", "libother-fixture.rlib"] {
         scratch.write(&format!("{library}/{name}"), "");
@@ -1185,20 +1184,10 @@ fn artifact_files_require_the_selected_targets_libraries() {
     );
     fs::remove_file(dir.join("libcore-fixture.rlib")).unwrap();
     assert_eq!(failure(), missing);
-    for response in [
-        String::new(),
-        "___.wasm\nrelative\n".to_owned(),
-        format!("../___.wasm\n{}\n", dir.display()),
-        format!("___.wasm\n{}\nextra\n", dir.display()),
-    ] {
-        scratch.script(
-            "opt/rust/bin/rustc",
-            &format!("if [ \"$1\" = - ]; then printf '%s' '{response}'; exit; fi\n{script}"),
-        );
-        assert_eq!(
-            failure(),
-            [("SR2002", "rustc prints an invalid artifact file name".to_owned())]
-        );
+    for file in ["web.wasm\n", "../___.wasm\n", "___.wasm\nextra\n"] {
+        named(file);
+        let invalid = "rustc prints an invalid artifact file name";
+        assert_eq!(failure(), [Diagnostic::error("SR2002", invalid)]);
     }
 }
 
@@ -1235,7 +1224,7 @@ fn a_cdylib_that_is_not_the_library_is_a_root_only_on_request() {
         ("quiet/src/lib.rs", ""),
     ]);
     scratch.write("opt/rust/bin/rustc.wasm32-unknown-unknown", "target_family=\"wasm\"\n");
-    install(&scratch, "wasm32-unknown-unknown", ".wasm");
+    suffixed(&scratch, ".wasm");
     let artifact = "app/web Cdylib Target wasm32-unknown-unknown [] <- []";
     let built = [
         "app/app Bin Target x86_64-unknown-test [] <- [file web=web]",
@@ -1418,11 +1407,22 @@ fn vendored(scratch: &Scratch, dir: &str, name: &str, features: &str, rest: &str
 }
 
 /// A scratch project with a fake toolchain on `PATH`, whose host `x86_64-unknown-test` is a Unix target and whose
-/// `thumbv7em-none-eabi` is not.
+/// `thumbv7em-none-eabi` is not. The toolchain holds the library of each target that a test names.
 #[cfg(unix)]
 fn planning(files: &[(&str, &str)]) -> Scratch {
     let mut scratch = Scratch::new(files);
     scratch.toolchain("opt/rust", "1.90.0", "");
+    for target in [
+        "aarch64-apple-darwin",
+        "aarch64-apple-ios",
+        "aarch64-unknown-linux-gnu",
+        "thumbv7em-none-eabi",
+        "wasm32-unknown-unknown",
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu",
+    ] {
+        scratch.write(&format!("opt/rust/lib/rustlib/{target}/lib/libcore-fixture.rlib"), "");
+    }
     scratch.write(
         "opt/rust/bin/rustc.x86_64-unknown-test",
         "target_family=\"unix\"\nunix\n",
@@ -1433,16 +1433,11 @@ fn planning(files: &[(&str, &str)]) -> Scratch {
     scratch
 }
 
-/// Installs `target` in the toolchain of [`planning`]: its `core`, and `___<suffix>` as the name of each artifact file.
+/// Makes the toolchain of [`planning`] name each artifact file `___<suffix>`.
 #[cfg(unix)]
-fn install(scratch: &Scratch, target: &str, suffix: &str) {
-    let library = format!("opt/rust/lib/rustlib/{target}/lib");
-    scratch.write(&format!("{library}/libcore-fixture.rlib"), "");
+fn suffixed(scratch: &Scratch, suffix: &str) {
     let script = fs::read_to_string(scratch.root.join("opt/rust/bin/rustc")).unwrap();
-    let named = format!(
-        "if [ \"$1\" = - ]; then printf '___{suffix}\\n%s\\n' '{}'; exit; fi\n",
-        scratch.root.join(library).display()
-    );
+    let named = format!("if [ \"$1\" = - ]; then printf '___{suffix}\\n'; exit; fi\n");
     scratch.script("opt/rust/bin/rustc", &format!("{named}{script}"));
 }
 
@@ -2037,7 +2032,7 @@ fn each_product_of_a_package_takes_its_own_context() {
         ("nested/src/inner.rs", ""),
     ]);
     let (host, guest) = ("x86_64-unknown-test", "thumbv7em-none-eabi");
-    install(&scratch, guest, "");
+    suffixed(&scratch, "");
     let request = |package: &str, kind: CrateKind| Request {
         packages: vec![package.to_owned()],
         kinds: vec![kind],
@@ -2800,7 +2795,7 @@ fn a_plan_for_an_undeclared_target_is_ts4005() {
     let package = "[package]\nname = \"gen\"\nversion = \"1.0.0\"\nedition = \"2021\"\n";
     scratch.write("vendor/gen/Cargo.toml", package);
     scratch.write("vendor/gen/src/main.rs", "");
-    install(&scratch, "thumbv7em-none-eabi", "");
+    suffixed(&scratch, "");
     let undeclared = |target: &str| ("SR4005", format!("`{target}` is not in `[toolchain] targets`"));
     assert_eq!(errors(&scratch, &Plan::default()), [undeclared("x86_64-unknown-test")]);
     let thumb = Plan {

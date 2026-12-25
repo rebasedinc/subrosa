@@ -31,5 +31,6 @@ A 2.44 build can require older symbols. Test the executable on the systems you d
 | WASI module | `sr build --target wasm32-wasip1` |
 | Windows x64 executable | `sr build -r --target x86_64-pc-windows-gnu` |
 
+On `SR2003`, the selected toolchain has no standard library for the target. Run the command in the error.
 On `SR4031`, check the version suffix, linker override and [target requirements](target-support.md).
 Use a plain triple for a custom linker. A plain triple does not enforce the glibc limit.

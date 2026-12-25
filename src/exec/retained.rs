@@ -134,7 +134,7 @@ fn bind(
         if let Some((_, facts)) = (lowering.facts.iter()).find(|(triple, _)| *triple == units.units[unit].triple)
             && let Some(library) = &facts.library
         {
-            components.bytes(library.archives.gzip.hash.as_bytes());
+            components.digest(&library.digest);
         }
         let collector = lowering.clippy.as_ref().filter(|_| lowering.runs_clippy(unit));
         record.producer = Some(Producer {

@@ -192,6 +192,8 @@ pub trait Sink {
     fn var(&mut self, name: &str, value: Arg<'_>);
     /// Binds the selected compiler backend to a key. Process arguments already select the library.
     fn backend(&mut self, _identity: &B3, _file: &B3) {}
+    /// Binds a standard library that the `rustc` of a build script reads to the key of its run.
+    fn library(&mut self, _digest: &B3) {}
     /// The variable `name` that the invocation key omits, or `None` when unset.
     /// Compiler dep-info identifies named reads. The run of a build script keys each variable that it gets.
     fn unkeyed(&mut self, name: &str, value: Option<&str>) {
@@ -1537,6 +1539,12 @@ impl Lowering {
         let u = &units.units[consumer.index()];
         let codegen = &units.codegen[u.codegen.index()];
         let facts = self.facts(u);
+        for library in [&self.facts[0].1, facts]
+            .into_iter()
+            .filter_map(|facts| facts.library.as_ref())
+        {
+            out.sink.library(&library.digest);
+        }
         self.file(units, names, build.index(), false, |file| {
             out.program(Symbol::Output(build.raw()), file)
         });

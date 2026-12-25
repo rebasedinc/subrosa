@@ -28,6 +28,8 @@ Run Subrosa on save in a native workspace that rust-analyzer already loads.
 [The save command](https://rust-analyzer.github.io/book/configuration.html#rust-analyzercheckoverridecommand) receives the absolute file path.
 Other rust-analyzer tasks can still invoke Cargo.
 
+To format with `sr fmt` when you save, add [this setting](use-the-editor.md#format-with-rust-analyzer) too.
+
 If checks stop working, restore the previous setting. Run `sr editor check` with the same path to inspect the error.
 
 To replace rust-analyzer with the Subrosa editor, follow [Use the Subrosa editor (preview)](use-the-editor.md).

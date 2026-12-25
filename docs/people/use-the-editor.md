@@ -60,6 +60,31 @@ To try the native formatter (preview), set `engine = "native"` under `[format]` 
 It needs no rustfmt and reads the stable settings of `rustfmt.toml`. The nightly settings `imports_granularity` and `group_imports` work with each toolchain.
 `SR8202` names a setting that it does not support and gives the next step.
 
+## Format with rust-analyzer
+
+If you keep rust-analyzer, let it run `sr fmt` when you save. Without this setting it runs rustfmt, whatever engine the project selects.
+`sr fmt --check` can then reject a file that the editor just formatted.
+
+1. Add the setting to the project, so that each person gets it.
+
+   | Editor | File | Setting |
+   | --- | --- | --- |
+   | VS Code, Cursor | `.vscode/settings.json` | `"rust-analyzer.rustfmt.overrideCommand": ["sr", "fmt", "--stdin", "."]` |
+   | Zed | `.zed/settings.json` | `"lsp": {"rust-analyzer": {"initialization_options": {"rustfmt": {"overrideCommand": ["sr", "fmt", "--stdin", "."]}}}}` |
+   | Helix | `.helix/languages.toml` | `overrideCommand = ["sr", "fmt", "--stdin", "."]` under `[language-server.rust-analyzer.config.rustfmt]` |
+   | Neovim | `.nvim.lua` | `vim.lsp.config('rust_analyzer', { settings = { ['rust-analyzer'] = { rustfmt = { overrideCommand = { 'sr', 'fmt', '--stdin', '.' } } } } })` |
+
+2. Turn on format on save. In VS Code and Cursor, add `"editor.formatOnSave": true` to the same file. Zed and Helix format Rust files by default.
+   In Neovim, call `vim.lsp.buf.format()` before each write. Also set `vim.o.exrc = true`, and allow `.nvim.lua` when Neovim asks.
+3. Restart the language server. Save a file with a wrong layout, then run `sr fmt --check`.
+
+rust-analyzer starts the command in the directory of the file. `.` therefore selects the crate and its `rustfmt.toml`.
+
+- If a save changes nothing, run `sr fmt --check` in the terminal. It gives the reason, such as a syntax error or `SR8202`.
+- In a Cargo project without a `subrosa.toml`, the command gives an error (`SR1010`). So keep this setting out of your personal settings.
+- With this setting, rust-analyzer does not format a selection. `sr lsp` does.
+- A `rust-analyzer.toml` does not replace the setting. Until the project is loaded, rust-analyzer ignores it and runs rustfmt.
+
 ## Limits of the preview
 
 - Navigation, hover, signature help and inlay hints come from the last saved check. Until the next save, a name that an

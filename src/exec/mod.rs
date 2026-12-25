@@ -646,22 +646,23 @@ async fn receipts(cx: &mut Cx<'_>, exec: &Exec<'_>, previous: Option<&Outcome>) 
     cx.runtime().blocking(0, write).await;
 }
 
-/// The `rustc` and the sysroot of the actions `lowering` of the project at `root`: the view of an installed toolchain
-/// holds the standard library of each target, and each standard library and component that the root `[toolchain]`
-/// declares.
+/// The `rustc` and the sysroot of `toolchain`, the compiler at `at` of the actions `lowering` of the project at `root`:
+/// the view of an installed toolchain holds the standard library of each target. That of the request also holds each
+/// standard library and component that the root `[toolchain]` declares.
 async fn view(
     cx: &mut Cx<'_>,
     (root, request): (&Root, &Request),
     (units, lowering): (&Units, &Lowering),
+    (at, toolchain): (usize, &crate::toolchain::Toolchain),
 ) -> Result<(PathBuf, PathBuf), Failure> {
-    let selection = request.selection(cx, root).await?;
-    let toolchain = cx.get::<crate::toolchain::Find>(&selection).await?;
+    let compiler = &lowering.compilers[at];
     let outline = cx.get::<project::Load>(root).await?;
-    let settings = outline.settings.toolchain.as_ref();
+    let settings = outline.settings.toolchain.as_ref().filter(|_| at == 0);
     let mut mingw = None;
     let link = if let Some(name) = request.target.as_deref()
         && let Some((_, u)) = units.units.iter().enumerate().find(|(i, u)| {
             u.role == crate::plan::Role::Target
+                && u.compiler == compiler.name
                 && !lowering.checks(*i)
                 && (u.harness
                     || u.crate_types
@@ -683,11 +684,11 @@ async fn view(
     } else {
         None
     };
-    let tools = crate::toolchain::declared(cx, (&selection, &toolchain), settings, mingw).await?;
-    let targets = lowering.targets().map(|(_, facts)| facts);
-    let (rustc, sysroot) = crate::toolchain::paths(cx, &toolchain, targets, &tools).await?;
+    let tools = crate::toolchain::declared(cx, (&compiler.selection, toolchain), settings, mingw).await?;
+    let targets = compiler.facts.iter().map(|(_, facts)| facts);
+    let (rustc, sysroot) = crate::toolchain::paths(cx, toolchain, targets, &tools).await?;
     if let Some(name) = link {
-        crate::toolchain::portable::prepare(cx, &toolchain, &rustc, name).await?;
+        crate::toolchain::portable::prepare(cx, toolchain, &rustc, name).await?;
     }
     Ok((rustc, sysroot))
 }
@@ -700,8 +701,6 @@ async fn executor<'p>(
     (units, lowering): (&'p Units, &'p Lowering),
 ) -> Result<Exec<'p>, Failure> {
     utf8(&project::real(cx, root).await?)?;
-    let toolchain = request.toolchain(cx, root).await?;
-    let mut compiler = Compiler::of(&toolchain, view(cx, (root, request), (units, lowering)).await?);
     if lowering.clippy.as_ref().is_some_and(|clippy| !clippy.config) {
         let dir = Path::new(store).join(crate::store::EMPTY);
         let empty = move || -> std::io::Result<()> {
@@ -737,17 +736,29 @@ async fn executor<'p>(
         let help = format!("run `{command}` with no `--profile`, or name a profile that inherits `{builtin}`");
         return Err(vec![Diagnostic::error("SR4026", message).help(help)]);
     }
-    if instrumented {
-        coverage::runtime(cx, (units, &compiler.sysroot)).await?;
+    let (mut compilers, mut toolchains) = (Vec::new(), Vec::new());
+    for (at, lowered) in lowering.compilers.iter().enumerate() {
+        let toolchain = cx.get::<crate::toolchain::Find>(&lowered.selection).await?;
+        let paths = view(cx, (root, request), (units, lowering), (at, &toolchain)).await?;
+        let mut compiler = Compiler::of(&toolchain, paths);
+        if lowered.collector.is_some() {
+            compiler.collector = toolchain.collector(cx).await?.map(|(_, library)| library);
+        }
+        compiler.system_doctest_linker = reuse
+            && toolchain.host == "x86_64-unknown-linux-gnu"
+            && (toolchain.release.major, toolchain.release.minor) >= (1, 90);
+        compilers.push(compiler);
+        toolchains.push(toolchain);
     }
-    if lowering.compilers[0].collector.is_some() {
-        compiler.collector = toolchain.collector(cx).await?.map(|(_, library)| library);
+    // The coverage of a request is that of one compiler, and so are its pages.
+    let covered = |unit: &&crate::plan::Unit| units.codegen[unit.codegen.index()].coverage;
+    if let Some(unit) = units.units.iter().find(covered) {
+        coverage::runtime(cx, (units, &compilers[lowering.compiler_at(unit)].sysroot)).await?;
     }
-    compiler.system_doctest_linker = reuse
-        && toolchain.host == "x86_64-unknown-linux-gnu"
-        && (toolchain.release.major, toolchain.release.minor) >= (1, 90);
-    let team = team::policy(cx, &toolchain, &compiler.sysroot, (root, request)).await?;
-    let mut exec = scope(cx, (root, request, store), (units, lowering), vec![compiler]).await?;
+    let documented = (lowering.steps.first()).map_or(0, |step| lowering.compiler_at(&units.units[step.unit.index()]));
+    let toolchain = &toolchains[documented];
+    let team = team::policy(cx, &toolchains[0], &compilers[0].sysroot, (root, request)).await?;
+    let mut exec = scope(cx, (root, request, store), (units, lowering), compilers).await?;
     exec.team = team;
     // rust-lang/rust#159415 added the metadata flags on 2026-07-17, during the 1.99 release cycle.
     exec.doc_parts = toolchain.nightly()
@@ -773,7 +784,8 @@ async fn executor<'p>(
             return Err(vec![refused]);
         }
     }
-    let doctests = (toolchain.capabilities.each()).any(|(name, has)| has && name == "test-runtool");
+    let doctests = (toolchains.iter())
+        .all(|toolchain| (toolchain.capabilities.each()).any(|(name, has)| has && name == "test-runtool"));
     exec.runners = runner::runners(lowering, &outline.settings.targets, doctests);
     exec.corpora = runner::corpora(cx, root, (units, &exec.tests)).await?;
     // One input runs in one fuzz crate. A name that the crates of two root packages hold is
@@ -1009,20 +1021,21 @@ impl Query for Severity {
     async fn compute(cx: &mut Cx<'_>, (root, request, mode): &Self::Key) -> Result<Vec<(u32, Lints)>, Failure> {
         let units = cx.get::<Plan>(&Plan::key(root, request, *mode)).await?;
         let lowering = cx.get::<Lowered>(&(root.clone(), request.clone(), *mode)).await?;
-        let mut groups = String::new();
-        if lowering.denies_lints() {
-            let toolchain = request.toolchain(cx, root).await?;
-            let mut compilers = vec![toolchain.rustc.clone()];
+        let mut groups = vec![String::new(); lowering.compilers.len()];
+        let denies = lowering.denies_lints();
+        for (compiler, groups) in (lowering.compilers.iter().zip(&mut groups)).filter(|_| denies) {
+            let toolchain = cx.get::<crate::toolchain::Find>(&compiler.selection).await?;
+            let mut programs = vec![toolchain.rustc.clone()];
             if !lowering.steps.is_empty() {
-                compilers.push(
+                programs.push(
                     toolchain
                         .sysroot
                         .join("bin")
                         .join(format!("rustdoc{}", std::env::consts::EXE_SUFFIX)),
                 );
             }
-            for compiler in compilers {
-                let help = cx.get::<Probe>(&(compiler, vec!["-W".into(), "help".into()])).await?;
+            for program in programs {
+                let help = cx.get::<Probe>(&(program, vec!["-W".into(), "help".into()])).await?;
                 // The groups of rustc, then those of a driver, after its own lints.
                 for heading in ["Lint groups provided by rustc:", "Lint groups loaded by this crate:"] {
                     if let Some((_, table)) = help.split_once(heading) {

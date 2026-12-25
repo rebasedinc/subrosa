@@ -208,9 +208,23 @@ impl Locked {
 }
 
 /// Counts installed components of `root`'s build toolchain for host builds, and for the declared targets, standard
-/// libraries, and components in `outline`. Gives zero for a toolchain that subrosa does not install.
+/// libraries, and components in `outline`, and those of each compiler that a lock domain names. Gives zero for a
+/// toolchain that subrosa does not install.
 async fn components(cx: &mut Cx<'_>, root: &Root, outline: &project::Outline) -> Result<usize, Failure> {
-    let toolchain = project::toolchain(cx, root).await?;
+    let settings = outline.settings.toolchain.as_ref();
+    let targets = settings.into_iter().flat_map(|settings| &settings.targets);
+    let targets: Vec<&str> = targets
+        .chain(&outline.settings.default_target)
+        .map(String::as_str)
+        .collect();
     let selection = cx.get::<Selected>(root).await?;
-    toolchain::acquire(cx, &toolchain, &selection, &outline.settings).await
+    let toolchain = project::toolchain(cx, root).await?;
+    let mut count = toolchain::acquire(cx, (&selection, &toolchain), settings, &targets).await?;
+    for domain in 1..outline.domains.len() {
+        if let Some(selection) = &*cx.get::<project::DomainCompiler>(&(root.clone(), domain)).await? {
+            let toolchain = cx.get::<toolchain::Find>(selection).await?;
+            count += toolchain::acquire(cx, (selection, &toolchain), None, &targets).await?;
+        }
+    }
+    Ok(count)
 }

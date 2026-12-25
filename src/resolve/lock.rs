@@ -818,7 +818,9 @@ async fn lock_toolchain(
     read: Option<&Read>,
     inputs: &mut Lock,
 ) -> Result<Option<Version>, Failure> {
-    let selection = cx.get::<project::Selected>(root).await?;
+    let selected = cx.get::<project::Selected>(root).await?;
+    let named = cx.get::<project::DomainCompiler>(&(root.clone(), domain)).await?;
+    let selection = (*named).as_ref().unwrap_or(&selected);
     if domain == 0 {
         let sides = sides(read);
         for (bound, _) in &reached.bounds {
@@ -836,28 +838,30 @@ async fn lock_toolchain(
             None => None,
         }
         .map(Box::new);
-        inputs.build = selection.pin.clone().map(Box::new);
-        if let Some(Update { names, .. }) = update
-            && names.is_empty()
+        if let Some(Role::Nightly(input)) = nightly
+            && update.is_some_and(|update| update.names.is_empty())
+            && let Some(held) = inputs.nightly.take()
         {
-            let channel = selection.channel.as_deref().unwrap_or("stable");
-            inputs.build = updated(cx, (channel, selection.pin.clone())).await?.map(Box::new);
-            if let Some(Role::Nightly(input)) = nightly
-                && let Some(held) = inputs.nightly.take()
-            {
-                inputs.nightly = updated(cx, (input, Some(*held))).await?.map(Box::new);
-            }
+            inputs.nightly = updated(cx, (input, Some(*held))).await?.map(Box::new);
         }
     }
-    let compiler = if selection.pin.is_none() && crate::toolchain::has_local(cx, &selection).await? {
-        Some(cx.get::<crate::toolchain::Find>(&selection).await?)
+    if domain == 0 || named.is_some() {
+        inputs.build = selection.pin.clone().map(Box::new);
+        if update.is_some_and(|update| update.names.is_empty()) {
+            let channel = selection.channel.as_deref().unwrap_or("stable");
+            inputs.build = updated(cx, (channel, selection.pin.clone())).await?.map(Box::new);
+        }
+    }
+    let compiler = if selection.pin.is_none() && crate::toolchain::has_local(cx, selection).await? {
+        Some(cx.get::<crate::toolchain::Find>(selection).await?)
     } else {
         None
     };
-    let release = match domain {
-        0 => inputs.build.as_ref().map(|build| &build.release),
-        _ => selection.pin.as_ref().map(|pin| &pin.release),
-    }
+    let release = (inputs
+        .build
+        .as_deref()
+        .or(selection.pin.as_ref())
+        .map(|pin| &pin.release))
     .or_else(|| compiler.as_ref().map(|compiler| &compiler.release));
     if domain == 0 {
         let highest = (request.roots.iter())
@@ -2275,10 +2279,10 @@ pub(crate) fn span(bytes: &[u8], path: &str) -> Option<std::ops::Range<usize>> {
 }
 
 /// The members that each `rust-version` of the project reaches: each member that states it, and each
-/// member that a reached member reaches through one edge, also in another domain. Such an edge is a member edge, a path
-/// edge, or a requirement that a root `[patch]` gives to a member, of the member or of a path package outside the
-/// workspace that its path edges reach. A package outside the workspace can also depend on a member that a root
-/// `[patch]` gives. The solve of the bound adds such a member ([`Reach::joined`]).
+/// member that a reached member reaches through one edge, also in another domain with no compiler of its own. Such an
+/// edge is a member edge, a path edge, or a requirement that a root `[patch]` gives to a member, of the member or of a
+/// path package outside the workspace that its path edges reach. A package outside the workspace can also depend on a
+/// member that a root `[patch]` gives. The solve of the bound adds such a member ([`Reach::joined`]).
 struct Reach {
     /// Each `rust-version` of the project, in order, with each member that it reaches: the index of its domain, and its
     /// place in the request of that domain, sorted.
@@ -2486,6 +2490,8 @@ async fn reach(cx: &mut Cx<'_>, root: &Root, outline: &project::Outline) -> Resu
                 queue.push(cx.get::<project::Dependency>(&(root.dir.clone(), dir)).await?);
             }
         }
+        // A domain with its own compiler builds its files with it for each user.
+        to.retain(|&(of, _)| of == domain || outline.domains[of].toolchain.is_none());
         reach.edges.insert((domain, member), to);
     }
     for bound in bounds {
@@ -2971,16 +2977,17 @@ async fn read_lock(cx: &mut Cx<'_>, path: &Path) -> Result<Option<Arc<crate::sys
     }
 }
 
-/// The build toolchain record for project `root` with `[toolchain] channel` of `channel`.
-/// Uses `subrosa.lock` while its channel matches. Chooses the newer merge side, or otherwise the channel manifest record
-/// in the lent dist. `None` with neither, and for a channel that names no manifest. The errors of [`Role::published`].
+/// The build toolchain record for the channel `channel` of the lock `file` of the project at `root`: that of the project
+/// in `subrosa.lock`, or that of a domain in its own lock. Uses the lock while its channel matches. Chooses the newer merge
+/// side, or otherwise the channel manifest record in the lent dist. `None` with neither, and for a channel that names no
+/// manifest. The errors of [`Role::published`].
 pub(crate) async fn pinned(
     cx: &mut Cx<'_>,
     root: &Root,
+    file: &str,
     channel: Option<&str>,
 ) -> Result<Option<lock::Toolchain>, Failure> {
-    let file = file(0, "");
-    let read = read_lock(cx, &root.native().join(&file))
+    let read = read_lock(cx, &root.native().join(file))
         .await?
         .as_deref()
         .map(|bytes| lock::read(bytes));
@@ -2998,7 +3005,7 @@ pub(crate) async fn pinned(
             return Ok(Some(pin.clone()));
         }
     }
-    role.published(cx, (root, &file), &sides).await
+    role.published(cx, (root, file), &sides).await
 }
 
 fn sides(read: Option<&Read>) -> Vec<&Lock> {

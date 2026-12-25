@@ -39,9 +39,14 @@ impl Query for Retained {
     ) -> Result<Self::Value, Failure> {
         let units = cx.get::<Plan>(&Plan::key(root, request, *mode)).await?;
         let lowering = cx.get::<Lowered>(&(root.clone(), request.clone(), *mode)).await?;
-        let toolchain = request.toolchain(cx, root).await?;
-        let compiler = Compiler::of(&toolchain, (toolchain.rustc.clone(), toolchain.sysroot.clone()));
-        let mut exec = scope(cx, (root, request, store), (&units, &lowering), vec![compiler]).await?;
+        let mut toolchains = Vec::with_capacity(lowering.compilers.len());
+        for compiler in &lowering.compilers {
+            toolchains.push(cx.get::<crate::toolchain::Find>(&compiler.selection).await?);
+        }
+        let compilers = (toolchains.iter())
+            .map(|toolchain| Compiler::of(toolchain, (toolchain.rustc.clone(), toolchain.sysroot.clone())))
+            .collect();
+        let mut exec = scope(cx, (root, request, store), (&units, &lowering), compilers).await?;
         let mut records = records(&units, &exec.names.read());
         // Each producer comes before its consumers, and each build-script run after its compile.
         let inputs: Vec<_> = (0..lowering.len()).map(|index| lowering.needs(&units, index)).collect();
@@ -85,7 +90,7 @@ impl Query for Retained {
                 bind(
                     &mut records[unit],
                     (&units, &exec.names.read(), unit),
-                    (&toolchain, &lowering),
+                    (&toolchains[lowering.compiler_at(&units.units[unit])], &lowering),
                     (reused.key, reused.done.observed, reused.tree),
                 );
             }

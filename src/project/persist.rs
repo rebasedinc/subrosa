@@ -781,6 +781,7 @@ impl Persist for Bucket {
 persist!(Domain {
     root,
     name,
+    toolchain,
     requirements
 });
 
@@ -923,6 +924,7 @@ persist!(PackageDraft {
 persist!(DomainDraft {
     name,
     root,
+    toolchain,
     members,
     requirements
 });

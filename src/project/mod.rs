@@ -147,6 +147,8 @@ pub struct Domain {
     pub root: Option<String>,
     /// `default` for the workspace's own, otherwise the `[domains.<name>]` name.
     pub name: String,
+    /// The channel of its own compiler. `None` for that of the project.
+    pub toolchain: Option<String>,
     /// Its shared requirements: `[workspace.deps]`, or the domain's `deps`.
     pub requirements: Vec<Requirement>,
 }
@@ -1718,6 +1720,31 @@ impl Query for Selected {
     }
 }
 
+/// The compiler that a lock domain names, with the record of its own lock. `None` for a domain that takes the compiler
+/// of the project.
+#[derive(Debug)]
+pub struct DomainCompiler;
+
+impl Query for DomainCompiler {
+    const NAME: &'static str = "DomainCompiler";
+    type Key = (Root, usize);
+    type Value = Option<toolchain::Selection>;
+
+    async fn compute(cx: &mut Cx<'_>, (root, domain): &(Root, usize)) -> Result<Self::Value, Failure> {
+        let outline = cx.get::<Load>(root).await?;
+        let named = &outline.domains[*domain];
+        let Some(channel) = &named.toolchain else {
+            return Ok(None);
+        };
+        let file = crate::resolve::file(*domain, &named.name);
+        Ok(Some(toolchain::Selection {
+            channel: Some(channel.clone()),
+            pin: crate::resolve::pinned(cx, root, &file, Some(channel)).await?,
+            ..toolchain::Selection::default()
+        }))
+    }
+}
+
 async fn selection(
     cx: &mut Cx<'_>,
     root: &Root,
@@ -1752,7 +1779,7 @@ async fn selection(
         selection.rustup = toolchain::rustup_trial(cx, Path::new(selected), &selection).await?;
     }
     if selection.rustup.is_none() {
-        selection.pin = crate::resolve::pinned(cx, root, selection.channel.as_deref()).await?;
+        selection.pin = crate::resolve::pinned(cx, root, crate::LOCK, selection.channel.as_deref()).await?;
         if selection.channel.is_none()
             && let Some(pin) = &selection.pin
             && pin.channel != "stable"
@@ -1814,6 +1841,7 @@ pub const QUERIES: &[Kind] = &[
     Kind::of::<Executable>(),
     Kind::of::<Probe>(),
     Kind::of::<Selected>(),
+    Kind::of::<DomainCompiler>(),
     Kind::of::<crate::resolve::Stable>(),
     Kind::of::<toolchain::Find>(),
     Kind::of::<toolchain::inventory::Borrowed>(),
@@ -2638,6 +2666,7 @@ impl Query for Load {
         let mut domains = vec![Domain {
             root: None,
             name: "default".to_owned(),
+            toolchain: None,
             requirements: draft.requirements.clone(),
         }];
         for domain in draft.workspace.iter().flat_map(|workspace| &workspace.domains) {
@@ -2657,6 +2686,7 @@ impl Query for Load {
             domains.push(Domain {
                 root: domain.root.clone(),
                 name: domain.name.clone(),
+                toolchain: domain.toolchain.clone(),
                 requirements: domain.requirements.clone(),
             });
         }

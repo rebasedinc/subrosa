@@ -507,6 +507,8 @@ pub struct Lowering {
 pub(crate) struct Compiler {
     /// The compiler, as [`Unit::compiler`] names it.
     pub(crate) name: usize,
+    /// What selects it.
+    pub(crate) selection: super::Selection,
     /// The digest of its identity.
     pub(crate) identity: B3,
     /// The facts of its host, then those of each other target that it builds for, with the sanitizer of the role.
@@ -602,6 +604,7 @@ impl Lowering {
     pub(crate) fn none(toolchain: B3) -> Self {
         let compiler = Compiler {
             name: 0,
+            selection: super::Selection::default(),
             identity: toolchain,
             facts: Vec::new(),
             files: Vec::new(),
@@ -2120,9 +2123,10 @@ impl Lowering {
     }
 
     /// The severity of each compile and each step of a member that denies a warning, by action, from the settings of its
-    /// invocation in their order. A step follows the actions ([`Lowering::unit`]). `groups` is the table of lint groups
-    /// of `rustc -W help`, and of `rustdoc -W help` for the steps. rustc and rustdoc enforce `forbid` themselves.
-    pub(crate) fn severity(&self, units: &Units, names: &Interner, groups: &str) -> Vec<(u32, Lints)> {
+    /// invocation in their order. A step follows the actions ([`Lowering::unit`]). `groups` holds, for each
+    /// compiler, the table of lint groups of `rustc -W help`, and of `rustdoc -W help` for the steps. rustc and rustdoc
+    /// enforce `forbid` themselves.
+    pub(crate) fn severity(&self, units: &Units, names: &Interner, groups: &[String]) -> Vec<(u32, Lints)> {
         let mut severity = Vec::new();
         let clippy = (units.units.iter().enumerate()).filter(|(unit, _)| self.runs_clippy(*unit));
         let clippy: Vec<&Unit> = clippy.map(|(_, unit)| unit).collect();
@@ -2157,7 +2161,7 @@ impl Lowering {
                     Some(tool) => format!("{tool}::{}", lint.name.replace('_', "-")),
                     None => lint.name.replace('_', "-"),
                 };
-                let members = (groups.lines())
+                let members = (groups[self.compiler_at(own)].lines())
                     .filter_map(|line| line.trim().split_once(char::is_whitespace))
                     .find_map(|(group, members)| (group == name).then_some(members))
                     .unwrap_or(&name);
@@ -2786,6 +2790,7 @@ impl Persist for Step {
 
 persist!(Compiler {
     name,
+    selection,
     identity,
     facts,
     files,

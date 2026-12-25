@@ -165,7 +165,6 @@ pub(super) fn workspace_text(
             .and_then(|metadata| tables("workspace.metadata", metadata))
             .unwrap_or_default(),
     );
-    domain_text(fuzz, text);
 }
 
 /// Writes the default packages once in the root manifest.
@@ -177,10 +176,13 @@ pub(super) fn default_text(defaults: Option<&[String]>, text: &mut Text) {
 }
 
 /// `[domains.fuzz]`, which holds the package of `cargo fuzz init` at `fuzz` that is the root of its own workspace, so its
-/// lock stays apart.
-pub(super) fn domain_text(fuzz: Option<&str>, text: &mut Text) {
-    if let Some(dir) = fuzz {
+/// lock stays apart. It takes the channel of the toolchain file of that package.
+pub(super) fn domain_text(fuzz: Option<(&str, Option<&str>)>, text: &mut Text) {
+    if let Some((dir, channel)) = fuzz {
         write!(text, "\n[domains.{FUZZ}]\nroot = {0}\nmembers = [{0}]\n", quote(dir)).unwrap_or_default();
+        if let Some(channel) = channel {
+            writeln!(text, "toolchain = {}", quote(channel)).unwrap_or_default();
+        }
     }
 }
 

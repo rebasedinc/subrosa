@@ -827,6 +827,7 @@ fn translate(
         None => workspace.map_or(&[][..], |workspace| &workspace.lints[..]),
     };
     let fuzz_dir = fuzz.map(|member| member.dir);
+    let domain = fuzz_dir.map(|dir| (dir, inherited.walk.fuzz.as_deref()));
     // Cargo grants a workspace license only to members that request it.
     let shared_license = members.iter().all(|member| member.package.license.is_some());
     if let Some(workspace) = workspace {
@@ -841,6 +842,7 @@ fn translate(
             &mut root_text,
             &mut report,
         );
+        domain_text(domain, &mut root_text);
         lints_text(
             &flagged(rooted, &flags.lints),
             ("Cargo.toml", false),
@@ -851,7 +853,7 @@ fn translate(
         // A lone package and the package of `cargo fuzz init` become one workspace.
         writeln!(root_text, "[workspace]\nmembers = [{}]", quote(dir)).unwrap_or_default();
         default_text(defaults, &mut root_text);
-        domain_text(fuzz_dir, &mut root_text);
+        domain_text(domain, &mut root_text);
     }
     let profiles: [(&str, &Profiles); 2] = [("Cargo.toml", &root.profiles), (config, &inherited.config.profiles)];
     // The profiles of the workspace that holds the package of `cargo fuzz init`.
@@ -1222,7 +1224,7 @@ pub(crate) async fn plan(
         visits,
         ..
     } = membership.as_ref();
-    let walk = walk(r, &root, members).await?;
+    let walk = walk(r, &root, (members, members.len() != visits.len())).await?;
     let configs: Vec<(&str, Document<'_>)> = (walk.configs.iter())
         .map(|read| read.document().map(|document| (&*read.file, document)))
         .collect::<Result<_, _>>()?;

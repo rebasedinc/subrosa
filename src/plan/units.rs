@@ -23,9 +23,9 @@ use crate::{
         hash::{FastMap, FastSet},
     },
     project::{
-        Artifacts, Crate, CrateKind, Dep, DepClass, Dependency, Edition, Entry, Load, Package, ReplacedTests, Resolve,
-        Root, Selected, Source, THIRD_PARTY, Target as DepTarget, ambiguous, display, inside, registry, undeclared,
-        unreplaced,
+        Artifacts, Crate, CrateKind, Dep, DepClass, Dependency, DomainCompiler, Edition, Entry, Load, Package,
+        ReplacedTests, Resolve, Root, Selected, Source, THIRD_PARTY, Target as DepTarget, ambiguous, display, inside,
+        registry, undeclared, unreplaced,
     },
     resolve::{self, Bound, Owner, Solved},
     source::{Acquired, Tree, Trees},
@@ -281,6 +281,20 @@ impl Request {
             })
         };
         served(cx, selection, (missing, refuses)).await
+    }
+
+    /// The selection of the compiler `name` of a plan of the request in the project at `root`, as [`Unit::compiler`]
+    /// names it: that of the request for 0, else that of the lock domain.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Request::selection`], and of the record of the domain.
+    pub(crate) async fn compiler(&self, cx: &mut Cx<'_>, root: &Root, name: usize) -> Result<Selection, Failure> {
+        if name == 0 {
+            return self.selection(cx, root).await;
+        }
+        let named = cx.get::<DomainCompiler>(&(root.clone(), name)).await?;
+        Ok((*named).clone().expect("the domain names the compiler of its units"))
     }
 
     /// The toolchain of the request in the project at `root`, which [`Request::selection`] selects.
@@ -1118,10 +1132,20 @@ impl Query for Plan {
                     });
                     let classes = (&classes, base == "fuzz");
                     let mut targets = profile::targets(cx, classes, &outline.settings.targets, facts)?;
-                    if let Some(name) = request.target.as_deref() {
-                        let toolchain = cx.get::<toolchain::Find>(&selection).await?;
-                        let requested = &mut targets[Target::REQUESTED.facts];
-                        toolchain::portable::configure(cx, &toolchain, name, requested).await?;
+                    // One run of `llvm-profdata` and `llvm-cov` reads the counters of one LLVM.
+                    let of = |&(node, _): &(usize, _)| walk.facts[walk.nodes[node].target.facts].0;
+                    let covered = roots.0.iter().map(of).min().unwrap_or_default();
+                    let requested = &walk.facts[Target::REQUESTED.facts].1.target;
+                    for (at, (name, facts)) in walk.facts.iter().enumerate() {
+                        let compiler = &walk.compilers[name];
+                        if *name != covered {
+                            targets[at].iter_mut().for_each(|class| class.coverage = false);
+                        }
+                        let requested = at != compiler.host && facts.target == *requested;
+                        if let Some(target) = request.target.as_deref().filter(|_| requested) {
+                            let toolchain = cx.get::<toolchain::Find>(&compiler.selection).await?;
+                            toolchain::portable::configure(cx, &toolchain, target, &mut targets[at]).await?;
+                        }
                     }
                     let deferred = profile::deferred(&outline.settings.profiles, &request.profile);
                     let units = walk.units(
@@ -1213,9 +1237,10 @@ impl Query for DomainFeatures {
             // A test run seeds its packages from the set of each member.
             let outline = cx.get::<Load>(root).await?;
             walk.floor = outline.settings.domain_features().then(FastMap::default);
-            walk.domain(*domain, *dev, outline.settings.default_members.as_deref());
+            let defaults = outline.settings.default_members.as_deref();
+            walk.domain(cx, (*domain, *dev), defaults).await?;
         } else {
-            walk.domain(*domain, *dev, None);
+            walk.domain(cx, (*domain, *dev), None).await?;
         }
         walk.fetch(cx, trees.as_mut()).await?;
         walk.finish()?;
@@ -1425,6 +1450,7 @@ impl Target {
 }
 
 /// A compiler of a walk.
+#[derive(Clone)]
 struct Compiler {
     selection: Selection,
     /// The digest of its identity, zero in a first walk.
@@ -1433,6 +1459,28 @@ struct Compiler {
     release: Version,
     /// Its `commit-date`, which rustversion reads. None in a first walk, and for a toolchain that gives none.
     date: Option<String>,
+    /// The index of the facts of its host. A domain that names a compiler which another domain loaded takes those of that
+    /// one.
+    host: usize,
+}
+
+impl Compiler {
+    fn of(selection: &Selection, toolchain: &toolchain::Toolchain, host: usize) -> Self {
+        let date = (toolchain.identity.field("commit-date")).filter(|&date| date != "unknown");
+        Self {
+            selection: selection.clone(),
+            identity: toolchain.identity.digest(),
+            release: toolchain.release.clone(),
+            date: date.map(str::to_owned),
+            host,
+        }
+    }
+
+    /// Its name in a message: its channel and its release.
+    fn label(&self) -> String {
+        let channel = self.selection.channel.as_deref().unwrap_or("stable");
+        format!("`{channel}` (rustc {})", self.release)
+    }
 }
 
 /// A package in one context of a walk: one feature set for each package, target, scope, and domain.
@@ -1480,11 +1528,15 @@ type PendingEdge = (usize, usize);
 /// A walk to the fixed point of features.
 struct Walk {
     root: Root,
-    /// Each compiler by the lock domain that names it, with that of the request at 0.
+    /// Each compiler by the lock domain that names it, with that of the request at 0. The first node of a domain loads
+    /// its compiler ([`Walk::compiler`]).
     compilers: FastMap<usize, Compiler>,
     /// The `rust-version` of an MSRV context: each edge binds in its named solution, and each package
-    /// that the walk reaches must build with its compiler.
+    /// that the walk reaches must build with its compiler. A domain with its own compiler takes neither
+    /// ([`Walk::bound`]).
     msrv: Option<Version>,
+    /// The domain whose sets the walk gives ([`DomainFeatures`]). Such a walk loads no compiler of another domain.
+    within: Option<usize>,
     /// The facts of the host and those of the requested target for the compiler of the request, then the others, each
     /// with its key in `compilers`. None in a first walk ([`Walk::first`]).
     facts: Vec<(usize, Value<Facts>)>,
@@ -1563,14 +1615,7 @@ impl Walk {
             true => Some((cx.intern("rustix")?, cx.intern("rustix_use_libc")?)),
             false => None,
         };
-        let toolchain = &platform.toolchain;
-        let date = (toolchain.identity.field("commit-date")).filter(|&date| date != "unknown");
-        let compiler = Compiler {
-            selection: selection.clone(),
-            identity: toolchain.identity.digest(),
-            release: toolchain.release.clone(),
-            date: date.map(str::to_owned),
-        };
+        let compiler = Compiler::of(selection, &platform.toolchain, Target::REQUESTED.host);
         walk.compilers.insert(0, compiler);
         walk.facts = vec![(0, platform.host), (0, platform.target)];
         Ok(walk)
@@ -1592,11 +1637,13 @@ impl Walk {
             identity: B3::from_bytes([0; 32]),
             release: Version::new(0, 0, 0),
             date: None,
+            host: Target::REQUESTED.host,
         };
         let mut walk = Self {
             root: root.clone(),
             compilers: [(0, compiler)].into_iter().collect(),
             msrv: msrv.cloned(),
+            within: None,
             facts: Vec::new(),
             names: Arc::clone(cx.names()),
             default: cx.intern("default")?,
@@ -1649,6 +1696,79 @@ impl Walk {
             walk.pkgs.push(Pkg::new(cx, package, Place::Member, Some(domain))?);
         }
         Ok(walk)
+    }
+
+    /// The index of the host facts of the compiler that `domain` names. The first call for a domain loads its compiler
+    /// with these facts. It is the compiler of the request for a domain that names none, and in a first walk.
+    async fn compiler(&mut self, cx: &mut Cx<'_>, domain: usize) -> Result<usize, Failure> {
+        if let Some(compiler) = self.compilers.get(&domain) {
+            return Ok(compiler.host);
+        }
+        if self.facts.is_empty() {
+            return Ok(Target::REQUESTED.host);
+        }
+        let named = cx.get::<DomainCompiler>(&(self.root.clone(), domain)).await?;
+        let Some(selection) = &*named else {
+            self.compilers.insert(domain, self.compilers[&0].clone());
+            return Ok(Target::REQUESTED.host);
+        };
+        let platform = toolchain::platform(cx, selection.clone(), (None, None)).await?;
+        let identity = platform.toolchain.identity.digest();
+        let known = self.compilers.values().find(|known| known.identity == identity);
+        let host = known.map_or(self.facts.len(), |known| known.host);
+        if host == self.facts.len() {
+            self.facts.push((domain, platform.host));
+        }
+        self.compilers
+            .insert(domain, Compiler::of(selection, &platform.toolchain, host));
+        Ok(host)
+    }
+
+    /// The compiler of `domain`: its own, or that of the request.
+    fn compiler_of(&self, domain: usize) -> &Compiler {
+        (self.compilers.get(&domain)).unwrap_or_else(|| &self.compilers[&0])
+    }
+
+    /// `target` for the compiler of `domain`: the same role and triple.
+    async fn on(&mut self, cx: &mut Cx<'_>, domain: usize, target: Target) -> Result<Target, Failure> {
+        let host = self.compiler(cx, domain).await?;
+        if host == target.host {
+            return Ok(target);
+        }
+        if target.role == Role::Host {
+            return Ok(Target { host, ..target }.host());
+        }
+        let triple = self.facts[target.facts].1.target.clone();
+        self.slot(cx, host, triple).await
+    }
+
+    /// The target `triple` of the target role, for the compiler whose host facts are at `host`. Each target takes the
+    /// sanitizer of the requested one, and the host none. The host keeps its own facts, also with the same triple, because
+    /// the settings of `--target` do not reach it.
+    async fn slot(&mut self, cx: &mut Cx<'_>, host: usize, triple: String) -> Result<Target, Failure> {
+        let (compiler, sanitizer) = (self.facts[host].0, self.facts[Target::REQUESTED.facts].1.sanitizer);
+        let same = |(at, (of, facts)): (usize, &(usize, Value<Facts>))| {
+            at != host && *of == compiler && facts.target == triple && facts.sanitizer == sanitizer
+        };
+        let facts = match self.facts.iter().enumerate().position(same) {
+            Some(index) => index,
+            None => {
+                let key = (self.compilers[&compiler].selection.clone(), triple, sanitizer);
+                let facts = cx.get::<toolchain::Target>(&key).await?;
+                self.facts.push((compiler, facts));
+                self.facts.len() - 1
+            }
+        };
+        Ok(Target {
+            role: Role::Target,
+            facts,
+            host,
+        })
+    }
+
+    /// The `rust-version` of the MSRV context for `domain`. None for a domain with its own compiler.
+    fn bound(&self, domain: usize) -> Option<&Version> {
+        (self.msrv.as_ref()).filter(|_| self.compiler_of(domain).host == Target::REQUESTED.host)
     }
 
     /// Loads the tool root from its verified source and follows only the dependencies of its own solution.
@@ -1769,16 +1889,22 @@ impl Walk {
                         .help("select a tool executable with `--bin <name>`"),
                 ]
             })?;
+        drop(names);
         self.solved.insert(0, Solved::new(lock, request));
-        Ok((
-            self.start(at, &[selected], &[(self.default, Cause::Request)]),
-            Vec::new(),
-        ))
+        let default = [(self.default, Cause::Request)];
+        Ok((self.start((at, Target::REQUESTED), &[selected], &default), Vec::new()))
     }
 
     /// The domain context roots of one scope. Includes each `domain` member at its `default`, or only those that
     /// `defaults` names. Each crate uses dev scope when `dev` holds, otherwise the other scope.
-    fn domain(&mut self, domain: usize, dev: bool, defaults: Option<&[String]>) {
+    async fn domain(
+        &mut self,
+        cx: &mut Cx<'_>,
+        (domain, dev): (usize, bool),
+        defaults: Option<&[String]>,
+    ) -> Result<(), Failure> {
+        self.within = Some(domain);
+        let requested = self.on(cx, domain, Target::REQUESTED).await?;
         let packages: Vec<usize> = match defaults {
             Some(names) => (names.iter())
                 .filter_map(|name| self.members.get(&self.names.read().get(name.as_bytes())?).copied())
@@ -1793,9 +1919,10 @@ impl Walk {
             let mut crates = self.pkgs[package].roots(|kind| kind != CrateKind::Build, false);
             let package_crates = &self.pkgs[package].package.crates;
             crates.retain(|&(index, harness)| (harness || package_crates[index].kind.dev()) == dev);
-            let default = self.default;
-            self.start(package, &crates, &[(default, Cause::Request)]);
+            let default = [(self.default, Cause::Request)];
+            self.start((package, requested), &crates, &default);
         }
+        Ok(())
     }
 
     /// The roots of `request`, which names the features `named`: the units that it names, as a node and a crate. Then,
@@ -1831,6 +1958,12 @@ impl Walk {
         let mut taken = vec![false; request.crates.len()];
         for &package in &packages {
             self.pkgs[package].selected = true;
+            let domain = self.pkgs[package].domain.unwrap_or_default();
+            // The compiler of an MSRV context proves the `rust-version` of its roots, also in a domain that names one.
+            if self.msrv.is_some() {
+                self.compilers.insert(domain, self.compilers[&0].clone());
+            }
+            let requested = self.on(cx, domain, Target::REQUESTED).await?;
             // The plan of `sr test` checks each test that a `ui` crate replaces, and holds no test harness of a crate
             // whose each test a `ui` crate replaces.
             let whole = match request.tests {
@@ -1880,11 +2013,11 @@ impl Walk {
             let library = doctests(&pkg.package);
             drop(names);
             let first = roots.len();
-            roots.extend(self.start(package, &crates, &features));
+            roots.extend(self.start((package, requested), &crates, &features));
             // The doctests of a library link it as a test crate does: in the dev scope. They link the inputs of its test
             // harness too, so the walk follows them, also when `test = false` keeps the harness out of the roots.
             if let Some(lib) = library.filter(|_| runs_doctests) {
-                let (node, krate) = self.root(package, (lib, false), (true, &features));
+                let (node, krate) = self.root((package, requested), (lib, false), (true, &features));
                 self.activate(node, (lib, true));
                 roots.push((node, krate));
                 doctested.push((node, lib));
@@ -2000,26 +2133,27 @@ impl Walk {
         whole
     }
 
-    /// Starts `crates` of a root package with `features`: the test kinds and test harnesses in the dev scope.
+    /// Starts `crates` of a root package with `features`: the test kinds and test harnesses in the dev scope. `requested`
+    /// is the requested target for the compiler of the domain of the package.
     fn start(
         &mut self,
-        package: usize,
+        (package, requested): (usize, Target),
         crates: &[(usize, bool)],
         features: &[(Sym, Cause)],
     ) -> Vec<(usize, (usize, bool))> {
-        (crates.iter())
-            .map(|&(index, harness)| {
-                let dev = harness || self.pkgs[package].package.crates[index].kind.dev();
-                self.root(package, (index, harness), (dev, features))
-            })
-            .collect()
+        let mut roots = Vec::with_capacity(crates.len());
+        for &(index, harness) in crates {
+            let dev = harness || self.pkgs[package].package.crates[index].kind.dev();
+            roots.push(self.root((package, requested), (index, harness), (dev, features)));
+        }
+        roots
     }
 
-    /// Starts the crate `krate` of a root package, and whether rustc builds it as a test harness, with `features`, in
-    /// the dev scope when `dev` holds.
+    /// Starts the crate `index` of a root package as [`Walk::start`] does, and whether rustc builds it as a test harness,
+    /// with `features`, in the dev scope when `dev` holds.
     fn root(
         &mut self,
-        package: usize,
+        (package, requested): (usize, Target),
         (index, harness): (usize, bool),
         (dev, features): (bool, &[(Sym, Cause)]),
     ) -> (usize, (usize, bool)) {
@@ -2027,9 +2161,9 @@ impl Walk {
         // A proc-macro library runs on the host. The other crates of its package run on the target, as in Cargo.
         let krate = &self.pkgs[package].package.crates[index];
         let target = if krate.crate_types.has(krate.kind, "proc-macro") {
-            Target::REQUESTED.host()
+            requested.host()
         } else {
-            Target::REQUESTED
+            requested
         };
         let node = self.node((package, target, dev, domain));
         self.nodes[node].root = true;
@@ -2177,9 +2311,9 @@ impl Walk {
         let needs = matches!(pkg.place, Place::Store { .. } | Place::Git { .. })
             .then(|| rust_version.and_then(resolve::release))
             .flatten();
-        let toolchain = (self.compilers[&0].selection.pin.as_ref())
+        let toolchain = (self.compiler_of(domain).selection.pin.as_ref())
             .map(|pin| Version::new(pin.release.major, pin.release.minor, pin.release.patch))
-            .or_else(|| self.msrv.clone());
+            .or_else(|| self.bound(domain).cloned());
         if let (Some(needs), Some(toolchain)) = (needs, toolchain)
             && needs > toolchain
         {
@@ -2206,15 +2340,15 @@ impl Walk {
         }
     }
 
-    /// SR4020 when `package`, a member or a path package that an MSRV context reaches, states a `rust-version` above
-    /// the compiler of the context. Its users would build it with that compiler.
-    fn minimum(&mut self, package: usize) {
+    /// SR4020 when `package`, a member or a path package that an MSRV context reaches in `domain`, states a
+    /// `rust-version` above the compiler of the context. Its users would build it with that compiler.
+    fn minimum(&mut self, domain: usize, package: usize) {
         let needs = self.pkgs[package]
             .package
             .rust_version
             .as_deref()
             .and_then(resolve::release);
-        let (Some(bound), Some(needs)) = (&self.msrv, needs) else {
+        let (Some(bound), Some(needs)) = (self.bound(domain), needs) else {
             return;
         };
         if needs > *bound {
@@ -2575,8 +2709,17 @@ impl Walk {
                 }
             }
         };
+        let domain = self.pkgs[target].domain.unwrap_or(self.nodes[node].domain);
+        let spec = dep.spec();
+        // The set of a domain needs no file of another compiler, which would install that compiler.
+        if (self.within).is_some_and(|within| within != domain && !spec.links())
+            && cx.get::<Load>(&self.root).await?.domains[domain].toolchain.is_some()
+        {
+            return Ok(());
+        }
+        let host = self.compiler(cx, domain).await?;
         if matches!(self.pkgs[target].place, Place::Member | Place::Path) {
-            self.minimum(target);
+            self.minimum(domain, target);
         }
         // External packages declare their `cfg` lists in manifests or build scripts. Runs check build-script
         // declarations.
@@ -2591,7 +2734,6 @@ impl Walk {
                 self.error("SR1014", message);
             }
         }
-        let spec = dep.spec();
         let mut destinations = [None; 3];
         // The node of the target build that a proc macro of the request gives features to, and the features of its
         // request.
@@ -2605,8 +2747,12 @@ impl Walk {
             };
             let macro_lib = self.pkgs[target].package.crates[lib].kind == CrateKind::ProcMacro;
             let platform = if macro_lib { platform.host() } else { platform };
+            if host != platform.host {
+                self.apart(node, (dep.name, domain));
+                return Ok(());
+            }
             let from = &self.nodes[node];
-            let (dev, domain) = (from.dev, self.pkgs[target].domain.unwrap_or(from.domain));
+            let dev = from.dev;
             // Cargo also resolves a proc macro of the request for the target, with the features of the request alone,
             // so the features that those ask of a member reach the target build of that member too. A feature that
             // an edge of another package enables stays on the host.
@@ -2616,19 +2762,20 @@ impl Walk {
                 && !macro_lib
                 && dep.class != DepClass::Build
                 && matches!(dep.target, DepTarget::Member(_));
-            let requested = if mirror { self.requested(node) } else { Vec::new() };
+            let enables = if mirror { self.requested(node) } else { Vec::new() };
             let asks =
                 |entry: &Entry<Sym>| matches!(*entry, Entry::Dep(name) | Entry::Implied(name) if name == dep.name);
             let enabled = !spec.optional
                 || (self.pkgs[from.package].features.iter())
-                    .any(|(name, entries)| requested.contains(name) && entries.iter().any(asks));
+                    .any(|(name, entries)| enables.contains(name) && entries.iter().any(asks));
             let to = self.node((target, platform, dev, domain));
             self.activate(to, (lib, false));
             destinations[0] = Some(to);
             if mirror && enabled {
-                destinations[2] = Some(self.node((target, Target::REQUESTED, dev, domain)));
+                let requested = self.on(cx, domain, Target::REQUESTED).await?;
+                destinations[2] = Some(self.node((target, requested, dev, domain)));
             }
-            mirrored = destinations[2].map(|mirror| (mirror, requested));
+            mirrored = destinations[2].map(|mirror| (mirror, enables));
         }
         if let Some(artifact) = &spec.artifact
             && !self.facts.is_empty()
@@ -2692,7 +2839,29 @@ impl Walk {
         Ok(())
     }
 
-    /// Selects artifact crates and records their edges in the context that the entry names.
+    /// SR4033 for the library `dep` of `domain`, which a crate of `node` links and another compiler builds.
+    fn apart(&mut self, node: usize, (dep, domain): (Sym, usize)) {
+        let from = self.nodes[node].domain;
+        let (package, name) = (
+            self.label(self.nodes[node].package),
+            self.names.read().text(dep).to_owned(),
+        );
+        let message = format!("`{package}` links `{name}`, which another compiler builds");
+        let error = Diagnostic::error("SR4033", message)
+            .note(format!(
+                "`{package}` builds with {}, and `{name}` with {}",
+                self.compiler_of(from).label(),
+                self.compiler_of(domain).label()
+            ))
+            .help(format!(
+                "take a file of `{name}`, such as `artifact = \"bin\"`. Or give the domain of `{package}` a `root` and name \
+                 `{name}` by its `path`, so that the domain builds a copy of its own from the `Cargo.toml` of `{name}`"
+            ));
+        self.report(error);
+    }
+
+    /// Selects artifact crates and records their edges in the context that the entry names, for the compiler of the
+    /// package that gives them.
     async fn files(
         &mut self,
         cx: &mut Cx<'_>,
@@ -2710,49 +2879,25 @@ impl Walk {
             _ => None,
         };
         let selected = self.select(package, own, artifact)?;
+        let (dev, domain) = (self.nodes[node].dev, pkg.domain.unwrap_or(self.nodes[node].domain));
+        let host = self.compiler(cx, domain).await?;
         let target = match artifact.target {
-            None => consumer,
-            Some(name) if cx.names().read().text(name) == "host" => consumer.host(),
+            None => self.on(cx, domain, consumer).await?,
+            Some(name) if cx.names().read().text(name) == "host" => self.on(cx, domain, consumer.host()).await?,
             // `target`, of a `Cargo.toml` or an index line, names the target of the build for a build dependency.
-            Some(name) if cx.names().read().text(name) == "target" => match build {
-                true => Target::REQUESTED,
-                false => consumer,
-            },
+            Some(name) if cx.names().read().text(name) == "target" => {
+                let target = if build { Target::REQUESTED } else { consumer };
+                self.on(cx, domain, target).await?
+            }
             Some(name) => {
                 let triple = cx.names().read().text(name).to_owned();
                 let outline = cx.get::<Load>(&self.root).await?;
                 let targets = (outline.settings.toolchain.as_ref()).map_or(&[][..], |toolchain| &toolchain.targets);
                 declared(targets, &triple)?;
-                // Prefer the requested slot when it has the same triple as the host. Each target takes the sanitizer
-                // of the requested one, and the host none.
-                let sanitizer = self.facts[Target::REQUESTED.facts].1.sanitizer;
-                let compiler = self.facts[consumer.facts].0;
-                let same = |(of, facts): &(usize, Value<Facts>)| {
-                    *of == compiler && facts.target == triple && facts.sanitizer == sanitizer
-                };
-                let facts = match self.facts.iter().rposition(same) {
-                    Some(index) => index,
-                    None => {
-                        let key = (self.compilers[&compiler].selection.clone(), triple, sanitizer);
-                        let facts = cx.get::<toolchain::Target>(&key).await?;
-                        self.facts.push((compiler, facts));
-                        self.facts.len() - 1
-                    }
-                };
-                Target {
-                    role: Role::Target,
-                    facts,
-                    host: consumer.host,
-                }
+                self.slot(cx, host, triple).await?
             }
         };
-        let from = &self.nodes[node];
-        let to = self.node((
-            package,
-            target,
-            from.dev,
-            self.pkgs[package].domain.unwrap_or(from.domain),
-        ));
+        let to = self.node((package, target, dev, domain));
         for krate in selected {
             self.activate(to, (krate, false));
             let file = File {
@@ -2827,7 +2972,7 @@ impl Walk {
             let key = (self.root.clone(), domain);
             let lock = cx.get::<resolve::Replayed>(&key).await?;
             let request = cx.get::<resolve::Request>(&key).await?;
-            let solved = match &self.msrv {
+            let solved = match self.bound(domain) {
                 None => Solved::new(lock, request),
                 Some(bound) => match Solved::minimum(lock, request, (&self.files[domain], bound)) {
                     Ok(solved) => solved,
@@ -2843,7 +2988,7 @@ impl Walk {
         // the walk reaches is not current for it.
         let pkg = &self.pkgs[self.nodes[node].package];
         if pkg.place == Place::Member
-            && let Some(bound) = &self.msrv
+            && let Some(bound) = self.bound(domain)
         {
             let name = self.names.read().text(pkg.package.name).to_owned();
             if self.solved[&domain].member(&name).is_none() {

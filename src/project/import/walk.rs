@@ -53,6 +53,8 @@ pub(super) struct Walk {
     pub(super) rustup: Option<PathBuf>,
     /// The toolchain file of the root that rustup reads.
     pub(super) toolchain: Option<Read>,
+    /// The channel of the toolchain file of the package of `cargo fuzz init` that is the root of its own workspace.
+    pub(super) fuzz: Option<String>,
     /// The `rust-toolchain.toml` of the root when rustup reads `rust-toolchain`: the export writes over it.
     pub(super) shadowed: Option<Read>,
     /// Cargo configuration files read for a root build, in precedence order. Starts at the root, proceeds through
@@ -164,6 +166,18 @@ impl Toolchain<'_> {
                 .flatten()
                 .and_then(|table| doc.string(table, "channel").ok().flatten()),
         }
+    }
+
+    /// Each key of the file but the channel.
+    fn others(&self) -> Vec<&str> {
+        let Self::Document(doc) = self else {
+            return Vec::new();
+        };
+        let table = doc.table(doc.root(), "toolchain").ok().flatten();
+        (table.into_iter().flat_map(|table| doc.entries(table)))
+            .map(|(key, _)| &*key.name)
+            .filter(|key| *key != "channel")
+            .collect()
     }
 
     /// The local path or channel that rustup takes from this file.
@@ -284,7 +298,8 @@ fn unread(file: &str, why: String) -> Line {
 }
 
 /// Configuration for a Cargo build at `root`. Includes Cargo and rustup files at the root, between the
-/// root and members, and above the root. Includes Cargo and rustup homes, and `env` variables. Below the root, the
+/// root and members, and above the root. Includes Cargo and rustup homes, and `env` variables. `apart` says whether the
+/// package of `cargo fuzz init` is the root of its own workspace. Below the root, the
 /// listing of each directory names its files, so a directory without one costs no probe. Above the root, each pair of
 /// forms costs two probes.
 ///
@@ -295,9 +310,9 @@ fn unread(file: &str, why: String) -> Line {
 pub(super) async fn walk(
     r: &mut impl crate::engine::Reads,
     root: &Path,
-    members: &[cargo::Member],
+    (members, apart): (&[cargo::Member], bool),
 ) -> Result<Walk, Failure> {
-    let mut report = Vec::new();
+    let (mut report, mut fuzz) = (Vec::new(), None);
     // rustup takes `RUSTUP_TOOLCHAIN` over each override and each toolchain file.
     let mut selected = variable(r, "RUSTUP_TOOLCHAIN").await?.map(PathBuf::from);
     let pinned = selected.is_some();
@@ -333,14 +348,24 @@ pub(super) async fn walk(
             let why = format!("Cargo reads it only when it runs inside `{dir}`");
             report.push(unread(&read.file, why));
         }
-        if let Some(read) = &toolchain {
-            read.toolchain()?;
-        }
-        let why = format!("rustup takes it only when Cargo runs inside `{dir}`");
-        if !pinned && overridden(&root.join(dir)).is_some() {
+        let why = format!(
+            "rustup takes it only when Cargo runs inside `{dir}`. A lock domain can name the compiler of its members: \
+             `[domains.<name>] toolchain`"
+        );
+        let overridden = !pinned && overridden(&root.join(dir)).is_some();
+        if overridden {
             report.push(line("SR3002", &settings.file, format!("the override of `{dir}`"), &why));
-        } else if let Some(read) = toolchain.filter(|_| !pinned) {
-            report.push(unread(&read.file, why));
+        }
+        if let Some(read) = &toolchain {
+            let parsed = read.toolchain()?;
+            if let Some(channel) = parsed.channel().filter(|_| apart && dir == super::FUZZ) {
+                fuzz = Some(channel.to_owned());
+                let why = "a lock domain names only the release of its compiler";
+                let others = parsed.others().into_iter().map(|key| format!("`toolchain.{key}`"));
+                report.extend(others.map(|key| line("SR3002", &read.file, key, why)));
+            } else if !pinned && !overridden {
+                report.push(unread(&read.file, why));
+            }
         }
     }
     let mut configs: Vec<Read> = config.into_iter().collect();
@@ -403,6 +428,7 @@ pub(super) async fn walk(
     Ok(Walk {
         rustup,
         toolchain,
+        fuzz,
         shadowed,
         configs,
         project,

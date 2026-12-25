@@ -182,6 +182,7 @@ pub(super) struct WorkspaceDraft {
 pub(super) struct DomainDraft {
     pub(super) name: String,
     pub(super) root: Option<String>,
+    pub(super) toolchain: Option<String>,
     /// Patterns over the workspace's members.
     pub(super) members: Vec<String>,
     pub(super) requirements: Vec<Requirement>,
@@ -902,6 +903,11 @@ const DOMAIN: &[ManifestKey] = &[
         "The directory of an independent workspace. Its path dependencies resolve in this domain.",
     ),
     key(
+        "toolchain",
+        "The release of the compiler of the domain, as `channel` of `[toolchain]` names one. The lock of the domain pins \
+         it. The default is the compiler of the project. Only a file crosses two compilers, such as a program (`SR4033`).",
+    ),
+    key(
         "members",
         "The members of the domain, as patterns over the members of the workspace.",
     ),
@@ -1532,10 +1538,14 @@ impl<'d, 'a> Cx<'d, 'a> {
             };
             let mut members = Vec::new();
             let mut requirements = Vec::new();
-            let mut root = None;
+            let (mut root, mut toolchain) = (None, None);
             for (field, node) in self.entries(domain, DOMAIN, "[domains]") {
                 if &*field.name == "root" {
                     root = self.read.string(node, "root").map(str::to_owned);
+                } else if &*field.name == "toolchain" {
+                    toolchain = (self.read.string(node, "toolchain"))
+                        .filter(|&text| self.channel(text, node.span))
+                        .map(str::to_owned);
                 } else if &*field.name == "members" {
                     members = self.patterns(node, false);
                 } else if let Some(table) = self.read.table(node, "deps") {
@@ -1544,6 +1554,7 @@ impl<'d, 'a> Cx<'d, 'a> {
             }
             domains.push(DomainDraft {
                 root,
+                toolchain,
                 name: key.name.to_string(),
                 members,
                 requirements,

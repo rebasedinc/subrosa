@@ -1190,7 +1190,12 @@ async fn indexes(
     let spec = crate::sys::process::ProcessSpec {
         deadline: Some(std::time::Duration::from_secs(3600)),
         stdout: false,
-        ..crate::sys::process::ProcessSpec::new(exec.compilers[0].tool("rustdoc"), args, env, exec.root.clone())
+        ..crate::sys::process::ProcessSpec::new(
+            exec.compiler(exec.lowering.steps[0].unit.index()).tool("rustdoc"),
+            args,
+            env,
+            exec.root.clone(),
+        )
     };
     let result = crate::sys::process::run(cx.runtime(), &spec, token, std::future::pending(), |_| {})
         .await

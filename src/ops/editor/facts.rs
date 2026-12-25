@@ -2078,8 +2078,9 @@ type Prelude<'f> = (Definition<'f>, Option<([u8; 16], String)>);
 /// The decoded public names of each file.
 type Decoded = BTreeMap<PathBuf, Arc<Collected>>;
 
-/// What the public names of a plan need: the extern name and the library unit of each library that each member links,
-/// the library units that each unit links, the crate name of each unit, and whether it is a member.
+/// What the public names of a plan need: the extern name and the library unit of each library that each member links
+/// and the compiler of the project builds, the library units that each unit links, the crate name of each unit, and
+/// whether it is a member.
 struct Linked {
     externs: Vec<Vec<(String, usize)>>,
     links: Vec<Vec<usize>>,
@@ -2096,7 +2097,7 @@ impl Linked {
             })
         }
         let externs = (units.units.iter())
-            .map(|unit| match unit.member() {
+            .map(|unit| match unit.member() && unit.compiler == 0 {
                 true => (linked(unit))
                     .map(|(name, library)| (names.text(name).replace('-', "_"), library))
                     .collect(),

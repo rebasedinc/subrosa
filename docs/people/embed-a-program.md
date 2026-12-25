@@ -29,6 +29,26 @@ Read the variable while the script runs. As with Cargo, `env!` does not find it 
 let guest = std::env::var("CARGO_BIN_FILE_GUEST").unwrap();
 ```
 
+## Build the program with another compiler
+
+A program such as a code generator can need a nightly compiler while your project stays on stable.
+Put its package into a lock domain in the root `subrosa.toml`, and name the compiler:
+
+```toml
+[domains.guest]
+root = "guest"
+members = ["guest"]
+toolchain = "nightly-2026-12-05"
+```
+
+Run `sr lock`. `subrosa.guest.lock` then pins this compiler, as `subrosa.lock` pins that of your project.
+`sr build` and `sr fetch` take both compilers. A build that needs no file of `guest` installs only the compiler of your
+project.
+
+Only a file crosses the two compilers. A crate that links a library of the other compiler gives `SR4033`.
+Name a library that both sides use by its path in `guest/subrosa.toml`, such as `codec = { path = "../codec" }`.
+The domain then builds a copy of its own from `codec/Cargo.toml`, which `sr export` writes.
+
 ## Find the variable
 
 An entry `tool = { member = "codec-tool", artifact = "bin:codec-tool" }` gives `CARGO_BIN_FILE_TOOL_codec-tool`.

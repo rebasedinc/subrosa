@@ -431,32 +431,20 @@ async fn assess(
             ))
             .or_default();
     }
-    let compiler = if toolchain_issues.is_empty() {
-        None
-    } else {
-        let selection = session.engine.get::<project::Selected>(runtime, root).await?;
-        Some(
-            session
-                .engine
-                .get::<crate::toolchain::Find>(runtime, &compiler(&selection))
-                .await?,
-        )
-    };
     let mut packages = BTreeSet::new();
     let check_yanks = policy.yank_level() != "allow";
     let need_versions = check_yanks || policy.check_patches();
     let mut selected = BTreeSet::new();
     let mut licenses = BTreeMap::new();
     let used = Usage::default();
-    let check_toolchain = |os: Option<&str>, arch: Option<&str>, label: &str, findings: &mut Findings| {
-        let Some(compiler) = &compiler else { return };
-        for &(origin, issue) in toolchain_issues
-            .iter()
-            .filter(|(_, a)| a.affects(&compiler.release, os, arch))
-        {
+    let check_toolchain = |release: &crate::format::semver::Version,
+                           (os, arch): (Option<&str>, Option<&str>),
+                           label: &str,
+                           findings: &mut Findings| {
+        for &(origin, issue) in toolchain_issues.iter().filter(|(_, a)| a.affects(release, os, arch)) {
             if let Some(i) = policy.exceptions.iter().position(|e| {
                 (e.package.as_str(), e.rule.as_str()) == (issue.package.as_str(), issue.id.as_str())
-                    && e.version.as_ref().is_none_or(|r| r.matches(&compiler.release))
+                    && e.version.as_ref().is_none_or(|r| r.matches(release))
                     && now < e.expires
                     && e.via.is_empty()
             }) {
@@ -467,7 +455,7 @@ async fn assess(
                 findings,
                 issue,
                 origin,
-                compiler.release.to_string(),
+                release.to_string(),
                 label.to_owned(),
                 None,
                 true,
@@ -517,8 +505,26 @@ async fn assess(
     if targets.is_empty() {
         targets.push(None)
     }
-    if !needs_plan {
-        check_toolchain(None, None, "full lock", &mut findings);
+    // The compiler of the project, and that of each lock domain that names one.
+    let named = match needs_plan || toolchain_issues.is_empty() {
+        true => 0,
+        false => project.domains.len(),
+    };
+    for domain in 0..named {
+        let selected = match domain {
+            0 => Some((*session.engine.get::<project::Selected>(runtime, root).await?).clone()),
+            _ => {
+                let key = (root.clone(), domain);
+                (*session.engine.get::<project::DomainCompiler>(runtime, &key).await?).clone()
+            }
+        };
+        if let Some(selected) = &selected {
+            let found = (session
+                .engine
+                .get::<crate::toolchain::Find>(runtime, &compiler(selected)))
+            .await?;
+            check_toolchain(&found.release, (None, None), "full lock", &mut findings);
+        }
     }
     let excluded: BTreeSet<_> = coverage
         .iter()
@@ -561,20 +567,31 @@ async fn assess(
         let planned = session
             .planned(runtime, request, root, (&plan, Mode::Check), None)
             .await?;
-        for (_, facts) in planned.actions.targets() {
-            let cfg = |key: &str| {
-                facts
-                    .cfg
-                    .iter()
-                    .find(|(name, _)| name == key)
-                    .and_then(|(_, value)| value.as_deref())
-            };
-            check_toolchain(
-                cfg("target_os"),
-                cfg("target_arch"),
-                &format!("{label} ({})", facts.target),
-                &mut findings,
-            );
+        for compiler in planned
+            .actions
+            .compilers
+            .iter()
+            .filter(|_| !toolchain_issues.is_empty())
+        {
+            let found = (session
+                .engine
+                .get::<crate::toolchain::Find>(runtime, &compiler.selection))
+            .await?;
+            for (_, facts) in &compiler.facts {
+                let cfg = |key: &str| {
+                    facts
+                        .cfg
+                        .iter()
+                        .find(|(name, _)| name == key)
+                        .and_then(|(_, value)| value.as_deref())
+                };
+                check_toolchain(
+                    &found.release,
+                    (cfg("target_os"), cfg("target_arch")),
+                    &format!("{label} ({})", facts.target),
+                    &mut findings,
+                );
+            }
         }
         let manifests = manifests(session, runtime, root, &planned).await?;
         let reviewed = if policy.full_lock {

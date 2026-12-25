@@ -44,12 +44,54 @@ impl Query for Lowered {
     async fn compute(cx: &mut Cx<'_>, (root, request, mode): &(Root, Request, Mode)) -> Result<Lowering, Failure> {
         let units = cx.get::<Plan>(&Plan::key(root, request, *mode)).await?;
         let outline = cx.get::<Load>(root).await?;
-        let selection = request.selection(cx, root).await?;
-        let platform = toolchain::platform(cx, selection.clone(), (request.triple()?, request.sanitizer)).await?;
         let release = profile::chain(&outline.settings.profiles, &request.profile)
             .is_some_and(|(base, ..)| matches!(base, "release" | "bench" | "dist" | "profiling" | "fuzz"));
-        let has =
-            |capability: &str| (platform.toolchain.capabilities.each()).any(|(name, has)| name == capability && has);
+        // The compiler of the request comes first.
+        let mut used: Vec<usize> = units.units.iter().map(|unit| unit.compiler).chain([0]).collect();
+        used.sort_unstable();
+        used.dedup();
+        let (mut compilers, mut toolchains) = (Vec::with_capacity(used.len()), Vec::with_capacity(used.len()));
+        let mut records = Vec::with_capacity(used.len());
+        for name in used {
+            let selection = request.compiler(cx, root, name).await?;
+            // Another compiler takes the facts of a target with its first unit for it ([`Lowering::artifacts`]).
+            let target = match name {
+                0 => (request.triple()?, request.sanitizer),
+                _ => (None, None),
+            };
+            let platform = toolchain::platform(cx, selection.clone(), target).await?;
+            let toolchain = &platform.toolchain;
+            let has = |capability: &str| (toolchain.capabilities.each()).any(|(name, has)| name == capability && has);
+            records.push(has("unused-externs-silent"));
+            compilers.push(toolchain::lower::Compiler {
+                name,
+                selection,
+                identity: toolchain.identity.digest(),
+                facts: [platform.host, platform.target]
+                    .into_iter()
+                    .map(|facts| Ok((cx.intern(&facts.target)?, (*facts).clone())))
+                    .collect::<Result<_, Failure>>()?,
+                files: Vec::new(),
+                check_cfg: has("check-cfg"),
+                pipelined: has("json-artifacts"),
+                embed_metadata: has("embed-metadata"),
+                lld: has("lld"),
+                lld_link: has("lld-link"),
+                remap_cwd: has("remap-cwd-prefix"),
+                builtin_llvm: toolchain.identity.field("LLVM version").is_some(),
+                backends: toolchain::selected_backends(cx, toolchain, &units, &root.dir).await?,
+                nightly: toolchain.nightly(),
+                clippy: None,
+                // The editor and agent queries read the facts.
+                collector: match *mode == Mode::Check && request.docs.is_none() {
+                    true => toolchain.collector(cx).await?.map(|(key, _)| key),
+                    false => None,
+                },
+            });
+            toolchains.push(platform.toolchain);
+        }
+        let named: Vec<usize> = compilers.iter().map(|compiler| compiler.name).collect();
+        let of = |unit: &Unit| named.iter().position(|name| *name == unit.compiler).unwrap_or_default();
         let mut members = FastMap::default();
         for dir in outline.packages.iter() {
             members.insert(slashed(dir), dir.to_path_buf());
@@ -68,7 +110,6 @@ impl Query for Lowered {
         let mut package = Vec::with_capacity(units.units.len());
         let mut expands = Vec::with_capacity(units.units.len());
         let mut debugged = Vec::with_capacity(units.units.len());
-        let records = has("unused-externs-silent");
         let mut unused_externs = Vec::with_capacity(units.units.len());
         for unit in &units.units {
             cx.cooperate().await;
@@ -93,7 +134,7 @@ impl Query for Lowered {
             // A member compile keeps a record of its unused direct aliases on a toolchain with the native mode.
             // A member whose crate prelude names the owned lint leaves that lint to rustc, as under stable Cargo,
             // so it keeps none.
-            let member_root = records
+            let member_root = records[of(unit)]
                 .then(|| unit.member_root(&root.dir, &cx.names().read()))
                 .flatten();
             unused_externs.push(match member_root {
@@ -123,52 +164,29 @@ impl Query for Lowered {
             package.push(index);
         }
         // Documentation needs metadata for the API rustdoc sees. Clippy sets its own cfg and can change that API.
-        let (driver, clippy) = match *mode == Mode::Check && request.docs.is_none() && abi.iter().any(|abi| abi.clippy)
-        {
-            true => (
-                Some(clippy_driver(cx, (&selection, &platform.toolchain)).await?),
-                Some(clippy(cx, root, &outline.packages).await?),
-            ),
-            false => (None, None),
-        };
+        let mut config = None;
+        if *mode == Mode::Check && request.docs.is_none() && abi.iter().any(|abi| abi.clippy) {
+            for (compiler, toolchain) in compilers.iter_mut().zip(&toolchains) {
+                let linted = |(unit, &at): (&Unit, &u32)| unit.compiler == compiler.name && abi[at as usize].clippy;
+                if units.units.iter().zip(&package).any(linted) {
+                    compiler.clippy = Some(clippy_driver(cx, (&compiler.selection, toolchain)).await?);
+                }
+            }
+            config = Some(clippy(cx, root, &outline.packages).await?);
+        }
         // An explicit unpacked layout on older Linux compilers needs a separate output directory for each build.
-        let old_unpacked = !toolchain::unique_dwo(
-            &platform.toolchain.release,
-            platform.toolchain.identity.field("commit-date"),
-        ) && platform.target.has("target_os", Some("linux"))
-            && {
-                let names = cx.names().read();
-                units.units.iter().any(|unit| {
-                    let code = &units.codegen[unit.codegen.index()];
-                    unit.member()
-                        && unit.role == Role::Target
-                        && code.debug != "none"
-                        && project::split_debug(code.flags(&names)).0.or(code.split_debuginfo) == Some("unpacked")
-                })
-            };
-        let compiler = toolchain::lower::Compiler {
-            name: 0,
-            identity: platform.toolchain.identity.digest(),
-            facts: [platform.host, platform.target]
-                .into_iter()
-                .map(|facts| Ok((cx.intern(&facts.target)?, (*facts).clone())))
-                .collect::<Result<_, Failure>>()?,
-            files: Vec::new(),
-            check_cfg: has("check-cfg"),
-            pipelined: has("json-artifacts"),
-            embed_metadata: has("embed-metadata"),
-            lld: has("lld"),
-            lld_link: has("lld-link"),
-            remap_cwd: has("remap-cwd-prefix"),
-            builtin_llvm: platform.toolchain.identity.field("LLVM version").is_some(),
-            backends: toolchain::selected_backends(cx, &platform.toolchain, &units, &root.dir).await?,
-            nightly: platform.toolchain.nightly(),
-            clippy: driver,
-            // The editor and agent queries read the facts.
-            collector: match *mode == Mode::Check && request.docs.is_none() {
-                true => platform.toolchain.collector(cx).await?.map(|(key, _)| key),
-                false => None,
-            },
+        let old_unpacked = {
+            let names = cx.names().read();
+            units.units.iter().any(|unit| {
+                let (code, at) = (&units.codegen[unit.codegen.index()], of(unit));
+                let toolchain = &toolchains[at];
+                unit.member()
+                    && unit.role == Role::Target
+                    && code.debug != "none"
+                    && project::split_debug(code.flags(&names)).0.or(code.split_debuginfo) == Some("unpacked")
+                    && compilers[0].facts[1].1.has("target_os", Some("linux"))
+                    && !toolchain::unique_dwo(&toolchain.release, toolchain.identity.field("commit-date"))
+            })
         };
         let mut lowering = Lowering {
             abi,
@@ -178,7 +196,7 @@ impl Query for Lowered {
             twins: Vec::new(),
             shared: Vec::new(),
             lints: outline.settings.lints.clone(),
-            compilers: vec![compiler],
+            compilers,
             unused_externs,
             msvc_entry: cfg!(windows) && *cx.get::<crate::exec::LinkerEntry>(&0).await?,
             release,
@@ -190,7 +208,7 @@ impl Query for Lowered {
             expands,
             debugged,
             builds: Vec::new(),
-            clippy,
+            clippy: config,
             deployment: (outline.settings.env.iter())
                 .filter(|(name, _)| DEPLOYMENT.iter().any(|(_, variable)| variable == name))
                 .filter_map(|(name, value)| match value {
@@ -214,19 +232,20 @@ impl Query for Lowered {
         let checks: Vec<bool> = (units.units.iter())
             .map(|unit| unit.kind == CrateKind::Ui && !passes.contains(&(unit.package, unit.set)))
             .collect();
-        lowering.artifacts(cx, &units, selection, &checks).await?;
-        let mut facts = units.units.iter().filter_map(|unit| lowering.target_facts(unit));
-        if let Some(facts) = facts.find(|facts| facts.library.is_none()) {
+        lowering.artifacts(cx, &units, &checks).await?;
+        let lacking = units.units.iter().find_map(|unit| {
+            let facts = lowering.target_facts(unit)?;
+            (facts.library.is_none()).then(|| (&toolchains[lowering.compiler_at(unit)], facts))
+        });
+        if let Some((toolchain, facts)) = lacking {
             let dist = crate::resolve::dist(cx).await?.is_some();
-            return Err(vec![platform.toolchain.lacks(&facts.target, dist)]);
+            return Err(vec![toolchain.lacks(&facts.target, dist)]);
         }
         lowering.twins(&units);
         lowering.runs(&units);
         if (request.docs.is_none() && units.doctests.is_empty())
-            || toolchain::rustdoc_remap(
-                &platform.toolchain.release,
-                platform.toolchain.identity.field("commit-date"),
-            )
+            || (toolchains.iter())
+                .all(|toolchain| toolchain::rustdoc_remap(&toolchain.release, toolchain.identity.field("commit-date")))
         {
             lowering.generated_sources(cx, &units).await?;
         }
@@ -534,41 +553,34 @@ impl Lowering {
 
     /// Facts, output names, and full compiles required by artifact edges, also in check mode. A unit of `checks` only
     /// checks, also in build mode.
-    async fn artifacts(
-        &mut self,
-        cx: &mut Cx<'_>,
-        units: &Units,
-        selection: Selection,
-        checks: &[bool],
-    ) -> Result<(), Failure> {
+    async fn artifacts(&mut self, cx: &mut Cx<'_>, units: &Units, checks: &[bool]) -> Result<(), Failure> {
         self.builds = (units.built().into_iter().zip(checks))
             .map(|(built, &checks)| built || self.mode == Mode::Build && !checks)
             .collect();
         for unit in &units.units {
             let sanitizer = self.sanitizer_of(unit);
             let held = |(triple, facts): &(Sym, Facts)| *triple == unit.triple && facts.sanitizer == sanitizer;
-            if !self.compiler(unit).facts.iter().any(held) {
+            let at = self.compiler_at(unit);
+            let compiler = &mut self.compilers[at];
+            if !compiler.facts.iter().any(held) {
                 let triple = cx.names().read().text(unit.triple).to_owned();
-                let facts = cx
-                    .get::<toolchain::Target>(&(selection.clone(), triple, sanitizer))
-                    .await?;
-                let at = self.compiler_at(unit);
-                self.compilers[at].facts.push((unit.triple, (*facts).clone()));
+                let key = (compiler.selection.clone(), triple, sanitizer);
+                let facts = cx.get::<toolchain::Target>(&key).await?;
+                compiler.facts.push((unit.triple, (*facts).clone()));
             }
             distinct_variables(units, &cx.names().read(), unit)?;
             for input in &unit.inputs {
                 if let Input::File { unit: producer, .. } = *input {
                     let artifact = &units.units[producer.index()];
-                    if !(self.compiler(artifact).files.iter())
+                    let at = self.compiler_at(artifact);
+                    let compiler = &mut self.compilers[at];
+                    if !(compiler.files.iter())
                         .any(|(triple, kind, _)| *triple == artifact.triple && *kind == artifact.kind)
                     {
                         let triple = cx.names().read().text(artifact.triple).to_owned();
-                        let file = cx
-                            .get::<toolchain::ArtifactName>(&(selection.clone(), triple, artifact.kind))
-                            .await?;
-                        let name = (artifact.triple, artifact.kind, (*file).clone());
-                        let at = self.compiler_at(artifact);
-                        self.compilers[at].files.push(name);
+                        let key = (compiler.selection.clone(), triple, artifact.kind);
+                        let file = cx.get::<toolchain::ArtifactName>(&key).await?;
+                        compiler.files.push((artifact.triple, artifact.kind, (*file).clone()));
                     }
                 }
             }

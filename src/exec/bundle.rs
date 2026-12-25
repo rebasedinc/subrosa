@@ -596,7 +596,7 @@ impl Query for Unbundled {
             .map(|unit| scheduled(&exec, &bundle, unit))
             .collect();
         exec.bundled = typed.into_iter().zip(bundle.units).collect();
-        runner::run_tests(cx, (root, request), &mut exec, None).await?;
+        runner::run_tests(cx, request, &mut exec, None).await?;
         Ok(none)
     }
 }

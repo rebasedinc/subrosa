@@ -1237,7 +1237,11 @@ fn the_import_reports_each_setting_that_a_build_of_cargo_inherits() {
                     "{}: the override of `a` is not imported as written",
                     shown("user/.rustup/settings.toml")
                 ),
-                vec!["rustup takes it only when Cargo runs inside `a`".to_owned()],
+                vec![
+                    "rustup takes it only when Cargo runs inside `a`. A lock domain can name the compiler of its members: \
+                     `[domains.<name>] toolchain`"
+                        .to_owned(),
+                ],
             ),
             member.clone(),
             variable("SR3002", "CARGO_REGISTRIES_OTHER_TOKEN", &[token.to_owned()]),
@@ -3559,7 +3563,8 @@ fn an_import_gives_each_member_the_lints_that_cargo_gives_it() {
 ///
 /// A package at `fuzz/` that is the root of its own workspace becomes a member of the domain `fuzz`. It is such a root
 /// beside a lone root package, when it declares `[workspace]`, and when the root workspace excludes it. Its `Cargo.lock`
-/// becomes `subrosa.fuzz.lock`, and the git records of that lock give the full revision of a short `rev`. It inherits
+/// becomes `subrosa.fuzz.lock`, and the git records of that lock give the full revision of a short `rev`. The channel of
+/// its own toolchain file becomes the compiler of the domain. It inherits
 /// from its own `[workspace]`, and each other root table of it gives a line. It takes the lints that Cargo gives it:
 /// those of its own `[workspace]`, and no lint of the root. So it holds `[lints] workspace = false` beside a root with
 /// lints. The patch entries of each workspace stay in its own domain. A member that
@@ -3613,6 +3618,10 @@ fn cargo_fuzz_init_imports_as_fuzz_crates() {
             ("fuzz/Cargo.toml", fuzz),
             ("fuzz/Cargo.lock", lock),
             ("fuzz/.gitignore", "target\ncorpus\nartifacts\ncoverage\n"),
+            (
+                "fuzz/rust-toolchain.toml",
+                "[toolchain]\nchannel = \"nightly-2026-12-05\"\ncomponents = [\"rust-src\"]\n",
+            ),
             ("fuzz/fuzz_targets/fuzz_target_1.rs", target),
             ("fuzz/fuzz_targets/second.rs", target),
             // A member that inherits the workspace lints, when the root workspace names it.
@@ -3650,12 +3659,17 @@ fn cargo_fuzz_init_imports_as_fuzz_crates() {
              of cargo-fuzz as the domain `fuzz`, and its `[profile.release]` as `[profile.fuzz]`, and scopes its patches to that domain"
         )
     };
+    // The domain takes the channel of the toolchain file of the package.
+    let components =
+        "SR3002 fuzz/rust-toolchain.toml: `toolchain.components` is not imported as written a lock domain \
+                      names only the release of its compiler"
+            .to_owned();
     let member = "[package]\nname = \"parser-fuzz\"\nversion = \"0.0.0\"\nedition = \"2024\"\npublish = []\n\n\
                   [package.metadata]\ncargo-fuzz = true\n\n[deps]\nlibfuzzer-sys = \"0.4\"\nparser = { member = \"parser\", version = \"*\" }\n\n\
                   [crates.fuzz_target_1]\nkind = \"fuzz\"\npath = \"fuzz_targets/fuzz_target_1.rs\"\n\n\
                   [crates.second]\nkind = \"fuzz\"\npath = \"fuzz_targets/second.rs\"\n";
     let local = member.replace("member = \"parser\", version = \"*\"", "path = \"..\"");
-    let domain = "[workspace]\nmembers = [\"fuzz\"]\ndefault-members = [\"parser\"]\n\n[domains.fuzz]\nroot = \"fuzz\"\nmembers = [\"fuzz\"]\n";
+    let domain = "[workspace]\nmembers = [\"fuzz\"]\ndefault-members = [\"parser\"]\n\n[domains.fuzz]\nroot = \"fuzz\"\nmembers = [\"fuzz\"]\ntoolchain = \"nightly-2026-12-05\"\n";
     let package = "\n[package]\nname = \"parser\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = true\n";
     let record = format!("[package.\"libfuzzer-sys 0.4\"]\nversion = \"0.4.13\"\nsha256 = \"{checksum}\"\n");
 
@@ -3682,6 +3696,7 @@ fn cargo_fuzz_init_imports_as_fuzz_crates() {
     let lines = [
         apart("`profile.dev`"),
         rpath.to_owned(),
+        components.clone(),
         named("fuzz_target_1"),
         named("second"),
     ];
@@ -3747,6 +3762,7 @@ fn cargo_fuzz_init_imports_as_fuzz_crates() {
         ),
     ) + lints;
     let lines = [
+        components.clone(),
         rev,
         "SR3004 fuzz/Cargo.toml: git patch `libfuzzer-sys` is not imported as written native needs one reference, so the import pins `branch = \"HEAD\"`"
             .to_owned(),
@@ -3778,6 +3794,7 @@ fn cargo_fuzz_init_imports_as_fuzz_crates() {
     assert_eq!(
         found,
         [
+            components,
             named("fuzz_target_1"),
             named("second"),
             "SR6013 the `[patch]` entry `log` matches nothing in the resolved graph subrosa.toml, domain `default`, package `log`, replacement { domain = \"default\", from = \"crates-io\", path = \"log\" } no selected dependency requires this replacement in this domain"
@@ -3797,7 +3814,9 @@ fn cargo_fuzz_init_imports_as_fuzz_crates() {
     let listed = format!("{parser}\n[workspace]\nmembers = [\"fuzz\"]\n{release}");
     let (found, [root, written, locked, _], _) =
         import("fuzz-member", [&listed, &fuzz.replace("<workspace>", ""), &lock]);
-    let lines = vec![named("fuzz_target_1"), named("second")];
+    let toolchain = "SR3002 `fuzz/rust-toolchain.toml` is not imported rustup takes it only when Cargo runs inside `fuzz`. \
+                     A lock domain can name the compiler of its members: `[domains.<name>] toolchain`";
+    let lines = vec![toolchain.to_owned(), named("fuzz_target_1"), named("second")];
     assert_eq!((found, written, locked), (lines, member.to_owned(), String::new()));
     assert!(!root.contains("[domains"), "{root}");
     assert!(

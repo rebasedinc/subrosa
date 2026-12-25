@@ -11,7 +11,7 @@ use crate::{
     toolchain::lower::{Lowering, Step, crate_name},
 };
 
-/// Each crate that the docs leave out for another crate of its name, beside the crate that stays (SR4027).
+/// Each crate that the docs leave out for another crate, beside the crate that stays (SR4027).
 type Left = Vec<(Id<Unit>, Id<Unit>)>;
 
 /// The steps of the doc request `docs` of the plan `units`, in plan order, and the crates that rule 4 leaves out. The
@@ -20,15 +20,38 @@ pub(crate) fn steps(units: &Units, lowering: &Lowering, names: &Interner, docs: 
     let count = units.units.len();
     let crates: Vec<Cow<'_, str>> = (units.units.iter()).map(|u| crate_name(names.text(u.krate))).collect();
     let mut removed = undocumented(units, lowering);
-    let roots = roots(units, lowering, names, (&crates, &removed));
+    let mut roots = roots(units, lowering, names, (&crates, &removed));
+    let named = |unit: Id<Unit>| docs.names(names.text(units.units[unit.index()].package));
+    // One rustdoc writes the pages of a request: that of the project, or that of the first root crate when no root crate
+    // takes the compiler of the project.
+    let compiler = |unit: Id<Unit>| units.units[unit.index()].compiler;
+    let stays = roots
+        .iter()
+        .filter(|&root| named(root))
+        .min_by_key(|&root| compiler(root));
+    let mut apart = Left::new();
+    if let Some(stays) = stays {
+        let other = |&unit: &Id<Unit>| compiler(unit) != compiler(stays);
+        apart.extend(
+            roots
+                .iter()
+                .filter(|&root| named(root))
+                .filter(other)
+                .map(|root| (root, stays)),
+        );
+        for unit in Id::range(count).filter(other) {
+            roots.remove(unit);
+            removed.insert(unit);
+        }
+    }
     let mut documented = walk(units, roots.iter(), &removed);
-    let left = one_for_each_name(units, lowering, &crates, &roots, &documented, &mut removed);
+    let mut left = one_for_each_name(units, lowering, &crates, &roots, &documented, &mut removed);
+    left.extend(apart);
     if !documented.is_disjoint(&removed) {
         documented = walk(units, roots.iter(), &removed);
     }
     // The crates that the request documents: those that its root crates reach, or with `--no-deps` its root crates and
     // the library of the package of each, which a binary takes for its links (Cargo, `compute_deps_doc`).
-    let named = |unit: Id<Unit>| docs.names(names.text(units.units[unit.index()].package));
     let starts = roots.iter().filter(|&root| named(root));
     let requested = match docs.deps {
         true if docs.packages.is_empty() => Cow::Borrowed(&documented),
@@ -197,9 +220,9 @@ fn one_for_each_name(
     left
 }
 
-/// The warning SR4027 for each crate that the docs leave out for another crate of its name.
-/// Cargo warns of the same collision, and documents both crates into one directory. Rule 4 leaves out the
-/// crate of a member only for another member, so only then can the user rename one of the two.
+/// The warning SR4027 for each crate that the docs leave out for another crate: one of its name, or one of another
+/// compiler. Cargo warns of the same collision of names, and documents both crates into one directory. Rule 4 leaves out
+/// the crate of a member only for another member, so only then can the user rename one of the two.
 pub(crate) fn collisions(units: &Units, lowering: &Lowering, names: &Interner) -> Vec<Diagnostic> {
     let label = |unit: Id<Unit>| {
         let u = &units.units[unit.index()];
@@ -208,11 +231,20 @@ pub(crate) fn collisions(units: &Units, lowering: &Lowering, names: &Interner) -
     };
     (lowering.left.iter())
         .map(|&(gone, kept)| {
-            let warning =
-                Diagnostic::warning("SR4027", format!("the docs leave out the crate {}", label(gone))).note(format!(
-                    "the crate {} has the same crate name, and the doc directory holds one crate of each name",
-                    label(kept)
-                ));
+            let warning = Diagnostic::warning("SR4027", format!("the docs leave out the crate {}", label(gone)));
+            let (own, other) = (&units.units[gone.index()], &units.units[kept.index()]);
+            if own.compiler != other.compiler {
+                return warning
+                    .note(format!(
+                        "another compiler builds the crate {}, and the doc directory holds the pages of one `rustdoc`",
+                        label(kept)
+                    ))
+                    .help(format!("run `sr doc -p {}` to write its docs", names.text(own.package)));
+            }
+            let warning = warning.note(format!(
+                "the crate {} has the same crate name, and the doc directory holds one crate of each name",
+                label(kept)
+            ));
             match units.units[gone.index()].member() {
                 true => warning.help("rename one of the two crates, or give one of them `doc = false`"),
                 false => warning,

@@ -1265,7 +1265,7 @@ fn lines((view, built): (&View, &View), inputs: &Inputs<'_>, manifests: &[(Strin
         .filter(|domain| !kept.contains(domain))
         .collect();
     if inputs.domains.saturating_sub(gone.len()) > 1 {
-        let cargo = "Cargo resolves each member in one workspace, with one lock.";
+        let cargo = "Cargo builds each member in one workspace, with one lock and one compiler.";
         lines.push(left_out(root, "`[domains]`", cargo));
     }
     if inputs.solutions {

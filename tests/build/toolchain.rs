@@ -1037,3 +1037,153 @@ fn glibc_floors_keep_independent_runnable_outputs() {
         assert_eq!(run.stdout, format!("linux {arch}\n").as_bytes());
     }
 }
+
+/// Contract: a lock domain can name its compiler, and one build then takes the program of that domain as a file. Each
+/// program holds the standard library of its own compiler, and a library that the domain names by its path compiles for
+/// each of the two. An edit of one side compiles nothing of the other one. A command that needs no file of the domain
+/// takes no compiler for it. A library across the two compilers stops the plan.
+/// Catches one compiler for both sides, a result of one compiler that serves the other one, a compile of a side that did
+/// not change, a second compiler for a command that needs none, and E0514 in place of the refusal.
+/// Oracle: the commit of each `rustc -vV`, which the paths of each standard library name, and the actions by hand.
+#[test]
+fn a_lock_domain_builds_its_program_with_its_own_compiler() {
+    let (release, old) = super::old_rustc();
+    let scratch = Scratch::new("two-compilers");
+    let domain = format!("\n[domains.gen]\nroot = \"gen\"\nmembers = [\"gen\"]\ntoolchain = \"{release}\"\n");
+    scratch.root(&["util", "app", "gen"], &domain);
+    let util = "[package]\nname = \"util\"\nedition = \"2021\"\n";
+    scratch.write("util/subrosa.toml", util);
+    // A path to a package of another workspace reads its `Cargo.toml`.
+    scratch.write("util/Cargo.toml", util);
+    let linked = |util: &str| {
+        let manifest = format!("[package]\nname = \"gen\"\nedition = \"2021\"\n\n[deps]\nutil = {util}\n");
+        scratch.write("gen/subrosa.toml", &manifest);
+    };
+    linked("{ path = \"../util\" }");
+    let generator = "fn main() {\n    println!(\"{} from gen\", util::greet());\n}\n";
+    scratch.write("gen/src/main.rs", generator);
+    scratch.write(
+        "app/subrosa.toml",
+        "[package]\nname = \"app\"\n\n[deps]\nutil = true\n\n[build-deps]\ngen = { artifact = \"bin\" }\n",
+    );
+    scratch.write(
+        "app/build.rs",
+        "fn main() {\n    let file = std::env::var(\"CARGO_BIN_FILE_GEN\").unwrap();\n    \
+         let ran = std::process::Command::new(&file).output().unwrap();\n    \
+         println!(\"cargo::rustc-env=WORD={}\", String::from_utf8(ran.stdout).unwrap().trim());\n    \
+         println!(\"cargo::rustc-env=FILE={file}\");\n}\n",
+    );
+    let program = "fn main() {\n    println!(\"{} {}\", util::greet(), env!(\"WORD\"));\n    \
+                   println!(\"{}\", env!(\"FILE\"));\n}\n";
+    scratch.write("app/src/main.rs", program);
+    let key = format!("toolchains.{release}={old}");
+    // The crate of each start, then the lines of the program.
+    let build = || {
+        let output = scratch.sr(&["--set", &key, "--format", "json", "build", "-p", "app"]);
+        assert_eq!(output.status.code(), Some(0));
+        let ran = Command::new(app(&scratch)).output().unwrap();
+        let lines = String::from_utf8(ran.stdout).unwrap();
+        let lines: Vec<String> = lines.lines().map(str::to_owned).collect();
+        (super::compiled(&String::from_utf8(output.stdout).unwrap()), lines)
+    };
+    let failed = |args: &[&str]| {
+        let output = scratch.sr(args);
+        (output.status.code(), String::from_utf8(output.stderr).unwrap())
+    };
+    let script = "build-script-build";
+    let (starts, lines) = build();
+    assert_eq!(starts, ["app", script, script, "gen", "util", "util"]);
+    assert_eq!(lines[0], "hi hi from gen");
+    let commits = [pinned::sysroot(), &old].map(|sysroot| {
+        let rustc = Path::new(sysroot)
+            .join("bin")
+            .join(format!("rustc{}", std::env::consts::EXE_SUFFIX));
+        let verbose = String::from_utf8(Command::new(rustc).arg("-vV").output().unwrap().stdout).unwrap();
+        let commit = verbose.lines().find_map(|line| line.strip_prefix("commit-hash: "));
+        format!("/rustc/{}", commit.unwrap())
+    });
+    let holds = |file: &Path| {
+        let bytes = fs::read(file).unwrap();
+        (commits.each_ref()).map(|commit| bytes.windows(commit.len()).any(|at| at == commit.as_bytes()))
+    };
+    assert_eq!(
+        (holds(&app(&scratch)), holds(Path::new(&lines[1]))),
+        ([true, false], [false, true])
+    );
+
+    scratch.write("app/src/main.rs", &program.replace("{} {}", "{}, {}"));
+    let (starts, lines) = build();
+    assert_eq!((starts, &*lines[0]), (vec!["app".to_owned()], "hi, hi from gen"));
+    scratch.write("gen/src/main.rs", &generator.replace("from", "of"));
+    let (starts, lines) = build();
+    assert_eq!(starts, ["app", script, "gen"]);
+    assert_eq!(lines[0], "hi, hi of gen");
+
+    // The stable release takes no sanitizer, and its program is only for the build script, which takes none.
+    assert_eq!(
+        failed(&["--set", &key, "build", "--sanitize", "address", "--plan", "-p", "app"]).0,
+        Some(0)
+    );
+
+    // No key names the compiler of the domain now.
+    assert_eq!(failed(&["test", "-p", "util"]).0, Some(0));
+    let (code, stderr) = failed(&["build"]);
+    assert!(
+        code == Some(1) && stderr.contains("error[SR2001]") && stderr.contains(release),
+        "{stderr}"
+    );
+    linked("true");
+    let (code, stderr) = failed(&["--set", &key, "build"]);
+    let refusal = "error[SR4033]: `gen` links `util`, which another compiler builds\n";
+    assert!(code == Some(1) && stderr.contains(refusal), "{stderr}");
+}
+
+/// Contract: `sr check --msrv` proves the `rust-version` of a member with the compiler of that release, also in a domain
+/// that names its compiler. A program of such a domain builds with the compiler of the domain for each of its users, so
+/// the `rust-version` of a user bounds nothing in it.
+/// Catches a `rust-version` that a newer compiler of the domain proves, and SR4020 or a compile error for the program of
+/// the domain in the check of its user.
+/// Oracle: Rust 1.79 made `const` blocks stable, so rustc 1.78 stops at the one of `gen` with E0658.
+#[test]
+fn a_rust_version_bounds_no_program_of_a_domain_with_its_own_compiler() {
+    let (release, old) = super::old_rustc();
+    let scratch = Scratch::new("two-compilers-msrv");
+    let domain = format!(
+        "\n[domains.gen]\nmembers = [\"gen\"]\ntoolchain = \"{}\"\n",
+        pinned::channel()
+    );
+    scratch.root(&["app", "gen"], &domain);
+    let app = "[package]\nname = \"app\"\nedition = \"2021\"\nrust-version = \"1.78\"\n\n[build-deps]\ngen = { artifact = \"bin\" }\n";
+    scratch.write("app/subrosa.toml", app);
+    scratch.write(
+        "app/build.rs",
+        "fn main() {\n    std::env::var(\"CARGO_BIN_FILE_GEN\").unwrap();\n}\n",
+    );
+    scratch.write("app/src/main.rs", "fn main() {}\n");
+    scratch.write(
+        "gen/src/main.rs",
+        "fn main() {\n    println!(\"{}\", const { 1 });\n}\n",
+    );
+    let check = |minimum: &str, package: &str| {
+        let manifest = format!("[package]\nname = \"gen\"\nedition = \"2021\"\nrust-version = \"{minimum}\"\n");
+        scratch.write("gen/subrosa.toml", &manifest);
+        let output = scratch.sr(&[
+            "--set",
+            &format!("toolchains.{release}={old}"),
+            "check",
+            "--msrv",
+            "-p",
+            package,
+        ]);
+        (output.status.code(), String::from_utf8(output.stderr).unwrap())
+    };
+    let (code, stderr) = check("1.79", "app");
+    assert_eq!(code, Some(0), "{stderr}");
+    let (code, stderr) = check("1.78", "gen");
+    assert!(code == Some(1) && stderr.contains("error[E0658]"), "{stderr}");
+}
+
+/// The program `app` of a build of `scratch`.
+fn app(scratch: &Scratch) -> PathBuf {
+    (scratch.0.join("target/debug")).join(format!("app{}", std::env::consts::EXE_SUFFIX))
+}

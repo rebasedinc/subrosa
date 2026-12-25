@@ -1337,7 +1337,7 @@ impl Query for Runs {
         let lowering = cx.get::<Lowered>(&(root.clone(), request.clone(), *mode)).await?;
         let mut exec = executor(cx, (root, request, store), (&units, &lowering)).await?;
         exec.done.clone_from(&outcome.actions);
-        run_tests(cx, (root, request), &mut exec, Some(&outcome)).await
+        run_tests(cx, request, &mut exec, Some(&outcome)).await
     }
 }
 
@@ -1345,7 +1345,7 @@ impl Query for Runs {
 /// run merges its counter files before its operation ends. The value is the number of run units.
 pub(super) async fn run_tests(
     cx: &mut Cx<'_>,
-    (root, request): (&Root, &Request),
+    request: &Request,
     exec: &mut Exec<'_>,
     built: Option<&super::Outcome>,
 ) -> Result<usize, Failure> {
@@ -1358,7 +1358,7 @@ pub(super) async fn run_tests(
     errors.extend(refused(cx, from));
     note_sets(cx, exec, from).await;
     if errors.is_empty()
-        && let Err(failure) = super::coverage::merge(cx, (root, request), exec).await
+        && let Err(failure) = super::coverage::merge(cx, request, exec).await
     {
         errors.extend(failure);
     }

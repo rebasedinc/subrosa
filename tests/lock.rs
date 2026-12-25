@@ -2610,6 +2610,72 @@ fn a_lock_records_the_build_toolchain_from_the_dist() {
     }
 }
 
+/// Contract: the lock of a domain that names a compiler records it in a `[toolchain.build]` of its own, as `subrosa.lock`
+/// records that of the project. The domain takes the versions that its compiler builds, and the `rust-version` of a
+/// member that uses a program of the domain gives its lock no solution. Another compiler of the domain is SR6008 for its
+/// lock under `--locked`, and `sr update` moves the record and the versions to it.
+/// Catches a domain that resolves for the compiler of the project, a compiler that no lock pins, and a lock of a domain
+/// that changes with the `rust-version` of another one.
+/// Oracle: the fixture manifests, with their SHA-256 from `shasum -a 256`, and the line of the index by hand.
+#[test]
+fn the_lock_of_a_domain_records_its_compiler() {
+    let scratch = Scratch::new("domain-toolchain", "");
+    let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/dist-next");
+    let sr = |args: &[&str]| {
+        let output = scratch.sr(
+            "registry",
+            &[args, &["--set", &format!("dist={}", dist.display())]].concat(),
+        );
+        (output.status.code(), text(&output.stdout), text(&output.stderr))
+    };
+    let declare = |channel: &str| {
+        let root = "[workspace]\nmembers = [\"app\", \"gen\"]\n\n[domains.gen]\nmembers = [\"gen\"]\n";
+        scratch.write("project/subrosa.toml", &format!("{root}toolchain = \"{channel}\"\n"));
+    };
+    let member = |name: &str, lines: &str| {
+        let manifest = format!("[package]\nname = \"{name}\"\n{lines}\n[deps]\nalpha = \"1\"\n");
+        scratch.write(&format!("project/{name}/subrosa.toml"), &manifest);
+    };
+    declare("nightly-2026-10-15");
+    member("app", "");
+    member("gen", "");
+    // The stable release 1.100.0 does not build it, and the nightly 1.101.0 does.
+    let newest = ALPHA_1_2.replace("\"yanked\":false", "\"yanked\":false,\"rust_version\":\"1.101\"");
+    let index = scratch.read("registry/al/ph/alpha") + &newest;
+    scratch.write("registry/al/ph/alpha", &index);
+    let (code, stdout, stderr) = sr(&["lock"]);
+    let added = "subrosa.lock: added toolchain build 1.100.0\n\
+                 subrosa.lock: added alpha 1 1.1.0 (newer `1.2.0` needs rustc 1.101.0, above the build toolchain 1.100.0)\n\
+                 subrosa.gen.lock: added toolchain build 1.101.0-nightly+2026-10-15\n\
+                 subrosa.gen.lock: added alpha 1 1.2.0\n";
+    assert_eq!((code, &*stdout), (Some(0), added), "{stderr}");
+    let locked = scratch.read("project/subrosa.gen.lock");
+    let october = "[toolchain.build]\nchannel = \"nightly-2026-10-15\"\nrelease = \"1.101.0-nightly\"\ndate = \"2026-10-15\"\n\
+                   commit = \"7df81381d027710708209f36b98d11b1c88f8d2e\"\n\
+                   manifest = \"sha256:dca34741bcb5126567588eedd15432d8605928b0e6183447bac61a21be0a7b24\"\n";
+    assert!(locked.contains(october), "{locked}");
+
+    member(
+        "app",
+        "rust-version = \"1.80\"\n\n[build-deps]\ngen = { artifact = \"bin\" }\n",
+    );
+    scratch.write("project/app/build.rs", "fn main() {}\n");
+    scratch.write("project/gen/src/main.rs", "fn main() {}\n");
+    let (code, _, stderr) = sr(&["lock"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(scratch.read("project/subrosa.lock").contains("\"msrv 1.80.0\""));
+    assert_eq!(scratch.read("project/subrosa.gen.lock"), locked);
+
+    declare("stable");
+    let (code, _, stderr) = sr(&["lock", "--locked"]);
+    let refusal = "error[SR6008]: `subrosa.gen.lock` needs a change, and `--locked` forbids it\n";
+    assert!(code == Some(1) && stderr.starts_with(refusal), "{stderr}");
+    let (code, stdout, stderr) = sr(&["update"]);
+    let moved = "subrosa.gen.lock: moved toolchain build 1.101.0-nightly+2026-10-15 to 1.100.0\n\
+                 subrosa.gen.lock: moved alpha 1 1.2.0 to 1.1.0 (newer `1.2.0` needs rustc 1.101.0, above the build toolchain 1.100.0)\n";
+    assert_eq!((code, &*stdout), (Some(0), moved), "{stderr}");
+}
+
 /// Contract: the machine key `dist` takes the URL of a dist, such as a mirror, as it takes a
 /// directory. `sr lock` GETs the channel manifest's `.sha256` at its rustup-style path, then the manifest. Verifies
 /// SHA-256 and records the build toolchain. The store retains manifests by SHA-256. Fresh locks fetch only `.sha256`:

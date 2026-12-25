@@ -902,7 +902,9 @@ pub(super) const CODES: &[Code] = &[
                       leave out, and the crate that stays. A link to a crate that the docs leave out goes to the \
                       directory of its name. Cargo documents both crates there and warns of an output filename \
                       collision. When the docs leave out the crate of a member, rename one of the crates, or give one \
-                      of them `doc = false`.",
+                      of them `doc = false`. One `rustdoc` writes the pages of a request. So the docs also leave out \
+                      each root crate of a lock domain with a `toolchain` of its own, unless the request names only such \
+                      crates, as in `sr doc -p gen`.",
     },
     Code {
         code: "SR4028",
@@ -948,6 +950,27 @@ pub(super) const CODES: &[Code] = &[
                       the other contexts of `[policy] features`, so a defect that only a test finds there passes. Name \
                       each context whose tests must run in `test-features` of the same table, such as \
                       `test-features = [\"mode:all\"]`. `sr ci` then also runs the tests of the package in it.",
+    },
+    Code {
+        code: "SR4033",
+        summary: "a library of another compiler",
+        explanation: "A lock domain can name its own compiler, as in \
+                      `[domains.gen] toolchain = \"nightly-2026-12-05\"`. rustc reads only a library that the same rustc \
+                      wrote, and a proc macro is such a library too. So no crate links a library of a domain with \
+                      another compiler. The error names the dependency and both compilers. A file crosses them: take \
+                      the program of the package with `artifact = \"bin\"`, or a C library with \
+                      `artifact = \"cdylib\"`. When a crate of the domain must link a library of the project, give the \
+                      domain a `root` and name the library by its `path`. The domain then builds a copy of its own from \
+                      the `Cargo.toml` of the library, which `sr export` writes.",
+    },
+    Code {
+        code: "SR4034",
+        summary: "tests with no coverage",
+        explanation: "`llvm-cov` reads only the counters of its own LLVM, so one report of `sr test --coverage` holds the \
+                      crates of one compiler: that of the project, or that of the first test when the project builds \
+                      none of them. The tests of a lock domain with a `toolchain` of its own then run with no \
+                      counters, and the warning names their packages. `sr test -p <package> --coverage <format>` \
+                      writes a report for them.",
     },
     Code {
         code: "SR5001",

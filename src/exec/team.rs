@@ -414,7 +414,9 @@ impl Exec<'_> {
             }
             policy.host?
         };
+        // The policy admits the compiler of the request alone.
         let plain = !run
+            && u.compiler == 0
             && names.text(u.triple) == self.compiler(unit).host
             && !u.harness
             && u.set.is_none()

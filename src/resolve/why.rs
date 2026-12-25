@@ -87,11 +87,8 @@ impl Query for Explained {
             return Ok(whys);
         }
         let selection = cx.get::<project::Selected>(root).await?;
-        let release = match domain {
-            0 => lock.build.as_ref().map(|build| &build.release),
-            _ => selection.pin.as_ref().map(|pin| &pin.release),
-        };
-        let default = bounded(&request, release);
+        let pin = lock.build.as_deref().or(selection.pin.as_ref());
+        let default = bounded(&request, pin.map(|pin| &pin.release));
         // Each version of the lock pinned gives the lock again, with the requirement of each edge.
         let (mut pinned, mut kept) = (Prefer::default(), Prefer::default());
         for package in &lock.packages {

@@ -13,7 +13,6 @@ use crate::{
     diagnostic::Diagnostic,
     engine::{Cx, Failure, inputs::DirEntries},
     plan::{Request, Units},
-    project::Root,
     store::Operation,
     sys::{
         fs::slashed,
@@ -136,15 +135,15 @@ pub(super) async fn runtime(cx: &mut Cx<'_>, (units, sysroot): (&Units, &Path)) 
     Ok(())
 }
 
-/// Merges the counter files of the instrumented run units of `exec`, the run of `request` in the project at `root`,
-/// into `target/<profile>/coverage.profdata`. Then writes each report that `sr test --coverage` asks for, and gives
-/// what it wrote to the `Report`. A plan with no instrumented run unit merges nothing.
+/// Merges the counter files of the instrumented run units of `exec`, the run of `request`, into
+/// `target/<profile>/coverage.profdata`. Then writes each report that `sr test --coverage` asks for, and gives what it
+/// wrote to the `Report`. A plan with no instrumented run unit merges nothing.
 ///
 /// # Errors
 ///
 /// The errors of the toolchain and of the store. A tool that fails is a diagnostic of the result, and the runs keep their
 /// outcomes.
-pub(super) async fn merge(cx: &mut Cx<'_>, (root, request): (&Root, &Request), exec: &Exec<'_>) -> Result<(), Failure> {
+pub(super) async fn merge(cx: &mut Cx<'_>, request: &Request, exec: &Exec<'_>) -> Result<(), Failure> {
     let objects = objects(exec);
     if objects.is_empty() {
         return Ok(());
@@ -176,6 +175,27 @@ pub(super) async fn merge(cx: &mut Cx<'_>, (root, request): (&Root, &Request), e
     });
     let counted = listed.await.map_err(|error| vec![store_error(&error)])?;
     let mut merged = Merged::default();
+    let units = exec.units;
+    let covered = (units.units.iter()).position(|unit| units.codegen[unit.codegen.index()].coverage);
+    let at = covered.map_or(0, |unit| exec.lowering.compiler_at(&units.units[unit]));
+    let compiler = &exec.lowering.compilers[at];
+    let mut apart: Vec<String> = (exec.tests.iter())
+        .map(|test| &units.units[test.unit()])
+        .filter(|unit| unit.compiler != compiler.name)
+        .map(|unit| exec.names.read().text(unit.package).to_owned())
+        .collect();
+    apart.dedup();
+    for package in apart {
+        let warning = Diagnostic::warning(
+            "SR4034",
+            format!("the report holds no coverage of the tests of `{package}`"),
+        )
+        .note("another compiler builds them, and one report holds the counters of one compiler")
+        .help(format!(
+            "run `sr test -p {package} --coverage <format>` for a report of their own"
+        ));
+        merged.diagnostics.push(warning);
+    }
     if counted.is_empty() {
         let warning = Diagnostic::warning(
             "SR5061",
@@ -185,10 +205,9 @@ pub(super) async fn merge(cx: &mut Cx<'_>, (root, request): (&Root, &Request), e
         merged.diagnostics.push(warning);
         return kept(cx, merged);
     }
-    let selection = request.selection(cx, root).await?;
-    let toolchain = request.toolchain(cx, root).await?;
-    let profdata = tool(cx, (&selection, &toolchain), "llvm-profdata").await?;
-    let llvm_cov = tool(cx, (&selection, &toolchain), "llvm-cov").await?;
+    let toolchain = cx.get::<crate::toolchain::Find>(&compiler.selection).await?;
+    let profdata = tool(cx, (&compiler.selection, &toolchain), "llvm-profdata").await?;
+    let llvm_cov = tool(cx, (&compiler.selection, &toolchain), "llvm-cov").await?;
     let out = target_dir(
         &exec.project.out_of(&exec.root),
         request.target.as_deref(),

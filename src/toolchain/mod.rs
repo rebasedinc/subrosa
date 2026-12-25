@@ -488,8 +488,8 @@ pub(crate) fn lacked_std(
     Some((note, help))
 }
 
-/// Stored components of `toolchain` for `selection`, needed by host builds, by builds for the `targets` of
-/// the root `[toolchain]` of `settings`, and by its declared components ([`declared`]). Includes each component of
+/// Stored components of `toolchain` for `selection`, needed by host builds, by builds for `targets`, and by the
+/// components that `settings` declares ([`declared`]). Includes each component of
 /// [`Install`] and each standard library from the lock-pinned manifest. Runs no `rustc` (`sr fetch`). Gives their
 /// count: none for a toolchain of rustup that lacks no library.
 ///
@@ -498,25 +498,12 @@ pub(crate) fn lacked_std(
 /// SR2003 for a target whose standard library the manifest lacks, and each error of [`declared`] and of the install.
 pub(crate) async fn acquire(
     cx: &mut Cx<'_>,
-    toolchain: &Toolchain,
-    selection: &Selection,
-    settings: &crate::project::Settings,
+    (selection, toolchain): (&Selection, &Toolchain),
+    settings: Option<&crate::project::Toolchain>,
+    targets: &[&str],
 ) -> Result<usize, Failure> {
     let mut set = toolchain.installed.clone();
-    let targets = settings
-        .toolchain
-        .iter()
-        .flat_map(|s| &s.targets)
-        .chain(&settings.default_target);
-    set.extend(
-        declared(
-            cx,
-            (selection, toolchain),
-            settings.toolchain.as_ref(),
-            targets.map(String::as_str),
-        )
-        .await?,
-    );
+    set.extend(declared(cx, (selection, toolchain), settings, targets.iter().copied()).await?);
     set.sort_by_cached_key(Component::id);
     set.dedup();
     let count = set.len();
@@ -874,7 +861,7 @@ impl Query for CargoDefaults {
         }
         let pin = match &local {
             Some(_) => None,
-            None => crate::resolve::pinned(cx, root, channel.as_deref()).await?,
+            None => crate::resolve::pinned(cx, root, crate::LOCK, channel.as_deref()).await?,
         };
         let selection = Selection { pin, ..selection };
         let local = match local {

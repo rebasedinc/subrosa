@@ -14,7 +14,8 @@ The tests of an undeclared file do not run. It gives `SR5015`, also when `tests/
 - `--no-run` builds test binaries without executing tests or compiling doctests.
   Combining it with `--no-capture`, `--junit`, `--failed`, `--seed`, `--fixture`, `--bless` or `--coverage` gives `SR0005`.
 - `--seed HEX` takes 1–16 hex digits. `--no-capture` shows libtest output. `--junit FILE` writes a report.
-  `--coverage` writes `lcov`, `json` or `html` under `target/`.
+  `--coverage` writes `lcov`, `json` or `html` under `target/`. It covers the crates of one compiler.
+  `SR4034` names each package of another compiler. Select that package for a report of its own.
 - On Linux, running tests keep their trace records in `/dev/shm/sr-<uid>`, or in the store with less than 256 MiB free there.
 - `--edits FILE` evaluates a candidate such as an [async helper](preinstantiate.md). Get write permission for `--accept` (passing edits) and `--bless` (compile-fail expectations).
 

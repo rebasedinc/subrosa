@@ -7,7 +7,10 @@ use super::{
     Array, ArrayKind, Document, Error, ErrorKind, Key, MAX_DEPTH, Node, Span, Table, TableKind, Value,
     document::{Entry, NodeId},
 };
-use crate::{format::char_at, model::hash::FastMap};
+use crate::{
+    format::char_at,
+    model::hash::{FastMap, FastState},
+};
 
 /// The root has no node in the arena. Its key space follows the last possible node.
 const ROOT: u32 = u32::MAX;
@@ -38,7 +41,8 @@ pub(super) fn document(text: &str) -> Result<Document<'_>, Error> {
             kind: TableKind::Root,
         },
         nodes: Vec::new(),
-        index: FastMap::default(),
+        // A key and its value take about 32 bytes, so the index of a long manifest does not grow.
+        index: FastMap::with_capacity_and_hasher(text.len() / 32, FastState::default()),
         depth: 0,
         comments: Vec::new(),
     };
@@ -274,11 +278,11 @@ impl<'a> Parser<'a> {
                 },
             };
         }
-        if let Some(first) = self.lookup(table, &last.name) {
-            return Err(self.again(ErrorKind::DuplicateKey, last.span, table, first));
+        let span = last.span;
+        match self.add_entry(table, last, value) {
+            Some(first) => Err(self.again(ErrorKind::DuplicateKey, span, table, first)),
+            None => Ok(()),
         }
-        self.add_entry(table, last, value);
-        Ok(())
     }
 
     /// Walks the parent keys of a header and creates implicit tables as needed.
@@ -419,19 +423,21 @@ impl<'a> Parser<'a> {
         table
     }
 
-    fn add_entry(&mut self, table: u32, key: Key<'a>, value: u32) {
-        self.index.insert((table, key.name.clone()), value);
+    /// Adds an entry to `table`. Returns the value that the table already holds for the key.
+    fn add_entry(&mut self, table: u32, key: Key<'a>, value: u32) -> Option<u32> {
+        let earlier = self.index.insert((table, key.name.clone()), value);
         let parent = if table == ROOT {
             &mut self.root
         } else if let Value::Table(parent) = &mut self.nodes[table as usize].value {
             parent
         } else {
-            return;
+            return earlier;
         };
         parent.entries.push(Entry {
             key,
             value: NodeId(value),
         });
+        earlier
     }
 
     fn push(&mut self, value: Value<'a>, span: Span) -> u32 {
@@ -470,23 +476,14 @@ impl<'a> Parser<'a> {
             return Ok(());
         }
         self.comments.push(self.offset(self.pos));
-        while let Some(byte) = self.peek() {
-            match byte {
-                b'\n' | b'\r' if self.newline_len(self.pos).is_some() => break,
-                b'\t' => {}
-                0x00..=0x1f | 0x7f => {
-                    let kind = if byte == b'\r' {
-                        ErrorKind::BareCarriageReturn
-                    } else {
-                        ErrorKind::ControlCharacter
-                    };
-                    return Err(self.error(kind, self.pos, self.pos + 1));
-                }
-                _ => {}
-            }
-            self.pos += 1;
-        }
-        Ok(())
+        let plain = |b: &&u8| !b.is_ascii_control() || **b == b'\t';
+        self.pos += self.bytes[self.pos..].iter().take_while(plain).count();
+        let kind = match self.peek() {
+            Some(b'\r') if self.newline_len(self.pos).is_none() => ErrorKind::BareCarriageReturn,
+            None | Some(b'\n' | b'\r') => return Ok(()),
+            Some(_) => ErrorKind::ControlCharacter,
+        };
+        Err(self.error(kind, self.pos, self.pos + 1))
     }
 
     /// `LF` or `CRLF`.

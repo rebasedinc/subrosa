@@ -24,7 +24,7 @@ impl<'a> Parser<'a> {
                 Some(b'\n' | b'\r') | None => {
                     return Err(self.error(ErrorKind::UnterminatedString, open, self.pos));
                 }
-                Some(byte) => self.plain_char(byte)?,
+                Some(byte) => self.plain_chars(byte)?,
             }
         }
     }
@@ -56,7 +56,7 @@ impl<'a> Parser<'a> {
                 Some(b'\r') => self.crlf(&mut text)?,
                 Some(b'\n') => self.pos += 1,
                 None => return Err(self.error(ErrorKind::UnterminatedString, open, self.pos)),
-                Some(byte) => self.plain_char(byte)?,
+                Some(byte) => self.plain_chars(byte)?,
             }
         }
     }
@@ -76,7 +76,7 @@ impl<'a> Parser<'a> {
                 Some(b'\n' | b'\r') | None => {
                     return Err(self.error(ErrorKind::UnterminatedString, open, self.pos));
                 }
-                Some(byte) => self.plain_char(byte)?,
+                Some(byte) => self.plain_chars(byte)?,
             }
         }
     }
@@ -98,7 +98,7 @@ impl<'a> Parser<'a> {
                 Some(b'\r') => self.crlf(&mut text)?,
                 Some(b'\n') => self.pos += 1,
                 None => return Err(self.error(ErrorKind::UnterminatedString, open, self.pos)),
-                Some(byte) => self.plain_char(byte)?,
+                Some(byte) => self.plain_chars(byte)?,
             }
         }
     }
@@ -217,13 +217,15 @@ impl<'a> Parser<'a> {
         Ok((code, len))
     }
 
-    /// Accepts one character of string content: anything but control
-    /// characters other than tab. Advances past the whole character.
-    fn plain_char(&mut self, byte: u8) -> Result<(), Error> {
-        if byte == 0x7f || (byte < 0x20 && byte != b'\t') {
+    /// Accepts string content from `byte`, which ends no string here, up to the
+    /// next quote, backslash, or control character. A control character other
+    /// than tab is an error.
+    fn plain_chars(&mut self, byte: u8) -> Result<(), Error> {
+        if byte.is_ascii_control() && byte != b'\t' {
             return Err(self.error(ErrorKind::ControlCharacter, self.pos, self.pos + 1));
         }
-        self.pos += utf8_len(byte);
+        let plain = |b: &&u8| !(b.is_ascii_control() || matches!(b, b'"' | b'\'' | b'\\'));
+        self.pos += 1 + self.bytes[self.pos + 1..].iter().take_while(plain).count();
         Ok(())
     }
 

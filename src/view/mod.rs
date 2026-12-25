@@ -15,7 +15,7 @@ use crate::{
     digest::B3,
     engine::{
         Cx, Failure, Query, Value,
-        inputs::{FileDigest, NativeMetadata, PathKind},
+        inputs::{FileDigest, PathKind},
     },
     format::{
         json::{Writer, line},
@@ -495,14 +495,15 @@ fn written(writer: &mut archive::Writer, path: &str, text: &str) -> Result<(), R
     writer.entry(file).and_then(|()| writer.data(text.as_bytes()))
 }
 
-/// The store directory of the Cargo files for these facts. Placement and validation use the same view.
+/// The store directory of the view of `facts`.
 pub(crate) fn directory(facts: &str) -> String {
     store::view_dir(facts.lines().next().unwrap_or_default())
 }
 
 /// Digest of a build-time subrosa answer, keyed by root, kind, and name. Uses [`cargo::Ask::text`]'s
 /// canonical query with [`Look::Answer`], or a served Cargo path with [`Look::Served`]. Digests Cargo query answers
-/// with a fixed root replacing the real root. A generated file keys its bytes and each native lookup separately.
+/// with a fixed root replacing the real root. A served file keys its text alone. Only subrosa writes the file, so its
+/// other fields tell nothing of the project: a new view links the file, or holds the same text in another directory.
 /// `None` when subrosa has no such answer now.
 #[derive(Debug)]
 pub(crate) struct Answer;
@@ -513,40 +514,8 @@ impl Query for Answer {
     type Value = Option<B3>;
 
     async fn compute(cx: &mut Cx<'_>, (root, look, name): &(Root, Look, String)) -> Result<Option<B3>, Failure> {
-        if matches!(look, Look::Served | Look::ServedMetadata(_)) && root.trial.is_some() {
+        if *look == Look::Served && root.trial.is_some() {
             return Ok(None);
-        }
-        if let Look::ServedMetadata(call) = look {
-            let Some(flat) = cargo::flat(name) else { return Ok(None) };
-            let facts = cx.get::<Facts>(root).await?;
-            let Some(store) = cx.store() else { return Ok(None) };
-            let dir = store.join(directory(&facts)).join("cargo");
-            let path = if cx.get::<PathKind>(&dir).await?.is_some() {
-                dir.join(flat)
-            } else {
-                // Before publication the view can inherit an unchanged file from its predecessor. Check both
-                // the current rendering and the native reply. Publication renews the directory lookup.
-                let Some(store) = cx.store() else { return Ok(None) };
-                let last = store.join(store::last_view(&store::workspace(&root.dir)));
-                let previous = cx
-                    .runtime()
-                    .blocking(0, move || {
-                        let file = store::previous_view(&last)?.join("cargo").join(flat);
-                        cargo::logical(&file).map(|name| (file, name))
-                    })
-                    .await;
-                let Some((file, logical)) = previous else {
-                    return Ok(None);
-                };
-                let Some(text) = read::shared(&facts).and_then(|view| cargo::file(&view, name)) else {
-                    return Ok(None);
-                };
-                if &logical != name || *cx.get::<FileDigest>(&file).await? != Some(B3::of(text.as_bytes())) {
-                    return Ok(None);
-                }
-                file
-            };
-            return Ok(*cx.get::<NativeMetadata>(&(path, *call)).await?);
         }
         if *look == Look::Answer && name == cargo::VERSION {
             let toolchain = project::toolchain(cx, root).await?;

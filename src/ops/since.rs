@@ -791,9 +791,9 @@ impl Changed {
                     .iter()
                     .map(|(old, _)| old)
                     .find(|old| old.file_name() == Some(name.as_os_str())),
-                Look::Answer | Look::Served | Look::ServedMetadata(_) | Look::Sdk => None,
+                Look::Answer | Look::Served | Look::Sdk => None,
             };
-            if let (Look::Answer | Look::Served | Look::ServedMetadata(_), Some(answers)) = (look, answers) {
+            if let (Look::Answer | Look::Served, Some(answers)) = (look, answers) {
                 return Some(answers.clone());
             }
             if let Some(old) = moved {

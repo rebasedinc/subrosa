@@ -17,97 +17,65 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 
-/// An imported script must reuse unchanged Cargo files and invalidate their native metadata independently.
-/// A repeated run changes OUT_DIR. A stale result hides a changed timestamp or a replacement with identical bytes.
+/// Contract: subrosa serves each Cargo file of an imported project itself, so its text alone is the input of a script
+/// that examines it. A new view of the project links the same file or writes it again, and that runs no script. Catches
+/// a script that runs again after the script of another member got a new view, or after a sweep of the views, and one
+/// that keeps the old text. Oracle: the edits, by hand. An edit of a manifest compiles and runs the script of its
+/// member. Only the last one changes a served file that `app` examines, and `app` compiles the line of that file.
 #[test]
-fn an_imported_script_reuses_generated_cargo_metadata() {
-    let scratch = Scratch::new("served-stat");
+fn an_imported_script_runs_again_only_for_the_text_of_a_served_file() {
+    let scratch = Scratch::new("served-text");
+    let member = |name: &str| format!("[package]\nname='{name}'\nversion='0.1.0'\nedition='2024'\n");
     let run = imported(
         &scratch,
         &[
-            ("Cargo.toml", "[workspace]\nmembers=['app']\nresolver='3'\n"),
-            (
-                "app/Cargo.toml",
-                "[package]\nname='app'\nversion='0.1.0'\nedition='2024'\n",
-            ),
-            (
-                "app/src/main.rs",
-                r#"fn main() {
-    println!("{}", include_str!(concat!(env!("OUT_DIR"), "/observed")));
-}
-"#,
-            ),
+            ("Cargo.toml", "[workspace]\nmembers=['app','other']\nresolver='3'\n"),
+            ("app/Cargo.toml", &member("app")),
+            ("other/Cargo.toml", &member("other")),
+            ("other/build.rs", "fn main() {}\n"),
+            ("other/src/lib.rs", ""),
+            ("app/src/main.rs", "fn main() { print!(\"{}\", env!(\"SERVED\")); }\n"),
             (
                 "app/build.rs",
                 r#"fn main() {
-    let manifest = std::path::Path::new("Cargo.toml");
-    println!("cargo::rerun-if-changed=Cargo.toml");
-    let text = std::fs::read_to_string(manifest).unwrap();
-    assert!(text.contains("name = \"app\""));
-    let stamp = std::fs::metadata(manifest).unwrap().modified().unwrap();
+    let text = std::fs::read_to_string("Cargo.toml").unwrap();
+    assert!(std::fs::metadata("Cargo.toml").unwrap().modified().is_ok());
     assert!(std::fs::symlink_metadata("../Cargo.lock").unwrap().is_file());
-    let lock = std::fs::File::open("../Cargo.lock").unwrap();
-    assert!(lock.metadata().unwrap().len() > 0);
-    let out = std::env::var("OUT_DIR").unwrap();
-    let seconds = stamp.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-    std::fs::write(std::path::Path::new(&out).join("observed"), format!("{seconds} {out}")).unwrap();
+    assert!(std::fs::File::open("../Cargo.lock").unwrap().metadata().unwrap().len() > 0);
+    println!("cargo::rustc-env=SERVED={}", text.lines().find(|line| line.starts_with("description")).unwrap_or("none"));
 }
 "#,
             ),
         ],
     );
     let build = || {
-        let output = run(&["build", "--locked", "--format", "json"]);
+        let output = run(&["build", "--format", "json"]);
         assert_eq!(output.status.code(), Some(0));
         compiled(&String::from_utf8(output.stdout).unwrap())
     };
-    let program = || {
-        let binary = scratch
-            .0
-            .join("ws/target/debug")
-            .join(format!("app{}", std::env::consts::EXE_SUFFIX));
-        let output = Command::new(binary).output().unwrap();
-        assert_eq!(output.status.code(), Some(0));
-        String::from_utf8(output.stdout).unwrap()
-    };
-    assert_eq!(build(), ["app", "build-script-build", "build-script-build"]);
-    let first = program();
-    assert_eq!(build(), Vec::<String>::new());
-    assert_eq!(program(), first);
-
-    let cargo = fs::read_dir(scratch.0.join("store/views-v1"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path().join("cargo"))
-        .find(|dir| dir.is_dir())
+    let describe = |name: &str| {
+        let manifest = scratch.0.join(format!("ws/{name}/subrosa.toml"));
+        let text = fs::read_to_string(&manifest).unwrap();
+        assert!(text.contains("\nversion"), "{text}");
+        fs::write(
+            manifest,
+            text.replacen("\nversion", "\ndescription = \"changed\"\nversion", 1),
+        )
         .unwrap();
-    let manifest = cargo.join("app%2FCargo.toml");
-    let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
-    let set_time = |path: &Path, stamp| {
-        let file = fs::File::options().write(true).open(path).unwrap();
-        file.set_modified(stamp).unwrap();
     };
-    let permissions = fs::metadata(&manifest).unwrap().permissions();
-    let writable = fs::metadata(scratch.0.join("ws/Cargo.toml")).unwrap().permissions();
-    fs::set_permissions(&manifest, writable).unwrap();
-    set_time(&manifest, time);
-    fs::set_permissions(&manifest, permissions).unwrap();
-    assert_eq!(build(), ["app", "build-script-build"]);
-    assert!(program().starts_with("1600000000 "));
-
-    let lock = cargo.join("Cargo.lock");
-    let old = cargo.join("previous");
-    fs::rename(&lock, &old).unwrap();
-    let saved = fs::metadata(&old).unwrap();
-    fs::write(&lock, fs::read(&old).unwrap()).unwrap();
-    set_time(&lock, saved.modified().unwrap());
-    fs::set_permissions(&lock, saved.permissions()).unwrap();
-    assert_eq!(build(), ["app", "build-script-build"]);
-    assert_eq!(build(), Vec::<String>::new());
-
-    // A store cleanup can remove the entire view. Publication must replace the earlier missing lookup.
-    fs::rename(cargo.parent().unwrap(), scratch.0.join("old-view")).unwrap();
-    assert_eq!(build(), ["app", "build-script-build"]);
-    assert_eq!(build(), Vec::<String>::new());
+    let script = "build-script-build";
+    let none = Vec::<String>::new();
+    assert_eq!(build(), ["app", script, script, script, script, "other"]);
+    assert_eq!(build(), none);
+    describe("other");
+    assert_eq!(build(), [script, script]);
+    assert_eq!(build(), none);
+    fs::rename(scratch.0.join("store/views-v1"), scratch.0.join("old-views")).unwrap();
+    assert_eq!(build(), none);
+    describe("app");
+    assert_eq!(build(), ["app", script, script]);
+    let program = run(&["run", "-p", "app"]);
+    assert_eq!(String::from_utf8_lossy(&program.stdout), "description = \"changed\"");
 }
 
 /// Cargo unifies dependency features across selected members. An active workspace policy also includes unselected members.

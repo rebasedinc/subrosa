@@ -380,7 +380,7 @@ impl Exec<'_> {
             Some(mut trace) => {
                 // A metadata result keys its own fields even when a directive already keyed this file's content.
                 let separate = |kind| match kind {
-                    Look::Search | Look::Served | Look::Sdk | Look::Metadata(_) | Look::ServedMetadata(_) => Some(kind),
+                    Look::Search | Look::Served | Look::Sdk | Look::Metadata(_) => Some(kind),
                     _ => None,
                 };
                 let mut known: FastSet<_> = (paths.iter())

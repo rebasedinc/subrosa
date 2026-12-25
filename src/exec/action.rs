@@ -218,14 +218,14 @@ pub(super) async fn observed_digest(
             NativeMetadata::observed(
                 cx,
                 (path, call),
-                trace.and_then(|trace| trace.metadata(name, look)).map(Some),
+                trace.and_then(|trace| trace.metadata(name, call)).map(Some),
             )
             .await?
         }
         Look::Search => (on_path(cx, name).await?).map(|(found, _)| B3::of(&native::bytes(found.as_os_str()))),
         Look::Sdk => crate::toolchain::sdk_answer(cx, name).await?,
-        // Resolve generated files by their workspace names in the current Cargo view.
-        Look::Answer | Look::Served | Look::ServedMetadata(_) => {
+        // subrosa names each answer and each served file with its own text.
+        Look::Answer | Look::Served => {
             *cx.get::<view::Answer>(&(project.clone(), look, name.to_string_lossy().into_owned()))
                 .await?
         }
@@ -1732,10 +1732,7 @@ impl Exec<'_> {
         let mut files = FastSet::default();
         for index in 0..paths.len() {
             let (name, look, _) = &paths[index];
-            if matches!(
-                look,
-                Look::Answer | Look::Search | Look::Sdk | Look::Served | Look::ServedMetadata(_)
-            ) {
+            if matches!(look, Look::Answer | Look::Search | Look::Sdk | Look::Served) {
                 continue;
             }
             let path = Path::new(name);
@@ -1783,11 +1780,7 @@ impl Exec<'_> {
                     let files = view::publish(budget, &tree, &facts, &last)?;
                     link(&tree, &path).map(|()| files)
                 };
-                let files = cx.runtime().blocking(bytes, published).await;
-                if files.is_ok() {
-                    cx.renew::<PathKind>(&served).await?;
-                }
-                files
+                cx.runtime().blocking(bytes, published).await
             }
             linked => linked.map(|()| Vec::new()),
         };
@@ -3352,7 +3345,7 @@ impl Exec<'_> {
         // Validate each reply under its trace name. Then save the absolute path that rustc used for the file.
         if trace.is_some() && !fixed.is_empty() {
             for (name, look, _) in &mut paths {
-                if !matches!(look, Look::Served | Look::ServedMetadata(_))
+                if *look != Look::Served
                     && let Some(absolute) = fixed.get(name)
                 {
                     if let Some(held) = opens.remove(name) {
@@ -3608,7 +3601,7 @@ impl Exec<'_> {
                 Look::Kind => kinds.push((path(), known())),
                 Look::Rights => rights.push((path(), known())),
                 // The trace checked the native result after execution. The engine checks its value again at publication.
-                Look::Metadata(_) | Look::ServedMetadata(_) => {}
+                Look::Metadata(_) => {}
                 // `PATH` is a variable of the host, which a run reads at its start. An answer and a served file come
                 // from the facts of the build. An SDK comes from the developer directory, which an install changes.
                 Look::Search | Look::Answer | Look::Served | Look::Sdk => {}

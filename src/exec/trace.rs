@@ -601,7 +601,7 @@ pub(super) struct Trace {
     /// Whether a writer of the run changed an entry of a directory with no sample of the directory.
     unsampled: bool,
     /// The state that each lookup keys for a later build.
-    metadata: BTreeMap<Look, FastMap<OsString, B3>>,
+    metadata: BTreeMap<trace::Call, FastMap<OsString, B3>>,
     /// What the open of each read gave of its file, by the name of its path ([`Opens`]).
     pub(super) opens: Opens,
     /// Whether a process of the run of a build script asked the `xcrun` of the host for the path or the version of the
@@ -711,8 +711,8 @@ impl Trace {
     }
 
     /// The native reply for this file and lookup, validated after the process returned.
-    pub(super) fn metadata(&self, name: &OsStr, look: Look) -> Option<B3> {
-        self.metadata.get(&look)?.get(name).copied()
+    pub(super) fn metadata(&self, name: &OsStr, call: trace::Call) -> Option<B3> {
+        self.metadata.get(&call)?.get(name).copied()
     }
 
     /// The first examined path in `paths` whose class differs now from the observation ([`Found`]). It changes during
@@ -725,8 +725,8 @@ impl Trace {
         // A process got another answer than the stat gives now: it did not find a path that exists now, or it found
         // one that does not, or the host let it reach a path that it refuses now, or the reverse.
         let changed = |(name, look, digest): &&(OsString, Look, Option<B3>)| {
-            if matches!(look, Look::Metadata(_) | Look::ServedMetadata(_)) {
-                return self.metadata(name, *look) != *digest || digest.is_none();
+            if let Look::Metadata(call) = look {
+                return self.metadata(name, *call) != *digest || digest.is_none();
             }
             if *look == Look::Served {
                 return digest.is_none();
@@ -842,6 +842,8 @@ pub(super) fn read(
     // Whether `path` is the root or a directory above it.
     let above =
         |path: &[u8]| after(&root, path).is_some_and(|rest| rest.is_empty() || rest[0] == b'/' || path.ends_with(b"/"));
+    let view = served.map(|dir| [fs::slashed_bytes(dir).as_ref(), b"/"].concat());
+    let in_view = |path: &[u8]| view.as_ref().is_some_and(|dir| after(path, dir).is_some());
     #[cfg(windows)]
     let draft = match &scope {
         Scope::Candidate(.., source) | Scope::Compile { draft: source, .. } => *source,
@@ -972,9 +974,9 @@ pub(super) fn read(
                             .map_or(path, |at| &path[..at]);
                         *listings.entry(dir).or_default() -= 1;
                     }
-                    if compile && (!later || above(path)) {
-                        // A compiler takes the kind of the path from a reply, and no other field. A sample of the
-                        // tracer is no reply.
+                    if compile && (!later || above(path)) || in_view(path) {
+                        // A compiler takes the kind of the path from a reply, and no other field. A served file keys
+                        // its text ([`crate::view::Answer`]). A sample of the tracer is no reply.
                         if matches!(validation, trace::Validation::Repeat | trace::Validation::Compare) {
                             match Found::of(value) {
                                 // Windows gives the fields of each entry in the reply of a listing. The key of the
@@ -1814,8 +1816,9 @@ impl Seen {
         for (path, look) in std::mem::take(&mut self.paths) {
             let path = normal(&path);
             let kind = look == Look::Kind;
-            if in_view(&path) && (look == Look::Content || kind && self.found[Found::Entry as usize].contains(&path)) {
-                if let Some(logical) = crate::view::cargo::logical(&path) {
+            if in_view(&path) {
+                let entry = !kind || self.found[Found::Entry as usize].contains(&path);
+                if let Some(logical) = crate::view::cargo::logical(&path).filter(|_| entry) {
                     paths.insert((logical.into(), Look::Served));
                     if let Some(events) = &mut self.delegated {
                         put(events, if kind { b'S' } else { b'R' }, &fs::slashed_bytes(&path));
@@ -1894,17 +1897,6 @@ impl Seen {
                 } else {
                     Cow::Borrowed(Path::new(&*native))
                 };
-                // Check the native reply on the file that supplied it. A later build resolves the logical name again.
-                let logical = if in_view(&path) {
-                    let Some(name) = crate::view::cargo::logical(&path) else {
-                        self.missed(format!("its Cargo view does not identify `{}`", path.display()));
-                        continue;
-                    };
-                    paths.insert((OsString::from(&name), Look::Served));
-                    Some(OsString::from(name))
-                } else {
-                    None
-                };
                 let further = (self.varied.get(&call).and_then(|paths| paths.get(&raw))).map_or(&[][..], Vec::as_slice);
                 let steady = further.iter().all(|(state, _)| *state == reply.state);
                 #[cfg(windows)]
@@ -1933,9 +1925,6 @@ impl Seen {
                     );
                 }
                 let retained = || {
-                    if let Some(name) = &logical {
-                        return name.clone();
-                    }
                     let mut name = name(place, &path);
                     if cfg!(unix) && (raw.ends_with(b"/") || raw.ends_with(b"/.")) {
                         name.push("/.");
@@ -1948,7 +1937,7 @@ impl Seen {
                 let changed = listed.unwrap_or(&path);
                 // A path that the run wrote is no input, as for its bytes: a write of its own moved each field. A path
                 // that the trace leaves out is none either.
-                if logical.is_none() && (self.written.contains(changed) || tracer.skips(&path)) {
+                if self.written.contains(changed) || tracer.skips(&path) {
                     continue;
                 }
                 // A path of the output tree is no source: a run can wait there for a file that another action makes.
@@ -1956,7 +1945,7 @@ impl Seen {
                 // before the run. Its bytes are the input, because each placement gives it another identity and other
                 // times. A directory query keys its entries there, as a listing (`L`) does. Its search name names no
                 // program.
-                if !listing && logical.is_none() {
+                if !listing {
                     if built(&outputs, &path) {
                         let runs = matches!(scope, Scope::Test) && tracer.programs.contains(path.as_ref());
                         if runs || placed(&path) {
@@ -1978,12 +1967,7 @@ impl Seen {
                         continue;
                     }
                     Ok(Some(keyed)) => {
-                        let look = if logical.is_some() {
-                            Look::ServedMetadata(call)
-                        } else {
-                            Look::Metadata(call)
-                        };
-                        let prior = metadata.entry(look).or_default().insert(retained(), keyed);
+                        let prior = metadata.entry(call).or_default().insert(retained(), keyed);
                         if prior.is_none_or(|prior| prior == keyed) {
                             continue;
                         }
@@ -2000,8 +1984,8 @@ impl Seen {
         }
         if self.impure.is_none() {
             // A script that reads a checkout file keys its bytes and kind. A checkout can rewrite Git HEAD
-            // with the same bytes and a new identity (owner, 2026-12-05). Keep each reply for generated files
-            // and for paths the script only examined. A proc macro and a test also depend on file times.
+            // with the same bytes and a new identity (owner, 2026-12-05). Keep each reply for paths the script
+            // only examined. A proc macro and a test also depend on file times.
             let read: FastSet<OsString> = match scope {
                 Scope::Action => (paths.iter())
                     .filter(|(_, look)| *look == Look::Content)
@@ -2009,8 +1993,8 @@ impl Seen {
                     .collect(),
                 _ => FastSet::default(),
             };
-            for (&look, observed) in &mut metadata {
-                if matches!(look, Look::Metadata(call) if call != trace::Call::Listing) {
+            for (&call, observed) in &mut metadata {
+                if call != trace::Call::Listing {
                     observed.retain(|name, _| {
                         if !read.contains(name) {
                             return true;
@@ -2020,7 +2004,7 @@ impl Seen {
                         false
                     });
                 }
-                paths.extend(observed.keys().map(|name| (name.clone(), look)));
+                paths.extend(observed.keys().map(|name| (name.clone(), Look::Metadata(call))));
             }
         } else {
             metadata.clear();

@@ -1064,10 +1064,7 @@ impl Candidate {
 
     fn saved_alias(&self, path: &Path, look: crate::store::Look) -> bool {
         use crate::{format::trace::Call, store::Look};
-        if matches!(
-            look,
-            Look::Search | Look::Served | Look::ServedMetadata(_) | Look::Answer | Look::Sdk
-        ) {
+        if matches!(look, Look::Search | Look::Served | Look::Answer | Look::Sdk) {
             return false;
         }
         let lists = match look {

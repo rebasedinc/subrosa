@@ -100,7 +100,7 @@ use crate::{
     toolchain::Found,
 };
 
-const RESULT: (Kind, u8) = (Kind::Result, 13);
+const RESULT: (Kind, u8) = (Kind::Result, 14);
 const INVOCATION: (Kind, u8) = (Kind::Invocation, 4);
 pub(crate) const INDEX: (Kind, u8) = (Kind::Index, 1);
 const CHECKED: (Kind, u8) = (Kind::Checked, 1);
@@ -262,8 +262,6 @@ pub(crate) enum Look {
     Answer,
     /// A Cargo file that subrosa served to the run in place of the file of the workspace, by its path.
     Served,
-    /// A native lookup on the generated Cargo file at this workspace name.
-    ServedMetadata(crate::format::trace::Call),
     /// The SDK that a name finds in the developer directory of Xcode, for a process that asked `/usr/bin/xcrun` for its
     /// path or its version: its path and its version.
     Sdk,
@@ -272,8 +270,6 @@ pub(crate) enum Look {
 /// The tag of [`Look::Sdk`]. The tags from 8 name a metadata call, and none of them is this one.
 const SDK: u8 = 64;
 const LOADER: u8 = 65;
-/// The high bit of a stored metadata tag selects the generated file. The other bits name the native call.
-const SERVED_METADATA: u8 = 128;
 const _: () = assert!(crate::format::trace::Call::of(LOADER).is_none());
 const _: () = assert!(crate::format::trace::Call::of(SDK).is_none());
 
@@ -291,7 +287,6 @@ impl Look {
             Self::Sdk => SDK,
             Self::Loader => LOADER,
             Self::Metadata(call) => call as u8,
-            Self::ServedMetadata(call) => SERVED_METADATA | call as u8,
         }
     }
 
@@ -307,11 +302,8 @@ impl Look {
             7 => Some(Self::Rights),
             SDK => Some(Self::Sdk),
             LOADER => Some(Self::Loader),
-            tag => match crate::format::trace::Call::of(tag & !SERVED_METADATA) {
-                Some(call) if tag & SERVED_METADATA == 0 => Some(Self::Metadata(call)),
-                Some(crate::format::trace::Call::Listing) => None,
-                Some(call) if call.directory_page() => None,
-                Some(call) => Some(Self::ServedMetadata(call)),
+            tag => match crate::format::trace::Call::of(tag) {
+                Some(call) => Some(Self::Metadata(call)),
                 None => None,
             },
         }

@@ -2508,7 +2508,7 @@ fn a_changed_fixture_restores_reuse_and_verification_without_a_new_binary() {
         .unwrap();
     let at = note.len() - 32 - "conditional".len() - 44;
     let key = subrosa::digest::B3::from_bytes(note[at..at + 32].try_into().unwrap());
-    let result = path.join("results-v13").join(key.hex().digits(32));
+    let result = path.join("results-v14").join(key.hex().digits(32));
     fs::remove_file(&result).unwrap();
     assert_eq!(run(&[]), traced);
     assert_eq!(

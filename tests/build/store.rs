@@ -1006,7 +1006,7 @@ fn sr_store_verify_finds_each_damaged_file() {
         (library.clone(), |bytes| bytes[0] ^= 1, named(library.parent().unwrap())),
         (diff.clone(), |bytes| bytes.push(b'x'), named(&diff)),
     ];
-    let record = (fs::read_dir(store.join("results-v13")).unwrap().flatten())
+    let record = (fs::read_dir(store.join("results-v14")).unwrap().flatten())
         .next()
         .unwrap()
         .path();
@@ -1063,7 +1063,7 @@ fn sr_store_verify_finds_each_damaged_file() {
     }
     fs::write(&blob, &archive).unwrap();
     assert_eq!(verify().status.code(), Some(0));
-    let results = store.join("results-v13");
+    let results = store.join("results-v14");
     let original = scratch.0.join("saved-results");
     fs::rename(&results, &original).unwrap();
     fs::write(&results, b"a file instead of a directory").unwrap();
@@ -1071,7 +1071,7 @@ fn sr_store_verify_finds_each_damaged_file() {
     let stdout = String::from_utf8(found.stdout).unwrap();
     assert_eq!(found.status.code(), Some(1), "{stdout}");
     assert!(
-        stdout.contains("\"code\":\"SR5021\",\"message\":\"`results-v13` in the store does not verify\""),
+        stdout.contains("\"code\":\"SR5021\",\"message\":\"`results-v14` in the store does not verify\""),
         "{stdout}"
     );
     fs::remove_file(&results).unwrap();
@@ -1206,14 +1206,14 @@ fn blocks(path: &Path, held: &mut subrosa::model::hash::FastSet<(u64, i64)>) -> 
 /// twice, and pinned and reclaimable bytes swapped. Oracle: a walk of the store in the test by the class table of the
 /// design. On macOS the walk counts each block of the device once ([`blocks`]), and each other host counts each file
 /// once ([`sizes`]). The reclaimable outputs are the entries that the build of a worktree `two` added to `out/`,
-/// `results-v13/`, `invocations-v4/`, and `views-v1/`, which no root holds once `two` goes.
+/// `results-v14/`, `invocations-v4/`, and `views-v1/`, which no root holds once `two` goes.
 /// Each digest or final-file note is reclaimable output metadata.
 #[test]
 fn sr_store_stats_counts_each_class() {
     let scratch = Scratch::new("stats");
     assert_eq!(scratch.sr(&["build"]).status.code(), Some(0));
     let store = scratch.0.join("store");
-    let areas = ["out", "results-v13", "invocations-v4", "views-v1"];
+    let areas = ["out", "results-v14", "invocations-v4", "views-v1"];
     let listed = || -> Vec<PathBuf> {
         let entries = areas
             .iter()
@@ -1254,7 +1254,7 @@ fn sr_store_stats_counts_each_class() {
             .map(|part| part.to_string_lossy().into_owned())
             .collect();
         Some(match relative[0].as_str() {
-            "out" | "results-v13" | "invocations-v4" | "formats-v1" | "digests-v1" | "materialized-v1" | "views-v1" => {
+            "out" | "results-v14" | "invocations-v4" | "formats-v1" | "digests-v1" | "materialized-v1" | "views-v1" => {
                 "outputs"
             }
             // A claim file is a lock, which a sweep removes as staging data.

@@ -710,7 +710,7 @@ impl Inputs<'_> {
             .await;
         for path in paths {
             let digest = match path.1 {
-                Look::Metadata(_) => Some(trace.metadata(&path.0, path.1).ok_or(Reason::Observation)?),
+                Look::Metadata(call) => Some(trace.metadata(&path.0, call).ok_or(Reason::Observation)?),
                 _ => known
                     .get(&path.1)
                     .and_then(|names| names.get(&path.0))

@@ -354,31 +354,38 @@ pub(crate) fn syntax_reason(reason: rsc_syntax::ParseError) -> String {
     }
 }
 
-/// Format an existing tree. A refusal is SR8201, or SR9004 for a layout that does not hold the program. Its label names
-/// the bytes of the source.
+/// Format an existing tree. The warning SR9004 names each item that keeps its text, because its layout has a defect. The
+/// error is SR8201, or SR9004 when such a defect is in no item. Each label names the bytes of the source.
 pub(crate) fn format_tree<'a>(
     tree: &'a rsc_syntax::SyntaxTree<'_>,
     options: rsc_fmt::Options,
-) -> Result<std::borrow::Cow<'a, [u8]>, Diagnostic> {
-    rsc_fmt::format(tree, options).map_err(|error| {
-        let (code, range, reason, part) = match error {
-            rsc_fmt::FormatError::Syntax(d) => ("SR8201", d.range.clone(), syntax_reason(d.reason), false),
-            rsc_fmt::FormatError::Unqualified(range) => {
-                let part = range.len() < tree.source().len();
-                let reason = "the native formatter has no layout for this source";
-                ("SR8201", range, reason.to_owned(), part)
-            }
-            rsc_fmt::FormatError::Changed(row) => {
-                let reason = "the new layout would change the program in this row";
-                ("SR9004", row, reason.to_owned(), true)
-            }
-        };
-        let report = Diagnostic::error(code, reason.as_str()).label(range, reason);
-        match part {
-            true => report.help("put `#[rustfmt::skip]` on this item to format the rest of the file"),
-            false => report,
+) -> Result<(std::borrow::Cow<'a, [u8]>, Vec<Diagnostic>), Diagnostic> {
+    use rsc_fmt::FormatError::{Changed, Syntax, Unqualified};
+    let reason = |error| match error {
+        Syntax(d) => ("SR8201", d.range.clone(), syntax_reason(d.reason)),
+        Unqualified(range) if range.len() == tree.source().len() => {
+            let reason = "the native formatter has no layout for this source";
+            ("SR8201", range, reason.to_owned())
         }
-    })
+        Unqualified(row) => {
+            let reason = "each format would change the layout of this row again";
+            ("SR9004", row, reason.to_owned())
+        }
+        Changed(row) => {
+            let reason = "the new layout would change the program in this row";
+            ("SR9004", row, reason.to_owned())
+        }
+    };
+    let layout = rsc_fmt::format(tree, options).map_err(|error| {
+        let (code, range, reason) = reason(error);
+        Diagnostic::error(code, reason.as_str()).label(range, reason)
+    })?;
+    let kept = (layout.kept.into_iter().map(reason)).map(|(code, range, reason)| {
+        Diagnostic::warning(code, reason.as_str())
+            .label(range, reason)
+            .help("put `#[rustfmt::skip]` on this item to keep its text without this warning")
+    });
+    Ok((layout.text, kept.collect()))
 }
 
 /// A unit of compilation.

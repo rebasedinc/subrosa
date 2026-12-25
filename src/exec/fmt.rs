@@ -65,6 +65,8 @@ pub struct Format {
     pub config: Option<PathBuf>,
     /// The blob of the diff that rustfmt printed, when it drifts.
     pub drift: Option<B3>,
+    /// Why the formatter gave no answer for the crate root, or for a file that it declares.
+    pub errors: Vec<Diagnostic>,
 }
 
 impl Format {
@@ -148,8 +150,11 @@ impl Query for Formatted {
         }
         if !misses.is_empty() {
             let checked = check(cx, (&real, root), (&held, &toolchain), &rustfmt, &roots, misses);
-            for (at, drift) in checked.await? {
-                roots[at].drift = drift;
+            for (at, result) in checked.await? {
+                match result {
+                    Ok(drift) => roots[at].drift = drift,
+                    Err(error) => roots[at].errors.push(error),
+                }
             }
         }
         // The blob of each drift is an input, so a check whose blob is gone runs again.
@@ -160,8 +165,11 @@ impl Query for Formatted {
     }
 }
 
+/// What rustfmt gave for one crate root: its drift, or SR5019 when it failed.
+type Checked = Result<Option<B3>, Diagnostic>;
+
 /// Runs the check of each crate root of `misses` at once, each with a token of the pool, under the tracer. A run whose
-/// trace has no gap writes its path set and its result.
+/// trace has no gap writes its path set and its result. A crate root that rustfmt cannot check stops no other one.
 async fn check(
     cx: &mut Cx<'_>,
     (real, root): (&Path, &Root),
@@ -169,7 +177,7 @@ async fn check(
     rustfmt: &Path,
     roots: &[Format],
     misses: Vec<(usize, B3, Vec<PathSet>)>,
-) -> Result<Vec<(usize, Option<B3>)>, Failure> {
+) -> Result<Vec<(usize, Checked)>, Failure> {
     let runtime = cx.runtime();
     // The command lends its store operation, which the close of its session ends. So the rewrite of `sr fmt` and the
     // check after it use the operation of this check.
@@ -242,8 +250,16 @@ async fn check(
     for (((at, invocation, sets), prefix), ran) in misses.into_iter().zip(prefixes).zip(ran) {
         let format = &roots[at];
         let result = ran.map_err(|error| vec![unstarted(rustfmt, &error)])?;
-        let drift = drift(runtime, (held, &operation), (real, &format.path), &result).await?;
-        checked.push((at, drift));
+        let drift = match drift(runtime, (held, &operation), (real, &format.path), &result).await? {
+            Ok(drift) => drift,
+            // It has no result to keep, so each run checks it again.
+            Err(error) => {
+                checked.push((at, Err(error)));
+                cx.get::<Drift>(&real.join(&format.path)).await?;
+                continue;
+            }
+        };
+        checked.push((at, Ok(drift)));
         let keyed = match &tracer {
             Some(tracer) => {
                 let (tracer, needed) = (Arc::clone(tracer), vec![real.join(&format.path)]);
@@ -309,26 +325,17 @@ async fn check(
 }
 
 /// The drift of the check of the crate root at `path` from its `result`: none for exit 0, else the blob of the diff
-/// that rustfmt printed, with each file named from the root. SR5019 when rustfmt printed no diff: it failed.
+/// that rustfmt printed, with each file named from the root. Rustfmt failed when it printed no diff.
 async fn drift(
     runtime: &rt::Context,
     (held, operation): (&Store, &Arc<store::Operation>),
     (real, path): (&Path, &str),
     result: &ProcessResult,
-) -> Result<Option<B3>, Failure> {
+) -> Result<Checked, Failure> {
     match result.status {
-        Status::Exited(0) => return Ok(None),
+        Status::Exited(0) => return Ok(Ok(None)),
         Status::Exited(1) if result.stdout.bytes() > 0 => {}
-        _ => {
-            let mut text = String::new();
-            std::io::Read::read_to_string(
-                &mut result.stderr.reader().map_err(|error| vec![store_error(&error)])?,
-                &mut text,
-            )
-            .map_err(|error| vec![store_error(&error)])?;
-            let error = Diagnostic::error("SR5019", format!("rustfmt cannot check `{path}`"));
-            return Err(vec![error.note(text.trim_end().to_owned())]);
-        }
+        _ => return failed(&format!("rustfmt cannot check `{path}`"), result).map(Err),
     }
     let (store, operation) = (held.clone(), Arc::clone(operation));
     let mut reader = result.stdout.reader().map_err(|error| vec![store_error(&error)])?;
@@ -338,7 +345,18 @@ async fn drift(
     let blob = runtime
         .blocking(bytes.len(), move || operation.blob(&store, &mut bytes.as_slice()))
         .await;
-    Ok(Some(blob.map_err(|error| vec![store_error(&error)])?.0))
+    Ok(Ok(Some(blob.map_err(|error| vec![store_error(&error)])?.0)))
+}
+
+/// SR5019 with `message` and what rustfmt printed.
+fn failed(message: &str, result: &ProcessResult) -> Result<Diagnostic, Failure> {
+    let mut text = String::new();
+    std::io::Read::read_to_string(
+        &mut result.stderr.reader().map_err(|error| vec![store_error(&error)])?,
+        &mut text,
+    )
+    .map_err(|error| vec![store_error(&error)])?;
+    Ok(Diagnostic::error("SR5019", message).note(text.trim_end().to_owned()))
 }
 
 /// The diff that rustfmt printed in the root `real`, with each file below the root named from the root, with `/`.
@@ -418,16 +436,16 @@ async fn prepared(
 }
 
 /// Rewrites each crate root of `formats` that drifts with `rustfmt` in `real`, at once, each with a token of the pool.
-/// Gives the path of each crate root that it rewrote.
+/// Gives the path of each crate root that it rewrote, and SR5019 for each one that rustfmt could not rewrite.
 ///
 /// # Errors
 ///
-/// SR5002 when the store fails, SR5004 when rustfmt cannot start, and SR5019 when it fails.
+/// SR5002 when the store fails, and SR5004 when rustfmt cannot start.
 pub(crate) async fn rewrite(
     runtime: &rt::Context,
     formats: &Formats,
     (real, shared): (&Path, &Arc<super::Shared>),
-) -> Result<Vec<String>, Vec<Diagnostic>> {
+) -> Result<(Vec<String>, Vec<(String, Diagnostic)>), Vec<Diagnostic>> {
     let (operation, empty, env) = prepared(runtime, shared).await?;
     let drifting: Vec<&Format> = formats.roots.iter().filter(|format| format.drift.is_some()).collect();
     let runs = drifting.iter().map(|format| {
@@ -444,19 +462,19 @@ pub(crate) async fn rewrite(
             process::run(runtime, &spec, &token, std::future::pending(), |_| {}).await
         }
     });
-    let mut rewritten = Vec::with_capacity(drifting.len());
+    let (mut rewritten, mut errors) = (Vec::with_capacity(drifting.len()), Vec::new());
     for (format, ran) in drifting.iter().zip(rt::all(runs.collect()).await) {
         let result = ran.map_err(|error| vec![unstarted(&formats.rustfmt, &error)])?;
-        if result.status != Status::Exited(0) {
-            return Err(vec![Diagnostic::error(
-                "SR5019",
-                format!("rustfmt cannot rewrite `{}`", format.path),
-            )]);
+        match result.status {
+            Status::Exited(0) => rewritten.push(format.path.clone()),
+            _ => {
+                let error = failed(&format!("rustfmt cannot rewrite `{}`", format.path), &result)?;
+                errors.push((format.path.clone(), error));
+            }
         }
-        rewritten.push(format.path.clone());
     }
     drop(operation);
-    Ok(rewritten)
+    Ok((rewritten, errors))
 }
 
 /// The crate root of `roots` whose settings format the file or directory `path` below the root `dir`: the crate root at
@@ -546,5 +564,6 @@ persist!(Format {
     path,
     edition,
     config,
-    drift
+    drift,
+    errors
 });

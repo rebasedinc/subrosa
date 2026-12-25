@@ -1103,7 +1103,8 @@ pub(super) const CODES: &[Code] = &[
         code: "SR5019",
         summary: "rustfmt failed",
         explanation: "rustfmt could not check or rewrite a crate root, or format the text of `sr fmt --stdin`, \
-                      for example because a file does not parse. Correct the syntax or file error in the rustfmt output, then run `sr fmt` again.",
+                      for example because a file does not parse. `sr fmt` still formats each other crate root. Correct the \
+                      syntax or file error in the rustfmt output, then run `sr fmt` again.",
     },
     Code {
         code: "SR5020",
@@ -2042,8 +2043,8 @@ pub(super) const CODES: &[Code] = &[
         code: "SR8201",
         summary: "the native formatter could not format a file",
         explanation: "The native formatter could not read or parse a file of `sr fmt`, or the text of `sr fmt --stdin`. \
-                      The message names the file and shows the place of a syntax error. The file stays unchanged. \
-                      Fix the error, then run `sr fmt` again.",
+                      The message names the file and shows the place of a syntax error. The file stays unchanged, and \
+                      `sr fmt` still formats each other file. Fix the error, then run `sr fmt` again.",
     },
     Code {
         code: "SR8202",
@@ -2083,10 +2084,12 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR9004",
         summary: "a layout does not hold its program",
-        explanation: "The native formatter reads each new layout again and compares it with the source. This layout \
-                      would change the program, the input of a macro or a comment at the row that the message shows. \
-                      This is a bug in subrosa, and the command writes nothing. Put `#[rustfmt::skip]` on the item to \
-                      format the rest of the file. Run `sr report SR9004` and open its link to report it.",
+        explanation: "The native formatter reads each new layout again and compares it with the source. The layout of \
+                      the row that the message shows would change the program, the input of a macro or a comment, or \
+                      it would change again in each format. This is a bug in subrosa. As a warning, the item of the row \
+                      keeps its text, and the rest of the file gets its layout. Put `#[rustfmt::skip]` on the item to \
+                      stop the warning. As an error, the complete file keeps its text. \
+                      Run `sr report SR9004` and open its link to report it.",
     },
 ];
 

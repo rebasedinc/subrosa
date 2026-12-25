@@ -8,7 +8,7 @@ use std::{
 };
 
 use crate::{
-    diagnostic::Diagnostic,
+    diagnostic::{Diagnostic, Severity},
     digest::B3,
     engine::{Cx, Failure, Query, Reads, Value, inputs::FileDigest},
     exec::{Format, Report},
@@ -45,7 +45,8 @@ pub(crate) struct Native {
     pub(crate) files: Vec<(String, B3, String)>,
     /// The diff of each crate root that drifts, in the order of the roots, as `rustfmt --check` prints it.
     pub(crate) diffs: Vec<String>,
-    /// SR8203 for each rustfmt configuration with keys without an effect. A warm check reads no configuration.
+    /// SR8203 for each rustfmt configuration with keys without an effect. A warm check reads no configuration. And SR9004
+    /// for each item that keeps its text.
     pub(crate) warnings: Vec<Diagnostic>,
 }
 
@@ -62,9 +63,24 @@ pub(crate) struct Checked;
 /// The formatted text of a file that drifts, and the hunks of its diff.
 type Drift = Option<(String, Vec<(usize, String)>)>;
 
-/// What the check of one file gave: the digest of the bytes that it read, its drift, and each child file that its `mod`
-/// declarations select.
-type File = (B3, Drift, Children);
+/// What the check of one file gave.
+#[derive(Clone, Debug)]
+pub(crate) struct File {
+    /// The digest of the bytes that the check read.
+    digest: B3,
+    drift: Drift,
+    /// Each child file that its `mod` declarations select.
+    children: Children,
+    /// The error of a file that keeps its text, or a warning for each item that does.
+    reports: Vec<Diagnostic>,
+}
+
+persist!(File {
+    digest,
+    drift,
+    children,
+    reports
+});
 
 impl Query for Checked {
     const NAME: &'static str = "NativeFormattedFile";
@@ -159,15 +175,19 @@ impl Query for Natively {
                     continue;
                 }
                 // A path attribute can name a file that does not exist, for example one that a build writes.
-                let Some((digest, drift, children)) = checked.remove(&pending.key()) else {
+                let Some(file) = checked.remove(&pending.key()) else {
                     continue;
                 };
-                if let Some((text, hunks)) = drift {
+                if let Some((text, hunks)) = file.drift {
                     diff.push_str(&titled(&shown, &hunks));
-                    native.files.push((shown, digest, text));
+                    native.files.push((shown, file.digest, text));
                 }
+                let is_error = |report: &Diagnostic| report.severity == Severity::Error;
+                let (errors, warnings): (Vec<_>, Vec<_>) = file.reports.into_iter().partition(is_error);
+                format.errors.extend(errors);
+                native.warnings.extend(warnings);
                 // Declaration order, as rustfmt visits the children.
-                stack.extend(children.iter().rev().map(|child| pending.child(child)));
+                stack.extend(file.children.iter().rev().map(|child| pending.child(child)));
             }
             if !diff.is_empty() {
                 format.drift = Some(B3::of(diff.as_bytes()));
@@ -181,7 +201,7 @@ impl Query for Natively {
 
 /// The check of each file that `level` reaches, a level of the module tree at a time. A file keeps its record while
 /// none of its reads change. The others of a level are read, then formatted together. A module file that does not exist
-/// has no check.
+/// has no check. A crate root that does not exist has an error.
 async fn check_all(
     cx: &mut Cx<'_>,
     mut level: Vec<Pending>,
@@ -209,7 +229,14 @@ async fn check_all(
                     continue;
                 }
                 let message = format!("cannot read `{}`", pending.shown());
-                return Err(vec![Diagnostic::error("SR8201", message)]);
+                let missing = File {
+                    digest: B3::of(b""),
+                    drift: None,
+                    children: Vec::new(),
+                    reports: vec![Diagnostic::error("SR8201", message)],
+                };
+                checked.insert(key, missing);
+                continue;
             };
             let sources = cx.get::<RustSources>(&pending.package).await?;
             bytes += source.len();
@@ -224,7 +251,7 @@ async fn check_all(
         }
         // A file outside the root belongs to no edit set of the project.
         level = (level.iter())
-            .filter_map(|pending| Some((pending, &checked.get(&pending.key())?.2)))
+            .filter_map(|pending| Some((pending, &checked.get(&pending.key())?.children)))
             .flat_map(|(pending, children)| children.iter().map(|child| pending.child(child)))
             .filter(|child| !child.shown().starts_with("../"))
             .collect();
@@ -253,44 +280,48 @@ async fn format_batch(
             (batch, results)
         })
         .await;
-    let mut errors = Vec::new();
     for ((pending, digest, _, _), result) in batch.into_iter().zip(results) {
-        let (drift, children) = match result {
-            Ok(checked) => checked,
-            Err(failure) => {
-                errors.extend(failure);
-                continue;
-            }
-        };
+        let (drift, children, reports) = result?;
         // The record reads the file and the sources of its package, as the check read them.
         let since = cx.mark();
         cx.get::<FileDigest>(&pending.path()).await?;
         cx.get::<RustSources>(&pending.package).await?;
-        let file = (digest, drift, children);
+        let file = File {
+            digest,
+            drift,
+            children,
+            reports,
+        };
         let key = pending.key();
         cx.remember::<Checked>(&key, file.clone(), since).await?;
         checked.insert(key, file);
     }
-    if errors.is_empty() { Ok(()) } else { Err(errors) }
+    Ok(())
 }
 
-/// Parses and formats one file, and gives its drift and the child files that its declarations select.
-fn format_file(pending: &Pending, source: &[u8], sources: &[(String, PathBuf)]) -> Result<(Drift, Children), Failure> {
+/// Parses and formats one file. Gives its drift, the child files that its declarations select, and its reports. A file
+/// with an error has no drift, and its other declarations still select their files.
+fn format_file(
+    pending: &Pending,
+    source: &[u8],
+    sources: &[(String, PathBuf)],
+) -> Result<(Drift, Children, Vec<Diagnostic>), Failure> {
     let tree = rsc_syntax::parse(source, project::syntax(pending.edition));
-    let output =
-        project::format_tree(&tree, pending.options).map_err(|error| vec![refused(error, &pending.shown(), source)])?;
-    let drift = match *output != *source {
-        true => {
-            let text = String::from_utf8(output.into_owned()).map_err(|_| {
-                let message = format!("cannot format `{}` as UTF-8", pending.shown());
-                vec![Diagnostic::error("SR8201", message)]
-            })?;
-            let hunks = hunks(&String::from_utf8_lossy(source), &text);
-            Some((text, hunks))
+    let shown = pending.shown();
+    let (drift, reports) = match project::format_tree(&tree, pending.options) {
+        Ok((output, kept)) => {
+            let kept = kept.into_iter().map(|report| refused(report, &shown, source));
+            let drift = (*output != *source).then(|| {
+                let text = String::from_utf8(output.into_owned()).expect("the formatter parsed its layout");
+                let hunks = hunks(&String::from_utf8_lossy(source), &text);
+                (text, hunks)
+            });
+            (drift, kept.collect())
         }
-        false => None,
+        Err(error) => (None, vec![refused(error, &shown, source)]),
     };
-    Ok((drift, declared(&tree, &pending.file, pending.base.clone(), sources)?))
+    let children = declared(&tree, &pending.file, pending.base.clone(), sources)?;
+    Ok((drift, children, reports))
 }
 
 /// `check` of each item of `work`, on at most `threads` threads that take the next item when they finish one, in the
@@ -400,37 +431,43 @@ fn append_roots(cx: &impl Reads, package: &project::Package, roots: &mut Vec<Cra
             edition: krate.edition.as_str().to_owned(),
             config: None,
             drift: None,
+            errors: Vec::new(),
         };
         roots.push((dir.to_path_buf(), file, krate.edition, format));
     }
 }
 
 /// The bytes of `source`, formatted with its settings on the compute worker, with no store and no process, and the
-/// warning of the settings. A refusal of the formatter shows its place in `source`.
+/// warnings of the settings and of the formatter. A report of the formatter shows its place in `source`.
 pub(crate) async fn format_buffer(
     runtime: &rt::Context,
     (path, source): (&Path, Vec<u8>),
     (edition, options, warning): FormatSettings,
-) -> Result<(rt::Bytes, Option<Diagnostic>), Failure> {
+) -> Result<(rt::Bytes, Vec<Diagnostic>), Failure> {
     let budget = runtime.buffers().clone();
     let name = slashed(path);
     let format = move || {
         let tree = rsc_syntax::parse(&source, edition);
-        let output = project::format_tree(&tree, options);
-        output
-            .and_then(|output| {
+        project::format_tree(&tree, options)
+            .and_then(|(output, kept)| {
                 let copy = budget.read(output.as_ref(), output.len() as u64);
-                copy.map_err(|error| Diagnostic::error("SR8201", error.to_string()))
+                let copy = copy.map_err(|error| Diagnostic::error("SR8201", error.to_string()))?;
+                let kept = kept.into_iter().map(|report| refused(report, &name, &source));
+                Ok((copy, warning.into_iter().chain(kept).collect()))
             })
             .map_err(|error| vec![refused(error, &name, &source)])
     };
-    Ok((runtime.compute(format).await?, warning))
+    runtime.compute(format).await
 }
 
-/// The refusal of the formatter for the text `source` of the file `name`.
-fn refused(mut error: Diagnostic, name: &str, source: &[u8]) -> Diagnostic {
-    error.message = format!("cannot format `{name}` — {}", error.message);
-    error.with_source(name, String::from_utf8_lossy(source))
+/// The report of the formatter for the text `source` of the file `name`. A warning is about one item of the file.
+fn refused(mut report: Diagnostic, name: &str, source: &[u8]) -> Diagnostic {
+    let part = match report.severity {
+        Severity::Error => "",
+        Severity::Warning => "an item of ",
+    };
+    report.message = format!("cannot format {part}`{name}` — {}", report.message);
+    report.with_source(name, String::from_utf8_lossy(source))
 }
 
 /// One line of a diff: unchanged, only in the original, or only in the formatted text.

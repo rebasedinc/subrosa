@@ -18,6 +18,7 @@ use crate::{
 };
 
 /// `sr fmt`: rewrites each crate root that drifts. `sr fmt --check`, when `check`: prints the diff of each, then SR5018.
+/// Both end with the error of each file or crate root that the formatter could not format.
 pub(super) async fn fmt(
     runtime: &rt::Context,
     (parsed, ci): (&Parsed, Option<&Ci>),
@@ -38,7 +39,8 @@ pub(super) async fn fmt(
         super::report(stderr, stdout, warning, format, environment);
     }
     let fmt = answer.result.map_err(|errors| (errors, EXIT_FAILED))?;
-    let drifting: Vec<_> = fmt.formats.roots.iter().filter(|root| root.drift.is_some()).collect();
+    let roots = &fmt.formats.roots;
+    let drifting: Vec<_> = roots.iter().filter(|root| root.drift.is_some()).collect();
     match format {
         // A diff is a result, so it goes to stdout, as `cargo fmt --check` gives it.
         Format::Human => {
@@ -47,12 +49,14 @@ pub(super) async fn fmt(
             }
         }
         Format::Json => {
-            for root in &fmt.formats.roots {
+            // The check of a crate root with an error is not complete, so no record says that it has no drift.
+            for root in (roots.iter()).filter(|root| root.errors.is_empty() || root.drift.is_some()) {
                 super::emit(stdout, records::format(root).as_bytes());
             }
         }
     }
-    let total = fmt.formats.roots.len();
+    let mut errors: Vec<_> = roots.iter().flat_map(|root| &root.errors).cloned().collect();
+    let total = roots.len();
     if !drifting.is_empty() {
         let message = format!(
             "format drift · {} of {} drift",
@@ -63,7 +67,10 @@ pub(super) async fn fmt(
         for root in &drifting {
             error = error.note(format!("`{}` drifts", root.path));
         }
-        return Err((vec![error], EXIT_FAILED));
+        errors.push(error);
+    }
+    if !errors.is_empty() {
+        return Err((errors, EXIT_FAILED));
     }
     if format == Format::Human {
         let done = match check {
@@ -118,8 +125,8 @@ pub(super) async fn stdin(
     };
     let operation = Operation::start("Formatting", format, environment, &inputs.counts);
     let answer = query::fmt_text(runtime, &request, (&named, text)).await;
-    let ((text, warning), _) = operation.answer(answer, (stdout, stderr))?;
-    super::reports(warning.as_slice(), format, environment, (stdout, stderr));
+    let ((text, warnings), _) = operation.answer(answer, (stdout, stderr))?;
+    super::reports(&warnings, format, environment, (stdout, stderr));
     // A closed output ends the result. It is not a failure.
     drop(match format {
         Format::Human => stdout.write_all(&text),

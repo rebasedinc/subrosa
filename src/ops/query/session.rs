@@ -505,14 +505,14 @@ impl Session {
             .traced_query::<crate::exec::Formatted>(runtime, (root, store), &key)
             .await
             .0?;
-        let mut rewritten = Vec::new();
+        let (mut rewritten, mut failed) = (Vec::new(), Vec::new());
         if !check && formats.roots.iter().any(|format| format.drift.is_some()) {
             let shared = self.operation(&crate::store::Store::new(store.to_path_buf()));
             // The check ran rustfmt in the real path of the root, and the configuration of each crate root is below it.
             // On Windows, `root.dir` can keep an 8.3 name of the working directory.
             let manifest = (self.engine).get::<inputs::RealPath>(runtime, &root.anchor()).await?;
             let real = project::real_of(root, (*manifest).as_deref());
-            rewritten = crate::exec::rewrite(runtime, &formats, (&real, &shared)).await?;
+            (rewritten, failed) = crate::exec::rewrite(runtime, &formats, (&real, &shared)).await?;
             // The rewrite changed files that this run read, so the check runs again in the next revision. A check that
             // is not tracked keys none of them, and runs again there too.
             self.engine.next_revision();
@@ -528,8 +528,14 @@ impl Session {
         let diffs = (formats.roots.iter().filter_map(|format| format.drift))
             .map(|drift| std::fs::read(held.blob_path(&drift)).unwrap_or_default())
             .collect();
+        let mut formats = (*formats).clone();
+        // The second check can fail for the same reason as the rewrite. One report names it.
+        for format in formats.roots.iter_mut().filter(|format| format.errors.is_empty()) {
+            let errors = failed.iter().filter(|(path, _)| *path == format.path);
+            format.errors.extend(errors.map(|(_, error)| error.clone()));
+        }
         Ok(Fmt {
-            formats: (*formats).clone(),
+            formats,
             rewritten,
             diffs,
             warnings,
@@ -617,7 +623,7 @@ impl Session {
         runtime: &rt::Context,
         root: &Root,
         (path, text): (&Path, Vec<u8>),
-    ) -> Result<(crate::sys::rt::Bytes, Option<Diagnostic>), Vec<Diagnostic>> {
+    ) -> Result<(crate::sys::rt::Bytes, Vec<Diagnostic>), Vec<Diagnostic>> {
         let mut cx = crate::engine::At {
             runtime,
             engine: &mut self.engine,

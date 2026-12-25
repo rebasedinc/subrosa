@@ -17,14 +17,14 @@ use std::process::Stdio;
 /// alone. A check whose blob is gone runs again. `sr fmt` rewrites each crate root that drifts, and the next check runs
 /// no rustfmt. A crate root takes the nearest `rustfmt.toml` from its directory up to the root, as `cargo fmt` does, so
 /// a configuration of a member runs the checks below it again, and no other check. One above the root is the warning
-/// SR1020. A crate root that does not parse is SR5019, with what rustfmt printed. A local toolchain with no `rustfmt`
-/// is SR2005. A check keeps its result as an action does. On Linux, a `rustfmt` of a local toolchain that writes
+/// SR1020. A crate root that does not parse is SR5019, with what rustfmt printed, and stops no other one. Each check runs
+/// it again, and no other one. A local toolchain with no `rustfmt` is SR2005. A check keeps its result as an action does. On Linux, a `rustfmt` of a local toolchain that writes
 /// outside the store gives local checks, so a warm check runs no rustfmt. On macOS, its `/bin/sh` loads no tracer, so
 /// no check is tracked: each one holds only in its run, so `sr fmt` checks again after its rewrite, and each later
 /// check runs again. Catches checks that miss a module, records that do not key a file, keys that hold the path of a
 /// worktree, a diff that names the files of one worktree, a state or a record that names a gone blob and prints no
 /// diff, a rewrite that leaves the next check cold, a configuration of a member that subrosa ignores or gives to each
-/// member, a failure of rustfmt read as drift, and a `rustfmt` from outside the toolchain. Also catches a check that is
+/// member, a failure of rustfmt read as drift or as the end of the run, and a `rustfmt` from outside the toolchain. Also catches a check that is
 /// not tracked and keeps its drift after the rewrite (SR5018), or its answer in the state, and a local check that runs
 /// again in each run. Oracle: the diff, the rewrite, and the errors of rustfmt itself.
 #[test]
@@ -136,12 +136,25 @@ fn sr_fmt_checks_each_crate_root_once_for_its_files() {
                 from the directory of its root up to the root\n";
     assert!(rest.starts_with(note), "{stderr}");
     fs::write(other.join("app/src/main.rs"), "fn main( {\n").unwrap();
-    let (broken, ran) = runs(&other, &["fmt", "--check"]);
-    let stderr = String::from_utf8_lossy(&broken.stderr);
-    assert_eq!((broken.status.code(), ran), (Some(1), 1), "{stderr}");
+    fs::write(other.join("util/src/off.rs"), "pub fn   off() {}\n").unwrap();
     let failed = "error[SR5019]: rustfmt cannot check `app/src/main.rs`\n  = note: error: this file contains an unclosed \
                   delimiter\n";
-    assert!(format!("\n{stderr}").contains(&format!("\n{failed}")), "{stderr}");
+    let (rewrite, _) = runs(&other, &["fmt"]);
+    let (broken, ran) = runs(&other, &["fmt", "--check"]);
+    assert_eq!(ran, 1);
+    for output in [rewrite, broken] {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            (output.status.code(), stderr.matches("error[").count()),
+            (Some(1), 1),
+            "{stderr}"
+        );
+        assert!(format!("\n{stderr}").contains(&format!("\n{failed}")), "{stderr}");
+    }
+    assert_eq!(
+        fs::read_to_string(other.join("util/src/off.rs")).unwrap(),
+        "pub fn off() {}\n"
+    );
     // A local toolchain with no `rustfmt`: its `rustc` runs the pinned one, so it gives the same identity and host.
     #[cfg(unix)]
     {
@@ -489,46 +502,85 @@ fn sr_fmt_formats_a_module_in_the_directory_of_another_package() {
     }
 }
 
-/// Contract (spec, "Layout"): a file that the native formatter refuses stops the command before it writes. The error
-/// shows the row, and one run names each refused file of a batch. SR9004 marks a layout that does not hold its program,
-/// which is a bug. Catches a changed program, an error with a byte range alone, and a run that names one file at a time.
-/// Oracle: the rows of the fixture, by hand. No macro accepts this pattern, so no valid program with SR9004 is known.
+/// Contract (spec, "Layout"): a file that the native formatter cannot read stops no other file. One run formats each
+/// other file, also a module below a broken file, shows the row of each error and exits with 1. An item whose layout
+/// would change the program keeps its text, and the rest of its file gets its layout. This is a bug, so the warning
+/// SR9004 shows its row. No JSON record tells that a crate root with an error has no drift. Catches a run that stops at
+/// the first broken file, a changed broken file, a lost module, a changed program, and an item that keeps its text without
+/// a report. Oracle: the rows of the fixture, by hand. Pinned rustfmt gives each layout below a file that parses. No macro
+/// accepts the pattern in `layout.rs`, so no valid program with SR9004 is known.
 #[test]
-fn sr_fmt_shows_the_row_of_each_refused_file() {
-    let scratch = Scratch::new("fmt-refused");
-    scratch.root(&["util"], NATIVE);
+fn a_broken_file_stops_only_itself() {
+    let scratch = Scratch::new("fmt-broken");
+    scratch.root(&["util", "app"], NATIVE);
+    let kept = "fn f() {\n    matches!(a, {..{;}});\n}\n";
+    let layout = (format!("{kept}fn   g() {{}}\n"), format!("{kept}fn g() {{}}\n"));
     let files = [
-        ("util/src/lib.rs", "mod layout;\nmod syntax;\nfn   f() {}\n"),
-        ("util/src/layout.rs", "fn f() {\n    matches!(a, {..{;}});\n}\n"),
-        ("util/src/syntax.rs", "fn f() {}\nfn g( {}\n"),
+        ("util/src/lib.rs", "mod layout;\nmod syntax;\nfn   f( {}\n", None),
+        ("util/src/layout.rs", &layout.0, Some(layout.1.as_str())),
+        ("util/src/syntax.rs", "mod below;\nfn g( {}\n", None),
+        ("util/src/syntax/below.rs", "fn   h() {}\n", Some("fn h() {}\n")),
+        ("app/src/main.rs", "fn   main() {}\n", Some("fn main() {}\n")),
     ];
-    for (file, text) in files {
+    for (file, text, _) in files {
         scratch.write(file, text);
     }
     let output = scratch.command(&["fmt"]).output().unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
-    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert_eq!(
+        (output.status.code(), stderr.matches("error[").count()),
+        (Some(1), 2),
+        "{stderr}"
+    );
     for part in [
-        "error[SR9004]: cannot format `util/src/layout.rs`",
+        "error[SR8201]: cannot format `util/src/lib.rs`",
+        "util/src/lib.rs:3:",
+        "error[SR8201]: cannot format `util/src/syntax.rs`",
+        "util/src/syntax.rs:2:",
+        "warning[SR9004]: cannot format an item of `util/src/layout.rs`",
         "util/src/layout.rs:2:5",
         "sr report SR9004",
         "#[rustfmt::skip]",
-        "error[SR8201]: cannot format `util/src/syntax.rs`",
-        "util/src/syntax.rs:2:",
     ] {
         assert!(stderr.contains(part), "{part} is not in {stderr}");
     }
-    for (file, text) in files {
-        assert_eq!(fs::read_to_string(scratch.0.join(file)).unwrap(), text);
+    for (file, source, target) in files {
+        assert_eq!(
+            fs::read_to_string(scratch.0.join(file)).unwrap(),
+            target.unwrap_or(source)
+        );
     }
+    let output = scratch
+        .command(&["--format", "json", "fmt", "--check"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let count = |part: &str| stdout.lines().filter(|line| line.contains(part)).count();
+    assert_eq!(
+        (output.status.code(), count("SR8201"), count("SR9004"), count("SR5018")),
+        (Some(1), 2, 1, 0),
+        "{stdout}"
+    );
+    assert_eq!(
+        (
+            count("\"type\":\"format\""),
+            count("\"path\":\"app/src/main.rs\",\"drift\":null")
+        ),
+        (1, 1),
+        "{stdout}"
+    );
+    let mut buffer = scratch.command(&["fmt", "--stdin", "util/src/layout.rs"]);
+    let (code, text, error) = formatted(&mut buffer, layout.0.as_bytes());
+    assert_eq!((code, text), (Some(0), layout.1), "{error}");
+    assert!(error.contains("warning[SR9004]: "), "{error}");
 }
 
 /// Contract (spec, "Incremental"): a warm native `sr fmt --check` with no change reads no file and formats nothing
 /// again. After an edit of one module it formats that file alone, and gives the diff of a clean run. A change
 /// of a setting reads and formats the files of its crate root again, and no other. Each run gives the warning SR8203 of
-/// the settings, also a run that reads no configuration. Catches a check that keeps no state, a check that reads each
-/// file again for one edit, a record that a setting does not key, a warning that only the cold run gives, and one that
-/// stays after its key is gone. Oracle: the files of the fixture, by hand, and the trace, which has a span for each file
+/// the settings and the error of a broken file, also a run that reads neither. Catches a check that keeps no state, a check
+/// that reads each file again for one edit, a record that a setting does not key, a report that only the cold run gives,
+/// and one that stays after its cause is gone. Oracle: the files of the fixture, by hand, and the trace, which has a span for each file
 /// that a run reads and for each query that it computes. Rustfmt has no option `widths`.
 #[test]
 fn a_warm_native_check_reads_only_the_changed_files() {
@@ -536,8 +588,9 @@ fn a_warm_native_check_reads_only_the_changed_files() {
     scratch.root(&["util", "app"], NATIVE);
     scratch.write(
         "util/src/lib.rs",
-        "mod inner;\npub fn greet() -> &'static str {\n    \"hi\"\n}\n",
+        "mod broken;\nmod inner;\npub fn greet() -> &'static str {\n    \"hi\"\n}\n",
     );
+    scratch.write("util/src/broken.rs", "fn f( {}\n");
     scratch.write("util/src/inner.rs", "pub fn   x() {}\n");
     scratch.write("util/rustfmt.toml", "max_width = 100\nwidths = 1\n");
     age(&scratch.0);
@@ -546,7 +599,7 @@ fn a_warm_native_check_reads_only_the_changed_files() {
         scratch.write(file, text);
         age(&scratch.0.join(file));
     };
-    // The warnings of a run, the files that it read, and whether it computed the check of the project.
+    // The warnings and the errors of a run, the files that it read, and whether it computed the check of the project.
     let run = || {
         let trace = scratch.0.join("trace.json");
         let mut command = scratch.command(&["--trace", trace.to_str().unwrap(), "fmt", "--check"]);
@@ -556,32 +609,35 @@ fn a_warm_native_check_reads_only_the_changed_files() {
         let read = text.matches("\"name\":\"read\"").count();
         let computed = text.contains("\"name\":\"NativeFormatted\"");
         let stderr = String::from_utf8(output.stderr).unwrap();
-        let warned = stderr.matches("warning[SR8203]: ").count();
+        let reports = ["warning[SR8203]: ", "error[SR8201]: "].map(|code| stderr.matches(code).count());
         (
             output.status.code(),
             String::from_utf8(output.stdout).unwrap(),
-            warned,
+            reports,
             read,
             computed,
         )
     };
-    let (code, cold, warned, _, computed) = run();
-    assert_eq!((code, warned, computed), (Some(1), 1, true), "{cold}");
+    let (code, cold, reports, _, computed) = run();
+    assert_eq!((code, reports, computed), (Some(1), [1, 1], true), "{cold}");
     // The reads of discovery come before the state, so they are the same in each run.
-    let (code, warm, warned, found, computed) = run();
-    assert_eq!((code, warm, warned, computed), (Some(1), cold, 1, false));
+    let (code, warm, reports, found, computed) = run();
+    assert_eq!((code, warm, reports, computed), (Some(1), cold, [1, 1], false));
     edit("util/src/inner.rs", "pub fn   y() {}\n");
     // The edited file, and the configuration of its crate root, which the settings of each crate root read again.
-    let (code, edited, warned, read, computed) = run();
-    assert_eq!((code, warned, read - found, computed), (Some(1), 1, 2, true));
+    let (code, edited, reports, read, computed) = run();
+    assert_eq!((code, reports, read - found, computed), (Some(1), [1, 1], 2, true));
     assert_eq!(
         edited,
         "Diff in util/src/inner.rs:1:\n-pub fn   y() {}\n+pub fn y() {}\n \n"
     );
-    // The configuration and both files of `util`, not the binary of `app`.
+    // The configuration and the three files of `util`, not the binary of `app`.
     edit("util/rustfmt.toml", "max_width = 120\n");
-    let (code, _, warned, read, computed) = run();
-    assert_eq!((code, warned, read - found, computed), (Some(1), 0, 3, true));
+    let (code, _, reports, read, computed) = run();
+    assert_eq!((code, reports, read - found, computed), (Some(1), [0, 1], 4, true));
+    edit("util/src/broken.rs", "fn f() {}\n");
+    let (code, _, reports, read, computed) = run();
+    assert_eq!((code, reports, read - found, computed), (Some(1), [0, 0], 2, true));
 }
 
 /// Contract: the settings of rustfmt select the native layout of a buffer. SR8202 names each key that the native

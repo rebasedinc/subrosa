@@ -493,13 +493,14 @@ pub struct Fmt {
     /// The diff of each crate root that drifts, as `rustfmt --check` prints it.
     pub diffs: Vec<Vec<u8>>,
     /// SR1020 for each configuration of rustfmt above the root, which `cargo fmt` would read. With the native formatter,
-    /// SR8203 for each configuration below it with keys without an effect.
+    /// SR8203 for each configuration below it with keys without an effect, and SR9004 for each item that keeps its text.
     pub warnings: Vec<Diagnostic>,
 }
 
 /// `sr fmt`: the format check of each crate root of the project containing `request.start`, with the formatter that
 /// `[format] engine` selects: the rustfmt of its toolchain, or the native one. Without `check`, it rewrites each file
-/// that drifts, then checks again. With rustfmt, SR5001 when no store is configured.
+/// that drifts, then checks again. A file that the formatter cannot read stops no other file. Its crate root holds the
+/// error. With rustfmt, SR5001 when no store is configured.
 pub async fn fmt(runtime: &rt::Context, request: &Request<'_>, check: bool) -> Answer<Fmt> {
     Session::found(runtime, request, async |session, root| {
         if *session.engine.get::<project::SelectsNative>(runtime, root).await? {
@@ -514,14 +515,13 @@ pub async fn fmt(runtime: &rt::Context, request: &Request<'_>, check: bool) -> A
 /// `sr fmt --stdin`: `text` formatted as `sr fmt` formats the file `path` of the project containing `request.start`:
 /// with the formatter of the project, and the edition and the configuration of the crate root that holds `path`, in the
 /// nearest directory above it. `path` is absolute and lexical, and a directory stands for a file in it. Outside a
-/// project, the native formatter takes the nearest settings, with no store. The native formatter also gives SR8203 for
-/// the keys without an effect. SR4003 when no crate root holds `path`, and with rustfmt SR5001 when no store is
-/// configured.
+/// project, the native formatter takes the nearest settings, with no store. The native formatter also gives its warnings
+/// ([`Fmt::warnings`]). SR4003 when no crate root holds `path`, and with rustfmt SR5001 when no store is configured.
 pub async fn fmt_text(
     runtime: &rt::Context,
     request: &Request<'_>,
     (path, text): (&Path, Vec<u8>),
-) -> Answer<(crate::sys::rt::Bytes, Option<Diagnostic>)> {
+) -> Answer<(crate::sys::rt::Bytes, Vec<Diagnostic>)> {
     let mut engine = Engine::new(runtime, request.env.clone());
     let mut cx = crate::engine::At {
         runtime,
@@ -540,7 +540,7 @@ pub async fn fmt_text(
         }
         let store = session.store("format")?;
         let text = session.fmt_text(runtime, (root, &store), (path, text)).await?;
-        Ok((text, None))
+        Ok((text, Vec::new()))
     })
     .await
 }

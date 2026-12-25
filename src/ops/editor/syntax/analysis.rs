@@ -163,8 +163,9 @@ impl Job {
         let output = match self {
             Self::Syntax => Output::Syntax,
             Self::Format(options) => match project::format_tree(tree, options) {
-                Ok(Cow::Owned(text)) => Output::Format(Some(text)),
-                Ok(Cow::Borrowed(_)) => Output::Format(None),
+                // `sr fmt` shows the warning for an item that keeps its text.
+                Ok((Cow::Owned(text), _)) => Output::Format(Some(text)),
+                Ok((Cow::Borrowed(_), _)) => Output::Format(None),
                 Err(error) => Output::Incomplete(vec![error]),
             },
             Self::Lint(definitions, levels, _held) => check(tree, &definitions, levels),

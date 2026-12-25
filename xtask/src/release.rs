@@ -160,10 +160,48 @@ cargo xtask compat build "list:$PART/4" --sr "archives/subrosa-$TARGET/sr""#,
         ]),
         command: r#"cargo xtask resolve-compare --sr "archives/subrosa-$TARGET/sr""#,
     },
+    // The time, CPU time and disk space of the candidate against those of the last release, beside Cargo. It stops a release only
+    // for a slowdown above 10% that a second run repeats.
+    Check {
+        name: "benchmark",
+        jobs: &[
+            (
+                "x86_64-unknown-linux-gnu",
+                "family=c8a/cpu=8/ram=16/volume=80gb/spot=false/env=rebased-ci",
+                1,
+            ),
+            (
+                "aarch64-unknown-linux-gnu",
+                "family=c8g/cpu=8/ram=16/image=ubuntu24-full-arm64/volume=80gb/spot=false/env=rebased-ci",
+                1,
+            ),
+            (
+                "x86_64-pc-windows-msvc",
+                "family=c8a/cpu=8/ram=16/image=windows25-full-x64/volume=80gb/spot=false/env=rebased-ci",
+                1,
+            ),
+        ],
+        inputs: Inputs::Product(&[
+            "benches",
+            "xtask/src/bench.rs",
+            "xtask/src/compat.rs",
+            "xtask/src/lab.rs",
+            "xtask/src/lab",
+        ]),
+        command: r#"export SUBROSA_INSTALL="$(pwd -W 2>/dev/null || pwd)/last"
+latest=https://github.com/rebasedinc/subrosa/releases/latest/download
+if [ "$RUNNER_OS" = Windows ]; then
+  powershell -NoProfile -NonInteractive -Command "irm $latest/install.ps1 | iex"
+  cargo xtask benchmark last/sr --sr "archives/subrosa-$TARGET/sr"
+else
+  curl -fsSL "$latest/install.sh" | sh
+  .github/run-with-memory --benchmark cargo xtask benchmark last/sr --sr "archives/subrosa-$TARGET/sr"
+fi"#,
+    },
 ];
 
-/// The jobs whose results the release command reads: the files of each import, and the counts of `report.json`.
-const READ: &[&str] = &["migrate x86_64-unknown-linux-gnu ", "builds ", "resolve "];
+/// The jobs whose results the release command reads: the files of each import, and the numbers of `report.json`.
+const READ: &[&str] = &["migrate x86_64-unknown-linux-gnu ", "builds ", "resolve ", "benchmark "];
 
 /// The entries of the root that no archive is built from. Each other one is the product, so a new directory counts until
 /// someone names it here. A text such as `README.md` never counts.

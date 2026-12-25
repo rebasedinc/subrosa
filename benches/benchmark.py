@@ -86,6 +86,10 @@ def bind(path, receipt):
         save(path, receipt)
 
 
+# The checkouts that build at the same time. Eight share the CPUs as one job each. Each of the five takes all jobs.
+CHECKOUTS = {"tree-5": 5, "tree-8": 8}
+
+
 class Refusal(RuntimeError):
     """The project policy stops work before compilation."""
 
@@ -133,6 +137,7 @@ class Host:
                     "KACHE_",
                     "MBX_",
                     "MITTS_",
+                    "GITHUB_",
                 )
             )
             and k not in {"CI", "MAKEFLAGS", "MFLAGS"}
@@ -556,7 +561,7 @@ def coverage(out, project, baseline="cargo"):
                 and receipt["host"] == read(out.parent / "host-run.json"),
                 f"Invalid receipt for {name}",
             )
-            count = 8 if name == "tree-8" else 1
+            count = CHECKOUTS.get(name, 1)
             for arm in (baseline, "sr"):
                 cost = row[arm]
                 folder = path.parent / arm
@@ -751,6 +756,8 @@ class Project:
                     stream.write(self.fresh)
 
     def apply_reviews(self, tree):
+        if not self.review:
+            return
         original, reviewed = [
             path.read_text(encoding="utf-8") for path in self.review_files[:2]
         ]
@@ -923,8 +930,7 @@ class Project:
 
             if sr:
                 setup("import", ["import"])
-                if self.review:
-                    self.apply_reviews(tree)
+                self.apply_reviews(tree)
             if arm == "mitts":
                 tool = [self.host.tools[arm]["path"]]
                 env["MITTS_CACHE_DIR"] = str(home / "cache")
@@ -999,6 +1005,7 @@ class Project:
             "native-edit",
             "edit-check",
             "edit-test",
+            "tree-5",
             "tree-8",
             "tree-edit",
             "tree-next",
@@ -1089,7 +1096,7 @@ class Project:
     def run_arm(self, arm, step, folder, group, row):
         phase = step["comparison"]
         resolution = step["group"] in ("resolve", "deps")
-        count = 8 if phase == "tree-8" else 1
+        count = CHECKOUTS.get(phase, 1)
         jobs = 1 if count == 8 else self.jobs
         sr = arm == "sr"
         clean = arm == "clean"
@@ -1111,7 +1118,7 @@ class Project:
             )
         if phase.startswith("native-"):
             env["PCRE2_SYS_STATIC"] = "1"
-        start = {"tree-2": 1, "tree-edit": 1, "tree-edit-again": 1, "tree-next": 2}.get(phase, 0)
+        start = {"tree-2": 1, "tree-edit": 1, "tree-edit-again": 1, "tree-next": 2, "tree-5": 3}.get(phase, 0)
         trees = [private / str(i + start) for i in range(count)]
         tool = self.tool(home, sr)
         if arm in self.host.tools:

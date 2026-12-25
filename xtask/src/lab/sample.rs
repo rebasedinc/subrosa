@@ -1,4 +1,4 @@
-//! The native measurement boundary. The host prepares one command and one or eight private working directories.
+//! The native measurement boundary. The host prepares one command and one, five or eight private working directories.
 
 use super::{Cost, ProcessSpec, Status, Writer, named, process, spec, write};
 use std::{
@@ -50,7 +50,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     let [program, arguments @ ..] = argv else {
         return Err("missing workload command".into());
     };
-    if !matches!(trees.len(), 1 | 8) || diagnostic.is_some() && trees.len() != 1 || paths.is_empty() {
+    if !matches!(trees.len(), 1 | 5 | 8) || diagnostic.is_some() && trees.len() != 1 || paths.is_empty() {
         return Err("invalid workload scope".into());
     }
     let out = Path::new(out);

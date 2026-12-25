@@ -37,7 +37,8 @@ The plan lists the exact compiler, product, features, source paths, test selecti
 
 The `cold` and `trees` groups share `build`. The plan marks prerequisites with `"score": false` when you omit them.
 For `deep` alone, the runner prepares the initial build and the leaf edit. Only the dependency edit contributes a pair.
-Each concurrent checkout gets a distinct edit and one compiler job. The report records each exit and the last exit.
+Each of the eight concurrent checkouts gets a distinct edit and one compiler job. Each of the five in `tree-5` gets a distinct edit and all jobs.
+The report records each exit and the last exit.
 
 The runner copies the prepared store for each starting state. Before the timer, Subrosa creates an empty package with each copy.
 On Windows, that command sets the access rights of each copied file. The comparisons exclude this cost.
@@ -107,7 +108,7 @@ Choose one host and add `--local`. The following groups extend the same plan. Th
 | Group | Timed work |
 | --- | --- |
 | `session` | Build, edit the leaf, edit a dependency, edit the leaf again, undo, redo, switch away and switch back. |
-| `agents` | Build in checkout two and edit it twice. Build a different edit in checkout three. Then build eight cold checkouts concurrently. |
+| `agents` | Build in checkout two and edit it twice. Build a different edit in checkout three. Build five more checkouts concurrently from the same store. Then build eight cold checkouts concurrently. |
 | `feedback` | Check a compiler error, check its correction, run Clippy, then run Clippy after an edit. |
 | `workspace` | Run all workspace tests. Repeat with the same inputs. |
 | `deps` | Resolve after adding a direct dependency on the locked version of `unicode-ident`. Resolve again after removal. |
@@ -161,6 +162,36 @@ Private sccache and Kache services run outside the measured client tree.
 Their raw client readings omit the service. The comparisons omit CPU, memory and I/O for these tools.
 Inspect `cache.json` for the service statistics after a command. Those totals can span several commands.
 The disk scan includes the private cache and all checkouts that the workflow retains.
+
+## Compare with the last release
+
+This check of the [pre-release](../CONTRIBUTING.md#release-subrosa) compares two release versions of `sr` with each other and with Cargo.
+It needs a quiet machine with 8 CPUs and 16 GiB of memory.
+
+1. Give the last release first. On Linux, start the command with the launcher, which delegates the counters.
+
+   ```sh
+   cargo xtask benchmark last/sr --sr candidate/sr
+   .github/run-with-memory --benchmark cargo xtask benchmark last/sr --sr candidate/sr
+   ```
+
+2. Read the medians that the command prints. `speed.json` in a new directory `benchmark_results/speed_*` keeps each sample.
+
+The check measures seven steps on ripgrep and Tokio: a cold build, an unchanged build, a second worktree, one edit, five
+worktrees at once, an unchanged check and a repeated test. The three tools take each step in turn after the same edit.
+A step runs three times, and a step without a change 15 times. The three tools must give the same output.
+
+| Compared with the last release | Limit | Platform |
+| --- | --- | --- |
+| CPU time | 10% more | Linux and macOS |
+| Elapsed time | 10% more | Windows, because its CPU time has steps of 15.6 ms |
+| Retained disk space | 10% more | All |
+| Compiled packages and tests that run | None more | All |
+
+The command fails when a row is above its limit in two runs. It makes at most three runs in 30 minutes. A later run repeats only
+the work with a row above its limit, and without Cargo. When the time ends first, the command names these rows and passes.
+Memory and the elapsed time on Linux are for information, because they vary more between runs.
+The counters add up to 9 ms to the elapsed time of each command on Linux. Do not use these numbers as absolute times.
 
 ## Prepare a native host
 

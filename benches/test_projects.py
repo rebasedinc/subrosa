@@ -1,9 +1,12 @@
 """Exercise the batches and the report of a comparison."""
 import gzip
+import io
 import json
 import sys
+import tarfile
 import tempfile
 import unittest
+import zipfile
 from contextlib import redirect_stdout
 from datetime import date, timedelta
 from pathlib import Path
@@ -13,6 +16,7 @@ from project_report import assigned, collect, label, report, verdict
 from project_worker import CHANNEL, cargo_tests, channels, compare_tests, execute, sr_tests
 from projects import batches
 from results import main as publish
+from speed import repeated
 from supply_chain import audit, cargo_audit, cargo_deny
 
 LOCK = "sha256:" + "a" * 64
@@ -363,8 +367,8 @@ error: 1 target failed:
                              {"cargo works, sr works": 2, "tests not compared": 1, "tests equal": 1})
 
     def test_published_results(self):
-        """The website reads each number from this file. A lost part of the builds, a repository that counts as a crate, or a
-        hidden difference makes a number wrong."""
+        """The website reads each number from this file. A lost part of the builds, a repository that counts as a crate, a hidden
+        difference, or a time in another unit makes a number wrong. The owner must read each slowdown before the publication."""
         def ran(tool, result="works", passed=None, reason=None):
             tests = passed and {"passed": passed, "failed": 0, "ignored": 0}
             return {"tool": tool, "result": result, "tests": tests, "reason": reason}
@@ -393,17 +397,28 @@ error: 1 target failed:
                 (folder / "builds.jsonl").write_text("".join(
                     json.dumps(row | {"project": project, "platform": group.removeprefix("build-")}) + "\n"
                     for project, *rows in parts.get(group, []) for row in rows))
+            edit = {"project": "tokio", "workflow": "one edit"}
+            speed = {"revision": "0b", "date": "2026-12-25", "platform": "linux-x64", "host": host, "slower": ["tokio, one edit, cpu"],
+                     "rows": [edit | {"metric": "cpu", "cargo": [3000000, 1000000, 2500000], "previous": [2000000], "current": [4000000]},
+                              edit | {"metric": "work", "previous": [1], "current": [2]}]}
+            (root / "results/speed.json").write_text(json.dumps(speed))
             (root / "archives").mkdir()
-            (root / "archives/sr.tar.gz").write_text("sr")
-            with redirect_stdout(None):
+            program = tarfile.TarInfo("subrosa-linux/sr")
+            program.size = 2
+            with tarfile.open(root / "archives/subrosa-linux.tar.gz", "w") as archive:
+                archive.addfile(program, io.BytesIO(b"sr"))
+            with zipfile.ZipFile(root / "archives/subrosa-windows.zip", "w") as archive:
+                archive.writestr(zipfile.ZipInfo("subrosa-windows/sr.exe"), "sr 2")
+            with redirect_stdout(io.StringIO()) as printed:
                 publish(root / "results", root / "archives", root / "out", "0.4.0", "0c", "0.3.0", "0d", "https://run", "now")
+            self.assertIn("speed-linux-x64 is slower: tokio, one edit, cpu\n", printed.getvalue())
             found = json.loads((root / "out/report.json").read_text())
             self.assertEqual((root / "out/resolution.csv.gz").read_text(), "table")
             with gzip.open(root / "out/builds.jsonl.gz", "rt") as rows:
                 self.assertEqual(len(rows.readlines()), 8)
         self.assertEqual((found["revision"], found["previous"]), ("0c", {"version": "0.3.0", "revision": "0d"}))
         self.assertEqual(found["machines"], dict.fromkeys(
-            ["build-linux-x64", "build-windows-x64", "resolution-linux-arm64"],
+            ["build-linux-x64", "build-windows-x64", "resolution-linux-arm64", "speed-linux-x64"],
             {"name": "c8a.8xlarge", "cpu": "AMD", "cores": 32, "memory": 65536, "os": "Linux 7"}))
         self.assertEqual(found["resolution"]["tools"], {"cargo": {"version": "1.101.0"} | counts})
         self.assertEqual(found["resolution"]["index"], {"commit": "c", "date": "d"})
@@ -416,10 +431,26 @@ error: 1 target failed:
             {"crate": "a", "version": "1.0.0", "platform": "windows-x64", "results": {"cargo": "works", "sr": "fails"},
              "reason": "sr SR5011 · a nested build"}])
         self.assertEqual([(row["name"], row["version"]) for row in found["builds"]["projects"]], [("o/r", "0a")])
+        self.assertEqual(found["performance"], {
+            "revision": "0b", "date": "2026-12-25", "machine": "speed-linux-x64",
+            "rows": [edit | {"machine": "speed-linux-x64", "metric": "cpu", "cargo": {"low": 1, "median": 2.5, "high": 3, "runs": 3},
+                             "previous": {"low": 2, "median": 2, "high": 2, "runs": 1},
+                             "current": {"low": 4, "median": 4, "high": 4, "runs": 1}}],
+            "sizes": [{"target": "linux", "archive": 10240, "executable": 2}, {"target": "windows", "archive": 146, "executable": 4}]})
         self.assertEqual(found["supplyChain"]["files"][0] | {"builder": ""}, {
-            "name": "sr.tar.gz", "bytes": 2, "builder": "",
-            "sha256": "cc8844298c08e2fb7ba75080b9fad6fbd23d63bf3534c713e87ad87cee8f5b57"})
+            "name": "subrosa-linux.tar.gz", "bytes": 10240, "builder": "",
+            "sha256": "3d163a3e60f0f0ebb07cc77fa9cf79bc2e602ff2ced2e86af39d13a5d2bcb7e7"})
         self.assertEqual(found["supplyChain"]["advisories"], {"checked": "now", "open": 0})
+
+    def test_repeated_slowdown(self):
+        """A release stops for a slowdown above 10% that a second of at most three runs repeats. One noisy run or the end of the time
+        must not stop it, and one good run must not hide a slowdown."""
+        row = ("tokio", "one edit", "disk")
+        for used, slow, left in [((110, 111), [], 1), ((111, 111, 0), [row], 1), ((111, 110, 110), [], 0), ((111, 90, 111), [row], 0),
+                                 ((111, None, 111), [], 1)]:
+            runs = iter(used)
+            self.assertEqual(repeated(lambda _: {row: {"previous": [100], "current": [run]}} if (run := next(runs)) else {}), slow)
+            self.assertEqual(len(list(runs)), left)
 
     def test_warning_and_blocked_export(self):
         """A warning on an equivalent export must not hide a second project's failed export."""

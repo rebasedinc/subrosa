@@ -123,8 +123,9 @@ A check that passed does not run again. The command does these steps:
 4. It finds the last agent run of the [migration skill](skills/subrosa-migrate/SKILL.md) in the Git reference `refs/skill`.
    That run counts until the skill changes, or a file that an import or an export writes in a pinned repository.
    The command then names what changed and stops. Run `cargo xtask skill` with one of the repositories and start again.
-5. It writes `report.json` for the website, from the results of `builds` and `resolve`. The file holds the counts and the
-   differences. The complete rows go beside it. The command prints each count beside that of the last release.
+5. It writes `report.json` for the website, from the results of `builds`, `resolve` and `benchmark`. The file holds the counts,
+   the measured ranges and the differences. The complete rows go beside it. The command prints each count beside that of the
+   last release, and each step that `benchmark` found slower.
 6. With release notes and a green CI run, it uploads the files to a draft and compares each checksum.
    Then it publishes the draft, and GitHub creates the tag in the same step.
    `release.yml` publishes the two static Linux archives as the container image on GHCR and attests its index.
@@ -140,6 +141,7 @@ A check that passed does not run again. The command does these steps:
 | `audit` | `sr audit` misses no finding of Cargo Audit or Cargo Deny in the same repositories | the same files or `xtask/src/toolchain.rs` |
 | `builds` | Cargo and `sr` have a result for the build and the tests of 1,000 crates and the pinned repositories. A difference between them stops no release | the same files as `migrate` |
 | `resolve` | `sr`, Cargo and Buck2 have a result for the dependency graph of each crate on crates.io. Cargo and `sr` also test 100 crates whose graphs differ, each with its own graph. A difference stops no release | the product, `benches/`, `tools/resolve-compare/` or `xtask/src/compat.rs` |
+| `benchmark` | The candidate needs at most 10% more time and disk space than the last release, and it compiles and tests no more. A second run must repeat a slowdown before it stops a release. The first two releases with this check only get a warning | the same files as `migrate` or the lab in `xtask/src/lab.rs` and `xtask/src/lab/` |
 
 The product is each file that an archive is built from. `OTHER` in the same file names the directories that are not in it.
 Each job has its own seed, which changes with its inputs. The workflow keeps the records of a job for 90 days. A pass counts for the same time.
@@ -259,6 +261,7 @@ After a change to a parser, the store or the machine admission, run the matching
   ```
 
 `benches/` contains the executable benchmark, pinned inputs, and reproduction commands.
+Its guide shows how to [compare the speed of two releases](benches/README.md#compare-with-the-last-release).
 `benchmarks/` contains the current measurements and reports.
 Use `cargo xtask` for contributor checks. The workflows use the helper scripts under `.github/`.
 The release archives include the public installers from `installer/`. The registry tool in `registry/` builds the signed package index.

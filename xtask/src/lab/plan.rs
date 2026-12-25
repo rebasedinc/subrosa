@@ -27,7 +27,14 @@ const LOCAL: &[(&str, &[&str])] = &[
     ("session", SESSION),
     (
         "agents",
-        &["tree-2", "tree-edit", "tree-edit-again", "tree-next", "tree-8"],
+        &[
+            "tree-2",
+            "tree-edit",
+            "tree-edit-again",
+            "tree-next",
+            "tree-5",
+            "tree-8",
+        ],
     ),
     ("feedback", &["fail-check", "fix-check", "clippy", "edit-clippy"]),
     ("workspace", &["workspace-test", "warm-workspace-test"]),
@@ -39,7 +46,7 @@ const TOOLS: &[&str] = &["sccache", "kache", "mbx", "mitts"];
 
 fn prerequisites(phase: &str) -> &'static [&'static str] {
     match phase {
-        "tree-2" | "warm-build" => &["build"],
+        "tree-2" | "tree-5" | "warm-build" => &["build"],
         "tree-edit" => &["build", "tree-2"],
         "tree-edit-again" => &["build", "tree-2", "tree-edit"],
         "tree-next" => &["build", "tree-2", "tree-edit", "tree-edit-again"],
@@ -208,7 +215,9 @@ fn plan(projects: &str, phases: &str, hosts: &str, against: Option<&str>) -> Res
             let space = if phases.is_subset(&BTreeSet::from(["lock", "locked", "update", "add-dep", "remove-dep"])) {
                 6
             } else {
-                let copies = if steps.contains("tree-next") {
+                let copies = if steps.contains("tree-5") {
+                    9
+                } else if steps.contains("tree-next") {
                     4
                 } else if steps.contains("tree-2") {
                     3
@@ -225,7 +234,7 @@ fn plan(projects: &str, phases: &str, hosts: &str, against: Option<&str>) -> Res
             w.array_start();
             for (turn, &(group, phase)) in order.iter().enumerate().filter(|(_, (_, p))| steps.contains(p)) {
                 let minutes = match phase {
-                    "tree-8" => s.minutes * 12,
+                    "tree-5" | "tree-8" => s.minutes * 12,
                     "release" | "team-release" => s.minutes * 4,
                     "locked" | "lock" | "update" | "add-dep" | "remove-dep" => 2,
                     "workspace-test" => s.minutes * 4,
@@ -459,6 +468,7 @@ mod tests {
                 "tree-edit",
                 "tree-edit-again",
                 "tree-next",
+                "tree-5",
                 "tree-8"
             ]
         );

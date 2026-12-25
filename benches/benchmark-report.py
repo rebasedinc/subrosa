@@ -8,7 +8,7 @@ from html import escape
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-from benchmark import COUNTERS, comparison, coverage, read, require
+from benchmark import CHECKOUTS, COUNTERS, comparison, coverage, read, require
 
 LABELS = {
     "linux-x64": "Linux x64",
@@ -187,9 +187,8 @@ def metrics(row):
     yield from METRICS
     if row["step"]["comparison"] == "fail-check":
         yield "diagnostic_ns"
-    if row["step"]["comparison"] == "tree-8":
-        for i in range(8):
-            yield f"client_{i + 1}_ns"
+    for i in range(CHECKOUTS.get(row["step"]["comparison"], 0)):
+        yield f"client_{i + 1}_ns"
 
 
 def exports(dest, rows):

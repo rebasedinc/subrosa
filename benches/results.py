@@ -1,6 +1,6 @@
 """Write `report.json` for the website, from what the checks of a release left in `target/dist/results`.
 
-The file holds the counts and the differences that a page lists. The page divides and formats. A value that no check
+The file holds the counts, the ranges and the differences that a page lists. The page divides and formats. A value that no check
 measured is null. The complete rows go beside it, in `resolution.csv.gz` and `builds.jsonl.gz`.
 """
 import gzip
@@ -8,9 +8,12 @@ import json
 import re
 import shutil
 import sys
+import tarfile
+import zipfile
 from hashlib import sha256
 from itertools import groupby
 from pathlib import Path
+from statistics import median
 
 BUILDER = "https://github.com/rebasedinc/subrosa/.github/workflows/ci.yml@refs/heads/main"
 
@@ -52,6 +55,32 @@ def builds(rows, versions):
     return {"platforms": platforms, "differences": differences, "projects": projects, "capabilities": []}
 
 
+def spread(metric, samples):
+    """The website takes milliseconds and bytes."""
+    low, middle, high = (value / (1e6 if metric in ("time", "cpu") else 1) for value in (min(samples), median(samples), max(samples)))
+    return {"low": low, "median": middle, "high": high, "runs": len(samples)}
+
+
+def size(path):
+    """The bytes of an archive and of the program in it."""
+    name = path.name.removesuffix(".tar.gz").removesuffix(".zip")
+    if path.suffix == ".zip":
+        with zipfile.ZipFile(path) as archive:
+            program = archive.getinfo(f"{name}/sr.exe").file_size
+    else:
+        with tarfile.open(path) as archive:
+            program = archive.getmember(f"{name}/sr").size
+    return {"target": name.removeprefix("subrosa-"), "archive": path.stat().st_size, "executable": program}
+
+
+def performance(runs, files):
+    """The work of a command decides about a release only, so no page shows it."""
+    rows = [{"machine": name} | {key: value if type(value) is str else spread(row["metric"], value) for key, value in row.items()}
+            for name, run in runs.items() for row in run["rows"] if row["metric"] != "work"]
+    machine, run = next(iter(runs.items()))
+    return {"revision": run["revision"], "date": run["date"], "machine": machine, "rows": rows, "sizes": list(map(size, files))}
+
+
 def counts(value, last, path=()):
     """One line for each group of counts. A number in brackets is that of the last release."""
     found = [f"{key} {count:,}" + (f" ({last[key]:,})" if key in last else "") for key, count in value.items() if type(count) is int]
@@ -91,8 +120,11 @@ def main(results, archives, out, version, revision, last_version, last_revision,
     chosen = [{"name": "The 1,000 crates with the most downloads", "date": summary["published"]}]
     report["builds"] = source | {"list": chosen} | builds(rows, {"sr": version, "cargo": summary["host"]["cargo"]})
 
-    report["performance"] = None
+    speeds = {f"speed-{run['platform']}": run for run in (
+        json.loads(path.read_text(encoding="utf-8")) for path in sorted(Path(results).rglob("speed.json")))}
+    report["machines"] |= {name: machine(run["host"]) for name, run in speeds.items()}
     files = [path for path in sorted(Path(archives).rglob("*")) if path.name.endswith((".tar.gz", ".zip"))]
+    report["performance"] = performance(speeds, files)
     report["supplyChain"] = {
         "files": [{"name": path.name, "bytes": path.stat().st_size, "sha256": sha256(path.read_bytes()).hexdigest(),
                    "builder": BUILDER} for path in files],
@@ -102,6 +134,9 @@ def main(results, archives, out, version, revision, last_version, last_revision,
     last = json.loads(file.read_text(encoding="utf-8")) if file.exists() else {}
     for section in ("resolution", "builds"):
         counts(report[section], last.get(section) or {}, (section,))
+    for name, run in speeds.items():
+        for line in run["slower"]:
+            print(f"{name} is slower: {line}")
     file.write_text(json.dumps(report, separators=(",", ":")) + "\n", encoding="utf-8")
 
 

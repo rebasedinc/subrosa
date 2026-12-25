@@ -172,14 +172,17 @@ def requirements(host, p):
 def exclusive():
     # One driver owns a native host. The OS releases the lock on interruption.
     with (Path.home() / ".subrosa-lab.lock").open("a+b") as file:
-        if os.name == "nt":
-            import msvcrt
+        try:
+            if os.name == "nt":
+                import msvcrt
 
-            msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
+                msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
 
-            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            raise RuntimeError("Another benchmark runs on this machine") from error
         yield
 
 

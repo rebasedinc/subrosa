@@ -8,7 +8,8 @@
 
 use std::{
     collections::BTreeSet,
-    env, fs,
+    env::{self, consts::EXE_SUFFIX},
+    fs,
     io::ErrorKind,
     path::Path,
     process::Command,
@@ -63,14 +64,15 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
 }
 
 /// Compares a selection of public projects on this host, with the `sr` of `--sr` or that of this checkout. A resolution
-/// reads the newest index of crates.io, or that of the commit of `--index`.
+/// reads the newest index of crates.io, or that of the commit of `--index`. A benchmark takes the path of an earlier `sr`.
 pub(crate) fn projects(operation: &str, args: &[String]) -> Result<(), String> {
     let mut args = args;
     let mut options = Vec::new();
     while let [rest @ .., flag, value] = args {
         options.push(match flag.as_str() {
             "--sr" => {
-                let sr = Path::new(value).with_extension(env::consts::EXE_EXTENSION);
+                // A name such as `sr-0.3.0` keeps its dots.
+                let sr = format!("{}{EXE_SUFFIX}", value.strip_suffix(EXE_SUFFIX).unwrap_or(value));
                 ("SR", fs::canonicalize(&sr).map_err(named(&sr))?)
             }
             "--index" => ("INDEX", value.into()),
@@ -81,6 +83,7 @@ pub(crate) fn projects(operation: &str, args: &[String]) -> Result<(), String> {
     let selector = match args {
         [] if operation == "resolution" => "all",
         [selector] => selector,
+        _ if operation == "benchmark" => return Err("give the path of an earlier sr, then --sr PATH".into()),
         _ => return Err("give one project selection, such as pinned, top:100 or tokio,serde, then --sr PATH".into()),
     };
     let exe = env::current_exe().map_err(|error| error.to_string())?;
@@ -92,8 +95,10 @@ pub(crate) fn projects(operation: &str, args: &[String]) -> Result<(), String> {
             .envs(options.iter().map(|(name, value)| (name, value)));
         run::step(title, run::qualified(&mut command))
     };
-    if (operation, selector) == ("migration", "pinned") {
-        run("migration skill", "skill.py", &[])?;
+    match (operation, selector) {
+        ("benchmark", previous) => return run(operation, "speed.py", &[previous]),
+        ("migration", "pinned") => run("migration skill", "skill.py", &[])?,
+        _ => {}
     }
     run(operation, "projects.py", &[operation, selector])
 }

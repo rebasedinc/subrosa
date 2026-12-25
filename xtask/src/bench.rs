@@ -656,10 +656,9 @@ pub(crate) fn host_json() -> String {
     text
 }
 
-/// A short, stable name for this machine's baseline directory: the OS and the hardware model. A cloud host gives its
-/// shape as its model, such as `c8i.2xlarge`, so the records of two shapes never share a directory. A host with no
-/// model gives its architecture.
-fn host_id() -> String {
+/// The hardware model of this machine. A cloud host gives its shape, such as `c8i.2xlarge`. A host with no model gives
+/// its architecture.
+fn model() -> String {
     let model = if cfg!(target_os = "macos") {
         capture("sysctl", &["-n", "hw.model"])
     } else if cfg!(windows) {
@@ -679,12 +678,16 @@ fn host_id() -> String {
     } else {
         fs::read_to_string("/sys/devices/virtual/dmi/id/product_name").unwrap_or_default()
     };
-    let model = if model.trim().is_empty() {
-        std::env::consts::ARCH
-    } else {
-        &model
-    };
-    let cleaned: String = model
+    match model.trim() {
+        "" => std::env::consts::ARCH.to_owned(),
+        model => model.to_owned(),
+    }
+}
+
+/// A short, stable name for this machine's baseline directory: the OS and the [`model`]. So the records of two shapes
+/// never share a directory.
+fn host_id() -> String {
+    let cleaned: String = model()
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() {

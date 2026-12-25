@@ -101,7 +101,7 @@ pub(crate) fn python(script: &str) -> Command {
 /// Writes the publication cutoff and the exact roots: `pinned`, `top:N`, a list of crates, or the part `K` of `N` of [`LIST`]
 /// with the pinned repositories that `sr` builds (`list:K/N`).
 fn selection(selector: &str) -> Result<(), String> {
-    let mut published = cutoff()?;
+    let mut published = now()?;
     let mut roots = BTreeSet::new();
     let listed = selector.strip_prefix("list:");
     if selector == "pinned" || listed.is_some() {
@@ -180,7 +180,7 @@ fn list(args: &[String]) -> Result<(), String> {
         [flag, count] if flag == "--count" => number(count)?,
         _ => return Err(USAGE.to_owned()),
     };
-    let published = cutoff()?;
+    let published = now()?;
     let lines = popular(count)?;
     let text = format!(
         "# The crates of crates.io with the most downloads of all time, each at its newest stable version, at the time \
@@ -193,8 +193,8 @@ fn list(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// The publication cutoff shared by the selection and each Cargo lock.
-fn cutoff() -> Result<String, String> {
+/// The time now, as crates.io writes it. A selection and each Cargo lock share one such time.
+fn now() -> Result<String, String> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|error| error.to_string())?;

@@ -1505,6 +1505,58 @@ fn own_machine_only_live_callers_keep_shared_claims_running() {
     stopped(first);
 }
 
+/// Contract: a process that a command runs before its plan, such as a probe of rustc, takes the next free CPU slot, also
+/// when the action of another command waits. Catches a probe with the last place in the queue: eight other grants pass
+/// before each probe, so beside a build the first answer of an editor passes its limit of five seconds.
+/// Oracle: a client of the service holds each slot. A second client listens, and the service tells it when the probe
+/// waits. The next request of the first client then waits too, with the shortest critical path above zero. The first
+/// client gives back one slot. When its request gets that slot, a probe has left its note in the new store.
+#[test]
+fn own_machine_a_probe_goes_before_each_waiting_action() {
+    use subrosa::format::admission::{Class, Demand, Message, write};
+
+    let scratch = Scratch::new("probe-first");
+    // The first command starts the service, and it leaves its notes in another store.
+    assert_eq!(scratch.sr_in("other", &["build", "--plan"]).0, Some(0));
+    let [namespace] = admission_namespaces().try_into().unwrap();
+    // The service welcomes a client whose row has a held lock. The first command made the lock file of the first row.
+    let row = fs::File::open(namespace.join("root-0000.lock")).unwrap();
+    row.lock().unwrap();
+    let ask = |client: &mut Control, message| asked(client, &write(&message).unwrap()).unwrap();
+    let client = || {
+        let mut client = control(&namespace);
+        let Message::Welcome(slots, ..) = ask(&mut client, Message::Hello(std::process::id(), 0, false)) else {
+            panic!("the service does not welcome the client");
+        };
+        (client, u64::from(slots))
+    };
+    let (mut holder, slots) = client();
+    let (mut listener, _) = client();
+    let demand = Demand {
+        cores: 1,
+        memory: 0,
+        priority: 1,
+        class: Class::Ordinary,
+        unit: None,
+    };
+    for slot in 0..slots {
+        let answer = ask(&mut holder, Message::Ask(slot, demand.clone()));
+        assert!(matches!(answer, Message::Granted(id, ..) if id == slot), "{answer:?}");
+    }
+    let mut command = scratch.command(&["build", "--plan"]);
+    let mut plan = reaped::Reaped(Some(command.stdout(std::process::Stdio::null()).spawn().unwrap()));
+    assert_eq!(ask(&mut listener, Message::Listen), Message::Recall);
+    let answer = ask(&mut holder, Message::Ask(slots, demand));
+    assert!(matches!(answer, Message::Waiting(id, _) if id == slots), "{answer:?}");
+    let answer = ask(&mut holder, Message::Returned(0));
+    assert!(matches!(answer, Message::Granted(id, ..) if id == slots), "{answer:?}");
+    let notes = fs::read_dir(scratch.0.join("store/probes-v1")).map_or(0, Iterator::count);
+    assert_ne!(notes, 0, "the action got its slot before the probe");
+    // The end of the client gives back its slots.
+    drop(holder);
+    assert_eq!(super::exit_of(plan.0.take().unwrap(), "the plan").code(), Some(0));
+}
+
 /// The flush contains each new invocation index, including a script whose output tree already exists.
 /// The service must also receive a mark without the sparse observation reports that would bloat a container image.
 /// Holding the flush exposes its manifest. Two script versions give different directives and the same empty output tree.

@@ -780,9 +780,14 @@ impl Tokens {
 
     /// Waits for a token, in FIFO order: from the jobserver while one serves, or else from the pool. A token of the
     /// jobserver that is free now needs no wait for its helper thread. A wait for the pool goes to the jobserver when
-    /// it starts to serve.
+    /// it starts to serve. The rest of the command waits for this process, such as a probe of rustc, and the length of
+    /// that critical path is not known. So the process goes before each action that waits for the machine.
     pub async fn acquire(&self) -> io::Result<Token> {
-        self.request(self.demand(640 * 1024 * 1024), |_| {}).await
+        let demand = Demand {
+            priority: u64::MAX,
+            ..self.demand(640 * 1024 * 1024)
+        };
+        self.request(demand, |_| {}).await
     }
 
     /// Waits for local job quota, then machine capacity. A wait owns no native machine slot.

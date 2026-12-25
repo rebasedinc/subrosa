@@ -1,14 +1,14 @@
 //! Native invocation-claim waits. Helpers hold no file-worker slot and no CPU token.
 
 use std::{
-    future::{Future, poll_fn},
+    future::Future,
     io,
-    pin::{Pin, pin},
+    pin::pin,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
-    task::Poll,
     time::Duration,
 };
 
@@ -47,38 +47,61 @@ pub(crate) enum Acquisition<T, W> {
     Wait(W),
 }
 
-/// Owns a native helper until its join, including while the runtime unwinds.
-struct Waiter {
+/// The time that the first interrupt of a native wait has to end it. An interrupt that comes before the native call is
+/// lost, so the owner sends another one, each time after twice the time.
+const INTERRUPT: Duration = Duration::from_millis(1);
+
+/// Owns a helper thread in a native wait until its join. Its drop ends the wait, also while the runtime unwinds.
+#[derive(Debug)]
+pub(super) struct Waiter {
     thread: Option<std::thread::JoinHandle<()>>,
     cancel: Arc<AtomicBool>,
+    /// Closes when the work of the helper ends.
+    ended: mpsc::Receiver<()>,
 }
 
 impl Waiter {
-    fn finished(&self) -> bool {
-        self.thread.as_ref().is_none_or(std::thread::JoinHandle::is_finished)
+    /// Starts `work`, whose native wait ends after an interrupt that finds the flag set.
+    pub(super) fn start(name: &str, work: impl FnOnce(&AtomicBool) + Send + 'static) -> io::Result<Self> {
+        #[cfg(unix)]
+        fs::lock_interrupts()?;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::clone(&cancel);
+        let (ending, ended) = mpsc::channel();
+        let thread = super::io_thread().name(name.to_owned()).spawn(move || {
+            let _ending = ending;
+            work(&cancelled);
+        })?;
+        Ok(Self {
+            thread: Some(thread),
+            cancel,
+            ended,
+        })
     }
 
-    fn stop(&self) {
+    fn interrupt(&self) {
         self.cancel.store(true, Ordering::Release);
         if let Some(thread) = &self.thread {
             fs::interrupt_lock(thread);
         }
     }
 
-    fn join(&mut self) -> std::thread::Result<()> {
+    /// Joins the helper, whose work ended.
+    fn join(mut self) -> std::thread::Result<()> {
         self.thread.take().expect("an unjoined waiter has its thread").join()
     }
 }
 
 impl Drop for Waiter {
     fn drop(&mut self) {
-        if self.thread.is_some() {
-            while !self.finished() {
-                self.stop();
-                std::thread::sleep(Duration::from_millis(1));
+        let mut pause = INTERRUPT;
+        while self.thread.is_some() {
+            self.interrupt();
+            if self.ended.recv_timeout(pause) != Err(mpsc::RecvTimeoutError::Timeout) {
+                // Drop has no caller to receive a panic of the helper.
+                drop(self.thread.take().map(std::thread::JoinHandle::join));
             }
-            // Drop has no waiter to receive a panic after cancellation.
-            drop(self.join());
+            pause *= 2;
         }
     }
 }
@@ -158,7 +181,7 @@ impl Claims {
                     Ok::<_, io::Error>((acquisition, capacity))
                 })
                 .await?;
-            if poll_fn(|cx| Poll::Ready(stop.as_mut().poll(cx).is_ready())).await {
+            if super::until(stop.as_mut(), std::future::ready(())).await.is_err() {
                 return Err(io::ErrorKind::Interrupted.into());
             }
             let wait = match acquisition {
@@ -170,52 +193,37 @@ impl Claims {
                 }
                 Acquisition::Wait(wait) => wait,
             };
-            #[cfg(unix)]
-            fs::lock_interrupts()?;
             if super::interrupt::arrived() {
                 super::yield_now().await;
             }
-            let cancel = Arc::new(AtomicBool::new(false));
-            let cancelled = Arc::clone(&cancel);
             let (finished, mut result) = oneshot::channel();
             let running = runtime.jobs.start();
-            let worker = super::io_thread().name("sr-claim".to_owned()).spawn(move || {
-                let answer = wait(&cancelled);
+            let worker = Waiter::start("sr-claim", move |cancel| {
                 // A cancelled caller can leave before the waiter takes a lock. The send then drops the lock.
-                drop(finished.send(answer));
+                drop(finished.send(wait(cancel)));
             })?;
-            let mut worker = Waiter {
-                thread: Some(worker),
-                cancel,
-            };
-            let (stopping, mut stopped) = oneshot::channel::<()>();
+            let (stopping, stopped) = oneshot::channel::<()>();
             let (deliver, mut delivered) = oneshot::channel();
             drop(runtime.handle.spawn(async move {
-                let answer = poll_fn(|cx| {
-                    if let Poll::Ready(answer) = Pin::new(&mut result).poll(cx) {
-                        return Poll::Ready(Some(answer));
+                let answer = match super::until(stopped, &mut result).await {
+                    Ok(answer) => answer,
+                    Err(_) => {
+                        let mut pause = INTERRUPT;
+                        loop {
+                            worker.interrupt();
+                            // The lock of an answer that comes after the stop drops here.
+                            if super::until(super::sleep(pause), &mut result).await.is_ok() {
+                                break Ok(Err(io::ErrorKind::Interrupted.into()));
+                            }
+                            pause *= 2;
+                        }
                     }
-                    Pin::new(&mut stopped).poll(cx).map(|_| None)
-                })
-                .await;
-                if answer.is_none() {
-                    worker.stop();
-                }
-                while !worker.finished() {
-                    if answer.is_none() {
-                        worker.stop();
-                    }
-                    super::sleep(Duration::from_millis(1)).await;
-                }
-                let joined = worker.join();
-                drop(result);
-                let answer = joined.map(|()| {
-                    let answer = match answer {
-                        Some(answer) => answer.expect("a completed waiter sends its result"),
-                        None => Err(io::ErrorKind::Interrupted.into()),
-                    };
-                    answer.map(|file| Claim {
-                        _held: file,
+                };
+                // The helper ends right after its answer.
+                let answer = worker.join().map(|()| {
+                    let held = answer.expect("a completed waiter sends its result")?;
+                    Ok(Claim {
+                        _held: held,
                         capacity: Some(capacity),
                     })
                 });
@@ -223,20 +231,16 @@ impl Claims {
                 drop(deliver.send(answer));
                 drop(running);
             }));
-            let mut stopping = Some(stopping);
-            let answer = poll_fn(|cx| {
-                if let Poll::Ready(answer) = Pin::new(&mut delivered).poll(cx) {
-                    return Poll::Ready(answer);
+            let answer = match super::until(stop, &mut delivered).await {
+                Ok(answer) => answer,
+                Err(()) => {
+                    drop(stopping);
+                    delivered.await
                 }
-                if stopping.is_some() && stop.as_mut().poll(cx).is_ready() {
-                    stopping.take();
-                }
-                Poll::Pending
-            })
-            .await
-            .expect("the native wait monitor returns its result");
-            drop(stopping);
-            answer.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            };
+            answer
+                .expect("the native wait monitor returns its result")
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
         })
     }
 }

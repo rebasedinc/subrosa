@@ -20,7 +20,7 @@ use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, oneshot};
 
 mod children;
 
-use super::{Jobs, Lease, Mutex, Running, machine};
+use super::{Jobs, Lease, Mutex, Running, claims::Waiter, machine};
 use crate::format::admission::{Class, Demand, Wait};
 
 /// The most tokens that a jobserver serves. A fifo holds them all at once, far below the pipe capacity of each host.
@@ -1051,7 +1051,7 @@ struct Jobserver {
     /// Mandatory action quota in machine mode. Child bytes stay empty until machine-backed optional borrowing serves them.
     local: Option<Arc<Semaphore>>,
     count: usize,
-    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    helper: Mutex<Option<Waiter>>,
 }
 
 impl Jobserver {
@@ -1059,20 +1059,18 @@ impl Jobserver {
     fn create(dir: &Path, name: &str, tokens: usize, out: usize, machine: bool) -> io::Result<Self> {
         let (host, flags) = host::Pool::create(dir, name, (if machine { 0 } else { tokens - out }, tokens))?;
         let (requests, waits) = mpsc::channel::<oneshot::Sender<()>>();
-        let helper = host.clone();
-        #[cfg(unix)]
-        crate::sys::fs::lock_interrupts()?;
-        let thread = if machine {
+        let pool = host.clone();
+        let helper = if machine {
             None
         } else {
-            Some(super::io_thread().name("sr-jobserver".to_owned()).spawn(move || {
+            Some(Waiter::start("sr-jobserver", move |cancel| {
                 for wait in waits {
-                    if !helper.take() {
+                    if pool.wait(cancel).is_err() {
                         return;
                     }
                     // A wait that ended before its token came gives the token back.
                     if wait.send(()).is_err() {
-                        helper.give();
+                        pool.give();
                     }
                 }
             })?)
@@ -1085,7 +1083,7 @@ impl Jobserver {
             returned: AtomicU32::new(0),
             local: machine.then(|| Arc::new(Semaphore::new(tokens - out))),
             count: tokens,
-            thread: Mutex::new(thread),
+            helper: Mutex::new(helper),
         })
     }
 
@@ -1121,15 +1119,8 @@ impl Jobserver {
     fn stop(&self) {
         self.requests.lock().take();
         self.host.remove();
-        let thread = self.thread.lock().take();
-        if let Some(thread) = thread {
-            while !thread.is_finished() {
-                crate::sys::fs::interrupt_lock(&thread);
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-            // Shutdown waits for the worker to release its resources. There is no caller for a panic.
-            drop(thread.join());
-        }
+        let helper = self.helper.lock().take();
+        drop(helper);
     }
 }
 
@@ -1218,7 +1209,6 @@ mod host {
         /// The ends that each child inherits, to read and to write: GNU make before 4.4 takes no fifo, only two
         /// descriptors. They are open files apart from those of subrosa, so a flag that a child sets on them leaves subrosa alone.
         children: Arc<(OwnedFd, OwnedFd)>,
-        stopped: Arc<std::sync::atomic::AtomicBool>,
     }
 
     /// The byte of a token, as the jobserver of Cargo writes it.
@@ -1257,7 +1247,6 @@ mod host {
                     file: Arc::new(file),
                     idle: Arc::new(idle),
                     children,
-                    stopped: Arc::default(),
                 },
                 flags,
             ))
@@ -1301,11 +1290,7 @@ mod host {
             matches!((&*self.idle).read(&mut [0]), Ok(1))
         }
 
-        /// Blocks until a byte comes. `false` when the fifo fails.
-        pub(super) fn take(&self) -> bool {
-            self.wait(&self.stopped).is_ok()
-        }
-
+        /// Blocks until a byte comes. An interrupt that finds `cancel` set ends the wait.
         pub(super) fn wait(&self, cancel: &std::sync::atomic::AtomicBool) -> io::Result<()> {
             fn take(mut file: &File) -> io::Result<()> {
                 match file.read(&mut [0])? {
@@ -1325,17 +1310,12 @@ mod host {
             [self.children.0.as_raw_fd(), self.children.1.as_raw_fd()]
         }
 
-        pub(super) fn cancel(&self) {
-            self.stopped.store(true, std::sync::atomic::Ordering::Release);
-        }
-
         pub(super) fn give(&self) {
             (&*self.file).write_all(&[TOKEN]).unwrap_or_default();
         }
 
         /// Removes the name of the fifo. Open handles still work until they close.
         pub(super) fn remove(&self) {
-            self.cancel();
             std::fs::remove_file(&self.path).unwrap_or_default();
         }
     }
@@ -1418,11 +1398,7 @@ mod host {
             Self::create(dir, name, counts)
         }
 
-        /// Blocks until a count comes. `false` when the wait fails.
-        pub(super) fn take(&self) -> bool {
-            self.wait(&std::sync::atomic::AtomicBool::new(false)).is_ok()
-        }
-
+        /// Blocks until a count comes, or until [`Pool::cancel`].
         #[expect(unsafe_code, reason = "a cancellable native semaphore wait")]
         pub(super) fn wait(&self, _cancel: &std::sync::atomic::AtomicBool) -> io::Result<()> {
             let handles = [self.semaphore.as_raw_handle(), self.cancel.as_raw_handle()];

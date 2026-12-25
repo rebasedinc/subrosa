@@ -22,7 +22,14 @@ pub(super) type Shared = Arc<Mutex<Option<(Arc<Lender>, usize)>>>;
 
 #[derive(Debug)]
 enum Jobserver {
-    Pool(host::Pool, String),
+    Pool(
+        #[cfg_attr(
+            windows,
+            expect(dead_code, reason = "the open handle keeps the semaphore for the children")
+        )]
+        host::Pool,
+        String,
+    ),
     #[cfg(target_os = "macos")]
     Helper,
     #[cfg(unix)]
@@ -108,16 +115,7 @@ impl Children {
     /// Ends the account. The last action of a lender stops it, which gives each of its slots back. Returns that
     /// lender, whose end the caller can wait for.
     pub(super) fn stop(&self) -> Option<Arc<Lender>> {
-        let Some((lender, shared)) = &self.lender else {
-            match &self.jobserver {
-                Jobserver::Pool(pool, _) => pool.cancel(),
-                #[cfg(target_os = "macos")]
-                Jobserver::Helper => {}
-                #[cfg(unix)]
-                Jobserver::Pipe(..) => {}
-            }
-            return None;
-        };
+        let (lender, shared) = self.lender.as_ref()?;
         if self.left.swap(true, Ordering::AcqRel) {
             return None;
         }
@@ -207,6 +205,8 @@ impl Lender {
 
     fn stop(&self) {
         self.stopped.store(true, Ordering::Release);
+        // An unwinding runtime polls no wait, so the stop ends the Windows wait itself.
+        #[cfg(windows)]
         self.pool.cancel();
         self.events.wake.notify_waiters();
     }

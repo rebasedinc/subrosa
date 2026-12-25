@@ -506,7 +506,7 @@ def resolution(plan, out):
     with tempfile.TemporaryDirectory() as temp:
         index, roots = Path(temp) / "index", Path(temp) / "roots"
         checkout(INDEX, plan["index"], index)
-        args = [tool / "target/release/resolve-compare", "campaign", index, out, "--threads", str(min(16, os.cpu_count() or 1))]
+        args = [tool / "target/release/resolve-compare", "campaign", index, out, "--threads", str(os.cpu_count() or 1)]
         if plan["projects"]:
             roots.write_text("".join(project + "\n" for project in plan["projects"]), encoding="utf-8")
             args += ["--roots", roots]

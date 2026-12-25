@@ -149,7 +149,7 @@ cargo xtask compat build "list:$PART/4" --sr "archives/subrosa-$TARGET/sr""#,
         name: "resolve",
         jobs: &[(
             "aarch64-unknown-linux-gnu",
-            "family=r8g/cpu=16/ram=128/image=ubuntu24-full-arm64/volume=128gb/spot=false/env=rebased-ci",
+            "family=r8g/cpu=32/ram=256/image=ubuntu24-full-arm64/volume=128gb/spot=false/env=rebased-ci",
             1,
         )],
         inputs: Inputs::Product(&[

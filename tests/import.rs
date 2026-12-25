@@ -1861,20 +1861,19 @@ fn the_export_of_this_repository_imports_again() {
     let repository = export_checkout(&dir);
     let fuzz = repository.join("fuzz/subrosa.toml");
     let existing = fs::read(&fuzz).unwrap();
-    for file in [
-        "Cargo.toml",
-        "observation/Cargo.toml",
-        "tracer/Cargo.toml",
-        "xtask/Cargo.toml",
-        "rust-toolchain.toml",
-    ] {
-        let path = repository.join(file);
+    let members = ["", "observation", "registry", "tracer", "xtask"].map(|dir| repository.join(dir));
+    let cargo = members.iter().map(|dir| dir.join("Cargo.toml"));
+    for path in cargo.chain([repository.join("rust-toolchain.toml")]) {
         let text = fs::read_to_string(&path).unwrap();
         let (header, rest) = text.split_once('\n').unwrap();
-        assert!(header.starts_with("# sr export writes this file"), "{file}: {header}");
+        assert!(
+            header.starts_with("# sr export writes this file"),
+            "{}: {header}",
+            path.display()
+        );
         fs::write(&path, rest).unwrap();
     }
-    let native = ["", "observation/", "tracer/", "xtask/"].map(|dir| repository.join(dir).join("subrosa.toml"));
+    let native = members.map(|dir| dir.join("subrosa.toml"));
     for file in &native {
         fs::remove_file(file).unwrap();
     }

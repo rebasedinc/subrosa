@@ -14,6 +14,12 @@ manifest = "sha256:251b48e5cd409d500cb30d6fccee1515b4f773c3dd45c88ecc8b17ea83bb1
 [member.observation]
 dir = "observation"
 
+[member.registry]
+dir = "registry"
+requires.deps = [
+ { key = "deps.rscrypto", git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["ed25519", "sha2", "std"], default-features = false },
+]
+
 [member.subrosa]
 dir = ""
 requires.deps = [

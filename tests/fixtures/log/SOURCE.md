@@ -27,15 +27,15 @@ bytes of 2 for `witness.example`, and `note.Sign` signs the text with both keys.
 log of `base.entries` that the key of the seed of 32 bytes of 2 signs as `witness.example`:
 
 ```sh
-cargo build --locked --manifest-path registry/Cargo.toml
+cargo build --locked -p registry
 for log in base fork fork6 repub; do
   rm -rf tests/fixtures/log/$log
   printf '%s\n' 0101010101010101010101010101010101010101010101010101010101010101 | \
-    registry/target/debug/registry log tests/fixtures/log/$log example.com/log tests/fixtures/log/$log.entries
+    target/debug/registry log tests/fixtures/log/$log example.com/log tests/fixtures/log/$log.entries
 done
 rm -rf tests/fixtures/log/witness
 printf '%s\n' 0202020202020202020202020202020202020202020202020202020202020202 | \
-  registry/target/debug/registry log tests/fixtures/log/witness witness.example tests/fixtures/log/base.entries
+  target/debug/registry log tests/fixtures/log/witness witness.example tests/fixtures/log/base.entries
 ```
 
 `fork.entries` gives another checksum to the first entry of `base.entries`, and adds `gamma 1.1.0`: another history

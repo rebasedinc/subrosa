@@ -138,8 +138,8 @@ broken_intra_doc_links = "deny"
 private_intra_doc_links = "deny"
 
 [workspace]
-members = ["observation", "tracer", "xtask"]
-default-members = ["observation", "tracer", "xtask", "."]
+members = ["observation", "registry", "tracer", "xtask"]
+default-members = ["observation", "registry", ".", "tracer", "xtask"]
 exclude = ["tools/semver-oracle", "fuzz"]
 resolver = "3"
 

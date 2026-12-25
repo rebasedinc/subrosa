@@ -1,14 +1,31 @@
+# sr export writes this file from subrosa.toml. Edit subrosa.toml, then run sr export.
 [package]
 name = "registry"
 version = "0.0.0"
 edition = "2024"
 license = "Apache-2.0"
-publish = false
 description = "The registry of subrosa: the writer of a checksum log."
+readme = "README.md"
+build = false
+publish = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
 
-# A workspace of its own, with its own lockfile.
-[workspace]
+[[bin]]
+name = "registry"
+path = "src/main.rs"
+bench = false
+
+[[test]]
+name = "registry"
+path = "tests/main.rs"
 
 [dependencies]
-subrosa = { path = ".." }
-rscrypto = { git = "https://github.com/loadingalias/rscrypto", branch = "main", default-features = false, features = ["std", "sha2", "ed25519"] }
+rscrypto = { git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["std", "sha2", "ed25519"], default-features = false }
+subrosa = { version = "0.4.0", path = ".." }
+
+[lints]
+workspace = true

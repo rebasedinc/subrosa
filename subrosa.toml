@@ -3,7 +3,7 @@
 [workspace]
 # Standalone workspaces with their own lockfiles, so dev-only dependencies
 # never enter this one.
-members = ["fuzz", "observation", "tracer", "xtask", "!tools/semver-oracle"]
+members = ["fuzz", "observation", "registry", "tracer", "xtask", "!tools/semver-oracle"]
 edition = "2024"
 license = "Apache-2.0"
 publish = []

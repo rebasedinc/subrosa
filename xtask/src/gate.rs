@@ -9,7 +9,7 @@ use std::{fs, time::Instant};
 use crate::{
     fuzz::{self, Budget},
     manifest,
-    run::{REGISTRY, Sr, WORKSPACES, cargo, commit, reported_step, root, step, user_git},
+    run::{Sr, WORKSPACES, cargo, commit, reported_step, root, step, user_git},
     test_only, toolchain,
 };
 
@@ -70,12 +70,11 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     ];
     if runs("replay") {
         reported_step("corpus replay", sr.command(&tests).arg("kind:fuzz"))?;
-        test(&["--manifest-path", REGISTRY])?;
     }
     if runs("unit") || runs("integration") {
         // One selector is the complement of the other, so each test runs in exactly one part.
         let half = part.map(|part| if part == "unit" { "kind:lib" } else { "!kind:lib" });
-        // The imported Nextest settings supply test deadlines and the machine lease.
+        // The `[test]` of `subrosa.toml` supplies the test deadlines.
         // CI collects the JUnit report at the Nextest path after a failure.
         let report = ["--junit", "target/nextest/ci/junit.xml"];
         reported_step(part.unwrap_or("test"), sr.command(&tests).args(half).args(report))?;
@@ -171,7 +170,11 @@ pub(crate) fn lint(fix: bool, scope: &[impl AsRef<std::ffi::OsStr>]) -> Result<(
         step("fmt", cargo(&["fmt"]).args(scope))?;
     } else {
         for manifest in WORKSPACES {
-            let mut command = cargo(&["fmt", "--all", "--manifest-path", manifest]);
+            let mut command = cargo(&["fmt", "--manifest-path", manifest]);
+            // In a standalone workspace, `--all` also formats the root, which it takes by its path.
+            if manifest == &WORKSPACES[0] {
+                command.arg("--all");
+            }
             if !fix {
                 command.arg("--check");
             }

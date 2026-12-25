@@ -46,6 +46,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
+name = "registry"
+version = "0.0.0"
+dependencies = [
+ "rscrypto",
+ "subrosa",
+]
+
+[[package]]
 name = "rsasync"
 version = "0.1.0-alpha.2"
 source = "git+https://github.com/loadingalias/rsasync?branch=main#96df3ef549d9cc29dc65d93e432022658cf1242e"

@@ -1,0 +1,10 @@
+# The writer of the checksum log. It links the library, so it takes the lock of the root.
+
+[package]
+name = "registry"
+version = "0.0.0"
+description = "The registry of subrosa: the writer of a checksum log."
+
+[deps]
+subrosa = true
+rscrypto = { git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["std", "sha2", "ed25519"], default-features = false }

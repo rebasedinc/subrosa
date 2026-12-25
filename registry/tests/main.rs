@@ -17,9 +17,10 @@ fn run(output: &Path, seed: &[u8], entries: &Path) -> std::process::Output {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .unwrap();
-    child.stdin.take().unwrap().write_all(seed).unwrap();
-    child.wait_with_output().unwrap()
+        .expect("the writer starts");
+    let input = child.stdin.as_mut().expect("the seed has a pipe");
+    input.write_all(seed).expect("the writer reads the seed");
+    child.wait_with_output().expect("the writer ends")
 }
 
 /// Contract: redirected seed input preserves the key and checkpoint formats.

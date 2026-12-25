@@ -172,7 +172,6 @@ It reports each version and each environment override it ignores. It also makes 
    Each target starts with a fresh corpus and a fixed seed. Set `SUBROSA_FUZZ_SEED` to select another seed.
    The gate rejects nonnumeric values for either variable. Reproduce a failure with `cargo xtask fuzz <target> --runs N --seed S`.
    The pre-release runs a longer campaign ([Long gates](#long-gates)).
-   This part also runs the checksum log writer tests with Nextest and the registry workspace lockfile.
 3. **`unit`** runs the tests inside the libraries with `sr`, which the selector `kind:lib` takes.
 4. **`integration`** runs all other tests and the doctests with the opposite selector `!kind:lib`.
    The full gate runs both parts as one step.
@@ -201,7 +200,7 @@ The gate reports every failure, disables retries, and treats flaky results as fa
     variable.
   - xtask sets the few flags that it needs explicitly.
 - **Lockfiles.** Each workspace commits its `Cargo.lock`. The workspaces are in `WORKSPACES` in
-  `xtask/src/run.rs`: the main one, `fuzz/`, `tools/semver-oracle/`, and `registry/`. Routine commands use `--locked`. Only
+  `xtask/src/run.rs`: the main one, `fuzz/`, and `tools/semver-oracle/`. Routine commands use `--locked`. Only
   `cargo xtask update` changes resolution.
 - **Observation version.** `observation/build.rs` derives `OBSERVATION` from the sources that observe a run.
   When you add such a source, add its path to the list in that file.

@@ -6130,11 +6130,12 @@ fn a_trial_checks_native_owners_after_a_path_edit() {
 /// version of `Cargo.lock` and with the record of the build toolchain from the dist. A later change of a manifest alone
 /// keeps that lock, so the trial reads no index. A manifest that `Cargo.lock` does not meet stops the trial with SR6008,
 /// which names `Cargo.lock` and the move, and the lock of the trial stays. With no `Cargo.lock`, SR6008 names its path,
-/// also after the trial completed its own lock. Catches a trial that refuses to complete its own lock under `--locked`,
-/// one that writes the translation of `Cargo.lock` over its completed lock when a manifest changes (task 06-2,
-/// acceptance 5), and one that builds under `--locked` with no `Cargo.lock`. Oracle: the fixture index, dist, and
-/// `Cargo.lock`, by hand: `alpha = "1"` keeps the 1.0.0 of `Cargo.lock`, `alpha = "1.1"` needs 1.1.0, and the dist
-/// names stable 1.99.1. A locked CI run must detect the same move after an unlocked check.
+/// also after the trial completed its own lock. A cargo-fuzz package beside the workspace needs no lock of its own, because
+/// Cargo does not read it. Catches a trial that refuses to complete its own lock under `--locked`, one that refuses a
+/// repository without a `fuzz/Cargo.lock`, one that writes the translation of `Cargo.lock` over its completed lock when a
+/// manifest changes (task 06-2, acceptance 5), and one that builds under `--locked` with no `Cargo.lock`. Oracle: the
+/// fixture index, dist, and `Cargo.lock`, by hand: `alpha = "1"` keeps the 1.0.0 of `Cargo.lock`, `alpha = "1.1"` needs
+/// 1.1.0, and the dist names stable 1.99.1. A locked CI run must detect the same move after an unlocked check.
 #[test]
 fn a_locked_trial_keeps_cargo_lock_and_completes_its_own_lock() {
     let scratch = scratch::Scratch::new("trial-locked").unwrap();
@@ -6239,6 +6240,17 @@ fn a_locked_trial_keeps_cargo_lock_and_completes_its_own_lock() {
     assert_eq!(fs::read_to_string(ws.join("Cargo.lock")).unwrap(), cargo_lock);
     fs::write(ws.join("Cargo.toml"), manifest("", "1")).unwrap();
     assert_eq!(trial(&locked), (Some(0), Vec::new(), completed.clone()));
+    let fuzz = manifest("[package.metadata]\ncargo-fuzz = true\n[workspace]\n", "1").replace("\"app\"", "\"app-fuzz\"");
+    fs::create_dir(ws.join("fuzz")).unwrap();
+    fs::write(
+        ws.join("fuzz/Cargo.toml"),
+        fuzz + "[[bin]]\nname = \"parse\"\npath = \"parse.rs\"\n",
+    )
+    .unwrap();
+    fs::write(ws.join("fuzz/parse.rs"), "fn main() {}\n").unwrap();
+    let (code, errors, _) = trial(&["check", "--workspace", "--locked"]);
+    assert_eq!((code, errors), (Some(0), Vec::new()));
+    fs::remove_dir_all(ws.join("fuzz")).unwrap();
     // With no `Cargo.lock`, the completed lock of the trial does not serve under `--locked`.
     fs::remove_file(ws.join("Cargo.lock")).unwrap();
     let (code, errors, held) = trial(&locked);

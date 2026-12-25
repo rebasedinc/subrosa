@@ -739,8 +739,11 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
             return Err(vec![error]);
         }
     }
+    // Without a lock to read, the domain is the package of cargo-fuzz beside the workspace. Cargo does not read that package
+    // here, and a trial with no `Cargo.lock` stops before.
     if locked
         && root.trial.is_some()
+        && read.is_some()
         && let Some(error) = cargo_locked(moves_of(read.as_ref(), &new).0)
     {
         metadata.end(runtime, solution).await;

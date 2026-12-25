@@ -261,7 +261,7 @@ pub(super) const CODES: &[Code] = &[
                       message gives the number of links. Run `sr fix` to combine compatible tests in \
                       `tests/main.rs`. A test crate stays separate if the move would change which groups select \
                       its binary. Files with crate-only attributes, `harness = false` or `fn main` also stay \
-                      separate.",
+                      separate. subrosa removes this form one year after v1.",
     },
     Code {
         code: "SR1020",
@@ -299,8 +299,7 @@ pub(super) const CODES: &[Code] = &[
                       subrosa also passes `--check-cfg cfg(<name>)`, so rustc reports no unexpected cfg. The cfg \
                       changes the key of each crate, so no crate shares its result with another project. Write `x = { \
                       cfg = [\"<name>\"] }` on the entry of each package `x` that reads the cfg, and declare `<name> \
-                      = []` in the `[cfg]` of that package. The first release 12 months after subrosa 0.1.0 removes \
-                      the form.",
+                      = []` in the `[cfg]` of that package. subrosa removes the form one year after v1.",
     },
     Code {
         code: "SR1024",
@@ -565,10 +564,10 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR3010",
         summary: "the import writes a legacy form",
-        explanation: "subrosa takes a form of Cargo for 12 months as a legacy form, and `sr import` \
+        explanation: "subrosa takes a legacy form of Cargo until one year after v1, and `sr import` \
                       writes it: the test layout of Cargo (`test-layout = \"cargo\"`), and a `--cfg` of the flags \
                       of rustc of `.cargo/config.toml`, which stays in its `[target]` entry. Each build then warns \
-                      with the code of the form. Migrate the reported setting before the removal release named in its note.",
+                      with the code of the form. Migrate the reported setting before then.",
     },
     Code {
         code: "SR3011",

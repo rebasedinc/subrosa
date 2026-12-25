@@ -424,7 +424,7 @@ fn cargo_test_layout_and_failed_imports_keep_existing_manifests() {
         .collect();
     let notes = [
         "run `sr fix` to remove `test-layout` and combine compatible tests in `tests/main.rs`".to_owned(),
-        "the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = \"cargo\"`".to_owned(),
+        "subrosa removes the legacy form `test-layout = \"cargo\"` one year after v1".to_owned(),
     ];
     let message = "crates/app/Cargo.toml: the test layout of `app` is not imported as written";
     assert_eq!(legacy, [(message, &notes[..])]);
@@ -1203,8 +1203,7 @@ fn the_import_reports_each_setting_that_a_build_of_cargo_inherits() {
             "write `x = { cfg = [\"slow\"] }` on the entry of each package `x` that reads the cfg: only those crates and \
              their dependents compile with it, so each other crate shares its result with each project of the machine"
                 .to_owned(),
-            "the first release 12 months after subrosa 0.1.0 removes the legacy form `--cfg <name>` in \
-             `[target.\"<platform>\"] rustflags`"
+            "subrosa removes the legacy form `--cfg <name>` in `[target.\"<platform>\"] rustflags` one year after v1"
                 .to_owned(),
         ],
     );
@@ -1505,8 +1504,7 @@ fn committed_rustflags_take_their_typed_homes() {
                  crates and their dependents compile with it, so each other crate shares its result with each project \
                  of the machine"
             ),
-            "the first release 12 months after subrosa 0.1.0 removes the legacy form `--cfg <name>` in \
-             `[target.\"<platform>\"] rustflags`"
+            "subrosa removes the legacy form `--cfg <name>` in `[target.\"<platform>\"] rustflags` one year after v1"
                 .to_owned(),
         ]
     };
@@ -2779,8 +2777,8 @@ fn the_import_writes_a_ui_crate_for_each_trybuild_test_that_it_reads() {
     let layout = |member: &str| {
         format!(
             "SR3010 | {member}/Cargo.toml: the test layout of `{member}` {tail} | run `sr fix` to remove \
-             `test-layout` and combine compatible tests in `tests/main.rs` | the first release 12 months after \
-             subrosa 0.1.0 removes the legacy form `test-layout = \"cargo\"`"
+             `test-layout` and combine compatible tests in `tests/main.rs` | subrosa removes the legacy form \
+             `test-layout = \"cargo\"` one year after v1"
         )
     };
     let kept = |krate: &str, test: &str, why: &str| {

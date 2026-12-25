@@ -22,7 +22,6 @@ use crate::{
 pub(crate) const CARGO_TESTS: Legacy = Legacy {
     form: "`test-layout = \"cargo\"`",
     code: "SR1018",
-    since: "0.1.0",
     way: "run `sr fix` to remove `test-layout` and combine compatible tests in `tests/main.rs`",
 };
 

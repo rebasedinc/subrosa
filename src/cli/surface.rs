@@ -148,16 +148,14 @@ pub(crate) struct Code {
     pub(crate) explanation: &'static str,
 }
 
-/// A legacy form: a form of Cargo that subrosa takes for 12 months. Each use warns with its code,
-/// which names the way of subrosa and its gain. The first release 12 months after `since` removes the form.
+/// A legacy form: a form of Cargo that subrosa takes until one year after v1. Each use warns with its code, which names
+/// the way of subrosa and its gain.
 #[derive(Debug)]
 pub(crate) struct Legacy {
     /// The form, as a manifest holds it.
     pub(crate) form: &'static str,
     /// The code of its warning.
     pub(crate) code: &'static str,
-    /// The release of subrosa that adds it.
-    pub(crate) since: &'static str,
     /// The way of subrosa and its gain. `<name>` is the name of the use.
     pub(crate) way: &'static str,
 }
@@ -170,12 +168,9 @@ impl Legacy {
             .help(self.way.replace("<name>", name))
     }
 
-    /// The release that removes the form.
+    /// The end of the form.
     pub(crate) fn removal(&self) -> String {
-        format!(
-            "the first release 12 months after subrosa {} removes the legacy form {}",
-            self.since, self.form
-        )
+        format!("subrosa removes the legacy form {} one year after v1", self.form)
     }
 }
 

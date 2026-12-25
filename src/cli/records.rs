@@ -1638,12 +1638,7 @@ pub(super) fn surface(surface: &Surface) -> String {
         w.array_start();
         for legacy in surface.legacy {
             w.object_start();
-            for (key, value) in [
-                ("form", legacy.form),
-                ("code", legacy.code),
-                ("since", legacy.since),
-                ("way", legacy.way),
-            ] {
+            for (key, value) in [("form", legacy.form), ("code", legacy.code), ("way", legacy.way)] {
                 w.key(key);
                 w.string(value);
             }

@@ -217,7 +217,7 @@ pub(super) fn codes(surface: &Surface) -> String {
 }
 
 /// The page of the manifest keys, as Markdown: the keys of each table of `subrosa.toml`, then each legacy form
-/// with its code, its removal, and the way of subrosa.
+/// with its code and the way of subrosa.
 pub(super) fn manifest_keys(surface: &Surface) -> String {
     let mut out = "# Manifest keys\n\nsubrosa writes this page from the key tables of `subrosa.toml` \
                    (`sr debug reference manifest-keys`).\n"
@@ -227,20 +227,15 @@ pub(super) fn manifest_keys(surface: &Surface) -> String {
         keys(&mut out, heading, table, &[]);
     }
     out.push_str(
-        "\n## Legacy forms\n\nsubrosa takes a legacy form of Cargo for 12 months. Each use warns with its code, and \
-         `sr fix` or the way below replaces it.\n\n| Form | Code | Removal | The way of subrosa |\n| --- | --- | --- | --- |\n",
+        "\n## Legacy forms\n\nsubrosa removes each legacy form of Cargo one year after v1. Each use warns with its code, \
+         and `sr fix` or the way below replaces it.\n\n| Form | Code | The way of subrosa |\n| --- | --- | --- |\n",
     );
     for legacy in surface.legacy {
         let mut way = legacy.way.to_owned();
         if let Some(first) = way.get_mut(..1) {
             first.make_ascii_uppercase();
         }
-        writeln!(
-            out,
-            "| {} | {} | The first release 12 months after {} | {way}. |",
-            legacy.form, legacy.code, legacy.since
-        )
-        .unwrap_or_default();
+        writeln!(out, "| {} | {} | {way}. |", legacy.form, legacy.code).unwrap_or_default();
     }
     out
 }

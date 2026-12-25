@@ -740,8 +740,8 @@ fn a_legacy_cfg_reaches_each_crate_and_warns() {
     let warning = "warning[SR1023]: `--cfg fixture_unstable` of `[target.\"cfg(all())\"]` reaches each crate\n  \
                    = note: each crate of a target where the entry holds compiles with it, so no crate shares its \
                    result with another project\n  \
-                   = note: the first release 12 months after subrosa 0.1.0 removes the legacy form `--cfg <name>` in \
-                   `[target.\"<platform>\"] rustflags`\n  \
+                   = note: subrosa removes the legacy form `--cfg <name>` in `[target.\"<platform>\"] rustflags` one \
+                   year after v1\n  \
                    = help: write `x = { cfg = [\"fixture_unstable\"] }` on the entry of each package `x` that reads \
                    the cfg: only those crates and their dependents compile with it, so each other crate shares its \
                    result with each project of the machine\n";

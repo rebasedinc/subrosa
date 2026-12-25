@@ -228,7 +228,6 @@ pub(crate) fn split_debug<'a>(args: impl ExactSizeIterator<Item = &'a str>) -> (
 pub(crate) const GLOBAL_CFG: Legacy = Legacy {
     form: "`--cfg <name>` in `[target.\"<platform>\"] rustflags`",
     code: "SR1023",
-    since: "0.1.0",
     way: "write `x = { cfg = [\"<name>\"] }` on the entry of each package `x` that reads the cfg: only those crates and \
           their dependents compile with it, so each other crate shares its result with each project of the machine",
 };

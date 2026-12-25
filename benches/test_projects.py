@@ -7,7 +7,7 @@ from contextlib import redirect_stdout
 from datetime import date, timedelta
 from pathlib import Path
 
-from migration import changed_files, policy_changes
+from migration import changed_files, policy_changes, same_errors
 from project_report import assigned, collect, label, report, verdict
 from projects import batches
 from supply_chain import audit, cargo_audit, cargo_deny
@@ -129,6 +129,20 @@ class Projects(unittest.TestCase):
         for today, failed, unavailable in ((day, ["tools"], False), (day + timedelta(1), ["fuzz", "tools"], True)):
             verdict(row, items, ("built",), entries, today)
             self.assertEqual((row["failed"], row["unavailable"]), (failed, unavailable))
+
+    def test_build_judge(self):
+        """Cargo excuses a failed build of `sr` only with the same errors. A full disk stopped Cargo too, which hid `SR5011`."""
+        def error(stage, message, code=""):
+            return {"stage": stage, "diagnostic": {"severity": "error", "code": code, "message": message}}
+
+        count = error("build", "build failed · 1 crate had errors (example-diesel-postgres)", "SR5003")
+        link = error("build", "linking with `sr.exe` failed: exit code: 1")
+        nested = error("build", "the build script of `proc-macro-test` runs a nested build of Cargo", "SR5011")
+        same = error("cargo", "linking with `link.exe` failed: exit code: 1181")
+        full = error("cargo", "failed to write `full.rmeta`: Disk quota exceeded (os error 122)")
+        for issues, excused in (([count, link, same, full], True), ([count, link, full], False), ([nested, link, same], False),
+                                ([count, full], False), ([count, link], False)):
+            self.assertEqual(same_errors(issues), excused, issues)
 
     def test_independent_results(self):
         """A Cargo failure must preserve a Subrosa success. A duplicate cannot hide a missing project."""

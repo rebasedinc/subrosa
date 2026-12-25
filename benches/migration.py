@@ -174,6 +174,17 @@ def diagnostics(issues, tree):
     return json.dumps(issues).replace(json.dumps(str(tree))[1:-1], "<root>")
 
 
+def same_errors(issues):
+    """A machine without a native library builds a project with neither tool, so Cargo can excuse `sr`. It must give the same
+    errors, because a full disk also stops it. The tools start different linkers, and `SR5003` only counts the errors."""
+    found = {"build": set(), "cargo": set()}
+    for issue in issues:
+        problem = issue.get("diagnostic", {})
+        if issue["stage"] in found and problem.get("severity") == "error" and problem.get("code") != "SR5003":
+            found[issue["stage"]].add(re.sub("^linking with .*", "linking failed", problem["message"]))
+    return set() < found["build"] <= found["cargo"]
+
+
 def migrate(tree, root, cargo, sr, run, item, plan):
     issues = item["issues"]
     original = baseline(root, cargo, run, item)
@@ -209,6 +220,8 @@ def migrate(tree, root, cargo, sr, run, item, plan):
     item["equivalent"] = not changes
     if changes:
         issues.append({"stage": "compare", "changes": changes})
-    built = run([*sr, "--format", "json", "build", "--locked", *(["--plan"] if plan else [])], root, "build", issues) is not None
-    # A machine without a native library builds the project with neither tool.
-    item["built"] = built or run([cargo, "build", "--locked", "--message-format=json"], root, "cargo", issues) is None
+    build = [*sr, "--format", "json", "build", "--locked", *(["--plan"] if plan else [])]
+    item["built"] = run(build, root, "build", issues) is not None
+    if not item["built"] and not plan:
+        run([cargo, "build", "--locked", "--keep-going", "--message-format=json"], root, "cargo", issues)
+        item["built"] = same_errors(issues)

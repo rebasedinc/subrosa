@@ -317,9 +317,8 @@ The report identifies the tool versions, revision and snapshot checksum. Registr
 
 **Migration.** The worker runs `sr import` and `sr export --locked` in two clean copies with separate stores.
 It compares diagnostics and file bytes after each command. It also compares locked Cargo metadata, enabled features and dependency bindings.
-Last, it runs `sr build --locked`. For a pinned repository that a free runner cannot build in time, it plans the build.
-On Windows, `pinned` leaves these repositories out.
-A failed build counts only when Cargo builds the project on the same machine.
+Last, it runs `sr build --locked`. When that build fails, Cargo builds the project too. Only the same errors from Cargo excuse it.
+For a pinned repository that a free runner cannot build in time, it plans the build. On Windows, `pinned` leaves these repositories out.
 `cargo xtask migrate pinned` first runs each command of the [migration skill](skills/subrosa-migrate/SKILL.md) on one repository.
 The report separates repeatable imports, equivalent metadata and policy preservation.
 Both checks flag changes to Cargo policy text and new mandatory supply-chain checks. Neither check approves a stricter rule.

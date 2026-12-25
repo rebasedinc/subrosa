@@ -295,7 +295,7 @@ pub(super) fn records(graph: &Value) -> &Map<String, Value> {
     graph["records"].as_object().expect("a graph has records")
 }
 
-fn items(list: &Value) -> impl Iterator<Item = &Value> {
+pub(super) fn items(list: &Value) -> impl Iterator<Item = &Value> {
     list.as_array().into_iter().flatten()
 }
 

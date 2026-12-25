@@ -116,17 +116,19 @@ fn a_run_takes_the_last_version_of_each_crate_or_the_listed_ones() {
 }
 
 /// Contract (`campaign.rs`): a row gives the graph of each tool and what differs. subrosa has an answer only when Cargo
-/// accepts its graph. Catches a wrong group, a hidden older line, a lost unused package, and a graph that no tool can build.
+/// accepts its graph. Catches a wrong group, a hidden older line, a lost unused package, a graph that no tool can build, and a
+/// correct graph that Cargo refuses only for a package that no build uses.
 #[test]
 fn a_row_compares_the_graph_of_each_tool() {
-    let mut lazy = package("lazy", "1.0.0", &[("rare", "^1")]);
+    let mut lazy = package("lazy", "1.0.0", &[("rare", "^1.1")]);
     lazy["deps"][0]["optional"] = json!(true);
     lazy["features"] = json!({"default": ["rare?/extra"]});
-    let mut rare = package("rare", "1.0.0", &[("dep", "^2")]);
+    let mut rare = package("rare", "1.1.0", &[("dep", "^2")]);
     rare["features"] = json!({"extra": []});
     let root = index(
         "groups",
         &[
+            package("rare", "1.0.0", &[]),
             rare,
             package("dep", "1.0.0", &[]),
             package("dep", "2.0.0", &[]),
@@ -135,6 +137,7 @@ fn a_row_compares_the_graph_of_each_tool() {
             package("app", "1.0.0", &[("one", "^1"), ("wide", "^1"), ("lazy", "^1")]),
             lazy,
             package("idle", "1.0.0", &[("lazy", "^1")]),
+            package("held", "1.0.0", &[("lazy", "^1"), ("rare", "=1.0.0")]),
             package("left", "1.0.0", &[("right", "^1")]),
             package("right", "1.0.0", &[("left", "^1")]),
             package("ring", "1.0.0", &[("left", "^1")]),
@@ -166,6 +169,12 @@ fn a_row_compares_the_graph_of_each_tool() {
         rows["idle 1.0.0"]["cargo"],
         json!({"packages": 1, "copies": 0, "unused": 2, "group": "same"})
     );
+    // Only Cargo needs `rare ^1.1` here, and its lock holds one version of a line.
+    assert_eq!(
+        rows["held 1.0.0"]["sr"],
+        json!({"packages": 2, "copies": 0, "unused": 0})
+    );
+    assert_eq!(rows["held 1.0.0"]["cargo"]["group"], "onlySr");
     for (root, reason) in [
         ("ring 1.0.0", "Cargo refuses the graph. cyclic package dependency: "),
         ("lost 1.0.0", "no version of `dep` matches `^3`"),

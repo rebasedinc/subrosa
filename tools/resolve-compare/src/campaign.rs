@@ -41,7 +41,7 @@ use cargo::{
     resolver::{self, ResolveOpts, ResolveVersion, VersionPreferences},
     sources::{IndexSummary, source::QueryKind},
     util::{CargoResult, OptVersionReq, VersionReqMatchMode, interning::InternedString},
-    workspace::{Dependency, PackageId, Registry, SourceId, Summary, dependency::DepKind},
+    workspace::{Dependency, FeatureValue, PackageId, Registry, SourceId, Summary, dependency::DepKind},
 };
 use cargo_util_schemas::index::IndexPackage;
 use serde_json::{Map, Value, json};
@@ -120,21 +120,15 @@ impl Registry for Summaries<'_> {
             QueryKind::Exact | QueryKind::RejectedVersions => dep.matches(summary, VersionReqMatchMode::Default),
             QueryKind::AlternativeNames | QueryKind::Normalized => true,
         };
-        let found: Vec<_> = (self.all.get(&dep.package_name()).into_iter().flatten())
-            .filter(matched)
-            .collect();
-        let held = |summary: &Summary| {
-            (self.only).is_none_or(|only| only.contains_key(&graph::identity(summary.package_id())))
-        };
-        let any = found.iter().any(|summary| held(summary));
-        for summary in found {
-            if held(summary) {
-                f(IndexSummary::Candidate(summary.clone()));
-            } else if !any {
-                // The lock of Cargo needs a package here, also when only a weak feature names it and no build uses it.
-                // A build that uses it gives another graph.
-                f(IndexSummary::Candidate(alone(summary)));
-            }
+        for summary in (self.all.get(&dep.package_name()).into_iter().flatten()).filter(matched) {
+            let summary = match self.only {
+                None => summary.clone(),
+                Some(only) => match only.get(&graph::identity(summary.package_id())) {
+                    Some(record) => settled(summary, record)?,
+                    None => continue,
+                },
+            };
+            f(IndexSummary::Candidate(summary));
         }
         Ok(())
     }
@@ -238,11 +232,26 @@ fn summary(package: IndexPackage<'_>, source: SourceId) -> Option<Summary> {
     Summary::new(id, deps, &features, links, package.rust_version).ok()
 }
 
-/// `summary` with the names of its features, and without its dependencies.
-fn alone(summary: &Summary) -> Summary {
-    let features = summary.features().keys().map(|&name| (name, Vec::new())).collect();
-    let links = None::<InternedString>;
-    Summary::new(summary.package_id(), Vec::new(), &features, links, None).expect("a package without dependencies")
+/// `summary` without each weak feature `x?/f` whose dependency `x` is off in `record`. Cargo also locks a package for such
+/// a feature, and that package can conflict with one that a build uses.
+fn settled(summary: &Summary, record: &Value) -> CargoResult<Summary> {
+    let off = |value: &FeatureValue| match value {
+        FeatureValue::DepFeature { dep_name, weak, .. } => {
+            *weak && !graph::items(&record["edges"]).any(|edge| edge[0] == dep_name.as_str())
+        }
+        _ => false,
+    };
+    if !summary.features().values().flatten().any(off) {
+        return Ok(summary.clone());
+    }
+    let features = (summary.features().iter())
+        .map(|(&name, values)| {
+            let kept = values.iter().filter(|value| !off(value));
+            (name, kept.map(|value| value.to_string().into()).collect())
+        })
+        .collect();
+    let (deps, version) = (summary.dependencies().to_vec(), summary.rust_version().cloned());
+    Summary::new(summary.package_id(), deps, &features, summary.links(), version)
 }
 
 /// `summary` as Reindeer gives it to Cargo.

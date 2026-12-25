@@ -3,7 +3,8 @@
 Prepare local inputs with `sr --format json fetch --locked` in a native project.
 
 Check the [selected compiler](query-toolchain.md) and [store](query-config.md). Fetching can download locked sources and toolchain components.
-This includes locked Git and registry tool sources. Without `--locked`, resolution can update locks.
+This includes locked Git and registry tool sources, and the packages and index files that `cargo metadata` of a build script reads.
+Without `--locked`, resolution can update locks.
 
 Require exit 0 and a `fetch` record. Keep `locks`, `sources` and `components` as counts.
 On `SR6008`, review the [lock](lock.md) before proceeding.

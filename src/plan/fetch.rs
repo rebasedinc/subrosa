@@ -33,6 +33,13 @@ impl Query for Fetched {
                 0
             }
         };
+        // `$CARGO metadata` of a script can need the index of a registry, and a package that no native lock holds. Where
+        // the native versions permit no lock of Cargo, only such a script fails.
+        if errors.is_empty()
+            && let Err(failed) = cx.get::<crate::view::CargoMetadata>(root).await
+        {
+            errors.extend(failed.into_iter().filter(|error| !error.code.starts_with("SR6")));
+        }
         match errors.is_empty() {
             true => Ok((sources, components)),
             false => Err(errors),

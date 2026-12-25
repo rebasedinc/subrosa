@@ -1765,39 +1765,89 @@ fn a_locked_fetch_reuses_only_the_verified_crates_io_archive() {
     );
 }
 
-/// Cargo metadata includes locked packages for other platforms. A cold build must acquire their sources.
+/// Contract: `$CARGO metadata` of a build script includes each package that Cargo locks. One is for another platform. An
+/// enabled feature names the other one only as `dep?/feature`, so no native lock holds it. A cold build acquires their
+/// sources. After `sr fetch`, a build sends no request for them.
 /// The build script exits successfully on a missing package, so the compiler also checks the metadata answer.
-/// The locked fixture names the other-platform package. The program must print `true` after the script finds
-/// it.
+/// Oracle: the two packages of the fixtures, the log of the origin, and the help of SR7007.
 #[test]
-fn cargo_metadata_acquires_a_locked_package_for_another_platform() {
-    let scratch = Scratch::new("metadata-other-target");
-    scratch.write("registry/config.json", r#"{"dl":"{crate}-{version}.crate"}"#);
+fn cargo_metadata_has_each_package_that_cargo_locks() {
+    let scratch = Scratch::new("metadata-packages");
+    let served = scratch.0.join("registry");
+    let (url, log) = origin::origin(
+        move |asked| match fs::read(served.join(asked.path.trim_start_matches('/'))) {
+            Ok(bytes) => (200, Vec::new(), bytes),
+            Err(_) => (404, Vec::new(), Vec::new()),
+        },
+    );
+    scratch.write(
+        "twig/subrosa.toml",
+        "[package]\nname = \"twig\"\nversion = \"1.0.0\"\nlicense = \"MIT\"\ndescription = \"A twig.\"\n\
+         publish = [\"crates-io\"]\n\n[features]\nstd = []\n",
+    );
+    scratch.write("twig/src/lib.rs", "");
+    scratch.root(&["twig"], "");
+    let packaged = scratch.sr(&["package", "--no-verify", "--offline"]);
+    assert_eq!(packaged.status.code(), Some(0));
+    let twig = fs::read(scratch.0.join("target/package/twig-1.0.0.crate")).unwrap();
+    scratch.root(&["util", "app"], "");
+    let checksum = subrosa::digest::Sha256::of(&twig).hex();
+    scratch.write(
+        "registry/config.json",
+        &format!("{{\"dl\":\"{url}/{{crate}}-{{version}}.crate\"}}"),
+    );
     scratch.write("registry/cf/g-/cfg-if", CFG_IF);
-    fs::write(
-        scratch.0.join("registry/cfg-if-1.0.4.crate"),
-        include_bytes!("../fixtures/gzip/cfg-if-1.0.4.crate"),
-    )
-    .unwrap();
+    scratch.write(
+        "registry/tw/ig/twig",
+        &format!(
+            r#"{{"name":"twig","vers":"1.0.0","deps":[],"cksum":"{}","features":{{"std":[]}},"yanked":false,"pubtime":"2026-01-01T00:00:00Z"}}"#,
+            checksum.digits(64),
+        ),
+    );
+    fs::write(scratch.0.join("registry/cfg-if-1.0.4.crate"), CFG_IF_ARCHIVE).unwrap();
+    fs::write(scratch.0.join("registry/twig-1.0.0.crate"), twig).unwrap();
+    scratch.write(
+        "vendor/leaf/Cargo.toml",
+        "[package]\nname = \"leaf\"\nversion = \"1.0.0\"\nedition = \"2021\"\n\n\
+         [dependencies]\ntwig = { version = \"1\", optional = true }\n\n[features]\ndefault = [\"twig?/std\"]\n",
+    );
+    scratch.write("vendor/leaf/src/lib.rs", "");
     scratch.write(
         "app/subrosa.toml",
-        "[package]\nname = \"app\"\n[deps]\ncfg-if = { version = \"1\", when = 'cfg(target_os = \"none\")' }\n",
+        "[package]\nname = \"app\"\n\n[deps]\nleaf = { path = \"../vendor/leaf\" }\n\
+         cfg-if = { version = \"1\", when = 'cfg(target_os = \"none\")' }\n",
     );
     scratch.write(
         "app/build.rs",
-        r#"fn main() {
+        r##"fn main() {
     let result = std::process::Command::new(std::env::var_os("CARGO").unwrap())
         .args(["metadata", "--format-version=1"]).output().unwrap();
-    let found = result.status.success() && String::from_utf8(result.stdout).unwrap().contains("\"name\":\"cfg-if\"");
-    println!("cargo:rustc-env=FOUND={found}");
-}"#,
+    let text = String::from_utf8(result.stdout).unwrap();
+    let packages = [r#"{"name":"cfg-if","version":"1.0.4","#, r#"{"name":"twig","version":"1.0.0","#];
+    println!("cargo:rustc-env=FOUND={}", packages.iter().all(|package| text.contains(package)));
+}"##,
     );
     scratch.write("app/src/main.rs", r#"fn main() { println!("{}", env!("FOUND")); }"#);
-    let index = format!("index={}", scratch.0.join("registry").display());
-    let built = scratch.sr(&["build", "--offline", "--set", &index]);
-    assert_eq!(built.status.code(), Some(0));
-    let ran = Command::new(scratch.0.join("target/debug/app")).output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&ran.stdout).trim_end(), "true");
+    let run = |args: &[&str]| {
+        let output = scratch.sr(&[args, &["--set", &format!("index={url}")]].concat());
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    let found = || {
+        let ran = Command::new(scratch.0.join("target/debug/app")).output().unwrap();
+        String::from_utf8(ran.stdout).unwrap()
+    };
+    run(&["build"]);
+    assert_eq!(found().trim_end(), "true");
+    drop(subrosa::sys::fs::remove_protected(&scratch.0.join("store")));
+    run(&["fetch"]);
+    origin::taken(&log);
+    run(&["build", "--offline"]);
+    assert_eq!((found().trim_end(), origin::taken(&log)), ("true", Vec::new()));
 }
 
 /// Contract: an index in a directory names the archive of each version by the `dl` of its

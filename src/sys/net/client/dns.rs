@@ -53,7 +53,7 @@ impl Resolver {
                 }
                 lookup(&host, port)
             })
-            .map_err(|refused| io::Error::other(refused.reason))?;
+            .map_err(|refused| io::Error::other(refused.reason()))?;
         self.jobs.push(Box::pin(async move {
             let addresses = waiter.wait().await.unwrap_or_else(|error| Err(io::Error::other(error)));
             Command::Resolved {

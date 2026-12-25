@@ -120,7 +120,7 @@ sha256 = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [package."rsasync 0.1 (git https://github.com/loadingalias/rsasync branch main)"]
 version = "0.1.0-alpha.2"
-revision = "sha1:96df3ef549d9cc29dc65d93e432022658cf1242e"
+revision = "sha1:27473462ffbec0556fcc5504f821e20ba9dfe625"
 deps = [
  "rstypes",
 ]
@@ -183,7 +183,7 @@ deps = [
 
 [package."rstypes 0.1 (git https://github.com/loadingalias/rsasync branch main)"]
 version = "0.1.0-alpha.2"
-revision = "sha1:96df3ef549d9cc29dc65d93e432022658cf1242e"
+revision = "sha1:27473462ffbec0556fcc5504f821e20ba9dfe625"
 dir = "rstypes"
 
 [package."rustls 0.24"]

@@ -254,6 +254,37 @@ fn sr_run_runs_one_crate_with_the_environment_of_cargo_run() {
 #[cfg(unix)]
 const WASM: &str = "wasm32-unknown-unknown";
 
+/// Writes `bytes` to `path` as one gzip member, and gives the SHA-256 of the file. Each deflate block is stored
+/// (RFC 1951, Section 3.2.4), because the `sr` of a test has no optimization and inflates the 0.9 GiB of a dist slowly.
+#[cfg(unix)]
+fn stored(mut bytes: impl std::io::Read, path: &Path) -> subrosa::digest::Sha256 {
+    use std::io::Write as _;
+    let mut file = fs::File::create(path).unwrap();
+    let mut hash = subrosa::digest::Sha256Stream::default();
+    let mut put = |bytes: &[u8]| {
+        hash.update(bytes);
+        file.write_all(bytes).unwrap();
+    };
+    put(&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff]);
+    let (mut crc, mut length) = (subrosa::digest::Crc32::default(), 0_u32);
+    let mut block = vec![0; usize::from(u16::MAX)];
+    loop {
+        // The end of the bytes gives the last block, which is empty.
+        let size = u16::try_from(bytes.read(&mut block).unwrap()).unwrap();
+        let ([low, high], data) = (size.to_le_bytes(), &block[..usize::from(size)]);
+        put(&[u8::from(data.is_empty()), low, high, !low, !high]);
+        put(data);
+        crc.update(data);
+        length = length.wrapping_add(size.into());
+        if data.is_empty() {
+            break;
+        }
+    }
+    put(&crc.value().to_le_bytes());
+    put(&length.to_le_bytes());
+    hash.digest()
+}
+
 /// Writes into `dir` a dist of the pinned toolchain: its `rustc`, the `rust-std`, the `cargo`, the `rustfmt`, and the
 /// `clippy` of its host, and its `rust-src`, each from the files of the rustup list of the component, with the channel
 /// manifest of its date and its `.sha256` file. As in the manifests of the dist, `rustfmt` and `clippy` are renames of
@@ -306,17 +337,16 @@ fn pinned_dist(dir: &Path, more: &[&str]) -> String {
         std::os::unix::fs::symlink(from, staged.join(&top).join(component)).unwrap();
         let listed = fs::read_to_string(from.join("lib/rustlib").join(list)).unwrap();
         let files = (listed.lines()).filter_map(|line| line.strip_prefix("file:"));
-        let archive = dist.join(format!("{top}.tar.gz"));
-        let made = Command::new("sh")
-            .args(["-c", "out=$1 && shift && tar -cf - \"$@\" | gzip -1 > \"$out\"", "sh"])
-            .arg(&archive)
+        let mut tar = Command::new("tar")
+            .args(["-cf", "-"])
             .args(files.map(|file| format!("{top}/{component}/{file}")))
             .current_dir(&staged)
             .env("COPYFILE_DISABLE", "1")
-            .status()
+            .stdout(std::process::Stdio::piped())
+            .spawn()
             .unwrap();
-        assert!(made.success());
-        let hash = subrosa::digest::Sha256::of(&fs::read(&archive).unwrap()).hex();
+        let hash = stored(tar.stdout.take().unwrap(), &dist.join(format!("{top}.tar.gz"))).hex();
+        assert!(tar.wait().unwrap().success());
         writeln!(
             manifest,
             "\n[pkg.{component}.target.\"{target}\"]\navailable = true\n\

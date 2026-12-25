@@ -19,9 +19,11 @@ use crate::{
     sys::fs::FileId,
 };
 
-/// A scan asks Darwin for at most this many contiguous extents. A single fragmented file cannot use the whole budget.
+/// A scan asks Darwin for at most this many contiguous extents, and for one file at most a quarter of them. It charges
+/// each later file that shares blocks its whole allocation. So a store of each size has a count, and a cleanup.
 const SCAN_EXTENTS: u64 = 262_144;
-const MAY_SHARE_BLOCKS: u64 = 1;
+const MAY_SHARE_BLOCKS: u64 = 0x1;
+const SHARES_ALL_BLOCKS: u64 = 0x40;
 
 /// Charge each physical extent to the item that stays longest. The scan never reads file contents.
 #[derive(Debug, Default)]
@@ -29,6 +31,8 @@ pub(super) struct Blocks {
     requests: u64,
     names: FastMap<usize, Vec<FileId>>,
     files: FastMap<FileId, Backing>,
+    /// The first file that the scan found of each clone ID. It stands for its exact clones in `names` and `files`.
+    clones: FastMap<FileId, FileId>,
 }
 
 #[derive(Debug, Default)]
@@ -65,10 +69,9 @@ impl Blocks {
         if allocated == 0 || !metadata.is_file() {
             return Ok((whole, allocated));
         }
-        let id = (metadata.dev(), metadata.ino());
-        if let Some(file) = self.files.get(&id) {
-            self.names.entry(owner).or_default().push(id);
-            return Ok((0, file.private));
+        let mut id = (metadata.dev(), metadata.ino());
+        if let Some(private) = self.counted(owner, id) {
+            return Ok((0, private));
         }
         // A volume without APFS extended attributes supplies its allocation by inode, and so does a file that changes
         // during its scan ([`unchanged`]).
@@ -76,6 +79,13 @@ impl Blocks {
             private: allocated,
             ..Disk::default()
         });
+        // Exact clones hold one allocation, as the names of one inode do.
+        if disk.flags & SHARES_ALL_BLOCKS != 0 && disk.private == 0 {
+            id = *self.clones.entry((id.0, disk.clone)).or_insert(id);
+            if let Some(private) = self.counted(owner, id) {
+                return Ok((0, private));
+            }
+        }
         let refundable = disk.private.min(allocated);
         if !first {
             return Ok((0, refundable));
@@ -90,7 +100,7 @@ impl Blocks {
             ranges: Vec::new(),
         };
         let mut backing = whole();
-        // A file that changes during the map of its extents charges its whole allocation as its own.
+        // A file with no map of its extents charges its whole allocation as its own.
         if shares && !self.forks(path, metadata, &disk, &mut backing)? {
             backing = whole();
         }
@@ -99,11 +109,26 @@ impl Blocks {
         Ok((0, refundable))
     }
 
-    /// Maps the extents of each fork of the file at `path` into `backing`. Gives false when the file changes during the
-    /// map ([`unchanged`]).
+    /// Adds the file `id` to the files of `owner` when the scan counted it already. Gives its private bytes.
+    fn counted(&mut self, owner: usize, id: FileId) -> Option<u64> {
+        let private = self.files.get(&id)?.private;
+        self.names.entry(owner).or_default().push(id);
+        Some(private)
+    }
+
+    /// Maps the extents of each fork of the file at `path` into `backing`. Gives false for a file with no complete map: it
+    /// changes during the map ([`unchanged`]), it holds shared blocks outside its forks, as inline compressed bytes are,
+    /// or the requests of the scan or of the file end ([`SCAN_EXTENTS`]).
     fn forks(&mut self, path: &Path, metadata: &Metadata, disk: &Disk, backing: &mut Backing) -> io::Result<bool> {
+        let forks = disk.data.saturating_add(disk.resource);
+        let extra = (backing.extra.checked_sub(forks)).filter(|&extra| extra <= disk.private);
+        let mut left = (SCAN_EXTENTS - self.requests).min(SCAN_EXTENTS / 4);
+        let (Some(extra), 1..) = (extra, left) else {
+            return Ok(false);
+        };
+        backing.extra = extra;
         let file = reader(path)?;
-        let same = |file: &File| {
+        let same = || {
             let after = file.metadata()?;
             unchanged(
                 metadata,
@@ -111,86 +136,50 @@ impl Blocks {
                 path,
             )
         };
-        if !same(&file)? {
+        if !same()? {
             return Ok(false);
         }
-        let allocated = backing.extra;
-        let compressed = metadata.st_flags() & libc::UF_COMPRESSED != 0;
-        let forks = disk
-            .data
-            .checked_add(disk.resource)
-            .filter(|&bytes| bytes <= allocated)
-            .ok_or(io::ErrorKind::InvalidData)?;
-        // Inline compression stores the payload in an attribute. Darwin charges blocks to the inode
-        // but reports no fork allocation. Keep the inode charge and grant no credit for shared extents.
-        if compressed && forks == 0 {
-            return Ok(true);
-        }
-        // An edited clone can have a distinct extent per block. Allow for holes in small files.
-        // Reserve at least three quarters of the scan budget for other files.
-        let mut remaining = allocated
-            .div_ceil(metadata.blksize().max(1))
-            .clamp(1024, SCAN_EXTENTS / 4);
-        let mut tail = 0;
-        if !compressed && disk.data != 0 {
-            tail = self.map(&mut backing.ranges, &file, metadata.len(), disk.data, &mut remaining)?;
-        }
         // For compressed data Darwin reports the compressed resource fork as the data allocation.
-        let resource = if compressed { forks } else { disk.resource };
+        let (data, resource) = match metadata.st_flags() & libc::UF_COMPRESSED {
+            0 => (disk.data, disk.resource),
+            _ => (0, forks),
+        };
+        if data != 0 && !self.map(backing, &file, metadata.len(), data, &mut left)? {
+            return Ok(false);
+        }
         if resource != 0 {
             let fork = reader(&path.join("..namedfork/rsrc"))?;
             let info = fork.metadata()?;
-            if metadata.dev() != info.dev() || metadata.ino() != info.ino() {
+            if (metadata.dev(), metadata.ino()) != (info.dev(), info.ino())
+                || !self.map(backing, &fork, info.len(), resource, &mut left)?
+            {
                 return Ok(false);
             }
-            tail += self.map(&mut backing.ranges, &fork, info.len(), resource, &mut remaining)?;
         }
-        if !same(&file)? {
-            return Ok(false);
-        }
-        // Only private allocations may remain outside the two fork maps.
-        let extra = allocated - forks;
-        if extra > disk.private {
-            return Err(io::Error::other("shared allocation outside the measured file forks"));
-        }
-        backing.extra = extra.saturating_add(tail);
-        Ok(true)
+        same()
     }
 
-    /// Adds the physical extents of the fork `file` of `length` bytes, which holds `bytes` of allocation, to `spans`. Gives
-    /// the bytes of the fork that no offset maps: Darwin maps no offset past the end of a fork, and APFS can keep blocks
-    /// there after a write. The scan charges them to this file alone.
-    fn map(
-        &mut self,
-        spans: &mut Vec<Range<u64>>,
-        file: &File,
-        length: u64,
-        bytes: u64,
-        remaining: &mut u64,
-    ) -> io::Result<u64> {
+    /// Adds the physical extents of the fork `file` of `length` bytes, which holds `bytes` of allocation, to `backing`.
+    /// Darwin maps no offset past the end of a fork, and APFS can keep blocks there after a write. The scan charges them
+    /// to this file alone. Gives false after `left` requests, and for a fork that holds more than `bytes` now.
+    fn map(&mut self, backing: &mut Backing, file: &File, length: u64, bytes: u64, left: &mut u64) -> io::Result<bool> {
         let mut mapped = 0u64;
         let mut offset = 0i64;
         while mapped < bytes && offset.cast_unsigned() < length {
-            if self.requests == SCAN_EXTENTS {
-                return Err(io::Error::other("physical extent scan reached its request limit"));
-            }
-            if *remaining == 0 {
-                return Err(io::Error::other("one file reached its physical extent request limit"));
+            if *left == 0 {
+                return Ok(false);
             }
             self.requests += 1;
-            *remaining -= 1;
+            *left -= 1;
             let (next, blocks) = extent(file, offset)?;
             offset = next;
             if let Some(range) = blocks {
-                mapped = mapped
-                    .checked_add(range.end - range.start)
-                    .ok_or(io::ErrorKind::InvalidData)?;
-                spans.push(range);
+                mapped = mapped.saturating_add(range.end - range.start);
+                backing.ranges.push(range);
             }
         }
-        bytes
-            .checked_sub(mapped)
-            .ok_or_else(|| io::Error::other("physical extents exceed the fork allocation"))
+        backing.extra = backing.extra.saturating_add(bytes.saturating_sub(mapped));
+        Ok(mapped <= bytes)
     }
 
     /// A clone can reserve blocks past the end of its data fork. The store charges the reservation.
@@ -301,6 +290,7 @@ struct Disk {
     data: u64,
     resource: u64,
     private: u64,
+    clone: u64,
     flags: u64,
 }
 
@@ -321,7 +311,7 @@ fn attributes(path: &Path, metadata: &Metadata) -> io::Result<Option<Disk>> {
         volattr: 0,
         dirattr: 0,
         fileattr: libc::ATTR_FILE_DATAALLOCSIZE | libc::ATTR_FILE_RSRCALLOCSIZE,
-        forkattr: libc::ATTR_CMNEXT_PRIVATESIZE | libc::ATTR_CMNEXT_EXT_FLAGS,
+        forkattr: libc::ATTR_CMNEXT_PRIVATESIZE | libc::ATTR_CMNEXT_CLONEID | libc::ATTR_CMNEXT_EXT_FLAGS,
     };
     let mut disk = Disk::default();
     let options = libc::FSOPT_ATTR_CMN_EXTENDED | libc::FSOPT_PACK_INVAL_ATTRS | libc::FSOPT_NOFOLLOW;
@@ -417,10 +407,47 @@ mod tests {
         assert_eq!(size.physical, fs::metadata(&first).unwrap().blocks() * 512 + freed);
     }
 
-    /// A compressed file can store its bytes in an attribute. A clone must not make a store scan fail.
-    /// With no mapped fork, the scan charges each inode its reported allocation.
+    /// Contract: an exact clone needs no request, so a large store of clones has an exact count. A scan with no request
+    /// left still counts: exact clones hold their allocation once, and an edited clone holds its whole allocation.
+    /// Catches SR5002 for a store with more extents than one scan maps, which then grew with no cleanup (issue 11).
+    /// Oracle: files of 4 pages, by hand.
     #[test]
-    fn inline_compressed_clones_have_no_shared_fork_to_map() {
+    fn a_scan_with_no_request_left_counts_exact_clones_once() {
+        const PAGE: usize = 16 * 1024;
+        let scratch = crate::scratch::Scratch::new("no-request-left").unwrap();
+        let files = ["first", "clone", "edited"].map(|name| scratch.join(name));
+        fs::write(&files[0], vec![1; 4 * PAGE]).unwrap();
+        assert!(
+            files[1..]
+                .iter()
+                .all(|file| crate::sys::fs::cloned(&files[0], file).unwrap())
+        );
+        let mut edited = fs::File::options().write(true).open(&files[2]).unwrap();
+        std::io::Write::write_all(&mut edited, &[2; PAGE]).unwrap();
+        let measure = |blocks: &mut Blocks, owner: usize| {
+            let metadata = fs::symlink_metadata(&files[owner]).unwrap();
+            let size = blocks.measure(owner, &files[owner], &metadata, metadata.blocks() * 512, true);
+            assert_eq!(size.unwrap().0, 0);
+            blocks.requests
+        };
+        let mut blocks = Blocks::default();
+        assert_eq!(measure(&mut blocks, 0), measure(&mut blocks, 1));
+        let mut blocks = Blocks {
+            requests: super::SCAN_EXTENTS,
+            ..Blocks::default()
+        };
+        for owner in 0..files.len() {
+            assert_eq!(measure(&mut blocks, owner), super::SCAN_EXTENTS);
+        }
+        let held = [0..1, 1..2, 0..2, 0..3].map(|owners| blocks.held(owners));
+        assert_eq!(held, [4, 4, 4, 8].map(|pages| pages * PAGE as u64));
+    }
+
+    /// Contract: a compressed file can store its bytes in an attribute. Its clone shares them, so a scan charges them once,
+    /// and the missing fork fails no scan. Oracle: on a volume of its own, each of 4000 such clones took 391 bytes, which
+    /// is less than a block (2026-12-24).
+    #[test]
+    fn inline_compressed_clones_count_once() {
         use crate::store::{Store, compact, footprint};
 
         let scratch = crate::scratch::Scratch::new("inline-clone").unwrap();
@@ -433,8 +460,7 @@ mod tests {
             .run(async |cx| compact(&operation, &first, &fs::metadata(&first).unwrap(), cx.buffers(), None).unwrap());
         operation.end(&store, Vec::new(), false).unwrap();
         fs::copy(&first, &second).unwrap();
-        let expected = (compressed.blocks() + fs::metadata(&second).unwrap().blocks()) * 512;
-        assert_eq!(footprint(&[first, second]).unwrap().physical, expected);
+        assert_eq!(footprint(&[first, second]).unwrap().physical, compressed.blocks() * 512);
     }
 
     /// Contract: the block scan of macOS counts a file that left its path during the scan as removed (`NotFound`), and

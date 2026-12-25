@@ -32,7 +32,7 @@ const USAGE: &str = "\
 Usage: cargo xtask <command>
 
 Commands
-  fix [Cargo args]    Format, lint and fix. Use only -p NAME pairs to limit formatting to those packages
+  fix [Cargo args]    Format each source file with `sr fmt`. Lint and fix the selected packages
   test [Nextest args] Run tests in the selected packages
   gate [--check] [lint | replay | unit | integration]
                       The full gate, or one part of it: each fix, then each check. --check writes no source file

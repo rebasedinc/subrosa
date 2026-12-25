@@ -4,12 +4,17 @@
 //! Every lane replays the committed fuzz corpus. A positive `SUBROSA_FUZZ_RUNS` adds live fuzzing on Unix.
 //! Use `cargo xtask fix` and `cargo xtask test` to check selected packages.
 
-use std::{fs, time::Instant};
+use std::{ffi::OsString, fs, process::ExitCode, time::Instant};
+
+use subrosa::{
+    cli::{self, Exit},
+    sys::rt::Runtime,
+};
 
 use crate::{
     fuzz::{self, Budget},
     manifest,
-    run::{Sr, WORKSPACES, cargo, commit, reported_step, root, step, user_git},
+    run::{Sr, WORKSPACES, cargo, commit, named, reported_step, root, step, user_git},
     test_only, toolchain,
 };
 
@@ -106,7 +111,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
 /// Most of a step is one thread of rustc. So the full gate runs two halves `together`, each in a target directory of its
 /// own. A part of CI runs on a small host, so its steps run in turn.
 fn source(fix: bool, together: bool) -> Result<(), String> {
-    format(fix, &["--workspace"])?;
+    format(fix)?;
     let main = |fix| {
         documents()?;
         clippy(fix, "clippy", &["--workspace", "--features", "subrosa/toolchain"])
@@ -164,36 +169,26 @@ pub(crate) fn dependencies(check: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `cargo xtask fix`: the formatter and Clippy for the selected scope.
+/// `cargo xtask fix`: the formatter, and Clippy for the selected scope.
 pub(crate) fn fix(scope: &[impl AsRef<std::ffi::OsStr>]) -> Result<(), String> {
-    format(true, scope)?;
+    format(true)?;
     clippy(true, "clippy", scope)
 }
 
-/// Only package pairs have the same meaning for the formatter and Clippy.
-/// The gate and all other scopes format every workspace. Each run checks the public items of the library.
-fn format(fix: bool, scope: &[impl AsRef<std::ffi::OsStr>]) -> Result<(), String> {
-    if fix
-        && !scope.is_empty()
-        && scope
-            .chunks(2)
-            .all(|pair| matches!(pair, [flag, _] if flag.as_ref() == "-p" || flag.as_ref() == "--package"))
-    {
-        step("fmt", cargo(&["fmt"]).args(scope))?;
-    } else {
-        for manifest in WORKSPACES {
-            let mut command = cargo(&["fmt", "--manifest-path", manifest]);
-            // In a standalone workspace, `--all` also formats the root, which it takes by its path.
-            if manifest == &WORKSPACES[0] {
-                command.arg("--all");
-            }
-            if !fix {
-                command.arg("--check");
-            }
-            step(&format!("fmt {manifest}"), &mut command)?;
-        }
+/// `sr fmt` on the project, or `sr fmt --check`, then the check of the public items of the library.
+/// It runs in this process, because a link of `sr` after each edit takes longer than `cargo fmt`.
+fn format(fix: bool) -> Result<(), String> {
+    std::env::set_current_dir(root()).map_err(named(root()))?;
+    let store = format!("store={}", root().join("target/fuzz/store").display());
+    let args: Vec<OsString> = (["--set", &store, "fmt"].into_iter())
+        .chain((!fix).then_some("--check"))
+        .map(OsString::from)
+        .collect();
+    let runtime = Runtime::new().map_err(|error| error.to_string())?;
+    match runtime.run(async |context| cli::main(context, &args).await) {
+        Exit::Code(code) if code == ExitCode::SUCCESS => test_only::check(),
+        _ => Err("fmt failed: `cargo xtask fix` formats the project".to_owned()),
     }
-    test_only::check()
 }
 
 /// Runs Clippy on `scope`. The fix pass uses a separate build fingerprint, so a clean check skips it.

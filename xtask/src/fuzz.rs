@@ -261,7 +261,8 @@ mod tests {
             format!(
                 r#"{{"type":"test","package":"subrosa-fuzz","crate":"boom","status":"exit 77","counters":{{"runs":5,"seed":1}},"found":[{{"kind":"crash","blob":"b3","path":{path}}}]}}"#
             ),
-            r#"{"type":"test","package":"subrosa-fuzz","crate":"lex","status":"exit 0","counters":{"runs":5,"seed":1},"found":[]}"#.to_owned(),
+            r#"{"type":"test","package":"subrosa-fuzz","crate":"lex","status":"exit 0","counters":{"runs":5,"seed":1},"found":[]}"#
+                .to_owned(),
         ];
         let file = dir.join("fuzz.jsonl");
         fs::write(&file, records.join("\n")).unwrap();

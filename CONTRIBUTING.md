@@ -23,7 +23,7 @@ Live fuzzing also needs a C++ compiler: the Xcode command-line tools on macOS, `
 Run contributor commands with `cargo xtask`. The alias in `.cargo/config.toml` builds xtask with `--locked`.
 
 ```sh
-cargo xtask fix -p subrosa          # daily: format, lint and fix the selected package
+cargo xtask fix -p subrosa          # daily: format each source file, then lint and fix the selected package
 cargo xtask test -p subrosa         # daily: tests of the selected packages; accepts Nextest filters with -E
 cargo xtask gate                    # the full gate, once at the end of the work: each fix, then each check
 cargo xtask gate --check            # the same with no writes
@@ -45,7 +45,7 @@ cargo run --locked -- --help        # the `sr` binary
 SUBROSA_BLESS=1 cargo test --locked --lib cli::   # rewrite CLI snapshots after an intended output change
 ```
 
-For a focused fix, use only `-p NAME` or `--package NAME` pairs. Other options and the gate format every workspace.
+`fix` formats each source file with `sr fmt` and gives its arguments to Clippy.
 Each run checks for public library items that only tests use.
 
 Select the `build`, `cli`, or `formats` integration test binary with `--test`.
@@ -165,7 +165,7 @@ It reports each version and each environment override it ignores. It also makes 
 - Each main workspace member inherits the workspace lints.
 - The native and Cargo lockfiles do not change during the run.
 
-1. **`lint`** formats the workspaces, checks for public library items that only tests use, and runs Clippy.
+1. **`lint`** formats each source file with `sr fmt`, checks for public library items that only tests use, and runs Clippy.
    It then checks the Cargo files that `sr export` generates. By default, it applies formatting, Clippy fixes, and export changes.
    Pass `--check` to report differences without editing source files.
    It checks public and private documentation with rustdoc and treats warnings as errors.
@@ -211,7 +211,7 @@ The gate reports every failure, disables retries, and treats flaky results as fa
 - **Observation version.** `observation/build.rs` derives `OBSERVATION` from the sources that observe a run.
   When you add such a source, add its path to the list in that file.
 - **Bytes.** `.gitattributes` makes each text file LF and keeps conformance fixtures and fuzz corpora
-  byte-exact. rustfmt writes LF.
+  byte-exact. `sr fmt` writes LF.
 - **Generated files** say how to generate them again: `src/cli/width_table.rs`
   (`cargo xtask unicode <ucd-dir>`), `tests/fixtures/semver/` (`fuzz/examples/semver_oracle/`), and CLI snapshots
   (`SUBROSA_BLESS=1`). Generated workspaces and benchmark checkouts use a git with no global configuration, a fixed

@@ -8,7 +8,11 @@
         "linkedProjects": [
           "Cargo.toml",
           "fuzz/Cargo.toml"
-        ]
+        ],
+        "rustfmt": {
+          // `cargo build` makes this `sr`. A released one can refuse a newer key of `subrosa.toml`.
+          "overrideCommand": ["target/debug/sr", "fmt", "--stdin", "."]
+        }
       }
     }
   }

@@ -505,10 +505,12 @@ fn sr_fmt_formats_a_module_in_the_directory_of_another_package() {
 /// Contract (spec, "Layout"): a file that the native formatter cannot read stops no other file. One run formats each
 /// other file, also a module below a broken file, shows the row of each error and exits with 1. An item whose layout
 /// would change the program keeps its text, and the rest of its file gets its layout. This is a bug, so the warning
-/// SR9004 shows its row. No JSON record tells that a crate root with an error has no drift. Catches a run that stops at
-/// the first broken file, a changed broken file, a lost module, a changed program, and an item that keeps its text without
-/// a report. Oracle: the rows of the fixture, by hand. Pinned rustfmt gives each layout below a file that parses. No macro
-/// accepts the pattern in `layout.rs`, so no valid program with SR9004 is known.
+/// SR9004 shows its row. No JSON record tells that a crate root with an error has no drift. The text of one file needs
+/// only its own package, so the broken manifest of a dependency does not stop it. Catches a run that stops at the first
+/// broken file, a changed broken file, a lost module, a changed program, an item that keeps its text without a report, and
+/// an editor that cannot format while another package is broken. Oracle: the rows of the fixture, by hand. Pinned rustfmt
+/// gives each layout below a file that parses. No macro accepts the pattern in `layout.rs`, so no valid program with SR9004
+/// is known.
 #[test]
 fn a_broken_file_stops_only_itself() {
     let scratch = Scratch::new("fmt-broken");
@@ -573,6 +575,10 @@ fn a_broken_file_stops_only_itself() {
     let (code, text, error) = formatted(&mut buffer, layout.0.as_bytes());
     assert_eq!((code, text), (Some(0), layout.1), "{error}");
     assert!(error.contains("warning[SR9004]: "), "{error}");
+    scratch.write("util/subrosa.toml", "[broken");
+    let mut buffer = scratch.command(&["fmt", "--stdin", "app/src/main.rs"]);
+    let (code, text, error) = formatted(&mut buffer, b"fn   main() {}\n");
+    assert_eq!((code, text.as_str()), (Some(0), "fn main() {}\n"), "{error}");
 }
 
 /// Contract (spec, "Incremental"): a warm native `sr fmt --check` with no change reads no file and formats nothing

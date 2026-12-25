@@ -13,9 +13,9 @@ use crate::{
     engine::{Cx, Failure, Query, Reads, Value, inputs::FileDigest},
     exec::{Format, Report},
     format::state::persist,
-    model::hash::FastMap,
+    model::{Names, Sym, hash::FastMap},
     project::{
-        self, Edition, FormatSettings, Load, Manifest, Resolve, Root, RustSources,
+        self, Crate, Edition, FormatSettings, Load, Manifest, Resolve, Root, RustSources,
         modules::{Children, declared, module_dir},
         role,
     },
@@ -353,14 +353,40 @@ fn parallel<T: Sync, R: Send>(work: &[T], threads: usize, check: impl Fn(&T) -> 
     done.into_iter().map(|(_, result)| result).collect()
 }
 
-/// The settings of the crate root that holds the file `path` of the project at `root`, as the native check formats that
-/// file. SR4003 when no crate root holds it.
+/// The crate root that holds a file of a project at the root, or a file in a directory. The nearest manifest above it
+/// gives the crate roots, because discovery took that package for a member. So the cost of one text does not grow with
+/// the project, and an error of another package does not stop it. SR4003 when no crate root there holds the file.
+#[derive(Debug)]
+struct Holder;
+
+impl Query for Holder {
+    const NAME: &'static str = "FormatHolder";
+    type Key = (Root, PathBuf);
+    type Value = Format;
+
+    async fn compute(cx: &mut Cx<'_>, (root, path): &Self::Key) -> Result<Format, Failure> {
+        let mut roots = Vec::new();
+        for dir in path.ancestors() {
+            let Ok(member) = dir.strip_prefix(&root.dir) else { break };
+            if cx.get::<FileDigest>(&dir.join(crate::MANIFEST)).await?.is_some() {
+                if let Some((name, crates)) = project::crates(cx, root, member).await? {
+                    append_roots(cx.names(), (member, name, &crates), &mut roots);
+                }
+                break;
+            }
+        }
+        crate::exec::holder(roots.into_iter().map(|(.., format)| format), (&root.dir, path))
+    }
+}
+
+/// The settings of the crate root that holds the file `path` of the project at `root` ([`Holder`]).
 pub(crate) async fn held(cx: &mut impl Reads, root: &Root, path: &Path) -> Result<FormatSettings, Failure> {
-    let (edition, format) = for_roots(root, path, crate_roots(cx, root).await?)?;
+    let format = cx.get::<Holder>(&(root.clone(), path.to_owned())).await?;
+    let edition = Edition::parse(&format.edition).expect("the edition of a crate");
     settings(cx, root, &format.path, edition).await
 }
 
-/// Select the same crate as standard input without loading unrelated packages in an editor.
+/// The crate root of `package` that holds the file `path`, as [`Holder`] selects it, for an editor that has the package.
 #[cfg(feature = "editor")]
 pub(crate) fn for_member(
     cx: &impl Reads,
@@ -369,18 +395,12 @@ pub(crate) fn for_member(
     package: &project::Package,
 ) -> Result<(Edition, Format), Failure> {
     let mut roots = Vec::new();
-    append_roots(cx, package, &mut roots);
-    for_roots(root, path, roots)
+    append_roots(cx.names(), (&package.dir, package.name, &package.crates), &mut roots);
+    let format = crate::exec::holder(roots.into_iter().map(|(.., format)| format), (&root.dir, path))?;
+    Ok((Edition::parse(&format.edition).expect("the edition of a crate"), format))
 }
 
 type CrateRoot = (PathBuf, PathBuf, Edition, Format);
-
-fn for_roots(root: &Root, path: &Path, roots: Vec<CrateRoot>) -> Result<(Edition, Format), Failure> {
-    let formats = roots.into_iter().map(|(.., format)| format);
-    let format = crate::exec::holder(formats, (&root.dir, path))?;
-    let edition = Edition::parse(&format.edition).expect("the edition of a crate");
-    Ok((edition, format))
-}
 
 /// The settings of the crate root `shown`, relative to the root, with `/`: the nearest rustfmt configuration from its
 /// directory up to the root, as the editor reads it. The root `[toolchain] channel` decides whether nightly keys count.
@@ -409,22 +429,21 @@ pub(crate) async fn crate_roots(cx: &mut impl Reads, root: &Root) -> Result<Vec<
     let mut roots = Vec::new();
     for dir in outline.packages.iter() {
         let package = cx.get::<Resolve>(&(root.clone(), dir.to_path_buf())).await?;
-        append_roots(cx, &package, &mut roots);
+        append_roots(cx.names(), (&package.dir, package.name, &package.crates), &mut roots);
     }
     Ok(roots)
 }
 
-fn append_roots(cx: &impl Reads, package: &project::Package, roots: &mut Vec<CrateRoot>) {
-    let dir = &package.dir;
-    let names = cx.names().read();
-    for krate in &package.crates {
+fn append_roots(names: &Names, (dir, package, crates): (&Path, Sym, &[Crate]), roots: &mut Vec<CrateRoot>) {
+    let names = names.read();
+    for krate in crates {
         let file = PathBuf::from(names.text(krate.path));
         let path = slashed(&dir.join(&file));
         if roots.iter().any(|(.., known)| known.path == path) {
             continue;
         }
         let format = Format {
-            package: names.text(package.name).to_owned(),
+            package: names.text(package).to_owned(),
             krate: names.text(krate.name).to_owned(),
             kind: krate.kind,
             path,

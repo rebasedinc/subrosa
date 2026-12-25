@@ -20,4 +20,5 @@ With write permission, run `sr fmt` to rewrite files. Review the diff and requir
 For one buffer, use `sr --format json fmt --stdin PATH`. Send the source on stdin.
 Read `formatted.path` and `formatted.text`. Use `.` for the current directory.
 Outside a project, this always uses the native formatter with the nearest configuration.
+In a project, the native formatter reads only the package of the file. An error in another package does not stop it.
 `--check` conflicts with `--stdin` (`SR0005`). A Cargo-only checkout gives `SR1010`.

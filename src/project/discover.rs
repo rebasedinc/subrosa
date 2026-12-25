@@ -1048,18 +1048,24 @@ pub(crate) const RUSTFMT: ToolConfig = ToolConfig {
 /// effect.
 pub(crate) type FormatSettings = (rsc_syntax::Edition, rsc_fmt::Options, Option<Diagnostic>);
 
-/// Return settings only for a file outside a project. A broken manifest still belongs to discovery.
-pub(crate) async fn buffer_settings(cx: &mut impl Reads, start: &Path) -> Result<Option<FormatSettings>, Failure> {
+/// The settings of the native formatter for the file `path`, whose directory is `start`, or for a file in the directory
+/// `path`. `None` when the project of the file selects rustfmt.
+pub(crate) async fn buffer_settings(
+    cx: &mut impl Reads,
+    (start, path): (&Path, &Path),
+) -> Result<Option<FormatSettings>, Failure> {
     let start = super::absolute_start(start)?;
-    if let Some(root) = Discover::locate(cx, &start).await? {
-        if root.trial.is_some() {
-            return Err(vec![cargo_project(&root.dir)]);
-        }
-        return Ok(None);
+    let Some(root) = Discover::locate(cx, &start).await? else {
+        // No project selects a nightly toolchain for the file.
+        return format_settings(cx, start.ancestors(), (None, false)).await.map(Some);
+    };
+    if root.trial.is_some() {
+        return Err(vec![cargo_project(&root.dir)]);
     }
-
-    // No project selects a nightly toolchain for the file.
-    format_settings(cx, start.ancestors(), (None, false)).await.map(Some)
+    match *cx.get::<super::SelectsNative>(&root).await? {
+        true => super::fmt::held(cx, &root, path).await.map(Some),
+        false => Ok(None),
+    }
 }
 
 /// The settings of a file of the crate edition `edition` from the nearest rustfmt configuration in `dirs`, for a

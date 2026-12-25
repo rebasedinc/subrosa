@@ -515,8 +515,9 @@ pub async fn fmt(runtime: &rt::Context, request: &Request<'_>, check: bool) -> A
 /// `sr fmt --stdin`: `text` formatted as `sr fmt` formats the file `path` of the project containing `request.start`:
 /// with the formatter of the project, and the edition and the configuration of the crate root that holds `path`, in the
 /// nearest directory above it. `path` is absolute and lexical, and a directory stands for a file in it. Outside a
-/// project, the native formatter takes the nearest settings, with no store. The native formatter also gives its warnings
-/// ([`Fmt::warnings`]). SR4003 when no crate root holds `path`, and with rustfmt SR5001 when no store is configured.
+/// project, the native formatter takes the nearest settings. It needs no store and no saved state, and it also gives its
+/// warnings ([`Fmt::warnings`]). SR4003 when no crate root holds `path`, and with rustfmt SR5001 when no store is
+/// configured.
 pub async fn fmt_text(
     runtime: &rt::Context,
     request: &Request<'_>,
@@ -527,7 +528,7 @@ pub async fn fmt_text(
         runtime,
         engine: &mut engine,
     };
-    match project::buffer_settings(&mut cx, request.start).await {
+    match project::buffer_settings(&mut cx, (request.start, path)).await {
         Ok(Some(settings)) => {
             return Answer::done(crate::project::fmt::format_buffer(runtime, (path, text), settings).await);
         }
@@ -535,9 +536,6 @@ pub async fn fmt_text(
         Ok(None) => {}
     }
     Session::found(runtime, request, async |session, root| {
-        if *session.engine.get::<project::SelectsNative>(runtime, root).await? {
-            return session.fmt_text_native(runtime, root, (path, text)).await;
-        }
         let store = session.store("format")?;
         let text = session.fmt_text(runtime, (root, &store), (path, text)).await?;
         Ok((text, Vec::new()))

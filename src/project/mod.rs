@@ -2812,6 +2812,29 @@ impl Query for Resolve {
     }
 }
 
+/// The name and the crates of the package in `dir`, with no look at another package. `None` when the manifest there
+/// declares no package.
+async fn crates(cx: &mut Cx<'_>, root: &Root, dir: &Path) -> Result<Option<(Sym, Vec<Crate>)>, Failure> {
+    let draft = lowered(cx, root, dir).await?;
+    let Some((draft, package)) = (draft.as_ref().as_ref()).and_then(|draft| Some((draft, draft.package.as_ref()?)))
+    else {
+        return Ok(None);
+    };
+    let (mut errors, name) = (Vec::new(), cx.intern(&package.name)?);
+    let mut resolver = Resolver {
+        cx,
+        root,
+        dir,
+        domain: 0,
+    };
+    let (_, crates, ..) = resolver.crates((draft, package), &mut errors).await?;
+    if errors.is_empty() {
+        Ok(Some((name, crates)))
+    } else {
+        Err(errors)
+    }
+}
+
 /// Resolves one package's names through the engine, so the package's fact
 /// depends only on the members and shared requirements it names.
 struct Resolver<'c, 'e> {

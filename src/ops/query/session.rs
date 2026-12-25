@@ -616,22 +616,6 @@ impl Session {
         native
     }
 
-    /// The native text of [`fmt_text`](super::fmt_text) for the project at `root`: `text` formatted as the native check
-    /// formats the file `path`.
-    pub(super) async fn fmt_text_native(
-        &mut self,
-        runtime: &rt::Context,
-        root: &Root,
-        (path, text): (&Path, Vec<u8>),
-    ) -> Result<(crate::sys::rt::Bytes, Vec<Diagnostic>), Vec<Diagnostic>> {
-        let mut cx = crate::engine::At {
-            runtime,
-            engine: &mut self.engine,
-        };
-        let settings = crate::project::fmt::held(&mut cx, root, path).await?;
-        crate::project::fmt::format_buffer(runtime, (path, text), settings).await
-    }
-
     /// The text of [`fmt_text`](super::fmt_text) for the project at `root` with rustfmt, with the store at `store`.
     pub(super) async fn fmt_text(
         &mut self,

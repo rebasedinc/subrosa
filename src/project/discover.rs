@@ -1102,7 +1102,7 @@ pub(crate) async fn format_settings<'d>(
                 Err(reason) if reason.is_warning() => {
                     let ignored = warning.unwrap_or_else(|| {
                         Diagnostic::warning("SR8203", format!("`{file}` has keys without an effect"))
-                            .help("correct or remove these keys: rustfmt ignores them too")
+                            .help("correct or remove an unknown key, and keep a nightly key only for a nightly rustfmt")
                     });
                     warning = Some(ignored.note(format!("`{}` {reason}", key.name)));
                 }

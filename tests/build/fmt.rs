@@ -642,11 +642,12 @@ fn a_warm_native_check_reads_only_the_changed_files() {
 
 /// Contract: the settings of rustfmt select the native layout of a buffer. SR8202 names each key that the native
 /// formatter does not read, with the values that it supports and the way to give up the key. Rustfmt ignores an unknown
-/// key and, on a stable toolchain, a nightly key. One warning SR8203 names these keys, and the buffer gets its layout.
+/// key and, on a stable toolchain, a nightly key. One warning SR8203 names these keys, and the buffer gets its layout. The
+/// nightly keys `imports_granularity` and `group_imports` count with each toolchain.
 /// Catches a value that does not reach the layout, a key that hides behind another one, a key without a next step, a
-/// nightly key that stops a stable project, and one that a nightly project loses with only a warning. Oracle: pinned
-/// rustfmt gives each expected text, and it reads value names without regard to case. Rustfmt 1.11.0 of the stable
-/// channel prints a warning for each ignored key and formats the file.
+/// nightly key that stops a stable project, one that a nightly project loses with only a warning, and imports that need a
+/// nightly toolchain. Oracle: pinned rustfmt, a nightly, gives each expected text, and it reads value names without regard
+/// to case. Rustfmt 1.11.0 of the stable channel prints a warning for each ignored key and formats the file.
 #[test]
 fn sr_fmt_stdin_reads_the_settings_of_rustfmt() {
     let dir = super::scratch::Scratch::new("stdin-width").unwrap();
@@ -676,18 +677,21 @@ fn sr_fmt_stdin_reads_the_settings_of_rustfmt() {
             "fn f() {\n    S { value: value, other: 1 };\n}\n",
             "fn f() {\n  S { value, other: 1 };\n}\n",
         ),
+        (
+            "imports_granularity = \"crate\"\ngroup_imports = \"StdExternalCrate\"",
+            "use m::a;\nuse std::fs;\nuse crate::x;\nuse m::b;\n",
+            "use std::fs;\n\nuse m::{a, b};\n\nuse crate::x;\n",
+        ),
     ] {
         fs::write(&settings, config).unwrap();
         let (code, text, error) = run(input);
         assert_eq!((code, text.as_str()), (Some(0), expected), "{config}: {error}");
+        assert!(!error.contains("SR8203"), "{config}: {error}");
     }
     // No project names a toolchain for this buffer, so it counts as stable.
     let ignored = [
         ("indent_style = 'Visual'", "has an effect only with a nightly toolchain"),
-        (
-            "imports_granularity = 'Crate'",
-            "has an effect only with a nightly toolchain",
-        ),
+        ("wrap_comments = true", "has an effect only with a nightly toolchain"),
         ("widths = 1", "is not an option of rustfmt 1.12.0"),
     ];
     fs::write(
@@ -720,8 +724,8 @@ fn sr_fmt_stdin_reads_the_settings_of_rustfmt() {
             "remove the key to take the native layout",
         ),
         (
-            "imports_granularity = 'Crate'",
-            "`\"Preserve\"` for the native formatter",
+            "wrap_comments = true",
+            "`false` for the native formatter",
             "run rustfmt with this key once more",
         ),
     ];

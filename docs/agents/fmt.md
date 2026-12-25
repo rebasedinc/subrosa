@@ -9,6 +9,7 @@ With the native formatter, `SR8201` reports a file that it could not read or par
 A broken file or crate root keeps its text. `sr fmt` formats the others, reports each error and exits with 1.
 `SR8202` names each unsupported setting and gives the next step. With this code, `sr fmt` writes no file.
 The warning `SR8203` names settings that rustfmt ignores too: an unknown one, or a nightly one on a stable toolchain. The exit code stays the same.
+The nightly settings `imports_granularity` and `group_imports` have an effect with each toolchain.
 The warning `SR9004` names an item that keeps its text because its layout has a defect. This is a bug in Subrosa. Report it with `sr report SR9004`.
 
 Inspect each `format` record by `package`, `crate`, `kind` and `path`.

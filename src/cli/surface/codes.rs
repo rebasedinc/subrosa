@@ -2059,8 +2059,10 @@ pub(super) const CODES: &[Code] = &[
         summary: "formatter settings without an effect",
         explanation: "The native formatter ignores some keys of `rustfmt.toml` or `.rustfmt.toml`, as rustfmt does. The \
                       notes name each key and the reason: rustfmt 1.12.0 has no such option, or only a nightly \
-                      toolchain reads it. Correct or remove the key. A nightly key has an effect with a nightly \
-                      `[toolchain] channel` and `[format] engine = \"rustfmt\"` in the root `subrosa.toml`.",
+                      toolchain reads it. Correct or remove an unknown key. A nightly key has an effect with a nightly \
+                      `[toolchain] channel` and `[format] engine = \"rustfmt\"` in the root `subrosa.toml`. Remove it \
+                      unless you also run rustfmt with a nightly toolchain. The nightly keys `imports_granularity` and \
+                      `group_imports` have an effect with each toolchain, so no warning names them.",
     },
     Code {
         code: "SR9001",

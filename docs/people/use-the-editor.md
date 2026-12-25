@@ -45,7 +45,8 @@ In a Subrosa project, `sr fmt` gives the same format.
 If a toolchain of rustup has no rustfmt, run `rustup component add rustfmt`.
 
 To try the native formatter (preview), set `engine = "native"` under `[format]` in the root `subrosa.toml`.
-It needs no rustfmt and reads the stable settings of `rustfmt.toml`. `SR8202` names a setting that it does not support and gives the next step.
+It needs no rustfmt and reads the stable settings of `rustfmt.toml`. The nightly settings `imports_granularity` and `group_imports` work with each toolchain.
+`SR8202` names a setting that it does not support and gives the next step.
 
 ## Limits of the preview
 

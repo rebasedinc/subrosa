@@ -5,7 +5,7 @@ use super::{Case, Harness};
 use crate::{
     diagnostic::Diagnostic,
     digest::B3,
-    model::hash::FastMap,
+    model::hash::{FastMap, FastSet},
     sys::process::{self, Capture, Status},
 };
 use std::io::{BufRead, BufReader};
@@ -111,21 +111,20 @@ pub(super) fn gave(
 
 /// Reads the named results of libtest. A quiet run of one case gives its outcome in the final counts.
 /// A failed process must report a failure even when it gives no named result.
+/// rustdoc can give the examples of one macro one name. Nothing tells their lines apart, so a failure of one is a failure
+/// of each, and no later run takes the pass of another one for it.
 /// Return true only if the harness explicitly reported each requested case.
 pub(super) fn outcomes(cases: &mut [(String, Case)], result: &process::ProcessResult) -> bool {
     // Each caller starts with a filtered inventory. A case in its own process needs no name index.
-    let mut index = FastMap::default();
+    let mut index: FastMap<String, Vec<usize>> = FastMap::default();
     if cases.len() > 1 {
-        index.extend(
-            cases
-                .iter()
-                .enumerate()
-                .map(|(at, (name, _))| (unmarked(name).to_owned(), at)),
-        );
+        for (at, (name, _)) in cases.iter().enumerate() {
+            index.entry(unmarked(name).to_owned()).or_default().push(at);
+        }
     }
     let lines = result.stdout.reader().ok().map(|reader| BufReader::new(reader).lines());
     let mut known = lines.is_some();
-    let mut single = None;
+    let (mut single, mut failed) = (None, FastSet::default());
     for line in lines.into_iter().flatten() {
         let Ok(line) = line else {
             known = false;
@@ -166,14 +165,17 @@ pub(super) fn outcomes(cases: &mut [(String, Case)], result: &process::ProcessRe
             }
         };
         let entry = match cases {
-            [only] => (unmarked(&only.0) == unmarked(name)).then_some(only),
-            _ => index.get(unmarked(name)).map(|&at| &mut cases[at]),
+            [only] => (unmarked(&only.0) == unmarked(name) && only.1 == Case::Filtered).then_some(only),
+            _ => (index.get_mut(unmarked(name)).and_then(Vec::pop)).map(|at| &mut cases[at]),
         };
-        let Some((listed, outcome)) = entry.filter(|(_, outcome)| *outcome == Case::Filtered) else {
+        let Some((listed, outcome)) = entry else {
             known = false;
             break;
         };
         *outcome = case;
+        if case == Case::Failed {
+            failed.insert(unmarked(name).to_owned());
+        }
         if listed != name {
             name.clone_into(listed);
         }
@@ -184,8 +186,9 @@ pub(super) fn outcomes(cases: &mut [(String, Case)], result: &process::ProcessRe
     if !passed && (cases.len() == 1 || ended && !cases.iter().any(|(_, case)| *case == Case::Failed)) {
         known = false;
     }
-    for (_, case) in cases {
+    for (name, case) in cases {
         *case = match (known, *case) {
+            (true, _) if failed.contains(unmarked(name)) => Case::Failed,
             (true, Case::Filtered) if ended => single.unwrap_or(Case::Filtered),
             (true, Case::Filtered) => Case::Failed,
             (true, given) => given,

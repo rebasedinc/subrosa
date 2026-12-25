@@ -14,6 +14,7 @@ use crate::{
         reuse::{self, Decision, Origin, Reason},
         trace,
     },
+    model::hash::FastSet,
     project::{CaseSettings, TestSettings},
     store::{Observed, Operation, Records, Store},
     sys::{
@@ -869,12 +870,16 @@ impl Verifying {
             tested.status = Err(error);
             [None, None]
         });
+        // Two cases can have one name ([`outcomes`]), and each pass is one of them.
+        let mut places = FastSet::default();
         for name in passes {
-            let found = (tested.cases.iter()).position(|(case, _)| unmarked(case) == unmarked(&name));
+            let found = (tested.cases.iter().enumerate())
+                .position(|(at, (case, _))| unmarked(case) == unmarked(&name) && !places.contains(&at));
             let at = found.unwrap_or_else(|| {
                 tested.cases.push((name, Case::Failed));
                 tested.cases.len() - 1
             });
+            places.insert(at);
             let flaky = (tested.flaky.iter()).any(|(case, ..)| *case == tested.cases[at].0);
             let outcome = match (found, tested.cases[at].1) {
                 (Some(_), Case::Passed) if flaky => Some(Fresh::Flaky),

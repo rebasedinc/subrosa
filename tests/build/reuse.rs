@@ -697,6 +697,11 @@ fn a_run_of_one_process_stands_for_its_run() {
 /// An unchanged linked doctest reuses its pass once its trace covers every input.
 /// The first run records the linker. The next run starts no test process.
 /// Catches temporary binaries used as inputs, ELF linkers that read entropy, and PE timestamps that depend on the clock.
+/// The linker of Apple also looks below its SDK for a file with the path of each temporary binary. Catches such a path
+/// used as an input, which leaves each verification without a match.
+/// rustdoc gives the examples that a macro writes one name. Each of them counts, and a failure of one is a failure of
+/// each, because nothing tells them apart. Catches a repeated name that hides the outcome of each other example, or that
+/// stops the reuse. Oracle: the lines that rustdoc prints for this source.
 #[cfg(any(
     target_os = "macos",
     all(target_os = "linux", target_env = "gnu"),
@@ -714,14 +719,45 @@ fn an_unchanged_linked_doctest_reuses_its_traced_pass() {
         "util/subrosa.toml",
         "[package]\nname = \"util\"\n\n[crates.util]\nkind = \"lib\"\ntest = false\n",
     );
-    scratch.write(
-        "util/src/lib.rs",
-        "/// ```\n/// assert_eq!(util::one(), 1);\n/// ```\npub fn one() -> u32 {\n    1\n}\n",
-    );
+    let library = |bad: &str| {
+        let text = r#"pub struct Number;
+
+macro_rules! formats {
+    ($($format:ident),*) => {
+        $(
+            /// ```
+            #[doc = concat!("assert_ne!(\"", stringify!($format), "\", \"@BAD@\");")]
+            /// ```
+            impl std::fmt::$format for Number {
+                fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    Ok(())
+                }
+            }
+        )*
+    };
+}
+
+formats!(Binary, Octal);
+
+/// ```ignore
+/// unknown
+/// ```
+pub fn ignored() {}
+
+/// ```
+/// assert_eq!(util::one(), 1);
+/// ```
+pub fn one() -> u32 {
+    1
+}
+"#;
+        scratch.write("util/src/lib.rs", &text.replace("@BAD@", bad));
+    };
+    library("none");
     age(&scratch.0);
-    // The exit code, and each case as `<name> <outcome>`, then `reused` for a pass from this machine.
-    let run = || -> (Option<i32>, Vec<String>) {
-        let output = scratch.sr(&["--format", "json", "test", "-p", "util"]);
+    // The exit code, and each case as `<name> <outcome>`, then `reused` for a pass from this machine, or `matched`.
+    let run = |args: &[&str]| -> (Option<i32>, Vec<String>) {
+        let output = scratch.sr(&[&["--format", "json", "test", "-p", "util"], args].concat());
         let stdout = String::from_utf8(output.stdout).unwrap();
         let cases = (records(&stdout, "case").into_iter().map(Json::parse))
             .map(|case| {
@@ -730,15 +766,31 @@ fn an_unchanged_linked_doctest_reuses_its_traced_pass() {
                     assert_eq!(case.get("reused").get("origin").text(), "this machine", "{stdout}");
                     line.push_str(" reused");
                 }
+                if case.get("reuse").get("verification").text() == "matched" {
+                    line.push_str(" matched");
+                }
                 line
             })
             .collect();
         (output.status.code(), cases)
     };
     let source = std::path::PathBuf::from("util").join("src").join("lib.rs");
-    let case = |reused: &str| vec![format!("{} - one (line 1) passed{reused}", source.display())];
-    assert_eq!(run(), (Some(0), case("")));
-    assert_eq!(run(), (Some(0), case(" reused")));
+    let cases = |number: &str, one: &str| {
+        let ends = [
+            ("Number (line 6)", number),
+            ("Number (line 6)", number),
+            ("ignored (line 20)", "ignored"),
+            ("one (line 25)", one),
+        ];
+        ends.map(|(name, end)| format!("{} - {name} {end}", source.display()))
+            .to_vec()
+    };
+    assert_eq!(run(&[]), (Some(0), cases("passed", "passed")));
+    assert_eq!(run(&[]), (Some(0), cases("passed reused", "passed reused")));
+    let verified = cases("passed matched", "passed matched");
+    assert_eq!(run(&["--verify-reuse"]), (Some(0), verified));
+    library("Octal");
+    assert_eq!(run(&[]), (Some(1), cases("failed", "passed")));
 }
 
 /// The cases of [`a_case_that_serves_and_connects_inside_its_tree_is_reused`]. Each serves on a socket of loopback or of

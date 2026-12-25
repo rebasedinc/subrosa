@@ -4,10 +4,7 @@ use super::{Case, Harness, Tested, units, unmarked};
 use crate::{
     digest::B3,
     exec::reuse::{Decision, Key, Reason},
-    model::{
-        Interner,
-        hash::{FastMap, FastSet},
-    },
+    model::{Interner, hash::FastMap},
     plan::Units,
     store::Store,
 };
@@ -381,8 +378,8 @@ impl History {
 
     /// The note of `payload` ([`History::bytes`]). `None` when it does not validate: a field past its end, a flag out
     /// of its set or an own grant with no grant, a value with a clear flag that is not zero, a step value with no step,
-    /// an outcome out of its set, an empty name or a name that is not UTF-8, a second record of one name, or bytes
-    /// after the last case.
+    /// an outcome out of its set, an empty name or a name that is not UTF-8, two records of one name that differ, or
+    /// bytes after the last case.
     #[must_use]
     pub fn read(payload: &[u8]) -> Option<Self> {
         let rest = &mut &payload[..];
@@ -410,7 +407,7 @@ impl History {
             None => return None,
         };
         let count = u32::from_le_bytes(field(rest)?);
-        let (mut cases, mut names) = (Vec::new(), FastSet::default());
+        let (mut cases, mut names) = (Vec::<Recorded>::new(), FastMap::default());
         for _ in 0..count {
             let [outcome, flags] = field(rest)?;
             let outcome = match outcome {
@@ -433,10 +430,7 @@ impl History {
             let (name, tail) = rest.split_at_checked(length)?;
             *rest = tail;
             let name = std::str::from_utf8(name).ok().filter(|name| !name.is_empty())?;
-            if !names.insert(name) {
-                return None;
-            }
-            cases.push(Recorded {
+            let case = Recorded {
                 name: name.to_owned(),
                 outcome,
                 flaky: flags & FLAKY != 0,
@@ -446,7 +440,11 @@ impl History {
                 seed,
                 own: (flags & GRANTED != 0).then_some(flags & OWN != 0),
                 shared: flags & SHARED != 0,
-            });
+            };
+            if names.insert(name, cases.len()).is_some_and(|at| cases[at] != case) {
+                return None;
+            }
+            cases.push(case);
         }
         rest.is_empty().then_some(Self {
             micros,

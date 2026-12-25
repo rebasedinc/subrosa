@@ -1583,32 +1583,49 @@ fn redirects_go_at_most_ten_times_and_keep_credentials_home() {
     assert!(elsewhere[0].contains("accept: */*\r\n"), "{}", elsewhere[0]);
 }
 
+/// Whether a network service is at the checkpoint of a test.
+type Checkpoint<'a> = &'a dyn Fn(&super::Service) -> bool;
+
+/// A client whose network thread is its test, which gives the clock of each pass.
+fn driven() -> (Net, super::Service) {
+    let config = Config {
+        bundle: Some(fixture("ca.pem")),
+        ..Config::default()
+    };
+    let driver = config.driver().unwrap();
+    let inbox = Arc::new(super::Inbox::default());
+    inbox.waker.set(driver.waker()).unwrap();
+    let service = super::Service::new(config.clone(), driver, Arc::clone(&inbox));
+    let thread = super::Started { inbox, handle: None }.into();
+    (Net { config, thread }, service)
+}
+
+/// Moves the production driver at the instant `now` until the socket or the consumer reaches the next checkpoint.
+fn drive(service: &mut super::Service, now: Instant, mut ready: impl FnMut(&super::Service) -> bool) {
+    let end = Instant::now() + Duration::from_secs(20);
+    let mut events = Vec::new();
+    loop {
+        for command in service.inbox.take() {
+            service.command(command);
+        }
+        service.progress(now);
+        if ready(service) {
+            return;
+        }
+        assert!(Instant::now() < end, "the transfer did not reach its checkpoint");
+        service.driver.wait(Some(end), &mut events).unwrap();
+        for event in events.drain(..) {
+            service.complete(event);
+        }
+    }
+}
+
 /// A connection below 10 bytes per second stalls after 30 seconds. Flow control suspends that clock.
 /// Real sockets deliver the bodies. The network service sees a controlled monotonic time after each delivery.
 /// An HTTP/2 stream holds half its credit, or several streams hold half their shared credit. Each must survive two windows.
 /// A stream holding five MiB still owes bytes. It must stall, as must the HTTP/1 trickle.
 #[test]
 fn a_trickle_stalls_and_a_slow_link_and_a_slow_consumer_do_not() {
-    // Move the production driver at one instant until the socket or consumer reaches the next checkpoint.
-    fn drive(service: &mut super::Service, now: Instant, mut ready: impl FnMut(&super::Service) -> bool) {
-        let end = Instant::now() + Duration::from_secs(20);
-        let mut events = Vec::new();
-        loop {
-            for command in service.inbox.take() {
-                service.command(command);
-            }
-            service.progress(now);
-            if ready(service) {
-                return;
-            }
-            assert!(Instant::now() < end, "the transfer did not reach its checkpoint");
-            service.driver.wait(Some(end), &mut events).unwrap();
-            for event in events.drain(..) {
-                service.complete(event);
-            }
-        }
-    }
-
     // Write the next bytes only when the test advances the transfer.
     fn paced(length: usize) -> (u16, std::sync::mpsc::Sender<usize>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1628,22 +1645,7 @@ fn a_trickle_stalls_and_a_slow_link_and_a_slow_consumer_do_not() {
         (port, send)
     }
 
-    let config = Config {
-        bundle: Some(fixture("ca.pem")),
-        ..Config::default()
-    };
-    let driver = config.driver().unwrap();
-    let inbox = Arc::new(super::Inbox::default());
-    inbox.waker.set(driver.waker()).unwrap();
-    let mut service = super::Service::new(config.clone(), driver, Arc::clone(&inbox));
-    let net = Net {
-        config,
-        thread: super::Started {
-            inbox: Arc::clone(&inbox),
-            handle: None,
-        }
-        .into(),
-    };
+    let (net, mut service) = driven();
     let fetch = |url: String| net.fetch(get(url, Class::Download));
     let (trickle, drops) = paced(100_000);
     let (slow, chunks) = paced(3000);
@@ -1711,7 +1713,7 @@ fn a_trickle_stalls_and_a_slow_link_and_a_slow_consumer_do_not() {
             assert!(bytes == body(&format!("/{}", length << 20)), "{length} MiB");
         }
     });
-    let waker = std::task::Waker::from(inbox);
+    let waker = std::task::Waker::from(Arc::clone(&service.inbox));
     let mut cx = std::task::Context::from_waker(&waker);
     drive(&mut service, at(65), |_| checked.as_mut().poll(&mut cx).is_ready());
 }
@@ -1720,17 +1722,15 @@ fn a_trickle_stalls_and_a_slow_link_and_a_slow_consumer_do_not() {
 /// after their heads resume. A body that ends with the close of its connection is whole, and takes one request. An
 /// HTTP/1.1 connection that closes inside a head takes three requests, and its consumer gets the error of the last
 /// one. A head that does not come in 30 s stalls its connection, over HTTP/1.1 and over HTTP/2, and so does a body
-/// that stops. The retry gets its head at once, and the resume gets the rest of the body. A TLS handshake that does
-/// not end in 30 s fails its request with `TimedOut`. Each stalled request has a client of its own, so no other
-/// request wakes its network thread. Catches a retry with no bound and a stall check that waits for a head. Also
-/// catches a retry or a resume after a stall that waits for a wake that never comes, so that its consumer hangs.
-/// Catches a body that ends with its connection taken as a closed one, and a handshake with no deadline. Oracle: the
-/// requests and the connections that the origins counted, the bytes that they served, a listener that never answers,
-/// and the clock.
+/// that stops. The pass that ends the connection starts the retry or the resume, which gets the rest. A TLS handshake
+/// that does not end in 30 s fails its request with `TimedOut`. Each stalled request has a client of its own, whose
+/// network thread is the test, so no other event wakes it. Catches a retry with no bound and a stall check that waits
+/// for a head. Also catches a retry or a resume after a stall that waits for a wake that never comes, so that its
+/// consumer hangs. Catches a body that ends with its connection taken as a closed one, and a handshake with no
+/// deadline. Oracle: the requests and the connections that the origins counted, the bytes that they served, a listener
+/// that never answers, and the controlled clock.
 #[test]
 fn a_request_tries_again_after_a_close_or_a_stall() {
-    // Longer than one stall, and shorter than two.
-    const BOUND: Duration = Duration::from_secs(40);
     let whole = body("/1000");
     let served = whole.clone();
     let (port, heads) = scripted(move |head, earlier| {
@@ -1740,11 +1740,8 @@ fn a_request_tries_again_after_a_close_or_a_stall() {
             ("/eof", _) => b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\nwhole".to_vec(),
             // A head that stops inside, and then the close.
             ("/closed", _) => b"HTTP/1.1 200 OK\r\nconnection: close\r\n".to_vec(),
-            // The first head never comes.
-            ("/late", 0) => {
-                thread::sleep(Duration::from_secs(3600));
-                Vec::new()
-            }
+            // A head that stops inside on an open connection.
+            ("/late", 0) => b"HTTP/1.1 200 OK\r\n".to_vec(),
             ("/late", _) => response(200, &[], b"late"),
             // 100 bytes of the body, and then none on an open connection.
             ("/stopped", 0) => {
@@ -1758,50 +1755,62 @@ fn a_request_tries_again_after_a_close_or_a_stall() {
             ),
         }
     });
-    let (secure, connections, _) = origin2();
-    let config = || Config {
-        bundle: Some(fixture("ca.pem")),
-        ..Config::default()
-    };
-    let (net, stopped, h2) = (Net::new(config()), Net::new(config()), Net::new(config()));
-    let (silent, shaken) = (TcpListener::bind("127.0.0.1:0").unwrap(), Net::new(config()));
+    let url = |path: &str| format!("http://127.0.0.1:{port}{path}");
+    let net = Net::new(Config::default());
     Runtime::new().unwrap().run(async |_| {
-        let url = |path: &str| format!("http://127.0.0.1:{port}{path}");
-        let eof = within(BOUND, read(net.fetch(get(url("/eof"), Class::Wait)))).await;
+        let bound = Duration::from_secs(20);
+        let eof = within(bound, read(net.fetch(get(url("/eof"), Class::Wait)))).await;
         assert!(matches!(&eof, Some(Ok((200, bytes))) if bytes == b"whole"), "{eof:?}");
-        let closed = within(BOUND, read(net.fetch(get(url("/closed"), Class::Wait)))).await;
+        let closed = within(bound, read(net.fetch(get(url("/closed"), Class::Wait)))).await;
         let rule = "the connection closed inside a response";
         assert!(
             matches!(&closed, Some(Err(Error::Http1(error))) if error.rule == rule),
             "{closed:?}"
         );
-        let started = Instant::now();
-        let timed = async |net: &Net, url: String| {
-            let result = within(BOUND, read(net.fetch(get(url, Class::Download)))).await;
-            (result, started.elapsed())
-        };
-        let quiet = format!("https://{}/", silent.local_addr().unwrap());
-        let ((late, resumed), (late2, (handshake, waited))) = rt::both(
-            rt::both(timed(&net, url("/late")), timed(&stopped, url("/stopped"))),
-            rt::both(
-                timed(&h2, format!("https://localhost:{secure}/late")),
-                timed(&shaken, quiet),
-            ),
-        )
-        .await;
-        assert!(
-            matches!(&handshake, Some(Err(Error::Closed(Some(error)))) if error.kind() == std::io::ErrorKind::TimedOut),
-            "{handshake:?}"
-        );
-        assert!(waited >= Duration::from_secs(30), "{waited:?}");
-        for ((result, elapsed), expected) in [(late, b"late".to_vec()), (resumed, whole), (late2, Vec::new())] {
-            assert!(
-                matches!(&result, Some(Ok((200, bytes))) if *bytes == expected),
-                "{result:?}"
-            );
-            assert!(elapsed >= Duration::from_secs(30), "{elapsed:?}");
-        }
     });
+
+    let (secure, connections, _) = origin2();
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let connection = |service: &super::Service, waits: fn(&super::Connection) -> bool| {
+        (service.sockets.iter().flatten())
+            .any(|socket| matches!(socket, super::Socket::Connection(connection) if waits(connection)))
+    };
+    // Each request, the state in which it waits for the bytes that its origin keeps, and its body.
+    let received = |service: &super::Service, bytes| service.requests.values().all(|request| request.received == bytes);
+    let late = |service: &super::Service| count(&heads, "/late") == 1 && connection(service, |it| it.window.is_some());
+    let stopped = |service: &super::Service| received(service, 100);
+    let late2 = |service: &super::Service| connection(service, |it| it.window.is_some());
+    let handshake = |service: &super::Service| connection(service, |it| it.deadline.is_some());
+    let cases: [(String, Checkpoint<'_>, Option<Vec<u8>>); 4] = [
+        (url("/late"), &late, Some(b"late".to_vec())),
+        (url("/stopped"), &stopped, Some(whole)),
+        (format!("https://localhost:{secure}/late"), &late2, Some(Vec::new())),
+        (format!("https://{}/", silent.local_addr().unwrap()), &handshake, None),
+    ];
+    for (url, waits, expected) in cases {
+        let (net, mut service) = driven();
+        let mut response = pin!(read(net.fetch(get(url.clone(), Class::Download))));
+        let start = Instant::now();
+        drive(&mut service, start, waits);
+        let end = start + Duration::from_secs(30);
+        service.progress(end.checked_sub(Duration::from_nanos(1)).unwrap());
+        assert!(waits(&service), "{url} stalled early");
+        service.progress(end);
+        assert_eq!(service.origins[0].race.is_some(), expected.is_some(), "{url}");
+        let waker = std::task::Waker::from(Arc::clone(&service.inbox));
+        let (mut cx, mut result) = (std::task::Context::from_waker(&waker), Poll::Pending);
+        drive(&mut service, end, |_| {
+            result = response.as_mut().poll(&mut cx);
+            result.is_ready()
+        });
+        match (result, expected) {
+            (Poll::Ready(Ok((200, bytes))), Some(expected)) => assert_eq!(bytes, expected, "{url}"),
+            (Poll::Ready(Err(Error::Closed(Some(error)))), None) => {
+                assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+            }
+            (result, _) => panic!("{url}: {result:?}"),
+        }
+    }
     for (path, requests) in [("/eof", 1), ("/closed", 3), ("/late", 2), ("/stopped", 2)] {
         assert_eq!(count(&heads, path), requests, "{path}");
     }

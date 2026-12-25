@@ -970,6 +970,11 @@ impl Cx<'_> {
         self.engine.drop_ahead();
     }
 
+    /// Each key at which the engine holds a value of `Q` ([`Engine::keys`]).
+    pub(crate) fn keys<Q: Query>(&self) -> Vec<Q::Key> {
+        self.engine.keys::<Q>()
+    }
+
     /// Records that a process of this run linked the file `path` ([`Engine::linked`]).
     ///
     /// # Errors

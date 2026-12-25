@@ -276,6 +276,12 @@ pub(super) async fn observed_digest(
     })
 }
 
+/// Whether `path` has a `..`, which can follow a link, and `files` holds its real path, which this build wrote.
+async fn climbs_to(cx: &Cx<'_>, (path, look): &(PathBuf, Look), files: &FastSet<(PathBuf, Look)>) -> bool {
+    path.components().any(|part| part.as_os_str() == "..")
+        && (cx.runtime().real_path(path.clone()).await).is_ok_and(|at| !cx.foreign(&at) && files.contains(&(at, *look)))
+}
+
 /// Reads the current value of each observed path in record order. The caller adds its environment.
 pub(super) async fn observed_paths(
     cx: &mut Cx<'_>,
@@ -3648,6 +3654,10 @@ impl Exec<'_> {
         // The real root names observed paths, and the root of the request names those of the plan. A process names a
         // path from its working directory, and on Unix `..` after a link names the parent of the target of the link.
         // So the real path of the entry, or of its directory when the entry is gone, names the file that it wrote.
+        // The plan names a file of a linked member through the link.
+        let package = self.package_dir(unit, &self.names.read());
+        let home = (cx.runtime().real_path(package.clone()).await).unwrap_or_else(|_| package.clone());
+        let mut left = FastSet::default();
         for name in &trace.written {
             let path = trace::path(&self.root, name);
             let real = match cx.runtime().real_path(path.clone()).await {
@@ -3658,7 +3668,9 @@ impl Exec<'_> {
                     _ => path.clone(),
                 },
             };
+            let member = (real.strip_prefix(&home)).map_or_else(|_| path.clone(), |rest| package.join(rest));
             cx.wrote(&real)?;
+            cx.wrote(&member)?;
             cx.wrote(&self.project.dir.join(name))?;
             // Keying read an input before the run left it, so the key of the run reads it again.
             for look in [Look::Content, Look::Entries, Look::Kind] {
@@ -3667,13 +3679,24 @@ impl Exec<'_> {
                     continue;
                 }
                 match look {
-                    Look::Content => drop(cx.renew::<Digest>(&path).await?),
+                    Look::Content => {} // The pass below reads each held digest again.
                     Look::Entries => drop(cx.renew::<DirEntries>(&path).await?),
                     _ => drop(cx.renew::<PathKind>(&path).await?),
                 }
                 miss.captured.insert((path.clone(), look));
             }
+            let exists = run && cx.runtime().metadata(real.clone()).await.1.is_ok();
+            left.extend(([path, real, member].into_iter().filter(|_| exists)).map(|path| (path, Look::Content)));
         }
+        // The pass reads only names of the package and of its run. A compile of another package must see the change.
+        let held = if left.is_empty() { vec![] } else { cx.keys::<Digest>() };
+        for input in held.into_iter().map(|path| (path, Look::Content)) {
+            let named = input.0.starts_with(&package) || miss.captured.contains(&input);
+            if named && (left.contains(&input) || climbs_to(cx, &input, &left).await) {
+                cx.renew::<Digest>(&input.0).await?;
+            }
+        }
+        miss.captured.extend(left);
         // An input that a process linked, at the path that the check of its run takes.
         for name in &trace.linked {
             cx.linked(&trace::path(&self.root, name))?;
@@ -3736,7 +3759,7 @@ impl Exec<'_> {
             (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (name, look, _) in &observed.paths {
             let input = (trace::path(&self.root, name), *look);
-            let known = miss.captured.contains(&input);
+            let known = miss.captured.contains(&input) || climbs_to(cx, &input, &miss.captured).await;
             let path = input.0;
             let opened = opens.get(&path).copied();
             match look {

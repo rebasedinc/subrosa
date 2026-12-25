@@ -607,7 +607,8 @@ fn the_target_of_a_link_is_an_input_of_its_own() {
 /// file, also when two tools name it by two paths. Here rustc and the script name a source by its absolute path, and a
 /// trace names it from the root. So one build prints the text of the last edit, and a build after no edit runs nothing.
 /// Catches SR5012 for a source that nobody changed: its compile then runs again. Catches also a build that passes with
-/// the old program, because the compile takes the digest from before the script wrote the source.
+/// the old program, because the compile takes the digest from before the script wrote the source. For the last edit, no
+/// checkout holds the package, as for a path dependency into another repository.
 /// Oracle: the word of the edit, by hand. The five actions are `mac`, the build script, its run, `outer`, and `app`.
 #[test]
 fn a_package_outside_the_root_builds_as_a_member_does() {
@@ -645,12 +646,65 @@ fn main() {
         "mod word;\n\npub const WORD: &str = mac::word!();\n",
     );
     let unchanged = "profile=dev · 0 compiled, 5 reused\n";
-    for word in ["one", "two"] {
+    for word in ["one", "two", "three"] {
+        if word == "three" {
+            // A trace now names each file outside the root by its absolute path.
+            fs::remove_dir(scratch.0.join("../.git")).unwrap();
+        }
         scratch.write("../outer/word.txt", &format!("pub const WORD: &str = \"{word}\";\n"));
         assert_eq!(word_build(&scratch, &scratch.0).1, word);
         assert_eq!(
             word_build(&scratch, &scratch.0),
             (unchanged.to_owned(), word.to_owned())
+        );
+    }
+}
+
+/// Contract: a build compiles the text that a build script wrote. This also holds when the script writes at the real
+/// path of the file, and the crate names the file in another way. In the first row, the crate and the script name it
+/// through `..`. In the second row, the directory of the member is a link that leads out of the workspace. Catches a
+/// build that passes with the old program, because the compile takes the digest from before the script wrote the file.
+/// Catches SR5032, which stops the build because of the write of its own script. Catches also SR5012 for that write:
+/// the next build then runs the script again.
+/// Oracle: the word of the edit, by hand. The four actions are the build script, its run, `util`, and `app`.
+#[cfg(unix)]
+#[test]
+fn a_source_that_a_build_script_writes_at_its_real_path_reaches_its_package() {
+    let script = r#"use std::{env, fs, path::Path};
+
+fn main() {
+    let text = Path::new(&env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("NAME.txt");
+    println!("cargo::rerun-if-changed={}", text.display());
+    println!("cargo::rerun-if-changed={}", text.with_extension("rs").display());
+    let real = fs::canonicalize(&text).unwrap();
+    fs::write(real.with_extension("rs"), fs::read(text).unwrap()).unwrap();
+}
+"#;
+    for (name, linked, file) in [
+        ("real-parent", false, "../shared/word"),
+        ("real-member", true, "src/word"),
+    ] {
+        let scratch = Scratch::new(name);
+        if linked {
+            let (member, real) = (scratch.0.join("util"), scratch.0.parent().unwrap().join("util"));
+            fs::rename(&member, &real).unwrap();
+            std::os::unix::fs::symlink(real, member).unwrap();
+        }
+        scratch.write("util/build.rs", &script.replace("NAME", file));
+        let include = format!("include!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/{file}.rs\"))");
+        let library = format!("pub fn greet() -> &'static str {{\n    {include}\n}}\n");
+        scratch.write("util/src/lib.rs", &library);
+        // What the program prints after each edit, and the summary of the build after it. A failure shows both words.
+        let built = ["one", "two"].map(|word| {
+            scratch.write(&format!("util/{file}.txt"), &format!("\"{word}\"\n"));
+            let printed = word_build(&scratch, &scratch.0).1;
+            (printed, word_build(&scratch, &scratch.0).0)
+        });
+        let unchanged = "profile=dev · 0 compiled, 4 reused\n";
+        assert_eq!(
+            built,
+            ["one\n", "two\n"].map(|word| (word.into(), unchanged.into())),
+            "{name}"
         );
     }
 }

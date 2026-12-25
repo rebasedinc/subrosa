@@ -173,7 +173,7 @@ It reports each version and each environment override it ignores. It also makes 
    The pre-release runs a longer campaign ([Long gates](#long-gates)).
 3. **`unit`** runs the tests inside the libraries with `sr`, which the selector `kind:lib` takes.
 4. **`integration`** runs all other tests and the doctests with the opposite selector `!kind:lib`.
-   The full gate runs both parts as one step.
+   The full gate runs the replay and all tests as one step with `kind:*`.
 
 The replay and the tests share compiled units and retain file names and line numbers.
 Test settings come from `.config/nextest.toml` through `[test]` in `subrosa.toml`.

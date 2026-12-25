@@ -59,25 +59,20 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         documents()?;
         dependencies("all")?;
     }
-    // Both test runs share compiled units. Line tables keep file and line information for failures.
-    let tests = [
-        "test",
-        "--locked",
-        "--profile",
-        "replay",
-        "--features",
-        "subrosa/toolchain",
-    ];
-    if runs("replay") {
-        reported_step("corpus replay", sr.command(&tests).arg("kind:fuzz"))?;
-    }
-    if runs("unit") || runs("integration") {
-        // One selector is the complement of the other, so each test runs in exactly one part.
-        let half = part.map(|part| if part == "unit" { "kind:lib" } else { "!kind:lib" });
-        // The `[test]` of `subrosa.toml` supplies the test deadlines.
+    // Only a word that takes the kind `fuzz` replays the corpora. The words of the parts take each test one time.
+    let words = match part {
+        Some("lint") => None,
+        Some("replay") => Some("kind:fuzz"),
+        Some("unit") => Some("kind:lib"),
+        Some("integration") => Some("!kind:lib"),
+        _ => Some("kind:*"),
+    };
+    if let Some(words) = words {
+        // Line tables keep file and line information for failures. The `[test]` of `subrosa.toml` supplies the deadlines.
         // CI collects the JUnit report at the Nextest path after a failure.
-        let report = ["--junit", "target/nextest/ci/junit.xml"];
-        reported_step(part.unwrap_or("test"), sr.command(&tests).args(half).args(report))?;
+        let test = "test --locked --profile replay --features subrosa/toolchain --junit target/nextest/ci/junit.xml";
+        let command: Vec<&str> = test.split(' ').chain([words]).collect();
+        reported_step(part.unwrap_or("test"), &mut sr.command(&command))?;
     }
     // The fuzz targets require the Unix sanitizer toolchain.
     if runs("replay") && cfg!(unix) && fuzz_runs > 0 {

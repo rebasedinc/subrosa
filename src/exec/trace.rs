@@ -1971,6 +1971,9 @@ impl Seen {
                 // A path that the run wrote is no input, as for its bytes: a write of its own moved each field. A path
                 // that the trace leaves out is none either.
                 if self.written.contains(changed) || tracer.skips(&path) {
+                    if listing || !reply.entry {
+                        self.found[Found::Absent as usize].insert(changed.to_path_buf());
+                    }
                     continue;
                 }
                 // A path of the output tree is no source: a run can wait there for a file that another action makes.
@@ -2106,16 +2109,34 @@ impl Seen {
                 continue;
             }
             let name = name(place, &path);
-            // A build script can leave a source in the checkout, and no output directory holds it. So its bytes are an
-            // input: a build takes the saved run only while the source holds what that run left.
+            // A build script can leave a source in the checkout, and no output directory holds it. So what it left is an
+            // input: a build takes the saved run only while the checkout holds the same.
             if matches!(scope, Scope::Action(_)) && !Path::new(&name).is_absolute() {
                 if path.is_file() {
                     paths.insert((name.clone(), Look::Content));
                 } else if !path.is_symlink() && !place.0.starts_with(&path) {
+                    // The run listed this directory that it wrote, or it found none there, or the directory is in such
+                    // a one. So each entry is one that the run left, and an entry of another run is a change. A script
+                    // that makes a directory with no such look can share it with other scripts.
+                    let cleared = |path: &Path| {
+                        (path.ancestors().take_while(|dir| self.written.contains(*dir)))
+                            .any(|dir| self.found[Found::Absent as usize].contains(dir) || read.contains(dir))
+                    };
+                    if path.is_dir() {
+                        if cleared(&path) {
+                            paths.insert((name.clone(), Look::Entries));
+                        }
+                    } else if path.parent().is_some_and(|dir| !cleared(dir)) {
+                        // The run took this entry away.
+                        paths.insert((name.clone(), Look::Kind));
+                    }
                     // A script can move a directory into place, and no event then names what is below it. A path that
                     // is gone has no entries.
-                    let entries = std::fs::read_dir(&path).into_iter().flatten().flatten();
-                    left.extend((entries.map(|entry| entry.path())).filter(|path| !self.written.contains(path)));
+                    for entry in std::fs::read_dir(&path).into_iter().flatten().flatten() {
+                        if self.written.insert(entry.path()) {
+                            left.push(entry.path());
+                        }
+                    }
                 }
             }
             written.push(name);

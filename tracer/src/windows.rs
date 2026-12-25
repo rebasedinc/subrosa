@@ -2482,7 +2482,12 @@ fn removal(handle: Handle) -> i32 {
         let mut found = [0; 188];
         let len = object(path.as_bytes(), |object| sample(Call::Basic, object, &mut found));
         // A lookup that fails holds its status in four bytes.
-        len == Some(4) && (found.first_chunk()).is_some_and(|status| looked(i32::from_le_bytes(*status)) == b'A')
+        let gone =
+            len == Some(4) && (found.first_chunk()).is_some_and(|status| looked(i32::from_le_bytes(*status)) == b'A');
+        if gone {
+            observed(b'A', Some(opened.as_bytes()));
+        }
+        gone
     });
     if !gone {
         record::mark(record::UNSAMPLED);
@@ -2615,6 +2620,10 @@ unsafe extern "system" fn set_information(
             None if named == Some(true) && denied(result) => observed(b'V', Some(path.as_bytes())),
             None => {}
         }
+    }
+    // A rename took the entry away from its first name.
+    if result >= 0 && matches!(class, 10 | 65) && named == Some(true) {
+        observed(b'A', Some(source.as_bytes()));
     }
     result
 }

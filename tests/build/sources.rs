@@ -503,6 +503,63 @@ fn a_source_that_a_build_script_writes_reaches_the_compile_of_its_package() {
     }
 }
 
+/// Contract: a build takes a saved run of a build script only while the checkout holds what that run left. So `made`
+/// holds the files of the input, also after a switch to another input and back. Catches a file of the other input that
+/// stays where the script removes it, replaces its directory, or empties that directory. Each reader of the directory
+/// then gets a file too many. The first run finds a clean checkout, so it removes nothing. Catches also a run that its
+/// own write makes stale.
+/// Oracle: the names in the input, by hand, as `cargo build` leaves them, and no action after no edit. A script that
+/// lists a directory and then changes it runs one more time, because its listing changed.
+#[test]
+fn a_saved_run_of_a_build_script_leaves_no_file_of_another_run() {
+    let manifest = format!(
+        "[package]\nname = \"app\"\n[toolchain]\nchannel = \"{}\"\n",
+        pinned::channel()
+    );
+    for (name, clears) in [
+        (
+            "removes",
+            "let _ = fs::create_dir(\"made\");\n    let _ = fs::remove_file(\"made/two\");",
+        ),
+        (
+            "again",
+            "let _ = fs::remove_dir_all(\"made\");\n    fs::create_dir(\"made\").unwrap();",
+        ),
+        (
+            "moves",
+            "let _ = fs::rename(\"made\", \"last\");\n    fs::create_dir(\"made\").unwrap();\n    \
+             let _ = fs::remove_dir_all(\"last\");",
+        ),
+        (
+            "empties",
+            "fs::create_dir_all(\"made\").unwrap();\n    for entry in fs::read_dir(\"made\").unwrap() {\n        \
+             fs::remove_file(entry.unwrap().path()).unwrap();\n    }",
+        ),
+    ] {
+        let scratch = Scratch::new(name);
+        scratch.write("subrosa.toml", &manifest);
+        let script = format!(
+            "use std::fs;\n\nfn main() {{\n    println!(\"cargo::rerun-if-changed=names.txt\");\n    {clears}\n    \
+             for name in fs::read_to_string(\"names.txt\").unwrap().split(' ') {{\n        \
+             fs::write([\"made/\", name].concat(), name).unwrap();\n    }}\n}}\n"
+        );
+        scratch.write("build.rs", &script);
+        scratch.write("src/main.rs", "fn main() {}\n");
+        for names in ["one", "one two", "one", "one two", "one"] {
+            scratch.write("names.txt", names);
+            word_build(&scratch, &scratch.0);
+            let made = fs::read_dir(scratch.0.join("made")).unwrap();
+            let mut made: Vec<_> = (made.map(|entry| entry.unwrap().file_name().into_string().unwrap())).collect();
+            made.sort();
+            assert_eq!(made.join(" "), names, "{name}");
+            if name == "empties" {
+                word_build(&scratch, &scratch.0);
+            }
+            assert_eq!(word_build(&scratch, &scratch.0).0, finished(0), "{name}: {names}");
+        }
+    }
+}
+
 /// Contract: two worktrees that share a store each get their own observable package paths. A proc macro is code of
 /// the project in the compiler. It takes the path of its worktree with no file lookup: from a variable by its name,
 /// from its whole environment, or from its working directory. Its product holds whether a directory of that path has

@@ -1077,6 +1077,9 @@ fn path_observation(tag: u8, dirfd: c_int, path: *const c_char, opened: Option<(
     if recorded {
         let tag = match tag {
             FAILED => failure(saved, &full),
+            // SAFETY: the path ends with a NUL byte.
+            LOOK if unsafe { real::access(full.as_ptr(), F_OK) } == 0 => b'S',
+            LOOK => failure(errno(), &full),
             UPDATE => {
                 // The handle can read the previous bytes before it writes. The final file cannot prove that read.
                 gap();
@@ -1141,6 +1144,9 @@ const FAILED: u8 = b'?';
 
 /// An open that can read and change an existing file. The trace records its read and its missing input evidence.
 const UPDATE: u8 = b'+';
+
+/// A look of the tracer itself: [`path_event`] asks the host what is at the path now.
+const LOOK: u8 = b'!';
 
 /// The tag of a lookup of `full` that failed with `error`, by the class that the stat of subrosa gives again:
 /// `A` for no entry (an overlong name and a loop of links name none either), `D` for a path that the
@@ -1458,6 +1464,20 @@ fn written<R, const N: usize>(
         }
     }
     set_errno(error);
+    result
+}
+
+/// Runs `call`, which removes or moves an entry, as [`written`] does. Then a look at each path records what is there. So
+/// the record shows an entry that the call did not find, and one that it took away.
+fn removed<R, const N: usize>(
+    paths: [(c_int, *const c_char); N],
+    ok: impl Fn(&R) -> bool,
+    call: impl FnOnce() -> R,
+) -> R {
+    let result = written(paths, ok, call);
+    for (dirfd, path) in paths {
+        path_event(LOOK, dirfd, path);
+    }
     result
 }
 
@@ -3462,24 +3482,24 @@ hooks! {
     mkfifoat(dirfd: c_int, path: *const c_char, mode: c_uint) -> 0 => written([(dirfd, path)]);
     #[cfg(target_os = "linux")]
     mknodat(dirfd: c_int, path: *const c_char, mode: c_uint, device: Device) -> 0 => written([(dirfd, path)]);
-    unlink(path: *const c_char) -> 0 => written([(AT_FDCWD, path)]);
-    unlinkat(dirfd: c_int, path: *const c_char, flags: c_int) -> 0 => written([(dirfd, path)]);
-    rmdir(path: *const c_char) -> 0 => written([(AT_FDCWD, path)]);
+    unlink(path: *const c_char) -> 0 => removed([(AT_FDCWD, path)]);
+    unlinkat(dirfd: c_int, path: *const c_char, flags: c_int) -> 0 => removed([(dirfd, path)]);
+    rmdir(path: *const c_char) -> 0 => removed([(AT_FDCWD, path)]);
     /// `remove`. glibc and musl remove the path through calls of their own, which pass each other hook. On macOS, the
     /// hooks of `unlink` and `rmdir` see it.
     #[cfg(target_os = "linux")]
-    remove(path: *const c_char) -> 0 => written([(AT_FDCWD, path)]);
-    rename(from: *const c_char, to: *const c_char) -> 0 => written([(AT_FDCWD, from), (AT_FDCWD, to)]);
+    remove(path: *const c_char) -> 0 => removed([(AT_FDCWD, path)]);
+    rename(from: *const c_char, to: *const c_char) -> 0 => removed([(AT_FDCWD, from), (AT_FDCWD, to)]);
     renameat(from_dir: c_int, from: *const c_char, to_dir: c_int, to: *const c_char) -> 0
-        => written([(from_dir, from), (to_dir, to)]);
+        => removed([(from_dir, from), (to_dir, to)]);
     /// `renamex_np`, the `rename` of macOS with flags.
     #[cfg(target_os = "macos")]
     renamex_np(from: *const c_char, to: *const c_char, flags: c_uint) -> 0
-        => written([(AT_FDCWD, from), (AT_FDCWD, to)]);
+        => removed([(AT_FDCWD, from), (AT_FDCWD, to)]);
     /// `renameatx_np`, the `renameat` of macOS with flags.
     #[cfg(target_os = "macos")]
     renameatx_np(from_dir: c_int, from: *const c_char, to_dir: c_int, to: *const c_char, flags: c_uint) -> 0
-        => written([(from_dir, from), (to_dir, to)]);
+        => removed([(from_dir, from), (to_dir, to)]);
     symlink(target: *const c_char, path: *const c_char) -> 0 => written([(AT_FDCWD, path)]);
     symlinkat(target: *const c_char, dirfd: c_int, path: *const c_char) -> 0 => written([(dirfd, path)]);
     /// `link`. The source is linked (`K`): the run reads it, and the link moves its change time.
@@ -4982,8 +5002,8 @@ mod glibc {
     use super::{
         AT_FDCWD, AtFlagsMode, Call, ENOSYS, Fopen, FtsOpen, Ftw, GLOB_ABORTED, Getenv, Glob, Nftw, accessed, call,
         descriptor, descriptor_metadata, fd_stat, fopen_flags, gap, given, globbed, made, mode, real::Open, record,
-        reopened, replace, scanned, served_open, set_errno, socket, stat_call, stat_flags, stat_relative, stat_result,
-        tracing, written,
+        removed, reopened, replace, scanned, served_open, set_errno, socket, stat_call, stat_flags, stat_relative,
+        stat_result, tracing, written,
     };
 
     type PathFlags = unsafe extern "C" fn(*const c_char, c_int) -> c_int;
@@ -5140,7 +5160,7 @@ mod glibc {
         ) -> 0.. => scanned((dirfd, path));
         /// `renameat2`, which GNU `mv`, `cp`, and `install` call.
         renameat2(from_dir: c_int, from: *const c_char, to_dir: c_int, to: *const c_char, flags: c_uint) -> 0
-            => written([(from_dir, from), (to_dir, to)]);
+            => removed([(from_dir, from), (to_dir, to)]);
 
         // The 64-bit names of a program with `_FILE_OFFSET_BITS=64`.
         scandir64(path: *const c_char, list: *mut c_void, filter: *const c_void, compare: *const c_void) -> 0..
@@ -5730,7 +5750,7 @@ mod glibc {
             kernel::OPENAT => served_open(a as c_int, b as *const c_char, c as c_int, |dirfd, path| {
                 syscall(c_long::from(dirfd), path as c_long)
             }),
-            kernel::RENAMEAT2 => written(
+            kernel::RENAMEAT2 => removed(
                 [(a as c_int, b as *const c_char), (c as c_int, d as *const c_char)],
                 |&result| result == 0,
                 forward,

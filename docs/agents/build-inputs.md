@@ -26,8 +26,9 @@ Where available, repeat `--kind` with `lib`, `bin`, `test`, `bench`, `example`, 
 Native commands can write under `target/` and use the machine store.
 Without `subrosa.toml`, build, check, run, test and doc can use a [Cargo trial](cargo-trial.md).
 Build scripts and programs can write elsewhere. Treat their output as data.
-A build script also runs again when a file that it left in the checkout changes or is missing. That run replaces the file.
-This includes each file of a directory that the script created or moved there.
+A build script also runs again when the checkout no longer holds what that run left. The new run writes its files again.
+This covers a written file that changes or is missing, a removed path that is back, and another entry in a directory that the script replaced.
+It includes each file of a directory that the script created or moved there.
 A procedural macro can write into the `OUT_DIR` of its caller. That compile gets its own copy, and no other compile sees the file.
 
 For a Windows GNU x64 or gnullvm x64 or ARM64 cross-link, managed Rust supplies `rust-mingw` and `rust-lld`.

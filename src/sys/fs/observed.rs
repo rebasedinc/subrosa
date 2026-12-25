@@ -14,7 +14,7 @@ pub(crate) struct Reply {
     /// The state that the reply keys for a later build ([`keyed`]).
     keyed: B3,
     /// Whether the reply holds the fields of an entry, and not the error of a lookup that failed.
-    entry: bool,
+    pub(crate) entry: bool,
     repeat: bool,
     compare_only: bool,
 }

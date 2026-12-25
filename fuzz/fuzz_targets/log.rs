@@ -37,6 +37,7 @@ fn run(data: &[u8]) {
             "aarch64-unknown-linux",
             Some(("/lib/ld-linux-aarch64.so.1", 17)),
         );
+        let _loads = subrosa::format::log::elf::loads(&mut std::io::Cursor::new(rest));
         let _image = architectures(&mut std::io::Cursor::new(rest), rest.len() as u64);
         if let Ok(text) = std::str::from_utf8(rest) {
             signed(text, |s| Link::parse(s).is_ok());

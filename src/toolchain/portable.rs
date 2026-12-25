@@ -9,7 +9,9 @@ use crate::{
         Cx, Failure,
         inputs::{Digest, DirEntries, EnvOs, PathKind, RealPath, kind_value},
     },
-    plan::Codegen,
+    format::log::elf,
+    model::Names,
+    plan::{Codegen, Unit},
     project,
     sys::{fs as files, rt},
 };
@@ -496,7 +498,7 @@ pub(crate) async fn verify(runtime: &rt::Context, name: &str, path: PathBuf) -> 
         .blocking(0, move || {
             let mut file = fs::File::open(path)?;
             let len = file.metadata()?.len();
-            crate::format::log::elf::linux(&mut file, len, machine, glibc).map_err(|error| io::Error::other(error.0))
+            elf::linux(&mut file, len, machine, glibc).map_err(|error| io::Error::other(error.0))
         })
         .await
         .map_err(|error| {
@@ -505,4 +507,30 @@ pub(crate) async fn verify(runtime: &rt::Context, name: &str, path: PathBuf) -> 
                 format!("cannot deploy this program to `{name}`: {error}"),
             )]
         })
+}
+
+/// Refuse a program of `unit` among `files` that has nothing to load, which Cargo passes. An empty shared library can be
+/// what the project wants.
+pub(crate) async fn loads(runtime: &rt::Context, names: &Names, unit: &Unit, files: &[PathBuf]) -> Result<(), Failure> {
+    if !unit.harness && !unit.crate_types.has(unit.kind, "bin") {
+        return Ok(());
+    }
+    let files = files.to_vec();
+    // The seal reports a file that does not read.
+    let loads = |path: &PathBuf| fs::File::open(path).map_or(true, |mut file| elf::loads(&mut file));
+    if runtime.blocking(0, move || files.iter().all(loads)).await {
+        return Ok(());
+    }
+    let names = names.read();
+    let (krate, triple) = (names.text(unit.krate), names.text(unit.triple));
+    let help = "add the linker script of the chip to the `rustflags` of the target, such as `-Clink-arg=-Tlink.x` for \
+                `cortex-m-rt`, or export the entry point";
+    Err(vec![
+        Diagnostic::error(
+            "SR4031",
+            format!("the program `{krate}` has nothing to load on `{triple}`"),
+        )
+        .note("the linker found no entry point and kept no code")
+        .help(help),
+    ])
 }

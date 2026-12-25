@@ -12,7 +12,7 @@ Produce artifacts with `sr --format json build --locked` and the [shared options
 When the build runs, match `build` and each requested `artifact` by `crate`, `kind`, `profile`, `target` and `path`.
 For `aarch64-unknown-linux-gnu.2.17`, expect `artifact.target=aarch64-unknown-linux-gnu` and the full suffixed target in `artifact.path`.
 
-On `SR4031`, inspect the baseline, linker and SDK. Never silently drop the suffix.
+On `SR4031`, inspect the baseline, linker and SDK. For a chip, inspect its linker script. Never silently drop the suffix.
 An Android link preview needs a linker. Set `ANDROID_NDK_HOME` to the local NDK. A metadata check can pass without it.
 
 Verify the expected file before use. On `SR4003`, check the package name.

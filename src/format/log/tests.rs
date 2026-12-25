@@ -558,3 +558,54 @@ fn deployment_reads_loader_tables_and_rejects_an_excess_version() {
     image[424] = 32;
     assert_eq!(check(&image, 18), Err(Broken("invalid ELF deployment metadata")));
 }
+
+/// A program has something to load when it has an entry point, code, or data in a segment of its own. Catches a check that
+/// refuses a right program, which then does not build, and one that takes the headers of a linker for a program.
+/// Oracle: the places of the ELF gABI, and the segments that `readelf` gives for programs of `rust-lld` for
+/// `thumbv6m-none-eabi`, `aarch64-unknown-none` and `x86_64-unknown-none`, with and with no entry point.
+#[test]
+fn a_program_that_holds_only_the_tables_of_the_linker_has_nothing_to_load() {
+    let image = |(class, order): (u8, u8), (kind, entry): (u64, u64), segments: &[[u64; 4]]| {
+        let mut image = vec![0; 1024];
+        let mut put = |at: usize, size: usize, value: u64| match order {
+            1 => image[at..at + size].copy_from_slice(&value.to_le_bytes()[..size]),
+            _ => image[at..at + size].copy_from_slice(&value.to_be_bytes()[8 - size..]),
+        };
+        put(16, 2, kind);
+        let (word, table, rows, size, places) = match class {
+            1 => (4, 28, 44, 32, [0, 24, 4, 16]),
+            _ => (8, 32, 56, 56, [0, 4, 8, 32]),
+        };
+        put(24, word, entry);
+        put(table, word, 64);
+        put(rows, 2, segments.len() as u64);
+        for (row, segment) in segments.iter().enumerate() {
+            for (at, (place, value)) in places.iter().zip(segment).enumerate() {
+                put(64 + row * size + place, if at < 2 { 4 } else { word }, *value);
+            }
+        }
+        image[..6].copy_from_slice(&[0x7f, b'E', b'L', b'F', class, order]);
+        image
+    };
+    let loads = |image: &[u8]| super::elf::loads(&mut std::io::Cursor::new(image));
+    // Each segment: its kind, its flags, its place in the file, and its size there.
+    let (headers, stack) = ([1, 4, 0, 0x94], [0x6474_e551, 6, 0, 0]);
+    let (table, dynamic) = ([1, 6, 0x1d8, 0xa0], [2, 6, 0x1d8, 0xa0]);
+    for format in [(1, 1), (1, 2), (2, 1), (2, 2)] {
+        for (start, segments, expected) in [
+            ((2, 0), &[headers, stack][..], false),
+            ((3, 0), &[headers, table, dynamic], false),
+            ((2, 0), &[headers, [1, 6, 0x1_0000, 0]], false),
+            ((2, 0), &[headers, [1, 5, 0xe4, 2]], true),
+            ((2, 0), &[[1, 5, 0, 0x94]], true),
+            ((2, 0), &[headers, [1, 4, 0x1_0000, 0x40]], true),
+            ((2, 0x1_0000), &[headers], true),
+            ((1, 0), &[], true),
+        ] {
+            let found = loads(&image(format, start, segments));
+            assert_eq!(found, expected, "{format:?} {start:?} {segments:x?}");
+        }
+        assert!(loads(&image(format, (2, 0), &[headers, stack])[..100]), "{format:?}");
+    }
+    assert!(loads(b"") && loads(&b"!<arch>\n".repeat(16)));
+}

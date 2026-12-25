@@ -935,7 +935,9 @@ pub(super) const CODES: &[Code] = &[
         explanation: "A Linux GNU baseline selects the newest glibc symbols that the program can require. \
                       Use a suffix from .2.17 through .2.44 on aarch64-unknown-linux-gnu or x86_64-unknown-linux-gnu. \
                       Remove a linker override for a glibc baseline. Verify the selected Rust distribution and the link inputs. \
-                      For an SDK target, supply the local SDK or configure the target linker. A universal2 build requires both Mac slices.",
+                      For an SDK target, supply the local SDK or configure the target linker. A universal2 build requires both Mac slices. \
+                      For a chip, add its linker script to the `rustflags` of the target. With no script and no entry point, \
+                      the linker keeps no code. Cargo passes that empty program, and subrosa refuses it.",
     },
     Code {
         code: "SR4032",

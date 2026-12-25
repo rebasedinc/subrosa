@@ -761,6 +761,50 @@ fn a_build_sees_a_changed_library_of_a_sysroot_that_it_did_not_install() {
     }
 }
 
+/// A program that a host program embeds holds the code of its entry point. With no entry point, the linker of a chip keeps
+/// no code and still passes. The build then fails, names the program and its target, and places nothing. Catches a pass
+/// with firmware that never starts, and a check that reads only the files in `target/`, where no embedded program
+/// is. Oracle: `bx lr` of the Arm architecture, `0x4770`, is the only instruction of an empty function.
+#[test]
+fn a_program_with_nothing_to_load_stops_the_build() {
+    let scratch = Scratch::new("empty-program");
+    let (linked, chip) = (scratch.0.parent().unwrap().join("linked"), "thumbv6m-none-eabi");
+    super::support::linked(&linked, pinned::sysroot(), &[chip]);
+    let embed =
+        format!("[package]\nname = \"flasher\"\n\n[deps]\nfirm = {{ artifact = \"bin\", target = \"{chip}\" }}\n");
+    scratch.root(&["firm", "flasher"], "");
+    scratch.write("firm/subrosa.toml", "[package]\nname = \"firm\"\n");
+    let firm = "#![feature(no_core, lang_items)]\n#![no_core]\n#![no_main]\n\
+                #[lang = \"pointee_sized\"]\npub trait PointeeSized {}\n\
+                #[lang = \"meta_sized\"]\npub trait MetaSized: PointeeSized {}\n\
+                #[lang = \"sized\"]\npub trait Sized: MetaSized {}\n\
+                #[unsafe(no_mangle)]\npub extern \"C\" fn boot() {}\n";
+    scratch.write("firm/src/main.rs", firm);
+    scratch.write("flasher/subrosa.toml", &embed);
+    let program = "const FIRM: &[u8] = include_bytes!(env!(\"CARGO_BIN_FILE_FIRM_firm\"));\n\
+                   fn main() {\n    println!(\"{}\", FIRM.windows(2).any(|code| code == [0x70, 0x47]));\n}\n";
+    scratch.write("flasher/src/main.rs", program);
+    let key = format!("toolchains.{}={}", pinned::channel(), linked.display());
+    let run = || scratch.sr(&["--set", &key, "run", "-p", "flasher"]);
+    let refused = run();
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(
+        (refused.status.code(), &*refused.stdout),
+        (Some(1), &b""[..]),
+        "{stderr}"
+    );
+    let error = format!("error[SR4031]: the program `firm` has nothing to load on `{chip}`\n");
+    assert!(stderr.contains(&error), "{stderr}");
+    let entry = "fn main() {\n    println!(\"cargo::rustc-link-arg-bins=--entry=boot\");\n}\n";
+    scratch.write("firm/build.rs", entry);
+    let passed = run();
+    assert_eq!(
+        (passed.status.code(), &*passed.stdout),
+        (Some(0), &b"true\n"[..]),
+        "{passed:?}"
+    );
+}
+
 /// A glibc floor must exist for the requested architecture. A bad floor used to reach compiler discovery
 /// as part of the triple and could start a download before the failure.
 #[test]

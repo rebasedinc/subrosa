@@ -1,4 +1,4 @@
-//! Deployment checks for little-endian ELF64 programs. Read the loader's tables, which survive stripping.
+//! Deployment checks for ELF programs. Read the loader's tables, which survive stripping.
 //! The ELF gABI defines the segments and dynamic tags. The LSB defines Verneed and Vernaux.
 
 use super::{Broken, link::architectures};
@@ -27,6 +27,48 @@ fn long(bytes: &[u8], at: usize) -> Result<u64, Broken> {
 
 fn number(bytes: &[u8], at: usize) -> Result<u64, Broken> {
     Ok(u32::from_le_bytes(field(bytes, at)?).into())
+}
+
+/// Whether a linked program has something to load. With no entry point, a linker can drop each section and still write
+/// a segment with its own headers and `.eh_frame`, and one with the dynamic table. Only code, or data in another
+/// segment, is of the program. A relocatable object passes, because its loader reads sections. So does each other
+/// format, and a file whose table does not read.
+pub fn loads(file: &mut (impl Read + Seek)) -> bool {
+    let Ok(header @ [0x7f, b'E', b'L', b'F', class, order, ..]) = read::<64>(file, 0) else {
+        return true;
+    };
+    let value = |bytes: &[u8], at: usize, size: usize| {
+        let mut value = [0; 8];
+        value[..size].copy_from_slice(&bytes[at..at + size]);
+        if order == 2 {
+            value[..size].reverse();
+        }
+        u64::from_le_bytes(value)
+    };
+    // The size of an address, the places of the segment table and of its length, and the size of a row with the places
+    // of its flags, offset and file size.
+    let (word, table, rows, size, flags, offset, bytes) = match class {
+        1 => (4, 28, 44, 32, 24, 4, 16),
+        _ => (8, 32, 56, 56, 4, 8, 32),
+    };
+    if !matches!(value(&header, 16, 2), 2 | 3) || value(&header, 24, word) != 0 {
+        return true;
+    }
+    let table = value(&header, table, word);
+    let mut segments = Vec::new();
+    for row in 0..value(&header, rows, 2) {
+        let Ok(row) = read::<56>(file, table.saturating_add(row * size)) else {
+            return true;
+        };
+        segments.push(row);
+    }
+    let kind = |row: &[u8; 56]| value(row, 0, 4);
+    let dynamic = (segments.iter().find(|row| kind(row) == 2)).map(|row| value(row, offset, word));
+    segments.iter().any(|row| {
+        let at = value(row, offset, word);
+        let apart = at != 0 && Some(at) != dynamic;
+        kind(row) == 1 && value(row, bytes, word) != 0 && (value(row, flags, 4) & 1 != 0 || apart)
+    })
 }
 
 /// Verify the machine, interpreter, shared dependencies and required glibc versions.

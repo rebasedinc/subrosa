@@ -20,6 +20,7 @@ We also cross-compiled the [portable build examples](build-for-a-target.md) and 
 | Windows MSVC x64 | Linked, inspected and ran on Windows Server 2025. The Mac lacked the SDK for a cross-link. |
 | Windows MSVC ARM64 | Type-checked on macOS. No link or runtime test. |
 | FreeBSD x64 | Type-checked. The linker lacked the target libraries. |
+| Cortex-M0 (`thumbv6m-none-eabi`) | Linked a firmware with `cortex-m-rt`, and one inside a host program. Inspected the machine, entry point and segments. No device run. |
 
 ## Build requirements
 

@@ -41,7 +41,7 @@ use crate::{
         process::{self, ProcessResult, Status},
         rt::{self, Listing, Mutex, Paid, Token},
     },
-    toolchain::lower::artifact_variables,
+    toolchain::{lower::artifact_variables, portable},
 };
 
 /// Where an action is, with what it holds there. A failure stops its process or removes its output directory through
@@ -3178,6 +3178,13 @@ impl<'p> Exec<'p> {
                 let rejected =
                     result.status == Status::Exited(1) && self.records_errors(index) && !emitted.lint_failure();
                 let (rendered, artifacts) = (emitted.rendered, emitted.artifacts);
+                let unit = &self.units.units[self.lowering.unit(index).0];
+                if result.status == Status::Exited(0)
+                    && self.lowering.final_link(self.units, index)
+                    && let Err(failure) = portable::loads(runtime, &self.names, unit, &artifacts).await
+                {
+                    return Stepped::Failed(index, failure);
+                }
                 let observed = match self.lowering.unit(index).1 {
                     true => match self.ran(cx, index, &mut miss, result).await {
                         Ok(Ok((observed, said))) => {

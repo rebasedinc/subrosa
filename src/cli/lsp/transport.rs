@@ -136,7 +136,7 @@ impl Inbox {
 }
 
 /// The reply to `initialize`. Only a client that takes `versioned` document edits gets renames, and only one that `runs`
-/// the command [`render::RUN`] gets the tests and the programs of a document.
+/// the command [`super::render::RUN`] gets the tests and the programs of a document.
 fn initialize(encoding: Encoding, versioned: bool, runs: bool) -> String {
     let mut out = Writer::new();
     out.object_start();

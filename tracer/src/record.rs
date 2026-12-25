@@ -6,7 +6,7 @@ use core::{
     mem::MaybeUninit,
     ptr,
     sync::atomic::{
-        AtomicBool, AtomicPtr, AtomicU32, AtomicUsize,
+        AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize,
         Ordering::{Acquire, Relaxed, Release},
     },
 };
@@ -624,8 +624,8 @@ pub(crate) static OWN: AtomicBool = AtomicBool::new(false);
 /// timing that subrosa prints can be reused while its inputs do not change. `version` is the version of observation of
 /// that subrosa: another version returns 1 and changes nothing, so each flag stays. Else it returns 0.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn sr_own(version: u32) -> u32 {
-    if version != OBSERVATION {
+pub(crate) extern "C" fn sr_own(version: u64) -> u32 {
+    if !same(version) {
         return 1;
     }
     OWN.store(true, Relaxed);
@@ -639,22 +639,20 @@ pub(crate) fn end() {
     push([b"Z"]);
 }
 
-/// The version of observation of the `sr` that holds this library (`OBSERVATION` of `src/format/trace.rs`), which
-/// `build.rs` gives the compile in decimal. A compile that `build.rs` does not run, such as a lint or the docs of the
-/// crate, gives no library that subrosa carries, and takes 0, which no subrosa states.
-pub(crate) const OBSERVATION: u32 = {
-    let digits = match option_env!("SUBROSA_OBSERVATION") {
-        Some(text) => text.as_bytes(),
-        None => b"0",
-    };
-    let (mut value, mut at) = (0u32, 0);
-    while at < digits.len() {
-        assert!(digits[at].is_ascii_digit(), "the version of observation is a number");
-        value = value * 10 + (digits[at] - b'0') as u32;
-        at += 1;
-    }
-    value
-};
+/// The version of observation of the subrosa that traces this image, from its settings (`SUBROSA_TRACE_VERSION`). It is
+/// 0 before the trace starts.
+pub(crate) static VERSION: AtomicU64 = AtomicU64::new(0);
+
+/// Takes the version of the settings from its decimal digits. Returns `false` for another text.
+pub(crate) fn versioned(digits: &[u8]) -> bool {
+    let version = core::str::from_utf8(digits).ok().and_then(|text| text.parse().ok());
+    version.map(|version| VERSION.store(version, Relaxed)).is_some()
+}
+
+/// Whether the subrosa of version `version` observes as the one that traces this image.
+pub(crate) fn same(version: u64) -> bool {
+    version == VERSION.load(Relaxed)
+}
 
 /// The tags of the events that a nested subrosa gives ([`observe`]), and those of them that name a path.
 const OBSERVED: &[u8] = b"RLSADUWVKEQ";
@@ -775,14 +773,14 @@ fn observe(
 /// `prefix` and `events` each point to that many readable bytes, or are null with a length of 0.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn sr_observe(
-    version: u32,
+    version: u64,
     prefix: *const u8,
     prefix_len: u64,
     events: *const u8,
     events_len: u64,
     flags: u32,
 ) -> u32 {
-    if version != OBSERVATION {
+    if !same(version) {
         return 1;
     }
     let bytes = |at: *const u8, len: u64| -> Option<&[u8]> {

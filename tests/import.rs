@@ -1863,6 +1863,7 @@ fn the_export_of_this_repository_imports_again() {
     let existing = fs::read(&fuzz).unwrap();
     for file in [
         "Cargo.toml",
+        "observation/Cargo.toml",
         "tracer/Cargo.toml",
         "xtask/Cargo.toml",
         "rust-toolchain.toml",
@@ -1873,8 +1874,9 @@ fn the_export_of_this_repository_imports_again() {
         assert!(header.starts_with("# sr export writes this file"), "{file}: {header}");
         fs::write(&path, rest).unwrap();
     }
-    for file in ["subrosa.toml", "tracer/subrosa.toml", "xtask/subrosa.toml"] {
-        fs::remove_file(repository.join(file)).unwrap();
+    let native = ["", "observation/", "tracer/", "xtask/"].map(|dir| repository.join(dir).join("subrosa.toml"));
+    for file in &native {
+        fs::remove_file(file).unwrap();
     }
     let mut command = Command::new(env!("CARGO_BIN_EXE_sr"));
     command
@@ -1893,8 +1895,8 @@ fn the_export_of_this_repository_imports_again() {
         "{stderr}"
     );
     assert_eq!(fs::read(fuzz).unwrap(), existing);
-    for file in ["subrosa.toml", "tracer/subrosa.toml", "xtask/subrosa.toml"] {
-        assert!(!repository.join(file).exists(), "{file}");
+    for file in &native {
+        assert!(!file.exists(), "{}", file.display());
     }
 }
 

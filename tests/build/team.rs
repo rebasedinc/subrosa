@@ -161,6 +161,7 @@ fn the_signer_preserves_the_first_complete_verified_closure() {
         body.replace(" 6 ", " 06 "),
         body.replace(" 6 ", " 7 "),
         body.replace(" ci\n", " other\n"),
+        body.replace(&OBSERVATION.to_string(), "548"),
     ] {
         assert_eq!(
             Manifest::parse(&invalid, "ci", &key).unwrap_err().kind(),
@@ -386,24 +387,12 @@ fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
     let second = project("team-second");
     let b = staged(&second, build(&second, &setting));
     assert_eq!(&a[..2], &b[..2]);
+    // The pinned compiler keeps the same output tree.
     #[cfg(target_os = "macos")]
-    {
-        // The action includes the observation version and producer OS. The pinned compiler keeps the same output tree.
-        let (action, tree) = a[1].split_once(' ').unwrap();
-        assert_eq!(
-            tree,
-            "b3:089b41a5e965c6429ce9c5caa996c39ec4a45b4ed34c0c435e1be71017334a64"
-        );
-        let system = subrosa::digest::B3::of(&fs::read("/System/Library/CoreServices/SystemVersion.plist").unwrap());
-        if system.to_string() == "b3:0f11d45c417e61aeb5a0f34aa1e8d0eac4a02c7f2e341b797585fe3cf911f7d4" {
-            assert_eq!(
-                action,
-                "b3:f07e46438fdd459010172aa68edce002371d9aca70f6f41e9fc9712178dd6495"
-            );
-        } else {
-            eprintln!("Team release fixture on {system}: {action} {tree}");
-        }
-    }
+    assert_eq!(
+        a[1].split_once(' ').unwrap().1,
+        "b3:089b41a5e965c6429ce9c5caa996c39ec4a45b4ed34c0c435e1be71017334a64"
+    );
     output(&mut signer(&first, &setting), 0);
     let sample = project("team-sample");
     let checked = output(

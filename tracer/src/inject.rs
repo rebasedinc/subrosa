@@ -242,7 +242,7 @@ pub(crate) struct Injection {
 unsafe impl Send for Injection {}
 
 impl Injection {
-    /// Copies the DLL path and the parts of the settings, then starts the loader. The parts hold the eight terminated
+    /// Copies the DLL path and the parts of the settings, then starts the loader. The parts hold the nine terminated
     /// fields that `sr_trace` reads. `process` stays suspended until the caller resumes it.
     pub(crate) fn new(
         process: Handle,
@@ -257,7 +257,7 @@ impl Injection {
         if path.last() != Some(&0)
             || path.len() > PATH
             || settings.last().and_then(|part| part.last()) != Some(&0)
-            || terminators != 8
+            || terminators != 9
         {
             return Err(87);
         }

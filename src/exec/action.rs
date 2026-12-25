@@ -1534,7 +1534,7 @@ impl Exec<'_> {
         if let Some(host) = self.team_host(&names, index) {
             let mut shared = Encoder::new(Domain::Fingerprint);
             shared.str("subrosa team compiler v1");
-            shared.u32(crate::format::trace::OBSERVATION);
+            shared.u64(crate::format::trace::OBSERVATION);
             shared.digest(&host);
             shared.digest(&base);
             return shared.finish();

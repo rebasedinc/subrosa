@@ -11,6 +11,9 @@ date = "2026-12-05"
 commit = "61893d56367670287cae0462cb6618d050a27b2f"
 manifest = "sha256:251b48e5cd409d500cb30d6fccee1515b4f773c3dd45c88ecc8b17ea83bb1705"
 
+[member.observation]
+dir = "observation"
+
 [member.subrosa]
 dir = ""
 requires.deps = [

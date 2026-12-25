@@ -191,8 +191,8 @@ The gate reports every failure, disables retries, and treats flaky results as fa
 - **Lockfiles.** Each workspace commits its `Cargo.lock`. The workspaces are in `WORKSPACES` in
   `xtask/src/run.rs`: the main one, `fuzz/`, `tools/semver-oracle/`, and `registry/`. Routine commands use `--locked`. Only
   `cargo xtask update` changes resolution.
-- **Observation version.** When you raise `OBSERVATION`, check both pins.
-  Verify the source digest in `src/exec/tests.rs` and the macOS team action in `tests/build/team.rs`.
+- **Observation version.** `observation/build.rs` derives `OBSERVATION` from the sources that observe a run.
+  When you add such a source, add its path to the list in that file.
 - **Bytes.** `.gitattributes` makes each text file LF and keeps conformance fixtures and fuzz corpora
   byte-exact. rustfmt writes LF.
 - **Generated files** say how to generate them again: `src/cli/width_table.rs`

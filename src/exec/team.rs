@@ -496,7 +496,7 @@ impl Exec<'_> {
         };
         let mut action = Encoder::new(Domain::Fingerprint);
         action.str("team build v1");
-        action.u32(OBSERVATION);
+        action.u64(OBSERVATION);
         action.digest(&invocation);
         action.digest(&tree);
         let key = action.finish();

@@ -122,7 +122,7 @@ impl Query for Formatted {
             e.str("rustfmt --check");
             e.digest(&identity);
             e.digest(&binary);
-            e.u32(crate::format::trace::OBSERVATION);
+            e.u64(crate::format::trace::OBSERVATION);
             e.digest(&settings);
             e.str(&format.edition);
             e.str(&format.path);

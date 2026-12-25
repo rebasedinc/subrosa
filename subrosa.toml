@@ -3,7 +3,7 @@
 [workspace]
 # Standalone workspaces with their own lockfiles, so dev-only dependencies
 # never enter this one.
-members = ["fuzz", "tracer", "xtask", "!tools/semver-oracle"]
+members = ["fuzz", "observation", "tracer", "xtask", "!tools/semver-oracle"]
 edition = "2024"
 license = "Apache-2.0"
 publish = []
@@ -204,6 +204,7 @@ toolchain = ["editor"]
 
 # Approved in the dependency ledger (overview §13.5). Runtime dependencies stay in `sys/`.
 [deps]
+observation = true
 rsc-analysis = { git = "https://github.com/rebasedinc/rsc", branch = "main", optional = true }
 rsc-fmt = { git = "https://github.com/rebasedinc/rsc", branch = "main" }
 rsc-lint = { git = "https://github.com/rebasedinc/rsc", branch = "main", optional = true }

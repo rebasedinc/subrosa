@@ -687,7 +687,13 @@ impl Observation {
         Self {
             prefix: prefix.to_owned(),
             library: library.to_owned(),
-            settings: vec![("SUBROSA_TRACE_SKIP".into(), skip)],
+            settings: vec![
+                ("SUBROSA_TRACE_SKIP".into(), skip),
+                (
+                    "SUBROSA_TRACE_VERSION".into(),
+                    crate::format::trace::OBSERVATION.to_string().into(),
+                ),
+            ],
         }
     }
 }

@@ -6,6 +6,20 @@ fn clock() {
     assert!(std::time::SystemTime::now() > std::time::UNIX_EPOCH);
 }
 
+/// A subrosa of another version says what it is, and then reads the clock.
+#[cfg(unix)]
+#[test]
+fn other() {
+    use std::ffi::{c_char, c_void};
+    unsafe extern "C" {
+        fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+    let every = std::ptr::without_provenance_mut(if cfg!(target_os = "macos") { usize::MAX - 1 } else { 0 });
+    let own: extern "C" fn(u64) -> u32 = unsafe { std::mem::transmute(dlsym(every, c"sr_own".as_ptr())) };
+    assert_eq!(own(1), 1);
+    clock();
+}
+
 #[test]
 fn instant() {
     assert!(std::time::Instant::now().elapsed() < std::time::Duration::from_secs(60));

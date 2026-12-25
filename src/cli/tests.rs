@@ -58,8 +58,13 @@ fn sr(words: &[&str]) -> Ran {
 }
 
 /// Compares `actual` with `src/cli/snapshots/<name>.txt`, or writes it when
-/// `SUBROSA_BLESS` is set.
+/// `SUBROSA_BLESS` is set. The file ends a line after each object of a JSON record, so two branches that change
+/// different objects merge.
 fn snapshot(name: &str, actual: &str) {
+    let actual = match actual.starts_with('{') {
+        true => &actual.replace("},", "},\n"),
+        false => actual,
+    };
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("src/cli/snapshots")
         .join(format!("{name}.txt"));
@@ -386,48 +391,83 @@ fn surface_dump_is_the_whole_table() {
     snapshot("surface", &output.stdout);
 }
 
-/// `sr debug reference` must preserve the reviewed output for commands, codes, keys and variables.
-/// The digests of the five reviewed files for 0.4.0 catch omissions and changes to the Markdown.
+/// Contract: each page of `sr debug reference` holds each entry of its table with its text: each visible command with its
+/// help, each code, each key of the manifest below the heading of its table, each legacy form, each configuration key,
+/// and each variable. Catches an entry that a page leaves out or cuts. Oracle: the tables, which the reviewed snapshots
+/// `surface` and `schema` pin, and the help of each command.
 #[test]
 fn the_reference_pages_hold_each_command_code_key_and_variable() {
-    let help = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/cli/snapshots/help.txt");
-    let help = fs::read_to_string(help).unwrap();
-    let commands = sr(&["debug", "reference", "commands"]);
-    assert_eq!(commands.code, OK);
-    assert!(
-        commands.stdout.contains(&format!("## `sr`\n\n```text\n{help}```\n")),
-        "{}",
-        commands.stdout
-    );
-    for (page, expected) in [
-        (
-            "commands",
-            "b3:11527157021b2eaec22d8ece024cc84ae7ccf5ae18baccfbab89c703203b8aa5",
-        ),
+    let help = |path: &str| {
+        let words: Vec<&str> = path.split(' ').skip(1).collect();
+        let help = sr(&[&["help"], &words[..]].concat()).stdout;
+        format!("\n## `{path}`\n\n```text\n{help}```\n")
+    };
+    let mut helps = vec![help("sr")];
+    let mut open: Vec<_> = SURFACE
+        .commands
+        .iter()
+        .map(|command| ("sr".to_owned(), command))
+        .collect();
+    while let Some((parent, command)) = open.pop() {
+        if !command.hidden {
+            let path = format!("{parent} {}", command.name);
+            helps.push(help(&path));
+            open.extend(command.subcommands.iter().map(|command| (path.clone(), command)));
+        }
+    }
+    let variable = |key: &super::surface::ConfigKey| key.env.map_or_else(String::new, |name| format!("`{name}`"));
+    let pages = [
+        ("commands", helps),
         (
             "codes",
-            "b3:1b984eb57ecd539778e412bed83dae79883caafc027926e65c5370be88d05e0d",
-        ),
-        (
-            "manifest-keys",
-            "b3:97026206af8845ab6216f7e70172c354f5f602841320fd6387a1a61fb3775130",
+            (SURFACE.codes.iter())
+                .map(|code| format!("\n## {}: {}\n\n{}\n", code.code, code.summary, code.explanation))
+                .collect(),
         ),
         (
             "configuration",
-            "b3:f4d14d7c1e5dd6f4aa80b4c7aa5ed6599eda2647b0350c9edd4f2a7688c80a17",
+            (SURFACE.keys.iter())
+                .map(|key| format!("\n| `{}` | {} | {}. |\n", key.name, variable(key), key.summary))
+                .collect(),
         ),
         (
             "environment",
-            "b3:feab7616c42fb7e58963e48f65d2b581370de0872c12ad625b6330e196369275",
+            (SURFACE
+                .env
+                .iter()
+                .map(|var| format!("\n| `{}` | {}. |\n", var.name, var.summary)))
+            .chain(
+                (SURFACE.keys.iter().filter(|key| key.env.is_some()))
+                    .map(|key| format!("\n| {} | Sets the configuration key [`{}`]", variable(key), key.name)),
+            )
+            .collect(),
         ),
-    ] {
-        let output = sr(&["debug", "reference", page]);
-        assert_eq!(output.code, OK, "{page}");
-        assert_eq!(
-            crate::digest::B3::of(output.stdout.as_bytes()).to_string(),
-            expected,
-            "{page}"
-        );
+        (
+            "manifest-keys",
+            (SURFACE
+                .legacy
+                .iter()
+                .map(|legacy| format!("\n| {} | {} |", legacy.form, legacy.code)))
+            .collect(),
+        ),
+    ];
+    let read = |page: &str| sr(&["debug", "reference", page]).stdout;
+    for (name, rows) in pages {
+        let page = read(name);
+        for row in rows {
+            assert!(page.contains(&row), "the page `{name}` lacks {row}");
+        }
+    }
+    let page = read("manifest-keys");
+    for (heading, keys) in [("The top level", crate::project::TOP)]
+        .iter()
+        .chain(crate::project::TABLES)
+    {
+        let table = (page.split("\n## ")).find_map(|section| section.strip_prefix(heading)?.strip_prefix('\n'));
+        for key in *keys {
+            let row = format!("\n| `{}` | {}", key.name, key.summary);
+            assert!(table.is_some_and(|table| table.contains(&row)), "{heading} lacks {row}");
+        }
     }
 }
 

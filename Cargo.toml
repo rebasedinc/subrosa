@@ -41,6 +41,7 @@ editor = ["dep:rsc-analysis", "dep:rsc-lint"]
 toolchain = ["editor"]
 
 [dependencies]
+observation = { version = "0.0.0", path = "observation" }
 rsasync = { git = "https://github.com/loadingalias/rsasync", branch = "main", features = ["std"], default-features = false }
 rsc-analysis = { git = "https://github.com/rebasedinc/rsc", branch = "main", optional = true }
 rsc-fmt = { git = "https://github.com/rebasedinc/rsc", branch = "main" }
@@ -140,8 +141,8 @@ broken_intra_doc_links = "deny"
 private_intra_doc_links = "deny"
 
 [workspace]
-members = ["tracer", "xtask"]
-default-members = ["tracer", "xtask", "."]
+members = ["observation", "tracer", "xtask"]
+default-members = ["observation", "tracer", "xtask", "."]
 exclude = ["tools/semver-oracle", "fuzz"]
 resolver = "3"
 

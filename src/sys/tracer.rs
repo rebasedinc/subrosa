@@ -17,7 +17,7 @@ pub(crate) const PRELOAD: &str = if cfg!(windows) {
 
 /// The C type of `sr_observe`: the version of observation, the prefix and its bytes, the events and their bytes, and the
 /// flags. It gives 0 when it took the events.
-type Observe = unsafe extern "C" fn(u32, *const u8, u64, *const u8, u64, u32) -> u32;
+type Observe = unsafe extern "C" fn(u64, *const u8, u64, *const u8, u64, u32) -> u32;
 
 fn entry() -> Option<Observe> {
     static ENTRY: OnceLock<Option<Observe>> = OnceLock::new();
@@ -38,7 +38,7 @@ pub fn own() {
     };
     // SAFETY: the tracer exports `sr_own` with this C type.
     #[expect(unsafe_code, reason = "the entry point of the tracer")]
-    let own = unsafe { std::mem::transmute::<*mut std::ffi::c_void, unsafe extern "C" fn(u32) -> u32>(address) };
+    let own = unsafe { std::mem::transmute::<*mut std::ffi::c_void, unsafe extern "C" fn(u64) -> u32>(address) };
     // A tracer of another version keeps each flag of this process, so its run keeps no result, as with no call. So the
     // answer needs no action.
     // SAFETY: the function takes a number, and has no other precondition.
@@ -52,7 +52,7 @@ pub(crate) fn traced() -> bool {
 
 /// Gives the tracer of this process the events `events` of the run whose records have the prefix `prefix`, of the
 /// version of observation `version`, with the flags `flags`. Nothing when no tracer traces this process.
-pub(crate) fn observe(version: u32, prefix: &[u8], events: &[u8], flags: u32) {
+pub(crate) fn observe(version: u64, prefix: &[u8], events: &[u8], flags: u32) {
     let Some(observe) = entry() else {
         return;
     };
@@ -92,7 +92,7 @@ pub(crate) fn left(name: &str) {
 }
 
 #[cfg(unix)]
-type Handoff = unsafe extern "C" fn(u32, *const u8, usize) -> u32;
+type Handoff = unsafe extern "C" fn(u64, *const u8, usize) -> u32;
 
 /// End this image's trace before detaching or supervising another tree.
 #[cfg(unix)]
@@ -160,7 +160,7 @@ pub(super) fn delegated<T>(prefix: Option<&[u8]>, launch: impl FnOnce() -> T) ->
     let Some((prefix, address)) = prefix.zip(found(c"sr_delegate")) else {
         return launch();
     };
-    type Delegate = unsafe extern "C" fn(u32, *const u8, usize);
+    type Delegate = unsafe extern "C" fn(u64, *const u8, usize);
     // SAFETY: the tracer exports this ABI. The prefix stays live during the call.
     #[expect(unsafe_code, reason = "the entry point of the Windows tracer")]
     unsafe {

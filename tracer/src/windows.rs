@@ -2787,8 +2787,8 @@ impl Starting {
 ///
 /// A non-null pointer gives the prefix of the delegated observation for `len` bytes.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn sr_delegate(version: u32, prefix: *const u8, len: usize) {
-    if version != record::OBSERVATION || !ACTIVE.load(Acquire) {
+unsafe extern "C" fn sr_delegate(version: u64, prefix: *const u8, len: usize) {
+    if !record::same(version) || !ACTIVE.load(Acquire) {
         return;
     }
     if !prefix.is_null() {
@@ -2999,6 +2999,8 @@ unsafe fn created(process: *const Process, flags: u32, command: Option<&[u8]>, d
     }
     if !own {
         let len = state().library.iter().position(|&unit| unit == 0).unwrap_or(PATH - 1);
+        let mut version = Text::<21>::new();
+        version.number(record::VERSION.load(Relaxed));
         let settings = [
             state().prefix.event(),
             state().skip.event(),
@@ -3008,6 +3010,7 @@ unsafe fn created(process: *const Process, flags: u32, command: Option<&[u8]>, d
             state().own.event(),
             state().entropy.event(),
             state().keep.event(),
+            version.event(),
         ];
         let injected = Injection::new(
             process.process,
@@ -4517,7 +4520,7 @@ unsafe fn initialize(
     let init = || -> Option<()> {
         let mut source = settings.cast_const().cast::<u8>();
         // SAFETY: the injector supplies these terminated UTF-8 fields and keeps them live through this call.
-        let (prefix, skip, package, serve, token, own, entropy, keep) = unsafe {
+        let (prefix, skip, package, serve, token, own, entropy, keep, version) = unsafe {
             (
                 field(&mut source)?,
                 field(&mut source)?,
@@ -4527,8 +4530,12 @@ unsafe fn initialize(
                 field(&mut source)?,
                 field(&mut source)?,
                 field(&mut source)?,
+                field::<21>(&mut source)?,
             )
         };
+        if !record::versioned(version.as_bytes()) {
+            return None;
+        }
         // SAFETY: the first thread remains suspended, or it is the caller in subrosa. No hook reads STATE until ACTIVE is
         // published below.
         let state = unsafe { &mut *STATE.0.get() };

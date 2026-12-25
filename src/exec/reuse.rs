@@ -34,7 +34,7 @@ pub(super) fn context(toolchain: &B3, spec: &ProcessSpec) -> B3 {
     let mut e = Encoder::new(Domain::Case);
     // A pass recorded under another version of the key can describe another run.
     e.u32(2);
-    e.u32(crate::format::trace::OBSERVATION);
+    e.u64(crate::format::trace::OBSERVATION);
     e.digest(toolchain);
     e.bytes(&native::bytes(spec.program.as_os_str()));
     e.bytes(&native::bytes(spec.dir.as_os_str()));

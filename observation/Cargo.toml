@@ -1,0 +1,22 @@
+# sr export writes this file from subrosa.toml. Edit subrosa.toml, then run sr export.
+[package]
+name = "observation"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+build = "build.rs"
+publish = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+
+[lib]
+name = "observation"
+path = "src/lib.rs"
+crate-type = ["lib"]
+bench = false
+
+[lints]
+workspace = true

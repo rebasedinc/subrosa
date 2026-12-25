@@ -685,7 +685,7 @@ impl Lowering {
     ) -> Key<'a> {
         let mut e = Encoder::new(Domain::Invocation);
         e.digest(&self.toolchain);
-        e.u32(crate::format::trace::OBSERVATION);
+        e.u64(crate::format::trace::OBSERVATION);
         Key {
             e,
             lowering: self,

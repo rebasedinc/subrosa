@@ -1,0 +1,5 @@
+# No dependencies: `build.rs` derives the version of observation from the sources of the repository.
+
+[package]
+name = "observation"
+version = "0.0.0"

@@ -472,6 +472,7 @@ fn start(state: &mut State, env: *const *const c_char) -> bool {
         let fits = match &entry[..at] {
             PRELOAD => state.preload.push(value),
             b"SUBROSA_TRACE" => value == state.prefix.as_bytes(),
+            b"SUBROSA_TRACE_VERSION" => record::versioned(value),
             b"SUBROSA_TRACE_SKIP" => state.skip.push(value),
             SOURCE => state.source.push(value),
             DOCUMENT => {
@@ -848,8 +849,8 @@ unsafe extern "C" fn child() {
 ///
 /// One thread runs. A non-null prefix names `len` readable bytes. This call takes no lock.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn sr_handoff(version: u32, prefix: *const u8, len: usize) -> u32 {
-    if version != record::OBSERVATION {
+unsafe extern "C" fn sr_handoff(version: u64, prefix: *const u8, len: usize) -> u32 {
+    if !record::same(version) {
         return 1;
     }
     if let Some(state) = tracing().filter(|state| own(state)) {

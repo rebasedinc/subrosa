@@ -36,6 +36,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "observation"
+version = "0.0.0"
+
+[[package]]
 name = "pin-project-lite"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -150,6 +154,7 @@ name = "subrosa"
 version = "0.4.0"
 dependencies = [
  "libc",
+ "observation",
  "rsasync",
  "rsc-fmt",
  "rsc-syntax",

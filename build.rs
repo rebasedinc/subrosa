@@ -93,7 +93,6 @@ fn main() {
 /// the compile of `sr` as `SUBROSA_TRACER_HOST`.
 fn build() -> Result<(), String> {
     println!("cargo::rerun-if-changed=tracer/src");
-    println!("cargo::rerun-if-changed=src/format/trace.rs");
     let out = PathBuf::from(variable("OUT_DIR")?);
     let library = out.join("tracer");
     let arch = variable("CARGO_CFG_TARGET_ARCH")?;
@@ -131,7 +130,6 @@ fn tracer(target: &str, arch: &str, out: &Path, library: &Path, musl: bool) -> R
     remap.push("=tracer/src");
     let mut compile = Command::new(&rustc);
     compile
-        .env("SUBROSA_OBSERVATION", observation()?)
         .args(FLAGS)
         .args(["--target", target])
         .arg(remap)
@@ -221,18 +219,6 @@ fn report(target: &str, name: &str) -> Option<String> {
         "--dependency-file="
     };
     Some(format!("{option}{}", file.display()))
-}
-
-/// The version of observation of `sr`: the value of `OBSERVATION` in `src/format/trace.rs`, which the tracer takes for
-/// the version of each nested subrosa that gives it observations.
-fn observation() -> Result<String, String> {
-    let path = Path::new(&variable("CARGO_MANIFEST_DIR")?).join("src/format/trace.rs");
-    let text = fs::read_to_string(&path).map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
-    (text.lines())
-        .find_map(|line| line.strip_prefix("pub const OBSERVATION: u32 = ")?.strip_suffix(';'))
-        .filter(|value| value.parse::<u32>().is_ok())
-        .map(str::to_owned)
-        .ok_or_else(|| format!("`{}` states no `OBSERVATION`", path.display()))
 }
 
 fn variable(name: &str) -> Result<String, String> {

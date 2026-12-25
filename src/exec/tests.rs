@@ -6825,12 +6825,13 @@ fn each_form_of_a_windows_name_gives_one_name() {
 /// clock and whether it requested system entropy, and a socket of the internet has its event `I` also when it connects
 /// nothing. Each case of a libtest binary runs alone with `--exact`, as `sr test` runs it, under the tracer of
 /// the store, through the start of each action. `clock` reads `SystemTime`, `instant` reads only `Instant`, `map` makes
-/// a `HashMap`, whose seeds std requests, `device` reads `/dev/urandom` (Unix), `socket` binds a UDP socket and
+/// a `HashMap`, whose seeds std requests, `device` reads `/dev/urandom` (Unix), `other` reads the clock as a subrosa of
+/// another version (Unix), `socket` binds a UDP socket and
 /// connects nothing, so its record has the event `I` and no other socket event, and `empty`
 /// does nothing, so libtest, std, and the C library request nothing of their own. Catches
 /// a hook that misses the call of std on a host, a monotonic clock taken for the time of day, a socket seen only at a
-/// connect, and a flag of the start of each process, which would keep each test from reuse. Oracle: the fixture, by
-/// hand.
+/// connect, a tracer that trusts another version, and a flag of the start of each process, which would keep each test
+/// from reuse. Oracle: the fixture, by hand.
 #[test]
 fn a_test_record_marks_the_realtime_clock_entropy_and_each_socket() {
     use crate::{
@@ -6875,6 +6876,7 @@ fn a_test_record_marks_the_realtime_clock_entropy_and_each_socket() {
     ];
     if cfg!(unix) {
         expected.push(("device", false, true, BTreeSet::new()));
+        expected.push(("other", true, false, BTreeSet::new()));
     }
     let found: Vec<_> = expected.iter().map(|(case, ..)| run(case)).collect();
     let expected: Vec<_> = (expected.into_iter())
@@ -8108,81 +8110,6 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
     assert!(
         include_str!("../../tracer/src/blake3.rs") == rscrypto::hashes::expert::BLAKE3_PORTABLE_SOURCE,
         "copy `rscrypto::hashes::expert::BLAKE3_PORTABLE_SOURCE` into tracer/src/blake3.rs"
-    );
-}
-
-/// Contract: the observation version names one set of the sources that observe a run:
-/// the tracer and its build (`build.rs`), the supervisor that writes the record of a static program
-/// (`sys/process/supervise.rs`), the trace
-/// record format, the lexer that checks unused dependencies and the code that reads records into observed sets.
-/// A source that changes neither what a run observes nor what its
-/// output holds, such as a lock or a flush, is not in the set. Catches a change of any
-/// of them with no raise of `OBSERVATION`, which would let a result of the old observation answer the new one.
-/// Oracle: the digest of the code of those sources ([`crate::code::digest`]) when the version pinned them. An edit of a
-/// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
-#[test]
-fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (548, "b649c65e82690e3aaa83a3649a9d8dc5b29d7f072dc1d4fb41d9d961c4ed23ef");
-    let sources = [
-        include_str!("../../tracer/src/lib.rs"),
-        include_str!("../../tracer/src/blake3.rs"),
-        include_str!("../../tracer/src/entropy.rs"),
-        include_str!("../../tracer/src/record.rs"),
-        include_str!("../../tracer/src/metadata.rs"),
-        include_str!("../../tracer/src/socket.rs"),
-        include_str!("../../tracer/src/unix.rs"),
-        include_str!("../../tracer/src/windows.rs"),
-        include_str!("../../tracer/src/windows/draft.rs"),
-        include_str!("../../tracer/src/windows/listing.rs"),
-        include_str!("../../tracer/src/inject.rs"),
-        include_str!("../../tracer/src/case.rs"),
-        include_str!("../../tracer/src/wtf8.rs"),
-        include_str!("../../tracer/src/elf.rs"),
-        include_str!("mod.rs"),
-        include_str!("trace.rs"),
-        include_str!("team.rs"),
-        include_str!("action.rs"),
-        include_str!("schedule.rs"),
-        include_str!("../plan/actions.rs"),
-        // A failed Cargo query can leave no input for a later check.
-        include_str!("../view/mod.rs"),
-        include_str!("../view/read.rs"),
-        include_str!("../view/cargo.rs"),
-        include_str!("../sys/tracer.rs"),
-        include_str!("../sys/rt/tokens/children.rs"),
-        include_str!("../sys/process/case.rs"),
-        include_str!("../sys/process/mod.rs"),
-        include_str!("../sys/process/macos.rs"),
-        include_str!("../sys/process/linux.rs"),
-        include_str!("../sys/process/windows.rs"),
-        include_str!("../sys/fs/acl.rs"),
-        include_str!("../sys/rt/tokens.rs"),
-        include_str!("../sys/process/unix.rs"),
-        include_str!("../format/trace.rs"),
-        include_str!("../format/trace/loader.rs"),
-        include_str!("../format/rustc/prelude.rs"),
-        include_str!("../toolchain/backend.rs"),
-        include_str!("../sys/fs.rs"),
-        include_str!("../sys/fs/listing.rs"),
-        include_str!("../sys/fs/metadata.rs"),
-        include_str!("../sys/fs/observed.rs"),
-        include_str!("../sys/fs/tree.rs"),
-        include_str!("link.rs"),
-        include_str!("link/windows.rs"),
-        include_str!("../format/response.rs"),
-        include_str!("../format/coff.rs"),
-        include_str!("../format/archive.rs"),
-        include_str!("../toolchain/lower.rs"),
-        include_str!("../digest.rs"),
-        include_str!("../../build.rs"),
-        include_str!("../sys/process/supervise.rs"),
-        include_str!("../sys/process/windows/draft.rs"),
-    ];
-    let digest = crate::code::digest(&sources).hex();
-    assert_eq!(
-        (crate::format::trace::OBSERVATION, digest.digits(64)),
-        PINNED,
-        "the code of an observing source changed: raise `OBSERVATION` and pin this digest"
     );
 }
 

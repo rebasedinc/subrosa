@@ -120,7 +120,10 @@ A check that passed does not run again. The command does these steps:
 2. It checks the GitHub provenance of each archive and signs its checksum. The private key stays on the Mac.
 3. It starts `pre-release.yml` with each check that has no pass yet. Each job is one pass.
    At the same time, the Mac runs the full gate, unless the last gate that passed had the same commit.
-4. With release notes and a green CI run, it uploads the files to a draft and compares each checksum.
+4. It finds the last agent run of the [migration skill](skills/subrosa-migrate/SKILL.md) in the Git reference `refs/skill`.
+   That run counts until the skill changes, or a file that an import or an export writes in a pinned repository.
+   The command then names what changed and stops. Run `cargo xtask skill` with one of the repositories and start again.
+5. With release notes and a green CI run, it uploads the files to a draft and compares each checksum.
    Then it publishes the draft, and GitHub creates the tag in the same step.
    `release.yml` publishes the two static Linux archives as the container image on GHCR and attests its index.
 
@@ -136,7 +139,7 @@ A check that passed does not run again. The command does these steps:
 | `builds` | Cargo and `sr` have a result for the build and the tests of 1,000 crates and the pinned repositories. A difference between them stops no release | the same files as `migrate` |
 
 The product is each file that an archive is built from. `OTHER` in the same file names the directories that are not in it.
-Each job has its own seed, which changes with its inputs. The workflow keeps the records of a job for 90 days.
+Each job has its own seed, which changes with its inputs. The workflow keeps the records of a job for 90 days. A pass counts for the same time.
 An archive build stops when a linker reads a file from a source that `linked` in `xtask/src/dist.rs` does not approve.
 
 CI also attests the dependencies of each archive as an SPDX document. Verify them with the downloaded archive:
@@ -267,14 +270,16 @@ These commands compare Subrosa with Cargo on public projects. Each one runs from
 | Migration | `cargo xtask migrate github:tokio-rs/tokio` |
 | Resolution | `cargo xtask resolve-compare` |
 | Builds and tests | `cargo xtask compat build top:100` |
+| Migration by an agent | `cargo xtask skill github:hyperium/hyper` |
 | Migration, resolution and builds on one selection | `cargo xtask projects top:100` |
 
 1. Give a crate name, an exact version such as `itoa@1.0.15`, a comma-separated list, or `top:N`.
    The ranking uses lifetime downloads. An unversioned name selects the newest stable non-yanked release.
    Supply chain, Migration and Builds also accept a public GitHub URL or `github:OWNER/REPO@REF`. The first two accept a directory.
+   The migration by an agent takes one repository.
    Use a full commit to pin a repository. `pinned` selects the repositories of the [pre-release](#release-subrosa) for these two.
    For Builds, `list:K/N` selects the part K of N of the 1,000 crates in `benches/compat/crates.txt` and of these repositories.
-   These three checks run the `sr` of this checkout. Give `--sr PATH` last to select that of a release archive.
+   All but Resolution run the `sr` of this checkout. Give `--sr PATH` last to select that of a release archive.
    Use the repository to test policy and workspace files that a published crate omits.
 2. Start with one project. Check the time and the disk use before you increase the selection.
    Resolution needs a Unix host and reads all target tables. The commands require Python 3.11 or later.
@@ -290,6 +295,7 @@ The report omits empty diagnostic files.
 | Migration | `issues.jsonl` identifies the project, workspace, stage, diagnostics and changed Cargo metadata. |
 | Resolution | `differences.jsonl` records unique packages, features, bindings and resolver errors. The full index uses `differences.jsonl.gz`. |
 | Builds and tests | `builds.jsonl` holds one row for each project and tool: the result, the counts of its tests, the reason and the lock digest. `issues.jsonl` names each test that differs, and keeps the diagnostics of the builds. |
+| Migration by an agent | `agent.json` holds the two reports of the agent, and `migration.patch` its changes. `builds.jsonl` compares the tests. |
 
 ### Supply chain and migration
 
@@ -326,6 +332,12 @@ Both checks flag changes to Cargo policy text and new mandatory supply-chain che
 Keep the original check until the team reviews each difference. These comparisons do not run a test of a project.
 
 For collections, `before` and `after` show the removed and added entries. Unchanged dependencies and targets are absent.
+
+**Migration by an agent.** The command lets Claude Code migrate a private copy with the skill. The agent gets the two requests of
+[the guide](docs/people/migrate-cargo.md). It can start `sr`, `cargo` and `git`, and edit files in the copy.
+Then the command compares each test of the migrated project with `cargo test`, as Builds does. A difference fails it.
+A run that passes becomes the record of the release. The command needs the login of Claude Code on this machine and the results of
+`migrate`, which `cargo xtask release` downloads.
 
 ### Resolution and builds
 

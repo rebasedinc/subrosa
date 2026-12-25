@@ -60,6 +60,9 @@ Commands
   migrate PROJECTS [--sr PATH]
                             Import and export each project two times, compare its Cargo metadata, and build it
                             (`pinned` takes the repositories of xtask/src/bench.rs and runs the commands of the migration skill)
+  skill REPOSITORY [--sr PATH]
+                            Let Claude Code migrate the repository with the migration skill, and compare its tests with those of
+                            Cargo. `release` needs such a run after a change of the skill, or of what an import or export writes
   supply-chain PROJECTS [--sr PATH]
                             Compare `sr audit` with cargo-deny and cargo-audit, before import, after import and after export
   resolve-compare [PROJECTS] Compare dependency graphs. Default to every non-yanked version on crates.io
@@ -146,6 +149,7 @@ fn execute(args: Vec<OsString>) -> Result<(), String> {
         "compat" => compat::run(&args),
         "supply-chain" => compat::projects("supply-chain", &args),
         "migrate" => compat::projects("migration", &args),
+        "skill" => compat::projects("skill", &args),
         "resolve-compare" => compat::projects("resolution", &args),
         "projects" => compat::projects("all", &args),
         "gate" => gate::run(&args),

@@ -150,7 +150,7 @@ def validate(row, operation):
         if not issues:
             raise ValueError(f"Missing interruption details for {project}")
         return
-    if operation == "build":
+    if operation in ("build", "skill"):
         if not re.fullmatch("sha256:[0-9a-f]{64}", row.get("lock", "")):
             raise ValueError(f"Missing or invalid lock digest for {project}")
         for tool in TOOLS:
@@ -225,7 +225,7 @@ def collect(plan, jobs, parts, out, examples=None):
         summary["missing"] = missing
     if unavailable:
         summary["unavailable"] = unavailable
-    if operation == "build":
+    if operation in ("build", "skill"):
         overrides = {p: row["toolchain_files"] for p, row in sorted(rows.items()) if row.get("toolchain_files")}
         if overrides:
             summary["toolchain_overrides"] = overrides
@@ -243,6 +243,11 @@ def collect(plan, jobs, parts, out, examples=None):
                     outcomes["tests not compared" if "tests" not in row else "tests differ" if "tests" in errors else "tests equal"] += 1
         summary["counts"] = dict(outcomes)
         summary["cargo_only"] = outcomes["cargo works, sr fails"]
+        if operation == "skill" and "agent" in row:
+            (out / "agent.json").write_text(json.dumps(row.pop("agent"), indent=2) + "\n", encoding="utf-8")
+            (out / "migration.patch").write_text(row.pop("patch", "") + "\n", encoding="utf-8")
+            if not outcomes["tests equal"]:
+                summary["failed"] = {project: cause(row["issues"])}
     elif operation == "supply-chain":
         differences = sum(bool(row.get("failed")) for row in rows.values() if not row.get("unavailable"))
         summary["supply_chain_differences"] = differences
@@ -260,6 +265,10 @@ def collect(plan, jobs, parts, out, examples=None):
         for stage in MIGRATION:
             summary[stage] = sum(bool(row.get(stage)) for row in rows.values())
         summary["migration_failures"] = sum(bool(row.get("failed")) for row in rows.values())
+        with (out / "trees.txt").open("w", encoding="utf-8") as stream:
+            for project, row in sorted(rows.items()):
+                for workspace, tree in sorted(row.get("trees", {}).items()):
+                    print(project, workspace, tree, file=stream)
         roots = {p: r["workspaces"] for p, r in rows.items() if r.get("workspaces") and r["workspaces"] != ["."]}
         if roots:
             summary["workspaces"] = roots
@@ -280,7 +289,7 @@ def collect(plan, jobs, parts, out, examples=None):
         with (out / "issues.jsonl").open("w", encoding="utf-8") as stream:
             for row in affected:
                 entries = row["issues"]
-                if operation != "build":
+                if operation not in ("build", "skill"):
                     entries = [i for w in entries for i in w.get("issues", [w])]
                 for entry in entries:
                     diagnostic = entry.get("diagnostic", {})

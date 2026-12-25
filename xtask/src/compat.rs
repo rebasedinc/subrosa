@@ -92,7 +92,7 @@ pub(crate) fn projects(operation: &str, args: &[String]) -> Result<(), String> {
 }
 
 /// Python with the program `script` of the comparisons. It keeps the working directory, which a selection can name.
-fn python(script: &str) -> Command {
+pub(crate) fn python(script: &str) -> Command {
     let mut command = Command::new(if cfg!(windows) { "python" } else { "python3" });
     command.arg("-B").arg(root().join("benches").join(script));
     command

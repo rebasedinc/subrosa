@@ -3,7 +3,8 @@
 //! 1. No crate has an advisory, and the CI run of the commit must pass. It also builds and attests the six archives.
 //! 2. This Mac checks the provenance of each archive and signs its checksum.
 //! 3. `pre-release.yml` runs each of the [`CHECKS`] that has no pass yet. This Mac runs the full gate.
-//! 4. This Mac puts the files in a draft, compares each checksum and publishes. GitHub creates the tag in the same call.
+//! 4. The last agent run of the migration skill must cover the skill, and the files that an import and an export write.
+//! 5. This Mac puts the files in a draft, compares each checksum and publishes. GitHub creates the tag in the same call.
 //!
 //! A check that passed does not run again, so a second start continues after a failure.
 //! Before the last call, GitHub has no tag and no public file. After it, the release is complete.
@@ -24,7 +25,7 @@ use subrosa::{
 };
 
 use crate::{
-    gate,
+    compat, gate,
     run::{commit, named, output, read, root, step, user_git, write},
 };
 
@@ -268,6 +269,11 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     if early {
         finished(&ci, None)?;
     }
+    results(&jobs, "migrate x86_64-unknown-linux-gnu")?;
+    step(
+        "find the agent run of the migration skill",
+        compat::python("skill.py").arg("check"),
+    )?;
 
     let Some(notes) = notes else {
         println!("{tag} is ready. `cargo xtask release NOTES` publishes it with the text of the file NOTES");
@@ -431,14 +437,15 @@ fn matrix(jobs: &[&Job]) -> String {
     list.finish()
 }
 
-/// The run of each job of `pre-release.yml` that passed. This login started it on `main`.
+/// The run of each job of `pre-release.yml` that passed. This login started it on `main`. GitHub keeps the results of a job for
+/// 90 days, and an older pass does not count.
 fn passes() -> Result<BTreeMap<String, String>, String> {
     let login = output(gh().args(["api", "user", "--jq", ".login"]))?;
     let runs = api(
         &format!(
             "/actions/workflows/pre-release.yml/runs?branch=main&event=workflow_dispatch&actor={login}&per_page=10"
         ),
-        ".workflow_runs[].id",
+        ".workflow_runs[] | select(.created_at > (now - 90 * 86400 | todate)).id",
     )?;
     let mut passes = BTreeMap::new();
     for id in runs.lines() {
@@ -451,6 +458,24 @@ fn passes() -> Result<BTreeMap<String, String>, String> {
         passes.extend(passed.lines().map(|job| (job.to_owned(), id.to_owned())));
     }
     Ok(passes)
+}
+
+/// Downloads what each job whose name starts with `check` wrote to `target/dist/results`.
+fn results(jobs: &[Job], check: &str) -> Result<(), String> {
+    let dir = root().join("target/dist/results");
+    if dir.exists() {
+        fs::remove_dir_all(&dir).map_err(named(&dir))?;
+    }
+    let passes = passes()?;
+    for Job { name, .. } in jobs.iter().filter(|job| job.name.starts_with(check)) {
+        let run = passes.get(name).ok_or_else(|| format!("{name} has no pass"))?;
+        step(
+            &format!("download the results of {name}"),
+            gh().args(["run", "download", run, "--name", name, "--dir"])
+                .arg(dir.join(name)),
+        )?;
+    }
+    Ok(())
 }
 
 /// The Git objects of all that an archive of `commit` is built from.

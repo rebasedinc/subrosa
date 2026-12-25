@@ -3,6 +3,7 @@ import gzip
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -239,7 +240,38 @@ def compare_tests(row, cargo, sr, run):
             row["issues"].append({"stage": stage, "error": text, **names})
 
 
-def build(row, plan, tree, cargo, sr, env, run):
+def delegate(row, tree, sr, env):
+    """Let an agent migrate `tree` with the installed skill. It gets the two requests of the guide, as from a user."""
+    tools = tree.with_name("bin")
+    tools.mkdir()
+    program = f"""#!/bin/bash
+unset "${{!CARGO_@}}" "${{!RUSTUP_@}}"
+HOME={shlex.quote(env["HOME"])} exec {shlex.join(map(str, sr))} "$@"
+"""
+    (tools / "sr").write_text(program, encoding="utf-8")
+    (tools / "sr").chmod(0o755)
+    # The login of the agent is in the real home directory.
+    env = env | {"HOME": ENV["HOME"], "PATH": str(tools) + os.pathsep + env["PATH"]}
+    execute(["sr", "skill", "install", "--agent", "claude-code"], tree, env=env)
+    guide = (ROOT / "docs/people/migrate-cargo.md").read_text(encoding="utf-8")
+    assess, change = (re.sub(r"\s*> ", " ", quote).strip() for quote in re.findall(r"(?:^ *> .*\n)+", guide, re.M))
+    session, row["agent"] = [], []
+    for request in ("/subrosa-migrate " + assess, change):
+        # It works alone in a private copy, so it can run these three programs and edit files there, and nothing else.
+        answer = json.loads(execute(["claude", "-p", request, *session, "--output-format", "json", "--setting-sources", "project",
+                                     "--strict-mcp-config", "--permission-mode", "acceptEdits", "--allowedTools",
+                                     "Bash(sr *)", "Bash(cargo *)", "Bash(git *)"], tree, 3600, env))
+        if answer["is_error"]:
+            raise RuntimeError(f"The agent stopped. {answer['result']}")
+        session = ["--resume", answer["session_id"]]
+        row["agent"].append({"models": sorted(answer["modelUsage"]), "report": answer["result"]})
+    if not (tree / "subrosa.toml").is_file():
+        raise RuntimeError("The agent imported nothing")
+    execute(["git", "add", "--all"], tree)
+    row["patch"] = execute(["git", "diff", "--cached", row["project"].split()[1]], tree)
+
+
+def build(row, plan, operation, tree, cargo, sr, env, run):
     # Direct Cargo uses our compiler. The Subrosa trial also reads the root toolchain file.
     # Set the same channel in both disposable copies. Migration needs the original file.
     for name in ("rust-toolchain", "rust-toolchain.toml"):
@@ -263,6 +295,8 @@ def build(row, plan, tree, cargo, sr, env, run):
     row["lock"] = execute([XTASK, "sha256", lock]).split()[0]
     native = tree.with_name("native")
     shutil.copytree(tree, native, symlinks=True)
+    if operation == "skill":
+        delegate(row, native, sr, env)
     options = ["--workspace", "--locked"]
     if row["project"].startswith("github:"):
         options += [word for feature in row["project"].split()[2:] if feature != "build" for word in ("--features", feature)]
@@ -355,6 +389,7 @@ def compare_workspaces(row, plan, tree, cargo, sr, run, env):
     if not judged:
         raise ValueError("Cargo refuses each workspace of the project")
     row["workspaces"] = [item["workspace"] for item in judged]
+    row["trees"] = {item["workspace"]: item["tree"] for item in judged if item.get("tree")}
     if auditing:
         row["snapshot"] = plan["snapshot"]
         row["tools"] = plan["tools"]
@@ -397,8 +432,8 @@ def compare(plan, operation, project, sysroot, jobs):
                     return execute(command, cwd, env=settings, with_status=True, **options)
                 return run_tool(command, cwd, settings, stage, issues)
 
-            if operation == "build":
-                build(row, plan, tree, cargo, sr, env, run)
+            if operation in ("build", "skill"):
+                build(row, plan, operation, tree, cargo, sr, env, run)
             else:
                 if operation == "supply-chain":
                     shutil.copytree(Path(plan["reference"]) / "store", work / "store")

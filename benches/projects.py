@@ -9,6 +9,7 @@ from pathlib import Path
 from benchmark_checks import ROOT
 from project_report import assigned, batch_size, label, report
 from project_worker import CHANNEL, INDEX, XTASK, execute, packages, resolution
+from skill import inputs, record
 
 HOSTS = {"linux-x64": "x86_64-unknown-linux-gnu", "linux-arm64": "aarch64-unknown-linux-gnu",
          "windows-x64": "x86_64-pc-windows-msvc", "macos-arm64": "aarch64-apple-darwin"}
@@ -39,8 +40,8 @@ def batches(operation, host, count):
 
 
 def plan(operation, selection):
-    if operation not in ("migration", "supply-chain", "resolution", "build", "all"):
-        raise ValueError("Select migration, supply-chain, resolution, build or all")
+    if operation not in ("migration", "supply-chain", "resolution", "build", "skill", "all"):
+        raise ValueError("Select migration, supply-chain, resolution, build, skill or all")
     triple = execute(["rustc", "-vV"]).split("host: ")[1].splitlines()[0]
     host = next(host for host, target in HOSTS.items() if target == triple)
     if os.name == "nt" and operation in ("resolution", "all"):
@@ -57,7 +58,7 @@ def plan(operation, selection):
         if operation != "resolution":
             raise ValueError("Use top:N or a crate list for a bounded project check")
         projects = []
-    elif git and (workspace or operation == "build"):
+    elif git and (workspace or operation in ("build", "skill")):
         owner, repo = git[1].removesuffix(".git").split("/")
         if not all(re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]*", part) for part in (owner, repo)):
             raise ValueError("Invalid GitHub repository")
@@ -66,6 +67,8 @@ def plan(operation, selection):
     elif workspace and (selection.startswith((".", "/", "~")) or Path(selection).is_absolute()):
         data["local"] = str(Path(selection).expanduser().resolve(strict=True))
         projects = [data["local"]]
+    elif operation == "skill":
+        raise ValueError("Give the skill one repository, such as github:hyperium/hyper@v1.8.1")
     elif selection == "pinned" and not workspace:
         raise ValueError("Only migration and supply-chain read `pinned`. A build takes the same repositories from `list:1/1`")
     else:
@@ -80,6 +83,7 @@ def plan(operation, selection):
 
 def main(operation, selection):
     data = plan(operation, selection)
+    covered = inputs() if operation == "skill" else None
     base = ROOT / "benchmark_results/projects"
     base.mkdir(parents=True, exist_ok=True)
     out = Path(tempfile.mkdtemp(prefix=label(data) + "_", dir=base))
@@ -95,6 +99,8 @@ def main(operation, selection):
             except (OSError, RuntimeError, ValueError) as error:
                 print(f"{job['id']} failed. {error}", file=sys.stderr)
         report(data, Path(temp), out)
+    if covered:
+        record(covered, out)
 
 
 if __name__ == "__main__":

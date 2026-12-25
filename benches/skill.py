@@ -1,7 +1,9 @@
 """Check the migration skill against this `sr`. Each command that its files name must exist, with its options. The commands of
-the procedure must also work in a real repository."""
+the procedure must also work in a real repository. `check` asks if the last agent run still counts."""
 import json
 import re
+import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -11,11 +13,37 @@ from migration import twin
 from project_worker import ENV, SR, XTASK, checkout, execute
 
 SKILL = ROOT / "skills/subrosa-migrate"
+# The Git reference of the last agent run that passed. It stays in the repository of the release Mac.
+RECORD = "refs/skill"
 PROJECT = "github:BurntSushi/ripgrep"
 # The commands of SKILL.md in an order that one checkout allows. The last one replaces `sr import`, so it has its own checkout.
 STEPS = ("help <command>", "explain <code>", "--format json --version", "skill install", "--format json import --check",
          "build", "--format json test", "import", "export", "check", "fix", "clean", "--format json report <code>",
          "import --apply-fixes")
+
+
+def inputs():
+    """What decides an agent run: the skill, and each file that an import and an export write in the pinned repositories."""
+    found = [*(ROOT / "target/dist/results").rglob("trees.txt")]
+    if len(found) != 1 or execute(["git", "status", "--porcelain", SKILL]):
+        raise ValueError("Commit the skill and start `cargo xtask release` first. It collects the results of the migration check")
+    return f"skill {execute(['git', 'rev-parse', 'HEAD:skills/subrosa-migrate'])}\n" + found[0].read_text(encoding="utf-8")
+
+
+def record(covered, out):
+    """Keep the inputs of an agent run that passed, with its models and its test results."""
+    file = out / "record.txt"
+    models = sorted({model for turn in json.loads((out / "agent.json").read_text(encoding="utf-8")) for model in turn["models"]})
+    file.write_text(f"{covered}{' '.join(models)}\n{(out / 'builds.jsonl').read_text(encoding='utf-8')}", encoding="utf-8")
+    execute(["git", "update-ref", RECORD, execute(["git", "hash-object", "-w", file])])
+
+
+def check():
+    held = subprocess.run(["git", "cat-file", "blob", RECORD], cwd=ROOT, capture_output=True, text=True).stdout.splitlines()
+    changed = dict.fromkeys(line.split()[0] for line in inputs().splitlines() if line not in held)
+    if changed:
+        sys.exit("The last agent run of the migration skill does not cover this release. These inputs changed: " + ", ".join(changed)
+                 + "\nRun `cargo xtask skill` with one of the repositories")
 
 
 def exists(command, surface):
@@ -68,4 +96,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    check() if sys.argv[1:] == ["check"] else main()

@@ -218,6 +218,9 @@ def migrate(tree, root, cargo, sr, run, item, plan):
                 review(root)
                 review(second)
     item["policy_preserved"] = not any("error" in i for i in issues)
+    # The agent run of the migration skill counts until these files change.
+    run(["git", "add", "--all", "--force"], tree)
+    item["tree"] = run(["git", "write-tree"], tree)[1]
     exported = run([cargo, "metadata", "--format-version", "1", "--all-features", "--locked"], root, "read export", issues)
     if exported is None:
         return

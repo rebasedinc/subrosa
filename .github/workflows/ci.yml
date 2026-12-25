@@ -130,8 +130,7 @@ jobs:
           fi
           run=true
           if [[ -n "$BASE" ]] && git diff --quiet --no-renames "$BASE" HEAD -- . \
-            ':(exclude)assets/*.cast.gz' ':(exclude)assets/subrosa-demo.*' \
-            ':(exclude)benchmarks/'; then
+            ':(exclude)assets/subrosa-demo.*' ':(exclude)benchmarks/'; then
             run=false
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"

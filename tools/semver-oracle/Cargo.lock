@@ -48,9 +48,8 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 [[package]]
 name = "rsasync"
 version = "0.1.0-alpha.2"
-source = "git+https://github.com/loadingalias/rsasync?branch=main#599333c5da63aba49ece74b5940565b0513c884b"
+source = "git+https://github.com/loadingalias/rsasync?branch=main#96df3ef549d9cc29dc65d93e432022658cf1242e"
 dependencies = [
- "rsnetwork-udp",
  "rstypes",
 ]
 
@@ -85,14 +84,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "rsnetwork-udp"
-version = "0.1.0-alpha.2"
-source = "git+https://github.com/loadingalias/rsasync?branch=main#599333c5da63aba49ece74b5940565b0513c884b"
-
-[[package]]
 name = "rstypes"
 version = "0.1.0-alpha.2"
-source = "git+https://github.com/loadingalias/rsasync?branch=main#599333c5da63aba49ece74b5940565b0513c884b"
+source = "git+https://github.com/loadingalias/rsasync?branch=main#96df3ef549d9cc29dc65d93e432022658cf1242e"
 
 [[package]]
 name = "rustls"

@@ -5789,12 +5789,14 @@ fn a_unit_of_rustix_on_the_host_calls_the_c_library() {
 }
 
 /// Contract: the key of a compile holds its source files and the kind of each module's alternative path. rustc checks
-/// `m/mod.rs` beside `m.rs`, and `n.rs` beside `n/mod.rs`. An untraced compile, one without proc macros or links, keys
-/// them from its dep-info. A traced one, as the compile of a binary, takes them from the lookups of rustc in its
-/// trace, and files of the host beside them, so only the entries of the package count. A second file of a module
-/// compiles the crate again. Catches missing alternative module paths in untraced keys, and a trace that drops the
-/// lookup of a path that rustc did not find. Those keys can retain results impossible in clean builds. Oracle: rustc
-/// reports E0761 when both module files exist, per the Rust reference.
+/// `m/mod.rs` beside `m.rs`, and `n.rs` beside `n/mod.rs`. A compile that needs no trace, one without proc macros or
+/// links, keys them from its dep-info, and nothing else. The trace of an outer run adds nothing: `sr test` traces each
+/// build that a test starts, and that build must be the one of a user. Another compile, as that of a binary, takes them
+/// from the lookups of rustc in its trace, and files of the host beside them, so only the entries of the package count.
+/// A second file of a module compiles the crate again. Catches missing alternative module paths in untraced keys, and a
+/// trace that drops the lookup of a path that rustc did not find. Those keys can retain results impossible in clean
+/// builds. Catches also a build inside `sr test` that keys files of the host. Oracle: rustc reports E0761 when both
+/// module files exist, per the Rust reference.
 #[test]
 fn a_compile_keys_the_other_file_of_each_module() {
     let files = [
@@ -5835,7 +5837,7 @@ fn a_compile_keys_the_other_file_of_each_module() {
         file("plain/src/n.rs", Look::Kind, false),
         file("plain/src/n/mod.rs", Look::Content, true),
     ];
-    assert_eq!(observed(0, "plain/"), expected);
+    assert_eq!(observed(0, ""), expected);
     let expected = [
         file("app/src/k.rs", Look::Content, true),
         file("app/src/k/mod.rs", Look::Kind, false),

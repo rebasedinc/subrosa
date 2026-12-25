@@ -3360,10 +3360,10 @@ impl Exec<'_> {
                 env.push((name, value));
             }
         }
-        let mut trace = if enforced {
-            None
-        } else {
-            self.trace(cx, index, miss, &info.paths).await?
+        // The tracer of an outer run traces each compile. The inputs of the build stay those of a build with no outer run.
+        let mut trace = match enforced {
+            true => None,
+            false => (self.trace(cx, index, miss, &info.paths).await?).filter(|_| self.needs_trace(index)),
         };
         let top = self.checkout(cx).await;
         // Each file of dep-info by its observed name, in the order of rustc: the root of the crate comes first. `rank`

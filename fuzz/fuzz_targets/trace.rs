@@ -4,7 +4,7 @@
 
 use std::net::SocketAddr;
 
-use subrosa::format::trace::{self, Event, Joined, Record, parse};
+use subrosa::format::trace::{self, Event, FileQuery, Joined, Record, Start, parse};
 
 fn run(data: &[u8]) {
     let backend = std::path::Path::new("/backend");
@@ -22,8 +22,24 @@ fn run(data: &[u8]) {
 }
 
 /// `record` in the form of the tracer: its header, then a frame for each event. An event is a tag byte, then each field
-/// with a NUL byte after it, or the fixed fields of a socket event, each number little-endian.
+/// with a NUL byte after it, or the fixed fields of a socket event, each number little-endian. The patterns name each
+/// field, so that a new field of the format does not compile until this function writes it.
 fn write(record: &Record<'_>) -> Vec<u8> {
+    let Record {
+        program,
+        events: read,
+        process,
+        missed,
+        unverified,
+        refusal,
+        unsampled,
+        clock,
+        entropy,
+        environ,
+        place,
+        loaded,
+        unattributed,
+    } = record;
     let text = |tag: u8, fields: &[&[u8]]| {
         let mut event = vec![tag];
         for field in fields {
@@ -32,8 +48,26 @@ fn write(record: &Record<'_>) -> Vec<u8> {
         }
         event
     };
-    let mut events = vec![text(b'H', &[b"0", record.program])];
-    for each in &record.events {
+    let mut events = vec![text(b'H', &[b"0", program])];
+    if let Some((query, path)) = refusal {
+        let FileQuery {
+            api,
+            class,
+            status,
+            capacity,
+            flags,
+        } = query;
+        let mut event = vec![b'g', *api as u8];
+        event.extend(
+            [class, status, capacity, flags]
+                .into_iter()
+                .flat_map(|word| word.to_le_bytes()),
+        );
+        event.extend_from_slice(path);
+        event.push(0);
+        events.push(event);
+    }
+    for each in read {
         events.push(match each {
             Event::Read(path) => text(b'R', &[path]),
             Event::Held(held, path) => [
@@ -95,11 +129,19 @@ fn write(record: &Record<'_>) -> Vec<u8> {
             Event::Closed(socket, time) => [&b"B"[..], &socket.to_le_bytes(), &time.to_le_bytes()].concat(),
             Event::Peer(process, start) => [&b"M"[..], &process.to_le_bytes(), &start.to_le_bytes()].concat(),
             Event::Searched(name) => text(b'Q', &[name]),
-            Event::Start(start) => {
-                let count = start.args.len().to_string();
-                let mut fields = vec![start.token, start.dir, start.program, count.as_bytes()];
-                fields.extend(start.args.iter().copied());
-                text(if start.replaced { b'X' } else { b'P' }, &fields)
+            Event::Start(Start {
+                token,
+                dir,
+                program,
+                args,
+                interpreter,
+                replaced,
+            }) => {
+                let count = args.len().to_string();
+                let mut fields = vec![*token, dir, program, count.as_bytes()];
+                fields.extend(args);
+                fields.extend(interpreter);
+                text(if *replaced { b'X' } else { b'P' }, &fields)
             }
             Event::Failed(token) => text(b'F', &[token]),
             Event::Took(name) => text(b'C', &[name]),
@@ -113,20 +155,20 @@ fn write(record: &Record<'_>) -> Vec<u8> {
         .flat_map(|event| trace::frame(event).expect("each event of a record fits a frame"))
         .collect();
     let flags = [
-        (record.missed, trace::GAP),
-        (record.unverified, trace::UNVERIFIED),
-        (record.unsampled, trace::UNSAMPLED),
-        (record.clock, trace::CLOCK),
-        (record.entropy, trace::ENTROPY),
-        (record.environ, trace::ENVIRON),
-        (record.place, trace::PLACE),
-        (record.loaded, trace::LOADED),
-        (record.unattributed, trace::UNATTRIBUTED),
+        (missed, trace::GAP),
+        (unverified, trace::UNVERIFIED),
+        (unsampled, trace::UNSAMPLED),
+        (clock, trace::CLOCK),
+        (entropy, trace::ENTROPY),
+        (environ, trace::ENVIRON),
+        (place, trace::PLACE),
+        (loaded, trace::LOADED),
+        (unattributed, trace::UNATTRIBUTED),
     ]
     .into_iter()
-    .filter(|&(set, _)| set)
+    .filter(|&(&set, _)| set)
     .fold(0, |flags, (_, flag)| flags | flag);
-    let header = trace::header(trace::HEADER + frames.len(), flags, record.process);
+    let header = trace::header(trace::HEADER + frames.len(), flags, *process);
     [&header[..], &frames].concat()
 }
 

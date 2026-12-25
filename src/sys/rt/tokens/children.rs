@@ -388,7 +388,11 @@ impl Token {
         );
         if let Some(flags) = child.jobserver.flags() {
             result.push(("MAKEFLAGS".into(), flags.into()));
-            result.push(("CARGO_MAKEFLAGS".into(), flags.into()));
+            // As in Cargo, only rustc and build scripts get `CARGO_MAKEFLAGS`. A client reads it first, and `make` does not
+            // replace it. So the children of a `make` that a test starts would wait for a token of this jobserver.
+            if environment.iter().any(|(name, _)| name == "CARGO_MAKEFLAGS") {
+                result.push(("CARGO_MAKEFLAGS".into(), flags.into()));
+            }
         }
         result.push((variable.into(), child.scope.dir.clone().into_os_string()));
         // A nested subrosa joins the admission root of its caller, where its scope is.

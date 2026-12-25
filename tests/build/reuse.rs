@@ -1776,6 +1776,9 @@ fn a_mixed_failure_reports_the_reused_pass() {
 }
 
 /// A test sees an empty wrapper and its own jobserver. The caller's copies cannot invalidate a pass.
+/// It sees that jobserver in `MAKEFLAGS` alone, which a nested `make` replaces for its children. Catches a
+/// `CARGO_MAKEFLAGS` that these children read first, so that they wait for a token that never comes. Oracle: the order in
+/// which the `jobserver` crate reads the variables, and `cargo test`, which gives a test neither.
 #[test]
 fn only_effective_test_inputs_invalidate_an_enumeration() {
     let scratch = reuse_cases(
@@ -1784,9 +1787,9 @@ fn only_effective_test_inputs_invalidate_an_enumeration() {
 #[test] fn effective() {
     let vars: Vec<_> = std::env::vars_os().collect();
     assert!(vars.iter().any(|(name, value)| name == "RUSTC_WRAPPER" && value.is_empty()));
-    assert!(vars.iter().all(|(name, value)| {
-        !(name == "MAKEFLAGS" || name == "CARGO_MAKEFLAGS") || !value.to_string_lossy().starts_with("caller")
-    }));
+    let flags = |wanted: &str| vars.iter().find(|(name, _)| name == wanted).map(|(_, value)| value.to_string_lossy());
+    assert!(!flags("MAKEFLAGS").unwrap().starts_with("caller"));
+    assert_eq!(flags("CARGO_MAKEFLAGS"), None);
 }
 "#,
     );

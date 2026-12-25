@@ -1166,8 +1166,7 @@ pub(crate) fn start_case(
     let (read, write) = std::io::pipe()?;
     let fds = [read.as_raw_fd(), write.as_raw_fd()];
     host::inherit(fds)?;
-    let flags = host::flags(fds);
-    command.env("MAKEFLAGS", &flags).env("CARGO_MAKEFLAGS", flags);
+    command.env("MAKEFLAGS", host::flags(fds));
     Ok((read, write))
 }
 

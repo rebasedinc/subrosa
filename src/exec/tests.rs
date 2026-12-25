@@ -217,7 +217,8 @@ fn outputs(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The CLI binary beside the test executables, or in `target/debug` of this package.
+/// The newest CLI binary beside the test executables, or in `target/debug` of this package. The unit part of the gate
+/// builds only the latter, so an earlier commit can have left the former.
 /// A Mac embedding test registers its real linker entry.
 pub(super) fn program() -> PathBuf {
     let test = std::env::current_exe().unwrap();
@@ -225,7 +226,8 @@ pub(super) fn program() -> PathBuf {
     let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug").join(&name);
     (test.ancestors().map(|parent| parent.join(&name)))
         .chain([built])
-        .find(|program| program.is_file())
+        .filter(|program| program.is_file())
+        .max_by_key(|program| fs::metadata(program).unwrap().modified().unwrap())
         .unwrap_or_else(|| panic!("no CLI binary beside {}, and none in `target/debug`", test.display()))
 }
 

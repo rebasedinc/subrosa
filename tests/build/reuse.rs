@@ -2261,11 +2261,12 @@ fn own_machine_the_next_command_removes_the_records_of_a_killed_one() {
     let child = scratch.command(&["test"]).stdout(std::process::Stdio::null()).spawn();
     let mut child = super::reaped::Reaped(Some(child.unwrap()));
     super::await_file(&name, child.0.as_mut().unwrap(), &name);
+    // After the kill, the command of another test can be the next one.
+    let left = records();
+    assert!(left.is_dir(), "{}", left.display());
     let mut killed = child.0.take().unwrap();
     killed.kill().unwrap();
     killed.wait().unwrap();
-    let left = records();
-    assert!(left.is_dir(), "{}", left.display());
     gate.unlock().unwrap();
     let output = scratch.sr(&["test"]);
     assert_eq!(

@@ -168,8 +168,10 @@ fn selection(selector: &str) -> Result<(), String> {
                 .url
                 .trim_start_matches("https://github.com/")
                 .trim_end_matches(".git");
-            // A free machine cannot build the others in the time of a check. On Windows, their copies alone take too long.
+            // A free machine cannot build the others in the time of a check. On Windows, their copies alone take too long,
+            // and neither tool builds axum, because its examples link `libpq`.
             let plan = match project.oracle {
+                _ if cfg!(windows) && project.name == "axum" => continue,
                 Oracle::Build(_) => "",
                 _ if cfg!(windows) => continue,
                 _ => " plan",

@@ -915,6 +915,14 @@ impl Tokens {
         Ok(self.run_admitted(token, work).await)
     }
 
+    /// Runs `work` on a helper with no token, and does not wait for it. It runs here when no helper can start. The
+    /// caller bounds the runs that it starts, and the root waits for each one before it exits.
+    pub(crate) fn detach(&self, work: impl FnOnce() + Send + 'static) {
+        if let Err(job) = self.helpers.run(Box::new(work)) {
+            job();
+        }
+    }
+
     /// Keep admission until the helper finishes, even if the caller cancels its wait.
     async fn run_admitted<T: Send + 'static>(&self, token: Token, work: impl FnOnce() -> T + Send + 'static) -> T {
         let (done, result) = tokio::sync::oneshot::channel();

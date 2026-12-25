@@ -354,16 +354,18 @@ pub(crate) fn syntax_reason(reason: rsc_syntax::ParseError) -> String {
     }
 }
 
-/// Format an existing tree. The warning SR9004 names each item that keeps its text, because its layout has a defect. The
-/// error is SR8201, or SR9004 when such a defect is in no item. Each label names the bytes of the source.
-pub(crate) fn format_tree<'a>(
-    tree: &'a rsc_syntax::SyntaxTree<'_>,
+/// Format a tree, which leaves the memory before the layout starts. The warning SR9004 names each item that keeps its
+/// text, because its layout has a defect. The error is SR8201, or SR9004 when such a defect is in no item. Each label
+/// names the bytes of the source.
+pub(crate) fn format_tree(
+    tree: rsc_syntax::SyntaxTree<'_>,
     options: rsc_fmt::Options,
-) -> Result<(std::borrow::Cow<'a, [u8]>, Vec<Diagnostic>), Diagnostic> {
+) -> Result<(std::borrow::Cow<'_, [u8]>, Vec<Diagnostic>), Diagnostic> {
     use rsc_fmt::FormatError::{Changed, Syntax, Unqualified};
+    let source = tree.source();
     let reason = |error| match error {
-        Syntax(d) => ("SR8201", d.range.clone(), syntax_reason(d.reason)),
-        Unqualified(range) if range.len() == tree.source().len() => {
+        Syntax(d) => ("SR8201", d.range, syntax_reason(d.reason)),
+        Unqualified(range) if range.len() == source.len() => {
             let reason = "the native formatter has no layout for this source";
             ("SR8201", range, reason.to_owned())
         }

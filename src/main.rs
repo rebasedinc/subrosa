@@ -38,6 +38,10 @@ fn main() -> ExitCode {
     if let Some(code) = subrosa::view::cargo::serve(&args) {
         return ExitCode::from(code);
     }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if args.first().is_some_and(|command| command == "fmt") {
+        subrosa::sys::small_heaps();
+    }
     cli::report_panics();
     let runtime = match Runtime::for_machine() {
         Ok(runtime) => runtime,

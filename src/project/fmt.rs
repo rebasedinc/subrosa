@@ -2,7 +2,8 @@
 //! settings of the nearest rustfmt configuration up to the root. It runs where `[format] engine` selects `native`.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -27,10 +28,11 @@ use crate::{
 
 /// The files of one project that one check reads at most.
 const FILES: usize = 100_000;
-/// The bytes of the files that one batch of layouts holds at once.
-const BATCH: usize = 64 << 20;
-/// The most threads of a check. The heap of a thread keeps the memory of its largest file. With a thread for each CPU of a
-/// host with 16 CPUs, a check of a large project took more memory than rustfmt.
+/// A check reads its next file while the files that wait for a layout or get one have fewer bytes. A layout takes up to
+/// 11 times the bytes of its file, so this also bounds the large files that the threads format at once.
+const AHEAD: usize = 4 << 20;
+/// The most threads of a check. They take no slot of the machine: a check of a large project takes less than a second,
+/// and a person who formats during a build would wait for one.
 const THREADS: usize = 6;
 
 /// The native check of each crate root of a project.
@@ -63,6 +65,9 @@ pub(crate) struct Checked;
 /// The formatted text of a file that drifts, and the hunks of its diff.
 type Drift = Option<(String, Vec<(usize, String)>)>;
 
+/// The drift of a file, the child files that its declarations select, and its reports.
+type Layout = (Drift, Children, Vec<Diagnostic>);
+
 /// What the check of one file gave.
 #[derive(Clone, Debug)]
 pub(crate) struct File {
@@ -89,7 +94,7 @@ impl Query for Checked {
     type Key = ((PathBuf, PathBuf), PathBuf, B3);
     type Value = File;
 
-    // Only `Natively` formats, a batch at a time. It replaces this record after one of its reads changes.
+    // Only `Natively` formats, several files at a time. It replaces this record after one of its reads changes.
     async fn compute(_: &mut Cx<'_>, _: &Self::Key) -> Result<File, Failure> {
         Err(Vec::new())
     }
@@ -199,35 +204,55 @@ impl Query for Natively {
     }
 }
 
-/// The check of each file that `level` reaches, a level of the module tree at a time. A file keeps its record while
-/// none of its reads change. The others of a level are read, then formatted together. A module file that does not exist
-/// has no check. A crate root that does not exist has an error.
+/// The check of each file that the crate roots `waiting` reach through their declarations. A file keeps its record
+/// while none of its reads change. The others are read here, less than [`AHEAD`] before their layout, so the check
+/// holds the texts of a few files and not of the project. A module file that does not exist has no check. A crate root
+/// that does not exist has an error.
 async fn check_all(
     cx: &mut Cx<'_>,
-    mut level: Vec<Pending>,
+    mut waiting: VecDeque<Pending>,
 ) -> Result<BTreeMap<<Checked as Query>::Key, File>, Failure> {
-    let mut checked = BTreeMap::new();
-    let mut known = BTreeSet::new();
-    let mut roots = true;
-    while !level.is_empty() {
-        level.retain(|pending| known.insert(pending.key()));
-        if known.len() > FILES {
-            return Err(vec![Diagnostic::error(
-                "SR8201",
-                format!("more than {FILES} files to format"),
-            )]);
-        }
-        let (mut batch, mut bytes) = (Vec::new(), 0);
-        for pending in &level {
+    let jobs = (cx.lent::<Report>().map(|report| report.jobs)).unwrap_or_else(|| cx.runtime().tokens().count());
+    let most = jobs.clamp(1, THREADS);
+    let queue = Arc::new(rt::Mutex::new(Queue::default()));
+    let (done, mut results) = rt::channel();
+    let done = Arc::new(done);
+    let roots = waiting.len();
+    let (mut checked, mut known) = (BTreeMap::new(), BTreeSet::new());
+    // The bytes of the files that have no result yet, and one for each of these files.
+    let mut ahead = 0;
+    while ahead > 0 || !waiting.is_empty() {
+        let (pending, file) = if ahead < AHEAD
+            && let Some(pending) = waiting.pop_front()
+        {
             let key = pending.key();
-            if let Some(saved) = cx.recall::<Checked>(&key, |_| true).await? {
-                checked.insert(key, (*saved).clone());
+            if !known.insert(key.clone()) {
                 continue;
             }
-            let Some((digest, source)) = cx.take_hashed(&pending.path()).await? else {
-                if !roots {
-                    continue;
+            if known.len() > FILES {
+                return Err(vec![Diagnostic::error(
+                    "SR8201",
+                    format!("more than {FILES} files to format"),
+                )]);
+            }
+            if let Some(saved) = cx.recall::<Checked>(&key, |_| true).await? {
+                (pending, (*saved).clone())
+            } else if let Some((digest, source)) = cx.take_hashed(&pending.path()).await? {
+                let sources = cx.get::<RustSources>(&pending.package).await?;
+                ahead += source.len() + 1;
+                let start = {
+                    let mut queue = queue.lock();
+                    queue.files.push_back((pending, digest, source, sources));
+                    let start = queue.threads < most;
+                    queue.threads += usize::from(start);
+                    start
+                };
+                if start {
+                    let (queue, done) = (Arc::clone(&queue), Arc::clone(&done));
+                    cx.runtime().tokens().detach(move || format_files(&queue, &done));
                 }
+                continue;
+            } else if known.len() <= roots {
                 let message = format!("cannot read `{}`", pending.shown());
                 let missing = File {
                     digest: B3::of(b""),
@@ -235,27 +260,31 @@ async fn check_all(
                     children: Vec::new(),
                     reports: vec![Diagnostic::error("SR8201", message)],
                 };
-                checked.insert(key, missing);
+                (pending, missing)
+            } else {
                 continue;
-            };
-            let sources = cx.get::<RustSources>(&pending.package).await?;
-            bytes += source.len();
-            batch.push((pending.clone(), digest, source, sources));
-            if bytes >= BATCH {
-                format_batch(cx, std::mem::take(&mut batch), &mut checked).await?;
-                bytes = 0;
             }
-        }
-        if !batch.is_empty() {
-            format_batch(cx, batch, &mut checked).await?;
-        }
+        } else {
+            let (pending, digest, size, result) = results.next().await.expect("this future holds a sender");
+            ahead -= size;
+            let (drift, children, reports) = result.unwrap_or_else(|panic| resume_unwind(panic))?;
+            // The record reads the file and the sources of its package, as the check read them.
+            let since = cx.mark();
+            cx.get::<FileDigest>(&pending.path()).await?;
+            cx.get::<RustSources>(&pending.package).await?;
+            let file = File {
+                digest,
+                drift,
+                children,
+                reports,
+            };
+            cx.remember::<Checked>(&pending.key(), file.clone(), since).await?;
+            (pending, file)
+        };
         // A file outside the root belongs to no edit set of the project.
-        level = (level.iter())
-            .filter_map(|pending| Some((pending, &checked.get(&pending.key())?.children)))
-            .flat_map(|(pending, children)| children.iter().map(|child| pending.child(child)))
-            .filter(|child| !child.shown().starts_with("../"))
-            .collect();
-        roots = false;
+        let children = file.children.iter().map(|child| pending.child(child));
+        waiting.extend(children.filter(|child| !child.shown().starts_with("../")));
+        checked.insert(pending.key(), file);
     }
     Ok(checked)
 }
@@ -263,52 +292,43 @@ async fn check_all(
 /// A file that the check read: what to format, the digest and the bytes of the file, and the sources of its package.
 type Read = (Pending, B3, Arc<rt::Bytes>, Value<Vec<(String, PathBuf)>>);
 
-/// Formats each file of `batch` on at most the threads of the jobs and of [`THREADS`], and keeps the record of each in
-/// `checked` and in the engine.
-async fn format_batch(
-    cx: &mut Cx<'_>,
-    batch: Vec<Read>,
-    checked: &mut BTreeMap<<Checked as Query>::Key, File>,
-) -> Result<(), Failure> {
-    let jobs = (cx.lent::<Report>().map(|report| report.jobs)).unwrap_or_else(|| cx.runtime().tokens().count());
-    let bytes = batch.iter().map(|(_, _, source, _)| source.len()).sum();
-    let (batch, results) = cx
-        .compute(bytes, move || {
-            let results = parallel(&batch, jobs.min(THREADS), |(pending, _, source, sources)| {
-                format_file(pending, source, sources)
-            });
-            (batch, results)
-        })
-        .await;
-    for ((pending, digest, _, _), result) in batch.into_iter().zip(results) {
-        let (drift, children, reports) = result?;
-        // The record reads the file and the sources of its package, as the check read them.
-        let since = cx.mark();
-        cx.get::<FileDigest>(&pending.path()).await?;
-        cx.get::<RustSources>(&pending.package).await?;
-        let file = File {
-            digest,
-            drift,
-            children,
-            reports,
+/// The result of one file: the file, its digest, its bytes and one more, and its layout or the panic of its thread.
+type Done = (Pending, B3, usize, std::thread::Result<Result<Layout, Failure>>);
+
+/// The files that wait for a thread, and the threads that take them.
+#[derive(Default)]
+struct Queue {
+    files: VecDeque<Read>,
+    threads: usize,
+}
+
+/// Formats the next file of `queue` until none waits, and sends each result. So a thread never waits for the root.
+fn format_files(queue: &rt::Mutex<Queue>, done: &rt::Sender<Done>) {
+    loop {
+        let next = {
+            let mut queue = queue.lock();
+            let next = queue.files.pop_front();
+            queue.threads -= usize::from(next.is_none());
+            next
         };
-        let key = pending.key();
-        cx.remember::<Checked>(&key, file.clone(), since).await?;
-        checked.insert(key, file);
+        let Some((pending, digest, source, sources)) = next else {
+            return;
+        };
+        let result = catch_unwind(AssertUnwindSafe(|| format_file(&pending, &source, &sources)));
+        // The root ended early, after an error or an interrupt.
+        if !done.send((pending, digest, source.len() + 1, result)) {
+            return;
+        }
     }
-    Ok(())
 }
 
 /// Parses and formats one file. Gives its drift, the child files that its declarations select, and its reports. A file
 /// with an error has no drift, and its other declarations still select their files.
-fn format_file(
-    pending: &Pending,
-    source: &[u8],
-    sources: &[(String, PathBuf)],
-) -> Result<(Drift, Children, Vec<Diagnostic>), Failure> {
+fn format_file(pending: &Pending, source: &[u8], sources: &[(String, PathBuf)]) -> Result<Layout, Failure> {
     let tree = rsc_syntax::parse(source, project::syntax(pending.edition));
+    let children = declared(&tree, &pending.file, pending.base.clone(), sources)?;
     let shown = pending.shown();
-    let (drift, reports) = match project::format_tree(&tree, pending.options) {
+    let (drift, reports) = match project::format_tree(tree, pending.options) {
         Ok((output, kept)) => {
             let kept = kept.into_iter().map(|report| refused(report, &shown, source));
             let drift = (*output != *source).then(|| {
@@ -320,37 +340,7 @@ fn format_file(
         }
         Err(error) => (None, vec![refused(error, &shown, source)]),
     };
-    let children = declared(&tree, &pending.file, pending.base.clone(), sources)?;
     Ok((drift, children, reports))
-}
-
-/// `check` of each item of `work`, on at most `threads` threads that take the next item when they finish one, in the
-/// order of `work`.
-fn parallel<T: Sync, R: Send>(work: &[T], threads: usize, check: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let threads = threads.min(work.len());
-    if threads <= 1 {
-        return work.iter().map(check).collect();
-    }
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let mut done: Vec<(usize, R)> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut done = Vec::new();
-                    loop {
-                        let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(item) = work.get(at) else { return done };
-                        done.push((at, check(item)));
-                    }
-                })
-            })
-            .collect();
-        (workers.into_iter())
-            .flat_map(|worker| worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
-            .collect()
-    });
-    done.sort_unstable_by_key(|(at, _)| *at);
-    done.into_iter().map(|(_, result)| result).collect()
 }
 
 /// The crate root that holds a file of a project at the root, or a file in a directory. The nearest manifest above it
@@ -467,7 +457,7 @@ pub(crate) async fn format_buffer(
     let name = slashed(path);
     let format = move || {
         let tree = rsc_syntax::parse(&source, edition);
-        project::format_tree(&tree, options)
+        project::format_tree(tree, options)
             .and_then(|(output, kept)| {
                 let copy = budget.read(output.as_ref(), output.len() as u64);
                 let copy = copy.map_err(|error| Diagnostic::error("SR8201", error.to_string()))?;

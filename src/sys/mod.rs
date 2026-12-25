@@ -13,6 +13,19 @@ pub mod rt;
 pub(crate) mod secret;
 pub mod tracer;
 
+/// Keep the heaps of a short command small. Without this, glibc gives each thread a huge page and keeps the memory of
+/// the large blocks that a thread returned. The command calls it before it starts a thread. The programs that it starts
+/// get no huge page either. A host that refuses keeps its defaults, which cost only memory.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub fn small_heaps() {
+    // SAFETY: both calls take numbers and change settings of a process that has one thread.
+    #[expect(unsafe_code, reason = "sets the limits of the allocator")]
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 << 10);
+        libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0);
+    }
+}
+
 /// An ANSI-aware terminal pipe has no console mode. A native console interprets escapes only in virtual terminal mode.
 #[cfg(windows)]
 pub(crate) fn terminal_escapes(stream: &impl std::os::windows::io::AsRawHandle) -> bool {

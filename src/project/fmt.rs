@@ -153,7 +153,7 @@ impl Query for Natively {
         let mut native = Native::default();
         let mut roots = Vec::new();
         for (dir, file, edition, format) in crate_roots(cx, root).await? {
-            let (_, options, warning) = settings(cx, root, &format.path, edition).await?;
+            let (_, options, ignored, warning) = settings(cx, root, &format.path, edition).await?;
             native
                 .warnings
                 .extend(warning.filter(|warning| !native.warnings.contains(warning)));
@@ -166,12 +166,12 @@ impl Query for Natively {
                 options,
                 settings: B3::of(format!("{} {options:?}", edition.as_str()).as_bytes()),
             };
-            roots.push((format, pending));
+            roots.push((format, pending, ignored));
         }
-        let mut checked = check_all(cx, roots.iter().map(|(_, pending)| pending.clone()).collect()).await?;
+        let mut checked = check_all(cx, roots.iter().map(|(_, pending, _)| pending.clone()).collect()).await?;
         // A file that two crate roots declare drifts once, for the first root, as `cargo fmt` prints it.
         let mut seen = BTreeSet::new();
-        for (mut format, pending) in roots {
+        for (mut format, pending, ignored) in roots {
             let mut diff = String::new();
             let mut stack = vec![pending];
             while let Some(pending) = stack.pop() {
@@ -180,9 +180,12 @@ impl Query for Natively {
                     continue;
                 }
                 // A path attribute can name a file that does not exist, for example one that a build writes.
-                let Some(file) = checked.remove(&pending.key()) else {
+                let Some(mut file) = checked.remove(&pending.key()) else {
                     continue;
                 };
+                if ignored.takes(&pending.path()) {
+                    (file.drift, file.reports) = (None, Vec::new());
+                }
                 if let Some((text, hunks)) = file.drift {
                     diff.push_str(&titled(&shown, &hunks));
                     native.files.push((shown, file.digest, text));
@@ -390,6 +393,64 @@ pub(crate) fn for_member(
     Ok((Edition::parse(&format.edition).expect("the edition of a crate"), format))
 }
 
+/// The files that keep their text: those that the patterns of the key `ignore` take, as a `.gitignore` in the directory of
+/// the configuration.
+#[derive(Debug, Default)]
+pub(crate) struct Ignored {
+    pub(crate) dir: PathBuf,
+    pub(crate) patterns: Vec<String>,
+}
+
+impl Ignored {
+    /// Whether the file `path` keeps its text. As in rustfmt, the last pattern that matches the file decides, or else the
+    /// last one that matches the nearest directory above it.
+    pub(crate) fn takes(&self, path: &Path) -> bool {
+        let Ok(path) = path.strip_prefix(&self.dir) else {
+            return false;
+        };
+        let verdict = |place: &Path| {
+            let names = slashed(place);
+            self.patterns.iter().rev().find_map(|pattern| {
+                let (pattern, ignores) =
+                    (pattern.strip_prefix('!')).map_or((&**pattern, true), |pattern| (pattern, false));
+                let (pattern, dir) = (pattern.strip_suffix('/')).map_or((pattern, false), |pattern| (pattern, true));
+                ((!dir || place != path) && spans(pattern, &names)).then_some(ignores)
+            })
+        };
+        path.ancestors().find_map(verdict).unwrap_or(false)
+    }
+}
+
+/// Whether `pattern` matches the whole of `path`, both with `/`. The name `**` stands for any number of names, and at the
+/// end for at least one. A pattern with no `/` matches the last name of the path.
+fn spans(pattern: &str, path: &str) -> bool {
+    let end = pattern.ends_with("/**").then_some("*");
+    let mut names = pattern.strip_prefix('/').unwrap_or(pattern).split('/').chain(end);
+    let mut path = path.split('/');
+    // The names behind the last `**`, and the part of the path that they have to match. Each mismatch makes it shorter.
+    let mut resume = (!pattern.contains('/')).then(|| (names.clone(), path.clone()));
+    loop {
+        let rest = path.clone();
+        match (names.next(), path.next()) {
+            (None, None) => return true,
+            (Some("**"), _) => {
+                resume = Some((names.clone(), rest.clone()));
+                path = rest;
+            }
+            (Some(name), Some(at)) if project::import::glob(name, at) => {}
+            _ => {
+                let Some((after, rest)) = &mut resume else {
+                    return false;
+                };
+                if rest.next().is_none() {
+                    return false;
+                }
+                (names, path) = (after.clone(), rest.clone());
+            }
+        }
+    }
+}
+
 type CrateRoot = (PathBuf, PathBuf, Edition, Format);
 
 /// The settings of the crate root `shown`, relative to the root, with `/`: the nearest rustfmt configuration from its
@@ -451,8 +512,9 @@ fn append_roots(names: &Names, (dir, package, crates): (&Path, Sym, &[Crate]), r
 pub(crate) async fn format_buffer(
     runtime: &rt::Context,
     (path, source): (&Path, Vec<u8>),
-    (edition, options, warning): FormatSettings,
+    (edition, mut options, ignored, warning): FormatSettings,
 ) -> Result<(rt::Bytes, Vec<Diagnostic>), Failure> {
+    options.disable_all_formatting |= ignored.takes(path);
     let budget = runtime.buffers().clone();
     let name = slashed(path);
     let format = move || {

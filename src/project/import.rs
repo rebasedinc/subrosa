@@ -18,8 +18,8 @@ use census::{TRYBUILD, census, comments_of, fact_line};
 pub(crate) use census::{UPDATE_JOB, dependabot, schedule};
 pub(crate) use compare::compare;
 pub(crate) use members::FUZZ;
-use members::{APART, Member, glob, outside};
-pub(in crate::project) use members::{CargoMember, CargoMembership, apart};
+use members::{APART, Member, outside};
+pub(in crate::project) use members::{CargoMember, CargoMembership, apart, glob};
 #[cfg(feature = "toolchain")]
 pub(in crate::project) use package::flag_sources;
 use package::{flagged, lints_text, package_text};

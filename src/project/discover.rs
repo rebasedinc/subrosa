@@ -10,7 +10,7 @@ use std::{
     sync::Arc,
 };
 
-use super::{Crate, CrateKind, Edition, Manifest, Role, Root, Source, read::is_crate_name};
+use super::{Crate, CrateKind, Edition, Manifest, Role, Root, Source, fmt::Ignored, read::is_crate_name};
 use crate::{
     diagnostic::Diagnostic,
     engine::{
@@ -1037,9 +1037,9 @@ pub(crate) const RUSTFMT: ToolConfig = ToolConfig {
     note: "subrosa formats each crate with the nearest configuration from the directory of its root up to the root",
 };
 
-/// What the nearest rustfmt configuration gives a file: the edition, the options, and SR8203 for the keys without an
-/// effect.
-pub(crate) type FormatSettings = (rsc_syntax::Edition, rsc_fmt::Options, Option<Diagnostic>);
+/// What the nearest rustfmt configuration gives a file: the edition, the options, the files that keep their text, and
+/// SR8203 for the keys without an effect.
+pub(crate) type FormatSettings = (rsc_syntax::Edition, rsc_fmt::Options, Ignored, Option<Diagnostic>);
 
 /// The settings of the native formatter for the file `path`, whose directory is `start`, or for a file in the directory
 /// `path`. `None` when the project of the file selects rustfmt.
@@ -1063,15 +1063,15 @@ pub(crate) async fn buffer_settings(
 
 /// The settings of a file of the crate edition `edition` from the nearest rustfmt configuration in `dirs`, for a
 /// project whose toolchain is a nightly when `nightly` holds. As `cargo fmt`, a crate ignores the key `edition`. A file
-/// with no crate takes the edition of that key, else Rust 2024. SR8202 names each key that the native formatter does
-/// not read, and the way to give up that key.
+/// with no crate takes the edition of that key, else Rust 2024. The nightly key `ignore` counts with each toolchain.
+/// SR8202 names each key that the native formatter does not read, and the way to give up that key.
 pub(crate) async fn format_settings<'d>(
     cx: &mut impl Reads,
     dirs: impl Iterator<Item = &'d Path>,
     (edition, nightly): (Option<rsc_syntax::Edition>, bool),
 ) -> Result<FormatSettings, Failure> {
     let mut settings = rsc_fmt::Settings::new(nightly);
-    let mut warning = None;
+    let (mut ignored, mut warning) = (Ignored::default(), None);
     for dir in dirs {
         let Some(path) = RUSTFMT.at_root(cx, dir).await? else {
             continue;
@@ -1084,6 +1084,18 @@ pub(crate) async fn format_settings<'d>(
         let doc = parse(&file, source).map_err(|error| vec![error])?;
         let mut refused = Vec::new();
         for (key, node) in doc.entries(doc.root()) {
+            let text = |item: &toml::Node<'_>| match &item.value {
+                toml::Value::String(text) => Some(text.to_string()),
+                _ => None,
+            };
+            if key.name == "ignore"
+                && let toml::Value::Array(list) = &node.value
+                && let Some(patterns) = doc.items(list).map(text).collect()
+            {
+                let dir = dir.to_owned();
+                ignored = Ignored { dir, patterns };
+                continue;
+            }
             let value = match &node.value {
                 toml::Value::Boolean(value) => rsc_fmt::Value::Flag(*value),
                 toml::Value::Integer(value) => rsc_fmt::Value::Number(*value),
@@ -1099,11 +1111,11 @@ pub(crate) async fn format_settings<'d>(
             match settings.set(&key.name, value) {
                 // rustfmt prints a line for each key and each crate root. One warning names all keys of the file.
                 Err(reason) if reason.is_warning() => {
-                    let ignored = warning.unwrap_or_else(|| {
+                    let first = warning.unwrap_or_else(|| {
                         Diagnostic::warning("SR8203", format!("`{file}` has keys without an effect"))
-                            .help("correct or remove an unknown key, and keep a nightly key only for a nightly rustfmt")
+                            .help("correct or remove an unknown key, and keep each other key only for rustfmt")
                     });
-                    warning = Some(ignored.note(format!("`{}` {reason}", key.name)));
+                    warning = Some(first.note(format!("`{}` {reason}", key.name)));
                 }
                 Err(reason) => refused.push(migration(reason, report(&reason.to_string()))),
                 Ok(()) => {}
@@ -1117,7 +1129,7 @@ pub(crate) async fn format_settings<'d>(
     let edition = edition
         .or_else(|| settings.edition())
         .unwrap_or(rsc_syntax::Edition::E2024);
-    Ok((edition, settings.options(edition), warning))
+    Ok((edition, settings.options(edition), ignored, warning))
 }
 
 /// The way to give up a key that the native formatter does not read, in `report`.

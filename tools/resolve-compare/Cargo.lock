@@ -3042,7 +3042,7 @@ dependencies = [
 [[package]]
 name = "rsc-fmt"
 version = "0.1.0"
-source = "git+https://github.com/rebasedinc/rsc?branch=main#2125ce908eb9063db046da01d80bf1344bfd582e"
+source = "git+https://github.com/rebasedinc/rsc?branch=main#e28d0f225b6c478e26b0c9c863f794e262b6faec"
 dependencies = [
  "rsc-syntax",
 ]
@@ -3050,7 +3050,7 @@ dependencies = [
 [[package]]
 name = "rsc-syntax"
 version = "0.1.0"
-source = "git+https://github.com/rebasedinc/rsc?branch=main#2125ce908eb9063db046da01d80bf1344bfd582e"
+source = "git+https://github.com/rebasedinc/rsc?branch=main#e28d0f225b6c478e26b0c9c863f794e262b6faec"
 
 [[package]]
 name = "rscrypto"

@@ -57,7 +57,7 @@ The edit covers complete items, statements, fields and match arms, so it can sta
 In Neovim, `gq` then wraps no comment. Use `gw` to wrap one.
 
 To try the native formatter (preview), set `engine = "native"` under `[format]` in the root `subrosa.toml`.
-It needs no rustfmt and reads the stable settings of `rustfmt.toml`. The nightly settings `imports_granularity` and `group_imports` work with each toolchain.
+It needs no rustfmt and reads `rustfmt.toml`. Many nightly settings work with a stable toolchain too, for example `imports_granularity`, `wrap_comments`, `format_code_in_doc_comments` and `ignore`.
 `SR8202` names a setting that it does not support and gives the next step.
 
 ## Format with rust-analyzer
@@ -83,6 +83,7 @@ rust-analyzer starts the command in the directory of the file. `.` therefore sel
 - If a save changes nothing, run `sr fmt --check` in the terminal. It gives the reason, such as a syntax error or `SR8202`.
 - In a Cargo project without a `subrosa.toml`, the command gives an error (`SR1010`). So keep this setting out of your personal settings.
 - With this setting, rust-analyzer does not format a selection. `sr lsp` does.
+- The command does not get the name of the file, so it also formats a file that `ignore` names. `sr lsp` keeps the text.
 - A `rust-analyzer.toml` does not replace the setting. Until the project is loaded, rust-analyzer ignores it and runs rustfmt.
 
 ## Limits of the preview

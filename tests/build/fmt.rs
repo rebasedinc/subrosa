@@ -646,10 +646,61 @@ fn a_warm_native_check_reads_only_the_changed_files() {
     assert_eq!((code, reports, read - found, computed), (Some(1), [0, 0], 2, true));
 }
 
+/// Contract: a file that the nightly key `ignore` takes keeps its text in `sr fmt` and `sr fmt --stdin`, also with a
+/// syntax error and on a stable toolchain. Its child modules get their layout. The patterns are those of a `.gitignore`
+/// in the directory of the configuration. Catches a pattern that takes too much or too little, an ignored file that hides
+/// its children or stops the check, and a key that a stable toolchain loses. Oracle: the files that the pinned nightly
+/// rustfmt lists for each configuration. With `!`, it gives one of two results by chance, and Git gives the one here.
+#[test]
+fn a_file_that_ignore_takes_keeps_its_text() {
+    let scratch = Scratch::new("fmt-ignore");
+    scratch.root(&["util"], NATIVE);
+    for (file, text) in [
+        ("lib", "mod a;\nmod  out;\n"),
+        ("a", "fn  a() {}\n"),
+        ("out/mod", "mod a;\nmod  deep;\n"),
+        ("out/a", "fn  a() {}\n"),
+        ("out/deep/mod", "mod  z;\n"),
+        ("out/deep/z", "fn  z() {}\n"),
+    ] {
+        scratch.write(&format!("util/src/{file}.rs"), text);
+    }
+    for (patterns, drifts) in [
+        ("'/out'", "lib a out/mod out/a out/deep/mod out/deep/z"),
+        ("'out/'", "lib a"),
+        ("'src/**/'", "lib a"),
+        ("'src/*.rs'", "out/mod out/a out/deep/mod out/deep/z"),
+        ("'src/**/z.rs'", "lib a out/mod out/a out/deep/mod"),
+        ("'a.rs', '!out/'", "lib out/mod out/deep/mod out/deep/z"),
+        ("'src/out/**', '!a.rs'", "lib a out/a"),
+        ("'/'", ""),
+    ] {
+        scratch.write("util/rustfmt.toml", &format!("ignore = [{patterns}]\n"));
+        let output = scratch.sr(&["fmt", "--check"]);
+        let diff = String::from_utf8(output.stdout).unwrap();
+        let titles = diff.lines().filter_map(|row| row.strip_prefix("Diff in util/src/"));
+        let files: Vec<&str> = titles.map(|title| title.split(".rs:").next().unwrap()).collect();
+        assert_eq!(files.join(" "), drifts, "{patterns}: {diff}");
+    }
+    let broken = "fn  f( {}\n";
+    scratch.write("util/src/a.rs", broken);
+    let output = scratch.sr(&["fmt", "--check"]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut buffer = scratch.command(&["fmt", "--stdin", "util/src/a.rs"]);
+    let (code, text, error) = formatted(&mut buffer, broken.as_bytes());
+    assert_eq!((code, text.as_str()), (Some(0), broken), "{error}");
+}
+
 /// Contract: the settings of rustfmt select the native layout of a buffer. SR8202 names each key that the native
 /// formatter does not read, with the values that it supports and the way to give up the key. Rustfmt ignores an unknown
-/// key and, on a stable toolchain, a nightly key. One warning SR8203 names these keys, and the buffer gets its layout. The
-/// nightly keys `imports_granularity` and `group_imports` count with each toolchain.
+/// key and, on a stable toolchain, a nightly key. One warning SR8203 names these keys, and the buffer gets its layout.
+/// Nightly keys such as `imports_granularity` count with each toolchain. A key for a report of rustfmt changes no layout,
+/// so it gives the warning too.
 /// Catches a value that does not reach the layout, a key that hides behind another one, a key without a next step, a
 /// nightly key that stops a stable project, one that a nightly project loses with only a warning, and imports that need a
 /// nightly toolchain. Oracle: pinned rustfmt, a nightly, gives each expected text, and it reads value names without regard
@@ -697,7 +748,6 @@ fn sr_fmt_stdin_reads_the_settings_of_rustfmt() {
     // No project names a toolchain for this buffer, so it counts as stable.
     let ignored = [
         ("indent_style = 'Visual'", "has an effect only with a nightly toolchain"),
-        ("wrap_comments = true", "has an effect only with a nightly toolchain"),
         ("widths = 1", "is not an option of rustfmt 1.12.0"),
     ];
     fs::write(
@@ -730,8 +780,8 @@ fn sr_fmt_stdin_reads_the_settings_of_rustfmt() {
             "remove the key to take the native layout",
         ),
         (
-            "wrap_comments = true",
-            "`false` for the native formatter",
+            "float_literal_trailing_zero = 'Never'",
+            "`\"Preserve\"` for the native formatter",
             "run rustfmt with this key once more",
         ),
     ];
@@ -750,6 +800,12 @@ fn sr_fmt_stdin_reads_the_settings_of_rustfmt() {
             "{report}"
         );
     }
+    nightly.write("util/rustfmt.toml", "max_width = 120\nerror_on_line_overflow = true\n");
+    let mut command = nightly.command(&["fmt", "--stdin", "util/src/lib.rs"]);
+    let (code, text, error) = formatted(&mut command, vertical.as_bytes());
+    assert_eq!((code, text.as_str()), (Some(0), flat), "{error}");
+    let note = "`error_on_line_overflow` selects a report that the native formatter does not have";
+    assert!(error.contains("warning[SR8203]: ") && error.contains(note), "{error}");
 }
 
 /// Contract: where the root `[lints]` has a `clippy` table, also an empty one, `sr check` runs the

@@ -446,8 +446,9 @@ fn draft_and_saved_bytes_follow_the_negotiated_encoding() {
 
 /// Contract: the editor formats a draft with the rustfmt of the toolchain and the configuration of its crate root, as
 /// `sr fmt` writes the file. A Cargo checkout gets the format of its `cargo fmt`. A draft that does not parse gets the
-/// reason and no edit. The native formatter takes a draft only where `[format] engine` selects it. Catches a draft that
-/// the other engine takes, a configuration that the editor drops, and a reply that says only that rustfmt failed.
+/// reason and no edit. The native formatter takes a draft only where `[format] engine` selects it, and gives no edit for
+/// a file that `ignore` takes. Catches a draft that the other engine takes, a configuration that the editor drops, and a
+/// reply that says only that rustfmt failed.
 /// Oracle: rustfmt starts a row for the brace under `brace_style`, which the native formatter refuses (SR8202). The Rust
 /// reference requires an identifier after `fn`.
 #[test]
@@ -475,11 +476,17 @@ fn a_draft_takes_the_format_that_sr_fmt_writes() {
         server.close();
     }
     project.root(&["util", "app"], NATIVE);
-    let mut server = Server::new(&project);
-    server.initialize("utf-16");
-    let reply = server.formats(&uri(&project, "util/src/lib.rs"), draft);
-    assert!(reply.contains(r#""message":"SR8202: "#), "{reply}");
-    server.close();
+    for (config, result) in [
+        (style, r#""message":"SR8202: "#),
+        ("ignore = ['src/lib.rs']\n", r#""result":[]"#),
+    ] {
+        project.write("util/rustfmt.toml", config);
+        let mut server = Server::new(&project);
+        server.initialize("utf-16");
+        let reply = server.formats(&uri(&project, "util/src/lib.rs"), draft);
+        assert!(reply.contains(result), "{reply}");
+        server.close();
+    }
 }
 
 /// Contract: with each engine, a format of a selection changes only the code that the selection touches, and a format of

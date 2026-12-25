@@ -355,7 +355,7 @@ fn in_class(items: &str, value: char) -> bool {
 }
 
 /// Matches a single Cargo glob segment. A star can resume at each subsequent character.
-pub(super) fn glob(pattern: &str, name: &str) -> bool {
+pub(in crate::project) fn glob(pattern: &str, name: &str) -> bool {
     if !pattern.contains(['?', '[']) {
         return crate::project::glob(pattern, name);
     }

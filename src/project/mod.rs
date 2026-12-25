@@ -2066,6 +2066,17 @@ impl Query for ProjectTools {
     }
 }
 
+/// The draft of the manifest in `dir`. The draft of a member lowers into its package, so it waits for its next reader in
+/// its encoding. The draft of the root serves every package, so it stays decoded.
+async fn lowered(cx: &mut Cx<'_>, root: &Root, dir: &Path) -> Result<Value<Option<Draft>>, Failure> {
+    let key = (root.native(), dir.to_path_buf(), role(root, dir));
+    if dir.as_os_str().is_empty() {
+        cx.get::<Manifest>(&key).await
+    } else {
+        cx.lower::<Manifest>(&key).await
+    }
+}
+
 /// The package name that a manifest declares. `None` for a nested workspace. It
 /// is small, so name lookups stay green when a manifest changes in other
 /// places.
@@ -2078,13 +2089,7 @@ impl Query for PackageName {
     type Value = Option<Sym>;
 
     async fn compute(cx: &mut Cx<'_>, (root, dir): &(Root, PathBuf)) -> Result<Option<Sym>, Failure> {
-        // A member's draft waits for `Resolve` in its encoding. The root's draft serves every package.
-        let key = (root.native(), dir.clone(), role(root, dir));
-        let draft = if dir.as_os_str().is_empty() {
-            cx.get::<Manifest>(&key).await?
-        } else {
-            cx.lower::<Manifest>(&key).await?
-        };
+        let draft = lowered(cx, root, dir).await?;
         draft
             .as_ref()
             .as_ref()
@@ -2711,6 +2716,9 @@ impl Outline {
     }
 }
 
+/// Files that no crate takes, each with the `ui` crate of a case ([`Package::skipped`]).
+type SkippedFiles = Vec<(PathBuf, Option<String>)>;
+
 /// Each file of each package of the project at the root that no crate takes, because its name is not UTF-8, relative to
 /// the root, with the `ui` crate of a case ([`Package::skipped`]). Its value is small, so a warm build reads it and
 /// decodes no package.
@@ -2720,9 +2728,9 @@ pub(crate) struct Skipped;
 impl Query for Skipped {
     const NAME: &'static str = "Skipped";
     type Key = Root;
-    type Value = Vec<(PathBuf, Option<String>)>;
+    type Value = SkippedFiles;
 
-    async fn compute(cx: &mut Cx<'_>, root: &Root) -> Result<Vec<(PathBuf, Option<String>)>, Failure> {
+    async fn compute(cx: &mut Cx<'_>, root: &Root) -> Result<SkippedFiles, Failure> {
         let outline = cx.get::<Load>(root).await?;
         let mut skipped = Vec::new();
         for dir in outline.packages.iter() {
@@ -2783,13 +2791,7 @@ impl Query for Resolve {
     type Value = Package;
 
     async fn compute(cx: &mut Cx<'_>, (root, dir): &(Root, PathBuf)) -> Result<Package, Failure> {
-        // A member's draft lowers into its package. The root's draft serves every package, so it stays decoded.
-        let key = (root.native(), dir.clone(), role(root, dir));
-        let draft = if dir.as_os_str().is_empty() {
-            cx.get::<Manifest>(&key).await?
-        } else {
-            cx.lower::<Manifest>(&key).await?
-        };
+        let draft = lowered(cx, root, dir).await?;
         let Some((draft, package)) = (draft.as_ref().as_ref()).and_then(|draft| Some((draft, draft.package.as_ref()?)))
         else {
             return Err(vec![Diagnostic::error(
@@ -2798,48 +2800,15 @@ impl Query for Resolve {
             )]);
         };
         let mut errors = Vec::new();
-        let (domain, defaults) = if root.workspace {
-            let domain = match cx.get::<DomainOf>(&(root.native(), dir.clone())).await {
-                Ok(domain) => *domain,
-                Err(mut found) => {
-                    errors.append(&mut found);
-                    0
-                }
-            };
-            (domain, Some(cx.get::<Defaults>(&root.native()).await?))
-        } else {
-            (0, None)
-        };
-        let key = (
-            root.dir.join(dir),
-            package.name.clone(),
-            (package.discover.clone(), package.cargo_tests),
-        );
-        let build = (package.uses.iter()).any(|dep| dep.class == DepClass::Build);
-        let layout = match root.deps {
-            true => discover::manifest_layout(cx.names(), &package.name, package.discover.as_deref(), build)
-                .map(|crates| (crates, Vec::new())),
-            false => cx.get::<Layout>(&key).await.map(|layout| (*layout).clone()),
-        };
-        let (crates, skipped) = match layout {
-            Ok(layout) => layout,
-            Err(mut found) => {
-                errors.append(&mut found);
-                return Err(errors);
+        let mut domain = 0;
+        if root.workspace {
+            match cx.get::<DomainOf>(&(root.native(), dir.clone())).await {
+                Ok(found) => domain = *found,
+                Err(mut found) => errors.append(&mut found),
             }
-        };
-        let skipped = skipped.into_iter().map(|path| (path, None)).collect();
-        let none = Fields::default();
+        }
         let mut resolver = Resolver { cx, root, dir, domain };
-        resolver
-            .package(
-                draft,
-                package,
-                (crates, skipped),
-                defaults.as_deref().unwrap_or(&none),
-                errors,
-            )
-            .await
+        resolver.package(draft, package, errors).await
     }
 }
 
@@ -2929,7 +2898,7 @@ impl Resolver<'_, '_> {
         set: &CrateDecl,
         edition: Edition,
         (crates, replaced, errors): (&mut Vec<Crate>, &mut Vec<Replaced>, &mut Vec<Diagnostic>),
-        skipped: &mut Vec<(PathBuf, Option<String>)>,
+        skipped: &mut SkippedFiles,
     ) -> Result<(), Failure> {
         if set.fail.is_empty() && set.pass.is_empty() {
             let message = format!("crate `{}` of kind `ui` needs `fail` or `pass`", set.name());
@@ -3317,36 +3286,57 @@ impl Resolver<'_, '_> {
         Ok(deps)
     }
 
+    /// The effective values of `package` and its crates, from its manifest, its directories and the defaults of the
+    /// workspace. No other package takes part. Also gives each test that a `ui` crate replaces, and each skipped file.
+    async fn crates(
+        &mut self,
+        (draft, package): (&Draft, &PackageDraft),
+        errors: &mut Vec<Diagnostic>,
+    ) -> Result<(Fields, Vec<Crate>, Vec<Replaced>, SkippedFiles), Failure> {
+        let (root, kinds) = (self.root, package.discover.as_deref());
+        let layout = if root.deps {
+            let build = (package.uses.iter()).any(|dep| dep.class == DepClass::Build);
+            discover::manifest_layout(self.cx.names(), &package.name, kinds, build).map(|crates| (crates, Vec::new()))
+        } else {
+            let settings = (package.discover.clone(), package.cargo_tests);
+            let key = (root.dir.join(self.dir), package.name.clone(), settings);
+            self.cx.get::<Layout>(&key).await.map(|layout| (*layout).clone())
+        };
+        let (mut crates, skipped) = match layout {
+            Ok(layout) => layout,
+            Err(mut found) => {
+                errors.append(&mut found);
+                return Err(std::mem::take(errors));
+            }
+        };
+        let mut skipped = skipped.into_iter().map(|path| (path, None)).collect();
+        let fields = match root.workspace {
+            true => package.fields.or(&*self.cx.get::<Defaults>(&root.native()).await?),
+            false => package.fields.or(&Fields::default()),
+        };
+        let edition = fields.edition.unwrap_or(Edition::E2024);
+        for krate in &mut crates {
+            krate.edition = edition;
+        }
+        let sets = self.configure((draft, package), edition, &mut crates, errors).await?;
+        self.settle_crates((draft, package), &mut crates, errors).await?;
+        let mut replaced = Vec::new();
+        // The cases of a `ui` crate are files, which a root read from its manifests does not list.
+        for set in sets.into_iter().filter(|_| !self.root.deps) {
+            self.cases(draft, set, edition, (&mut crates, &mut replaced, errors), &mut skipped)
+                .await?;
+        }
+        Ok((fields, crates, replaced, skipped))
+    }
+
     /// One package's effective values, crates, and resolved dependencies.
     async fn package(
         &mut self,
         draft: &Draft,
         package: &PackageDraft,
-        (mut crates, mut skipped): (Vec<Crate>, Vec<(PathBuf, Option<String>)>),
-        defaults: &Fields,
         mut errors: Vec<Diagnostic>,
     ) -> Result<Package, Failure> {
-        let fields = package.fields.or(defaults);
-        let edition = fields.edition.unwrap_or(Edition::E2024);
-        for krate in &mut crates {
-            krate.edition = edition;
-        }
-        let sets = self
-            .configure((draft, package), edition, &mut crates, &mut errors)
-            .await?;
-        self.settle_crates((draft, package), &mut crates, &mut errors).await?;
-        let mut replaced = Vec::new();
-        // The cases of a `ui` crate are files, which a root read from its manifests does not list.
-        for set in sets.into_iter().filter(|_| !self.root.deps) {
-            (self.cases(
-                draft,
-                set,
-                edition,
-                (&mut crates, &mut replaced, &mut errors),
-                &mut skipped,
-            ))
-            .await?;
-        }
+        let (fields, crates, replaced, skipped) = self.crates((draft, package), &mut errors).await?;
         if let Some((name, span)) = package.default_run
             && !self.root.deps
             && !(crates.iter()).any(|krate| krate.kind == CrateKind::Bin && krate.name == name)
@@ -3378,7 +3368,7 @@ impl Resolver<'_, '_> {
             default_run: package.default_run.map(|(name, _)| name),
             version: fields.version.map(Box::new),
             publish,
-            edition,
+            edition: fields.edition.unwrap_or(Edition::E2024),
             rust_version: fields.rust_version,
             license: fields.license,
             description: fields.description,
